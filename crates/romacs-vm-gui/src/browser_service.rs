@@ -26,7 +26,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use romacs_browser_proto::{self as proto, Request, Viewport};
@@ -35,6 +35,7 @@ use romacs_vm::{BrowserEvent, BrowserGo, BrowserHost, BrowserKey, BrowserOpen, B
 
 use crate::browser_link::{self, Link, Owned, Retired, lock, wire};
 pub use crate::browser_link::Shutdown;
+use crate::browser_log::{self, BrowserLog};
 use crate::browser_mirror::Mirror;
 use crate::browser_start::{self, Framed, Helper, Start};
 
@@ -106,6 +107,7 @@ const HEADLESS: &str = "The browser runs headless: the renderer has no device th
 struct Place {
     root: PathBuf,
     frames: Option<Arc<dyn Frames>>,
+    log: BrowserLog,
 }
 
 /// The session's pages, behind one helper.
@@ -114,7 +116,7 @@ pub struct Service {
     owned: Arc<Mutex<Owned>>,
     place: Place,
     /// The service thread's queue, once it runs.
-    jobs: Option<Sender<Job>>,
+    jobs: Option<Arc<Sender<Job>>>,
     next_page: u64,
     next_request: u64,
 }
@@ -124,7 +126,7 @@ impl Service {
     #[must_use]
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let shared = Arc::new(Shared { mirror: Mutex::default(), pending: Arc::default(), wake });
-        Self { shared, owned: Arc::default(), place: Place { root: runtime_root(), frames: None }, jobs: None, next_page: 0, next_request: 0 }
+        Self { shared, owned: Arc::default(), place: Place { root: runtime_root(), frames: None, log: BrowserLog::default_env() }, jobs: None, next_page: 0, next_request: 0 }
     }
 
     /// The service with its helpers painting for FRAMES.
@@ -145,8 +147,10 @@ impl Service {
     fn post(&mut self, job: Job) -> Result<(), String> {
         if self.jobs.is_none() {
             let (jobs, queue) = std::sync::mpsc::channel();
+            let jobs = Arc::new(jobs);
+            let enqueue = Arc::downgrade(&jobs);
             let (shared, owned, place) = (self.shared.clone(), self.owned.clone(), self.place.clone());
-            std::thread::Builder::new().name("browser-service".into()).spawn(move || serve(&queue, &shared, &owned, &place))
+            std::thread::Builder::new().name("browser-service".into()).spawn(move || serve(&queue, &enqueue, &shared, &owned, &place))
                 .map_err(|e| format!("No browser service thread: {e}"))?;
             self.jobs = Some(jobs);
         }
@@ -207,14 +211,14 @@ impl Drop for Service {
 
 /// The service thread: end and start helpers as the jobs say, until the
 /// service is dropped.
-fn serve(jobs: &Receiver<Job>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, place: &Place) {
+fn serve(jobs: &Receiver<Job>, enqueue: &Weak<Sender<Job>>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, place: &Place) {
     for job in jobs {
         match job {
             Job::End(retired) => { let _ = browser_link::end(retired, owned); }
             Job::Start { open, generation } => {
                 let made = RefCell::new(Vec::new());
                 let started = start(&open, shared, owned, generation, place, &made);
-                settle(shared, owned, generation, started, &made.into_inner());
+                settle(enqueue, shared, owned, generation, started, &made.into_inner());
             }
         }
     }
@@ -253,8 +257,9 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
     let headless = frames.is_some() && display.is_none();
     let attach = |stream| frames.ok_or_else(|| "no display".to_owned())?.attach(stream);
     let painting = display.map(|(render_node, formats)| Framed { render_node, formats, attach: &attach });
-    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, stage_root: &place.root.join("stage"),
-                                                   temporary: &temporary, waiting: &waiting, wanted: &wanted, framed: painting })?;
+    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, temporary_profile: open.profile.is_none(),
+                                                   stage_root: &place.root.join("stage"), temporary: &temporary, waiting: &waiting, wanted: &wanted,
+                                                   framed: painting, log: &place.log })?;
     if headless {
         helper.headless = Some(HEADLESS.to_owned());
     }
@@ -266,9 +271,9 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
 /// start the session no longer waits on (shut down, or started again) is
 /// ended. The temporary profiles MADE that no running helper uses go: each
 /// helper that used one has exited.
-fn settle(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, started: Result<Helper, String>, made: &[PathBuf]) {
+fn settle(enqueue: &Weak<Sender<Job>>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, started: Result<Helper, String>, made: &[PathBuf]) {
     let kept = started.as_ref().ok().map(|helper| helper.profile.clone());
-    let (running, exited, failure) = match started.map(|helper| connect(shared, owned, generation, helper, made)) {
+    let (running, exited, failure) = match started.map(|helper| connect(enqueue, shared, owned, generation, helper, made)) {
         Ok(Ok((running, exited))) => (running, exited, None),
         Ok(Err((exited, error))) => (false, exited, Some(error)),
         Err(error) => {
@@ -304,7 +309,11 @@ fn end_unwanted(owned: &Mutex<Owned>, mut link: MutexGuard<'_, Owned>, helper: &
         link.ending.push((helper.child.pid, pidfd));
     }
     drop(link);
-    let exited = browser_start::end(&helper.child, Duration::from_secs(1)).is_some();
+    let status = browser_start::end(&helper.child, Duration::from_secs(1));
+    let _ = helper.stderr_done.recv_timeout(Duration::from_millis(200));
+    let (paints, paints_dropped) = romacs_display_runtime::browser_paint_counts();
+    helper.log.write("exit", &format!("pid={} {} paints={paints} paints_dropped={paints_dropped}", helper.child.pid, browser_log::format_status(status)));
+    let exited = status.is_some();
     if exited {
         lock(owned).ending.retain(|(pid, _)| *pid != helper.child.pid);
     }
@@ -315,7 +324,7 @@ fn end_unwanted(owned: &Mutex<Owned>, mut link: MutexGuard<'_, Owned>, helper: &
 /// still waits on it (`Ok((true, true))`); else it is ended here
 /// (`Ok((false, exited))`). `waiting` stays set until this lock handoff
 /// completes so a concurrent shutdown never misses the child.
-fn connect(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut helper: Helper, made: &[PathBuf]) -> Result<(bool, bool), (bool, String)> {
+fn connect(enqueue: &Weak<Sender<Job>>, shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut helper: Helper, made: &[PathBuf]) -> Result<(bool, bool), (bool, String)> {
     let mut link = lock(owned);
     if shared.mirror().generation != generation || !matches!(link.link, Link::Starting(_)) {
         let exited = end_unwanted(owned, link, &helper);
@@ -327,9 +336,9 @@ fn connect(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut
     let temporary = made.contains(&helper.profile);
     // The reader runs before the queue goes out: the helper answers as it
     // reads, and blocks once nobody reads it.
-    let connected = match reader.and_then(|reader| listen(reader, decoder, shared.clone(), generation)) {
+    let connected = match reader.and_then(|reader| listen(reader, decoder, enqueue.clone(), shared.clone(), owned.clone(), generation)) {
         Ok(()) => browser_link::connect(helper, queued, temporary),
-        Err(error) => Err((helper, error)),
+        Err(error) => Err(Box::new((helper, error))),
     };
     match connected {
         Ok(connection) => {
@@ -337,7 +346,8 @@ fn connect(shared: &Arc<Shared>, owned: &Arc<Mutex<Owned>>, generation: u64, mut
             link.waiting = None;
             Ok((true, true))
         }
-        Err((helper, error)) => {
+        Err(failed) => {
+            let (helper, error) = *failed;
             link.link = Link::Starting(Vec::new());
             let exited = end_unwanted(owned, link, &helper);
             Err((exited, error))
@@ -376,7 +386,7 @@ fn temporary_profile(root: &Path) -> std::io::Result<PathBuf> {
 /// Apply the helper's pushes on STREAM (DECODER holding what came after
 /// its `Ready`) until it ends; then every page is dead. GENERATION is the
 /// helper's: once another has started, this one's ending changes nothing.
-fn listen(stream: UnixStream, mut decoder: Decoder, shared: Arc<Shared>, generation: u64) -> Result<(), String> {
+fn listen(stream: UnixStream, mut decoder: Decoder, enqueue: Weak<Sender<Job>>, shared: Arc<Shared>, owned: Arc<Mutex<Owned>>, generation: u64) -> Result<(), String> {
     std::thread::Builder::new().name("browser-mirror".into()).spawn(move || {
         let mut buffer = vec![0_u8; 1 << 16];
         'read: loop {
@@ -393,12 +403,33 @@ fn listen(stream: UnixStream, mut decoder: Decoder, shared: Arc<Shared>, generat
                 _ => break 'read,
             }
         }
-        let mut mirror = shared.mirror();
-        if mirror.generation == generation {
-            mirror.die();
-            shared.publish(&mirror);
+        let fallback = retire_on_eof(&enqueue, &shared, &owned, generation);
+        if let Some(retired) = fallback {
+            let _ = browser_link::end(retired, &owned);
         }
     }).map(drop).map_err(|e| e.to_string())
+}
+
+/// Mark pages dead when GENERATION's helper socket closes, enqueueing
+/// `Job::End` ahead of any subsequent `open()`, or returning the retired
+/// connection to end here if the service thread is gone.
+fn retire_on_eof(enqueue: &Weak<Sender<Job>>, shared: &Shared, owned: &Mutex<Owned>, generation: u64) -> Option<Retired> {
+    let mut link = lock(owned);
+    let mut mirror = shared.mirror();
+    if mirror.generation != generation {
+        return None;
+    }
+    mirror.die();
+    let retired = matches!(link.link, Link::Running(_)).then(|| link.let_go());
+    let fallback = retired.and_then(|item| match enqueue.upgrade() {
+        Some(tx) => tx.send(Job::End(item)).err().map(|err| match err.0 {
+            Job::End(left) => left,
+            Job::Start { .. } => Retired::default(),
+        }),
+        None => Some(item),
+    });
+    shared.publish(&mirror);
+    fallback
 }
 
 fn viewport(width: u32, height: u32, scale: f32) -> Viewport { Viewport { width, height, scale } }
@@ -572,7 +603,7 @@ mod tests {
         let mut service = Service::new(Arc::new(|| {}));
         let (jobs, queue) = std::sync::mpsc::channel();
         drop(queue);
-        service.jobs = Some(jobs);
+        service.jobs = Some(Arc::new(jobs));
         let page = service.open(&open()).expect("the open returns");
         let events = service.take_events();
         assert!(events.iter().any(|event| event.page == page && event.kind == BrowserEventKind::StartFailed), "{events:?}");
@@ -618,7 +649,7 @@ mod tests {
     /// A service whose helpers stage under DIR, painting for FRAMES.
     fn service(dir: &Path, frames: Option<Arc<dyn Frames>>) -> Service {
         let mut service = Service::new(Arc::new(|| {}));
-        service.place = Place { root: dir.join("run"), frames };
+        service.place = Place { root: dir.join("run"), frames, log: BrowserLog::at(dir.join("browser.log")) };
         service
     }
 
@@ -810,5 +841,44 @@ mod tests {
             assert!(!temp.exists(), "temporary profile {} removed after confirmed exit", temp.display());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Helper launch, live stderr output during its run, and terminating signal
+    /// exit with paint totals are all recorded to the browser diagnostic log.
+    #[test]
+    fn helper_launch_live_stderr_and_signal_exit_are_logged() {
+        let (dir, cef) = scratch("diag-log");
+        let mut svc = service(&dir, None);
+        let log_path = svc.place.log.path().to_path_buf();
+        let status = started(&mut svc, &cef);
+        assert!(status.running, "{status:?}");
+        // Ask the stub to print a live stderr line, then kill it with SIGTERM.
+        let _ = svc.call(1, "Stub.stderr", "live-diagnostic-marker");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if std::fs::read_to_string(&log_path).is_ok_and(|s| s.contains("live-diagnostic-marker")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = svc.call(1, "Stub.sigterm", "{}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let content = loop {
+            let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            if text.contains("[exit]") || Instant::now() >= deadline {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(content.contains("[start] launch pid="), "{content}");
+        assert!(content.contains("mode=headless"), "{content}");
+        assert!(content.contains("[helper:"), "{content}");
+        assert!(content.contains("live-diagnostic-marker"), "{content}");
+        assert!(content.contains("[exit] pid="), "{content}");
+        assert!(content.contains("signal=15 (SIGTERM)"), "{content}");
+        assert!(content.contains("paints="), "{content}");
+        assert!(content.contains("paints_dropped="), "{content}");
     }
 }

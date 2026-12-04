@@ -495,10 +495,10 @@ impl Vm {
                 break;
             }
             let walk = walk.get_or_insert_with(|| Walk::new(self.functions.len()));
-            frontier = self.macros.iter().copied()
-                .filter(|m| !joined.contains(m))
-                .filter(|&m| self.reaches(self.slots[m].function, &stale, walk))
-                .map(|m| (m, Some(self.slots[m].version)))
+            frontier = self.slots.iter().enumerate()
+                .filter(|&(m, cell)| !self.macros_inhibited && cell.is_macro && !joined.contains(&m))
+                .filter(|&(_, cell)| self.reaches(cell.function, &stale, walk))
+                .map(|(m, cell)| (m, Some(cell.version)))
                 .collect();
             joined.extend(frontier.iter().map(|&(m, _)| m));
         }

@@ -12,7 +12,7 @@
 //! dead slots are reclaimed at full collections before compaction rewrites live
 //! values and rebuilds the `eq` table.
 
-use crate::{HashMap, Value, Vm, coordinates::ByteOffset};
+use crate::{HashMap, Value, Vm};
 use romacs_store::{Key, PropSet, Runs, Typed};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -78,59 +78,28 @@ pub(crate) struct Handle {
 }
 
 impl Handle {
-    #[inline]
-    pub(crate) fn slot(&self) -> u32 {
-        self.idx
-    }
-
-    fn after_copy(self) -> Self {
-        self.counts.inc(self.idx);
-        self
-    }
+    #[inline] pub(crate) fn slot(&self) -> u32 { self.idx }
+    fn after_copy(self) -> Self { self.counts.inc(self.idx); self }
 }
-
 impl Clone for Handle {
-    fn clone(&self) -> Self {
-        self.counts.inc(self.idx);
-        Self { idx: self.idx, counts: Arc::clone(&self.counts) }
-    }
+    fn clone(&self) -> Self { self.counts.inc(self.idx); Self { idx: self.idx, counts: Arc::clone(&self.counts) } }
 }
-
 impl Drop for Handle {
-    fn drop(&mut self) {
-        self.counts.dec(self.idx);
-    }
+    fn drop(&mut self) { self.counts.dec(self.idx); }
 }
-
 impl PartialEq for Handle {
-    fn eq(&self, other: &Self) -> bool {
-        self.idx == other.idx && Arc::ptr_eq(&self.counts, &other.counts)
-    }
+    fn eq(&self, other: &Self) -> bool { self.idx == other.idx && Arc::ptr_eq(&self.counts, &other.counts) }
 }
-
 impl Eq for Handle {}
 
 /// A Lisp value stored in `romacs-store`.
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub(crate) enum StoreVal {
-    Nil,
-    Int(i64),
-    KeyList(Arc<Vec<Key>>),
-    Handle(Handle),
-}
+pub(crate) enum StoreVal { Nil, Int(i64), KeyList(Arc<Vec<Key>>), Handle(Handle) }
 
 impl romacs_store::Value for StoreVal {
-    fn is_nil(&self) -> bool {
-        matches!(self, Self::Nil)
-    }
-
-    fn key_list(keys: &[Key]) -> Self {
-        if keys.is_empty() { Self::Nil } else { Self::KeyList(Arc::new(keys.to_vec())) }
-    }
-
-    fn fixnum(n: u64) -> Self {
-        Self::Int(n as i64)
-    }
+    fn is_nil(&self) -> bool { matches!(self, Self::Nil) }
+    fn key_list(keys: &[Key]) -> Self { if keys.is_empty() { Self::Nil } else { Self::KeyList(Arc::new(keys.to_vec())) } }
+    fn fixnum(n: u64) -> Self { Self::Int(n as i64) }
 }
 
 /// VM-owned pool deduplicating `eq` Lisp objects stored in `romacs-store`.
@@ -225,21 +194,21 @@ impl StorePool {
         }
     }
 
-    /// Count handles owned by STORE's property sets (each distinct `PropSet` `Arc`
+    /// Count handles owned by RUNS's property sets (each distinct `PropSet` `Arc`
     /// counted once via SEEN_SETS) into VM_OWNED.
-    pub(crate) fn count_store_handles(
+    pub(crate) fn count_runs_handles(
         &self,
-        store: &romacs_store::Buffer<StoreVal>,
+        runs: &Runs<PropSet<StoreVal>>,
         seen_sets: &mut crate::HashSet<usize>,
         vm_owned: &mut Vec<u32>,
     ) {
-        if store.props_is_empty() {
+        if runs.props_is_empty() {
             return;
         }
         if vm_owned.len() < self.values.len() {
             vm_owned.resize(self.values.len(), 0);
         }
-        for (_, set) in store.prop_runs(0..store.text().len_bytes()) {
+        for (_, set) in runs.iter(0..runs.len()) {
             if let Some(ptr) = set.arc_ptr()
                 && seen_sets.insert(ptr)
             {
@@ -252,19 +221,19 @@ impl StorePool {
         }
     }
 
-    /// Trace every live property value (and uninterned keys when UNINTERNED) of a
-    /// reachable buffer's STORE during full GC or `gc_check`.
-    pub(crate) fn trace_store_props(
+    /// Trace every live property value (and uninterned keys when UNINTERNED) of
+    /// RUNS during full GC or `gc_check`.
+    pub(crate) fn trace_runs_props(
         &self,
-        store: &romacs_store::Buffer<StoreVal>,
+        runs: &Runs<PropSet<StoreVal>>,
         uninterned: bool,
         mut push: impl FnMut(Value),
     ) {
-        if store.props_is_empty() {
+        if runs.props_is_empty() {
             return;
         }
         let mut seen = crate::HashSet::default();
-        for (_, set) in store.prop_runs(0..store.text().len_bytes()) {
+        for (_, set) in runs.iter(0..runs.len()) {
             let Some(ptr) = set.arc_ptr() else { continue };
             if !seen.insert(ptr) {
                 continue;
@@ -287,53 +256,26 @@ impl StorePool {
         b: &crate::bytes::ByteBuffer,
         mut push: impl FnMut(Value),
     ) {
-        self.trace_store_props(b.store(), b.has_uninterned_key, &mut push);
+        self.trace_runs_props(b.store().props(), b.has_uninterned_key, &mut push);
         if let Some(h) = &b.held {
-            self.trace_store_props(h.store(), h.has_uninterned_key, &mut push);
+            self.trace_runs_props(h.store().props(), h.has_uninterned_key, &mut push);
         }
         if let Some(m) = b.shown() {
-            self.trace_store_props(m.store(), m.has_uninterned_key, &mut push);
+            self.trace_runs_props(m.store().props(), m.has_uninterned_key, &mut push);
         }
     }
 
-    /// Trace every slot with a non-zero reference count.
-    #[cfg(test)]
-    pub(crate) fn mark_roots(&self, minor: bool, out: &mut Vec<Value>) {
-        if minor {
-            self.mark_minor_roots(out);
-            return;
-        }
-        self.trace_all_live(out);
-    }
-
-    /// Trace every slot with a non-zero reference count.
-    #[cfg(test)]
-    pub(crate) fn trace_all_live(&self, out: &mut Vec<Value>) {
-        for (i, &v) in self.values.iter().enumerate() {
-            if v != Value::NIL && self.counts.load(i as u32) > 0 {
-                out.push(v);
-            }
-        }
-    }
-
-    /// Reclaim any slot added since the last collection whose count fell to 0,
-    /// then clear `added_since_gc`. Runs in O(newly added).
+    /// Reclaim any slot added since the last collection whose count fell to 0, O(newly added).
     pub(crate) fn settle_minor(&mut self) {
         let mut added = std::mem::take(&mut self.added_since_gc);
-        for idx in added.drain(..) {
-            self.reclaim_slot(idx);
-        }
+        for idx in added.drain(..) { self.reclaim_slot(idx); }
         self.added_since_gc = added;
     }
-
     /// Reclaim all slots whose reference count is 0 and clear `added_since_gc`.
     pub(crate) fn reclaim_dead(&mut self) {
         self.added_since_gc.clear();
-        for i in 0..self.values.len() {
-            self.reclaim_slot(i as u32);
-        }
+        for i in 0..self.values.len() { self.reclaim_slot(i as u32); }
     }
-
     fn reclaim_slot(&mut self, idx: u32) {
         let slot = &mut self.values[idx as usize];
         if *slot != Value::NIL && self.counts.load(idx) == 0 {
@@ -342,66 +284,38 @@ impl StorePool {
             self.free.push(idx);
         }
     }
-
     /// Rewrite live values after compaction and rebuild the `eq` dedup map.
     pub(crate) fn rewrite(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
         self.by_value.clear();
         for (i, slot) in self.values.iter_mut().enumerate() {
-            if *slot != Value::NIL {
-                rewrite(slot);
-                self.by_value.insert(slot.0, i as u32);
-            }
+            if *slot != Value::NIL { rewrite(slot); self.by_value.insert(slot.0, i as u32); }
         }
     }
-
-    /// Number of occupied slots in the pool (including dead ones pending GC).
-    pub(crate) fn allocated_slots(&self) -> usize {
-        self.by_value.len()
-    }
-
-    /// Number of slots with reference count > 0.
+    pub(crate) fn allocated_slots(&self) -> usize { self.by_value.len() }
     pub(crate) fn live_slots(&self) -> usize {
         self.values.iter().enumerate().filter(|&(i, &v)| v != Value::NIL && self.counts.load(i as u32) > 0).count()
     }
 }
 
 /// Encode a VM property key (`nil`, `t`, or symbol) bijectively into a store `Key`.
-/// Keys 0..=12 (`nil`, `t`, and all 11 built-in keys) sit strictly below 32 so
-/// `PropSet`'s 64-bit mask gives them collision-free exact bits.
 #[inline]
 pub(crate) fn store_key(key: crate::properties::Key) -> Key {
     let v = key.symbol();
-    if v == Value::NIL {
-        Key(0)
-    } else if v == Value::TRUE {
-        Key(1)
-    } else if let Some(slot) = v.index_if(7) {
-        Key((slot + 1) as u32)
-    } else {
-        unreachable!("property key must be nil, t, or symbol")
-    }
+    if v == Value::NIL { Key(0) }
+    else if v == Value::TRUE { Key(1) }
+    else if let Some(slot) = v.index_if(7) { Key((slot + 1) as u32) }
+    else { unreachable!("property key must be nil, t, or symbol") }
 }
 
 /// Decode a store `Key` back into the VM property key it came from.
 #[inline]
 pub(crate) fn key_from_store(key: Key) -> crate::properties::Key {
-    let v = match key.0 {
-        0 => Value::NIL,
-        1 => Value::TRUE,
-        n => Value::reference(n as usize - 1, 7),
-    };
-    match crate::properties::Key::of(v) {
-        Some(k) => k,
-        None => unreachable!("store key decodes to valid property key"),
-    }
+    let v = match key.0 { 0 => Value::NIL, 1 => Value::TRUE, n => Value::reference(n as usize - 1, 7) };
+    crate::properties::Key::of(v).unwrap_or_else(|| unreachable!("store key decodes to valid property key"))
 }
 
 /// `Plist` view over one store property run at a byte offset (`display.rs`).
-pub(crate) struct StoreRunAt<'a> {
-    set: Option<&'a PropSet<StoreVal>>,
-    pool: &'a StorePool,
-    end: usize,
-}
+pub(crate) struct StoreRunAt<'a> { set: Option<&'a PropSet<StoreVal>>, pool: &'a StorePool, end: usize }
 
 impl<'a> StoreRunAt<'a> {
     pub(crate) fn new(store: &'a romacs_store::Buffer<StoreVal>, pool: &'a StorePool, at: usize, limit: usize) -> Self {
@@ -410,11 +324,7 @@ impl<'a> StoreRunAt<'a> {
             None => Self { set: None, pool, end: limit },
         }
     }
-
-    #[inline]
-    pub(crate) fn end(&self) -> usize {
-        self.end
-    }
+    #[inline] pub(crate) fn end(&self) -> usize { self.end }
 }
 
 impl crate::properties::Plist for StoreRunAt<'_> {
@@ -423,58 +333,45 @@ impl crate::properties::Plist for StoreRunAt<'_> {
     }
 }
 
-/// Cached single-key reader over a `StoreBuffer<StoreVal>` (`syntax_scan`, `regexp_syntax`).
+/// Cached single-key reader over `Runs<PropSet<StoreVal>>` (`syntax_scan`, `regexp_syntax`).
 pub(crate) struct StoreKeyReader<'a> {
-    store: &'a romacs_store::Buffer<StoreVal>,
+    runs: &'a Runs<PropSet<StoreVal>>,
     pool: &'a StorePool,
     key: Key,
-    // CELL(Passing): A reader borrowing its store, so no collection runs while it holds the run it read.
+    // CELL(Passing): A reader borrowing its runs, so no collection runs while it holds the run it read.
     cached: std::cell::Cell<(usize, usize, Option<Value>)>,
     // CELL(Plain): caches unset span offsets and generation only; holds no Lisp Value.
     shared_unset: Option<(&'a std::cell::Cell<(u64, usize, usize)>, u64)>,
 }
 
 impl<'a> StoreKeyReader<'a> {
-    pub(crate) fn new(store: &'a romacs_store::Buffer<StoreVal>, pool: &'a StorePool, key: crate::properties::Key) -> Self {
+    pub(crate) fn new(runs: &'a Runs<PropSet<StoreVal>>, pool: &'a StorePool, key: crate::properties::Key) -> Self {
         let store_k = store_key(key);
-        let initial = if store.has_prop_key(store_k) { (0, 0, None) } else { (0, usize::MAX, None) };
-        Self { store, pool, key: store_k, cached: std::cell::Cell::new(initial), shared_unset: None }
+        let initial = if runs.has_prop_key(store_k) { (0, 0, None) } else { (0, usize::MAX, None) };
+        Self { runs, pool, key: store_k, cached: std::cell::Cell::new(initial), shared_unset: None }
     }
 
     pub(crate) fn new_cached(
-        store: &'a romacs_store::Buffer<StoreVal>,
+        runs: &'a Runs<PropSet<StoreVal>>,
         pool: &'a StorePool,
         key: crate::properties::Key,
         shared: (&'a std::cell::Cell<(u64, usize, usize)>, u64),
     ) -> Self {
         let store_k = store_key(key);
-        let initial = if !store.has_prop_key(store_k) {
+        let initial = if !runs.has_prop_key(store_k) {
             (0, usize::MAX, None)
         } else {
             let (g, s, e) = shared.0.get();
             if g == shared.1 && s < e { (s, e, None) } else { (0, 0, None) }
         };
-        Self { store, pool, key: store_k, cached: std::cell::Cell::new(initial), shared_unset: Some(shared) }
+        Self { runs, pool, key: store_k, cached: std::cell::Cell::new(initial), shared_unset: Some(shared) }
     }
 
     #[inline]
     pub(crate) fn get(&self, byte: usize) -> Option<Value> {
         let (start, end, val) = self.cached.get();
-        if byte >= start && byte < end {
-            return val;
-        }
-        if self.shared_unset.is_some() {
-            if self.unset_until(byte) > byte {
-                return None;
-            }
-            return self.cached.get().2;
-        }
-        let (run_start, run_end, found) = match self.store.props_ref_at(byte) {
-            Some((set, run)) => (run.start, run.end, set.get(self.key).map(|p| self.pool.resolve(&p.value))),
-            None => (byte, usize::MAX, None),
-        };
-        self.cached.set((run_start, run_end, found));
-        found
+        if byte >= start && byte < end { return val; }
+        if self.unset_until(byte) > byte { None } else { self.cached.get().2 }
     }
 
     #[inline]
@@ -483,169 +380,56 @@ impl<'a> StoreKeyReader<'a> {
         if byte >= start && byte < end {
             return if val.is_some() { byte } else { end };
         }
-        let len = self.store.text().len_bytes();
+        let len = self.runs.len();
         if byte >= len {
             self.cached.set((len, usize::MAX, None));
             return usize::MAX;
         }
         let bit = romacs_store::props::key_bit(self.key);
         let exact = romacs_store::props::key_is_exact_bit(self.key);
-        match self.store.props().find_first_in(byte..len, bit, |s| exact || s.get(self.key).is_some()) {
-            None => {
-                self.cached.set((byte, usize::MAX, None));
-                if let Some((cell, epoch)) = self.shared_unset {
-                    cell.set((epoch, byte, usize::MAX));
-                }
-                usize::MAX
-            }
-            Some((r, _)) if r.start > byte => {
-                self.cached.set((byte, r.start, None));
-                if let Some((cell, epoch)) = self.shared_unset {
-                    cell.set((epoch, byte, r.start));
-                }
-                r.start
-            }
+        let next_unset = |until: usize| {
+            self.cached.set((byte, until, None));
+            if let Some((cell, epoch)) = self.shared_unset { cell.set((epoch, byte, until)); }
+            until
+        };
+        match self.runs.find_first_in(byte..len, bit, |s| exact || s.get(self.key).is_some()) {
+            None => next_unset(usize::MAX),
+            Some((r, _)) if r.start > byte => next_unset(r.start),
             Some((r, set)) => {
-                let found = set.get(self.key).map(|p| self.pool.resolve(&p.value));
-                self.cached.set((r.start, r.end, found));
+                self.cached.set((r.start, r.end, set.get(self.key).map(|p| self.pool.resolve(&p.value))));
                 byte
             }
         }
     }
 }
 
-/// Convert `Properties` (from a `LispString`) over `0..len` into store `Runs<PropSet<StoreVal>>`.
-pub(crate) fn properties_to_store_runs(
-    pool: &mut StorePool,
-    props: &crate::properties::Properties,
-    len: usize,
-) -> Runs<PropSet<StoreVal>> {
-    if len == 0 || props.is_empty() {
-        return Runs::new(len, PropSet::default());
-    }
-    let runs = props.runs(ByteOffset(0)..ByteOffset(len));
-    let mut built: Vec<(usize, PropSet<StoreVal>)> = Vec::with_capacity(runs.len());
-    let mut covered = 0usize;
-    for (r, pairs) in runs {
-        let seg_len = r.end.0 - r.start.0;
-        if seg_len == 0 {
-            continue;
-        }
-        covered += seg_len;
-        let set = if pairs.is_empty() {
-            PropSet::default()
-        } else {
-            let store_pairs: Vec<_> = pairs.into_iter().map(|(k, v)| (store_key(k), pool.intern(v), Typed::None)).collect();
-            PropSet::from_pairs(&store_pairs)
-        };
-        built.push((seg_len, set));
-    }
-    if covered < len {
-        built.push((len - covered, PropSet::default()));
-    }
-    Runs::from_runs(built)
-}
-
-/// Convert store property runs over RANGE into `Properties` (for `buffer-substring` strings).
-pub(crate) fn store_runs_to_properties(
-    pool: &StorePool,
-    store: &romacs_store::Buffer<StoreVal>,
-    range: Range<usize>,
-) -> crate::properties::Properties {
-    let mut out = crate::properties::Properties::new();
-    if range.is_empty() || store.props_is_empty() {
-        return out;
-    }
-    for (r, set) in store.prop_runs(range.clone()) {
-        if set.is_empty() {
-            continue;
-        }
-        let rel = ByteOffset(r.start - range.start)..ByteOffset(r.end - range.start);
-        for p in set.props().iter().rev() {
-            out.put(rel.clone(), key_from_store(p.key), pool.resolve(&p.value));
-        }
-    }
-    out
-}
-
-/// Merge per-key sorted `properties::Runs` layers over `0..len` into `Runs<PropSet<StoreVal>>`.
-pub(crate) fn layers_to_store_runs(
-    pool: &mut StorePool,
-    len: usize,
-    layers: Vec<(crate::properties::Key, crate::properties::Runs)>,
-) -> Runs<PropSet<StoreVal>> {
-    if len == 0 || layers.is_empty() {
-        return Runs::new(len, PropSet::default());
-    }
-    let mut cursors: Vec<(Key, Vec<(Range<usize>, u32, Value)>, usize)> = layers
-        .into_iter()
-        .map(|(k, r)| (store_key(k), r.present_runs().collect::<Vec<_>>(), 0))
-        .filter(|(_, v, _)| !v.is_empty())
-        .collect();
-    if cursors.is_empty() {
-        return Runs::new(len, PropSet::default());
-    }
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    let mut active: Vec<(u32, Key, Value)> = Vec::with_capacity(cursors.len());
-    while at < len {
-        let mut next = len;
-        active.clear();
-        for (key, runs, idx) in &mut cursors {
-            while *idx < runs.len() && runs[*idx].0.end <= at {
-                *idx += 1;
-            }
-            if let Some((r, rank, val)) = runs.get(*idx) {
-                if r.start <= at {
-                    active.push((*rank, *key, *val));
-                    next = next.min(r.end);
-                } else {
-                    next = next.min(r.start);
-                }
-            }
-        }
-        let set = if active.is_empty() {
-            PropSet::default()
-        } else {
-            active.sort_unstable_by_key(|&(rank, _, _)| std::cmp::Reverse(rank));
-            let pairs: Vec<_> = active.iter().map(|&(_, k, v)| (k, pool.intern(v), Typed::None)).collect();
-            PropSet::from_pairs(&pairs)
-        };
-        out.push((next - at, set));
-        at = next;
-    }
-    Runs::from_runs(out)
-}
-
-/// Merge inherited sticky pairs under any own properties on RANGE in STORE
-/// (GNU `merge_properties`: inherited wins where own lacks the key; own's
-/// remaining keys stay on top in own's order).
+/// Merge PAIRS under own properties on RANGE in STORE; with OWN_WINS own keys
+/// take precedence (category defaults), else PAIRS wins on collisions (sticky inherit).
 pub(crate) fn merge_sticky_props(
     store: &mut romacs_store::Buffer<StoreVal>,
     range: Range<usize>,
-    inherited: &[(crate::properties::Key, StoreVal)],
-) {
-    let base_pairs: Vec<_> = inherited
-        .iter()
-        .map(|(k, v)| (store_key(*k), v.clone(), Typed::None))
-        .collect();
+    pairs: &[(crate::properties::Key, StoreVal)],
+    own_wins: bool,
+) -> bool {
+    let base_pairs: Vec<_> = pairs.iter().map(|(k, v)| (store_key(*k), v.clone(), Typed::None)).collect();
     let base_set = PropSet::from_pairs(&base_pairs);
+    let mut changed = false;
     store.map_props_direct(range, |_, own| {
-        if own.is_empty() {
-            return base_set.clone();
-        }
-        let extra: Vec<_> = own
-            .props()
-            .iter()
-            .filter(|p| base_set.get(p.key).is_none())
-            .map(|p| (p.key, p.value.clone(), p.typed.clone()))
-            .collect();
-        if extra.is_empty() {
+        let next = if own.is_empty() {
             base_set.clone()
         } else {
-            base_set.put_many(&extra)
-        }
+            let extra: Vec<_> = own
+                .props()
+                .iter()
+                .filter(|p| own_wins || base_set.get(p.key).is_none())
+                .map(|p| (p.key, p.value.clone(), p.typed.clone()))
+                .collect();
+            if extra.is_empty() { base_set.clone() } else { base_set.put_many(&extra) }
+        };
+        changed |= &next != own;
+        next
     });
+    changed
 }
 
 impl Vm {
@@ -859,14 +643,14 @@ mod tests {
 
         // Minor GC with 20,000 old pool slots touches 0 pool slots.
         let mut out = Vec::new();
-        vm.store_pool.mark_roots(true, &mut out);
+        vm.store_pool.mark_minor_roots(&mut out);
         assert_eq!(out.len(), 0);
         assert!(vm.collect_minor(&[]));
 
         // Adding 1 young object causes minor GC to trace only that 1 slot.
         let young = vm.alloc_cons(Value::fixnum(777).unwrap(), Value::NIL);
         let h_young = vm.intern_store_val(young);
-        vm.store_pool.mark_roots(true, &mut out);
+        vm.store_pool.mark_minor_roots(&mut out);
         assert_eq!(out, vec![young]);
         assert!(vm.collect_minor(&[]));
         assert_eq!(vm.resolve_store_val(&h_young), young);
@@ -959,40 +743,72 @@ mod tests {
     fn text_body_syntax_changes_track_store_property_writes_and_resets() {
         let mut pool = StorePool::default();
         let mut body = crate::text::Text::new(&vec![b'x'; 2000]).unwrap();
-        let sk = crate::properties::Key::SYNTAX_TABLE;
-        let fk = crate::properties::Key::FACE;
+        let sk = store_key(crate::properties::Key::SYNTAX_TABLE);
+        let fk = store_key(crate::properties::Key::FACE);
         let v = |n: i64| Value::integer(n).unwrap();
 
-        body.prop_put(10..20, sk, pool.intern(v(2)), false);
-        body.prop_put(20..30, sk, pool.intern(v(3)), false);
-        body.prop_put(30..40, sk, pool.intern(v(2)), false);
+        body.prop_put(10..20, &[(sk, pool.intern(v(2)), Typed::None)], false);
+        body.prop_put(20..30, &[(sk, pool.intern(v(3)), Typed::None)], false);
+        body.prop_put(30..40, &[(sk, pool.intern(v(2)), Typed::None)], false);
         let log = body.take_syntax_changes();
         assert!(!log.all && !log.hull);
         assert_eq!(log.ranges, vec![10..40]);
 
         // Rewriting the same value or another key records no change.
-        body.prop_put(10..20, sk, pool.intern(v(2)), false);
-        body.prop_put(0..50, fk, pool.intern(Value::TRUE), false);
+        body.prop_put(10..20, &[(sk, pool.intern(v(2)), Typed::None)], false);
+        body.prop_put(0..50, &[(fk, pool.intern(Value::TRUE), Typed::None)], false);
         assert!(!body.has_syntax_changes());
 
         // Overwriting across gaps and differing values notes only changed runs.
-        body.prop_put(5..40, sk, pool.intern(v(2)), false);
+        body.prop_put(5..40, &[(sk, pool.intern(v(2)), Typed::None)], false);
         assert_eq!(body.take_syntax_changes().ranges, vec![5..10, 20..30]);
 
         // Removing notes only runs that had syntax-table.
         body.prop_remove(50..90, &[sk]);
         assert!(!body.has_syntax_changes());
-        body.prop_put(60..70, sk, pool.intern(v(4)), false);
+        body.prop_put(60..70, &[(sk, pool.intern(v(4)), Typed::None)], false);
         body.take_syntax_changes();
         body.prop_remove(45..100, &[sk]);
         assert_eq!(body.take_syntax_changes().ranges, vec![60..70]);
 
         // Reset with syntax-table sets `all`.
-        body.prop_put(60..70, sk, pool.intern(Value::NIL), false);
+        body.prop_put(60..70, &[(sk, pool.intern(Value::NIL), Typed::None)], false);
         body.take_syntax_changes();
         body.prop_reset();
         let reset = body.take_syntax_changes();
         assert!(reset.all && reset.ranges.is_empty());
         assert!(!body.has_syntax_changes());
+    }
+
+    #[test]
+    fn string_properties_gc_and_uninterned_keys_reclaim_cleanly() {
+        let mut vm = Vm::new();
+        vm.set_gc_moving(true);
+        vm.eval_source_raw(
+            "(progn
+               (setq str-uk (make-symbol \"str-ephemeral\"))
+               (setq str-s (copy-sequence \"abcdef\"))
+               (let ((cell (cons 'str-a 'str-b)))
+                 (put-text-property 1 5 'face cell str-s)
+                 (put-text-property 2 4 str-uk (list 9 10) str-s))
+               (setq str-sub (concat (substring str-s 1 4) \"!\")))",
+        )
+        .unwrap();
+        let before = vm.eval_source_raw("(get-text-property 2 'face str-s)").unwrap();
+        assert_eq!(vm.store_pool.live_slots(), 2);
+        // Minor GC keeps young cons `eq` on both original and sliced/concatenated string.
+        assert!(vm.collect_minor(&[]));
+        assert_eq!(vm.eval_source_raw("(get-text-property 2 'face str-s)").unwrap(), before);
+        assert_eq!(vm.eval_source_raw("(get-text-property 1 'face str-sub)").unwrap(), before);
+        // Full compacting GC preserves cons values and uninterned key across both strings.
+        vm.eval_source_raw("(garbage-collect)").unwrap();
+        assert_eq!(
+            vm.eval_source_raw("(and (eq (get-text-property 2 'face str-s) (get-text-property 1 'face str-sub)) (equal (get-text-property 2 str-uk str-s) '(9 10)) (equal (get-text-property 1 str-uk str-sub) '(9 10)))").unwrap(),
+            Value::TRUE,
+        );
+        // Dropping both strings + uninterned key reclaims every pool slot cleanly.
+        vm.eval_source_raw("(progn (setq str-s nil str-sub nil str-uk nil) (garbage-collect))").unwrap();
+        assert_eq!(vm.store_pool.live_slots(), 0);
+        assert_eq!(vm.store_pool.allocated_slots(), 0);
     }
 }

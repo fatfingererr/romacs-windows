@@ -254,48 +254,46 @@ fn search_work_budget(span: usize) -> u64 {
 /// by the per-candidate path, overflow included, and the search resumes after
 /// it.  Every other candidate is one whose backtracker would stay inside the
 /// fail-stack bound, where the linear matcher's answer is the backtracker's.
+/// Result of searching a slice whose right edge may be a tentative horizon.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HorizonSearch {
+    Found(usize, MatchRegisters),
+    NotFound,
+    /// Earliest (forward) or latest (backward) candidate that touched `stop`.
+    HitHorizon(usize),
+}
+
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn linear_search_rest(
     scratch: &mut MatchScratch,
     pattern: &CompiledPattern,
     text: &[u8],
     mut from: usize,
-    end: usize,
+    last: usize,
+    stop: usize,
     syntax: &dyn SyntaxLookup,
     point: usize,
-) -> Option<(usize, MatchRegisters)> {
+) -> HorizonSearch {
     scratch.work_budget = u64::MAX;
     let free_span = fail_stack_overflow_free_span(fail_stack_push_sites(&pattern.buffer));
-    // The fastmap may skip a position only where GNU's own scan would: an
-    // accurate map, a pattern that cannot match empty, no translation.
     let skip = (pattern.fastmap_accurate && !pattern.can_be_null && pattern.translate.is_none())
         .then_some(&pattern.fastmap);
     loop {
-        if from > end {
-            return None;
-        }
-        // Once a parity run was abandoned the fail-stack model is off.
-        let span = if scratch.parity_abandoned {
-            usize::MAX
-        } else {
-            free_span
-        };
-        match linear::run_search(pattern, text, from, end, end, syntax, point, skip, span) {
-            linear::SearchOutcome::Found(start, regs) => return Some((start, regs)),
-            linear::SearchOutcome::NotFound | linear::SearchOutcome::Quit => return None,
+        if from > last { return HorizonSearch::NotFound; }
+        let span = if scratch.parity_abandoned { usize::MAX } else { free_span };
+        match linear::run_search(pattern, text, from, last, stop, syntax, point, skip, span, scratch.horizon) {
+            linear::SearchOutcome::Found(start, regs) => return HorizonSearch::Found(start, regs),
+            linear::SearchOutcome::NotFound | linear::SearchOutcome::Quit => return HorizonSearch::NotFound,
+            linear::SearchOutcome::Horizon(cand) => return HorizonSearch::HitHorizon(cand),
             linear::SearchOutcome::Defer(candidate) => {
                 let mut regs = MatchRegisters::default();
-                if re_match_candidate_in(
-                    scratch, pattern, text, candidate, end, syntax, point, &mut regs,
-                )
-                .is_some()
-                {
-                    return Some((candidate, regs));
+                if re_match_candidate_in(scratch, pattern, text, candidate, stop, syntax, point, &mut regs).is_some() {
+                    return HorizonSearch::Found(candidate, regs);
                 }
-                if matcher_overflow_pending() {
-                    return None;
-                }
+                if scratch.hit_horizon { return HorizonSearch::HitHorizon(candidate); }
+                if matcher_overflow_pending() { return HorizonSearch::NotFound; }
                 from = candidate + 1;
             }
         }
@@ -344,25 +342,34 @@ pub fn re_search(
     syntax: &dyn SyntaxLookup,
     point: usize,
 ) -> Option<(usize, MatchRegisters)> {
-    // A short search whose text lacks a byte every match consumes fails here,
-    // before the scan, the DFA and the matcher (`required`): TRAMP's handler
-    // on an ordinary file name.  A pattern with nothing to test pays one load,
-    // and the search itself (`search_unchecked`) is compiled as on its own.
-    if pattern.required.may_reject()
+    match re_search_horizon(pattern, text, start, range, syntax, point, false) {
+        HorizonSearch::Found(pos, regs) => Some((pos, regs)),
+        HorizonSearch::NotFound | HorizonSearch::HitHorizon(_) => None,
+    }
+}
+
+/// [`re_search`] with an optional tentative right horizon.
+#[inline(always)]
+pub fn re_search_horizon(
+    pattern: &CompiledPattern,
+    text: &[u8],
+    start: usize,
+    range: isize,
+    syntax: &dyn SyntaxLookup,
+    point: usize,
+    horizon: bool,
+) -> HorizonSearch {
+    if !horizon
+        && pattern.required.may_reject()
         && !fastmap_force_disabled()
         && required::rejects(pattern, text, start, range)
     {
         clear_matcher_overflow();
-        return None;
+        return HorizonSearch::NotFound;
     }
-    search_unchecked(pattern, text, start, range, syntax, point)
+    search_unchecked(pattern, text, start, range, syntax, point, horizon)
 }
 
-/// [`re_search`] without the required-byte check.
-// `try_candidate!`'s cold-path arm reassigns `dfa_first_step` and
-// `dfa_cold_pending` for the NEXT candidate; the `\``-anchored arm expands it
-// once and leaves, so rustc sees those stores as dead there.  The same
-// warning fired while this lived in romacs-core (which builds with warnings).
 #[allow(unused_assignments)]
 #[inline(never)]
 fn search_unchecked(
@@ -372,105 +379,51 @@ fn search_unchecked(
     range: isize,
     syntax: &dyn SyntaxLookup,
     point: usize,
-) -> Option<(usize, MatchRegisters)> {
+    horizon: bool,
+) -> HorizonSearch {
     let text_len = text.len();
-    // GNU regex-emacs.c:3483: `if (fastmap && startpos < total_size &&
-    // !bufp->can_be_null)` — the fastmap skip is gated ONLY on having an
-    // accurate map and the pattern not matching the null string.  Syntax-
-    // dependent constructs do not disable it: leading `\w`/`\sC` set
-    // `can_be_null` via `analyze_first`, zero-width `\b \< \_>` etc.
-    // contribute the following atom's characters, and `[[:word:]]` /
-    // `[[:space:]]` bake the active table into the fastmap with the
-    // compile cache keyed by that table (`used_syntax`).
     let use_fastmap = pattern.fastmap_accurate && !pattern.can_be_null && !fastmap_force_disabled();
     let translate = pattern.translate.as_ref();
-
-    // `^`-anchored pattern: a forward candidate can only match at position 0
-    // or right after a newline, so reject others with one byte compare
-    // instead of a full matcher entry (scratch borrow, register reset,
-    // dispatch) per fastmap hit. GNU enters the matcher and fails at
-    // `begline`; the candidate set is identical either way.
     let first_op = {
         let mut pc = 0;
-        while pc < pattern.buffer.len() && pattern.buffer[pc] == RegexOp::NoOp as u8 {
-            pc += 1;
-        }
+        while pc < pattern.buffer.len() && pattern.buffer[pc] == RegexOp::NoOp as u8 { pc += 1; }
         pattern.buffer.get(pc).copied()
     };
-    // `ROMACS_REGEX_ANCHOR_ALT`: the whole-pattern analysis, when compiled in
-    // (off under the search-optimization oracle).
-    let start_anchor = if fastmap_force_disabled() {
-        StartAnchor::None
-    } else {
-        pattern.start_anchor
-    };
-    let bol_anchored =
-        first_op == Some(RegexOp::BegLine as u8) || start_anchor == StartAnchor::Line;
-    // `\``-anchored pattern (GNU `begbuf`, which succeeds only where
-    // `AT_STRINGS_BEG`, `d == 0` here): position 0 is the one candidate.
-    // Every other entry would pay the matcher's setup only to fail on the
-    // first opcode -- 61 such entries for each 62-byte file name that
-    // `find-file-name-handler` tests against TRAMP's archive handler
-    // (`\`\(.+\.\(?:7z\|...`), which made a match 1.5 times GNU's.
-    let buf_anchored =
-        first_op == Some(RegexOp::BegBuf as u8) || start_anchor == StartAnchor::Buffer;
+    let start_anchor = if fastmap_force_disabled() { StartAnchor::None } else { pattern.start_anchor };
+    let bol_anchored = first_op == Some(RegexOp::BegLine as u8) || start_anchor == StartAnchor::Line;
+    let buf_anchored = first_op == Some(RegexOp::BegBuf as u8) || start_anchor == StartAnchor::Buffer;
 
-    // A fresh search starts with a clean overflow flag; a candidate match
-    // that hits the fail-stack limit sets it, aborting the whole scan
-    // (GNU re_search_2 propagates re_match_2_internal's -2 immediately).
     clear_matcher_overflow();
     crate::host::rearm_quit_poll();
-    // One scratch for the whole search (see re_match_candidate_in): lease
-    // the per-thread one out of its cell for the duration (its Vec capacity
-    // moves with it, nothing allocates) and hand it back on every exit; a
-    // re-entrant search finds an empty cell and works on a fresh one.
     let mut lease = MatchScratchLease::take();
     let scratch: &mut MatchScratch = lease.get();
-    // The quadratic-scan guard: a forward search of a linear-eligible pattern
-    // whose candidates do more than `search_work_budget` work finishes in the
-    // linear matcher (`u64::MAX`: never).
     scratch.work = 0;
     scratch.parity_abandoned = false;
-    let linear_ok = range >= 0
-        && pattern.linear.eligible()
-        && !force_backtrack()
-        && !fastmap_force_disabled()
-        && !buf_anchored;
-    scratch.work_budget = if linear_ok {
-        search_work_budget(forward_end(start, text_len, range) - start.min(text_len))
-    } else {
-        u64::MAX
-    };
-    if linear_ok && force_linear_search() {
-        let end = forward_end(start, text_len, range);
-        return linear_search_rest(scratch, pattern, text, start, end, syntax, point);
+    scratch.horizon = horizon;
+    scratch.hit_horizon = false;
+    let linear_ok = range >= 0 && pattern.linear.eligible() && !force_backtrack() && !fastmap_force_disabled() && !buf_anchored;
+    let fwd_end = forward_end(start, text_len, range);
+    if range >= 0 && horizon && start >= fwd_end {
+        scratch.horizon = false;
+        return HorizonSearch::HitHorizon(start);
     }
-    // The registers of the one match this search returns: every candidate
-    // fills them only on success, so a failed candidate moves nothing.
+    let fwd_last = if horizon { fwd_end.saturating_sub(1) } else { fwd_end };
+    scratch.work_budget = if linear_ok { search_work_budget(fwd_end - start.min(text_len)) } else { u64::MAX };
+    if linear_ok && force_linear_search() {
+        let out = linear_search_rest(scratch, pattern, text, start, fwd_last, fwd_end, syntax, point);
+        scratch.horizon = false;
+        return out;
+    }
     let mut regs = MatchRegisters::default();
-    // `ROMACS_REGEX_DFA`: the existence DFA filters the candidates, when on
-    // and usable for this search (see `dfa::filter::DfaLease::acquire`).  Every
-    // candidate of a search stops at most at `max_stop`.
-    let dfa_enabled =
-        dfa::filter::dfa_mode() != dfa::filter::DfaMode::Off && !fastmap_force_disabled();
-    let mut dfa_cold_pending =
-        dfa_enabled && dfa::filter::cold_path_enabled() && !pattern.dfa.initialized();
-    let dfa_max_stop = if range >= 0 {
-        start.saturating_add(range as usize).min(text_len)
-    } else {
-        start
-    };
-    let mut dfa_lease = if !dfa_enabled || dfa_cold_pending {
-        None
-    } else {
+    let dfa_enabled = dfa::filter::dfa_mode() != dfa::filter::DfaMode::Off && !fastmap_force_disabled();
+    let mut dfa_cold_pending = dfa_enabled && dfa::filter::cold_path_enabled() && !pattern.dfa.initialized();
+    let bwd_stop = if horizon { text_len } else { start };
+    let dfa_max_stop = if range >= 0 { fwd_end } else { bwd_stop };
+    let mut dfa_lease = if !dfa_enabled || dfa_cold_pending { None } else {
         dfa::filter::DfaLease::acquire(pattern, syntax, dfa_max_stop)
+            .map(|l| if horizon { l.with_horizon(dfa_max_stop) } else { l })
     };
-    // Never-built successful searches have no lease under the cold path,
-    // so they never read the first-step knob. A newly built lease renews
-    // this flag below; there is no per-candidate knob lookup in inline mode.
-    let mut dfa_first_step = dfa_lease
-        .as_ref()
-        .is_some_and(|lease| lease.inline_first_step_enabled());
+    let mut dfa_first_step = dfa_lease.as_ref().is_some_and(|lease| lease.inline_first_step_enabled());
     let mut dfa_cold_heat = dfa::filter::ColdSearchHeat::default();
     macro_rules! try_candidate {
         ($pos:expr, $stop:expr) => {{
@@ -478,72 +431,44 @@ fn search_unchecked(
                 None => {
                     #[cfg(test)]
                     MATCHER_ENTRY_COUNT.with(|c| c.set(c.get() + 1));
-                    re_match_candidate_in(
-                        scratch, pattern, text, $pos, $stop, syntax, point, &mut regs,
-                    )
+                    re_match_candidate_in(scratch, pattern, text, $pos, $stop, syntax, point, &mut regs)
                 }
                 Some(lease) => {
                     if dfa_first_step {
                         if lease.try_inline_first_step_skip(pattern, text, $pos, $stop, point) {
                             None
                         } else {
-                            // The inline check already tried the cached
-                            // rejection: do not repeat it inside candidate.
-                            lease.candidate::<false>(
-                                scratch, pattern, text, $pos, $stop, syntax, point, &mut regs,
-                            )
+                            lease.candidate::<false>(scratch, pattern, text, $pos, $stop, syntax, point, &mut regs)
                         }
                     } else {
-                        lease.candidate::<true>(
-                            scratch, pattern, text, $pos, $stop, syntax, point, &mut regs,
-                        )
+                        lease.candidate::<true>(scratch, pattern, text, $pos, $stop, syntax, point, &mut regs)
                     }
                 }
             };
             match found {
                 Some(end) => Some((end, std::mem::take(&mut regs))),
                 None => {
+                    if scratch.hit_horizon {
+                        scratch.horizon = false;
+                        return HorizonSearch::HitHorizon($pos);
+                    }
                     let interrupt = matcher_interrupt();
                     if interrupt != 0 {
                         if interrupt & MATCHER_OVERFLOWED != 0 {
-                            return None;
+                            scratch.horizon = false;
+                            return HorizonSearch::NotFound;
                         }
-                        // The candidates have cost more than the text
-                        // justifies: the rest of the forward search runs in
-                        // one linear pass.
                         clear_matcher_overflow();
-                        return linear_search_rest(
-                            scratch,
-                            pattern,
-                            text,
-                            $pos + 1,
-                            $stop,
-                            syntax,
-                            point,
-                        );
+                        let out = linear_search_rest(scratch, pattern, text, $pos + 1, fwd_last, $stop, syntax, point);
+                        scratch.horizon = false;
+                        return out;
                     }
-                    // A classic zero-span attempt still decides assertions
-                    // and overflow, but cannot seed useful DFA scan work.
-                    // In particular, the sparse scan's EOF failure should
-                    // not heat a pattern whose real candidates all match.
                     if dfa_cold_pending && $pos < $stop && $pos < text_len {
-                        // One isolated miss cannot justify filtering all the
-                        // true candidates of a mostly successful pattern.
-                        // Keep it local until a second failure in this scan;
-                        // successful candidates add no slot bookkeeping.
                         let credit = dfa_cold_heat.failure_credit();
                         if credit != 0 {
-                            dfa_lease = dfa::filter::DfaLease::after_cold_failure(
-                                pattern,
-                                syntax,
-                                dfa_max_stop,
-                                credit,
-                            );
-                            dfa_first_step = dfa_lease
-                                .as_ref()
-                                .is_some_and(|lease| lease.inline_first_step_enabled());
-                            // Ineligible/disabled slots stop counting too. A
-                            // classless lookup stays cold and retries later.
+                            dfa_lease = dfa::filter::DfaLease::after_cold_failure(pattern, syntax, dfa_max_stop, credit)
+                                .map(|l| if horizon { l.with_horizon(dfa_max_stop) } else { l });
+                            dfa_first_step = dfa_lease.as_ref().is_some_and(|lease| lease.inline_first_step_enabled());
                             dfa_cold_pending = !pattern.dfa.initialized();
                         }
                     }
@@ -555,76 +480,47 @@ fn search_unchecked(
 
     let result = 'scan: {
         if range >= 0 {
-            // Forward search
-            let end = (start + range as usize).min(text_len);
+            let (end, last) = (fwd_end, fwd_last);
             let mut pos = start;
             if buf_anchored {
-                if start != 0 {
-                    break 'scan None;
-                }
-                break 'scan try_candidate!(0, end).map(|result| (0, result.1));
+                if start != 0 { break 'scan HorizonSearch::NotFound; }
+                break 'scan match try_candidate!(0, end) {
+                    Some(r) => HorizonSearch::Found(0, r.1),
+                    None => HorizonSearch::NotFound,
+                };
             }
             if bol_anchored {
-                // `^`-anchored: candidates are position 0 and each byte after a
-                // newline — drive the scan with memchr('\n') (SIMD) instead of
-                // entering the matcher at every fastmap hit only to fail at
-                // `begline`. The fastmap still pre-rejects a line whose first
-                // byte can't start a match; BOL positions are always char
-                // boundaries, so no continuation-byte check is needed.
                 loop {
-                    if pos > end {
-                        break 'scan None;
-                    }
+                    if pos > last { break 'scan HorizonSearch::NotFound; }
                     if pos == 0 || text[pos - 1] == b'\n' {
-                        let first_ok = !use_fastmap
-                            || pos >= text_len
-                            || match translate {
-                                Some(table) => {
-                                    pattern.fastmap[table.translate_byte(text[pos]) as usize]
-                                }
-                                None => pattern.fastmap[text[pos] as usize],
-                            };
+                        let first_ok = !use_fastmap || pos >= text_len || match translate {
+                            Some(table) => pattern.fastmap[table.translate_byte(text[pos]) as usize],
+                            None => pattern.fastmap[text[pos] as usize],
+                        };
                         if first_ok && let Some(result) = try_candidate!(pos, end) {
-                            break 'scan Some((pos, result.1));
+                            break 'scan HorizonSearch::Found(pos, result.1);
                         }
                     }
                     let search_from = pos.min(text_len);
-                    // Only newlines before `end` can yield a candidate at or
-                    // before the bound. Include `end - 1`: a zero-width match
-                    // may start at `end`. A short bounded failure must not scan
-                    // the remaining buffer when it contains no nearby newline.
-                    match memchr::memchr(b'\n', &text[search_from..end]) {
+                    match memchr::memchr(b'\n', &text[search_from..last]) {
                         Some(idx) => pos = search_from + idx + 1,
-                        None => break 'scan None,
+                        None => break 'scan HorizonSearch::NotFound,
                     }
                 }
             }
-            // Whether this search is long enough to build a lazily derived
-            // scanner it finds missing (it always uses one already built).
             let long_span = text_len.saturating_sub(start) >= PREFILTER_MIN_BUILD_SPAN;
             if let Some(lead) = syntax_lead_scan(pattern, use_fastmap, long_span) {
-                // A leading `\sC`: where the table alone gives the classes
-                // (no `syntax-table' property, and nothing a lazy
-                // `syntax-propertize' has yet to see), pass the characters no
-                // path starts with.  Elsewhere every position is tried.
                 let mut memo = LeadMemo::new();
                 let read_limit = syntax.syntax_read_limit();
                 let mut plain_until = 0;
-                while pos <= end {
+                while pos <= last {
                     if pos < text_len {
-                        if pos >= plain_until {
-                            plain_until = syntax.plain_syntax_until(pos).min(read_limit);
-                        }
+                        if pos >= plain_until { plain_until = syntax.plain_syntax_until(pos).min(read_limit); }
                         if pos < plain_until {
-                            let hi = plain_until.min(text_len).min(end + 1);
+                            let hi = plain_until.min(text_len).min(last + 1);
                             let multibyte = pattern.target_multibyte;
-                            let admitted = text[pos..hi]
-                                .iter()
-                                .position(|&byte| lead.admits(byte, multibyte, &mut memo, syntax));
-                            let Some(index) = admitted else {
-                                pos = hi;
-                                continue;
-                            };
+                            let admitted = text[pos..hi].iter().position(|&byte| lead.admits(byte, multibyte, &mut memo, syntax));
+                            let Some(index) = admitted else { pos = hi; continue; };
                             pos += index;
                         } else if pattern.target_multibyte && (text[pos] & 0xC0) == 0x80 {
                             pos += 1;
@@ -632,101 +528,48 @@ fn search_unchecked(
                         }
                     }
                     if let Some(result) = try_candidate!(pos, end) {
-                        break 'scan Some((pos, result.1));
+                        break 'scan HorizonSearch::Found(pos, result.1);
                     }
                     pos += 1;
                 }
-                break 'scan None;
+                break 'scan HorizonSearch::NotFound;
             }
             if use_fastmap {
-                // The folded scans and the folded prefilter are exact only while
-                // no non-ASCII character translates into ASCII; a case-canon
-                // char-table can stop meeting that after they were built.
                 let folds_exactly = match translate {
                     None => true,
-                    Some(table) => {
-                        table.ascii_preimage_for_span(end.saturating_sub(start))
-                            == AsciiPreimage::AsciiOnly
-                    }
+                    Some(table) => table.ascii_preimage_for_span(end.saturating_sub(start)) == AsciiPreimage::AsciiOnly,
                 };
-                let prefilter = if !folds_exactly {
-                    None
-                } else if long_span {
-                    pattern.literal_prefilter()
-                } else {
-                    pattern.prefilter.get().and_then(Option::as_ref)
-                };
+                let prefilter = if !folds_exactly { None } else if long_span { pattern.literal_prefilter() } else { pattern.prefilter.get().and_then(Option::as_ref) };
                 if let Some(pref) = prefilter {
-                    // SIMD multi-literal skip: jump straight to the next position
-                    // whose text provably contains a required match literal, far
-                    // more aggressively than the single-byte fastmap.  The
-                    // backtracker still verifies every candidate, so correctness
-                    // rests only on the literal set being SOUND — every match
-                    // contains one of the needles at `off` bytes from its start
-                    // (see `build_literal_prefilter`).  A case-folded pattern's
-                    // needles are every ASCII spelling of its literals
-                    // (`fold_prefix_literals`), so the scan itself needs no
-                    // translation.
                     let off = pref.offset;
-                    // The literal for a match starting at `m` sits at
-                    // `text[m + off ..]`; the earliest candidate is `start`, whose
-                    // literal begins at `start + off`.
-                    let mut next_lit = start.saturating_add(off).min(text_len);
-                    // GNU's fastmap skip loop is bounded by the remaining RANGE
-                    // (`while (range > lim && !fastmap[*d])`, regex-emacs.c), so a
-                    // bounded search never looks past its bound. Scanning to
-                    // `text_len` instead made every bounded FAILING search cost the
-                    // whole buffer -- 34.6ms on 800KB against GNU's flat 0.7ms --
-                    // which is the shape font-lock runs constantly.
-                    //
-                    // `end` is the match STOP handed to `re_match_candidate_in`,
-                    // so an acceptable match lies entirely within `[cand, end]`.
-                    // The literal is a required prefix of that match, so it lies
-                    // there too, and a scan span reaching one byte past `end`
-                    // cannot hide one. Nothing about the needle lengths enters:
-                    // it is the MATCH that is bounded, not the literal.
-                    let scan_end = end.saturating_add(1).min(text_len);
+                    let tail = if horizon { end.saturating_sub(off.saturating_add(pref.max_len.saturating_sub(1))).max(start) } else { last.saturating_add(1) };
+                    let (mut next_lit, scan_end) = (start.saturating_add(off).min(text_len), last.saturating_add(1).min(text_len));
                     while next_lit <= scan_end {
-                        let Some(span) = pref.pf.find(
-                            text,
-                            Span {
-                                start: next_lit,
-                                end: scan_end,
-                            },
-                        ) else {
-                            break;
-                        };
+                        let Some(span) = pref.pf.find(text, Span { start: next_lit, end: scan_end }) else { break; };
                         let lit_at = span.start;
                         let cand = lit_at.saturating_sub(off);
-                        if cand > end {
-                            break;
-                        }
-                        // Advance past this literal occurrence for the next probe,
-                        // regardless of whether this candidate matches — keeps the
-                        // scan strictly monotonic (no infinite loop).
+                        if cand >= tail { break; }
                         next_lit = lit_at + 1;
-                        if cand < start {
-                            // Literal too early to back up to an in-range start.
-                            continue;
-                        }
-                        // A match cannot start inside a multibyte character; the
-                        // needle bytes are exact, so a continuation-byte candidate
-                        // is never a real match — skip it.
-                        if pattern.target_multibyte
-                            && cand < text_len
-                            && (text[cand] & 0xC0) == 0x80
-                        {
-                            continue;
-                        }
+                        if cand < start || (pattern.target_multibyte && cand < text_len && (text[cand] & 0xC0) == 0x80) { continue; }
                         if let Some(result) = try_candidate!(cand, end) {
-                            break 'scan Some((cand, result.1));
+                            break 'scan HorizonSearch::Found(cand, result.1);
+                        }
+                    }
+                    if horizon {
+                        for cand in tail..=last {
+                            let b = text[cand];
+                            if pattern.target_multibyte && (b & 0xC0) == 0x80 { continue; }
+                            let ok = match translate {
+                                None => pattern.fastmap[b as usize],
+                                Some(t) if b < 0x80 => pattern.fastmap[t.translate_byte(b) as usize],
+                                Some(_) => true,
+                            };
+                            if ok && let Some(result) = try_candidate!(cand, end) {
+                                break 'scan HorizonSearch::Found(cand, result.1);
+                            }
                         }
                     }
                 } else {
-                    // A case-folded search first folds `TRANSLATE` into the
-                    // fastmap (`build_folded_scan`), which leaves one table load
-                    // per byte, or memchr when 1-3 ASCII bytes can start a
-                    // match.  No per-byte `CaseTranslation::translate` remains.
                     let folded = match translate {
                         Some(table) if folds_exactly => pattern.folded_scan(table, long_span),
                         _ => None,
@@ -737,183 +580,88 @@ fn search_unchecked(
                         (Some(_), _) => None,
                     };
                     if let Some(bytes) = sparse {
-                        // The candidate first-byte set is tiny and pure ASCII
-                        // (e.g. `{'('}` for the font-lock defun matchers, or
-                        // `{'D', 'd'}` for a case-folded `defun`):
-                        // let memchr's SIMD scan find candidates instead of
-                        // testing the fastmap byte by byte.  ASCII hits are
-                        // never UTF-8 continuation bytes, so the char-boundary
-                        // skip is vacuous here.  GNU uses the plain
-                        // `while (range > lim && !fastmap[*d]) d++` loop; the
-                        // candidate set and attempt positions are identical.
-                        let hi = if end < text_len { end + 1 } else { text_len };
-                        while pos <= end {
+                        let hi = if last < text_len { last + 1 } else { text_len };
+                        while pos <= last {
                             if pos < text_len {
                                 let found = match bytes {
-                                    SparseAsciiFastmap::One(b0) => {
-                                        memchr::memchr(b0, &text[pos..hi])
-                                    }
-                                    SparseAsciiFastmap::Two(b0, b1) => {
-                                        memchr::memchr2(b0, b1, &text[pos..hi])
-                                    }
-                                    SparseAsciiFastmap::Three(b0, b1, b2) => {
-                                        memchr::memchr3(b0, b1, b2, &text[pos..hi])
-                                    }
+                                    SparseAsciiFastmap::One(b0) => memchr::memchr(b0, &text[pos..hi]),
+                                    SparseAsciiFastmap::Two(b0, b1) => memchr::memchr2(b0, b1, &text[pos..hi]),
+                                    SparseAsciiFastmap::Three(b0, b1, b2) => memchr::memchr3(b0, b1, b2, &text[pos..hi]),
                                 };
                                 match found {
                                     Some(idx) => pos += idx,
-                                    None => {
-                                        // No candidate byte before `hi`; the only
-                                        // remaining attempt position is text_len
-                                        // itself (when the range allows it).
-                                        pos = text_len;
-                                        if pos > end {
-                                            break;
-                                        }
-                                    }
+                                    None => { pos = text_len; if pos > last { break; } }
                                 }
                             }
                             if let Some(result) = try_candidate!(pos, end) {
-                                break 'scan Some((pos, result.1));
+                                break 'scan HorizonSearch::Found(pos, result.1);
                             }
                             pos += 1;
                         }
                     } else if let Some(FoldedScan::Table(accept)) = folded {
                         let accept: &[bool; 256] = accept;
-                        // GNU `while (range > lim && !fastmap[*d]) d++`, with
-                        // TRANSLATE and the fastmap folded into one table.  The
-                        // table admits no byte >= 0x80 of multibyte text, so no
-                        // continuation byte is ever a candidate.
-                        let hi = if end < text_len { end + 1 } else { text_len };
-                        while pos <= end {
+                        let hi = if last < text_len { last + 1 } else { text_len };
+                        while pos <= last {
                             if pos < hi {
                                 match text[pos..hi].iter().position(|&b| accept[b as usize]) {
                                     Some(idx) => pos += idx,
-                                    // Only the end of the text remains, when in range.
                                     None => pos = hi,
                                 }
                             }
-                            if pos > end {
-                                break;
-                            }
+                            if pos > last { break; }
                             if let Some(result) = try_candidate!(pos, end) {
-                                break 'scan Some((pos, result.1));
+                                break 'scan HorizonSearch::Found(pos, result.1);
                             }
                             pos += 1;
                         }
-                    } else if let Some(table) = translate
-                        && pattern.target_multibyte
-                    {
-                        // GNU `re_search_2` (regex-emacs.c) on multibyte text:
-                        // translate the WHOLE character and test the leading code of
-                        // the result, stepping a character at a time.
-                        while pos <= end {
-                            if pos > text_len {
-                                break;
-                            }
+                    } else if let Some(table) = translate && pattern.target_multibyte {
+                        while pos <= last {
+                            if pos > text_len { break; }
                             if pos < text_len {
                                 let byte = text[pos];
                                 if byte < 0x80 {
-                                    if !pattern.fastmap_translated
-                                        [ascii_translated_leading_code(table, byte)]
-                                    {
-                                        pos += 1;
-                                        continue;
-                                    }
+                                    if !pattern.fastmap_translated[ascii_translated_leading_code(table, byte)] { pos += 1; continue; }
                                 } else if (byte & 0xC0) == 0x80 {
-                                    pos += 1;
-                                    continue;
+                                    pos += 1; continue;
                                 } else {
-                                    let (lead, len) =
-                                        multibyte_translated_leading_code(table, text, pos);
-                                    if !pattern.fastmap_translated[lead] {
-                                        pos += len;
-                                        continue;
-                                    }
+                                    let (lead, len) = multibyte_translated_leading_code(table, text, pos);
+                                    if !pattern.fastmap_translated[lead] { pos += len; continue; }
                                 }
                             }
-                            if let Some(result) = try_candidate!(pos, end) {
-                                break 'scan Some((pos, result.1));
-                            }
+                            if let Some(result) = try_candidate!(pos, end) { break 'scan HorizonSearch::Found(pos, result.1); }
                             pos += 1;
                         }
                     } else if let Some(table) = translate {
-                        while pos <= end {
-                            if pos > text_len {
-                                break;
-                            }
-                            // GNU disables fastmap skipping for nullable patterns so zero-width
-                            // matches like `\\(?:...\\)\\=` are still considered at every point.
-                            //
-                            // GNU regex-emacs.c:3568 applies TRANSLATE to the input
-                            // byte before indexing the fastmap. Under case-fold that
-                            // is what lets a fastmap built for a bitmap of lowercase
-                            // characters still catch uppercase input (audit #9).
-                            if pos < text_len {
-                                let idx = table.translate_byte(text[pos]) as usize;
-                                if !pattern.fastmap[idx] {
-                                    pos += 1;
-                                    continue;
-                                }
-                            }
-                            if let Some(result) = try_candidate!(pos, end) {
-                                break 'scan Some((pos, result.1));
-                            }
+                        while pos <= last {
+                            if pos > text_len { break; }
+                            if pos < text_len && !pattern.fastmap[table.translate_byte(text[pos]) as usize] { pos += 1; continue; }
+                            if let Some(result) = try_candidate!(pos, end) { break 'scan HorizonSearch::Found(pos, result.1); }
                             pos += 1;
                         }
                     } else {
-                        while pos <= end {
-                            if pos > text_len {
-                                break;
-                            }
-                            if pattern.target_multibyte
-                                && pos < text_len
-                                && (text[pos] & 0xC0) == 0x80
-                            {
-                                pos += 1;
-                                continue;
-                            }
-                            if pos < text_len && !pattern.fastmap[text[pos] as usize] {
-                                pos += 1;
-                                continue;
-                            }
-                            if let Some(result) = try_candidate!(pos, end) {
-                                break 'scan Some((pos, result.1));
-                            }
+                        while pos <= last {
+                            if pos > text_len { break; }
+                            if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { pos += 1; continue; }
+                            if pos < text_len && !pattern.fastmap[text[pos] as usize] { pos += 1; continue; }
+                            if let Some(result) = try_candidate!(pos, end) { break 'scan HorizonSearch::Found(pos, result.1); }
                             pos += 1;
                         }
                     }
                 }
             } else {
-                while pos <= end {
-                    if pos > text_len {
-                        break;
-                    }
-                    if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 {
-                        pos += 1;
-                        continue;
-                    }
-                    if let Some(result) = try_candidate!(pos, end) {
-                        break 'scan Some((pos, result.1));
-                    }
+                while pos <= last {
+                    if pos > text_len { break; }
+                    if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { pos += 1; continue; }
+                    if let Some(result) = try_candidate!(pos, end) { break 'scan HorizonSearch::Found(pos, result.1); }
                     pos += 1;
                 }
             }
         } else {
-            // Backward search
             let end = start.saturating_sub((-range) as usize);
             if use_fastmap {
-                // A case-folded search scans with its folded table, as forward,
-                // built by the first search long enough to repay it; an
-                // unfolded one whose candidates start with 1-3 ASCII bytes
-                // finds them with memrchr (GNU's literal search is Boyer-Moore).
                 let unfolded;
                 let folded = match translate {
-                    Some(table)
-                        if start <= text_len
-                            && table.ascii_preimage_for_span(start - end)
-                                == AsciiPreimage::AsciiOnly =>
-                    {
+                    Some(table) if start <= text_len && table.ascii_preimage_for_span(start - end) == AsciiPreimage::AsciiOnly => {
                         pattern.folded_scan(table, start - end >= PREFILTER_MIN_BUILD_SPAN)
                     }
                     None if start <= text_len => {
@@ -922,164 +670,75 @@ fn search_unchecked(
                     }
                     _ => None,
                 };
-                let literal = if translate.is_none() && start <= text_len { pattern.backward_literal() } else { None };
+                let literal = if translate.is_none() && start <= text_len {
+                    pattern.backward_literal().filter(|f| !horizon || start + f.needle().len() <= text_len)
+                } else { None };
                 if let Some(finder) = literal {
-                    // A match holds the literal at its start and ends by
-                    // `start`: the literal lies wholly in `end..start`.  Each
-                    // hit is tried from the nearest one down; the next lies
-                    // before this one's start.
-                    let mut upper = start;
+                    let mut upper = if horizon { start + finder.needle().len() } else { start };
                     loop {
-                        let Some(idx) = finder.rfind(&text[end..upper]) else {
-                            break 'scan None;
-                        };
+                        let Some(idx) = finder.rfind(&text[end..upper]) else { break 'scan HorizonSearch::NotFound; };
                         let cand = end + idx;
-                        if let Some(result) = try_candidate!(cand, start) {
-                            break 'scan Some((cand, result.1));
-                        }
+                        if let Some(result) = try_candidate!(cand, bwd_stop) { break 'scan HorizonSearch::Found(cand, result.1); }
                         upper = cand + finder.needle().len() - 1;
                     }
                 } else if let Some(scan @ (FoldedScan::Sparse(_) | FoldedScan::Table(_))) = folded {
-                    // Candidates descend from `start` to `end`: GNU's backward
-                    // `re_search_2` tests one position per step.  The end of the
-                    // text (no byte to test) is tried unconditionally, as the
-                    // per-character loops do.
                     let mut upper = start;
                     if upper == text_len {
-                        if let Some(result) = try_candidate!(text_len, start) {
-                            break 'scan Some((text_len, result.1));
-                        }
-                        if end == text_len {
-                            break 'scan None;
-                        }
+                        if let Some(result) = try_candidate!(text_len, bwd_stop) { break 'scan HorizonSearch::Found(text_len, result.1); }
+                        if end == text_len { break 'scan HorizonSearch::NotFound; }
                         upper = text_len - 1;
                     }
-                    // Invariant: `end <= upper < text_len`.
                     loop {
                         let window = &text[end..=upper];
                         let found = match scan {
-                            FoldedScan::Sparse(SparseAsciiFastmap::One(b0)) => {
-                                memchr::memrchr(*b0, window)
-                            }
-                            FoldedScan::Sparse(SparseAsciiFastmap::Two(b0, b1)) => {
-                                memchr::memrchr2(*b0, *b1, window)
-                            }
-                            FoldedScan::Sparse(SparseAsciiFastmap::Three(b0, b1, b2)) => {
-                                memchr::memrchr3(*b0, *b1, *b2, window)
-                            }
-                            FoldedScan::Table(accept) => {
-                                window.iter().rposition(|&b| accept[b as usize])
-                            }
+                            FoldedScan::Sparse(SparseAsciiFastmap::One(b0)) => memchr::memrchr(*b0, window),
+                            FoldedScan::Sparse(SparseAsciiFastmap::Two(b0, b1)) => memchr::memrchr2(*b0, *b1, window),
+                            FoldedScan::Sparse(SparseAsciiFastmap::Three(b0, b1, b2)) => memchr::memrchr3(*b0, *b1, *b2, window),
+                            FoldedScan::Table(accept) => window.iter().rposition(|&b| accept[b as usize]),
                             FoldedScan::PerChar => unreachable!("excluded by the pattern above"),
                         };
-                        let Some(idx) = found else {
-                            break 'scan None;
-                        };
+                        let Some(idx) = found else { break 'scan HorizonSearch::NotFound; };
                         let cand = end + idx;
-                        // Backward candidates end at `start` (see below).
-                        if let Some(result) = try_candidate!(cand, start) {
-                            break 'scan Some((cand, result.1));
-                        }
-                        if cand == end {
-                            break 'scan None;
-                        }
+                        if let Some(result) = try_candidate!(cand, bwd_stop) { break 'scan HorizonSearch::Found(cand, result.1); }
+                        if cand == end { break 'scan HorizonSearch::NotFound; }
                         upper = cand - 1;
                     }
-                } else if let Some(table) = translate
-                    && pattern.target_multibyte
-                {
+                } else if let Some(table) = translate && pattern.target_multibyte {
                     for pos in (end..=start).rev() {
                         if pos < text_len {
-                            // As forward: the leading code of the translated
-                            // character (GNU `re_search_2`).
                             let byte = text[pos];
-                            let lead = if byte < 0x80 {
-                                ascii_translated_leading_code(table, byte)
-                            } else if (byte & 0xC0) == 0x80 {
-                                continue;
-                            } else {
-                                multibyte_translated_leading_code(table, text, pos).0
-                            };
-                            if !pattern.fastmap_translated[lead] {
-                                continue;
-                            }
+                            let lead = if byte < 0x80 { ascii_translated_leading_code(table, byte) }
+                            else if (byte & 0xC0) == 0x80 { continue; }
+                            else { multibyte_translated_leading_code(table, text, pos).0 };
+                            if !pattern.fastmap_translated[lead] { continue; }
                         }
-                        // Backward candidates end at `start` (see below).
-                        if let Some(result) = try_candidate!(pos, start) {
-                            break 'scan Some((pos, result.1));
-                        }
+                        if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
                     }
                 } else if let Some(table) = translate {
                     for pos in (end..=start).rev() {
-                        // Skip UTF-8 continuation bytes — only try at character boundaries.
-                        if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80
-                        {
-                            continue;
-                        }
-                        // GNU disables fastmap skipping for nullable patterns so zero-width
-                        // matches like `\\(?:...\\)\\=` are still considered at every point.
-                        if pos < text_len {
-                            let idx = table.translate_byte(text[pos]) as usize;
-                            if !pattern.fastmap[idx] {
-                                continue;
-                            }
-                        }
-                        // GNU `search.c:1195-1201` calls `re_search_2` for backward
-                        // searches with STOP set to the point where the search began.
-                        // That means a candidate may start before `start`, but it may
-                        // not extend past it.  This prevents a repeated backward search
-                        // from re-matching the same non-empty match that begins at
-                        // point but ends after it.
-                        if let Some(result) = try_candidate!(pos, start) {
-                            break 'scan Some((pos, result.1));
-                        }
+                        if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { continue; }
+                        if pos < text_len && !pattern.fastmap[table.translate_byte(text[pos]) as usize] { continue; }
+                        if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
                     }
                 } else {
                     for pos in (end..=start).rev() {
-                        if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80
-                        {
-                            continue;
-                        }
-                        if pos < text_len && !pattern.fastmap[text[pos] as usize] {
-                            continue;
-                        }
-                        if let Some(result) = try_candidate!(pos, start) {
-                            break 'scan Some((pos, result.1));
-                        }
+                        if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { continue; }
+                        if pos < text_len && !pattern.fastmap[text[pos] as usize] { continue; }
+                        if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
                     }
                 }
             } else {
                 for pos in (end..=start).rev() {
-                    // Skip UTF-8 continuation bytes — only try at character boundaries.
-                    if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 {
-                        continue;
-                    }
-                    // GNU `search.c:1195-1201` calls `re_search_2` for backward
-                    // searches with STOP set to the point where the search began.
-                    // That means a candidate may start before `start`, but it may
-                    // not extend past it.  This prevents a repeated backward search
-                    // from re-matching the same non-empty match that begins at
-                    // point but ends after it.
-                    if let Some(result) = try_candidate!(pos, start) {
-                        break 'scan Some((pos, result.1));
-                    }
+                    if pattern.target_multibyte && pos < text_len && (text[pos] & 0xC0) == 0x80 { continue; }
+                    if let Some(result) = try_candidate!(pos, bwd_stop) { break 'scan HorizonSearch::Found(pos, result.1); }
                 }
             }
         }
-
-        None
+        HorizonSearch::NotFound
     };
-    // A successful scan keeps its first miss local. Whole failed searches
-    // admit that miss for future searches; overflow returned above before
-    // reaching this epilogue, quit aborts are excluded, and zero-span
-    // attempts never marked it.
-    if dfa_cold_heat.is_isolated() && result.is_none() && !crate::host::quit_pending() {
-        drop(dfa::filter::DfaLease::after_cold_failure(
-            pattern,
-            syntax,
-            dfa_max_stop,
-            1,
-        ));
+    scratch.horizon = false;
+    if dfa_cold_heat.is_isolated() && matches!(result, HorizonSearch::NotFound) && !crate::host::quit_pending() {
+        drop(dfa::filter::DfaLease::after_cold_failure(pattern, syntax, dfa_max_stop, 1));
     }
     result
 }

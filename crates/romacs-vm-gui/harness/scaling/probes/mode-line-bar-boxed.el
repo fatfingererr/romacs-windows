@@ -1,28 +1,21 @@
 ;;; mode-line-bar-boxed.el --- scaling probe  -*- lexical-binding: t -*-
 
-;; The same bar with a box: the stretches of its box run with the
-;; characters, never a walk over the segments for each one.  N stays small
-;; enough to fit: a bar too full clips the pills.  The body refuses a run
-;; whose bar, at its widest after the last key, has lost the end marker,
-;; which follows every pill, so the pills are shown too.
+;; N pills with a boxed mode-line face and an end marker that must survive layout.
 (scaling-probe mode-line-bar-boxed :gui t :n 6 :steps 20
   :setup (progn
            (require 'romacs-mode-line)
            (romacs-mode-line-mode 1)
            (set-face-attribute 'mode-line nil :box '(:line-width 1 :color "#808080"))
-           (romacs-mode-line-define-segment bar-boxed-end "A probe's end marker." :format ("bar-end"))
-           (push 'bar-boxed-end romacs-mode-line-right)
-           (dotimes (i n)
-             (let ((face (intern (format "bar-boxed-face-%d" i))))
-               (make-face face)
-               (set-face-attribute face nil :background (format "#%02x3040" (% (* 5 i) 256))
-                                   :foreground (format "#e0%02xa0" (% (* 3 i) 256)))
-               (eval `(romacs-mode-line-define-segment ,(intern (format "bar-boxed-%d" i)) "A probe."
-                        :pill ,face :pill-text ,face
-                        :format (" " (:propertize "%*" romacs-icon ((?* . modified) (?- . saved))) " "))
-                     t))
-             (push (intern (format "bar-boxed-%d" i)) romacs-mode-line-right))
-           (romacs-mode-line-rebuild)
+           (let ((extra (list "bar-end")))
+             (dotimes (i n)
+               (let ((face (intern (format "bar-boxed-face-%d" i)))
+                     (var (intern (format "bar-boxed-val-%d" i))))
+                 (make-face face)
+                 (set-face-attribute face nil :background (format "#%02x3040" (% (* 5 i) 256))
+                                     :foreground (format "#e0%02xa0" (% (* 3 i) 256)))
+                 (set var " * ")
+                 (push `(,(intern (format "bar-boxed-%d" i)) :var ,var :pill ,face :pill-text ,face) extra)))
+             (setopt romacs-status-bar-segments (append romacs-status-bar-segments extra)))
            (let ((buffer (scaling--lines-buffer "scaling-bar-boxed" 50)))
              (switch-to-buffer buffer)
              buffer))

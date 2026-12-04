@@ -486,11 +486,9 @@ pub(super) fn property_string(vm: &mut Vm, roots: &[usize]) -> Built {
         if let Object::String(s) | Object::RawString(s) = vm.object(value).map_err(plain)? {
             string.properties = s.properties.clone();
         }
-        string.properties.clear(range.clone());
-        // Reverse insertion preserves the plist's printed key order.
-        for (key, val) in pairs.into_iter().rev() {
-            string.properties.put(range.clone(), key, val);
-        }
+        let uninterned = pairs.iter().any(|(k, _)| vm.is_uninterned_key(*k));
+        let store_pairs: Vec<_> = pairs.into_iter().map(|(k, v)| (crate::store_val::store_key(k), vm.intern_store_val(v), romacs_store::Typed::None)).collect();
+        string.properties.set_props(string.bytes().len(), range.start.0..range.end.0, romacs_store::PropSet::from_pairs(&store_pairs), uninterned);
         *vm.objects.entry_mut(value.index(0).map_err(plain)? - 1) = if string.is_utf8() {
             Object::String(Box::new(string))
         } else {

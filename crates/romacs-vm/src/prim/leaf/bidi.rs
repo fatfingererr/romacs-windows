@@ -1,7 +1,7 @@
-//! xdisp.c Fcurrent_bidi_paragraph_direction over crate::bidi's search.
+//! xdisp.c Fcurrent_bidi_paragraph_direction over romacs_core::bidi's search.
 use super::*;
-use crate::bidi::{self, Direction, Re};
 use crate::data::Object;
+use romacs_core::bidi::{self, Direction, Re};
 
 impl Leaf<'_> {
     /// `current-bidi-paragraph-direction': BUFFER's (default the current
@@ -13,7 +13,7 @@ impl Leaf<'_> {
         if !matches!(self.vm.object_if(buffer), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
             return Err(Fault::Wrong("bufferp", buffer));
         }
-        let slot = self.vm.buffer_slot;
+        let slot = self.vm.known_captured(crate::known::Known::CurrentBuffer);
         let saved = self.vm.var(slot);
         self.vm.set_var(slot, buffer);
         let answer = self.paragraph_direction_here(buffer);

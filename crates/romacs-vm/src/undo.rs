@@ -567,9 +567,9 @@ impl Vm {
         let object = match &self.objects[buffer] {
             Object::Buffer(b) => {
                 let (a, z) = (b.byte_of_char(CharOffset(from))?, b.byte_of_char(CharOffset(to))?);
-                data::string_object(b.lisp_string(a..z, &self.store_pool)?)
+                data::string_object(b.lisp_string(a..z)?)
             }
-            Object::ByteBuffer(b) => b.text_object(ByteOffset(from)..ByteOffset(to), &self.store_pool),
+            Object::ByteBuffer(b) => b.text_object(ByteOffset(from)..ByteOffset(to)),
             _ => return Err("buffer required".into()),
         };
         let text = self.allocate_object(object);

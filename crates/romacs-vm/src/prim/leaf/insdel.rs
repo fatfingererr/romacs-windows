@@ -31,8 +31,9 @@ impl Leaf<'_> {
     pub(crate) fn release_hold(&mut self) -> std::result::Result<(), Fault> {
         // HOST(dynamic:saved): reads the innermost binding to release a hold, not a saved value
         let Some(&(slot, payload, owner, _)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
-        debug_assert_eq!(slot, self.vm.hold_slot, "the innermost binding is the hold");
-        if slot != self.vm.hold_slot { return Ok(()); }
+        let hold = self.vm.known_captured(crate::known::Known::ChangeHold);
+        debug_assert_eq!(slot, hold, "the innermost binding is the hold");
+        if slot != hold { return Ok(()); }
         // HOST(dynamic:saved): pops the hold read above; its release frees an anchor, no saved value
         self.vm.mutator.dynamic.pop();
         self.vm.release_hold(payload, owner).map_err(Fault::Error)
@@ -132,9 +133,9 @@ impl Leaf<'_> {
     pub(crate) fn takes_prepared(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.takes_prepared()
     }
-    pub(crate) fn insert_prepared(&mut self, text: &[u8], layers: Vec<(crate::properties::Key, crate::properties::Runs)>, before: bool)
+    pub(crate) fn insert_prepared(&mut self, text: &[u8], runs: Vec<(usize, Vec<(crate::properties::Key, Value)>)>, before: bool)
         -> std::result::Result<i64, Fault> {
-        self.vm.insert_prepared(text, layers, before)
+        self.vm.insert_prepared(text, runs, before)
     }
     pub(crate) fn delete_change(&mut self, from: i64, to: i64, extract: bool) -> std::result::Result<Value, Fault> {
         self.vm.delete_change(from, to, extract)

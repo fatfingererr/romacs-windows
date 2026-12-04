@@ -250,6 +250,7 @@ pub(crate) struct PrimDesc {
 /// otherwise see `prim`'s private fields): a leaf body cannot name `Vm`, so it
 /// cannot call `collect`, `execute` or `load`. Proven by compile-fail probe.
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
+pub(crate) use leaf::inotify::{Record as InotifyRecord, records as inotify_records};
 pub(crate) use leaf::agent_log::AgentLogs;
 mod leaf {
     use super::super::*;
@@ -346,7 +347,7 @@ mod leaf {
         // False for an octet vector whose bytes have no stored ASCII flag.
         pub(crate) ascii: bool,
         pub(crate) utf8: bool,
-        pub(crate) properties: Option<&'a crate::properties::Properties>,
+        pub(crate) properties: Option<&'a data::StringProperties>,
     }
 
     impl<'a> Leaf<'a> {
@@ -729,7 +730,8 @@ mod leaf {
             };
             if let Some(properties) = properties.filter(|p| !p.is_empty()) {
                 let mut string = data::LispString::from_bytes(bytes, multibyte);
-                string.properties = properties;
+                let len = string.bytes().len();
+                string.properties = properties.into_for_len(len);
                 let string = Box::new(string);
                 let object = if string.is_utf8() { data::Object::String(string) }
                     else { data::Object::RawString(string) };
@@ -840,11 +842,9 @@ mod leaf {
         /// syntax properties as GNU's string case conversion does.
         pub(crate) fn casing_word_flags(&mut self, codes: &[u32], defaults: &[u8]) -> std::result::Result<Vec<bool>, Fault> {
             use romacs_regex::SyntaxClass;
-            let slot = self.vm.case_symbols_slot;
-            let symbols = if slot != usize::MAX {
-                let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
-                value != Value::NIL && value != Value::UNBOUND
-            } else { false };
+            let slot = self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords);
+            let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
+            let symbols = value != Value::NIL && value != Value::UNBOUND;
             let i = self.vm.buffer_index().map_err(Fault::Error)?;
             let table = match &self.vm.objects[i] {
                 data::Object::Buffer(b) => b.syntax_table,
@@ -966,8 +966,6 @@ mod leaf {
         pub fn concat_ascii_joined<const POLL: bool>(&mut self, args: &[Value], separator: Option<Value>)
             -> std::result::Result<Option<Value>, Fault> {
             use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
-            use crate::coordinates::ByteOffset;
-            use crate::properties::Properties;
             let part = |value| self.concat_part(value).filter(|part| part.ascii)
                 .map(|part| (part.bytes, part.properties));
             let separator = match separator {
@@ -987,9 +985,9 @@ mod leaf {
                 size = size.saturating_add(text.len());
             }
             let mut bytes = data::StrBytes::with_capacity(size);
-            let mut properties = Properties::new();
-            let mut append = |(text, props): (&[u8], Option<&Properties>)| {
-                if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_string(ByteOffset(bytes.len()), props); }
+            let mut properties = data::StringProperties::default();
+            let mut append = |(text, props): (&[u8], Option<&data::StringProperties>)| {
+                if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_at(bytes.len(), props); }
                 if POLL && text.len() > KERNEL_CHUNK {
                     for (index, chunk) in text.chunks(KERNEL_CHUNK).enumerate() {
                         if index != 0 && self.vm.own_stop_due() { return false; }
@@ -1010,7 +1008,8 @@ mod leaf {
                 }
             }
             let mut string = data::LispString::from_ascii(bytes, false);
-            string.properties.set(properties);
+            let len = string.bytes().len();
+            string.properties = properties.into_for_len(len);
             Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
@@ -1102,7 +1101,7 @@ mod leaf {
                             crate::lstring::char_string(code, &mut encoded)
                         } else { 1 };
                         if old_width != new_width {
-                            properties.resize_character(crate::coordinates::ByteOffset(byte)..crate::coordinates::ByteOffset(byte + old_width), new_width);
+                            properties.resize_character(byte..byte + old_width, new_width);
                         }
                         byte += new_width;
                     }
@@ -1149,9 +1148,11 @@ mod leaf {
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
             }
-            let all = coordinates::ByteOffset(0)..coordinates::ByteOffset(copy.bytes().len());
-            for (key, value) in properties {
-                copy.properties.put(all.clone(), *key, *value);
+            let len = copy.bytes().len();
+            if len > 0 && !properties.is_empty() {
+                let uninterned = properties.iter().any(|(k, _)| self.vm.is_uninterned_key(*k));
+                let pairs: Vec<_> = properties.iter().map(|&(k, v)| (crate::store_val::store_key(k), self.vm.intern_store_val(v), romacs_store::Typed::None)).collect();
+                copy.properties.put_pairs(len, 0..len, &pairs, uninterned);
             }
             let object = self.vm.string_object(copy);
             Ok(self.vm.allocate_object(object))
@@ -1161,8 +1162,9 @@ mod leaf {
         pub fn faced_text(&mut self, text: String, runs: &[(std::ops::Range<usize>, Value)]) -> Value {
             let multibyte = !text.is_ascii();
             let mut string = data::LispString::from_bytes(text.into_bytes(), multibyte);
+            let len = string.bytes().len();
             for (range, face) in runs {
-                string.properties.put(coordinates::ByteOffset(range.start)..coordinates::ByteOffset(range.end), crate::properties::Key::FACE, *face);
+                string.properties.put_value(len, range.clone(), crate::properties::Key::FACE, *face, false, &mut self.vm.store_pool);
             }
             let object = self.vm.string_object(string);
             self.vm.allocate_object(object)
@@ -1700,7 +1702,7 @@ mod leaf {
         /// Leaf allocation cannot compact, so RAW stays valid until returned.
         pub fn symbol_definition(&mut self, v: Value) -> std::result::Result<Value, Fault> {
             let raw = self.symbol_function(v)?;
-            if self.cell_slot(v)?.is_some_and(|slot| self.vm.macros.contains(&slot)) {
+            if self.cell_slot(v)?.is_some_and(|slot| self.vm.is_macro(slot)) {
                 let tag = self.intern("macro");
                 Ok(self.cons(tag, raw))
             } else {
@@ -1922,11 +1924,10 @@ mod leaf {
         /// `stringp`: exactly where `kind` answers String or Bytes (a unibyte
         /// string with octets above 127 is `Bytes`), by `kind`'s own arms.
         pub fn is_string(&self, v: Value) -> bool {
-            match self.vm.object_if(v) {
-                Some(data::Object::String(_) | data::Object::RawString(_) | data::Object::Bytes(_)) => true,
-                Some(_) => false,
-                None => Vm::image_string(v),
-            }
+            matches!(
+                self.vm.object_if(v),
+                Some(data::Object::String(_) | data::Object::RawString(_) | data::Object::Bytes(_))
+            )
         }
         pub fn kind(&self, v: Value) -> Kind {
             if v == Value::NIL || v == Value::TRUE {
@@ -1987,7 +1988,6 @@ mod leaf {
                     crate::treesit::Object::Query(_) => Kind::TreesitQuery,
                     crate::treesit::Object::Task(_) => Kind::Invalid,
                 },
-                None if Vm::image_string(v) => Kind::String,
                 None => Kind::Invalid,
             }
         }
@@ -2219,12 +2219,10 @@ mod leaf {
             let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
-        /// The current buffer's text from character position START to END as
-        /// one run of bytes in GNU's internal form, and whether the buffer is
-        /// multibyte, for a scan (prims/scanner.rs). None when the positions
-        /// are not in order within the accessible text.
-        pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&[u8], bool) -> R) -> std::result::Result<Option<R>, Fault> {
-            self.vm.with_region_bytes(start, end, scan).map_err(Fault::Error)
+        /// Stream the current buffer's text from character position START to
+        /// END as store chunks, without materializing a contiguous copy.
+        pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, std::ops::Range<usize>, bool) -> R) -> std::result::Result<Option<R>, Fault> {
+            self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
         }
     }
     // Buffer text for prims/fileio.rs (src/prim/leaf/fileio.rs). A child
@@ -2235,6 +2233,7 @@ mod leaf {
     mod where_is;
     mod category;
     mod fileio;
+    pub(crate) use fileio::{metadata_modtime, visited_modtime_matches};
     mod filelock;
     mod file_attributes;
     mod accounts;
@@ -2312,6 +2311,7 @@ mod leaf {
     mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
+    pub(crate) mod file_watch;
     pub(crate) mod agent_log;
     mod process;
     mod process_output;

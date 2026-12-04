@@ -9,11 +9,11 @@
 use unicode_bidi::{BidiClass, bidi_class};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Direction { LeftToRight, RightToLeft }
+pub enum Direction { LeftToRight, RightToLeft }
 
 /// The regexps GNU matches with fast_looking_at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Re {
+pub enum Re {
     /// `bidi-paragraph-start-re', else "^\\(\f\\|[ \t]*\\)$".
     Start,
     /// `bidi-paragraph-separate-re', else "^[ \t\f]*$".
@@ -23,35 +23,67 @@ pub(crate) enum Re {
 }
 
 /// The default regexps, GNU bidi.c bidi_initialize.
-pub(crate) const START_RE: &str = "^\\(\x0c\\|[ \t]*\\)$";
-pub(crate) const SEPARATE_RE: &str = "^[ \t\x0c]*$";
-pub(crate) const TRAILING_BLANK_RE: &str = "[\x0c\t ]*\n";
+pub const START_RE: &str = "^\\(\x0c\\|[ \t]*\\)$";
+pub const SEPARATE_RE: &str = "^[ \t\x0c]*$";
+pub const TRAILING_BLANK_RE: &str = "[\x0c\t ]*\n";
 
 /// The length of the match of RE at a byte of the text, if it matches.
-pub(crate) type Looking<'a> = dyn FnMut(Re, usize) -> Option<usize> + 'a;
+pub type Looking<'a> = dyn FnMut(Re, usize) -> Option<usize> + 'a;
 
 const MAX_PARAGRAPH_SEARCH: usize = 7500;
 const MAX_STRONG_CHAR_SEARCH: usize = 100_000;
 
+/// Read-only text view for `paragraph_direction`: implemented for `&str` and
+/// for chunked store buffers without materializing the buffer text.
+pub trait BidiText {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn byte_at(&self, at: usize) -> Option<u8>;
+    fn floor_boundary(&self, at: usize) -> usize;
+    fn char_at(&self, pos: usize) -> Option<(char, usize)>;
+    fn previous(&self, pos: usize) -> usize;
+    fn line_start(&self, pos: usize) -> usize;
+    fn chars_in(&self, start: usize, end: usize) -> usize;
+}
+
+impl BidiText for str {
+    fn len(&self) -> usize { str::len(self) }
+    fn byte_at(&self, at: usize) -> Option<u8> { self.as_bytes().get(at).copied() }
+    fn floor_boundary(&self, mut at: usize) -> usize {
+        at = at.min(self.len());
+        while at > 0 && !self.is_char_boundary(at) { at -= 1; }
+        at
+    }
+    fn char_at(&self, pos: usize) -> Option<(char, usize)> {
+        self[pos.min(self.len())..].chars().next().map(|c| (c, c.len_utf8()))
+    }
+    fn previous(&self, pos: usize) -> usize {
+        self[..pos].char_indices().next_back().map_or(0, |(at, _)| at)
+    }
+    fn line_start(&self, pos: usize) -> usize {
+        self[..pos].rfind('\n').map_or(0, |at| at + 1)
+    }
+    fn chars_in(&self, start: usize, end: usize) -> usize {
+        self[start..end].chars().count()
+    }
+}
+
 /// The direction of the paragraph at, or before, POINT (a byte of TEXT,
 /// the accessible text): Fcurrent_bidi_paragraph_direction's search from
 /// the previous non-blank line, bidi_paragraph_init with NO_DEFAULT_P.
-pub(crate) fn paragraph_direction(text: &str, point: usize, looks: &mut Looking) -> Direction {
-    let bytes = text.as_bytes();
+pub fn paragraph_direction<T: BidiText + ?Sized>(text: &T, point: usize, looks: &mut Looking) -> Direction {
     let zv = text.len();
     let mut pos = point.min(zv);
-    if pos >= zv && pos > 0 { pos = previous(text, pos); }
+    if pos >= zv && pos > 0 { pos = text.previous(pos); }
     if looks(Re::TrailingBlank, pos).is_some_and(|n| n > 0) {
-        while pos < zv && matches!(bytes[pos], b'\n' | b' ' | b'\t' | 0x0c) {
+        while pos < zv && matches!(text.byte_at(pos), Some(b'\n' | b' ' | b'\t' | 0x0c)) {
             if pos == 0 { break; }
             pos -= 1;
         }
-        while !text.is_char_boundary(pos) { pos -= 1; }
+        pos = text.floor_boundary(pos);
     }
-    // An empty buffer.
     if zv == 0 { return Direction::LeftToRight; }
-    // On a newline, where the next paragraph might start.
-    if pos > 0 && bytes[pos] == b'\n' { pos += 1; }
+    if pos > 0 && text.byte_at(pos) == Some(b'\n') { pos += 1; }
     let mut start = paragraph_start(text, pos, looks);
     loop {
         match first_strong(text, start, looks) {
@@ -60,10 +92,9 @@ pub(crate) fn paragraph_direction(text: &str, point: usize, looks: &mut Looking)
             _ if start == 0 => return Direction::LeftToRight,
             _ => {}
         }
-        // The previous paragraph's start.
         let (mut previous_start, mut at) = (start, start);
         while at > 0 && previous_start >= start {
-            at = previous(text, at);
+            at = text.previous(at);
             previous_start = paragraph_start(text, at, looks);
         }
         start = previous_start;
@@ -72,13 +103,13 @@ pub(crate) fn paragraph_direction(text: &str, point: usize, looks: &mut Looking)
 
 /// bidi_find_paragraph_start: back over lines from POS until
 /// `bidi-paragraph-start-re' matches at one's start, else the beginning.
-fn paragraph_start(text: &str, mut pos: usize, looks: &mut Looking) -> usize {
+fn paragraph_start<T: BidiText + ?Sized>(text: &T, mut pos: usize, looks: &mut Looking) -> usize {
     let mut searched = 0;
     while pos > 0 {
         searched += 1;
         if searched > MAX_PARAGRAPH_SEARCH { return 0; }
         if looks(Re::Start, pos).is_some() { break; }
-        pos = line_start(text, previous(text, pos));
+        pos = text.line_start(text.previous(pos));
     }
     if searched >= MAX_PARAGRAPH_SEARCH { 0 } else { pos }
 }
@@ -86,14 +117,14 @@ fn paragraph_start(text: &str, mut pos: usize, looks: &mut Looking) -> usize {
 /// find_first_strong_char from POS: the class of the first strong
 /// character, past isolates, or the neutral it stopped at (the end of the
 /// paragraph or of the text, or a search too long).
-fn first_strong(text: &str, pos: usize, looks: &mut Looking) -> BidiClass {
+fn first_strong<T: BidiText + ?Sized>(text: &T, pos: usize, looks: &mut Looking) -> BidiClass {
     let (mut class, mut pos) = fetch_skipping_isolates(text, pos);
     let mut examined = 1;
     while !matches!(class, BidiClass::L | BidiClass::R | BidiClass::AL) && examined < MAX_STRONG_CHAR_SEARCH {
         if pos >= text.len() { return BidiClass::B; }
         if class == BidiClass::B && at_paragraph_end(pos, looks) { break; }
         let (next_class, next) = fetch_skipping_isolates(text, pos);
-        examined += text[pos..next].chars().count();
+        examined += text.chars_in(pos, next);
         (class, pos) = (next_class, next);
     }
     class
@@ -109,7 +140,7 @@ fn at_paragraph_end(pos: usize, looks: &mut Looking) -> bool {
 /// after an isolate initiator, of the one that closes it or ends its
 /// paragraph; and the byte after it. The end of the text is a paragraph
 /// separator.
-fn fetch_skipping_isolates(text: &str, pos: usize) -> (BidiClass, usize) {
+fn fetch_skipping_isolates<T: BidiText + ?Sized>(text: &T, pos: usize) -> (BidiClass, usize) {
     let (mut class, mut next) = fetch(text, pos);
     if matches!(class, BidiClass::LRI | BidiClass::RLI | BidiClass::FSI) {
         let mut level = 1;
@@ -125,20 +156,11 @@ fn fetch_skipping_isolates(text: &str, pos: usize) -> (BidiClass, usize) {
     (class, next)
 }
 
-fn fetch(text: &str, pos: usize) -> (BidiClass, usize) {
-    match text[pos.min(text.len())..].chars().next() {
-        Some(c) => (bidi_class(c), pos + c.len_utf8()),
+fn fetch<T: BidiText + ?Sized>(text: &T, pos: usize) -> (BidiClass, usize) {
+    match text.char_at(pos) {
+        Some((c, w)) => (bidi_class(c), pos + w),
         None => (BidiClass::B, pos),
     }
-}
-
-fn previous(text: &str, pos: usize) -> usize {
-    text[..pos].char_indices().next_back().map_or(0, |(at, _)| at)
-}
-
-/// The start of the line holding the character at POS.
-fn line_start(text: &str, pos: usize) -> usize {
-    text[..pos].rfind('\n').map_or(0, |at| at + 1)
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
 //! Source-addressed IR. Function IDs are stable; their constants remain GC roots.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
-mod persistent;
 mod prepared;
 #[cfg(test)]
 mod cache_tests;
@@ -30,6 +28,7 @@ struct Entry {
 /// A `(lambda ...)' list's compiled closure (`Vm::lambda_list_closure'):
 /// the list as it was compiled (`lambda_snapshot'), and the world epoch it
 /// was compiled in.
+#[derive(romacs_snapshot::Snapshot)]
 pub(super) struct LambdaList {
     snapshot: Vec<LambdaNode>,
     closure: Value,
@@ -40,26 +39,11 @@ pub(super) struct LambdaList {
 /// elements. Children are held by identity, so replacing one, even with an
 /// `equal' copy, is a change, as it is for GNU's interpreter, which
 /// evaluates `(quote X)' to that X.
+#[derive(romacs_snapshot::Snapshot)]
 enum LambdaNode {
     Cons(Value, Value, Value),
     Text(Value, Vec<u8>, bool),
     Vector(Value, Vec<Value>),
-}
-// SAFETY: at rest in a world image (`world_quiescent' requires the map
-// empty); a moving collection rewrites its Values (`LambdaList::visit_values`).
-unsafe impl romacs_snapshot::SnapshotSafe for LambdaList {}
-// An image holds none (`world_quiescent`): nothing to walk.
-impl romacs_snapshot::Schema for LambdaList {
-    fn walk(&self, _: &mut romacs_snapshot::Walk<'_>) {}
-    fn any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-    fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
-    /// Only at rest, never copied (`Vm::lambda_lists`): a compiled closure
-    /// is this process's cache, which a copy starts without.
-    fn copy(&self, _: &mut romacs_snapshot::Copier) -> Self {
-        unreachable!("lambda lists are at rest: a copy holds none")
-    }
 }
 impl LambdaList {
     /// Each Value the entry holds, to VISIT: its closure and every object
@@ -84,7 +68,6 @@ const LAMBDA_WALK_LIMIT: usize = 4096;
 pub(super) struct SourceCache {
     entries: NameMap<String, Entry>,
     stats: SourceCacheStats,
-    store: Option<PathBuf>,
     prepared: Vec<prepared::Prepared>,
     last_guard: Option<Entry>,
 }
@@ -109,19 +92,6 @@ impl Vm {
         match p {
             Primitive::CacheClear => {
                 self.clear_source_cache();
-                if let Some(store) = &self.source_cache.store {
-                    for file in crate::host::read_dir(store).map_err(|e| e.to_string())? {
-                        let file = file.map_err(|e| e.to_string())?;
-                        if file
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|s| s.starts_with("source-") && s.len() == 71)
-                        {
-                            let removed = crate::host::remove_file(file.path());
-                            removed.map_err(|e| e.to_string())?;
-                        }
-                    }
-                }
                 Ok(Value::NIL)
             }
             Primitive::CacheStats => {
@@ -170,14 +140,9 @@ impl Vm {
         roots.extend(self.source_cache.entries.values().map(|e| e.function));
         roots.extend(self.source_cache.prepared.iter().map(|p| p.function));
     }
-    pub fn set_source_cache_store(&mut self, path: PathBuf) -> Result<()> {
-        crate::host::create_dir_all(&path).map_err(|e| e.to_string())?;
-        self.source_cache.store = Some(path);
-        Ok(())
-    }
     fn cache_valid(&self, e: &Entry) -> bool {
         e.macros.iter().all(|(s, v, stamp)| {
-            self.macros.contains(s)
+            self.is_macro(*s)
                 && self.slots[*s].version == *v
                 && self.macro_stamp(*s).as_ref() == Some(stamp)
         }) && e
@@ -250,7 +215,7 @@ impl Vm {
                 .map(|&id| &self.functions[id])
                 .flat_map(|f| &f.code)
                 .filter_map(|op| {
-                    if let Op::Direct(_, s, _, _, _) = *op {
+                    if let Op::Direct(_, s, _, _) = *op {
                         Some((s, self.call_is_macro(s)))
                     } else {
                         None
@@ -389,7 +354,7 @@ impl Vm {
             return Ok(None);
         }
         // NUL never starts source text, so datum keys stay apart from it.
-        let source = format!("\0datum\0{}", persistent::form_stamp(std::slice::from_ref(form)));
+        let source = format!("\0datum\0{}", form_stamp(std::slice::from_ref(form)));
         if let Some(f) = self.cached_submission(&source) {
             return Ok(Some(f));
         }
@@ -416,9 +381,6 @@ impl Vm {
             return Ok(f);
         }
         let k = key(source);
-        if let Some(f) = self.load_source_ir(&k, form)? {
-            return Ok(f);
-        }
         // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (function, compiled, e) = self.compile_guarded(form)?;
         self.source_cache.last_guard = Some(e.clone());
@@ -441,34 +403,6 @@ impl Vm {
                 .iter()
                 .all(|(s, _, stamp)| !stamp.is_empty() && self.constant_macro(*s))
         {
-            // Form::Object owns a root in this VM, even when optimization
-            // removed its Op::Const. Never recompile such input in `portable`.
-            if self.source_cache.store.is_some() && e.macros.is_empty() && !contains_local_object(form) {
-                // Reproduce this compilation's declarations kind for kind: a
-                // file-local special must not become a global one.
-                let mut portable = Vm::new();
-                for (name, kind) in &e.specials {
-                    match kind {
-                        SpecialKind::Global => portable.declare_special_raw(name, Value::NIL),
-                        SpecialKind::FileLocal => {
-                            portable.mutator.file_specials.insert(name.clone());
-                        }
-                        SpecialKind::Lexical => {}
-                    }
-                }
-                portable.mutator.seed_file_specials = true;
-                portable.mutator.file_level_request = file_level;
-                // REENTRY(compile, held): an open compiler builder holds collection
-                let function = portable.compile(form)?;
-                portable.source_cache.store = self.source_cache.store.clone();
-                let disk_entry = Entry {
-                    function,
-                    macros: vec![],
-                    specials: e.specials.clone(),
-                    calls: vec![],
-                };
-                portable.save_source_ir(&k, 0, 0, &disk_entry)?;
-            }
             self.trim_source_cache();
             self.source_cache.entries.insert(k, e);
         }
@@ -503,7 +437,7 @@ impl Vm {
             })
             .collect::<Result<Vec<_>>>()
             .ok()?;
-        Some(persistent::form_stamp(&forms))
+        Some(form_stamp(&forms))
     }
     fn constant_macro(&self, slot: usize) -> bool {
         if !self.generated_slots.is_empty() {
@@ -639,8 +573,11 @@ impl Vm {
         // `autoload_do_load (def, sym, Qmacro)' loads that symbol's file if
         // its cell is a macro autoload; a function's autoload is left alone
         // and the form compiles as a call.
+        if self.macros_inhibited {
+            return Ok(None);
+        }
         let slot = self.macro_alias_end(head);
-        if !self.macros.contains(&slot) && self.autoload_macro(self.slots[slot].function) {
+        if !self.is_macro(slot) && self.autoload_macro(self.slots[slot].function) {
             let fundef = self.slots[slot].function;
             let symbol = Value::reference(slot + 1, 7);
             let macro_only = self.intern("macro");
@@ -659,7 +596,7 @@ impl Vm {
         // The load may have made the symbol an alias (eval.c:1326-1332 uses
         // the definition autoload_do_load returns, the end of that chain).
         let slot = self.macro_alias_end(head);
-        if !self.macros.contains(&slot) {
+        if !self.is_macro(slot) {
             return Ok(None);
         }
         // An alias head counts as an expansion of its own (VM2's former
@@ -722,7 +659,7 @@ impl Vm {
     /// alias in between, becomes a macro.
     fn call_is_macro(&self, slot: usize) -> bool {
         let end = self.macro_alias_end(slot);
-        self.macros.contains(&end) || self.autoload_macro(self.slots[end].function)
+        self.is_macro(end) || (!self.macros_inhibited && self.autoload_macro(self.slots[end].function))
     }
     /// The last symbol of SLOT's alias chain: GNU Fmacroexpand's `sym' after
     /// its `while (SYMBOLP (def))' walk. A cycle stops where it closes.
@@ -738,7 +675,7 @@ impl Vm {
     /// macro, or a cell that holds no symbol.
     fn alias_step(&self, slot: usize) -> Option<usize> {
         let f = self.slots[slot].function;
-        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.macros.contains(&slot);
+        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.is_macro(slot);
         (!ends).then(|| f.payload() as usize - 1)
     }
     /// Record an expansion through HEAD's cell, just resolved to END: every
@@ -774,14 +711,21 @@ fn contains_identity(form: &Form) -> bool {
         _ => false,
     }
 }
-fn contains_local_object(form: &Form) -> bool {
-    match form {
-        Form::Object(_) => true,
-        Form::List(items) | Form::Vector(items) => items.iter().any(contains_local_object),
-        Form::Dotted(items, tail) => {
-            items.iter().any(contains_local_object) || contains_local_object(tail)
-        }
-        _ => false,
+fn form_stamp(forms: &[Form]) -> String {
+    serde_json::Value::Array(forms.iter().map(form_json).collect()).to_string()
+}
+fn form_json(f: &Form) -> serde_json::Value {
+    use serde_json::{Value as J, json};
+    match f {
+        Form::Generated(_) | Form::Object(_) => J::Null,
+        Form::Int(n) => json!(["i", n]),
+        Form::Float(n) => json!(["f", n.to_bits()]),
+        Form::Sym(s) => json!(["s", s]),
+        Form::String(s) => json!(["t", s]),
+        Form::Bytes(bytes) => json!(["b", bytes]),
+        Form::List(a) => json!(["l", a.iter().map(form_json).collect::<Vec<_>>()]),
+        Form::Vector(a) => json!(["v", a.iter().map(form_json).collect::<Vec<_>>()]),
+        Form::Dotted(a, t) => json!(["d", a.iter().map(form_json).collect::<Vec<_>>(), form_json(t)]),
     }
 }
 fn collect_symbols(f: &Form, out: &mut NameSet<String>) {

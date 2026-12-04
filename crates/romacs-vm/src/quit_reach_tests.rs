@@ -688,14 +688,22 @@ fn a_native_sort_in_runs_is_stable_and_ordered() {
 /// returns keep off its fast path.
 #[test]
 fn coding_conversion_quits_between_chunks() {
-    // `undecided', which the runtime defines itself: the bare VM loads no
-    // coding systems of GNU's Lisp.
-    let setup = "(progn (encode-coding-string \"é\" 'undecided) (decode-coding-string \"a\" 'undecided) \
-                 (setq s (make-string 50000 ?é)) (setq crlf (string-to-unibyte (make-string 50000 ?\\r))))";
+    // `undecided', which the runtime defines itself, plus `utf-8-auto' over
+    // a large BOM-less UTF-8 input hitting the detector and UTF-8 fast path.
+    let setup = "(progn
+                   (define-coding-system-internal 'utf-8 ?U 'utf-8 nil t nil nil nil nil 0 nil nil nil nil)
+                   (define-coding-system-internal 'utf-8-with-signature ?U 'utf-8 nil t nil nil nil nil 0 nil nil nil t)
+                   (define-coding-system-internal 'utf-8-auto ?U 'utf-8 nil t nil nil nil nil 0 nil nil nil '(utf-8-with-signature . utf-8))
+                   (encode-coding-string \"é\" 'undecided) (decode-coding-string \"a\" 'undecided)
+                   (setq s (make-string 50000 ?é))
+                   (setq crlf (string-to-unibyte (make-string 50000 ?\\r)))
+                   (setq utf8-bytes (encode-coding-string s 'utf-8)))";
     reaches("encode-coding-string", setup, "(list s 'undecided)", "t");
     reaches("decode-coding-string", setup, "(list crlf 'undecided)", "t");
     // call-process's output, decoded before it is inserted.
     reaches("romacs--decode-output", setup, "(list crlf 'undecided)", "t");
+    reaches("decode-coding-string", setup, "(list utf8-bytes 'utf-8-auto)", "t");
+    reaches("romacs--decode-output", setup, "(list utf8-bytes 'utf-8-auto)", "t");
 }
 
 #[test]

@@ -183,7 +183,7 @@ impl Vm {
         }
         let Some(key) = key else { return Ok(()) };
         let len = text.len_bytes();
-        if text.prop_remove(0..len, &[key]) {
+        if text.prop_remove(0..len, &[crate::store_val::store_key(key)]) {
             text.state.record_change(false);
             text.state.modification.keep_unmodified();
             self.display_state.version += 1;

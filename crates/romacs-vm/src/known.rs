@@ -333,6 +333,26 @@ known! {
     FuncallInteractively = "funcall-interactively",
     InhibitMouseEventCheck = "inhibit-mouse-event-check",
     BufferReadOnly = "buffer-read-only",
+    // What the status bar reads (status_bar.rs, status_bar_render.rs).
+    SizeIndicationMode = "size-indication-mode",
+    RomacsModeLineFormat = "romacs-mode-line-format",
+    RomacsMinibufSelectedWindow = "romacs--minibuf-selected-window",
+    RomacsStatusBarSegments = "romacs-status-bar-segments",
+    RomacsStatusBarSpecEpoch = "romacs-status-bar--spec-epoch",
+    RomacsStatusBarIconEpoch = "romacs-status-bar--icon-epoch",
+    RomacsStatusBarIcons = "romacs-status-bar--icons",
+    RomacsStatusBarModeIcon = "romacs-status-bar--mode-icon",
+    RomacsStatusBarNameWidth = "romacs-status-bar-name-width",
+    RomacsStatusBarGnuModes = "romacs-status-bar--gnu-modes",
+    RomacsStatusBarGnuMisc = "romacs-status-bar--gnu-misc",
+    LexicalBinding = "lexical-binding",
+    ModeName = "mode-name",
+    VcMode = "vc-mode",
+    ModeLineProcess = "mode-line-process",
+    GlobalModeString = "global-mode-string",
+    ModeLineMiscInfo = "mode-line-misc-info",
+    ModeLineModes = "mode-line-modes",
+    ModeLineBufferIdentificationKeymap = "mode-line-buffer-identification-keymap",
     // What the timer pass reads (prims/timer.rs).
     TimerList = "timer-list",
     TimerIdleList = "timer-idle-list",
@@ -493,6 +513,18 @@ known! {
     KmacroKeyboardQuit = "kmacro-keyboard-quit",
     CompletionInRegionMode = "completion-in-region-mode",
     DebugOnQuit = "debug-on-quit",
+    // Startup-captured core slots (previously ad-hoc `*_slot` fields on `Vm`).
+    CurrentBuffer = "#:vm2-current-buffer",
+    ChangeHold = crate::change_hold::HOLD,
+    EnableMultibyteCharacters = "enable-multibyte-characters",
+    MostPositiveFixnum = "most-positive-fixnum",
+    MostNegativeFixnum = "most-negative-fixnum",
+    CharPropertyAliasAlist = "char-property-alias-alist",
+    DefaultTextProperties = "default-text-properties",
+    CaseSymbolsAsWords = "case-symbols-as-words",
+    PermanentLocal = "permanent-local",
+    PermanentLocalHook = "permanent-local-hook",
+    ChangeMajorModeHook = "change-major-mode-hook",
 }
 
 impl Known {
@@ -512,7 +544,7 @@ impl Vm {
     }
     /// K's slot, for a reader that cannot resolve it: one of the names
     /// `capture_symbol_slots` resolves as the VM starts.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn known_captured(&self, k: Known) -> usize {
         let slot = self.known_slots[k as usize];
         debug_assert!(slot != usize::MAX, "{} is resolved at startup", k.name());

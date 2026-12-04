@@ -2,7 +2,8 @@
 //! (prims/insert_rows.rs): one text and one run a row and property, read
 //! from the rows with no Lisp called and nothing allocated in the heap.
 use super::*;
-use crate::properties::{Key, Runs};
+use crate::properties::Key;
+use crate::store_val::key_from_store;
 use crate::width_rule::WidthRule;
 use std::borrow::Cow;
 use std::io::Write as _;
@@ -10,9 +11,8 @@ use std::ops::Range;
 
 type R<T> = std::result::Result<T, Fault>;
 
-/// The most properties of its own a cell's character may have: the ranks
-/// below the columns'.
-const OWN: u32 = 8;
+/// The most properties of its own a cell's character may have.
+const OWN: usize = 8;
 
 /// The longest cell printed here, in bytes: past it Lisp prints it, which
 /// can be quit.
@@ -29,8 +29,6 @@ struct Column {
     width: Option<usize>,
     right: bool,
     properties: Vec<(Key, Value)>,
-    /// Where each of PROPERTIES' runs are in a print's layers.
-    layers: Vec<usize>,
 }
 
 /// Where a whole row's value of a property comes from.
@@ -51,32 +49,35 @@ pub(crate) struct RowSpec {
     compositions: Option<Value>,
     /// The properties a cell of which is no plain text.
     shaping: Vec<Key>,
-    /// The rank of the first row property.
-    row_rank: u32,
-    /// The keys of a print's first layers: the row's, then the columns'.
-    keys: Vec<Key>,
 }
 
-/// Rows printed: their text, its properties and how many there are.
+/// Rows printed: their text, its contiguous property runs, and how many rows.
 pub(crate) struct PrintedRows {
     /// In GNU's internal form, which is UTF-8 here.
     pub(crate) text: Vec<u8>,
-    pub(crate) layers: Vec<(Key, Runs)>,
+    pub(crate) runs: Vec<(usize, Vec<(Key, Value)>)>,
     pub(crate) rows: usize,
 }
 
 impl PrintedRows {
-    /// KEY's runs, a layer of their own if no row had one.
-    fn layer(&mut self, key: Key) -> &mut Runs {
-        let at = self.layers.iter().position(|(k, _)| *k == key).unwrap_or_else(|| {
-            self.layers.push((key, Runs::default()));
-            self.layers.len() - 1
-        });
-        &mut self.layers[at].1
+    fn push_run(&mut self, len: usize, props: Vec<(Key, Value)>) {
+        if len == 0 {
+            return;
+        }
+        if let Some(last) = self.runs.last_mut()
+            && last.1 == props
+        {
+            last.0 += len;
+        } else {
+            self.runs.push((len, props));
+        }
     }
 
-    fn pad(&mut self, columns: usize) {
-        self.text.resize(self.text.len() + columns, b' ');
+    fn pad(&mut self, columns: usize, row_props: &[(Key, Value)]) {
+        if columns > 0 {
+            self.text.resize(self.text.len() + columns, b' ');
+            self.push_run(columns, row_props.to_vec());
+        }
     }
 }
 
@@ -122,11 +123,11 @@ impl RowSpec {
         (text.len(), used, elided)
     }
 
-    fn print(&self, out: &mut PrintedRows, column: &Column, cell: &Cell<'_>) {
+    fn print(&self, out: &mut PrintedRows, column: &Column, cell: &Cell<'_>, row_props: &[(Key, Value)]) {
         let filled = cell.columns + if cell.elided { self.ellipsis_columns } else { 0 };
         let pad = column.width.unwrap_or(0).saturating_sub(filled);
         if column.right {
-            out.pad(pad);
+            out.pad(pad, row_props);
         }
         let from = out.text.len();
         match &cell.content {
@@ -139,31 +140,35 @@ impl RowSpec {
         }
         let to = out.text.len();
         for (run, own) in &cell.runs {
-            Self::write(out, column, from + run.start.min(cell.shown)..from + run.end.min(cell.shown), own);
+            let len = run.end.min(cell.shown).saturating_sub(run.start.min(cell.shown));
+            out.push_run(len, Self::merged_props(row_props, column, own));
         }
         if cell.elided {
             out.text.extend_from_slice(self.ellipsis.as_bytes());
         }
         // What has none of its own: a bare cell, and an ellipsis.
         let bare = if cell.runs.is_empty() { from } else { to };
-        Self::write(out, column, bare..out.text.len(), &[]);
+        out.push_run(out.text.len() - bare, Self::merged_props(row_props, column, &[]));
         if !column.right {
-            out.pad(pad);
+            out.pad(pad, row_props);
         }
     }
 
-    /// RANGE gets OWN, its properties newest first, and COLUMN's, whose value
-    /// takes the place of one it has.
-    fn write(out: &mut PrintedRows, column: &Column, range: Range<usize>, own: &[(Key, Value)]) {
-        for (rank, &(key, value)) in own.iter().rev().enumerate() {
-            let value = column.properties.iter().find(|(k, _)| *k == key).map_or(value, |&(_, value)| value);
-            out.layer(key).put(range.clone(), value, rank as u32);
-        }
-        for (i, (&(key, value), &layer)) in column.properties.iter().zip(&column.layers).enumerate() {
+    /// Combined newest-first plist: ROW_PROPS on top, then COLUMN's keys not in
+    /// OWN (reversed), then OWN (with COLUMN overriding matching keys in place).
+    fn merged_props(row_props: &[(Key, Value)], column: &Column, own: &[(Key, Value)]) -> Vec<(Key, Value)> {
+        let mut out = Vec::with_capacity(row_props.len() + column.properties.len() + own.len());
+        out.extend_from_slice(row_props);
+        for &(key, value) in column.properties.iter().rev() {
             if own.iter().all(|&(k, _)| k != key) {
-                out.layers[layer].1.put(range.clone(), value, OWN + i as u32);
+                out.push((key, value));
             }
         }
+        for &(key, value) in own {
+            let value = column.properties.iter().find(|(k, _)| *k == key).map_or(value, |&(_, v)| v);
+            out.push((key, value));
+        }
+        out
     }
 
     /// A print of no row yet, with room for ROWS.
@@ -171,7 +176,7 @@ impl RowSpec {
         let line = self.columns.iter().map(|column| column.width.unwrap_or(16) + 1).sum::<usize>();
         PrintedRows {
             text: Vec::with_capacity(rows * line.min(256)),
-            layers: self.keys.iter().map(|&key| (key, Runs::with_capacity(rows))).collect(),
+            runs: Vec::with_capacity(rows),
             rows: 0,
         }
     }
@@ -194,7 +199,7 @@ impl Leaf<'_> {
         if self.display_table()?.is_some() {
             return Ok(None);
         }
-        let mut columns = self.vector_values(columns)?.into_iter().map(|column| self.row_column(column)).collect::<R<Vec<_>>>()?;
+        let columns = self.vector_values(columns)?.into_iter().map(|column| self.row_column(column)).collect::<R<Vec<_>>>()?;
         let mut sources = vec![];
         for pair in self.proper_list(properties)? {
             let (key, source) = self.pair(pair).ok_or_else(|| Fault::Wrong("consp", pair))?;
@@ -215,20 +220,9 @@ impl Leaf<'_> {
         let rule = self.vm.width_rule().map_err(Fault::Error)?;
         let shaping = ["display", "composition", "invisible", "category"].into_iter()
             .filter_map(|name| { let symbol = self.intern(name); Key::of(symbol) }).collect();
-        let mut keys: Vec<Key> = sources.iter().map(|&(key, _)| key).collect();
-        for column in &mut columns {
-            for &(key, _) in &column.properties {
-                let layer = keys.iter().position(|&k| k == key).unwrap_or_else(|| {
-                    keys.push(key);
-                    keys.len() - 1
-                });
-                column.layers.push(layer);
-            }
-        }
-        let most = columns.iter().map(|c| c.properties.len()).max().unwrap_or(0) as u32;
         Ok(Some(RowSpec {
             ellipsis_columns: rule.string_columns(&ellipsis), ellipsis, rule, shaping,
-            compositions: self.composition_table()?, row_rank: OWN + most, columns, properties: sources, keys,
+            compositions: self.composition_table()?, columns, properties: sources,
         }))
     }
 
@@ -252,7 +246,6 @@ impl Leaf<'_> {
             width: if field(1) == Value::NIL { None } else { Some(natural(field(1))?.min(WIDEST)) },
             right: field(2) == self.intern("right"),
             properties,
-            layers: vec![],
         })
     }
 
@@ -302,21 +295,24 @@ impl Leaf<'_> {
             let cells = self.elements(row)?;
             printable.clear();
             if !self.printable_row(spec, &cells, &mut printable)? { break; }
-            let from = out.text.len();
-            for (i, (column, cell)) in spec.columns.iter().zip(&printable).enumerate() {
-                if i > 0 { out.text.push(b' '); }
-                spec.print(&mut out, column, cell);
-            }
-            out.text.push(b'\n');
-            let line = from..out.text.len();
-            for (i, (_, source)) in spec.properties.iter().enumerate() {
+            let mut row_props = Vec::with_capacity(spec.properties.len());
+            for &(key, ref source) in spec.properties.iter().rev() {
                 let value = match source {
                     Source::Cell(n) => *cells.get(*n).ok_or_else(|| Fault::Wrong("natnump", row))?,
                     Source::Row => row,
                     Source::Constant(value) => *value,
                 };
-                out.layers[i].1.put(line.clone(), value, spec.row_rank + i as u32);
+                row_props.push((key, value));
             }
+            for (i, (column, cell)) in spec.columns.iter().zip(&printable).enumerate() {
+                if i > 0 {
+                    out.text.push(b' ');
+                    out.push_run(1, row_props.clone());
+                }
+                spec.print(&mut out, column, cell, &row_props);
+            }
+            out.text.push(b'\n');
+            out.push_run(1, row_props);
             out.rows += 1;
         }
         Ok(if stop.due() { None } else { Some(out) })
@@ -365,9 +361,11 @@ impl Leaf<'_> {
         if s.properties.is_empty() {
             return Some(vec![]);
         }
-        let whole = crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(len);
-        let runs: Vec<_> = s.properties.runs(whole).into_iter().map(|(run, own)| (run.start.0..run.end.0, own)).collect();
-        let simple = runs.iter().all(|(_, own)| own.len() <= OWN as usize
+        let runs: Vec<_> = s.properties.runs().iter(0..len).map(|(run, set)| {
+            let own: Vec<_> = set.props().iter().map(|p| (key_from_store(p.key), self.vm.store_pool.resolve(&p.value))).collect();
+            (run, own)
+        }).collect();
+        let simple = runs.iter().all(|(_, own)| own.len() <= OWN
             && own.iter().all(|(key, _)| !spec.shaping.contains(key) && spec.properties.iter().all(|(k, _)| k != key)));
         simple.then_some(runs)
     }

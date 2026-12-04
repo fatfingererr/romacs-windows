@@ -95,7 +95,6 @@ fn callback_wrappers_reuse_request_slots_without_retaining_dead_callbacks() {
     vm.eval_source_raw("(defun read-constant () 32)").unwrap();
     let callback = vm.intern("read-constant");
     let functions = vm.functions.len();
-    let caches = vm.caches.len();
     for _ in 0..128 {
         assert_eq!(
             vm.reader_call(callback, &[]).unwrap().as_integer().unwrap(),
@@ -105,10 +104,6 @@ fn callback_wrappers_reuse_request_slots_without_retaining_dead_callbacks() {
     assert!(
         vm.functions.len() <= functions + 1,
         "per-character wrapper slots leaked"
-    );
-    assert!(
-        vm.caches.len() <= caches + 1,
-        "per-character cache slots leaked"
     );
     let maker = vm
         .compile_source("(let ((payload (cons 1 2))) (lambda () payload))")

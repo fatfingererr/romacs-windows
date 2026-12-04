@@ -107,6 +107,7 @@ beside it, in a directory of this user's alone, replacing only a socket
 of this user's that nothing answers at."
   (interactive)
   (when romacs-agent-service--listeners (user-error "The agents service already runs"))
+  (romacs-agent-store--require-owner)
   (let ((socket (or socket (romacs-agent-service-socket))))
     (condition-case err
         (progn
@@ -156,7 +157,8 @@ user's alone, replacing only a stale socket of this user's."
   (setq romacs-agent-service--listeners nil
         romacs-agent-service--peers nil romacs-agent-service--refresh-timer nil romacs-agent-service--poll-timer nil
         romacs-agent-service--list nil romacs-agent-service--dirty nil
-        romacs-agent-service--whole-at 0 romacs-agent-service--idle-timer nil)
+        romacs-agent-service--whole-at 0 romacs-agent-service--idle-timer nil
+        romacs-agent-service--commands-root nil)
   (clrhash romacs-agent-service--units))
 
 ;;; Connections
@@ -876,8 +878,171 @@ unit's end, after its subscribers were told: whoever follows it."
 (defvar romacs-agent-service--commands (make-hash-table :test #'equal)
   "The commands this service ran, by key: (DIGEST TIME . OUTCOME), OUTCOME
 the JSON of its result, or (waiting RESPOND ...) while its admission is
-kept, those its repeats wait with.  The store keeps them across its
-restarts (`romacs-agent-store-command').")
+kept, those its repeats wait with.  Authoritative in memory while this
+process holds `owner.lock'; persisted to `service-commands.json'.")
+
+(defvar romacs-agent-service--commands-json (make-hash-table :test #'equal)
+  "Pre-encoded JSON member strings for each persisted command key.")
+
+(defvar romacs-agent-service--commands-root nil
+  "Cons `(STATE-ROOT . TABLE)' naming the table loaded from disk.")
+
+(defvar romacs-agent-service--commands-empty nil
+  "Non-nil when `romacs-agent-service--commands' was loaded empty.")
+
+(defun romacs-agent-service--commands-file ()
+  "Path to the service's kept commands JSON file under the agents' state root."
+  (expand-file-name "service-commands.json" (romacs-agent--state-root)))
+
+(defun romacs-agent-service--command-json-entry (key digest outcome at)
+  "Encode one `service-commands.json' member string for KEY."
+  (format "%s:%s"
+          (romacs-agent--json key)
+          (romacs-agent--json (romacs-agent-rpc-object "digest" digest "outcome" outcome "at" at))))
+
+(defun romacs-agent-service--commands-write (table before)
+  "Write TABLE (KEY -> (DIGEST OUTCOME AT)) to `service-commands.json',
+dropping entries older than BEFORE and capping at
+`romacs-agent-service--command-most'.  Return `(ok t)' or `(error ERR)'."
+  (condition-case err
+      (progn
+        (romacs-agent-store--require-owner)
+        (let ((rows nil) (file (romacs-agent-service--commands-file)))
+          (maphash (lambda (k e) (when (>= (nth 2 e) before) (push (cons k e) rows))) table)
+          (when (> (length rows) romacs-agent-service--command-most)
+            (setq rows (seq-take (sort rows (lambda (a b) (> (nth 3 a) (nth 3 b)))) romacs-agent-service--command-most)))
+          (make-directory (file-name-directory file) t)
+          (romacs-agent--write-json
+           file (cons :raw (concat "{" (mapconcat (lambda (r) (romacs-agent-service--command-json-entry
+                                                               (car r) (nth 1 r) (nth 2 r) (nth 3 r)))
+                                                  rows ",") "}")))
+          (setq romacs-agent-service--commands-root nil)
+          '(ok t)))
+    (error (list 'error err))))
+
+(defun romacs-agent-service--commands-evict (before)
+  "Drop expired (older than BEFORE) and excess entries over cap from memory.
+Return alist of dropped `(KEY CMD . JSON)' for rollback on write failure."
+  (let ((expired nil) (oldest-key nil) (oldest-at nil) (dropped nil))
+    (maphash (lambda (key kept)
+               (let ((at (cadr kept)) (waiting (eq (car-safe (cddr kept)) 'waiting)))
+                 (cond ((and (not waiting) (< at before)) (push key expired))
+                       ((and (not waiting) (or (null oldest-at) (< at oldest-at))) (setq oldest-key key oldest-at at)))))
+             romacs-agent-service--commands)
+    (cl-flet ((drop (k)
+                (push (cons k (cons (gethash k romacs-agent-service--commands)
+                                    (gethash k romacs-agent-service--commands-json)))
+                      dropped)
+                (remhash k romacs-agent-service--commands)
+                (remhash k romacs-agent-service--commands-json)))
+      (mapc #'drop expired)
+      (let ((excess (- (hash-table-count romacs-agent-service--commands-json) romacs-agent-service--command-most)))
+        (cond ((and (= excess 1) oldest-key) (drop oldest-key))
+              ((> excess 1)
+               (let ((ordered nil))
+                 (maphash (lambda (k v) (push (cons k (cadr v)) ordered)) romacs-agent-service--commands)
+                 (dolist (d (nthcdr romacs-agent-service--command-most (sort ordered (lambda (a b) (> (cdr a) (cdr b))))))
+                   (drop (car d))))))))
+    dropped))
+
+(defun romacs-agent-service--commands-flush (before)
+  "Flush `romacs-agent-service--commands' from memory to `service-commands.json'.
+Drops expired entries older than BEFORE and caps at
+`romacs-agent-service--command-most'.  Return `(ok t)' or `(error ERR)'."
+  (let ((dropped nil) (written nil))
+    (unwind-protect
+        (condition-case err
+            (progn
+              (romacs-agent-store--require-owner)
+              (setq dropped (romacs-agent-service--commands-evict before))
+              (let ((file (romacs-agent-service--commands-file)))
+                (make-directory (file-name-directory file) t)
+                (romacs-agent--write-json
+                 file (cons :raw (concat "{" (string-join (hash-table-values romacs-agent-service--commands-json) ",") "}")))
+                (setq romacs-agent-service--commands-empty (zerop (hash-table-count romacs-agent-service--commands))
+                      written t)
+                '(ok t)))
+          (error (list 'error err)))
+      (unless written
+        (dolist (e dropped)
+          (when (cadr e) (puthash (car e) (cadr e) romacs-agent-service--commands))
+          (when (cddr e) (puthash (car e) (cddr e) romacs-agent-service--commands-json)))))))
+
+(defun romacs-agent-service--commands-ingest (key digest outcome at)
+  "Insert KEY into in-memory command tables."
+  (puthash key (cons digest (cons at outcome)) romacs-agent-service--commands)
+  (puthash key (romacs-agent-service--command-json-entry key digest outcome at)
+           romacs-agent-service--commands-json))
+
+(defun romacs-agent-service--commands-read-file (file before)
+  "Ingest unexpired entries (at >= BEFORE) from JSON FILE into memory."
+  (let ((raw (romacs-agent--read-json file)))
+    (when (hash-table-p raw)
+      (maphash (lambda (key entry)
+                 (when (hash-table-p entry)
+                   (let ((digest (gethash "digest" entry))
+                         (outcome (gethash "outcome" entry))
+                         (at (gethash "at" entry)))
+                     (when (and (stringp digest) (stringp outcome) (numberp at) (>= at before))
+                       (romacs-agent-service--commands-ingest key digest outcome at)))))
+               raw))))
+
+(defun romacs-agent-service--legacy-commands (file before)
+  "Load unexpired rows from legacy SQLite `commands' table (leaving it untouched).
+Acquires ownership first, re-checks FILE under ownership, and signals on a
+legacy DB read error so the table remains unloaded and migration retries later."
+  (when (file-attributes (romacs-agent-store--file))
+    (let ((owned (romacs-agent-store--ensure-owner)))
+      (if (file-exists-p file)
+          (romacs-agent-service--commands-read-file file before)
+        (let ((loaded nil))
+          (pcase-dolist (`(,key ,digest ,outcome ,at)
+                         (romacs-agent-store--legacy-rows
+                          "commands" "select key, digest, outcome, at from commands where at >= ?"
+                          (list before)))
+            (when (and (stringp key) (stringp digest) (stringp outcome) (numberp at))
+              (romacs-agent-service--commands-ingest key digest outcome at)
+              (setq loaded t)))
+          (when (and loaded owned)
+            (romacs-agent-service--commands-flush before)))))))
+
+(defun romacs-agent-service--commands-load ()
+  "Load `service-commands.json' (or legacy SQLite `commands') into memory once.
+On read error, leaves the table unloaded so admission is refused and retried."
+  (let ((root (romacs-agent--state-root)))
+    (unless (and (equal (car-safe romacs-agent-service--commands-root) root)
+                 (eq (cdr-safe romacs-agent-service--commands-root) romacs-agent-service--commands)
+                 (or (> (hash-table-count romacs-agent-service--commands) 0)
+                     romacs-agent-service--commands-empty))
+      (clrhash romacs-agent-service--commands-json)
+      (let ((before (- (float-time) romacs-agent-service--command-life))
+            (file (romacs-agent-service--commands-file)))
+        (if (file-exists-p file)
+            (romacs-agent-service--commands-read-file file before)
+          (romacs-agent-service--legacy-commands file before)))
+      (setq romacs-agent-service--commands-root (cons root romacs-agent-service--commands)
+            romacs-agent-service--commands-empty (zerop (hash-table-count romacs-agent-service--commands))))))
+
+(defun romacs-agent-service--command-put (key digest outcome at)
+  "Update KEY in memory and flush `service-commands.json' from memory."
+  (romacs-agent-service--commands-load)
+  (let* ((prev-cmd (gethash key romacs-agent-service--commands))
+         (prev-at (and prev-cmd (cadr prev-cmd)))
+         (waiting (and prev-cmd (eq (car-safe (cddr prev-cmd)) 'waiting)))
+         (prev-json (gethash key romacs-agent-service--commands-json)))
+    (if waiting
+        (setcar (cdr prev-cmd) at)
+      (puthash key (cons digest (cons at outcome)) romacs-agent-service--commands))
+    (puthash key (romacs-agent-service--command-json-entry key digest outcome at)
+             romacs-agent-service--commands-json)
+    (let ((written (romacs-agent-service--commands-flush (- at romacs-agent-service--command-life))))
+      (unless (equal written '(ok t))
+        (cond (waiting (setcar (cdr prev-cmd) prev-at))
+              (prev-cmd (puthash key prev-cmd romacs-agent-service--commands))
+              (t (remhash key romacs-agent-service--commands)))
+        (if prev-json (puthash key prev-json romacs-agent-service--commands-json)
+          (remhash key romacs-agent-service--commands-json)))
+      written)))
 
 (defvar romacs-agent-service--progress nil
   "While a command's effect runs, a function keeping what it reached, a
@@ -912,21 +1077,20 @@ result's table: a repeat after the service stops gets that.")
 (defun romacs-agent-service--command-run (key digest effect finish)
   "Run admitted command EFFECT, then keep its result before calling FINISH."
   (cl-flet ((complete (result)
-              (let ((json (json-serialize (if (eq (car-safe result) 'error)
-                                             (romacs-agent-rpc-object "refused" (vconcat (cdr result)))
-                                           result)))
-                    (at (float-time)))
-                (romacs-agent-store-command-put
-                 key digest json
-                 (lambda (written)
-                   (if (equal written '(ok t))
-                       (funcall finish result at json)
-                     (funcall finish '(error -32018 "not-kept" "How the command ended was not kept: it may have taken effect"))))
-                 at))))
+              (let* ((json (json-serialize (if (eq (car-safe result) 'error)
+                                               (romacs-agent-rpc-object "refused" (vconcat (cdr result)))
+                                             result)))
+                     (at (float-time))
+                     (written (romacs-agent-service--command-put key digest json at)))
+                (if (equal written '(ok t))
+                    (funcall finish result at json)
+                  (funcall finish '(error -32018 "not-kept" "How the command ended was not kept: it may have taken effect")
+                           at "{\"state\":\"unknown\"}")))))
     (condition-case err
         (let* ((romacs-agent-service--progress
                 (lambda (outcome &optional done)
-                  (romacs-agent-store-command-put key digest (json-serialize outcome) done)))
+                  (let ((written (romacs-agent-service--command-put key digest (json-serialize outcome) (float-time))))
+                    (when done (funcall done written)))))
                (result (funcall effect)))
           (if (functionp result)
               (funcall result (lambda (result) (complete result)))
@@ -939,24 +1103,32 @@ result's table: a repeat after the service stops gets that.")
 (defun romacs-agent-service--command-admit (key digests effect respond)
   "Keep one admission by KEY before running EFFECT, then call RESPOND.
 DIGESTS includes the legacy digest for rows written by an older service."
-  (let* ((digest (car digests))
-         (entry (list digest (float-time) 'waiting respond))
-         (finish (lambda (result &optional at outcome)
-                   (romacs-agent-service--command-finish key entry result at outcome))))
-    (puthash key entry romacs-agent-service--commands)
-    (romacs-agent-store-command-admit
-     key digest (json-serialize (romacs-agent-rpc-object "state" "unknown"))
-     (- (float-time) romacs-agent-service--command-life)
-     (lambda (kept)
-       (pcase kept
-         (`(ok t) (romacs-agent-service--command-run key digest effect finish))
-         (`(ok (,stored ,outcome ,at))
-          (if (member stored digests)
-              (progn
-                (setcar entry stored)
-                (funcall finish (romacs-agent-service--kept-result outcome) at outcome))
-            (funcall finish '(error -32015 "cid-conflict" "This cid named another command"))))
-         (_ (funcall finish '(error -32603 "internal" "The command was not kept: not run"))))))))
+  (condition-case err
+      (progn
+        (romacs-agent-service--commands-load)
+        (let* ((digest (car digests))
+               (at (float-time))
+               (before (- at romacs-agent-service--command-life))
+               (existing (gethash key romacs-agent-service--commands))
+               (entry (list digest at 'waiting respond))
+               (finish (lambda (result &optional kept-at outcome)
+                         (romacs-agent-service--command-finish key entry result kept-at outcome))))
+          (cond
+           ((and existing (>= (cadr existing) before) (not (eq (car-safe (cddr existing)) 'waiting)))
+            (if (member (car existing) digests)
+                (funcall respond (romacs-agent-service--kept-result (cddr existing)))
+              (funcall respond '(error -32015 "cid-conflict" "This cid named another command"))))
+           (t
+            (puthash key entry romacs-agent-service--commands)
+            (puthash key (romacs-agent-service--command-json-entry key digest "{\"state\":\"unknown\"}" at)
+                     romacs-agent-service--commands-json)
+            (if (equal (romacs-agent-service--commands-flush before) '(ok t))
+                (romacs-agent-service--command-run key digest effect finish)
+              (remhash key romacs-agent-service--commands-json)
+              (funcall finish '(error -32603 "internal" "The command was not kept: not run")))))))
+    (error
+     (funcall respond (list 'error -32603 "internal"
+                            (format "The command ledger could not be read: %s" (error-message-string err)))))))
 
 (defun romacs-agent-service--peer-key (peer)
   "Who PEER is, as its commands and drafts are kept: its login and its
@@ -974,8 +1146,15 @@ after admission is kept, even if the service lost the original result."
     (unless (stringp cid) (romacs-agent-service--fail -32602 "bad-params" "A command carries its cid"))
     (let* ((key (concat (romacs-agent-service--peer-key peer) " " cid))
            (digests (romacs-agent-service--command-digests method params))
-           (kept (romacs-agent-service--kept key)))
+           (load-err nil)
+           (kept (condition-case err (romacs-agent-service--kept key)
+                   (error (setq load-err err) nil))))
       (cond
+       (load-err
+        (lambda (respond)
+          (funcall respond (list 'error -32603 "internal"
+                                 (format "The command ledger could not be read: %s"
+                                         (error-message-string load-err))))))
        ((and kept (not (member (car kept) digests)))
         (romacs-agent-service--fail -32015 "cid-conflict" "This cid named another command"))
        ((and kept (eq (car-safe (cddr kept)) 'waiting))
@@ -1000,26 +1179,24 @@ its session's as it is now: run, refused, or queued still."
 
 (defun romacs-agent-service--kept (key)
   "The command KEY names as it is kept, (DIGEST TIME . OUTCOME), within its
-life: this service's own, else the store's."
+life: served from the authoritative in-memory table (loaded once)."
+  (romacs-agent-service--commands-load)
   (let ((kept (gethash key romacs-agent-service--commands)))
     (if (and kept (> (- (float-time) (cadr kept)) romacs-agent-service--command-life))
-        (progn (remhash key romacs-agent-service--commands) nil)
-      (or kept (pcase (romacs-agent-store-command key (- (float-time) romacs-agent-service--command-life))
-                 ;; As old as it is: its life goes on from when it was kept.
-                 (`(,digest ,outcome ,at) (cons digest (cons at outcome))))))))
+        (progn
+          (remhash key romacs-agent-service--commands)
+          (remhash key romacs-agent-service--commands-json)
+          nil)
+      kept)))
 
 (defun romacs-agent-service--commands-prune ()
   "Let go of the commands past their life, and of all but the newest
 `romacs-agent-service--command-most': at idle, never per command."
-  (let ((before (- (float-time) romacs-agent-service--command-life)))
-    ;; One whose admission is still being kept stays: its repeats wait with it.
-    (cl-flet ((done-p (kept) (not (eq (car-safe (cddr kept)) 'waiting))))
-      (maphash (lambda (key kept) (when (and (done-p kept) (< (cadr kept) before)) (remhash key romacs-agent-service--commands)))
-               romacs-agent-service--commands)
-      (when (> (hash-table-count romacs-agent-service--commands) romacs-agent-service--command-most)
-        (maphash (lambda (key kept) (when (done-p kept) (remhash key romacs-agent-service--commands)))
-                 romacs-agent-service--commands)))
-    (romacs-agent-store-commands-prune before romacs-agent-service--command-most)))
+  (when (ignore-errors (romacs-agent-service--commands-load) t)
+    (let ((before (- (float-time) romacs-agent-service--command-life))
+          (count (hash-table-count romacs-agent-service--commands)))
+      (when (and (> count 0) (romacs-agent-store--ensure-owner))
+        (romacs-agent-service--commands-flush before)))))
 
 (defun romacs-agent-service--live-session (params)
   "The session PARAMS name by id, loaded to act on: unknown-session when

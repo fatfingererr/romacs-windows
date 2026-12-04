@@ -320,9 +320,9 @@ mod model_tests {
     /// The current buffer's fresh resolutions and the character
     /// conversions SOURCE costs, run in a multibyte buffer already current.
     fn resolutions_and_conversions(vm: &mut Vm, source: &str) -> (usize, usize) {
-        let (resolved, converted) = (vm.buffer_resolutions, crate::text::char_conversions());
+        let (resolved, converted) = (vm.test_stats.buffer_resolutions, crate::text::char_conversions());
         vm.eval_source_raw(source).unwrap();
-        (vm.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
+        (vm.test_stats.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
     }
 
     /// `eobp` and `bobp` compare point with the accessible bounds, and a
@@ -465,7 +465,12 @@ pub(crate) fn buffer_name_shown(name: &str) -> std::borrow::Cow<'_, str> {
 /// The properties of a unibyte string of OCTETS copied INTO at BASE for
 /// its multibyte form (`octets_to_multibyte`): each byte above 127 grows
 /// to a two-byte raw character, and the runs stretch with it.
-pub(crate) fn widened_properties(from: &properties::Properties, octets: &[u8], base: usize, into: &mut properties::Properties) {
+pub(crate) fn widened_properties(
+    from: &data::StringProperties,
+    octets: &[u8],
+    base: usize,
+    into: &mut data::StringProperties,
+) {
     let _ = widened_properties_polled(from, octets, base, into, widened_widths(|| false));
 }
 
@@ -494,18 +499,23 @@ pub(crate) fn widened_widths(mut stopped: impl FnMut() -> bool)
 
 /// The destination may be partial if WIDTH stops with a quit pending.
 pub(crate) fn widened_properties_polled(
-    from: &properties::Properties, octets: &[u8], base: usize, into: &mut properties::Properties,
+    from: &data::StringProperties,
+    octets: &[u8],
+    base: usize,
+    into: &mut data::StringProperties,
     mut width: impl FnMut(&[u8]) -> std::result::Result<usize, crate::quit::Stopped>,
 ) -> std::result::Result<(), crate::quit::Stopped> {
-    if from.is_empty() { return Ok(()); }
-    let mut start = base;
-    for (range, values) in from.runs(ByteOffset(0)..ByteOffset(octets.len())) {
-        let end = start + width(&octets[range.start.0..range.end.0])?;
-        for (key, value) in values {
-            into.put(ByteOffset(start)..ByteOffset(end), key, value);
-        }
-        start = end;
+    if from.is_empty() {
+        return Ok(());
     }
+    let mut out = Vec::new();
+    for (range, set) in from.runs().iter(0..octets.len()) {
+        let len = width(&octets[range])?;
+        if len > 0 {
+            out.push((len, set.clone()));
+        }
+    }
+    into.append_runs_at(base, romacs_store::Runs::from_runs(out), from.has_uninterned_key());
     Ok(())
 }
 
@@ -851,7 +861,7 @@ impl Vm {
     /// and a sort for each of the K it holds.
     pub(crate) fn held_local_slots(&self, index: usize) -> Vec<usize> {
         let mut slots = Vec::with_capacity(8);
-        slots.push(self.multibyte_slot);
+        slots.push(self.known_captured(Known::EnableMultibyteCharacters));
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
             slots.extend(b.set_indices().filter(|&i| !self.per_buffer_always_local(i as u16)).filter_map(|i| self.per_buffer_slot(i)));
@@ -967,13 +977,6 @@ impl Vm {
         let key = Key::of(self.mutator.stack[start + 1]).ok_or("symbol required")?;
         let at =
             usize::try_from(self.mutator.stack[start].as_integer()?).map_err(|_| "index out of range")?;
-        if Self::image_string(object) {
-            let text = self.string_value(object)?;
-            if at <= text.chars().count() {
-                return Ok(Value::NIL);
-            }
-            return Err("immutable image string or index out of range".into());
-        }
         let (Object::String(s) | Object::RawString(s)) = self.object(object)? else {
             return Err("string required".into());
         };
@@ -982,13 +985,12 @@ impl Vm {
             return Ok(Value::NIL);
         }
         Ok(s.properties
-            .get_property(ByteOffset(b), key)
-            .unwrap_or(Value::NIL))
+            .runs()
+            .at(b)
+            .and_then(|(set, _)| set.get(crate::store_val::store_key(key)))
+            .map_or(Value::NIL, |p| self.store_pool.resolve(&p.value)))
     }
     pub(super) fn string_bytes(&self, v: Value) -> Result<Vec<u8>> {
-        if Self::image_string(v) {
-            return Ok(self.string_value(v)?.as_bytes().to_vec());
-        }
         match self.object(v)? {
             Object::String(s) => Ok(s.as_str().as_bytes().to_vec()),
             Object::Bytes(b) if b.is_ascii() => Ok(b.clone()),
@@ -1016,7 +1018,7 @@ impl Vm {
     #[inline(never)]
     fn resolve_buffer(&mut self) -> Result<usize> {
         #[cfg(test)]
-        { self.buffer_resolutions += 1; }
+        { self.test_stats.buffer_resolutions += 1; }
         if self.buffer_cell() == Value::NIL {
             let cell_value = self.create_named_buffer("*scratch*", false)?;
             self.set_buffer_cell(cell_value);
@@ -1095,7 +1097,7 @@ impl Vm {
             Value::NIL
         };
         if object != Value::NIL
-            && (Self::image_string(object) || matches!(self.object(object), Ok(Object::String(_) | Object::RawString(_))))
+            && matches!(self.object(object), Ok(Object::String(_) | Object::RawString(_)))
         {
             return self.string_property_primitive(start, object);
         }
@@ -1122,7 +1124,7 @@ impl Vm {
         if matches!(self.objects[index], Object::ByteBuffer(_)) {
             return self.byte_buffer_primitive(p, start, n, index, &args);
         }
-        let mut inserted_properties = properties::Properties::new();
+        let mut inserted_properties = data::StringProperties::default();
         let inserted = if p == Insert {
             self.insertion_text(&self.mutator.stack[start..start + n].to_vec(), &mut inserted_properties)?
         } else {
@@ -1134,7 +1136,7 @@ impl Vm {
                 let at = self.text_at(index)?.point();
                 let edited = self.text_at_mut(index)?.replace(at..at, &inserted);
                 if edited.is_ok() {
-                    self.splice_inserted_props(index, at, inserted.len(), &inserted_properties);
+                    self.splice_inserted_props(index, at, inserted.len(), inserted_properties);
                 }
                 self.family_fetch(marks);
                 edited.map(|()| Value::NIL)
@@ -1185,7 +1187,7 @@ impl Vm {
                 if at < accessible.start || at > accessible.end {
                     return Err("index out of range".into());
                 }
-                Ok(self.store_prop_at(t.store(), at.0, key))
+                Ok(self.runs_get_property(self.buffer_cell(), at, key).unwrap_or(Value::NIL))
             }
             _ => unreachable!(),
         }
@@ -1426,7 +1428,7 @@ impl Vm {
     /// multibyte buffer: GNU's internal form, a unibyte string's bytes
     /// above 127 as raw-byte characters (copy_text). PROPERTIES
     /// receives each string's properties at its offset.
-    pub(crate) fn insertion_text(&self, values: &[Value], properties: &mut properties::Properties) -> Result<Vec<u8>> {
+    pub(crate) fn insertion_text(&self, values: &[Value], properties: &mut data::StringProperties) -> Result<Vec<u8>> {
         let mut bytes = vec![];
         for &v in values {
             if let Some(code) = v.integer_value() {
@@ -1436,16 +1438,10 @@ impl Vm {
                 bytes.extend_from_slice(&encoded[..n]);
                 continue;
             }
-            // Frozen strings are objects (`Vm::object`); only the executable
-            // image's are read through `string_value`.
-            if Self::image_string(v) {
-                bytes.extend_from_slice(self.string_value(v)?.as_bytes());
-                continue;
-            }
             match self.object(v)? {
                 // ASCII is the same bytes either way.
                 Object::String(s) | Object::RawString(s) if s.is_multibyte() || s.bytes().is_ascii() => {
-                    properties.copy_into(ByteOffset(bytes.len()), &s.properties);
+                    properties.append_at(bytes.len(), &s.properties);
                     bytes.extend_from_slice(s.bytes());
                 }
                 Object::String(s) | Object::RawString(s) => {
@@ -1461,32 +1457,24 @@ impl Vm {
     /// A unibyte insertion of ARGS: their bytes, and each string's text
     /// properties at its offset in them (insert_from_string_1 grafts them
     /// onto the new text).
-    pub(crate) fn unibyte_insertion(&self, args: &[Value]) -> Result<(Vec<u8>, properties::Properties)> {
-        let (mut bytes, mut properties) = (Vec::new(), properties::Properties::new());
+    pub(crate) fn unibyte_insertion(&self, args: &[Value]) -> Result<(Vec<u8>, data::StringProperties)> {
+        let (mut bytes, mut properties) = (Vec::new(), data::StringProperties::default());
         for &v in args {
             if let Some(Object::String(s) | Object::RawString(s)) = self.object_if(v)
                 && !s.properties.is_empty()
             {
                 let (text, multibyte) = (s.bytes(), s.is_multibyte());
                 if !multibyte || text.is_ascii() {
-                    properties.copy_into(ByteOffset(bytes.len()), &s.properties);
+                    properties.append_at(bytes.len(), &s.properties);
                 } else {
-                    let (mut from, mut index) = (0, 0);
-                    for (r, pairs) in s.properties.runs(ByteOffset(0)..ByteOffset(text.len())) {
-                        if pairs.is_empty() { continue; }
-                        let mut pos = r.start.0;
-                        while pos < r.end.0 {
-                            if text[pos] & 0xC0 != 0x80 {
-                                index += text[from..pos].iter().filter(|&&b| b & 0xC0 != 0x80).count();
-                                from = pos;
-                                let dst = ByteOffset(bytes.len() + index);
-                                for &(key, value) in pairs.iter().rev() {
-                                    properties.put(dst..ByteOffset(dst.0 + 1), key, value);
-                                }
-                            }
-                            pos += 1;
+                    let mut shrunk = Vec::new();
+                    for (r, set) in s.properties.runs().iter(0..text.len()) {
+                        let chars = text[r].iter().filter(|&&b| b & 0xC0 != 0x80).count();
+                        if chars > 0 {
+                            shrunk.push((chars, set.clone()));
                         }
                     }
+                    properties.append_runs_at(bytes.len(), romacs_store::Runs::from_runs(shrunk), s.properties.has_uninterned_key());
                 }
             }
             bytes.extend(self.unibyte_text(v)?);
@@ -1554,7 +1542,7 @@ impl Vm {
             Insert | InsertFileBytes => {
                 let at = self.text_at(index)?.point();
                 self.text_at_mut(index)?.replace(at..at, &inserted)?;
-                self.splice_inserted_props(index, at, inserted.len(), &grafted);
+                self.splice_inserted_props(index, at, inserted.len(), grafted);
                 if p == InsertFileBytes {
                     self.text_at_mut(index)?.set_point(at);
                     let count = Value::integer(inserted.len() as i64)?;
@@ -1590,18 +1578,10 @@ impl Vm {
                 if p < r.start || p > r.end {
                     return Err("index out of range".into());
                 }
-                Ok(self.store_prop_at(b.store(), p.0, key))
+                Ok(self.runs_get_property(self.buffer_cell(), p, key).unwrap_or(Value::NIL))
             }
             _ => Err("unsupported byte buffer operation".into()),
         }
-    }
-
-    /// Read one raw text property KEY at byte AT of STORE, defaulting to nil.
-    fn store_prop_at(&self, store: &crate::text::StoreBuf, at: usize, key: Key) -> Value {
-        store
-            .props_ref_at(at)
-            .and_then(|(s, _)| s.get(crate::store_val::store_key(key)))
-            .map_or(Value::NIL, |prop| self.store_pool.resolve(&prop.value))
     }
 
     /// Splice non-empty string properties onto buffer INDEX after inserting LEN bytes at AT.
@@ -1610,13 +1590,12 @@ impl Vm {
         index: usize,
         at: ByteOffset,
         len: usize,
-        props: &properties::Properties,
+        props: data::StringProperties,
     ) {
         if props.is_empty() || len == 0 {
             return;
         }
-        let uninterned = props.keys().any(|k| self.is_uninterned_key(k));
-        let runs = crate::store_val::properties_to_store_runs(&mut self.store_pool, props, len);
+        let (runs, uninterned) = props.into_runs_of_len(len);
         match self.objects.entry_mut(index) {
             Object::Buffer(t) => t.prop_splice(at.0..at.0 + len, runs, uninterned),
             Object::ByteBuffer(b) => {
@@ -1718,8 +1697,7 @@ mod tests {
         b.point = ByteOffset(1);
         let x_key = crate::store_val::store_key(vm.intern_property_key("x"));
         let leaf_sv = vm.intern_store_val(leaf);
-        b.store_mut().put_prop(1..2, x_key, &leaf_sv, &romacs_store::Typed::None);
-        drop(leaf_sv);
+        b.store_mut().put_props(1..2, &[(x_key, leaf_sv, romacs_store::Typed::None)]);
         let buffer = vm.allocate_object(Object::ByteBuffer(Box::new(b)));
         vm.set_buffer_cell(buffer);
         let f = vm
@@ -1879,16 +1857,19 @@ mod tests {
             panic!()
         };
         assert_eq!(s.as_str(), "a🙂z");
-        let x = vm.property_key("x").unwrap();
-        let before = s.properties.get_property(ByteOffset(1), x).unwrap();
-        assert_eq!(s.properties.get_property(ByteOffset(4), x), Some(before));
-        assert_eq!(s.properties.get_property(ByteOffset(5), x), None);
+        let x = crate::store_val::store_key(vm.property_key("x").unwrap());
+        let get_x = |vm: &Vm, s: &data::LispString, at: usize| {
+            s.properties.runs().at(at).and_then(|(set, _)| set.get(x)).map(|p| vm.store_pool.resolve(&p.value))
+        };
+        let before = get_x(&vm, s, 1).unwrap();
+        assert_eq!(get_x(&vm, s, 4), Some(before));
+        assert_eq!(get_x(&vm, s, 5), None);
         let mut roots = [string];
         vm.collect(&mut roots);
         let Object::String(s) = vm.object(roots[0]).unwrap() else {
             panic!()
         };
-        let after = s.properties.get_property(ByteOffset(1), x).unwrap();
+        let after = get_x(&vm, s, 1).unwrap();
         assert_ne!(before, after, "test must exercise moving Value indices");
         assert!(
             matches!(vm.object(after), Ok(Object::Vector(v)) if v == &vec![Value::integer(7).unwrap()])
@@ -1896,7 +1877,6 @@ mod tests {
         // This form's literal string is also rooted by compiled code. Retire
         // those legitimate roots before asserting unreachable graph reclamation.
         vm.functions.clear();
-        vm.caches.clear();
         vm.mutator_rest.execution = Default::default();
         vm.collect(&mut []);
         assert_eq!(vm.heap_objects(), 0);
@@ -1910,9 +1890,9 @@ mod tests {
         let mut text = Text::new(b"ab").unwrap();
         let sv_a = vm.intern_store_val(a);
         let sv_b = vm.intern_store_val(b);
-        text.prop_put(0..1, Key::FACE, sv_a, false);
-        text.prop_put(1..2, Key::FACE, sv_b, false);
         let fk = crate::store_val::store_key(Key::FACE);
+        text.prop_put(0..1, &[(fk, sv_a, romacs_store::Typed::None)], false);
+        text.prop_put(1..2, &[(fk, sv_b, romacs_store::Typed::None)], false);
         let get = |t: &Text, at: usize| vm.store_pool.resolve(&t.store().props_ref_at(at).unwrap().0.get(fk).unwrap().value);
         assert_eq!(get(&text, 0), a);
         assert_eq!(get(&text, 1), b);
@@ -1928,7 +1908,7 @@ mod tests {
         let mut text = Text::new("aλЖ🙂z".as_bytes()).unwrap();
         let probe = vm.intern_property_key("probe");
         let sv = vm.intern_store_val(vector);
-        text.prop_put(1..3, probe, sv, false);
+        text.prop_put(1..3, &[(crate::store_val::store_key(probe), sv, romacs_store::Typed::None)], false);
         let buffer = vm.allocate_object(Object::Buffer(Box::new(text.into())));
         if let Object::Vector(v) = vm.objects.entry_mut(2) {
             v.push(buffer);
@@ -1994,8 +1974,9 @@ mod tests {
         let mut text = Text::new(&vec![b'a'; 8192]).unwrap();
         let x = vm.intern_property_key("x");
         let sv = vm.intern_store_val(vector);
+        let xk = crate::store_val::store_key(x);
         for at in (0..8192).step_by(8) {
-            text.prop_put(at..at + 1, x, sv.clone(), false);
+            text.prop_put(at..at + 1, &[(xk, sv.clone(), romacs_store::Typed::None)], false);
         }
         drop(sv);
         text.replace(ByteOffset(0)..ByteOffset(0), "λ🙂".as_bytes())
@@ -2079,155 +2060,31 @@ impl std::ops::Deref for Pairs {
     }
 }
 
-/// Zero-copy read view over a buffer's store properties or a string's `Properties`.
-enum ObjectProps<'a> {
-    Store(&'a crate::text::StoreBuf, &'a crate::store_val::StorePool),
-    String(&'a properties::Properties),
-    Empty,
-}
-
-impl<'a> ObjectProps<'a> {
-    fn of(vm: &'a Vm, object: Value) -> Self {
-        match vm.object_if(object) {
-            Some(Object::Buffer(b)) => Self::Store(b.store(), &vm.store_pool),
-            Some(Object::ByteBuffer(b)) => Self::Store(b.store(), &vm.store_pool),
-            Some(Object::String(s) | Object::RawString(s)) => Self::String(&s.properties),
-            _ => Self::Empty,
+impl Vm {
+    pub(crate) fn object_prop_runs(&self, object: Value) -> Option<&romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>> {
+        match self.object_if(object) {
+            Some(Object::Buffer(b)) => Some(b.store().props()),
+            Some(Object::ByteBuffer(b)) => Some(b.store().props()),
+            Some(Object::String(s) | Object::RawString(s)) => Some(s.properties.runs()),
+            _ => None,
         }
     }
-    fn has_key(&self, key: Key) -> bool {
-        match self {
-            Self::Store(s, _) => s.has_prop_key(crate::store_val::store_key(key)),
-            Self::String(p) => p.has_key(key),
-            Self::Empty => false,
-        }
+    fn runs_get_property(&self, object: Value, at: ByteOffset, key: Key) -> Option<Value> {
+        self.object_prop_runs(object)?.at(at.0).and_then(|(s, _)| s.get(crate::store_val::store_key(key))).map(|p| self.store_pool.resolve(&p.value))
     }
-    fn get_property(&self, at: ByteOffset, key: Key) -> Option<Value> {
-        match self {
-            Self::Store(s, pool) => s.props_ref_at(at.0).and_then(|(set, _)| set.get(crate::store_val::store_key(key))).map(|p| pool.resolve(&p.value)),
-            Self::String(p) => p.get_property(at, key),
-            Self::Empty => None,
-        }
+    fn runs_properties_at(&self, object: Value, at: ByteOffset) -> Vec<(Key, Value)> {
+        self.object_prop_runs(object).and_then(|r| r.at(at.0)).map_or_else(Vec::new, |(set, _)| {
+            set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), self.store_pool.resolve(&p.value))).collect()
+        })
     }
-    fn properties_at(&self, at: ByteOffset) -> Vec<(Key, Value)> {
-        match self {
-            Self::Store(s, pool) => s.props_ref_at(at.0).map_or_else(Vec::new, |(set, _)| {
-                set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), pool.resolve(&p.value))).collect()
-            }),
-            Self::String(p) => p.properties_at(at),
-            Self::Empty => Vec::new(),
-        }
+    fn runs_next_change(&self, object: Value, at: ByteOffset, limit: ByteOffset) -> ByteOffset {
+        self.object_prop_runs(object).map_or(limit, |r| ByteOffset(r.next_change(at.0, limit.0)))
     }
-    fn next_change(&self, at: ByteOffset, limit: ByteOffset) -> ByteOffset {
-        match self {
-            Self::Store(s, _) => ByteOffset(s.next_prop_change(at.0, limit.0)),
-            Self::String(p) => p.next_change(at, limit),
-            Self::Empty => limit,
-        }
-    }
-    fn first_unlike(&self, range: std::ops::Range<ByteOffset>, key: Key, value: Option<Value>) -> Option<ByteOffset> {
-        match self {
-            Self::Store(s, pool) => {
-                if range.is_empty() {
-                    return None;
-                }
-                let sk = crate::store_val::store_key(key);
-                let bytes = range.start.0..range.end.0;
-                let byte = match value {
-                    None => s.first_prop_unlike(bytes, sk, None),
-                    Some(v) => {
-                        if !s.has_prop_key(sk) {
-                            return Some(range.start);
-                        }
-                        if let Some((set, run)) = s.props_ref_at(bytes.start) {
-                            if set.get(sk).map(|p| pool.resolve(&p.value)) != Some(v) {
-                                return Some(range.start);
-                            }
-                            if run.end >= bytes.end {
-                                return None;
-                            }
-                            s.first_prop_unlike_by(run.end..bytes.end, sk, |p| {
-                                p.map(|x| pool.resolve(&x.value)) == Some(v)
-                            })
-                        } else {
-                            None
-                        }
-                    }
-                };
-                byte.map(ByteOffset)
-            }
-            Self::String(p) => p.first_unlike(range, key, value),
-            Self::Empty => value.is_some().then_some(range.start).filter(|_| !range.is_empty()),
-        }
-    }
-    fn runs_of(&self, range: std::ops::Range<ByteOffset>, keys: &[Key]) -> Vec<(ByteOffset, Vec<(Key, Value)>)> {
-        match self {
-            Self::Store(s, pool) => {
-                let mut out = Vec::new();
-                let mut at = range.start.0;
-                while at < range.end.0 {
-                    let next = keys.iter().fold(range.end.0, |lim, &k| {
-                        lim.min(s.next_single_prop_change(at, crate::store_val::store_key(k), lim))
-                    });
-                    let pairs = s.props_ref_at(at).map_or_else(Vec::new, |(set, _)| {
-                        keys.iter().filter_map(|&k| set.get(crate::store_val::store_key(k)).map(|p| (k, pool.resolve(&p.value)))).collect()
-                    });
-                    out.push((ByteOffset(at), pairs));
-                    at = next;
-                }
-                out
-            }
-            Self::String(p) => p.runs_of(range, keys),
-            Self::Empty => Vec::new(),
-        }
-    }
-    fn runs(&self, range: std::ops::Range<ByteOffset>) -> Vec<(ByteOffset, Vec<(Key, Value)>)> {
-        match self {
-            Self::Store(s, pool) => s
-                .prop_runs(range.start.0..range.end.0)
-                .map(|(r, set)| {
-                    let pairs = set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), pool.resolve(&p.value))).collect();
-                    (ByteOffset(r.start), pairs)
-                })
-                .collect(),
-            Self::String(p) => p.runs(range).into_iter().map(|(run, values)| (run.start, values)).collect(),
-            Self::Empty => Vec::new(),
-        }
-    }
-}
-
-/// Change a string's PROPERTIES over RANGE as CHANGE says; FACES are a face
-/// change's combined faces, run by run.
-fn install_string_change(
-    properties: &mut crate::data::StringProperties,
-    change: Change,
-    range: std::ops::Range<ByteOffset>,
-    faces: Vec<(std::ops::Range<ByteOffset>, Value)>,
-) {
-    match change {
-        Change::Reset => { if let Some(p) = properties.existing_mut() { p.reset(); } }
-        Change::Add(pairs) => {
-            let p = properties.make_mut();
-            for &(key, value) in pairs.iter() { p.put(range.clone(), key, value); }
-        }
-        Change::Remove(keys) => {
-            if let Some(p) = properties.existing_mut() {
-                for key in keys { p.remove(range.clone(), key); }
-            }
-        }
-        Change::Face { .. } => {
-            let p = properties.make_mut();
-            for (run, face) in faces { p.put(run, Key::FACE, face); }
-        }
-        Change::Set(pairs) => {
-            if pairs.is_empty() {
-                if let Some(p) = properties.existing_mut() { p.clear(range); }
-            } else {
-                let p = properties.make_mut();
-                p.clear(range.clone());
-                for &(key, value) in pairs.iter().rev() { p.put(range.clone(), key, value); }
-            }
-        }
+    fn runs_first_unlike(&self, object: Value, range: std::ops::Range<ByteOffset>, key: Key, value: Option<Value>) -> Option<ByteOffset> {
+        if range.is_empty() { return None; }
+        let Some(runs) = self.object_prop_runs(object).filter(|r| !r.is_empty()) else { return value.is_some().then_some(range.start); };
+        let (sk, pool) = (crate::store_val::store_key(key), &self.store_pool);
+        runs.prop_unlike_by(romacs_store::Dir::Forward, range.start.0..range.end.0, sk, |p| p.map(|x| pool.resolve(&x.value)) == value).map(ByteOffset)
     }
 }
 
@@ -2287,15 +2144,13 @@ impl Vm {
         // Where the text first differs from what CHANGE leaves: there GNU's
         // walk starts changing intervals.  Each key's search passes over
         // the stretches that already read its value.
-        let properties = ObjectProps::of(self, object);
-        let unlike = |key: Key, value: Option<Value>| properties.first_unlike(range.clone(), key, value);
+        let unlike = |key: Key, value: Option<Value>| self.runs_first_unlike(object, range.clone(), key, value);
         let first = match &change {
             Change::Add(pairs) => pairs.iter().filter_map(|&(key, value)| unlike(key, Some(value))).min(),
             Change::Remove(keys) => keys.iter().filter_map(|&key| unlike(key, None)).min(),
             Change::Face { face, .. } => unlike(Key::FACE, Some(*face)),
             Change::Set(_) | Change::Reset => Some(range.start),
         };
-        drop(properties);
         let Some(first) = first.or(force.then_some(range.start)) else { return Ok(None) };
         Ok(Some(PropertyPlan { object, start, end, range, first, change }))
     }
@@ -2304,31 +2159,30 @@ impl Vm {
     /// buffer, interval by interval in order, as `add_properties`,
     /// `remove_properties` and `set_properties` record them.
     fn property_undo(&self, object: Value, range: std::ops::Range<ByteOffset>, change: &Change) -> std::result::Result<Vec<(i64, i64, Value, Value)>, crate::prim::Fault> {
-        let properties = ObjectProps::of(self, object);
         let mut undo = Vec::new();
         let mut at = range.start;
         while at < range.end {
-            let next = properties.next_change(at, range.end);
+            let next = self.runs_next_change(object, at, range.end);
             let (b, e) = (self.char_position(object, at)?, self.char_position(object, next)?);
             let mut record = |key: Key, old: Option<Value>| undo.push((b, e, key.symbol(), old.unwrap_or(Value::NIL)));
             match change {
                 Change::Reset => {}
                 Change::Add(pairs) => for &(key, value) in pairs.iter() {
-                    let before = properties.get_property(at, key);
+                    let before = self.runs_get_property(object, at, key);
                     if before != Some(value) { record(key, before); }
                 },
                 Change::Remove(keys) => for &key in keys {
-                    let before = properties.get_property(at, key);
+                    let before = self.runs_get_property(object, at, key);
                     if before.is_some() { record(key, before); }
                 },
                 Change::Face { face, .. } => {
-                    let before = properties.get_property(at, Key::FACE);
+                    let before = self.runs_get_property(object, at, Key::FACE);
                     if before != Some(*face) { record(Key::FACE, before); }
                 }
                 Change::Set(pairs) => {
                     // set_properties: each old property PROPERTIES gives
                     // another value, then each new one the text lacked.
-                    let present = properties.properties_at(at);
+                    let present = self.runs_properties_at(object, at);
                     for &(key, value) in &present {
                         // property_value is Qunbound for a key PROPERTIES lacks.
                         if pairs.property(key) != Some(value) { record(key, Some(value)); }
@@ -2347,15 +2201,12 @@ impl Vm {
     /// is not FACE, with the list that combines them.
     fn combined_faces(&mut self, object: Value, range: std::ops::Range<ByteOffset>, face: Value, append: bool) -> Vec<(std::ops::Range<ByteOffset>, Value)> {
         let mut runs = Vec::new();
-        {
-            let properties = ObjectProps::of(self, object);
-            let mut at = range.start;
-            while at < range.end {
-                let next = properties.next_change(at, range.end);
-                let before = properties.get_property(at, Key::FACE);
-                if before != Some(face) { runs.push((at..next, before)); }
-                at = next;
-            }
+        let mut at = range.start;
+        while at < range.end {
+            let next = self.runs_next_change(object, at, range.end);
+            let before = self.runs_get_property(object, at, Key::FACE);
+            if before != Some(face) { runs.push((at..next, before)); }
+            at = next;
         }
         runs.into_iter().map(|(run, before)| (run, match before {
             None => face,
@@ -2419,29 +2270,21 @@ impl Vm {
             _ => Vec::new(),
         };
         let (change, range) = (plan.change, plan.range);
-        match self.objects.get(index) {
-            Some(Object::Buffer(_) | Object::ByteBuffer(_)) => {
-                self.install_buffer_property_change(index, change, range, faces);
-                self.display_state.version += 1;
-            }
-            _ => match self.objects.entry_mut(index) {
-                Object::String(string) | Object::RawString(string) => {
-                    install_string_change(&mut string.properties, change, range, faces);
-                    self.display_state.string_writes += 1;
-                }
-                Object::Bytes(bytes) => {
-                    self.display_state.string_writes += 1;
-                    let mut string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
-                    install_string_change(&mut string.properties, change, range, faces);
-                    *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
-                }
-                _ => unreachable!(),
-            },
+        if let Object::Bytes(bytes) = self.objects.entry_mut(index) {
+            let string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
+            *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
+        }
+        let is_buffer = matches!(self.objects.get(index), Some(Object::Buffer(_) | Object::ByteBuffer(_)));
+        self.install_property_change(index, change, range, faces);
+        if is_buffer {
+            self.display_state.version += 1;
+        } else {
+            self.display_state.string_writes += 1;
         }
         Ok(())
     }
 
-    fn install_buffer_property_change(
+    fn install_property_change(
         &mut self,
         index: usize,
         change: Change,
@@ -2455,31 +2298,30 @@ impl Vm {
             Change::Reset => match self.objects.entry_mut(index) {
                 Object::Buffer(b) => b.prop_reset(),
                 Object::ByteBuffer(b) => b.store_mut().reset_props(),
+                Object::String(s) | Object::RawString(s) => s.properties.reset(),
                 _ => unreachable!(),
             },
-            Change::Add(Pairs::One([(key, val)])) => {
-                let (uninterned, sv) = (self.is_uninterned_key(key), self.intern_store_val(val));
-                match self.objects.entry_mut(index) {
-                    Object::Buffer(b) => { b.prop_put(bytes, key, sv, uninterned); }
-                    Object::ByteBuffer(b) => b.prop_put(bytes, key, sv, uninterned),
-                    _ => unreachable!(),
-                }
-            }
             Change::Add(pairs) => {
                 let uninterned = pairs.iter().any(|&(k, _)| self.is_uninterned_key(k));
-                let sv: Vec<(Key, StoreVal)> = pairs.iter().map(|&(k, v)| (k, self.intern_store_val(v))).collect();
-                match self.objects.entry_mut(index) {
-                    Object::Buffer(b) => { b.prop_put_many(bytes, &sv, uninterned); }
-                    Object::ByteBuffer(b) => b.prop_put_many(bytes, &sv, uninterned),
-                    _ => unreachable!(),
+                let mut one = [(romacs_store::Key(0), StoreVal::Nil, Typed::None)];
+                let mut many = Vec::new();
+                let slice: &[_] = if let [(k, v)] = &*pairs {
+                    one[0] = (store_key(*k), self.intern_store_val(*v), Typed::None);
+                    &one
+                } else {
+                    many.extend(pairs.iter().map(|&(k, v)| (store_key(k), self.intern_store_val(v), Typed::None)));
+                    &many
+                };
+                self.apply_prop_put(index, bytes, slice, uninterned);
+            }
+            Change::Remove(keys) => self.apply_prop_remove(index, bytes, &keys),
+            Change::Face { .. } => {
+                let fk = store_key(Key::FACE);
+                let sv_faces: Vec<_> = faces.into_iter().map(|(r, f)| (r.start.0..r.end.0, self.intern_store_val(f))).collect();
+                for (r, f) in sv_faces {
+                    self.apply_prop_put(index, r, &[(fk, f, Typed::None)], false);
                 }
             }
-            Change::Remove(keys) => match self.objects.entry_mut(index) {
-                Object::Buffer(b) => { b.prop_remove(bytes, &keys); }
-                Object::ByteBuffer(b) => b.prop_remove(bytes, &keys),
-                _ => unreachable!(),
-            },
-            Change::Face { .. } => self.install_buffer_faces(index, faces),
             Change::Set(pairs) => {
                 let uninterned = pairs.iter().any(|&(k, _)| self.is_uninterned_key(k));
                 let store_pairs: Vec<_> = pairs.iter().map(|&(k, v)| (store_key(k), self.intern_store_val(v), Typed::None)).collect();
@@ -2487,17 +2329,49 @@ impl Vm {
                 match self.objects.entry_mut(index) {
                     Object::Buffer(b) => { b.prop_set(bytes, set, uninterned); }
                     Object::ByteBuffer(b) => b.prop_set(bytes, set, uninterned),
+                    Object::String(s) | Object::RawString(s) => {
+                        let len = s.bytes().len();
+                        s.properties.set_props(len, bytes, set, uninterned);
+                    }
                     _ => unreachable!(),
                 }
             }
         }
     }
 
-    fn install_buffer_faces(&mut self, index: usize, faces: Vec<(std::ops::Range<ByteOffset>, Value)>) {
-        let sv_faces: Vec<_> = faces.into_iter().map(|(r, f)| (r.start.0..r.end.0, self.intern_store_val(f))).collect();
+    fn apply_prop_remove(&mut self, index: usize, bytes: std::ops::Range<usize>, keys: &[Key]) {
+        use crate::store_val::store_key;
+        let mut one = [romacs_store::Key(0)];
+        let mut many = Vec::new();
+        let slice: &[_] = if let [k] = keys {
+            one[0] = store_key(*k);
+            &one
+        } else {
+            many.extend(keys.iter().map(|&k| store_key(k)));
+            &many
+        };
         match self.objects.entry_mut(index) {
-            Object::Buffer(b) => for (r, f) in sv_faces { b.prop_put(r, Key::FACE, f, false); },
-            Object::ByteBuffer(b) => for (r, f) in sv_faces { b.prop_put(r, Key::FACE, f, false); },
+            Object::Buffer(b) => { b.prop_remove(bytes, slice); }
+            Object::ByteBuffer(b) => b.prop_remove(bytes, slice),
+            Object::String(s) | Object::RawString(s) => s.properties.remove_keys(bytes, slice),
+            _ => unreachable!(),
+        }
+    }
+
+    fn apply_prop_put(
+        &mut self,
+        index: usize,
+        bytes: std::ops::Range<usize>,
+        pairs: &[(romacs_store::Key, crate::store_val::StoreVal, romacs_store::Typed)],
+        uninterned: bool,
+    ) {
+        match self.objects.entry_mut(index) {
+            Object::Buffer(b) => { b.prop_put(bytes, pairs, uninterned); }
+            Object::ByteBuffer(b) => b.prop_put(bytes, pairs, uninterned),
+            Object::String(s) | Object::RawString(s) => {
+                let len = s.bytes().len();
+                s.properties.put_pairs(len, bytes, pairs, uninterned);
+            }
             _ => unreachable!(),
         }
     }
@@ -2559,10 +2433,8 @@ impl Vm {
     pub(crate) fn property_run_at(&mut self, buffer: Value, at: ByteOffset) -> std::result::Result<(ByteOffset, Value), crate::prim::Fault> {
         use crate::prim::Fault;
         let end = ByteOffset(self.text(buffer).map_err(Fault::Error)?.len_bytes());
-        let properties = ObjectProps::of(self, buffer);
-        let run_end = if at < end { properties.next_change(at, end) } else { end };
-        let items: Vec<Value> = properties.properties_at(at).into_iter().flat_map(|(key, value)| [key.symbol(), value]).collect();
-        drop(properties);
+        let run_end = if at < end { self.runs_next_change(buffer, at, end) } else { end };
+        let items: Vec<Value> = self.runs_properties_at(buffer, at).into_iter().flat_map(|(key, value)| [key.symbol(), value]).collect();
         Ok((run_end, self.list_value(&items)))
     }
 
@@ -2847,7 +2719,7 @@ impl Vm {
 
     /// The properties of BUFFER's character at AT, newest first.
     pub(crate) fn char_properties(&self, buffer: Value, at: ByteOffset) -> Vec<(Key, Value)> {
-        ObjectProps::of(self, buffer).properties_at(at)
+        self.runs_properties_at(buffer, at)
     }
 
     /// The property runs of BUFFER over RANGE as `text_property_in' sees
@@ -2860,10 +2732,31 @@ impl Vm {
         properties: &[Key],
     ) -> Vec<(ByteOffset, Vec<(Key, Value)>)> {
         let keys = self.textget_keys(properties);
-        let text = ObjectProps::of(self, buffer);
+        let Some(runs) = self.object_prop_runs(buffer) else { return Vec::new() };
+        let pool = &self.store_pool;
         match &keys {
-            Some(keys) => text.runs_of(range, keys),
-            None => text.runs(range),
+            Some(keys) => {
+                let mut out = Vec::new();
+                let mut at = range.start.0;
+                while at < range.end.0 {
+                    let next = keys.iter().fold(range.end.0, |lim, &k| {
+                        lim.min(runs.single_prop_change(romacs_store::Dir::Forward, at, lim, crate::store_val::store_key(k)).0)
+                    });
+                    let pairs = runs.at(at).map_or_else(Vec::new, |(set, _)| {
+                        keys.iter().filter_map(|&k| set.get(crate::store_val::store_key(k)).map(|p| (k, pool.resolve(&p.value)))).collect()
+                    });
+                    out.push((ByteOffset(at), pairs));
+                    at = next;
+                }
+                out
+            }
+            None => runs
+                .iter(range.start.0..range.end.0)
+                .map(|(r, set)| {
+                    let pairs = set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), pool.resolve(&p.value))).collect();
+                    (ByteOffset(r.start), pairs)
+                })
+                .collect(),
         }
     }
 
@@ -2896,8 +2789,8 @@ impl Vm {
     /// keys, whatever its runs; false when in doubt.
     fn textget_nowhere(&self, buffer: Value, properties: &[Key]) -> bool {
         let (aliases, defaults) = self.textget_variables();
-        let text = ObjectProps::of(self, buffer);
-        if text.has_key(Key::CATEGORY) || properties.iter().any(|&property| text.has_key(property)) { return false; }
+        let has_key = |k: Key| self.object_prop_runs(buffer).is_some_and(|r| r.has_prop_key(crate::store_val::store_key(k)));
+        if has_key(Key::CATEGORY) || properties.iter().any(|&property| has_key(property)) { return false; }
         // Without an alias or a default, the text's own keys were all there
         // is to ask.
         if aliases == Value::NIL && defaults == Value::NIL { return true; }
@@ -2907,7 +2800,7 @@ impl Vm {
             let Some(Ok((_, mut tail))) = entry.map(|entry| self.cons_pair(entry)) else { return entry.is_none() };
             let mut walk = annotations::TailWalk::new(tail);
             while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
-                if Key::of(alias).is_some_and(|alias| text.has_key(alias)) { return false; }
+                if Key::of(alias).is_some_and(has_key) { return false; }
                 tail = next;
                 if walk.cycle(tail) { return false; }
             }

@@ -110,9 +110,9 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
     .unwrap();
     let string = vm.allocate_object(Object::String(Box::new(data::LispString::new("λ"))));
     let key = vm.intern_property_key("overlay");
+    let overlay_sv = vm.intern_store_val(overlay);
     if let Object::String(s) = vm.objects.entry_mut(string.index(0).unwrap() - 1) {
-        s.properties
-            .put(ByteOffset(0)..ByteOffset(2), key, overlay);
+        s.properties.put_pairs(2, 0..2, &[(crate::store_val::store_key(key), overlay_sv, romacs_store::Typed::None)], false);
     }
     let property = vm.allocate_object(Object::Vector(vec![marker, overlay, buffer, string]));
     let slot = vm.slot("annotation-test");
@@ -143,7 +143,7 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
         panic!()
     };
     assert_eq!(
-        s.properties.get_property(ByteOffset(0), key),
+        s.properties.runs().at(0).and_then(|(set, _)| set.get(crate::store_val::store_key(key))).map(|p| vm.store_pool.resolve(&p.value)),
         Some(overlay)
     );
     assert_eq!(vm.marker(marker).unwrap().buffer, roots[0]);
@@ -708,10 +708,10 @@ fn single_property_scans_cost_the_deciding_runs() {
            (put-text-property 15000 15003 'mark t))",
     ).unwrap();
     let probes = |vm: &mut Vm, source: &str, expected: &str| {
-        vm.variable_read_probes.set(0);
+        vm.test_stats.variable_read_probes.set(0);
         let value = vm.eval_source_raw(source).unwrap();
         assert_eq!(vm.display(value).unwrap(), expected, "{source}");
-        vm.variable_read_probes.get()
+        vm.test_stats.variable_read_probes.get()
     };
     for (source, expected) in [
         ("(text-property-any 1 20001 'mark 'absent)", "nil"),

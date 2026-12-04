@@ -182,7 +182,7 @@ impl<V: Value> crate::runs::DiffMasked for PropSet<V> {
     }
 }
 
-impl<V> crate::runs::Masked for PropSet<V> {
+impl<V: Value> crate::runs::Masked for PropSet<V> {
     #[inline]
     fn mask(&self) -> u64 {
         self.mask
@@ -195,6 +195,15 @@ impl<V> crate::runs::Masked for PropSet<V> {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
+    }
+
+    #[inline]
+    fn same_order(&self, other: &Self) -> bool {
+        if self.same_repr(other) {
+            return true;
+        }
+        let (a, b) = (self.props.as_deref().unwrap_or(&[]), other.props.as_deref().unwrap_or(&[]));
+        a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.key == y.key && x.value == y.value)
     }
 }
 
@@ -306,20 +315,14 @@ impl<V: Value> PropSet<V> {
         {
             return self.clone();
         }
-        let prop = Prop {
-            key,
-            value: value.clone(),
-            typed: typed.clone(),
-        };
+        let prop = Prop { key, value: value.clone(), typed: typed.clone() };
         let mask = self.mask | key_bit(key);
         let old = self.props();
         if old.is_empty() {
-            let slice: Arc<[Prop<V>]> = Arc::new([prop]);
-            return Self { props: Some(slice), mask };
+            return Self { props: Some(Arc::new([prop])), mask };
         }
         if old.len() == 1 && old[0].key != key {
-            let slice: Arc<[Prop<V>]> = Arc::new([prop, old[0].clone()]);
-            return Self { props: Some(slice), mask };
+            return Self { props: Some(Arc::new([prop, old[0].clone()])), mask };
         }
         let mut props = Vec::with_capacity(old.len() + 1);
         if old.iter().any(|p| p.key == key) {
@@ -334,23 +337,29 @@ impl<V: Value> PropSet<V> {
         Self { props: Some(Arc::from(props)), mask }
     }
 
-    /// The set with every `(key, value, typed)` in PAIRS applied in order,
-    /// allocating at most once.
+    /// The set with every `(key, value, typed)` in PAIRS applied in order.
+    /// Single cardinality dispatch: 0 -> clone, 1 -> direct small-Arc `put`, many -> one `Vec`.
     #[must_use]
     pub fn put_many(&self, pairs: &[(Key, V, Typed)]) -> Self {
-        if pairs.iter().all(|(k, v, t)| self.get(*k).is_some_and(|p| p.value == *v && p.typed == *t)) {
-            return self.clone();
-        }
-        let mut props = self.props().to_vec();
-        for (key, value, typed) in pairs {
-            if let Some(p) = props.iter_mut().find(|p| p.key == *key) {
-                p.value = value.clone();
-                p.typed = typed.clone();
-            } else {
-                props.insert(0, Prop { key: *key, value: value.clone(), typed: typed.clone() });
+        match pairs {
+            [] => self.clone(),
+            [(key, value, typed)] => self.put(*key, value, typed),
+            _ => {
+                if pairs.iter().all(|(k, v, t)| self.get(*k).is_some_and(|p| p.value == *v && p.typed == *t)) {
+                    return self.clone();
+                }
+                let mut props = self.props().to_vec();
+                for (key, value, typed) in pairs {
+                    if let Some(p) = props.iter_mut().find(|p| p.key == *key) {
+                        p.value = value.clone();
+                        p.typed = typed.clone();
+                    } else {
+                        props.insert(0, Prop { key: *key, value: value.clone(), typed: typed.clone() });
+                    }
+                }
+                Self::of(props)
             }
         }
-        Self::of(props)
     }
 
     /// The set without KEYS.
@@ -609,6 +618,137 @@ impl<V: Value> Merge<'_, V> {
             Typed::RearNonsticky(sticky)
         };
         props.put(key, &V::key_list(keys), &typed)
+    }
+}
+
+/// Classify a subtree summary when searching for bytes where KEY fails PRED.
+fn classify_key_unlike<V: Value>(
+    s: &crate::runs::RunSummary<PropSet<V>>,
+    key: Key,
+    bit: u64,
+    absent_ok: bool,
+    pred: &impl Fn(Option<&Prop<V>>) -> bool,
+) -> crate::tree::SubtreeDecision {
+    use crate::tree::SubtreeDecision::{AllMatch, Descend, Skip};
+    if (s.mask & bit) == 0 {
+        if absent_ok { Skip } else { AllMatch }
+    } else if (s.changed_mask & bit) == 0 {
+        if pred(s.first.get(key)) { Skip } else { AllMatch }
+    } else {
+        Descend
+    }
+}
+
+impl<V: Value> crate::runs::Runs<PropSet<V>> {
+    #[must_use] #[inline] pub fn props_is_empty(&self) -> bool { self.summary_mask() == 0 }
+
+    /// Whether any byte carries KEY. O(1) for `key.0 < 32` or absent; O(log r) otherwise.
+    #[must_use] #[inline]
+    pub fn has_prop_key(&self, key: Key) -> bool {
+        let bit = key_bit(key);
+        (self.summary_mask() & bit) != 0
+            && (key_is_exact_bit(key) || self.find_first_in(0..self.len(), bit, |s| s.get(key).is_some()).is_some())
+    }
+
+    /// Directional monoid search: first (`Forward`) or end-of-last (`Backward`) byte
+    /// in RANGE where KEY does not satisfy PRED, returning `(hit, node_visits)`.
+    #[must_use]
+    pub fn prop_unlike_by_counted(
+        &self,
+        dir: crate::runs::Dir,
+        range: std::ops::Range<usize>,
+        key: Key,
+        pred: impl Fn(Option<&Prop<V>>) -> bool,
+    ) -> (Option<usize>, usize) {
+        let end = range.end.min(self.len());
+        if range.start >= end { return (None, 0); }
+        let (bit, absent_ok) = (key_bit(key), pred(None));
+        if let Some(root) = self.root_summary() {
+            match classify_key_unlike(root, key, bit, absent_ok, &pred) {
+                crate::tree::SubtreeDecision::Skip => return (None, 0),
+                crate::tree::SubtreeDecision::AllMatch => {
+                    return (Some(if dir == crate::runs::Dir::Forward { range.start } else { end }), 0);
+                }
+                crate::tree::SubtreeDecision::Descend => {}
+            }
+        }
+        let mut search = range.start..end;
+        if dir == crate::runs::Dir::Forward
+            && let Some((set, run)) = self.at(search.start)
+        {
+            if !pred(set.get(key)) { return (Some(search.start), 1); }
+            if run.end >= search.end { return (None, 1); }
+            search.start = run.end;
+        }
+        self.find_byte_counted(dir, search, |s| classify_key_unlike(s, key, bit, absent_ok, &pred), |set| !pred(set.get(key)))
+    }
+
+    #[must_use]
+    pub fn prop_unlike_by(&self, dir: crate::runs::Dir, range: std::ops::Range<usize>, key: Key, pred: impl Fn(Option<&Prop<V>>) -> bool) -> Option<usize> {
+        self.prop_unlike_by_counted(dir, range, key, pred).0
+    }
+
+    /// Directional single-key change query (`Forward` or `Backward`), comparing values with SAME.
+    #[must_use]
+    pub fn single_prop_change_by_counted(
+        &self,
+        dir: crate::runs::Dir,
+        at: usize,
+        limit: usize,
+        key: Key,
+        same: impl Fn(Option<&Prop<V>>, Option<&Prop<V>>) -> bool,
+    ) -> (usize, usize) {
+        let bit = key_bit(key);
+        let empty = if dir == crate::runs::Dir::Forward { at >= limit } else { at <= limit };
+        if empty || (self.summary_mask() & bit) == 0 || (self.summary_changed_mask() & bit) == 0 {
+            return (limit, 0);
+        }
+        match dir {
+            crate::runs::Dir::Forward => {
+                let Some(((s0, r0), next)) = self.at_with_next(at) else { return (limit, 0) };
+                if r0.end >= limit { return (limit, 0); }
+                let want = s0.get(key);
+                let Some((s1, r1)) = next else { return (limit, 0) };
+                if !same(want, s1.get(key)) { return (r1.start, 0); }
+                if r1.end >= limit { return (limit, 0); }
+                let (hit, visits) = self.prop_unlike_by_counted(dir, r1.end..limit, key, |p| same(want, p));
+                (hit.unwrap_or(limit), visits)
+            }
+            crate::runs::Dir::Backward => {
+                let Some((s0, r0)) = self.at(at - 1) else { return (limit, 0) };
+                if r0.start <= limit { return (limit, 0); }
+                let want = s0.get(key);
+                let (hit, visits) = self.prop_unlike_by_counted(dir, limit..r0.start, key, |p| same(want, p));
+                (hit.unwrap_or(limit), visits)
+            }
+        }
+    }
+
+    /// Single-key change query comparing raw `Option<&V>` equality, returning `(byte, visits)`.
+    #[must_use]
+    pub fn single_prop_change(&self, dir: crate::runs::Dir, at: usize, limit: usize, key: Key) -> (usize, usize) {
+        self.single_prop_change_by_counted(dir, at, limit, key, |a, b| a.map(|x| &x.value) == b.map(|x| &x.value))
+    }
+
+    /// Put all PAIRS over RANGE in one pass, returning whether any run changed.
+    pub fn put_props(&mut self, range: std::ops::Range<usize>, pairs: &[(Key, V, Typed)]) -> bool {
+        !pairs.is_empty() && self.map_changed(range, |_, set| set.put_many(pairs))
+    }
+
+    /// Remove KEYS over RANGE, returning whether any run changed.
+    pub fn remove_props(&mut self, range: std::ops::Range<usize>, keys: &[Key]) -> bool {
+        let mask = keys_mask(keys);
+        !range.is_empty() && mask != 0 && (self.summary_mask() & mask) != 0 && self.map_changed(range, |_, set| set.without(keys))
+    }
+
+    /// Replace RANGE with a uniform property SET, returning whether anything changed.
+    pub fn set_prop_set(&mut self, range: std::ops::Range<usize>, set: PropSet<V>) -> bool {
+        if range.is_empty() || self.at(range.start).is_some_and(|(cur, r)| r.end >= range.end && *cur == set) {
+            return false;
+        }
+        let len = range.len();
+        self.splice(range, Self::new(len, set));
+        true
     }
 }
 

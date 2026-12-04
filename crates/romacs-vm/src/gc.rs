@@ -296,6 +296,9 @@ pub(crate) struct Allocation {
     pub(crate) consed: Consed,
     /// The next collection compacts (`Vm::collect_compacting').
     pub(crate) compact: bool,
+    /// A full collection was explicitly requested (e.g. frozen regions under
+    /// id pressure, `Vm::request_full_collection`).
+    pub(crate) collect_full: bool,
     /// ALLOCATED when the last collection ended: what was handed out since
     /// is the young, and makes a minor due (`Vm::minor_due`).
     pub(crate) collected_at: u64,
@@ -396,9 +399,6 @@ pub(crate) fn traced(v: Value, in_obarray: &[bool]) -> bool {
         _ => false,
     }
 }
-/// Call caches filled since the last collection that `Vm::caches_filled`
-/// records; a minor after more asks every cache.
-pub(crate) const CACHES_FILLED: usize = 1 << 16;
 /// Whether OBJECT keeps storage whose writes no store into its entry
 /// colours: buffer text and char-table nodes, each with its own record of
 /// what was written since (`crate::epoch`), which a full reads of every
@@ -810,6 +810,12 @@ impl Vm {
     pub(crate) fn request_poll(&mut self) {
         self.allocation.poll_at = 0;
     }
+    /// Ask for a full collection at the next ordinary safepoint (e.g. when
+    /// frozen region ids cross `frozen::COLLECT_AT`).
+    pub(crate) fn request_full_collection(&mut self) {
+        self.allocation.collect_full = true;
+        self.request_poll();
+    }
     /// A poll or a collection settled the request: the next is `POLL_STEP`
     /// of allocation away.
     pub(crate) fn settle_poll(&mut self) {
@@ -858,8 +864,8 @@ impl Vm {
     }
     /// Whether a full collection is due, by GNU's rule above.
     pub(crate) fn full_due(&self) -> bool {
-        // Frozen region ids are scarce: at 75% in use, collect now.
-        if self.attention & crate::ATTEND_REGION_COLLECT != 0 {
+        // Frozen region ids are scarce (or a test requested a full collection).
+        if self.allocation.collect_full {
             return true;
         }
         if self.under_threshold(1.0) { return false; }
@@ -1264,8 +1270,6 @@ impl Vm {
     /// its log empty, without collecting: what a world image holds, since to
     /// the process that restores it the image is the old generation.
     pub(crate) fn settle_generations(&mut self) {
-        // Every cache's target is old.
-        self.caches_filled.clear();
         self.names_added.clear();
         self.store_pool.settle_minor();
         self.conditions.settle();
@@ -1287,14 +1291,12 @@ impl Vm {
     }
     /// Under verify, after a collection: every entry in use is exactly old
     /// and no log holds anything, or the next collection would start from
-    /// generations this one did not leave; and no call cache names what it
-    /// freed.
+    /// generations this one did not leave.
     fn check_settled(&self) {
         for (table, settled) in [("conses", self.conses.settled()), ("closures", self.closures.settled()), ("cells", self.cells.settled()), ("objects", self.objects.settled())] {
             assert!(settled, "a collection left {table} with a young or dirty entry, or a log");
         }
         self.check_cell_pairs();
-        self.check_caches();
     }
     /// Under verify: the lexical pairs' two maps agree, and name only cells
     /// in use and live conses.
@@ -1316,7 +1318,6 @@ impl Vm {
             self.symbol_names[slot].clear();
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
-            self.macros.remove(&slot);
             self.conditions.entries.remove(&conditions::SymbolId::new(Value::reference(slot + 1, 7)).unwrap());
             if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
             self.uninterned_slots.remove(&slot);
@@ -1462,8 +1463,6 @@ impl Vm {
         }
         self.visit_turn_roots(rewrite);
         self.buffer_order.visit_values(rewrite);
-        self.store_pool.reclaim_dead();
-        self.store_pool.rewrite(rewrite);
     }
 
     /// Collect at a strand wait point. All externally retained Values must be in
@@ -1545,7 +1544,6 @@ impl Vm {
                 t.reclaim_removed(&obarray_symbols_live.reached);
             }
         }
-        self.empty_dead_caches(&obarray_symbols_live, &region_marks, false);
         let compacting = self.compacts();
         lap.lap(&mut self.gc_times, Phase::Census);
         if !compacting {
@@ -1555,7 +1553,7 @@ impl Vm {
             if before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
-            self.sweep_in_place(&marking, own, &self.whole_tables());
+            self.sweep_in_place(&marking, own, &self.whole_tables()); self.store_pool.reclaim_dead();
             lap.lap(&mut self.gc_times, Phase::Sweep);
             self.shrink_tables();
             lap.lap(&mut self.gc_times, Phase::Shrink);
@@ -1637,10 +1635,6 @@ impl Vm {
         for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
         self.charsets.rewrite(&rewrite);
         self.rewrite_bindings(&mut |v| rewrite(v));
-        for c in &mut self.caches {
-            rewrite(&mut c.target);
-        }
-        for (known, _) in self.mode_line_forms.values_mut() { rewrite(known); }
         // Keyed by the list's bits, which move with it.
         self.lambda_lists = std::mem::take(&mut self.lambda_lists).into_iter().map(|(list, mut entry)| {
             let mut list = Value(list);
@@ -1681,21 +1675,23 @@ impl Vm {
                     data::Object::ByteBuffer(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::Marker(m) => m.visit_values(&mut |v| rewrite(v)),
                     data::Object::Overlay(o) => o.visit_values(&mut |v| rewrite(v)),
-                    data::Object::String(s) | data::Object::RawString(s) => {
-                        s.properties.visit_values(&mut |v| rewrite(v))
-                    }
                     data::Object::HashTable(t) => t.forward(&mut |v| rewrite(v)),
                     data::Object::Obarray(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::CharTable(t) => t.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::Float(_)
+                    data::Object::String(_)
+                    | data::Object::RawString(_)
+                    | data::Object::Float(_)
                     | data::Object::Bignum(_)
                     | data::Object::BoolVector(_)
                     | data::Object::Bytes(..)
                     | data::Object::SyntaxTable(_) => {}
                 }
         });
+        // Reclaim dead store handles after dead buffers/strings are dropped above,
+        // then forward only live pool values.
+        self.store_pool.reclaim_dead(); self.store_pool.rewrite(&mut rewrite);
         for f in self.functions.collector_iter_mut() {
             // Function Arcs are private to this VM; no executable shares IR.
             let f = Arc::get_mut(f).expect("source IR must be exclusively owned at a wait point");
@@ -1779,14 +1775,8 @@ impl Vm {
             }
         }
         // A cache entry goes when what it is keyed by dies: a list's
-        // compiled closure with the list (`weak_round`), a segment's form
-        // with the value it was converted from, which the slot can never
-        // hold again.
+        // compiled closure with the list (`weak_round`).
         for list in untraced_lists { self.lambda_lists.remove(&list); }
-        let dead: Vec<usize> = self.mode_line_forms.iter()
-            .filter(|&(_, &(known, _))| !self.survives(symbols, regions, known))
-            .map(|(&slot, _)| slot).collect();
-        for slot in dead { self.mode_line_forms.remove(&slot); }
     }
     /// The dead markers of DEAD leave their buffers.
     fn unanchor(&mut self, dead: &[u32]) {
@@ -1800,47 +1790,6 @@ impl Vm {
                     _ => {}
                 }
             }
-        }
-    }
-    /// A call cache whose target died is stale: its symbol's function
-    /// changed since it was filled, or the symbol itself, in an obarray of
-    /// its own, is dead; else the cell would hold the target live. It is
-    /// emptied while the marks are whole, so that no cache names a freed
-    /// entry once this collection is over: the next may cut that entry off
-    /// its table, or compact and rewrite every reference it keeps.
-    /// A minor (FILLED_ONLY) asks only the caches filled since the last
-    /// collection: that one left every target alive, so old to it.
-    fn empty_dead_caches(&mut self, symbols: &KeptSymbols, regions: &[bool], filled_only: bool) {
-        let empty_if_dead = |vm: &mut Self, i: usize| {
-            if i < vm.caches.len() && !vm.survives(symbols, regions, vm.caches[i].target) {
-                vm.caches[i] = Cache { version: 0, target: Value::UNBOUND };
-            }
-        };
-        if filled_only && self.caches_filled.len() < CACHES_FILLED {
-            for k in 0..self.caches_filled.len() {
-                let i = self.caches_filled[k] as usize;
-                empty_if_dead(self, i);
-            }
-        } else {
-            for i in 0..self.caches.len() { empty_if_dead(self, i); }
-        }
-        self.caches_filled.clear();
-    }
-    /// Under verify, after any collection: no call cache names a freed
-    /// entry, which a fill no record saw would leave (`caches_filled`). An
-    /// own-obarray symbol a full reclaimed is not asked after.
-    fn check_caches(&self) {
-        for (i, cache) in self.caches.iter().enumerate() {
-            let target = cache.target;
-            if Self::image_value(target) { continue; }
-            let freed = match target.tag() {
-                0 if target != Value::NIL => (target.payload() as usize).checked_sub(1).is_none_or(|n| n >= self.objects.len() || self.objects.is_free(n)),
-                3 => target.payload() as usize >= self.conses.len() || self.conses.is_free(target.payload() as usize),
-                4 => target.payload() as usize >= self.closures.len() || self.closures.is_free(target.payload() as usize),
-                5 => target.payload() as usize >= self.cells.len() || self.cells.is_free(target.payload() as usize),
-                _ => false,
-            };
-            assert!(!freed, "call cache {i} names a freed entry");
         }
     }
     /// Every table as one run, what a full sweeps.
@@ -1980,8 +1929,7 @@ impl Vm {
         self.settle_cell_pairs();
         self.doom(&doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
-        self.empty_dead_caches(&symbols, &regions, true);
-        // No weak entry or cache into one is left (above).
+        // No weak entry into a young region is left (above).
         self.sweep_young_regions(&regions);
         lap.lap(&mut self.gc_times, Phase::Weak);
         self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
@@ -2023,7 +1971,6 @@ impl Vm {
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
         self.names_added.clear();
-        self.store_pool.reclaim_dead();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
@@ -2246,16 +2193,19 @@ impl Vm {
         for i in 0..self.objects.len() {
             match self.objects.get(i) {
                 Some(data::Object::Buffer(b)) if b.base == Value::NIL => {
-                    self.store_pool.count_store_handles(b.store(), &mut seen, &mut vm_owned);
+                    self.store_pool.count_runs_handles(b.store().props(), &mut seen, &mut vm_owned);
                 }
                 Some(data::Object::ByteBuffer(b)) => {
-                    self.store_pool.count_store_handles(b.store(), &mut seen, &mut vm_owned);
+                    self.store_pool.count_runs_handles(b.store().props(), &mut seen, &mut vm_owned);
                     if let Some(h) = &b.held {
-                        self.store_pool.count_store_handles(h.store(), &mut seen, &mut vm_owned);
+                        self.store_pool.count_runs_handles(h.store().props(), &mut seen, &mut vm_owned);
                     }
                     if let Some(m) = b.shown() {
-                        self.store_pool.count_store_handles(m.store(), &mut seen, &mut vm_owned);
+                        self.store_pool.count_runs_handles(m.store().props(), &mut seen, &mut vm_owned);
                     }
+                }
+                Some(data::Object::String(s) | data::Object::RawString(s)) => {
+                    self.store_pool.count_runs_handles(s.properties.runs(), &mut seen, &mut vm_owned);
                 }
                 _ => {}
             }
@@ -2388,7 +2338,7 @@ impl Vm {
             data::Object::ByteBuffer(t) => self.mark_serial_byte_buffer(i, t, in_obarray, pending, state),
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Overlay(o) => o.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::String(s) | data::Object::RawString(s) => s.properties.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
+            data::Object::String(s) | data::Object::RawString(s) => if state.whole { self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| if keep(&v) { pending.push(v) }); }
             // A strong table the workers trace (`gc_mark::Seen::Table`).
             data::Object::HashTable(t) => {
                 debug_assert!(t.weakness != hash::Weakness::None, "a strong table handed over");
@@ -2403,7 +2353,7 @@ impl Vm {
         if weak.is_some() { state.undo_owners.push(i); }
         t.visit_values_but(weak, &mut |v| if keep(v) { pending.push(*v) });
         if state.whole && t.base == Value::NIL {
-            self.store_pool.trace_store_props(t.store(), t.has_uninterned_key, |v| if keep(&v) { pending.push(v) });
+            self.store_pool.trace_runs_props(t.store().props(), t.has_uninterned_key, |v| if keep(&v) { pending.push(v) });
         }
     }
     fn mark_serial_byte_buffer(&self, i: usize, t: &mut bytes::ByteBuffer, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {
@@ -2525,27 +2475,6 @@ mod tests {
             assert!(vm.gc_census.vector_slots + 5000 <= slots, "the old callee's vector died (moving: {moving})");
             assert_eq!(vm.eval_source_raw("(cache-caller)").unwrap(), Value::NIL, "and the site calls the new one");
         }
-    }
-
-    /// A call cache filled since the last collection may name what a minor
-    /// frees: the minor asks the caches filled, as a full asks them all,
-    /// and no cache is left naming a freed closure.
-    #[test]
-    fn a_minor_empties_a_cache_whose_young_target_died() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.set_gc_verify(true);
-        vm.eval_source_raw("(setq gc-cons-threshold 1000000000) (fset 'cache-caller #'(lambda () (cache-callee)))").unwrap();
-        vm.collect(&mut []);
-        vm.eval_source_raw("(fset 'cache-callee (let ((held (make-vector 50 0))) #'(lambda () held)))").unwrap();
-        let callee = vm.eval_source_raw("(symbol-function 'cache-callee)").unwrap();
-        vm.eval_source_raw("(cache-caller)").unwrap();
-        assert!(vm.caches.iter().any(|c| c.target == callee), "the call filled a cache with the young closure");
-        vm.eval_source_raw("(fset 'cache-callee #'(lambda () nil))").unwrap();
-        assert!(vm.collect_minor(&[]));
-        assert!(vm.closures.is_free(callee.payload() as usize), "the young closure died");
-        assert!(vm.caches.iter().all(|c| c.target != callee), "no cache names it");
-        assert_eq!(vm.eval_source_raw("(cache-caller)").unwrap(), Value::NIL, "and the site calls the new one");
     }
 
     /// A symbol's name string first asked for since the last collection is

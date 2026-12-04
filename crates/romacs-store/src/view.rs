@@ -209,7 +209,8 @@ impl<V: Value> Shown<'_, V> {
         while start > 0 && self.text.hidden_at(self.owner, start - 1, spec) == Some(ellipsis) {
             start = self
                 .text
-                .previous_prop_change(start, 0)
+                .props()
+                .previous_change(start, 0)
                 .max(self.text.overlays().previous_change(self.owner, start, 0));
         }
         let len = self.text.text().len_bytes();
@@ -217,7 +218,8 @@ impl<V: Value> Shown<'_, V> {
         while end < len && self.text.hidden_at(self.owner, end, spec) == Some(ellipsis) {
             end = self
                 .text
-                .next_prop_change(end, len)
+                .props()
+                .next_change(end, len)
                 .min(self.text.overlays().next_change(self.owner, end, len));
         }
         Some((start..end, ellipsis))

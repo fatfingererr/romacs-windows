@@ -45,7 +45,7 @@ impl Vm {
     fn push_hold(&mut self, payload: Value, owner: Value) {
         self.mutator.step_bound += 1;
         // HOST(dynamic:saved): an edit's hold, released as the binding ends
-        self.mutator.dynamic.push((self.hold_slot, payload, owner, Let::Plain));
+        self.mutator.dynamic.push((self.known_captured(crate::known::Known::ChangeHold), payload, owner, Let::Plain));
     }
 
     /// Hold POSITION of the current buffer as a left-biased anchor for the
@@ -85,9 +85,10 @@ impl Vm {
 
     /// The anchors of the positions held in BUFFERS, by object index.
     pub(crate) fn held_anchors(&self, buffers: &[usize]) -> Vec<AnchorId> {
+        let hold = self.known_captured(crate::known::Known::ChangeHold);
         // HOST(dynamic:saved): reads the holds' anchors, no saved value
         self.mutator.dynamic.iter()
-            .filter(|&&(slot, _, owner, _)| slot == self.hold_slot && owner.index_if(0).is_some_and(|i| buffers.iter().any(|&b| i == b + 1)))
+            .filter(|&&(slot, _, owner, _)| slot == hold && owner.index_if(0).is_some_and(|i| buffers.iter().any(|&b| i == b + 1)))
             .filter_map(|&(_, payload, ..)| Some(AnchorId { origin: HOLD_ORIGIN, serial: u32::try_from(payload.integer_value()?).ok()? }))
             .collect()
     }

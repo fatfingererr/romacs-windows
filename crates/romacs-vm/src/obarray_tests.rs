@@ -11,13 +11,11 @@ fn obarray_compiled_call_retains_symbol_slot() {
         vm.set_var(slot, Value::integer(42).unwrap());
         let op = match kind {
             0 => Op::Define(slot, 0), 1 => Op::DefineMacro(slot, 0),
-            2 => Op::Direct(0, slot, 0, 0, 0), _ => Op::Sealed(0, slot, 0, 0),
+            2 => Op::Direct(0, slot, 0, 0), _ => Op::Sealed(0, slot, 0, 0),
         };
-        // Direct also carries a cache index, independently traced.
         let id = vm.compile(&Form::Int(0)).unwrap();
         let function = Arc::get_mut(vm.functions.change(id)).unwrap();
         function.code = vec![op];
-        if kind == 2 { vm.caches.push(Cache { version: 0, target: Value::NIL }); }
         let index = vm.closures.len();
         vm.closures.push(Closure { function: id, captures: vec![], metadata: vec![], document: Value::NIL });
         let mut roots = [Value::reference(index, 4)];

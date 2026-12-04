@@ -74,7 +74,7 @@ impl Vm {
         let function = self.slots[slot].function;
         let key = self.intern("romacs-native-form");
         let mark = self.symbol_property(Value::reference(slot + 1, 7), key).ok()?;
-        (self.macros.contains(&slot) && mark == function).then_some(body)
+        (self.is_macro(slot) && mark == function).then_some(body)
     }
 
     /// subr.el `save-match-data`: save the match data, run BODY, and restore

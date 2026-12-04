@@ -1,30 +1,25 @@
 //! Lisp annotation resolution. Raw per-key presence remains a storage concern.
 use crate::{coordinates::*, data::Object, properties::{Key, Plist}, store_val::{StorePool, StoreVal, key_from_store, store_key}, *};
 
-/// Where one character's properties are: nowhere (text that keeps none), in
-/// a string's `Properties` runs, or in a buffer's store `PropSet`.
-pub(super) enum Place<'a> {
-    Plain,
-    Runs(properties::At<'a>),
-    Store(Option<&'a romacs_store::PropSet<StoreVal>>, &'a StorePool),
-}
-impl Place<'_> {
+/// Where one character's properties are: nowhere (`None`) or a store `PropSet`.
+pub(super) struct Place<'a>(Option<(&'a romacs_store::PropSet<StoreVal>, &'a StorePool)>);
+
+impl<'a> Place<'a> {
+    fn plain() -> Self { Self(None) }
+    fn store(set: Option<&'a romacs_store::PropSet<StoreVal>>, pool: &'a StorePool) -> Self {
+        Self(set.map(|s| (s, pool)))
+    }
     /// The character's properties, newest first.
     fn pairs(&self) -> Vec<(Key, Value)> {
-        match self {
-            Self::Plain | Self::Store(None, _) => vec![],
-            Self::Runs(properties::At(properties, at)) => properties.properties_at(*at),
-            Self::Store(Some(set), pool) => set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect(),
-        }
+        self.0.map_or_else(Vec::new, |(set, pool)| {
+            set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect()
+        })
     }
 }
 impl Plist for Place<'_> {
     fn property(&self, key: Key) -> Option<Value> {
-        match self {
-            Self::Plain | Self::Store(None, _) => None,
-            Self::Runs(at) => at.property(key),
-            Self::Store(Some(set), pool) => set.get(store_key(key)).map(|p| pool.resolve(&p.value)),
-        }
+        let (set, pool) = self.0?;
+        set.get(store_key(key)).map(|p| pool.resolve(&p.value))
     }
 }
 
@@ -185,14 +180,14 @@ impl Vm {
             // These definitions belong to the VM, not the user's macro world.
             // In particular, interning from the reader must never execute a
             // user macro (and thereby collect its partially constructed datum).
-            let macros = std::mem::take(&mut self.macros);
+            let inhibited = std::mem::replace(&mut self.macros_inhibited, true);
             let compiled = self.function(
                 items[0].list().unwrap(),
                 &crate::node::form_nodes(&items[1..]),
                 &NameMap::default(),
                 &crate::LocalSpecials::default(),
             );
-            self.macros = macros;
+            self.macros_inhibited = inhibited;
             let (function, _) = compiled.expect("valid built-in annotation function");
             let value = self.alloc_closure(Closure {
                 function,
@@ -286,20 +281,15 @@ impl Vm {
                 }
                 let source = self.mutator.stack[start];
                 let text = self.str_view(source).ok_or("string required")?.to_owned();
-                let properties = if let Some(Object::String(s) | Object::RawString(s)) =
-                    self.object_if(source)
-                {
-                    (*s.properties).clone()
-                } else {
-                    properties::Properties::new()
+                let properties = match self.object_if(source) {
+                    Some(Object::String(s) | Object::RawString(s)) => s.properties.clone(),
+                    _ => data::StringProperties::default(),
                 };
                 let key = Value::reference(self.slot("yank-handler") + 1, 7);
                 let mut at = 0;
                 let handler = self.annotation_resolve(&self.annotation_raw(source, 0)?, key)?;
                 while at < text.bytes().len() {
-                    at = properties
-                        .next_change(ByteOffset(at), ByteOffset(text.bytes().len()))
-                        .0;
+                    at = properties.runs().next_change(at, text.bytes().len());
                     if at < text.bytes().len() {
                         let c = data::LispString::from_bytes(
                             text.bytes()[..at].to_vec(),
@@ -322,7 +312,7 @@ impl Vm {
                         text.bytes()[..at].to_vec(),
                         text.is_multibyte(),
                     );
-                    segment.properties.set(properties.slice(ByteOffset(0)..ByteOffset(at)));
+                    segment.properties = properties.slice(0..at);
                     let object = if segment.is_utf8() {
                         Object::String(Box::new(segment))
                     } else {
@@ -371,7 +361,7 @@ impl Vm {
                     return Err("index out of range".into());
                 }
                 while at < limit {
-                    at = ByteOffset(t.store().next_prop_change(at.0, limit.0));
+                    at = ByteOffset(t.store().props().next_change(at.0, limit.0));
                     if at < limit
                         && self.annotation_resolve(
                             &self.annotation_raw(object, t.char_of_byte(at)?.0 + 1)?,
@@ -432,7 +422,7 @@ impl Vm {
                     return Err("index out of range".into());
                 }
                 if let Some(sv) = face_sv {
-                    if t.prop_put(range.start.0..range.end.0, Key::FACE, sv, false) {
+                    if t.prop_put(range.start.0..range.end.0, &[(store_key(Key::FACE), sv, romacs_store::Typed::None)], false) {
                         t.state.record_change(false);
                     }
                 } else if t.prop_merge_defaults(range.start.0..range.end.0, &category_sv, category_uninterned) {
@@ -481,7 +471,10 @@ impl Vm {
                 let range = a.min(b)..a.max(b);
                 if !noexclude {
                     let changed = match excluded {
-                        Some(keys) => t.prop_remove(range.start.0..range.end.0, &keys),
+                        Some(keys) => {
+                            let sk: Vec<_> = keys.into_iter().map(store_key).collect();
+                            t.prop_remove(range.start.0..range.end.0, &sk)
+                        }
                         None => t.prop_set(range.start.0..range.end.0, romacs_store::PropSet::default(), false),
                     };
                     if changed {
@@ -491,7 +484,7 @@ impl Vm {
                 if b > a {
                     let last = t.byte_of_char(CharOffset(t.char_of_byte(b)?.0 - 1))?;
                     if t.store().props_ref_at(last.0).is_some_and(|(s, _)| !s.is_empty())
-                        && t.prop_put(last.0..b.0, Key::REAR_NONSTICKY, true_sv, false)
+                        && t.prop_put(last.0..b.0, &[(store_key(Key::REAR_NONSTICKY), true_sv, romacs_store::Typed::None)], false)
                     {
                         t.state.record_change(false);
                     }
@@ -871,32 +864,35 @@ impl Vm {
     /// first; None without an interval tree (text that never had
     /// properties).
     pub(crate) fn object_intervals(&self, object: Value) -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
-        fn runs(properties: &crate::properties::Properties, len: usize, char_of: impl Fn(usize) -> Result<usize>)
-            -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
-            if !properties.has_intervals() || len == 0 { return Ok(None); }
-            properties.runs(ByteOffset(0)..ByteOffset(len)).into_iter()
-                .map(|(run, values)| Ok((char_of(run.start.0)?, char_of(run.end.0)?, values)))
-                .collect::<Result<Vec<_>>>().map(Some)
-        }
-        fn store_runs(store: &crate::text::StoreBuf, pool: &StorePool, had: bool, len: usize, char_of: impl Fn(usize) -> Result<usize>)
-            -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
-            if !(had || !store.props_is_empty()) || len == 0 { return Ok(None); }
-            store.prop_runs(0..len)
+        fn runs_intervals(
+            runs: &romacs_store::Runs<romacs_store::PropSet<StoreVal>>,
+            pool: &StorePool,
+            had: bool,
+            len: usize,
+            char_of: impl Fn(usize) -> Result<usize>,
+        ) -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
+            if !(had || !runs.props_is_empty()) || len == 0 {
+                return Ok(None);
+            }
+            if runs.is_empty() {
+                return Ok(Some(vec![(char_of(0)?, char_of(len)?, Vec::new())]));
+            }
+            runs.iter(0..len)
                 .map(|(r, set)| {
                     let pairs = set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect();
                     Ok((char_of(r.start)?, char_of(r.end)?, pairs))
                 })
-                .collect::<Result<Vec<_>>>().map(Some)
+                .collect::<Result<Vec<_>>>()
+                .map(Some)
         }
-        if Self::image_string(object) { return Ok(None); }
         match self.object(object)? {
             Object::String(s) | Object::RawString(s) => {
                 let offsets: Vec<usize> = (0..=s.len()).map(|i| s.byte_offset(CharOffset(i)).unwrap()).collect();
-                runs(&s.properties, s.bytes().len(), |b| Ok(offsets.partition_point(|&o| o < b)))
+                runs_intervals(s.properties.runs(), &self.store_pool, s.properties.has_intervals(), s.bytes().len(), |b| Ok(offsets.partition_point(|&o| o < b)))
             }
             Object::Bytes(_) => Ok(None),
-            Object::Buffer(t) => store_runs(t.store(), &self.store_pool, t.had_intervals, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
-            Object::ByteBuffer(t) => store_runs(t.store(), &self.store_pool, t.had_intervals, t.len_bytes(), Ok),
+            Object::Buffer(t) => runs_intervals(t.store().props(), &self.store_pool, t.had_intervals, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
+            Object::ByteBuffer(t) => runs_intervals(t.store().props(), &self.store_pool, t.had_intervals, t.len_bytes(), Ok),
             _ => Err("buffer-or-string-p".into()),
         }
     }
@@ -911,12 +907,6 @@ impl Vm {
     /// The properties of OBJECT's character AT (a buffer position, or a
     /// string index), validated as `Fget_text_property` validates it.
     pub(super) fn annotation_place(&self, object: Value, at: usize) -> Result<Place<'_>> {
-        if Self::image_string(object) {
-            if at > self.string_value(object)?.chars().count() {
-                return Err("index out of range".into());
-            }
-            return Ok(Place::Plain);
-        }
         Self::annotation_place_in(self.object(object)?, &self.store_pool, at)
     }
     /// `annotation_place` in TEXT, the object itself.
@@ -924,13 +914,13 @@ impl Vm {
         Ok(match text {
             Object::String(s) | Object::RawString(s) => {
                 let b = s.byte_offset(CharOffset(at)).ok_or("index out of range")?;
-                Place::Runs(properties::At(&s.properties, ByteOffset(b)))
+                Place::store(s.properties.runs().at(b).map(|(set, _)| set), pool)
             }
             Object::Bytes(bytes) => {
                 if at > bytes.len() {
                     return Err("index out of range".into());
                 }
-                Place::Plain
+                Place::plain()
             }
             Object::Buffer(t) => {
                 let c = at.checked_sub(1).ok_or("index out of range")?;
@@ -939,14 +929,14 @@ impl Vm {
                 if b < r.start || b > r.end {
                     return Err("index out of range".into());
                 }
-                Place::Store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
+                Place::store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
             }
             Object::ByteBuffer(t) => {
                 let b = ByteOffset(at.checked_sub(1).ok_or("index out of range")?);
                 if b < t.restriction.start || b > t.restriction.end {
                     return Err("index out of range".into());
                 }
-                Place::Store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
+                Place::store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
             }
             _ => return Err("buffer or string required".into()),
         })
@@ -958,7 +948,7 @@ impl Vm {
         if at < r.start || at > r.end {
             return Err("index out of range".into());
         }
-        Ok(Place::Store(text.store().props_ref_at(at.0).map(|(s, _)| s), pool))
+        Ok(Place::store(text.store().props_ref_at(at.0).map(|(s, _)| s), pool))
     }
     pub(super) fn annotation_raw(&self, object: Value, at: usize) -> Result<Vec<(Key, Value)>> {
         Ok(self.annotation_place(object, at)?.pairs())
@@ -967,7 +957,7 @@ impl Vm {
     /// `category`.  An object that is no symbol is the key of no property.
     fn annotation_base(&self, raw: &(impl Plist + ?Sized), key: Value) -> Result<Option<Value>> {
         #[cfg(test)]
-        self.variable_read_probes.set(self.variable_read_probes.get() + 1);
+        self.test_stats.variable_read_probes.set(self.test_stats.variable_read_probes.get() + 1);
         if let Some(v) = Key::of(key).and_then(|key| raw.property(key)) {
             return Ok(Some(v));
         }
@@ -1044,7 +1034,8 @@ impl Vm {
     /// `char-property-alias-alist' and `default-text-properties' in the
     /// current buffer, read by their slots: no name is looked up.
     pub(crate) fn textget_variables(&self) -> (Value, Value) {
-        let [aliases, defaults] = self.textget_slots;
+        let aliases = self.known_captured(crate::known::Known::CharPropertyAliasAlist);
+        let defaults = self.known_captured(crate::known::Known::DefaultTextProperties);
         (self.annotation_slot_value(aliases), self.annotation_slot_value(defaults))
     }
     pub(super) fn text_annotation_primitive(

@@ -884,16 +884,15 @@ error event raised on a session, newest first, and `sent' each line written."
 ;;; romacs#357: a queue's rows are lost to no failure
 
 (ert-deftest romacs-agent-queue-a-store-that-will-not-open-is-unread ()
-  ;; There but not opened: unread, never empty, at startup and at unmark.
+  ;; An unreadable `queued.json': unread, never empty, at startup and at unmark.
   (romacs-agent-test-with-store
-    (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
+    (make-directory (romacs-agent--state-root) t)
     (let* ((id "d4d4d4d4-0000-4000-8000-000000000000")
            (mark (expand-file-name (format "%s.queued" id) (romacs-agent--marks-dir)))
            (session (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'running :title "o") t)))
       (romacs-agent-send-later session "one")
       (romacs-agent-send-later session "two")
-      (cl-letf (((symbol-function 'romacs-agent-store--open) #'ignore))
+      (cl-letf (((symbol-function 'insert-file-contents) (lambda (&rest _) (signal 'file-error '("Permission denied")))))
         (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)
         (should (funcall (cdr (assq 'queued romacs-agent-mark-kinds)) (expand-file-name id (romacs-agent--state-root)) nil))
         (setf (romacs-agent-item-kept (cadr (romacs-agent-queue session))) nil)
@@ -901,38 +900,30 @@ error event raised on a session, newest first, and `sent' each line written."
       (should (file-exists-p mark)))))
 
 (ert-deftest romacs-agent-queue-an-unread-store-is-no-empty-one ()
-  ;; A read that fails signals; a restore meeting it touches nothing:
-  ;; the rows, and the session's mark, wait for the next load.
+  ;; A corrupt/unreadable `queued.json' signals; a restore meeting it touches
+  ;; nothing: the file, and the session's mark, wait for the next load.
   (romacs-agent-test-with-store
-    (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
+    (make-directory (romacs-agent--state-root) t)
     (let* ((id "d1d1d1d1-0000-4000-8000-000000000000")
            (mark (expand-file-name (format "%s.queued" id) (romacs-agent--marks-dir)))
            (first (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'running :title "u") t)))
       (romacs-agent-send-later first "kept")
       (should (file-exists-p mark))
-      (let ((again (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle :title "u") t))
-            (select (symbol-function 'sqlite-select)))
-        (cl-letf (((symbol-function 'sqlite-select) (lambda (&rest _) (error "disk I/O error"))))
+      (let ((again (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle :title "u") t)))
+        (cl-letf (((symbol-function 'json-parse-buffer) (lambda (&rest _) (error "disk I/O error"))))
           (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)
           (romacs-agent-store--requeue again nil))
-        (ignore select)
         (should-not (romacs-agent-queue again))
         (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("kept")))
         (should (file-exists-p mark))))))
 
 (ert-deftest romacs-agent-queue-a-failed-open-is-unread ()
-  ;; An open that signals (a lock timed out) is unread, at startup too.
+  ;; A stat or read failure on `queued.json' is unread, at startup too.
   (romacs-agent-test-with-store
-    (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
-    (cl-letf (((symbol-function 'romacs-agent-store--open) (lambda () (signal 'error '("database is locked")))))
+    (make-directory (romacs-agent--state-root) t)
+    (cl-letf (((symbol-function 'file-attributes) (lambda (&rest _) (signal 'file-error '("Input/output error")))))
       (should-error (romacs-agent-store-queued "x") :type 'romacs-agent-store-unread)
-      (should (funcall (cdr (assq 'queued romacs-agent-mark-kinds)) (expand-file-name "x" (romacs-agent--state-root)) nil))
-      ;; Not opened, and its lookup failing: no proof it is gone.
-      (cl-letf (((symbol-function 'romacs-agent-store--open) #'ignore)
-                ((symbol-function 'file-attributes) (lambda (&rest _) (signal 'file-error '("Input/output error")))))
-        (should-error (romacs-agent-store-queued "x") :type 'romacs-agent-store-unread)))))
+      (should (funcall (cdr (assq 'queued romacs-agent-mark-kinds)) (expand-file-name "x" (romacs-agent--state-root)) nil)))))
 
 (ert-deftest romacs-agent-queue-a-stale-mark-goes-at-the-next-restore ()
   ;; A removal that read the store before an earlier delete landed keeps
@@ -997,10 +988,8 @@ error event raised on a session, newest first, and `sent' each line written."
       (remhash id romacs-agent--sessions))))
 
 (ert-deftest romacs-agent-queued-prompt-commits-synchronously-without-writer-drain ()
-  ;; SP-01: queued prompts commit synchronously even when the async writer is
-  ;; enabled and never runs, so exit and warm restart never discard them.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (require 'romacs-agent-history)
+  ;; SP-01: queued prompts commit synchronously to `DIR/queued.json' without
+  ;; SQLite or the async writer, so exit and warm restart never discard them.
   (let* ((root (make-temp-file "romacs-sync-queue-" t))
          (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
          (romacs-agent-store--db nil)
@@ -1011,8 +1000,8 @@ error event raised on a session, newest first, and `sent' each line written."
          (manifest (expand-file-name "manifest.json" dir))
          (journal (expand-file-name "journal.jsonl" dir)))
     (unwind-protect
-        (progn
-          (should (romacs-agent-store--made))
+        (cl-letf (((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened")))
+                  ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be queried"))))
           (make-directory dir t)
           (romacs-agent--write-json manifest
                                     (romacs-mcp--object "id" id "harness" "claude" "provider" "claude"
@@ -1031,8 +1020,8 @@ error event raised on a session, newest first, and `sent' each line written."
                         ((symbol-function 'romacs-agent--dispatch) #'ignore))
                 (romacs-agent-send-later session "pending-only-user-prompt"))
               (should (romacs-agent-item-kept (car (romacs-agent-queue session))))
-              (should-not (seq-find (lambda (item) (eq (cadr item) 'romacs-agent-store--queued-row))
-                                    (hash-table-values romacs-agent-writer--pending)))
+              (should (= (hash-table-count romacs-agent-writer--pending) 0))
+              (should (file-exists-p (expand-file-name "queued.json" dir)))
               (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id))
                              '("pending-only-user-prompt"))))
             ;; Reloading after discarding all uncommitted writer state keeps it.
@@ -1040,125 +1029,147 @@ error event raised on a session, newest first, and `sent' each line written."
             (let ((reloaded (romacs-agent-get id)))
               (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue reloaded))
                              '("pending-only-user-prompt"))))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
       (delete-directory root t))))
 
-(ert-deftest romacs-agent-queue-admission-hands-off-under-sqlite-lock ()
-  ;; SP-01a: when a synchronous queued-prompt write hits a busy/locked store,
-  ;; it hands off to the async writer for retry and does not mark the item
-  ;; kept until a write succeeds.
+(ert-deftest romacs-agent-queue-migrates-legacy-sqlite-once-without-resurrection ()
+  ;; One-time migration from legacy SQLite `queued' table into `DIR/queued.json':
+  ;; moves drafts on first open, leaves SQLite untouched, and never resurrects
+  ;; them after send or clear.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (require 'romacs-agent-history)
-  (let* ((root (make-temp-file "romacs-lock-admit-" t))
-         (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
-         (romacs-agent-store--db nil)
-         (romacs-agent-store-patience 10)
-         (romacs-agent-writer-queued nil)
-         (romacs-agent--sessions (make-hash-table :test #'equal))
-         (romacs-agent--held nil)
-         (romacs-agent--submit-drafts (make-hash-table :test #'equal))
-         (id "d5d5d5d5-1111-4000-8000-000000000000")
-         (dir (expand-file-name id (romacs-agent--state-root)))
-         (manifest (expand-file-name "manifest.json" dir))
-         (journal (expand-file-name "journal.jsonl" dir))
-         (lock nil))
-    (unwind-protect
-        (progn
-          (should (romacs-agent-store--made))
-          (make-directory dir t)
-          (romacs-agent--write-json manifest
-                                    (romacs-mcp--object "id" id "harness" "claude" "provider" "claude"
-                                                        "cwd" dir "title" "lock admit"
-                                                        "options" (romacs-mcp--object)))
-          (write-region "{\"seq\":1,\"in\":{\"prompt\":\"already\",\"romacsRequest\":\"r1\"}}\n" nil journal)
-          (let ((session (romacs-agent-get id))
-                (romacs-agent-writer--pending (make-hash-table))
-                (romacs-agent-writer--failed (make-hash-table))
-                (romacs-agent-writer--unsent nil)
-                (romacs-agent-writer--unsent-tail nil)
-                (romacs-agent-writer--here-running t))
-            (setf (romacs-agent-state session) 'running)
-            (setq lock (sqlite-open (romacs-agent-store--file)))
-            (sqlite-execute lock "begin immediate")
-            (let ((romacs-agent-writer-queued t))
-              (cl-letf (((symbol-function 'romacs-agent--open) #'ignore)
-                        ((symbol-function 'romacs-agent--dispatch) #'ignore)
-                        ((symbol-function 'romacs-agent-writer--flush) #'ignore))
-                (let* ((intent (list :draft-id "d5d5d5d5-1111-4000-8000-111111111111"
-                                     :kind 'queue :text "accepted under lock")))
-                  (romacs-agent--submit-admit nil session intent (romacs-agent--submit-digest id intent) #'ignore))))
-            (let ((item (car (romacs-agent-queue session))))
-              (should item)
-              (should-not (romacs-agent-item-kept item))
-              (should (seq-find (lambda (w) (eq (cadr w) 'romacs-agent-store--queued-row))
-                                (hash-table-values romacs-agent-writer--pending)))
-              (sqlite-execute lock "rollback")
-              (sqlite-close lock)
-              (setq lock nil)
-              ;; Drain the handed-off write once lock clears: row commits and kept flips to t.
-              (let ((romacs-agent-writer--here-running nil))
-                (romacs-agent-writer--here))
-              (should (romacs-agent-item-kept item))
-              (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id))
-                             '("accepted under lock"))))))
-      (when lock (ignore-errors (sqlite-execute lock "rollback")) (ignore-errors (sqlite-close lock)))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
-      (delete-directory root t))))
+  (romacs-agent-test-with-store
+    (let* ((id "d5d5d5d5-1111-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (qfile (expand-file-name "queued.json" dir))
+           (db-file (romacs-agent-store--file)))
+      (make-directory dir t)
+      (let ((db (sqlite-open db-file)))
+        (unwind-protect
+            (progn
+              (sqlite-execute db "create table queued (session text not null, id text not null, position real not null, item text not null, primary key (session, id))")
+              (sqlite-execute db "insert into queued values (?, ?, ?, ?)"
+                              (list id "q-2" 2.0 (json-serialize (romacs-mcp--object "text" "second draft" "images" [] "messages" [] "own" :null "user" t))))
+              (sqlite-execute db "insert into queued values (?, ?, ?, ?)"
+                              (list id "q-1" 1.0 (json-serialize (romacs-mcp--object "text" "first draft" "images" [] "messages" [] "own" :null "user" t)))))
+          (sqlite-close db)))
+      (should-not (file-exists-p qfile))
+      ;; First read moves rows into `DIR/queued.json' in position order.
+      (let ((moved (romacs-agent-store-queued id)))
+        (should (equal (mapcar #'romacs-agent-item-text moved) '("first draft" "second draft")))
+        (should (file-exists-p qfile)))
+      ;; Second read never touches SQLite again.
+      (cl-letf (((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be re-opened")))
+                ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be re-queried"))))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id))
+                       '("first draft" "second draft")))
+        ;; Clearing writes empty `[]' to `queued.json' so untouched SQLite rows never resurrect.
+        (romacs-agent-store-queued-clear id)
+        (should (file-exists-p qfile))
+        (should-not (romacs-agent-store-queued id)))
+      ;; Legacy SQLite `queued' table was left untouched.
+      (let ((db (sqlite-open db-file t)))
+        (unwind-protect
+            (should (= (caar (sqlite-select db "select count(*) from queued where session = ?" (list id))) 2))
+          (sqlite-close db))))))
 
-(ert-deftest romacs-agent-queue-drop-hands-off-under-sqlite-lock ()
-  ;; SP-01b: dropping a kept queued item while SQLite is locked hands the
-  ;; delete to the async writer so it does not reappear once the lock clears.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (require 'romacs-agent-history)
-  (let* ((root (make-temp-file "romacs-lock-drop-" t))
-         (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
-         (romacs-agent-store--db nil)
-         (romacs-agent-store-patience 10)
-         (romacs-agent-writer-queued nil)
-         (romacs-agent--sessions (make-hash-table :test #'equal))
-         (id "d6d6d6d6-1111-4000-8000-000000000000")
-         (dir (expand-file-name id (romacs-agent--state-root)))
-         (manifest (expand-file-name "manifest.json" dir))
-         (journal (expand-file-name "journal.jsonl" dir))
-         (lock nil))
-    (unwind-protect
-        (progn
-          (should (romacs-agent-store--made))
-          (make-directory dir t)
-          (romacs-agent--write-json manifest
-                                    (romacs-mcp--object "id" id "harness" "claude" "provider" "claude"
-                                                        "cwd" dir "title" "lock drop"
-                                                        "options" (romacs-mcp--object)))
-          (write-region "{\"seq\":1,\"in\":{\"prompt\":\"already\",\"romacsRequest\":\"r1\"}}\n" nil journal)
-          (let ((session (romacs-agent-get id))
-                (romacs-agent-writer--pending (make-hash-table))
-                (romacs-agent-writer--failed (make-hash-table))
-                (romacs-agent-writer--unsent nil)
-                (romacs-agent-writer--unsent-tail nil)
-                (romacs-agent-writer--here-running t))
-            (setf (romacs-agent-state session) 'running)
-            (cl-letf (((symbol-function 'romacs-agent--open) #'ignore)
-                      ((symbol-function 'romacs-agent--dispatch) #'ignore)
-                      ((symbol-function 'romacs-agent--dispatch-soon) #'ignore))
-              (let ((item (romacs-agent-send-later session "drop under lock" nil nil nil nil t)))
-                (should (romacs-agent-item-kept item))
-                (setq lock (sqlite-open (romacs-agent-store--file)))
-                (sqlite-execute lock "begin immediate")
-                (let ((romacs-agent-writer-queued t))
-                  (cl-letf (((symbol-function 'romacs-agent-writer--flush) #'ignore))
-                    (should (romacs-agent-queue-drop session item))))
-                (should (seq-find (lambda (w) (eq (cadr w) 'romacs-agent-store--queued-row))
-                                  (hash-table-values romacs-agent-writer--pending)))
-                (sqlite-execute lock "rollback")
-                (sqlite-close lock)
-                (setq lock nil)
-                (let ((romacs-agent-writer--here-running nil))
-                  (romacs-agent-writer--here))
-                (remhash id romacs-agent--sessions)
-                (should-not (romacs-agent-queue (romacs-agent-get id)))))))
-      (when lock (ignore-errors (sqlite-execute lock "rollback")) (ignore-errors (sqlite-close lock)))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
-      (delete-directory root t))))
+(ert-deftest romacs-agent-queue-drop-failure-preserves-draft ()
+  ;; S5B-02: if durable delete fails during `romacs-agent-queue-drop', the
+  ;; drop fails visibly (returns nil) and the draft remains queued in memory
+  ;; and on disk.
+  (romacs-agent-test-with-store
+    (let* ((id "d6d6d6d6-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (progn (make-directory dir t)
+                           (romacs-agent-test-attach
+                            (romacs-agent--make :id id :harness 'claude :state 'running :title "drop") t))))
+      (romacs-agent-send-later session "keep me")
+      (let ((item (car (romacs-agent-queue session))))
+        (cl-letf (((symbol-function 'romacs-agent--write-json) (lambda (&rest _) (error "disk full"))))
+          (should-not (romacs-agent-queue-drop session item)))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue session)) '("keep me")))
+        (should (romacs-agent-item-kept (car (romacs-agent-queue session))))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("keep me")))))))
+
+(ert-deftest romacs-agent-queue-malformed-object-is-unread ()
+  ;; S5B-06: malformed draft entries like `[{}]' signal `romacs-agent-store-unread'
+  ;; instead of fabricating bogus empty drafts.
+  (romacs-agent-test-with-store
+    (let* ((id "d7d7d7d7-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (qfile (expand-file-name "queued.json" dir)))
+      (make-directory dir t)
+      (dolist (bad '("[{}]"
+                     "[{\"id\":\"q1\",\"position\":1.0}]"
+                     "[{\"id\":\"q1\",\"position\":\"bad\",\"text\":\"hi\",\"user\":true}]"
+                     "[{\"id\":\"q1\",\"position\":1.0,\"text\":\"hi\"}]"))
+        (write-region bad nil qfile nil 'silent)
+        (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)))))
+
+(ert-deftest romacs-agent-queue-owner-lock-excludes-second-writer ()
+  ;; S5B-01/S5B-04: while another process holds `STATE-ROOT/owner.lock',
+  ;; writes fail clearly while reads still work.
+  (romacs-agent-test-with-store
+    (let* ((root (romacs-agent--state-root))
+           (id "d8d8d8d8-0000-4000-8000-000000000000")
+           (dir (expand-file-name id root))
+           (item (romacs-agent-item "hello" :id "q1" :position 1.0 :kept t)))
+      (make-directory dir t)
+      (romacs-agent-store-queued-put id item)
+      (romacs-agent-store--release-owner)
+      (let* ((lock-file (expand-file-name "owner.lock" root))
+             (ready (make-temp-file "romacs-lock-ready-"))
+             (proc (start-process "lock-holder" nil "python3" "-c"
+                                  "import fcntl, sys, time\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nopen(sys.argv[2], 'w').write('ok')\ntime.sleep(30)\n"
+                                  lock-file ready)))
+        (unwind-protect
+            (progn
+              (let ((deadline (+ (float-time) 5.0)))
+                (while (and (< (float-time) deadline)
+                            (not (equal (ignore-errors (with-temp-buffer (insert-file-contents ready) (buffer-string))) "ok")))
+                  (sleep-for 0.02)))
+              ;; Reads still work while another process holds owner.lock.
+              (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("hello")))
+              ;; Writes fail with a clear owner-lock error.
+              (let ((result nil))
+                (romacs-agent-store-queued-put id (romacs-agent-item "second" :id "q2" :position 2.0)
+                                               (lambda (r) (setq result r)))
+                (should (eq (car result) 'error))
+                (should (string-match-p "owner\\.lock" (error-message-string (cadr result)))))
+              ;; Service start also refuses cleanly while another process holds owner.lock.
+              (require 'romacs-agent-service)
+              (let ((err (should-error (romacs-agent-service-start))))
+                (should (string-match-p "owner\\.lock" (error-message-string err)))))
+          (when (process-live-p proc) (kill-process proc))
+          (ignore-errors (delete-file ready)))
+        ;; After holder exits/SIGKILLs, lock is automatically freed by the OS and writes resume.
+        (let ((deadline (+ (float-time) 5.0)))
+          (while (and (< (float-time) deadline) (process-live-p proc)) (sleep-for 0.02)))
+        (should (equal (romacs-agent-store-queued-put id (romacs-agent-item "after-kill" :id "q2" :position 2.0)) '(ok t)))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("hello" "after-kill")))))))
+
+(ert-deftest romacs-agent-queue-submit-refuses-when-keep-fails ()
+  ;; S5B-07: submitting a user draft when durable keep fails (e.g. non-owner)
+  ;; refuses with owner-unavailable and leaves nothing unkept in memory.
+  (romacs-agent-test-with-store
+    (let* ((root (romacs-agent--state-root))
+           (id "d9d9d9d9-0000-4000-8000-000000000000")
+           (dir (expand-file-name id root))
+           (romacs-agent--sessions (make-hash-table :test #'equal))
+           (romacs-agent--submit-drafts (make-hash-table :test #'equal))
+           (session (progn (make-directory dir t)
+                           (romacs-agent-test-attach
+                            (romacs-agent--make :id id :harness 'claude :state 'running :title "s5b07" :dir dir) t)))
+           (answer nil))
+      (puthash id session romacs-agent--sessions)
+      (cl-letf (((symbol-function 'romacs-agent-store--ensure-owner) (lambda () nil)))
+        (romacs-agent-submit id (list :draft-id "aaaaaaaa-2222-4222-8222-000000000001" :kind 'queue :text "blocked")
+                             (lambda (v) (setq answer v)))
+        (let ((end (+ (float-time) 5.0)))
+          (while (and (not answer) (< (float-time) end)) (accept-process-output nil 0.01))))
+      (should (eq (plist-get answer :status) 'refused))
+      (should (eq (plist-get answer :reason) 'owner-unavailable))
+      (should (string-match-p "owner\\.lock" (plist-get answer :message)))
+      (should-not (romacs-agent-queue session))
+      (should-not (romacs-agent-store-queued id)))))
 
 (provide 'romacs-agent-queue-tests)
 ;;; romacs-agent-queue-tests.el ends here

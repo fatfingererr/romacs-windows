@@ -138,6 +138,10 @@ pub struct MatchScratch {
     /// freeze in GNU, not an overflow, so the linear answers stand from here
     /// on without the fail-stack model.
     pub(crate) parity_abandoned: bool,
+    /// Whether `stop` is a tentative right horizon (bytes exist past `stop`).
+    pub(crate) horizon: bool,
+    /// Sticky flag set when a candidate attempt touched the tentative horizon.
+    pub(crate) hit_horizon: bool,
 }
 
 /// Failure points a parity run of the backtracker may pop before it is

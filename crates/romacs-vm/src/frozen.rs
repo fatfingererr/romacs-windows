@@ -38,11 +38,13 @@
 //! live, attachment signals `(error "Too many frozen regions" N)`.
 use super::*;
 use crate::data::Object;
-use crate::image::IMAGE;
 use std::sync::Arc;
 
 mod code;
 mod seed;
+
+/// Tag bit distinguishing frozen-region values from private heap indices.
+pub(crate) const IMAGE: usize = 1 << 60;
 
 /// Region id bits of a frozen payload: above the 48-bit index, below `IMAGE`.
 pub(crate) const REGION_SHIFT: u32 = 48;
@@ -71,17 +73,10 @@ const STRING_MULTIBYTE: u8 = 1;
 const STRING_OBJECT: u8 = 2;
 pub(crate) const READ_ONLY: &str = "Attempt to modify read-only object";
 
-/// The region id of a frozen payload (0 for the executable image).
+/// The region id of a frozen payload (0 is unused).
 #[inline(always)]
 pub(crate) fn region_of(payload: usize) -> usize {
     (payload >> REGION_SHIFT) & (MAX_REGIONS - 1)
-}
-
-/// Whether an image value's PAYLOAD is the executable image's (region 0),
-/// not a frozen region's.
-#[inline]
-pub(crate) fn executable_image(payload: u64) -> bool {
-    (payload >> REGION_SHIFT) & ((1 << REGION_BITS) - 1) == 0
 }
 
 /// The encoded bytes a region was made from, kept for forwarding.
@@ -498,11 +493,12 @@ impl<'a> Walk<'a> {
         self.object_nodes.push(node);
         match object {
             Object::String(s) | Object::RawString(s) => {
-                for (i, (_, values)) in s.properties.runs(coordinates::ByteOffset(0)..coordinates::ByteOffset(s.bytes().len())).into_iter().enumerate() {
-                    for (key, v) in values {
+                for (i, (_, set)) in s.properties.runs().iter(0..s.bytes().len()).enumerate() {
+                    for p in set.props() {
+                        let key = crate::store_val::key_from_store(p.key);
                         // Keys are frozen by name, which only an interned symbol's gives back.
                         if self.vm.property_key_name(key).is_none() { return Err(self.refusal(node)); }
-                        pending.push((v, Some(node), Label::Property(i)));
+                        pending.push((self.vm.store_pool.resolve(&p.value), Some(node), Label::Property(i)));
                     }
                 }
             }
@@ -587,15 +583,15 @@ impl<'a> Walk<'a> {
                 w.u8(KIND_STRING);
                 w.u8(u8::from(s.is_multibyte()) | STRING_OBJECT);
                 w.bytes(s.bytes());
-                let runs = s.properties.runs(coordinates::ByteOffset(0)..coordinates::ByteOffset(s.bytes().len()));
+                let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len()).collect();
                 w.u32(runs.len() as u32);
-                for (range, values) in runs {
-                    w.u64(range.start.0 as u64);
-                    w.u64(range.end.0 as u64);
-                    w.u32(values.len() as u32);
-                    for (key, value) in values {
-                        w.bytes(self.vm.property_key_name(key).expect("the walk refused other keys").as_bytes());
-                        w.u64(self.edge(value).word());
+                for (range, set) in runs {
+                    w.u64(range.start as u64);
+                    w.u64(range.end as u64);
+                    w.u32(set.props().len() as u32);
+                    for p in set.props() {
+                        w.bytes(self.vm.property_key_name(crate::store_val::key_from_store(p.key)).expect("the walk refused other keys").as_bytes());
+                        w.u64(self.edge(self.vm.store_pool.resolve(&p.value)).word());
                     }
                 }
             }
@@ -644,11 +640,11 @@ impl<'a> Walk<'a> {
 
 /// How many property values the runs of text END bytes long hold,
 /// counted no further than past MAX.
-fn property_values(properties: &crate::properties::Properties, end: usize, max: usize) -> usize {
-    let (end, mut at, mut values) = (coordinates::ByteOffset(end), coordinates::ByteOffset(0), 0);
-    while at < end && values <= max {
-        values += properties.properties_at(at).len();
-        at = properties.next_change(at, end);
+fn property_values(properties: &crate::data::StringProperties, end: usize, max: usize) -> usize {
+    let mut values = 0;
+    for (_, set) in properties.runs().iter(0..end) {
+        values += set.props().len();
+        if values > max { break; }
     }
     values
 }
@@ -1048,7 +1044,7 @@ impl Vm {
             let table = self.table_from_entries(*test, &entries);
             self.regions.set_object(id, i, Object::HashTable(Box::new(table)));
         }
-        if self.region_count() >= COLLECT_AT { self.attention |= crate::ATTEND_REGION_COLLECT; }
+        if self.region_count() >= COLLECT_AT { self.request_full_collection(); }
         Ok(root)
     }
 
@@ -1073,9 +1069,11 @@ impl Vm {
                         Object::Bytes(bytes.clone())
                     } else {
                         let mut string = data::LispString::from_bytes(bytes.clone(), *multibyte);
+                        let str_len = string.bytes().len();
                         for (from, to, values) in runs {
                             for (key, edge) in values {
-                                string.properties.put(coordinates::ByteOffset(*from)..coordinates::ByteOffset(*to), self.intern_property_key(key), value(*edge));
+                                let k = self.intern_property_key(key);
+                                string.properties.put_value(str_len, *from..*to, k, value(*edge), false, &mut self.store_pool);
                             }
                         }
                         if string.is_utf8() { Object::String(Box::new(string)) } else { Object::RawString(Box::new(string)) }
@@ -1115,7 +1113,7 @@ impl Vm {
             }
         }
         self.region_young.clear();
-        self.attention &= !crate::ATTEND_REGION_COLLECT;
+        self.allocation.collect_full = false;
     }
 
     /// A minor's: the regions attached since the last collection that LIVE
@@ -1172,11 +1170,11 @@ impl Vm {
         }
     }
     /// How the closure V holds its body: `eager`, `pending` (a
-    /// compiled-Lisp body), `mapped` (a code image's) or `lazy`.
+    /// compiled-Lisp body) or `lazy`.
     pub(crate) fn function_body_kind(&self, v: Value) -> Result<&'static str> {
         let closure = v.index_if(4).and_then(|i| self.closures.get(i)).ok_or("not a closure")?;
         let f = self.functions.get(closure.function).ok_or("invalid function")?;
-        Ok(if f.lazy.is_some() { "lazy" } else if f.pending.is_some() { "pending" } else if f.mapped_code.is_some() { "mapped" } else { "eager" })
+        Ok(if f.lazy.is_some() { "lazy" } else if f.pending.is_some() { "pending" } else { "eager" })
     }
 }
 

@@ -46,6 +46,6 @@ pub use cursor::ReadCursor;
 pub use ops::{Insert, Op, OverlayEdit, PropEdit};
 pub use props::{Inherit, Key, PropSet, Typed, Value};
 pub use recode::Recode;
-pub use runs::Runs;
+pub use runs::{Dir, Runs};
 pub use store::{CommitError, Store, TextId, Txn};
-pub use text::{Cursor, Piece, Text, Work};
+pub use text::{ChunksFrom, Cursor, Piece, Text, Work};

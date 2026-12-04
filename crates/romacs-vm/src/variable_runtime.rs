@@ -5,24 +5,6 @@
 #[cfg(test)]
 #[path = "variable_read_tests.rs"]
 mod variable_read_tests;
-#[cfg(test)]
-mod uninitialized_image_tests {
-    use crate::*;
-
-    #[test]
-    fn special_symbol_identity_survives_code_image() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(setq uv-image-symbol (make-symbol \"uv-image-twin\")) (internal--define-uninitialized-variable uv-image-symbol) (internal--define-uninitialized-variable 'uv-image-interned)").unwrap();
-        let entry = vm.compile(&Form::Int(0)).unwrap();
-        let store = std::env::temp_dir().join(format!("uv-image-{}", std::process::id()));
-        let key = vm.publish_code_image(&store, entry, [0; 32]).unwrap();
-        let image = ImageRegion::open(&store, &key).unwrap();
-        let (mut loaded, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-        let result = loaded.eval_source_raw("(list (special-variable-p uv-image-symbol) (special-variable-p 'uv-image-twin) (special-variable-p 'uv-image-interned))").unwrap();
-        assert_eq!(loaded.display(result).unwrap(), "(t nil t)", "code image must preserve declaration identity");
-        std::fs::remove_dir_all(store).unwrap();
-    }
-}
 
 #[cfg(test)]
 mod reclamation_tests {
@@ -80,33 +62,14 @@ mod reclamation_tests {
         let mut probes = Vec::new();
         for count in [0, 100, 2_000, 20_000] {
             for i in vm.names.len()..count { vm.slot(&format!("redirect-padding-{i}")); }
-            vm.variable_read_probes.set(0);
+            vm.test_stats.variable_read_probes.set(0);
             for _ in 0..32 {
                 assert_eq!(vm.variable_value(global).unwrap(), Value::integer(17).unwrap());
             }
-            probes.push((count, vm.variable_read_probes.get()));
+            probes.push((count, vm.test_stats.variable_read_probes.get()));
         }
         eprintln!("global read symbol visits: {probes:?}");
         assert_eq!(probes.iter().map(|(_, probes)| probes).sum::<usize>(), 0, "unrelated global reads must not inspect symbols at any symbol count: {probes:?}");
-    }
-
-    #[test]
-    fn image_intrinsic_plists_acquire_local_redirects() {
-        let store = std::env::temp_dir().join(format!("vm2-local-redirect-{}", std::process::id()));
-        let mut source = Vm::new();
-        for name in ["put", "make-variable-buffer-local", "local-variable-if-set-p"] {
-            assert_eq!(source.eval_source_raw(&format!("(fboundp '{name})")).unwrap(), Value::TRUE);
-        }
-        source.eval_source_raw("(put 'print-circle 'redirect-note 1) (put 'truncate-lines 'redirect-note 1)").unwrap();
-        let entry = source.compile(&Form::Int(0)).unwrap();
-        let key = source.publish_code_image(&store, entry, [0; 32]).unwrap();
-        let image = ImageRegion::open(&store, &key).unwrap();
-        let (mut vm, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-        vm.eval_source_raw("(make-variable-buffer-local 'print-circle)").unwrap();
-        assert_eq!(vm.eval_source_raw("(local-variable-if-set-p 'print-circle)").unwrap(), Value::TRUE, "image intrinsic localization");
-        vm.eval_source_raw("(setq truncate-lines t)").unwrap();
-        assert_eq!(vm.eval_source_raw("(local-variable-if-set-p 'truncate-lines)").unwrap(), Value::TRUE, "image lazy intrinsic localization");
-        std::fs::remove_dir_all(store).unwrap();
     }
 
     /// `localized` answers from the slot's own redirect, and asks the
@@ -265,10 +228,17 @@ impl Vm {
             || (base != slot && (matches!(self.symbol_names[base].as_str(), "nil" | "t") || self.interned_keyword_slot(base)))
     }
     fn native_constant_slot(&self, slot: usize) -> bool {
-        slot == self.multibyte_slot || self.fixnum_slots.contains(&slot)
+        use crate::known::Known as K;
+        // Read directly: called from `new_slot` during `Vm::new()` before
+        // `capture_symbol_slots` populates these entries (`usize::MAX` until then).
+        slot == self.known_slots[K::EnableMultibyteCharacters as usize]
+            || slot == self.known_slots[K::MostPositiveFixnum as usize]
+            || slot == self.known_slots[K::MostNegativeFixnum as usize]
     }
     fn lazy_automatic_slot(&self, slot: usize) -> bool {
-        slot == self.truncate_lines_slot || slot == self.case_symbols_slot
+        use crate::known::Known as K;
+        slot == self.known_slots[K::TruncateLines as usize]
+            || slot == self.known_slots[K::CaseSymbolsAsWords as usize]
     }
     /// Whether SLOT is a keyword GNU makes constant: only a `:' name interned
     /// in the obarray is SYMBOL_NOWRITE (lread.c intern_sym); an uninterned
@@ -477,7 +447,7 @@ impl Vm {
     /// buffer-local value there, else its default.  UNBOUND when void.
     pub(crate) fn value_in_buffer(&mut self, slot: usize, buffer: Value) -> Result<Value> {
         // Always local (PER_BUFFER_IDX -1): BUFFER's representation.
-        if slot == self.multibyte_slot {
+        if slot == self.known_captured(crate::known::Known::EnableMultibyteCharacters) {
             return Ok(if matches!(self.object(buffer)?, data::Object::ByteBuffer(_)) { Value::NIL } else { Value::TRUE });
         }
         // A tracked variable's tracking is checked here, for BUFFER: its
@@ -515,7 +485,7 @@ impl Vm {
             return Value::UNBOUND;
         };
         if matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)))
-            && slot != self.multibyte_slot
+            && slot != self.known_captured(crate::known::Known::EnableMultibyteCharacters)
             && !self.lazy_automatic_slot(slot)
         {
             self.var(slot)
@@ -542,7 +512,7 @@ impl Vm {
         // and no tracking (whose redirect is its own), so its slot holds
         // its value, a `let''s included.
         if let Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)) = self.variable_redirects.get(slot)
-            && slot != self.multibyte_slot
+            && slot != self.known_captured(crate::known::Known::EnableMultibyteCharacters)
             && !self.lazy_automatic_slot(slot)
         {
             return Ok(self.var(slot));
@@ -557,7 +527,7 @@ impl Vm {
     /// way.
     #[inline(never)]
     fn variable_value_placed(&mut self, slot: usize) -> Result<Value> {
-        if slot != self.multibyte_slot && !self.lazy_automatic_slot(slot) {
+        if slot != self.known_captured(crate::known::Known::EnableMultibyteCharacters) && !self.lazy_automatic_slot(slot) {
             match self.variable_redirects.get(slot).copied().flatten() {
                 Some(VariableRedirect::Forwarded(fwd)) if !matches!(fwd, forwarded::Fwd::Tracked(_)) => return self.forwarded_value(fwd),
                 Some(VariableRedirect::Localized) => {
@@ -578,7 +548,7 @@ impl Vm {
     }
     fn variable_value_general(&mut self, slot: usize) -> Result<Value> {
         let base = self.indirect_variable(slot);
-        if base == self.multibyte_slot {
+        if base == self.known_captured(crate::known::Known::EnableMultibyteCharacters) {
             return Ok(if self.buffer_text_p() { Value::TRUE } else { Value::NIL });
         }
         let binding = self.binding(base, false)?;
@@ -641,7 +611,7 @@ impl Vm {
     /// Where `variable_value` reads SLOT's value in the current buffer.
     fn variable_place(&mut self, slot: usize) -> Result<Place> {
         use forwarded::Fwd;
-        if slot == self.multibyte_slot || self.indirect_variable(slot) != slot {
+        if slot == self.known_captured(crate::known::Known::EnableMultibyteCharacters) || self.indirect_variable(slot) != slot {
             return Ok(Place::Each);
         }
         let local = matches!(self.binding(slot, false)?, Binding::Local(_)).then(|| Place::Local(Value::reference(slot + 1, 7)));
@@ -755,7 +725,7 @@ impl Vm {
             (None, Binding::Local(at)) => (base, self.local_value(at), self.buffer_cell(), Let::Local),
             (None, Binding::Default) => self.default_binding(base),
         };
-        if base != self.buffer_slot {
+        if base != self.known_captured(crate::known::Known::CurrentBuffer) {
             self.mutator.backtrace.bind(self.mutator.dynamic.len(), Value::reference(base + 1, 7));
         }
         // HOST(dynamic:saved): specbind: pushes a new binding, saving the value it shadows

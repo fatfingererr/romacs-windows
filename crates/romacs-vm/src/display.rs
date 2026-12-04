@@ -5,13 +5,8 @@ use crate::{coordinates::ByteOffset, data::Object, overlay_order::SortItem, prop
 mod tests;
 #[path = "mode_line.rs"]
 mod mode_line;
-/// The status bar's last fitted band, kept for a click to read
-/// (`Vm::status_bar_line`, `status_bar_target`).
-#[derive(Clone)]
-pub(crate) struct BarLine(mode_line::Band);
-/// The pieces of the status bar's last line, and the key they were
-/// expanded under less what only `%'-specs read (`BarKey::stable').
-pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
+/// The status bar's compiled spec, caches and last click state (`status_bar_render.rs`).
+pub(crate) struct BarParts(status_bar::BarState);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -390,13 +385,14 @@ pub(super) struct DisplayState {
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
-    /// The status bar's row height for its faces, for a face revision.
-    pub(super) bar_fit: Option<(u64, Vec<Face>, u32)>,
+    /// The status bar's row height for `(face_revision, table_id, used_mask)`.
+    pub(super) bar_fit: Option<(u64, u64, u64, u32)>,
     /// The status bar's last line as fitted (`Vm::status_bar_target'):
     /// its characters, and its window's id.
     bar_line: Option<(usize, u64)>,
     /// The bar's last expansion and what it depended on (`Vm::bar_key').
     pub(super) bar_cache: Option<(status_bar::BarKey, StatusBarSnapshot)>,
+    pub(super) bar_expanded: Option<status_bar::BarKey>,
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
     /// GNU's `update_mode_lines'; the bar's segment cache is dropped.
     pub(crate) mode_line_epoch: u64,
@@ -418,6 +414,9 @@ pub(super) struct DisplayState {
     pub(super) width: u32,
     pub(super) height: u32,
     building_band: bool,
+    pub(super) formatting_band: u32,
+    /// Unsupported `%`-specifiers already logged once (`mode_line.rs`).
+    pub(super) unsupported_mode_specs: Vec<u32>,
     // CELL(Plain)
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
@@ -551,6 +550,7 @@ impl DisplayState {
     pub(crate) fn forget_status_bar(&mut self) {
         self.bar_line = None;
         self.bar_cache = None;
+        self.bar_expanded = None;
     }
     /// Forget a deleted window's last publication. Ids are monotonic and never
     /// reused, so without this the map grows for the life of the VM.
@@ -641,6 +641,7 @@ impl DisplayState {
             bar_fit: None,
             bar_line: None,
             bar_cache: None,
+            bar_expanded: None,
             mode_line_epoch: 0,
             frame_revision: 0,
             invalidations: 0,
@@ -650,6 +651,8 @@ impl DisplayState {
             width: 0,
             height: 0,
             building_band: false,
+            formatting_band: 0,
+            unsupported_mode_specs: vec![],
             diagnostics: Default::default(),
             mode_line_evals: 0,
             string_writes: 0,
@@ -2153,7 +2156,7 @@ impl Vm {
     fn window_band_format(&mut self, window: Value) -> Result<Option<Form>> {
         if !self.window_wants_mode_line(window)? { return Ok(None); }
         let value = self.window_mode_line_format(window)?.unwrap_or(Value::NIL);
-        Ok(Some(self.band_format_form(value)))
+        Ok(Some(self.mode_line_form(value)))
     }
     /// The mode line, or with HEADER the header line, WINDOW paints now
     /// and its face: the last painted band while it still has one, else one
@@ -2565,7 +2568,7 @@ impl Vm {
             let Some(key) = crate::properties::Key::of(name) else { continue };
             let sk = crate::store_val::store_key(key);
             if b.store().props_ref_at(at.0).is_some_and(|(s, _)| s.get(sk).is_some())
-                || b.store().next_single_prop_change(at.0, sk, end.0) < end.0
+                || b.store().props().single_prop_change(romacs_store::Dir::Forward, at.0, end.0, sk).0 < end.0
             {
                 return Ok(true);
             }
@@ -3117,10 +3120,12 @@ impl Vm {
         self.set_var(saved, real_selected);
         self.frame_mut(self.frame_value_peek())?.selected = self.var(root);
         // display_mode_lines builds the header line before the mode line.
+        self.display_state.formatting_band += 1;
         let outcome = (|| Ok([
-            forms[0].map(|form| self.mode_line_band(form, state)).transpose()?,
-            forms[1].map(|form| self.mode_line_band(form, state)).transpose()?,
+            forms[0].map(|form| self.mode_line_expand(form, state, mode_line::Target::Display)).transpose()?,
+            forms[1].map(|form| self.mode_line_expand(form, state, mode_line::Target::Display)).transpose()?,
         ]))();
+        self.display_state.formatting_band -= 1;
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
@@ -3608,6 +3613,7 @@ impl Vm {
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
             self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
+        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
@@ -3617,6 +3623,7 @@ impl Vm {
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
+        self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then
         // the old current buffer.
         let old = self.var(saved_window);
@@ -3627,14 +3634,8 @@ impl Vm {
         let face = self.var(face_slot);
         for slot in [root, buffer_slot, face_slot, saved_window, saved_buffer] { self.set_var(slot, Value::UNBOUND); }
         let band = outcome?;
-        let elt_slot = self.slot(mode_line::ELT_RESTARTED);
-        self.set_var(elt_slot, Value::integer(band.elt)?);
         self.mode_line_string(&band, face)
     }
-    /// BAND's text with GNU's properties: each piece's `mode-line-elt-no'
-    /// and face, its `:propertize' face with FACE after it, else FACE.
-    /// GNU adds a piece's element number before a FACE it adds but after a
-    /// face the piece already had.
     /// BANDS as the window paints them (`band_slice'), each band's text
     /// with the stretches its `(space ...)' displays make, resolved with
     /// the window ROOT holds.
@@ -3694,36 +3695,22 @@ impl Vm {
     }
     fn mode_line_string(&mut self, band: &mode_line::Band, face: Value) -> Result<Value> {
         let text = &band.text;
-        // VM2 keys string properties by interned name.
-        self.intern("mode-line-elt-no");
         let mut string = data::LispString::from_bytes(text.as_bytes().to_vec(), !text.is_ascii());
-        let mut bounds: Vec<usize> = band.runs.iter().map(|(r, _)| r).chain(band.elts.iter().map(|(r, _)| r))
-            .flat_map(|r| [r.start, r.end]).chain([0, text.len()]).collect();
+        let mut bounds: Vec<usize> = band.runs.iter().flat_map(|(r, _)| [r.start, r.end]).chain([0, text.len()]).collect();
         bounds.sort_unstable();
         bounds.dedup();
-        // Runs and elements are pieces in order, none overlapping: each span's
-        // by one search, not a scan of them all.
         let mut runs: Vec<&(std::ops::Range<usize>, String)> = band.runs.iter().collect();
         runs.sort_by_key(|(r, _)| r.start);
-        let mut elts: Vec<&(std::ops::Range<usize>, i64)> = band.elts.iter().collect();
-        elts.sort_by_key(|(r, _)| r.start);
-        fn covering<'a, T>(sorted: &[&'a (std::ops::Range<usize>, T)], at: usize) -> Option<&'a T> {
-            let k = sorted.partition_point(|(r, _)| r.start <= at);
-            (k > 0 && sorted[k - 1].0.contains(&at)).then(|| &sorted[k - 1].1)
-        }
         for span in bounds.windows(2) {
-            let range = ByteOffset(span[0])..ByteOffset(span[1]);
-            let own = covering(&runs, span[0]).map(|name| self.intern(name));
-            let elt = covering(&elts, span[0]).copied();
+            let range = span[0]..span[1];
+            let k = runs.partition_point(|(r, _)| r.start <= span[0]);
+            let own = (k > 0 && runs[k - 1].0.contains(&span[0])).then(|| self.intern(&runs[k - 1].1));
             let added = match own {
                 Some(own) if face != Value::NIL => Some(self.list_value(&[own, face])),
                 Some(own) => Some(own),
                 None => (face != Value::NIL).then_some(face),
             };
-            // A later put lists its property first.
-            if own.is_none() && let Some(face) = added { string.properties.put(range.clone(), Key::FACE, face); }
-            if let Some(n) = elt { string.properties.put(range.clone(), Key::MODE_LINE_ELT_NO, Value::integer(n)?); }
-            if own.is_some() && let Some(face) = added { string.properties.put(range, Key::FACE, face); }
+            if let Some(face) = added { string.properties.put_value(text.len(), range, Key::FACE, face, false, &mut self.store_pool); }
         }
         let string = self.allocate_object(Object::String(Box::new(string)));
         if band.props.is_empty() { return Ok(string); }
@@ -3743,8 +3730,7 @@ impl Vm {
                         Some(&value) => value,
                         None => { let value = self.ml_prop_value(form)?; made.insert(key, value); value }
                     };
-                    let Object::String(s) = self.object_mut(self.var(slot))? else { return Err("mode-line string required".into()) };
-                    s.properties.put(ByteOffset(range.start)..ByteOffset(range.end), property, value);
+                    self.put_mode_line_prop(self.var(slot), range.start..range.end, property, value)?;
                 }
             }
             Ok(())
@@ -3752,6 +3738,12 @@ impl Vm {
         let string = self.var(slot);
         self.set_var(slot, Value::UNBOUND);
         outcome.map(|()| string)
+    }
+    fn put_mode_line_prop(&mut self, slot_val: Value, range: std::ops::Range<usize>, property: Key, value: Value) -> Result<()> {
+        let (sv, uninterned) = (self.intern_store_val(value), self.is_uninterned_key(property));
+        let Object::String(s) = self.object_mut(slot_val)? else { return Err("mode-line string required".into()) };
+        s.properties.put_pairs(s.bytes().len(), range, &[(crate::store_val::store_key(property), sv, romacs_store::Typed::None)], uninterned);
+        Ok(())
     }
     /// A projected property's value from its form: the object a string
     /// carried, or a `:propertize' plist's datum.
@@ -3769,11 +3761,13 @@ impl Vm {
     }
     /// The window and buffer facts `decode_mode_spec` reads, after scrolling.
     fn mode_line_state(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<mode_line::SpecState> {
-        let buffer = self.var(buffer_slot);
+        let (window, buffer) = (self.var(root), self.var(buffer_slot));
+        self.mode_line_state_values(window, buffer, text_height)
+    }
+    fn mode_line_state_values(&mut self, window: Value, buffer: Value, text_height: u32) -> Result<mode_line::SpecState> {
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let window = self.var(root);
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
@@ -3818,7 +3812,6 @@ impl Vm {
             frame_cols,
             command_loop_level,
             clip: None,
-            marks: false,
         })
     }
     /// GNU's `CURRENT_MODE_LINE_ACTIVE_FACE_ID`: the selected window

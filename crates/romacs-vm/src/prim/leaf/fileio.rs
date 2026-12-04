@@ -12,6 +12,40 @@ use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::properties::Key;
 
+/// Extract `VisitedModtime` from OS file metadata.
+pub(crate) fn metadata_modtime(meta: &std::fs::Metadata) -> crate::forwarded::VisitedModtime {
+    use std::os::unix::fs::MetadataExt;
+    crate::forwarded::VisitedModtime::Known {
+        seconds: meta.mtime(),
+        nanos: meta.mtime_nsec(),
+        size: Some(meta.len()),
+    }
+}
+
+/// Stat PATH and classify its current `VisitedModtime`.
+pub(crate) fn stat_modtime(path: &std::path::Path) -> crate::forwarded::VisitedModtime {
+    match crate::host::metadata(path) {
+        Ok(meta) => metadata_modtime(&meta),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+            crate::forwarded::VisitedModtime::Missing
+        }
+        Err(_) => crate::forwarded::VisitedModtime::Unknown,
+    }
+}
+
+/// Compare a buffer's recorded `VisitedModtime` against PATH on disk, matching
+/// GNU `verify-visited-file-modtime` (fileio.c:6121).
+pub(crate) fn visited_modtime_matches(state: crate::forwarded::VisitedModtime, path: &std::path::Path) -> bool {
+    let actual = stat_modtime(path);
+    match (state, actual) {
+        (
+            crate::forwarded::VisitedModtime::Known { seconds: s, nanos: n, size },
+            crate::forwarded::VisitedModtime::Known { seconds, nanos, size: actual_size },
+        ) => s == seconds && n == nanos && (size.is_none() || size == actual_size),
+        _ => state == actual,
+    }
+}
+
 /// Append byte range RANGE across CHUNKS into OUT.
 fn copy_chunk_range(chunks: &[Vec<u8>], range: std::ops::Range<usize>, out: &mut Vec<u8>) {
     if range.is_empty() { return; }
@@ -417,9 +451,7 @@ impl Leaf<'_> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) else { return Ok(()) };
         if s.properties.is_empty() { return Ok(()) }
         let len = s.bytes().len();
-        let props = s.properties.clone();
-        let uninterned = props.keys().any(|k| self.vm.is_uninterned_key(k));
-        let runs = crate::store_val::properties_to_store_runs(&mut self.vm.store_pool, &props, len);
+        let (runs, uninterned) = s.properties.clone().into_runs_of_len(len);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(t) = self.vm.objects.entry_mut(index) else { return Ok(()) };
         let at = t.point.0;

@@ -256,14 +256,22 @@ watch of its WD in turn; a WD's IN_IGNORED drops it from the list."
 
 (defun romacs--file-notify-watching-p ()
   "Whether a special event waits or a watch is live, so events may yet come."
-  (and (or romacs--special-events romacs--inotify-watch-list) t))
+  (and (or romacs--special-events
+           romacs--inotify-watch-list
+           (and (fboundp 'romacs--file-watch-watching-p)
+                (romacs--file-watch-watching-p)))
+       t))
 
 (defun romacs--file-notify-dispatch ()
   "read_char for the queued special events, file notification events
 read first: run each through its `special-event-map' binding.  An error
 leaves the rest queued.  Non-nil if any ran."
+  (when (fboundp 'romacs--file-watch-drain)
+    (romacs--file-watch-drain))
   (when (or romacs--special-events romacs--inotify-watch-list)
-    (setq romacs--special-events (nconc romacs--special-events (romacs--inotify-events)))
+    (when romacs--inotify-watch-list
+      (setq romacs--special-events
+            (nconc romacs--special-events (romacs--inotify-events))))
     (let ((ran nil))
       (while romacs--special-events
         (let ((event (car romacs--special-events)))

@@ -77,10 +77,10 @@ impl Leaf<'_> {
         }
         let key = crate::properties::Key::of(self.intern("dired-filename")).expect("property symbol");
         let mut string = crate::data::LispString::new(text);
-        use crate::coordinates::ByteOffset;
+        let str_len = string.bytes().len();
         for (i, range) in names.into_iter().enumerate() {
             if i % 256 == 0 { self.native_poll()?; }
-            string.properties.put(ByteOffset(range.start)..ByteOffset(range.end), key, Value::TRUE);
+            string.properties.put_value(str_len, range, key, Value::TRUE, false, &mut self.vm.store_pool);
         }
         Ok(self.vm.allocate_object(crate::data::string_object(string)))
     }
@@ -192,12 +192,15 @@ impl Leaf<'_> {
         let kind = self.vector_get(system.attrs, num(3))?;
         let utf8 = kind == self.intern("utf-8");
         // Valid UTF-8 without CR already has the buffer's representation.
-        if !encode && !source.is_multibyte() && utf8 && !source.bytes.contains(&b'\r')
+        if !encode && !source.is_multibyte() && utf8
             && self.vector_get(system.attrs, num(24))? == Value::NIL && !self.coding_has_hooks(system.attrs)?
-            && std::str::from_utf8(source.bytes).is_ok() {
-            let unix = !system.inhibit_eol && self.kind(system.eol) == Kind::Vector && source.bytes.contains(&b'\n');
-            let precise = if unix { self.vector_get(system.eol, num(0))? } else { system.name };
-            return Ok(Conversion::plain(precise, source.bytes.to_vec(), true));
+        {
+            let check_lf = !system.inhibit_eol && self.kind(system.eol) == Kind::Vector;
+            if let Some((bytes, has_lf)) = decode_utf8_plain_fast(source.bytes, check_lf, pass) {
+                let precise = if has_lf { self.vector_get(system.eol, num(0))? } else { system.name };
+                return Ok(Conversion::plain(precise, bytes, true));
+            }
+            if pass.stopped { return Ok(Conversion::Stopped); }
         }
         if encode && source.is_multibyte() && (utf8 || kind == self.intern("raw-text") || kind == self.intern("undecided")) {
             self.coding_plain_required(system.attrs)?;
@@ -206,20 +209,47 @@ impl Leaf<'_> {
             encode_internal_plain(source.bytes, self.coding_eol_mode(system), &mut bytes, pass);
             return Ok(if pass.stopped { Conversion::Stopped } else { Conversion::plain(system.name, bytes, false) });
         }
+        let bom = self.vector_get(system.attrs, num(24))?;
+        let category = self.vector_get(system.attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+        let wants_detect = !encode && (kind == self.intern("undecided")
+            || (self.pair(bom).is_some() && matches!(category, CATEGORY_UTF_8_AUTO | CATEGORY_UTF_16_AUTO)));
+        if wants_detect && !source.is_multibyte() {
+            let found = self.coding_detected_system_pass(system.spec, system.attrs, source.bytes, pass)?;
+            if pass.stopped { return Ok(Conversion::Stopped); }
+            if let Some(found) = found { return Ok(Conversion::Detected(found)); }
+        }
+        if !encode && !source.is_multibyte() && (kind == self.intern("raw-text") || kind == self.intern("undecided")) {
+            self.coding_plain_required(system.attrs)?;
+            return self.decode_raw_fast(system, source.bytes, pass);
+        }
         let tokens = if encode && utf8 && !source.is_multibyte() {
             coding_encode_unibyte(source.bytes)
         } else { coding_source_tokens(source, pass) };
         if pass.stopped { return Ok(Conversion::Stopped); }
-        let bom = self.vector_get(system.attrs, num(24))?;
-        let category = self.vector_get(system.attrs, num(14))?.integer_value().unwrap_or(0) as usize;
-        if !encode && (kind == self.intern("undecided") || (self.pair(bom).is_some() && matches!(category, CATEGORY_UTF_8_AUTO | CATEGORY_UTF_16_AUTO)))
-            && let Some(found) = self.coding_detected_system(system.spec, system.attrs, &coding_detection_bytes(&tokens))? {
-            return Ok(Conversion::Detected(found));
+        if wants_detect && source.is_multibyte() {
+            let found = self.coding_detected_system_pass(system.spec, system.attrs, &coding_detection_bytes(&tokens), pass)?;
+            if pass.stopped { return Ok(Conversion::Stopped); }
+            if let Some(found) = found { return Ok(Conversion::Detected(found)); }
         }
         let codec = self.coding_codec(kind)?;
         self.coding_plain_required(system.attrs)?;
         if encode { self.coding_encode_tokens(system, codec, bom, tokens, pass) }
         else { self.coding_decode_tokens(system, codec, bom, tokens, pass) }
+    }
+
+    fn decode_raw_fast(&mut self, system: StringCoding, source: &[u8], pass: &mut Pass) -> ConversionResult {
+        let detected = if !system.inhibit_eol && self.kind(system.eol) == Kind::Vector {
+            coding_eol_bytes(source, pass)
+        } else {
+            None
+        };
+        if pass.stopped { return Ok(Conversion::Stopped); }
+        let mode = detected.map_or_else(|| self.coding_eol_mode(system), usize::from);
+        let precise = if let Some(m) = detected { self.vector_get(system.eol, num(i64::from(m)))? } else { system.name };
+        let for_unibyte = self.vector_get(system.attrs, num(12))? != Value::NIL;
+        let bytes = decode_raw_bytes(source, mode, for_unibyte, pass);
+        if pass.stopped { return Ok(Conversion::Stopped); }
+        Ok(Conversion::plain(precise, bytes, !for_unibyte))
     }
 
     fn coding_encode_tokens(&mut self, system: StringCoding, codec: Codec, bom: Value, tokens: Vec<CodingToken>, pass: &mut Pass) -> ConversionResult {
@@ -533,6 +563,128 @@ fn coding_eol(tokens: &[CodingToken]) -> Option<usize> {
     if crlf { Some(1) } else if cr { Some(2) } else { None }
 }
 
+/// Validate and copy CR-free UTF-8 in [`CHUNK`] windows, polling `pass`
+/// between windows so `C-g` interrupts large decodes promptly.
+fn decode_utf8_plain_fast(bytes: &[u8], check_lf: bool, pass: &mut Pass) -> Option<(Vec<u8>, bool)> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut has_lf = false;
+    let mut at = 0;
+    while at < bytes.len() {
+        let mut end = (at + CHUNK).min(bytes.len());
+        let mut back = 0;
+        while back < 3 && end > at && end < bytes.len() && (bytes[end] & 0xC0) == 0x80 {
+            end -= 1;
+            back += 1;
+        }
+        let slice = &bytes[at..end];
+        if memchr::memchr(b'\r', slice).is_some() || std::str::from_utf8(slice).is_err() {
+            return None;
+        }
+        if check_lf && !has_lf && memchr::memchr(b'\n', slice).is_some() {
+            has_lf = true;
+        }
+        out.extend_from_slice(slice);
+        at = end;
+        if !pass.check() {
+            return None;
+        }
+    }
+    Some((out, has_lf))
+}
+
+/// Same line-end detection as [`coding_eol`], directly over raw unibyte input.
+fn coding_eol_bytes(bytes: &[u8], pass: &mut Pass) -> Option<u8> {
+    let (mut cr, mut crlf) = (false, false);
+    let mut next = CHUNK;
+    for (at, &b) in bytes.iter().enumerate() {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { return None; }
+        }
+        if b == b'\n' {
+            if at == 0 || bytes[at - 1] != b'\r' { return Some(0); }
+            crlf = true;
+        } else if b == b'\r' {
+            cr = true;
+        }
+    }
+    if crlf { Some(1) } else if cr { Some(2) } else { None }
+}
+
+/// Decode unibyte raw-text/no-conversion input directly into internal bytes
+/// (or unibyte bytes when `for_unibyte`), avoiding the `CodingToken` pipeline.
+fn decode_raw_bytes(bytes: &[u8], mode: usize, for_unibyte: bool, pass: &mut Pass) -> Vec<u8> {
+    if for_unibyte {
+        return decode_raw_unibyte(bytes, mode, pass);
+    }
+    let mut extra = 0usize;
+    for chunk in bytes.chunks(CHUNK) {
+        extra += chunk.iter().filter(|&&b| b >= 0x80).count();
+        if !pass.check() { return Vec::new(); }
+    }
+    let mut out = Vec::with_capacity(bytes.len() + extra);
+    if mode == 0 {
+        for chunk in bytes.chunks(CHUNK) {
+            for &b in chunk {
+                if b < 0x80 {
+                    out.push(b);
+                } else {
+                    out.push(0xC0 | ((b >> 6) & 1));
+                    out.push(0x80 | (b & 0x3F));
+                }
+            }
+            if !pass.check() { break; }
+        }
+        return out;
+    }
+    let (mut at, mut next) = (0, CHUNK);
+    while at < bytes.len() {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { break; }
+        }
+        let b = bytes[at];
+        if b == b'\r' {
+            if mode == 2 { out.push(b'\n'); at += 1; continue; }
+            if mode == 1 && bytes.get(at + 1) == Some(&b'\n') { out.push(b'\n'); at += 2; continue; }
+        }
+        if b < 0x80 {
+            out.push(b);
+        } else {
+            out.push(0xC0 | ((b >> 6) & 1));
+            out.push(0x80 | (b & 0x3F));
+        }
+        at += 1;
+    }
+    out
+}
+
+fn decode_raw_unibyte(bytes: &[u8], mode: usize, pass: &mut Pass) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    if mode == 0 {
+        for chunk in bytes.chunks(CHUNK) {
+            out.extend_from_slice(chunk);
+            if !pass.check() { break; }
+        }
+        return out;
+    }
+    let (mut at, mut next) = (0, CHUNK);
+    while at < bytes.len() {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { break; }
+        }
+        let b = bytes[at];
+        if b == b'\r' {
+            if mode == 2 { out.push(b'\n'); at += 1; continue; }
+            if mode == 1 && bytes.get(at + 1) == Some(&b'\n') { out.push(b'\n'); at += 2; continue; }
+        }
+        out.push(b);
+        at += 1;
+    }
+    out
+}
+
 /// consume_chars's line ends: LF becomes CRLF (MODE 1) or CR (MODE 2).
 /// Items a conversion's pass takes between two looks at the quit probe.
 const CHUNK: usize = 1 << 14;
@@ -794,6 +946,85 @@ fn external_utf8_byte8_forms_preserve_internal_canonical_validation() {
         assert_eq!(coding_external_utf8(&bytes), Some(code));
         assert_eq!(crate::lstring::decode_char(&bytes), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn coding_eol_bytes_matches_coding_eol() {
+    let cases: &[&[u8]] = &[
+        b"",
+        b"plain ascii",
+        b"\n",
+        b"a\nb\n",
+        b"a\r\nb\r\n",
+        b"a\rb\r",
+        b"a\r\nb\n",
+        b"a\rb\r\n",
+        b"\r",
+        b"\x80\xff\r\n\x00",
+    ];
+    for &bytes in cases {
+        let tokens: Vec<CodingToken> = bytes.iter().map(|&b| CodingToken::Byte(b)).collect();
+        let mut pass = Pass::new(crate::quit::NativeStop::never());
+        assert_eq!(coding_eol_bytes(bytes, &mut pass).map(usize::from), coding_eol(&tokens), "mismatch on {bytes:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn decode_raw_bytes_matches_token_pipeline() {
+    let mut sample: Vec<u8> = (0u8..=255).collect();
+    sample.extend_from_slice(b"\r\n\r\r\n\n\x80\r\n\xff\r");
+    // Place a CRLF split right across a CHUNK boundary.
+    let mut long = vec![b'a'; CHUNK - 1];
+    long.extend_from_slice(b"\r\n\x80\xff\r\n");
+    for input in [&sample[..], &long[..]] {
+        let src = crate::lstring::StrView { bytes: input, chars: input.len(), multibyte: false };
+        for mode in [0usize, 1, 2] {
+            for for_unibyte in [false, true] {
+                let mut p_fast = Pass::new(crate::quit::NativeStop::never());
+                let fast = decode_raw_bytes(input, mode, for_unibyte, &mut p_fast);
+                let mut p_tok = Pass::new(crate::quit::NativeStop::never());
+                let tokens = coding_source_tokens(src, &mut p_tok);
+                let tokens = coding_decode_eol(tokens, mode, &mut p_tok);
+                let expected = coding_decoded_bytes(&tokens, for_unibyte, &mut p_tok);
+                assert_eq!(fast, expected, "mode={mode} for_unibyte={for_unibyte} len={}", input.len());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn decode_coding_string_unibyte_raw_and_undecided() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source_raw(
+        "(progn
+           (define-coding-system-internal 'raw-text ?t 'raw-text nil t nil nil nil nil 0 nil nil nil)
+           (define-coding-system-internal 'no-conversion ?= 'raw-text nil t nil nil nil nil 0 t nil 'unix))",
+    )
+    .unwrap();
+    let sample = b"%PDF-1.5\n\x00\x80\xfe\xff\r\n";
+    let unibyte = vm.allocate_object(crate::data::string_object(
+        crate::data::LispString::from_bytes(sample.to_vec(), false),
+    ));
+    let slot = vm.slot("sample-bytes");
+    vm.set_var(slot, unibyte);
+    let check = "(list
+      (let ((s (decode-coding-string sample-bytes 'no-conversion)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used))
+      (let ((s (decode-coding-string sample-bytes 'raw-text)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used))
+      (let ((s (decode-coding-string sample-bytes 'raw-text-dos)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used))
+      (let ((s (decode-coding-string sample-bytes 'undecided)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used)))";
+    let out = vm.eval_source_raw(check).unwrap();
+    assert_eq!(
+        vm.display(out).unwrap(),
+        "((nil 15 128 255 no-conversion) (t 15 4194176 4194303 raw-text-unix) (t 14 4194176 4194303 raw-text-dos) (nil 15 128 255 no-conversion))"
+    );
 }
 
 fn coding_flush_utf8(tokens: &[CodingToken], chars: &mut Vec<i32>) {
@@ -2053,7 +2284,7 @@ fn detect_iso_2022(bytes: &[u8], head_ascii: usize, cx: &IsoContext, info: &mut 
 /// coding.c detect_coding_utf_16 (the decoder's detection, without
 /// CODING_MODE_LAST_BLOCK): a BOM finds a signature category; otherwise
 /// the even and odd byte dispersion rejects the no-signature ones.
-fn detect_utf_16(bytes: &[u8], info: &mut DetectInfo) -> bool {
+fn detect_utf_16(bytes: &[u8], info: &mut DetectInfo, pass: &mut Pass) -> bool {
     info.checked |= MASK_UTF_16;
     let mut pairs = bytes.chunks_exact(2).map(|p| (p[0], p[1]));
     let Some((c1, c2)) = pairs.next() else { return true };
@@ -2074,8 +2305,11 @@ fn detect_utf_16(bytes: &[u8], info: &mut DetectInfo) -> bool {
     e[usize::from(c1)] = true;
     o[usize::from(c2)] = true;
     info.rejected |= 1 << CATEGORY_UTF_16_AUTO | be | le;
+    let mut seen = 1usize;
     while info.rejected & MASK_UTF_16 != MASK_UTF_16 {
+        if seen.is_multiple_of(CHUNK / 2) && !pass.check() { return false; }
         let Some((c1, c2)) = pairs.next() else { return true };
+        seen += 1;
         if !e[usize::from(c1)] {
             e[usize::from(c1)] = true;
             e_num += 1;
@@ -2201,10 +2435,78 @@ struct DetectInfo { checked: u32, found: u32, rejected: u32 }
 /// detecting categories in priority order with their systems.
 struct DetectScan { info: DetectInfo, null_byte: bool, eight_bit: bool, head_ascii: usize, eol_seen: u8, order: Vec<(usize, Value)> }
 
+/// Leading ASCII byte count in BYTES, checking `pass` every [`CHUNK`] bytes.
+fn detect_head_ascii(bytes: &[u8], pass: &mut Pass) -> usize {
+    let mut head = 0;
+    for chunk in bytes.chunks(CHUNK) {
+        let n = chunk.iter().take_while(|&&b| b < 0x80).count();
+        head += n;
+        if n < chunk.len() || !pass.check() {
+            break;
+        }
+    }
+    head
+}
+
+/// Initial scan of BYTES for `detect_scan`: finds leading ASCII count, null
+/// bytes, 8-bit bytes, ISO-2022 escapes, and EOL bits, polling `pass`.
+#[expect(clippy::too_many_arguments, reason = "pure scan helper split out of detect_scan")]
+fn detect_head_scan(
+    bytes: &[u8],
+    inhibit_nbd: bool,
+    inhibit_ied: bool,
+    scan_eol: bool,
+    iso: &IsoContext,
+    info: &mut DetectInfo,
+    pass: &mut Pass,
+) -> (usize, bool, bool, u8) {
+    let (mut head_ascii, mut null_byte, mut eight_bit, mut eol_seen) = (0, false, false, 0u8);
+    let (mut at, mut next) = (0, CHUNK);
+    while at < bytes.len() {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { break; }
+        }
+        let c = bytes[at];
+        if c & 0x80 != 0 {
+            eight_bit = true;
+            if null_byte { break }
+        } else if c < 0x20 {
+            if matches!(c, 0x1B | 0x0E | 0x0F) && !inhibit_ied && info.checked == 0 {
+                if detect_iso_2022(bytes, head_ascii, iso, info) {
+                    if info.rejected & MASK_ISO_7_ELSE == 0 { head_ascii = bytes.len(); }
+                    info.rejected |= !MASK_ISO_ESCAPE;
+                    break;
+                }
+            } else if c == 0 && !inhibit_nbd {
+                null_byte = true;
+                if eight_bit { break }
+            } else if scan_eol {
+                if c == b'\r' {
+                    if bytes.get(at + 1) == Some(&b'\n') {
+                        eol_seen |= EOL_SEEN_CRLF;
+                        at += 1;
+                        if !eight_bit { head_ascii += 1; }
+                    } else {
+                        eol_seen |= EOL_SEEN_CR;
+                    }
+                } else if c == b'\n' {
+                    eol_seen |= EOL_SEEN_LF;
+                }
+            }
+            if !eight_bit { head_ascii += 1; }
+        } else if !eight_bit {
+            head_ascii += 1;
+        }
+        at += 1;
+    }
+    (head_ascii, null_byte, eight_bit, eol_seen)
+}
+
 /// coding.c detect_coding_utf_8 over BYTES, of which the first HEAD_ASCII
 /// are ASCII. GNU detects before CODING_MODE_LAST_BLOCK is set, so a
 /// sequence cut short by the end of the text does not reject.
-fn detect_utf_8(bytes: &[u8], head_ascii: usize, info: &mut DetectInfo) -> bool {
+fn detect_utf_8(bytes: &[u8], head_ascii: usize, info: &mut DetectInfo, pass: &mut Pass) -> bool {
     info.checked |= MASK_UTF_8;
     let mut at = head_ascii;
     let mut nchars = head_ascii;
@@ -2214,7 +2516,12 @@ fn detect_utf_8(bytes: &[u8], head_ascii: usize, info: &mut DetectInfo) -> bool 
         at = 3;
         nchars += 1;
     }
+    let mut next = at + CHUNK;
     'chars: loop {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { return false; }
+        }
         let Some(&c) = bytes.get(at) else { break };
         at += 1;
         if c < 0x80 {
@@ -2281,30 +2588,18 @@ impl Leaf<'_> {
     /// the utf-8-auto category detect. Every category's detector is GNU's
     /// except CCL's, which a defined CCL-category system refuses.
     pub(crate) fn coding_detect(&mut self, bytes: &[u8], attrs: Value) -> std::result::Result<(Option<Value>, Option<usize>), Fault> {
-        let refuse = |what: &str| Fault::Error(format!("VM2 coding detection of {what} is unsupported"));
+        let mut pass = Pass::new(crate::quit::NativeStop::never());
+        self.coding_detect_pass(bytes, attrs, &mut pass)
+    }
+
+    fn coding_detect_pass(&mut self, bytes: &[u8], attrs: Value, pass: &mut Pass) -> std::result::Result<(Option<Value>, Option<usize>), Fault> {
         let kind = self.vector_get(attrs, num(3))?;
         let category = self.vector_get(attrs, num(14))?.integer_value().unwrap_or(0) as usize;
-        if category == CATEGORY_UTF_8_AUTO && kind != self.intern("undecided") {
-            let systems = self.vector_get(attrs, num(24))?;
-            let Some((sig, nosig)) = self.pair(systems) else { return Ok((None, None)) };
-            let head_ascii = bytes.iter().take_while(|&&b| b < 0x80).count();
-            if head_ascii == bytes.len() { return Ok((Some(nosig), None)) }
-            let mut info = DetectInfo::default();
-            if !detect_utf_8(bytes, head_ascii, &mut info) { return Ok((None, None)) }
-            return Ok((Some(if info.found & 1 << CATEGORY_UTF_8_SIG != 0 { sig } else { nosig }), None));
-        }
-        if category == CATEGORY_UTF_16_AUTO && kind != self.intern("undecided") {
-            let systems = self.vector_get(attrs, num(24))?;
-            let Some((le, be)) = self.pair(systems) else { return Ok((None, None)) };
-            let mut info = DetectInfo::default();
-            if !detect_utf_16(bytes, &mut info) { return Ok((None, None)) }
-            return Ok((if info.found & 1 << CATEGORY_UTF_16_LE != 0 { Some(le) }
-                else if info.found & 1 << CATEGORY_UTF_16_BE != 0 { Some(be) } else { None }, None));
-        }
         if kind != self.intern("undecided") {
-            return Ok((None, None));
+            return self.detect_auto_bom(category, bytes, attrs, pass);
         }
-        let (scan, chosen) = self.detect_scan(bytes, attrs, true)?;
+        let (scan, chosen) = self.detect_scan(bytes, attrs, true, pass)?;
+        if pass.stopped { return Ok((None, None)) }
         let DetectScan { info, null_byte, eight_bit, head_ascii, eol_seen, order } = scan;
         if !null_byte && !eight_bit && head_ascii >= bytes.len() && info.found == 0 {
             return Ok((None, eol_index(eol_seen)));
@@ -2340,12 +2635,34 @@ impl Leaf<'_> {
         Ok((Some(found), eol_index(eol_seen)))
     }
 
+    fn detect_auto_bom(&mut self, category: usize, bytes: &[u8], attrs: Value, pass: &mut Pass) -> std::result::Result<(Option<Value>, Option<usize>), Fault> {
+        if category == CATEGORY_UTF_8_AUTO {
+            let systems = self.vector_get(attrs, num(24))?;
+            let Some((sig, nosig)) = self.pair(systems) else { return Ok((None, None)) };
+            let head_ascii = detect_head_ascii(bytes, pass);
+            if pass.stopped { return Ok((None, None)) }
+            if head_ascii == bytes.len() { return Ok((Some(nosig), None)) }
+            let mut info = DetectInfo::default();
+            if !detect_utf_8(bytes, head_ascii, &mut info, pass) || pass.stopped { return Ok((None, None)) }
+            return Ok((Some(if info.found & 1 << CATEGORY_UTF_8_SIG != 0 { sig } else { nosig }), None));
+        }
+        if category == CATEGORY_UTF_16_AUTO {
+            let systems = self.vector_get(attrs, num(24))?;
+            let Some((le, be)) = self.pair(systems) else { return Ok((None, None)) };
+            let mut info = DetectInfo::default();
+            if !detect_utf_16(bytes, &mut info, pass) || pass.stopped { return Ok((None, None)) }
+            return Ok((if info.found & 1 << CATEGORY_UTF_16_LE != 0 { Some(le) }
+                else if info.found & 1 << CATEGORY_UTF_16_BE != 0 { Some(be) } else { None }, None));
+        }
+        Ok((None, None))
+    }
+
     /// The scan detect_coding and detect_coding_system share for the
     /// undecided system ATTRS over BYTES: the skip over ASCII (ISO-2022's
     /// escapes detected there), then each category's detector in priority
     /// order. With HIGHEST the first complete category found ends it, and
     /// is returned.
-    fn detect_scan(&mut self, bytes: &[u8], attrs: Value, highest: bool) -> std::result::Result<(DetectScan, Option<(usize, Value)>), Fault> {
+    fn detect_scan(&mut self, bytes: &[u8], attrs: Value, highest: bool, pass: &mut Pass) -> std::result::Result<(DetectScan, Option<(usize, Value)>), Fault> {
         let refuse = |what: &str| Fault::Error(format!("VM2 coding detection of {what} is unsupported"));
         // inhibit_flag (encode_inhibit_flag (ATTR), VARIABLE).
         let inhibit = |this: &mut Self, index: i64, variable: &str| -> std::result::Result<bool, Fault> {
@@ -2369,42 +2686,10 @@ impl Leaf<'_> {
         let iso_inhibit = self.flag_variable("inhibit-iso-escape-detection")?;
         let iso = self.iso_context(systems, iso_inhibit)?;
         let mut info = DetectInfo::default();
-        let (mut head_ascii, mut null_byte, mut eight_bit, mut eol_seen) = (0, false, false, 0u8);
-        let mut at = 0;
-        while at < bytes.len() {
-            let c = bytes[at];
-            if c & 0x80 != 0 {
-                eight_bit = true;
-                if null_byte { break }
-            } else if c < 0x20 {
-                if matches!(c, 0x1B | 0x0E | 0x0F) && !inhibit_ied && info.checked == 0 {
-                    if detect_iso_2022(bytes, head_ascii, &iso, &mut info) {
-                        // The whole text scanned: with no 8-bit code it is all ISO-2022.
-                        if info.rejected & MASK_ISO_7_ELSE == 0 { head_ascii = bytes.len(); }
-                        info.rejected |= !MASK_ISO_ESCAPE;
-                        break;
-                    }
-                } else if c == 0 && !inhibit_nbd {
-                    null_byte = true;
-                    if eight_bit { break }
-                } else if scan_eol {
-                    if c == b'\r' {
-                        if bytes.get(at + 1) == Some(&b'\n') {
-                            eol_seen |= EOL_SEEN_CRLF;
-                            at += 1;
-                            if !eight_bit { head_ascii += 1; }
-                        } else {
-                            eol_seen |= EOL_SEEN_CR;
-                        }
-                    } else if c == b'\n' {
-                        eol_seen |= EOL_SEEN_LF;
-                    }
-                }
-                if !eight_bit { head_ascii += 1; }
-            } else if !eight_bit {
-                head_ascii += 1;
-            }
-            at += 1;
+        let (head_ascii, null_byte, eight_bit, eol_seen) =
+            detect_head_scan(bytes, inhibit_nbd, inhibit_ied, scan_eol, &iso, &mut info, pass);
+        if pass.stopped {
+            return Ok((DetectScan { info, null_byte, eight_bit, head_ascii, eol_seen, order }, None));
         }
         let mut chosen = None;
         if !null_byte && !eight_bit && head_ascii >= bytes.len() && info.found == 0 {
@@ -2417,11 +2702,12 @@ impl Leaf<'_> {
             if null_byte {
                 info.checked |= !MASK_UTF_16;
                 info.rejected |= !MASK_UTF_16;
-            } else if prefer_utf_8 && detect_utf_8(bytes, head_ascii, &mut info) {
+            } else if prefer_utf_8 && detect_utf_8(bytes, head_ascii, &mut info, pass) {
                 info.checked |= !MASK_UTF_8;
                 info.rejected |= !MASK_UTF_8;
             }
             for &(category, system) in &order {
+                if pass.stopped { break }
                 let bit = 1u32 << category;
                 if system == Value::NIL {
                     info.rejected |= bit;
@@ -2434,8 +2720,8 @@ impl Leaf<'_> {
                 }
                 let complete = match category {
                     CATEGORY_ISO_7..=CATEGORY_ISO_8_ELSE => detect_iso_2022(bytes, head_ascii, &iso, &mut info),
-                    CATEGORY_UTF_8_AUTO..=CATEGORY_UTF_8_SIG => detect_utf_8(bytes, head_ascii, &mut info),
-                    CATEGORY_UTF_16_AUTO..=CATEGORY_UTF_16_LE_NOSIG => detect_utf_16(bytes, &mut info),
+                    CATEGORY_UTF_8_AUTO..=CATEGORY_UTF_8_SIG => detect_utf_8(bytes, head_ascii, &mut info, pass),
+                    CATEGORY_UTF_16_AUTO..=CATEGORY_UTF_16_LE_NOSIG => detect_utf_16(bytes, &mut info, pass),
                     CATEGORY_CHARSET => self.detect_charset(system, bytes, head_ascii, &mut info)?,
                     CATEGORY_SJIS => {
                         let spec = self.coding_required(system)?;
@@ -2475,7 +2761,7 @@ impl Leaf<'_> {
         let undecided = self.intern("undecided");
         let spec = self.coding_required(undecided)?;
         let attrs = self.vector_get(spec, num(0))?;
-        let (scan, chosen) = self.detect_scan(bytes, attrs, highest)?;
+        let (scan, chosen) = self.detect_scan(bytes, attrs, highest, &mut Pass::new(crate::quit::NativeStop::never()))?;
         let DetectScan { mut info, null_byte, order, .. } = scan;
         let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
         let mut val: Vec<Value> = Vec::new();
@@ -2537,7 +2823,13 @@ impl Leaf<'_> {
     /// (spec SPEC, attributes ATTRS): the system found, given NAME's own
     /// EOL type when NAME specifies one; None when NAME decodes itself.
     pub(crate) fn coding_detected_system(&mut self, spec: Value, attrs: Value, bytes: &[u8]) -> std::result::Result<Option<Value>, Fault> {
-        let (found, eol_seen) = self.coding_detect(bytes, attrs)?;
+        let mut pass = Pass::new(crate::quit::NativeStop::never());
+        self.coding_detected_system_pass(spec, attrs, bytes, &mut pass)
+    }
+
+    fn coding_detected_system_pass(&mut self, spec: Value, attrs: Value, bytes: &[u8], pass: &mut Pass) -> std::result::Result<Option<Value>, Fault> {
+        let (found, eol_seen) = self.coding_detect_pass(bytes, attrs, pass)?;
+        if pass.stopped { return Ok(None); }
         let eols = self.vector_get(spec, num(2))?;
         let Some(mut found) = found else {
             // Nothing detected (ASCII): an undecided system still takes

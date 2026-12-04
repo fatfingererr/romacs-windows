@@ -188,7 +188,7 @@ fn mapped_pair(vm: &Vm, value: Value) -> (Value, Value) {
 pub(super) fn pair(vm: &Vm, value: Value) -> Option<(Value, Value)> {
     // A cons's index is its payload, so the image test is the index's bit.
     let index = value.index_if(3)?;
-    if index & crate::image::IMAGE != 0 {
+    if index & crate::frozen::IMAGE != 0 {
         let pair = mapped_pair(vm, value);
         return (pair != (Value::UNBOUND, Value::UNBOUND)).then_some(pair);
     }
@@ -214,7 +214,7 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
         }
         Setcar | Setcdr => {
             let i = x.index_if(3)?;
-            if i & crate::image::IMAGE != 0 || i >= vm.conses.len() {
+            if i & crate::frozen::IMAGE != 0 || i >= vm.conses.len() {
                 return None;
             }
             if p == Setcar {
@@ -390,7 +390,7 @@ macro_rules! store_half {
 #[inline(always)]
 fn private_cons(vm: &Vm, x: Value) -> Option<usize> {
     let i = x.index_if(3)?;
-    (i & crate::image::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
+    (i & crate::frozen::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
 }
 store_half!(setcar, 0);
 store_half!(setcdr, 1);

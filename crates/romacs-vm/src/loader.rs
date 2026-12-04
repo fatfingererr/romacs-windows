@@ -127,9 +127,6 @@ impl Vm {
         if v.tag() != 0 {
             return None;
         }
-        if Self::image_string(v) {
-            return self.string_value(v).ok();
-        }
         match self.object_if(v) {
             Some(data::Object::String(s)) => Some(s.as_str()),
             Some(data::Object::Bytes(b)) if b.is_ascii() => std::str::from_utf8(b).ok(),
@@ -137,9 +134,6 @@ impl Vm {
         }
     }
     pub(super) fn source_string(&self, v: Value) -> Result<&str> {
-        if Self::image_string(v) {
-            return self.string_value(v);
-        }
         match self.object(v)? {
             data::Object::String(s) => Ok(s.as_str()),
             data::Object::Bytes(b) if b.is_ascii() => std::str::from_utf8(b).map_err(|_| "not-unicode-string".into()),

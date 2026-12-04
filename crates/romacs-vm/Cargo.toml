@@ -19,6 +19,7 @@ romacs-store = { path = "../romacs-store" }
 romacs-json = { path = "../romacs-json" }
 # Agent harnesses' own logs read a page at a time (src/prims/agent_log.rs).
 romacs-agent-log = { path = "../romacs-agent-log" }
+romacs-core = { path = "../romacs-core" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
 # Romacs Icons' glyph names (prims/icons.rs).
@@ -43,8 +44,6 @@ zeroize = "1.9"
 # decompress.c zlib-decompress-region: raw DEFLATE under hand-parsed gzip/zlib framing.
 flate2.workspace = true
 unicode-segmentation = "1.13.2"
-# UAX#9 bidi classes for current-bidi-paragraph-direction.
-unicode-bidi = "0.3.18"
 # Narrow ICU4X casing provider: simple scalar + contextual full-string Unicode.
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"

@@ -7,7 +7,7 @@
 //! and raw octets (`Raw { multibyte }`).
 
 use crate::internal::{self, BYTE8_OFFSET, Unheld};
-use crate::tree::{Item, MonoidSummary, Summarized, Summary};
+use crate::tree::{CumulativeSummary, Item, MonoidSummary, Summarized, Summary};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -88,6 +88,12 @@ impl Summary for TextSummary {
 }
 
 impl MonoidSummary for TextSummary {
+    fn add_len(&mut self, delta: isize) {
+        self.bytes = self.bytes.wrapping_add_signed(delta);
+    }
+}
+
+impl CumulativeSummary for TextSummary {
     fn add(&self, other: &Self) -> Self {
         Self {
             bytes: self.bytes + other.bytes,
@@ -96,10 +102,6 @@ impl MonoidSummary for TextSummary {
             non_ascii: self.non_ascii || other.non_ascii,
             has_raw: self.has_raw || other.has_raw,
         }
-    }
-
-    fn add_len(&mut self, delta: isize) {
-        self.bytes = self.bytes.wrapping_add_signed(delta);
     }
 }
 
@@ -456,6 +458,13 @@ impl Chunk {
 
     pub(crate) fn as_slice(&self) -> Slice<'_> {
         self.slice_gnu(0..self.gnu_len())
+    }
+
+    /// Borrow GNU internal bytes directly when no multibyte raw-byte expansion
+    /// is needed, without re-validating UTF-8.
+    #[inline]
+    pub(crate) fn internal_bytes(&self) -> Option<&[u8]> {
+        (!self.is_expanded_raw()).then(|| &self.buf[self.start..self.end])
     }
 
     /// Borrow a checked character-boundary GNU-byte subrange as a [`Slice`].
@@ -836,6 +845,22 @@ impl Item for Chunk {
             has_raw: matches!(self.enc, Encoding::Internal { utf8: false })
                 || (matches!(self.enc, Encoding::Raw { .. }) && self.high_bytes > 0),
         }
+    }
+
+    fn fix_summary(
+        &self,
+        dst: &mut TextSummary,
+        left: Option<&TextSummary>,
+        right: Option<&TextSummary>,
+    ) {
+        let mut s = self.summary();
+        if let Some(l) = left {
+            s = l.add(&s);
+        }
+        if let Some(r) = right {
+            s = s.add(r);
+        }
+        *dst = s;
     }
 
     fn split(&self, at: usize) -> (Self, Self) {

@@ -55,7 +55,6 @@ pub use quit::QuitSignal;
 pub use hash::declaration_stores;
 #[cfg(feature = "test-hooks")]
 pub use treesit::query_memo::SharedGraphsCheck;
-mod bidi;
 mod layout_host;
 mod layout_view;
 mod display_host;
@@ -68,6 +67,7 @@ mod terminal_keys;
 mod browser_keys;
 mod process_jobs;
 mod subprocess;
+mod file_watch;
 mod framing;
 mod tls;
 mod html;
@@ -157,7 +157,6 @@ impl std::hash::BuildHasher for NameState {
     }
 }
 use std::sync::Arc;
-mod code_image;
 mod sqlite;
 mod foreign;
 mod document_host;
@@ -193,7 +192,6 @@ mod gc_mark;
 mod table;
 mod handle;
 pub use handle::{Arg, Fixed, Local, Rooted};
-mod image;
 mod frozen;
 mod function_codec;
 mod isolate;
@@ -205,7 +203,6 @@ pub use isolate::set_build_id as isolate_set_build_id;
 mod request_code;
 mod macro_record;
 pub use gc::HeapStats;
-pub use image::{ImageBuilder, ImageRegion};
 mod active_keymaps;
 mod annotation_primitives;
 mod annotations;
@@ -1049,7 +1046,7 @@ enum Op {
     Define(usize, usize),
     DefineMacro(usize, usize),
     Call(usize, usize, usize, usize),
-    Direct(usize, usize, usize, usize, usize),
+    Direct(usize, usize, usize, usize),
     /// A call GNU compiles to a byte code (sealed.rs): the primitive itself,
     /// never the function cell. (destination, symbol slot, first argument, count)
     Sealed(usize, usize, usize, usize),
@@ -1094,7 +1091,7 @@ impl Op {
     /// A call's argument window: its first register and its count.
     fn window(&self) -> Option<(usize, usize)> {
         match *self {
-            Self::Call(_, _, start, count) | Self::Direct(_, _, _, start, count) | Self::Sealed(_, _, start, count) => {
+            Self::Call(_, _, start, count) | Self::Direct(_, _, start, count) | Self::Sealed(_, _, start, count) => {
                 Some((start, count))
             }
             // The argument, the tail and the count.
@@ -1129,7 +1126,7 @@ impl Op {
                 *start = map(*start);
             }
             Self::MapNext(start, _) => *start = map(*start),
-            Self::Direct(d, _, _, start, _) | Self::Sealed(d, _, start, _) => {
+            Self::Direct(d, _, start, _) | Self::Sealed(d, _, start, _) => {
                 *d = map(*d);
                 *start = map(*start);
             }
@@ -1152,10 +1149,8 @@ impl Op {
 }
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct Function {
-    // Compiler-only derived metadata for newly compiled closure trees. Imported
-    // executable bodies are never children of a new lexical closure site.
+    // Compiler-only derived metadata for newly compiled closure trees.
     capture_mutations: Vec<bool>,
-    mapped_code: Option<usize>,
     code: Vec<Op>,
     regs: usize,
     captures: usize,
@@ -1173,8 +1168,7 @@ struct Function {
     /// declarations. Code images do not record this layout.
     environment: Option<CaptureLayout>,
     /// A compiled-Lisp body not yet decoded (`compiled_lisp`), decoded at
-    /// its first call as a `mapped_code` body is. `code` is empty while it
-    /// is here.
+    /// its first call (`decode_pending`). `code` is empty while it is here.
     pending: Option<Box<PendingBody>>,
     /// The lambda list as written, GNU's interpreted-closure slot 0
     /// (`(aref CLOSURE 0)', which `help-function-arglist' reads). Code
@@ -1193,15 +1187,14 @@ struct Function {
 }
 /// A function body a compiled load left in its artifact's bytes
 /// (`Vm::decode_pending`), with what the body names: a collection keeps
-/// its VALUES (moving them with the heap) and CHILDREN alive, and its
-/// inline CACHES claimed, as it would through decoded code.
+/// its VALUES (moving them with the heap) and CHILDREN alive, as it would
+/// through decoded code.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct PendingBody {
     bytes: Arc<Vec<u8>>,
     body: std::ops::Range<usize>,
     values: Vec<Value>,
     children: Vec<usize>,
-    caches: Vec<usize>,
     /// The artifact's names, as slots.
     names: Arc<Vec<usize>>,
 }
@@ -1338,11 +1331,6 @@ fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
     }
     Ok((positional - usize::from(rest), required, rest))
 }
-#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
-struct Cache {
-    version: u64,
-    target: Value,
-}
 use slots::Slot;
 /// A variable's declaration as one with buffer-local values: written at
 /// its first localization (GNU's `SYMBOL_LOCALIZED` and `local_if_set`).
@@ -1419,10 +1407,6 @@ pub(crate) const RECENT_KEYS: usize = 300;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 
-/// `Vm::attention`'s bit: a region attached under id pressure asks for a
-/// collection soon.
-pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
-
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -1438,6 +1422,30 @@ pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
 pub(crate) const CALL_PROFILER: u8 = 1 << 0;
 /// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
 pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
+
+/// Test-only hit counters and toggles folded into one `Vm` field.
+#[cfg(test)]
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct TestStats {
+    // CELL(Plain)
+    variable_read_probes: std::cell::Cell<usize>,
+    speculative_hits: usize,
+    inline_hits: usize,
+    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
+    general_hits: usize,
+    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
+    generated_hits: usize,
+    /// Member calls a continuation made of the closure it remembered (`KEntry`).
+    k_entry_hits: usize,
+    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
+    symbol_entry_hits: usize,
+    /// Applies a direct site made without the generic path.
+    apply_hits: usize,
+    disable_inline: bool,
+    speculative_misses: usize,
+    /// Times `buffer_index` resolved the current buffer afresh.
+    buffer_resolutions: usize,
+}
 
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
@@ -1459,8 +1467,6 @@ pub struct Vm {
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
     known_slots: [usize; known::KNOWN_COUNT],
-    // GC_CLASS(Free)
-    case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
@@ -1476,46 +1482,9 @@ pub struct Vm {
     /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
     // GC_CLASS(Free)
     call_flags: u8,
-    // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
-    variable_read_probes: std::cell::Cell<usize>,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    speculative_hits: usize,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    inline_hits: usize,
-    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    general_hits: usize,
-    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    generated_hits: usize,
-    /// Member calls a continuation made of the closure it remembered (`KEntry`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    k_entry_hits: usize,
-    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    symbol_entry_hits: usize,
-    /// Applies a direct site made without the generic path.
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    apply_hits: usize,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    disable_inline: bool,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    speculative_misses: usize,
-    /// Times `buffer_index` resolved the current buffer afresh.
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    buffer_resolutions: usize,
+    test_stats: TestStats,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
     /// The rest of that context, which no world image holds: the engines'
@@ -1548,20 +1517,6 @@ pub struct Vm {
     // A dead string's box, holding no Value; emptied before a capture.
     // GC_CLASS(Free)
     string_pool: data::KeptStrings,
-    /// The call caches filled since the last collection, up to
-    /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
-    /// what a minor frees.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    caches_filled: Vec<u32>,
-    /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
-    /// the expander's forms, by variable slot, while the value is the same
-    /// object: dropped when that value dies, rewritten when it moves.
-    #[snapshot(at_rest)]
-    // An entry goes when the value it was converted from dies (gc.rs), and
-    // a moving collection rewrites that value.
-    // GC_CLASS(Cache)
-    mode_line_forms: std::collections::HashMap<usize, (Value, Form)>,
     /// GNU's image caches (graphics.rs): facts of the images frames have
     /// loaded, their pixels the display host's.
     #[snapshot(at_rest)]
@@ -1571,34 +1526,29 @@ pub struct Vm {
     /// by the list object (`Vm::lambda_list_closure`): an ephemeron, each
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
-    // An ephemeron table: unlike `mode_line_forms`, whose entries keep
-    // nothing alive, an entry here is traced while its list, the key, lives
+    // An ephemeron table: each entry is traced while its list, the key, lives
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's last fitted line, kept for a click to read
-    /// (`Vm::status_bar_target'); its object constants are traced handles.
+    /// The status bar's plan and its parts as last drawn (`Vm::bar_drawn'),
+    /// which a click reads (`Vm::status_bar_target').
     #[snapshot(at_rest)]
-    // A `Band`: its object constants are `Rooted` handles, and its `rule` keeps
-    // a `CharTableView` no root list reads. Inert: those Values reach only
-    // `== NIL` and `integer_value()` (width_rule.rs), so a stale one changes
-    // nothing.
+    // Its plan's forms and its parts' bands hold object constants as
+    // `Rooted` handles, and their `rule`s keep a `CharTableView` no root list
+    // reads. Inert: those Values reach only `== NIL` and `integer_value()`
+    // (width_rule.rs). Read sets and the plan's source hold value bits only
+    // to compare, under keys that every collection changes.
     // GC_CLASS(Cache)
-    status_bar_line: Option<display::BarLine>,
-    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
-    /// the bands of its format's elements, as `status_bar_line' is one.
-    #[snapshot(at_rest)]
-    // Bands, as `status_bar_line' holds: their object constants are
-    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
-    // bits only to compare, under a key that every collection changes.
-    // GC_CLASS(Cache)
-    status_bar_pieces: Option<display::BarPieces>,
+    status_bar_parts: Option<display::BarParts>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
     source_cache: source_cache::SourceCache,
+    /// True while compiling built-in annotation definitions (`annotations.rs`),
+    /// so reader interning never expands user macros.
+    #[snapshot(fresh)]
     // GC_CLASS(Free)
-    macros: HashSet<usize>,
+    macros_inhibited: bool,
     /// profiler.c's CPU and memory profilers (`profiler.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
@@ -1700,10 +1650,7 @@ pub struct Vm {
     /// (`macro_record`).
     // GC_CLASS(Free)
     macro_record: macro_record::MacroRecord,
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    image: Option<std::sync::Arc<ImageRegion>>,
-    /// Frozen regions by id (`frozen.rs`); index 0 is the image above.
+    /// Frozen regions by id (`frozen.rs`); index 0 is unused.
     #[snapshot(at_rest)]
     // A frozen region's symbols, read once it is marked. Written when it is
     // placed and when its hash tables are put in, both before it is returned
@@ -1719,13 +1666,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     region_young: Vec<usize>,
-    /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
-    /// test a generated call's return makes, whatever the reason, as GNU's
-    /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
-    /// region ids are live, collect at the next entry (`frozen.rs`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    attention: u8,
     /// Worker isolates and, in a worker, the parent peer (`isolate.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
@@ -1744,33 +1684,16 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// Native file watcher for `filenotify.el` and `autorevert.el`
+    /// (`file_watch/`, `prim/leaf/file_watch.rs`).
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    file_watch: file_watch::FileWatch,
     /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
     /// this process's files.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
-    // GC_CLASS(Free)
-    buffer_slot: usize,
-    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
-    // GC_CLASS(Free)
-    pub(crate) hold_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) multibyte_slot: usize,
-    // GC_CLASS(Free)
-    truncate_lines_slot: usize,
-    /// The slots of `permanent-local' and `permanent-local-hook', the
-    /// properties `kill-all-local-variables' asks each Lisp local about, and
-    /// of the hook it runs first.
-    // GC_CLASS(Free)
-    pub(crate) permanent_local_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) permanent_local_hook_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) change_major_mode_hook_slot: usize,
-    /// The slot of `obarray`, the variable, kept from its making
-    /// (`Vm::slot`); `usize::MAX` until then (`Vm::initial_obarray`).
-    // GC_CLASS(Free)
-    obarray_slot: usize,
     /// Owner of syntax.c's defun-start cache (`BufferState::defun_start`).
     // GC_CLASS(Free)
     defun_start_epoch: u64,
@@ -1795,12 +1718,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     reads: command_loop::Reads,
-    // GC_CLASS(Free)
-    fixnum_slots: [usize; 2],
-    /// `char-property-alias-alist' and `default-text-properties', which
-    /// textget reads for every property a character does not have.
-    // GC_CLASS(Free)
-    textget_slots: [usize; 2],
     // GC_CLASS(Free)
     gc_stats: HeapStats,
     /// The flight recorder's text digests for this VM's steps (flight.rs).
@@ -1987,8 +1904,6 @@ pub struct Vm {
     command_set: command_set::CommandSet,
     // GC_CLASS(Free)
     completion_case_memo: Option<(u64, usize, std::sync::Arc<Vec<(u32, u32, i64)>>)>,
-    // GC_CLASS(Cache)
-    caches: Vec<Cache>,
     /// alloc.c's `finalizers': every finalizer not yet found unreachable.
     /// Not roots; the collector dooms those it does not reach.
     // Not roots: the collector dooms those it does not reach.
@@ -2046,7 +1961,6 @@ impl Vm {
     fn declare_text_property_specials(&mut self) {
         self.declare_special_raw("default-text-properties", Value::NIL);
         self.declare_special_raw("char-property-alias-alist", Value::NIL);
-        self.textget_slots = [self.slot("char-property-alias-alist"), self.slot("default-text-properties")];
         for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
             self.specials.insert(name.into());
         }
@@ -2063,34 +1977,13 @@ impl Vm {
             json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             known_slots: [usize::MAX; known::KNOWN_COUNT],
-            case_symbols_slot: usize::MAX,
             print_number_index: 0,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
             call_flags: 0,
             #[cfg(test)]
-            variable_read_probes: std::cell::Cell::new(0),
-            #[cfg(test)]
-            speculative_hits: 0,
-            #[cfg(test)]
-            inline_hits: 0,
-            #[cfg(test)]
-            general_hits: 0,
-            #[cfg(test)]
-            generated_hits: 0,
-            #[cfg(test)]
-            k_entry_hits: 0,
-            #[cfg(test)]
-            symbol_entry_hits: 0,
-            #[cfg(test)]
-            apply_hits: 0,
-            #[cfg(test)]
-            disable_inline: false,
-            #[cfg(test)]
-            speculative_misses: 0,
-            #[cfg(test)]
-            buffer_resolutions: 0,
+            test_stats: TestStats::default(),
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
@@ -2098,19 +1991,16 @@ impl Vm {
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
-            caches_filled: Vec::new(),
             names_added: Vec::new(),
             store_pool: store_val::StorePool::default(),
             next_anchor_serial: 1,
             payload_settled: 0,
-            mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
-            status_bar_line: None,
-            status_bar_pieces: None,
+            status_bar_parts: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
-            macros: HashSet::default(),
+            macros_inhibited: false,
             profiler: profiler::Profiler::default(),
             deferred_event: None,
             typing: typing::Typing::default(),
@@ -2135,31 +2025,20 @@ impl Vm {
             buffer_order: buffer_order::BufferOrder::default(),
             window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),
-            image: None,
             regions: frozen::Regions::default(),
             region_free: Vec::new(),
             region_young: Vec::new(),
-            attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            file_watch: file_watch::FileWatch::default(),
             agent_logs: prim::AgentLogs::default(),
-            buffer_slot: 0,
-            hold_slot: 0,
-            multibyte_slot: 0,
-            truncate_lines_slot: usize::MAX,
-            permanent_local_slot: usize::MAX,
-            permanent_local_hook_slot: usize::MAX,
-            change_major_mode_hook_slot: usize::MAX,
-            obarray_slot: usize::MAX,
             defun_start_epoch: 0, suspension_ids: 0,
             variable_redirects: Vec::new(),
             forwarded: forwarded::Forwarded::default(),
             streams: command_loop::Streams::default(),
             reads: command_loop::Reads::default(),
-            fixnum_slots: [usize::MAX; 2],
-            textget_slots: [usize::MAX; 2],
             gc_stats: HeapStats::default(),
             flight_texts: Default::default(),
             gc_times: Default::default(),
@@ -2210,7 +2089,6 @@ impl Vm {
             completion_walks: 0,
             command_set: command_set::CommandSet::default(),
             completion_case_memo: None,
-            caches: vec![],
             finalizers: vec![],
             doomed_finalizers: Default::default(),
             post_gc_due: false,
@@ -2233,11 +2111,8 @@ impl Vm {
         let not = vm.slot("not");
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
-        vm.buffer_slot = vm.slot("#:vm2-current-buffer");
         vm.declare_special_raw(change_hold::HOLD, Value::NIL);
-        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
-        vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
             "most-positive-fixnum",
             Value::integer(Value::MAX_FIXNUM).unwrap(),
@@ -2246,10 +2121,6 @@ impl Vm {
             "most-negative-fixnum",
             Value::integer(Value::MIN_FIXNUM).unwrap(),
         );
-        vm.fixnum_slots = [
-            vm.slot("most-positive-fixnum"),
-            vm.slot("most-negative-fixnum"),
-        ];
         vm.initialize_loader();
         vm.initialize_autoload();
         vm.declare_fileio_specials();
@@ -2296,7 +2167,6 @@ impl Vm {
         vm.declare_special_raw("completion-ignore-case", Value::NIL);
         vm.declare_special_raw("completion-regexp-list", Value::NIL);
         vm.declare_special_raw("case-symbols-as-words", Value::NIL);
-        vm.case_symbols_slot = vm.slot("case-symbols-as-words");
         // Declared automatically local at its first lookup (`Vm::binding`).
         vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
         vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
@@ -2324,10 +2194,6 @@ impl Vm {
         }
         vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
         vm.declare_special_raw("macroexp--dynvars", Value::NIL);
-        vm.truncate_lines_slot = vm.slot("truncate-lines");
-        vm.permanent_local_slot = vm.slot("permanent-local");
-        vm.permanent_local_hook_slot = vm.slot("permanent-local-hook");
-        vm.change_major_mode_hook_slot = vm.slot("change-major-mode-hook");
         vm.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
         vm.specials.insert("major-mode".into());
         // GNU's DEFVAR macros mark every built-in variable special.
@@ -2358,8 +2224,15 @@ impl Vm {
         for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
-        for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,
-                  K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
+        for k in [
+            K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters,
+            K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,
+            K::DefaultTextProperties, K::CaseSymbolsAsWords, K::TruncateLines,
+            K::PermanentLocal, K::PermanentLocalHook, K::ChangeMajorModeHook,
+            K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth,
+            K::TimerList, K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents,
+            K::InternalTimerStartIdle, K::RomacsTimerRun,
+        ] {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
@@ -2393,11 +2266,7 @@ impl Vm {
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        if is_macro {
-            self.macros.insert(slot);
-        } else {
-            self.macros.remove(&slot);
-        }
+        self.slots[slot].is_macro = is_macro;
         self.world_version = world;
         self.command_set.changed(slot);
         if self.macro_record.named(slot) {
@@ -2446,8 +2315,8 @@ impl Vm {
         // The first `obarray' is the variable, its slot kept as GNU's
         // `Vobarray' is its symbol's; one interned after it was uninterned
         // is a plain symbol, as in GNU.
-        if name == "obarray" && self.obarray_slot == usize::MAX {
-            self.obarray_slot = i;
+        if name == "obarray" && self.known_slots[known::Known::Obarray as usize] == usize::MAX {
+            self.known_slots[known::Known::Obarray as usize] = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
             self.specials.insert(name.to_owned());
@@ -2689,7 +2558,6 @@ impl Vm {
         let key = source.map(|source| closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source));
         let id = self.install_function(Function {
             capture_mutations,
-            mapped_code: None,
             environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
@@ -2795,7 +2663,6 @@ impl Vm {
         let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
-            mapped_code: None,
             code: vec![],
             regs: names.len() + arity + usize::from(rest),
             captures: names.len(),
@@ -3123,8 +2990,7 @@ impl Vm {
         let bound = b.emit(Op::Jump(0));
         b.code[void] = Op::Unless(cell, b.code.len());
         let r = b.reg();
-        let cache = self.install_cache();
-        b.emit(Op::Direct(r, slot, cache, b.next, 0));
+        b.emit(Op::Direct(r, slot, b.next, 0));
         let after = b.emit(Op::Jump(0));
         b.code[bound] = Op::Jump(b.code.len());
         after
@@ -3436,10 +3302,7 @@ impl Vm {
         }
         for (id, f) in self.functions.iter().enumerate() {
             let decoded;
-            let f = if f.mapped_code.is_some() {
-                decoded = self.decode_image_function(id)?;
-                &decoded
-            } else if f.pending.is_some() {
+            let f = if f.pending.is_some() {
                 decoded = self.decode_pending(id)?;
                 &decoded
             } else {
@@ -3478,8 +3341,8 @@ impl Vm {
                     Op::Call(d, t, start, n) => {
                         format!("r{d} = funcall r{t} args r{start} count {n}")
                     }
-                    Op::Direct(d, s, cache, start, n) => {
-                        format!("r{d} = call s{s} cache c{cache} args r{start} count {n}")
+                    Op::Direct(d, s, start, n) => {
+                        format!("r{d} = call s{s} args r{start} count {n}")
                     }
                     Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
                     Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
@@ -3595,7 +3458,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
-        if slot == self.hold_slot { return self.release_hold(value, owner); }
+        if slot == self.known_captured(known::Known::ChangeHold) { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());
@@ -3657,7 +3520,7 @@ impl Vm {
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
         let value = self.unlet_watchers(base, value)?;
-        if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
+        if slot != self.known_captured(known::Known::CurrentBuffer) || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
         }
         Ok(())
@@ -3813,43 +3676,39 @@ impl Vm {
             Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
             Length => {
                 if a[0] != Value::NIL && a[0].tag() == 0 {
-                    // Three sources: mapped UTF-8 strings, heap strings/vectors,
-                    // and byte strings. Text counts scalars; byte strings count
-                    // octets. Buffers are not sequences.
-                    return Value::integer(if Self::image_string(a[0]) {
-                        self.string_value(a[0])?.chars().count()
-                    } else {
-                        match self.object(a[0])? {
-                            data::Object::String(s) | data::Object::RawString(s) => s.len(),
-                            data::Object::Vector(v) | data::Object::Record(v) => v.len(),
-                            data::Object::BoolVector(v) => v.len,
-                            data::Object::CharTable(_) => char_table::CharTable::LEN,
-                            data::Object::Bytes(v) => v.len(),
-                            data::Object::SubCharTable(_)
-                            | data::Object::MapKeymapCursor(_)
-                            | data::Object::Float(_)
-                            | data::Object::Bignum(_)
-                            | data::Object::Buffer(_)
-                            | data::Object::ByteBuffer(_)
-                            | data::Object::Marker(_)
-                            | data::Object::Overlay(_)
-                            | data::Object::SyntaxTable(_)
-                            | data::Object::Window(_)
-                            | data::Object::Obarray(_)
-                            | data::Object::Free
-                            | data::Object::Frame(_)
-                            | data::Object::Terminal(_)
-                            | data::Object::WindowConfiguration(_)
-                            | data::Object::Sqlite(_)
-                            | data::Object::Treesit(_)
-                            | data::Object::Finalizer(_)
-                            | data::Object::Thread
-                            | data::Object::Backing(_)
-                            | data::Object::FileChunks(_)
-                            | data::Object::Process(_)
-                            | data::Object::HashTable(_) => {
-                                return Err("sequence required".into());
-                            }
+                    // Heap and frozen strings/vectors and byte strings. Text
+                    // counts scalars; byte strings count octets. Buffers are
+                    // not sequences.
+                    return Value::integer(match self.object(a[0])? {
+                        data::Object::String(s) | data::Object::RawString(s) => s.len(),
+                        data::Object::Vector(v) | data::Object::Record(v) => v.len(),
+                        data::Object::BoolVector(v) => v.len,
+                        data::Object::CharTable(_) => char_table::CharTable::LEN,
+                        data::Object::Bytes(v) => v.len(),
+                        data::Object::SubCharTable(_)
+                        | data::Object::MapKeymapCursor(_)
+                        | data::Object::Float(_)
+                        | data::Object::Bignum(_)
+                        | data::Object::Buffer(_)
+                        | data::Object::ByteBuffer(_)
+                        | data::Object::Marker(_)
+                        | data::Object::Overlay(_)
+                        | data::Object::SyntaxTable(_)
+                        | data::Object::Window(_)
+                        | data::Object::Obarray(_)
+                        | data::Object::Free
+                        | data::Object::Frame(_)
+                        | data::Object::Terminal(_)
+                        | data::Object::WindowConfiguration(_)
+                        | data::Object::Sqlite(_)
+                        | data::Object::Treesit(_)
+                        | data::Object::Finalizer(_)
+                        | data::Object::Thread
+                        | data::Object::Backing(_)
+                        | data::Object::FileChunks(_)
+                        | data::Object::Process(_)
+                        | data::Object::HashTable(_) => {
+                            return Err("sequence required".into());
                         }
                     } as i64);
                 }
@@ -3873,7 +3732,7 @@ impl Vm {
         if depth > 100 {
             return Err("display depth exceeded".into());
         }
-        if v != Value::NIL && v.tag() == 0 && !Self::image_string(v) {
+        if v != Value::NIL && v.tag() == 0 {
             return match self.object(v)? {
                 data::Object::Float(n) => Ok(numbers::print_float(*n)),
                 data::Object::Bignum(n) => Ok(n.to_string()),
@@ -3952,8 +3811,6 @@ impl Vm {
             Ok("nil".into())
         } else if v == Value::TRUE {
             Ok("t".into())
-        } else if Self::image_string(v) {
-            Ok(serde_json::to_string(self.string_value(v)?).unwrap())
         } else if v.tag() == 1 {
             Ok(v.as_integer()?.to_string())
         } else if v.tag() == 4 {
@@ -4044,7 +3901,7 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     }
                     targets.insert(to);
                 }
-                Op::Direct(d, _, _, start, n) | Op::Sealed(d, _, start, n) => {
+                Op::Direct(d, _, start, n) | Op::Sealed(d, _, start, n) => {
                     for r in start..start + n {
                         read(r);
                     }
@@ -4093,8 +3950,8 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     Some(Op::Closure(out, f, site)) if out == s => Some(Op::Closure(d, f, site)),
                     Some(Op::Call(out, t, a, n)) if out == s => Some(Op::Call(d, t, a, n)),
                     Some(Op::MapCall(out, t, a, done)) if out == s => Some(Op::MapCall(d, t, a, done)),
-                    Some(Op::Direct(out, slot, cache, a, n)) if out == s => {
-                        Some(Op::Direct(d, slot, cache, a, n))
+                    Some(Op::Direct(out, slot, a, n)) if out == s => {
+                        Some(Op::Direct(d, slot, a, n))
                     }
                     Some(Op::Sealed(out, slot, a, n)) if out == s => Some(Op::Sealed(d, slot, a, n)),
                     _ => None,
