@@ -152,5 +152,15 @@
           (should (equal (sort (car (romacs-agent--start-choice)) #'string<)
                          (list (dir 3) (dir 4) (dir 6)))))))))
 
+(ert-deftest romacs-agent-store-row-without-harness-reads-unknown ()
+  ;; A 23-element row with a nil or empty harness must project cleanly
+  ;; as `unknown' instead of signaling (wrong-type-argument stringp nil).
+  (dolist (raw '(nil ""))
+    (let* ((row (list "id-1" "/tmp/id-1" raw "claude" "claude-x" "t" "/tmp" nil "idle"
+                      1700000000.0 nil nil 0 nil nil nil nil nil nil nil nil nil nil))
+           (session (romacs-agent-store--row-of row)))
+      (should (eq (romacs-agent-harness session) 'unknown))
+      (should (eq (romacs-agent-state session) 'idle)))))
+
 (provide 'romacs-agent-store-tests)
 ;;; romacs-agent-store-tests.el ends here

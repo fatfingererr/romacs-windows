@@ -297,7 +297,9 @@ mod tests {
         let line = h.eval("(frame-char-height)").parse::<i64>().unwrap();
         let body = h.eval("(window-body-height nil t)").parse::<i64>().unwrap();
         let mut scrolls = 0;
-        for (conservative, step) in [(101, "(forward-line 1)"), (101, "(forward-line -1)"), (0, "(forward-line 7)"), (0, "(forward-line -9)")] {
+        for (conservative, far, step) in [(101, false, "(forward-line 1)"), (101, false, "(forward-line -1)"),
+                                           (0, false, "(forward-line 7)"), (0, false, "(forward-line -9)"),
+                                           (0, true, "(forward-line 25)"), (0, true, "(forward-line -27)")] {
             h.eval(&format!("(setq scroll-conservatively {conservative})"));
             for _ in 0..60 {
                 let start = h.eval(&format!("(progn {step} (window-start))"));
@@ -306,20 +308,13 @@ mod tests {
                 scrolls += 1;
                 assert!(whole(&mut h, "(point)"), "{step}: point shows whole after the scroll");
                 let row = h.eval("(save-excursion (vertical-motion 0) (point))");
-                if conservative == 0 {
-                    // Recentring (move_it_vertically_backward): point's row
-                    // about half the text area down, short by less than two
-                    // thirds of a line or past by less than the tallest
-                    // row (a `hosted-big' one), or the buffer starts sooner.
+                if far {
                     let y = h.eval("(nth 1 (pos-visible-in-window-p (point) nil t))").parse::<i64>().unwrap();
                     assert!((body / 2 - line * 2 / 3 <= y && y < body / 2 + 3 * line) || h.eval("(window-start)") == "1",
                         "{step}: row {row} at y {y} of {body}");
                 } else if step.contains(" -") {
                     assert_eq!(h.eval("(window-start)"), row, "{step}: point on the first row");
                 } else if h.eval("(text-property-any (window-start) (window-end nil t) 'face 'hosted-big)") == "nil" {
-                    // One row more above would not show point whole: over
-                    // rows of mixed heights try_scrolling's amount may
-                    // take more (fallback_rows_live.py).
                     let up = h.eval("(save-excursion (goto-char (window-start)) (vertical-motion -1) (point))");
                     let shown = h.eval(&format!("(let ((s (window-start))) (set-window-start nil {up} t) (prog1 (pos-visible-in-window-p (point) nil t) (set-window-start nil s t)))"));
                     assert!(shown == "nil" || shown.split(' ').count() != 2, "{step}: start {up} shows point too: {shown}");
@@ -331,8 +326,8 @@ mod tests {
 
     /// A far jump under `scroll-conservatively` 101 puts point where GNU
     /// does, on the last whole row going down and the first going up, and
-    /// redisplay lays out a window's rows and GNU's search past its bottom
-    /// (`SCROLL_LIMIT`, 100 lines), not every line the jump passed over.
+    /// redisplay lays out only the rows near point (`just_visible`), not
+    /// every line the jump passed over.
     #[test]
     fn a_far_jump_lays_out_the_rows_near_point_only() {
         let mut h = hosted();
@@ -355,13 +350,12 @@ mod tests {
             h.paint();
             let lines = laid(&mut h);
             assert!(whole(&mut h), "line {target}: point shows whole");
-            // 20 rows and the 101-line search: 172 (2,552 when every line passed over was laid out).
+            // Bounded to the window's rows near point (not the 2,552 lines passed over).
             assert!(lines < 300, "line {target}: {lines} lines laid out to redisplay one jump");
             let row = h.eval("(save-excursion (vertical-motion 0) (point))");
             if down {
-                // One row more above would not show point whole (try_scrolling's
-                // amount, or past SCROLL_LIMIT the recentring that puts point
-                // on the last row).
+                // One row more above would not show point whole (`just_visible`
+                // puts point on the last row).
                 let up = h.eval("(save-excursion (goto-char (window-start)) (vertical-motion -1) (point))");
                 let shown = h.eval(&format!("(let ((s (window-start))) (set-window-start nil {up} t) (prog1 (pos-visible-in-window-p (point) nil t) (set-window-start nil s t)))"));
                 assert!(shown == "nil" || shown.split(' ').count() != 2, "line {target}: start {up} shows point too: {shown}");
@@ -1901,10 +1895,9 @@ mod tests {
     }
 
     #[test]
-    fn shows_whole_keeps_start_across_invisible_fold_taller_than_window() {
+    fn just_visible_keeps_start_across_invisible_fold_taller_than_window() {
         let mut h = hosted();
-        // Noforce start + non-zero vscroll bypasses `honour_forced_start`,
-        // `point_on_visible_rows`, and `start_from_rows` to reach `shows_whole`.
+        // Noforce start + non-zero vscroll reaches `shown_just_visible`.
         h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
           (insert "header\n")
           (let ((s (point)))
@@ -1936,5 +1929,79 @@ mod tests {
         h.paint();
         assert_eq!(h.eval("(window-start)"), "1");
         assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
+    }
+
+    #[test]
+    fn scroll_preserve_utf8_line_numbers_and_offscreen() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq scroll-preserve-screen-position t display-line-numbers t)
+          (dotimes (i 160) (insert (propertize (format "L%03d café naïve résumé αβγδ 0123456789\n" i) 'face 'bold)))
+          (goto-char 1) (forward-line 4) (forward-char 8) (set-window-start nil 1))"#);
+        h.paint();
+        assert_eq!(h.eval("(let ((c0 (- (point) (line-beginning-position)))) (scroll-up) (let ((c1 (- (point) (line-beginning-position)))) (scroll-down) (list c0 c1 (- (point) (line-beginning-position)))))"), "(8 8 8)");
+        h.eval("(progn (goto-char 1) (set-window-start nil 5000 t))");
+        assert_eq!(h.eval("(progn (scroll-up) (> (window-start) 1))"), "t");
+    }
+
+    #[test]
+    fn window_scroll_functions_fires_once_across_redisplay_and_paint() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (unless (fboundp 'run-hook-with-args) (fset 'run-hook-with-args (lambda (h &rest a) (mapc (lambda (f) (apply f a)) (symbol-value h)))))
+          (dotimes (i 120) (insert (format "line %d\n" i))) (goto-char 1) (set-window-start nil 1)
+          (defvar wsf-log nil) (setq wsf-log nil window-scroll-functions (list (lambda (_w s) (push s wsf-log)))))"#);
+        h.paint();
+        h.eval("(progn (setq wsf-log nil) (goto-char (point-max)) (redisplay))");
+        let a = h.eval("(length wsf-log)");
+        h.paint();
+        assert_eq!((a.as_str(), h.eval("(length wsf-log)").as_str()), ("1", "1"), "redisplay + paint");
+        h.eval("(progn (goto-char 1) (set-window-start nil 1))");
+        h.paint();
+        h.eval("(progn (setq wsf-log nil) (scroll-up 5) (redisplay))");
+        let b = h.eval("(length wsf-log)");
+        h.paint();
+        assert_eq!((b.as_str(), h.eval("(length wsf-log)").as_str()), ("1", "1"), "explicit scroll + redisplay");
+    }
+
+    #[test]
+    fn window_scroll_functions_error_and_reentry() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (unless (fboundp 'run-hook-with-args) (fset 'run-hook-with-args (lambda (h &rest a) (mapc (lambda (f) (apply f a)) (symbol-value h)))))
+          (dotimes (i 120) (insert (format "line %d\n" i))) (goto-char 1) (set-window-start nil 1)
+          (defvar wsf-calls 0))"#);
+        h.paint();
+        h.eval(r#"(progn (setq wsf-calls 0 window-scroll-functions (list (lambda (_w _s) (setq wsf-calls (1+ wsf-calls)) (error "boom"))))
+          (goto-char (point-max)))"#);
+        assert_eq!(h.eval("(list (redisplay) wsf-calls)"), "(t 1)", "hook error must not abort redisplay");
+        h.eval("(progn (setq window-scroll-functions nil) (goto-char 1) (set-window-start nil 1))");
+        h.paint();
+        h.eval("(progn (setq wsf-calls 0 window-scroll-functions \
+            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay)))) \
+          (goto-char (point-max)))");
+        assert_eq!(h.eval("(list (redisplay) wsf-calls)"), "(t 1)", "hook calling redisplay must not recurse");
+        h.eval("(progn (setq window-scroll-functions nil) (goto-char 1) (set-window-start nil 1))");
+        h.paint();
+        h.eval("(progn (setq wsf-calls 0 window-scroll-functions \
+            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay)))) \
+          (goto-char (point-max)))");
+        h.paint();
+        assert_eq!(h.eval("wsf-calls"), "1", "paint scroll hook calling redisplay must not recurse");
+    }
+
+    #[test]
+    fn non_plain_upward_jump_wrapped_boundary() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines nil truncate-partial-width-windows nil scroll-conservatively 0 scroll-margin 0)
+          (let ((rows (/ (window-body-height nil t) (frame-char-height))))
+            (dotimes (i 15) (insert (format "pad %d\n" i)))
+            (let ((wrap-start (point)))
+              (insert (propertize (make-string 100 ?a) 'face 'bold) "\n")
+              (dotimes (i (- rows 3)) (insert (format "mid %d\n" i)))
+              (let ((ws (point))) (dotimes (i 30) (insert (format "tail %d\n" i))) (set-window-start nil ws t) (goto-char (+ wrap-start 20))))))"#);
+        h.paint();
+        let (ws, pt_line): (i64, i64) = (h.eval("(window-start)").parse().unwrap(), h.eval("(line-beginning-position)").parse().unwrap());
+        assert!(ws < pt_line, "wrapped upward jump > body_rows must centre ({ws} vs {pt_line})");
     }
 }

@@ -1,14 +1,17 @@
-//! Buffer text backed by `romacs_store::Buffer<()>`; properties and
+//! Buffer text and properties backed by `romacs_store::Buffer<StoreVal>`;
 //! restrictions remain byte-canonical.
 #[cfg(test)]
 use crate::properties::Key;
-use crate::properties::Properties;
+use crate::store_val::{StorePool, StoreVal, store_key};
 use crate::{Result, Value, coordinates::*, indirect::Shared};
-use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Slice};
+use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Runs, Slice, Typed};
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
+
+/// The store buffer type backing both multibyte and unibyte VM buffers.
+pub(crate) type StoreBuf = StoreBuffer<StoreVal>;
 #[path = "text_gap.rs"]
 mod gap;
 pub(crate) use gap::{GapText, SearchView};
@@ -84,7 +87,7 @@ impl Unshown {
 /// read them. Each buffer's view of it is a [`Text`].
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub struct TextBody {
-    store: StoreBuffer<()>,
+    store: StoreBuf,
     /// The text kept contiguous for regexp searches across edits (text_gap.rs).
     /// Built lazily on the first regexp search, never on insert.
     #[snapshot(fresh)]
@@ -97,9 +100,18 @@ pub struct TextBody {
     #[snapshot(fresh)]
     // CELL(Plain)
     cursor: std::cell::RefCell<romacs_store::ReadCursor>,
-    pub(crate) properties: crate::properties::BodyProperties,
-    #[cfg(test)]
-    property_edit_visits: usize,
+    /// GNU keeps a buffer's interval tree once it ever held a property.
+    pub(crate) had_intervals: bool,
+    /// Whether an uninterned/private-obarray symbol has been stored as a property key.
+    pub(crate) has_uninterned_key: bool,
+    /// Where `syntax-table` changed since `syntax` last synced.
+    syntax_changes: Option<Box<crate::properties::SyntaxChanges>>,
+    /// Generation bumped on every text edit or `syntax-table` property change.
+    syntax_prop_gen: u64,
+    /// Cached `syntax-table`-absent byte span `(gen, start, end)` across syntax scans.
+    #[snapshot(fresh)]
+    // CELL(Plain)
+    syntax_unset_cache: std::cell::Cell<(u64, usize, usize)>,
     /// The tree-sitter parsers of this text (GNU's base buffer
     /// `ts_parser_list'), whose trees every change edits.
     pub(crate) treesit: crate::treesit::Registry,
@@ -115,15 +127,18 @@ pub struct TextBody {
 }
 
 impl TextBody {
-    fn from_store(store: StoreBuffer<()>) -> Self {
+    fn from_store(store: StoreBuf) -> Self {
+        let had_intervals = !store.props_is_empty();
         Self {
             store,
             search: Default::default(),
             edits: Default::default(),
             cursor: std::cell::RefCell::new(romacs_store::ReadCursor::default()),
-            properties: crate::properties::BodyProperties::new(Properties::new()),
-            #[cfg(test)]
-            property_edit_visits: 0,
+            had_intervals,
+            has_uninterned_key: false,
+            syntax_changes: None,
+            syntax_prop_gen: 1,
+            syntax_unset_cache: std::cell::Cell::new((0, 0, 0)),
             treesit: Default::default(),
             unshown: Default::default(),
             syntax: Default::default(),
@@ -131,7 +146,7 @@ impl TextBody {
         }
     }
     fn empty() -> Self {
-        Self::from_store(StoreBuffer::new(&Piece::default(), true))
+        Self::from_store(StoreBuf::new(&Piece::default(), true))
     }
     /// The underlying store text.
     #[inline]
@@ -140,13 +155,197 @@ impl TextBody {
     }
     /// The underlying store buffer.
     #[inline]
-    pub(crate) fn store(&self) -> &StoreBuffer<()> {
+    pub(crate) fn store(&self) -> &StoreBuf {
         &self.store
     }
     /// Mutable access to the underlying store buffer.
     #[inline]
-    pub(crate) fn store_mut(&mut self) -> &mut StoreBuffer<()> {
+    pub(crate) fn store_mut(&mut self) -> &mut StoreBuf {
         &mut self.store
+    }
+    /// Whether this buffer ever had a text property interval.
+    #[inline]
+    pub(crate) fn has_intervals(&self) -> bool {
+        self.had_intervals || !self.store.props_is_empty()
+    }
+    /// Whether any `syntax-table` property changed since `sync_syntax_properties`.
+    #[inline]
+    pub(crate) fn has_syntax_changes(&self) -> bool {
+        self.syntax_changes.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn take_syntax_changes(&mut self) -> crate::properties::SyntaxChanges {
+        self.syntax_changes.take().map(|c| *c).unwrap_or_default()
+    }
+    /// Current `syntax-table` generation and shared absent-span cache.
+    #[inline]
+    pub(crate) fn syntax_unset_cache(&self) -> (&std::cell::Cell<(u64, usize, usize)>, u64) {
+        (&self.syntax_unset_cache, self.syntax_prop_gen)
+    }
+    #[inline]
+    fn bump_syntax_gen(&mut self) {
+        self.syntax_prop_gen = self.syntax_prop_gen.wrapping_add(1).max(1);
+    }
+    /// Note byte sub-runs of RANGE whose `syntax-table` value satisfies CHANGED.
+    fn note_syntax_runs(&mut self, range: Range<usize>, changed: impl Fn(Option<&StoreVal>) -> bool) {
+        self.bump_syntax_gen();
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        if !self.store.has_prop_key(syn_k) {
+            if changed(None) && !range.is_empty() {
+                crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range);
+            }
+            return;
+        }
+        for (r, set) in self.store.prop_runs(range) {
+            if changed(set.get(syn_k).map(|p| &p.value)) {
+                crate::properties::SyntaxChanges::note(&mut self.syntax_changes, r);
+            }
+        }
+    }
+    /// Put one property over RANGE, tracking `had_intervals`, `has_uninterned_key`, and `syntax_changes`.
+    pub(crate) fn prop_put(
+        &mut self,
+        range: Range<usize>,
+        key: crate::properties::Key,
+        value: StoreVal,
+        uninterned: bool,
+    ) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        if key == crate::properties::Key::SYNTAX_TABLE {
+            self.note_syntax_runs(range.clone(), |had| had != Some(&value));
+        }
+        self.store.put_prop(range, store_key(key), &value, &Typed::None)
+    }
+    /// Put multiple `(key, value)` pairs over RANGE in one pass.
+    pub(crate) fn prop_put_many(
+        &mut self,
+        range: Range<usize>,
+        pairs: &[(crate::properties::Key, StoreVal)],
+        uninterned: bool,
+    ) -> bool {
+        if range.is_empty() || pairs.is_empty() {
+            return false;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        if let Some((_, val)) = pairs.iter().rev().find(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
+            self.note_syntax_runs(range.clone(), |had| had != Some(val));
+        }
+        let store_pairs: Vec<_> = pairs.iter().map(|(k, v)| (store_key(*k), v.clone(), Typed::None)).collect();
+        self.store.put_props(range, &store_pairs)
+    }
+    /// Remove KEYS over RANGE.
+    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[crate::properties::Key]) -> bool {
+        if range.is_empty() || keys.is_empty() {
+            return false;
+        }
+        if keys.contains(&crate::properties::Key::SYNTAX_TABLE) {
+            self.note_syntax_runs(range.clone(), |had| had.is_some());
+        }
+        if let [single] = keys {
+            return self.store.remove_props(range, &[store_key(*single)]);
+        }
+        let store_keys: Vec<_> = keys.iter().map(|&k| store_key(k)).collect();
+        self.store.remove_props(range, &store_keys)
+    }
+    /// Replace RANGE with a uniform property SET.
+    pub(crate) fn prop_set(&mut self, range: Range<usize>, set: PropSet<StoreVal>, uninterned: bool) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        let new_syn = set.get(syn_k).map(|p| &p.value);
+        if new_syn.is_some() || self.store.has_prop_key(syn_k) {
+            self.note_syntax_runs(range.clone(), |had| had != new_syn);
+        }
+        self.store.set_prop_set(range, set)
+    }
+    /// Splice pre-built property RUNS onto RANGE.
+    pub(crate) fn prop_splice(&mut self, range: Range<usize>, runs: Runs<PropSet<StoreVal>>, uninterned: bool) {
+        if range.is_empty() {
+            return;
+        }
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        let has_new = (runs.summary_mask() & romacs_store::props::key_bit(syn_k)) != 0;
+        let has_old = self.store.has_prop_key(syn_k);
+        if has_new || has_old {
+            self.bump_syntax_gen();
+            crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
+        }
+        self.had_intervals |= runs.summary_mask() != 0;
+        self.has_uninterned_key |= uninterned;
+        self.store.splice_props(range, runs);
+    }
+    /// Clear all properties on the buffer.
+    pub(crate) fn prop_reset(&mut self) {
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        if self.store.has_prop_key(syn_k) {
+            self.bump_syntax_gen();
+            self.syntax_changes = Some(Box::new(crate::properties::SyntaxChanges {
+                all: true,
+                ..crate::properties::SyntaxChanges::default()
+            }));
+        }
+        self.store.reset_props();
+    }
+    /// Merge inherited sticky pairs under any own properties already on RANGE.
+    pub(crate) fn prop_inherit(
+        &mut self,
+        range: Range<usize>,
+        inherited: &[(crate::properties::Key, StoreVal)],
+        uninterned: bool,
+    ) {
+        if range.is_empty() || inherited.is_empty() {
+            return;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        if inherited.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
+            self.bump_syntax_gen();
+            crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
+        }
+        crate::store_val::merge_sticky_props(&mut self.store, range, inherited);
+    }
+    /// Apply category default pairs on RANGE without overriding own keys already present.
+    pub(crate) fn prop_merge_defaults(
+        &mut self,
+        range: Range<usize>,
+        defaults: &[(crate::properties::Key, StoreVal)],
+        uninterned: bool,
+    ) -> bool {
+        if range.is_empty() || defaults.is_empty() {
+            return false;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        if defaults.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
+            self.bump_syntax_gen();
+            crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
+        }
+        let base_pairs: Vec<_> = defaults.iter().map(|(k, v)| (store_key(*k), v.clone(), Typed::None)).collect();
+        let base_set = PropSet::from_pairs(&base_pairs);
+        let mut changed = false;
+        self.store.map_props_direct(range, |_, own| {
+            let next = if own.is_empty() {
+                base_set.clone()
+            } else {
+                let own_pairs: Vec<_> = own
+                    .props()
+                    .iter()
+                    .map(|p| (p.key, p.value.clone(), p.typed.clone()))
+                    .collect();
+                base_set.put_many(&own_pairs)
+            };
+            changed |= &next != own;
+            next
+        });
+        changed
     }
     /// Borrow the reusable store cursor (for tight sequential scans like skip-chars).
     #[inline]
@@ -161,28 +360,31 @@ impl TextBody {
     ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         let emptied = apply_store_replace(&mut self.store, r, piece, before_markers)?;
         self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
         Ok(emptied)
     }
     fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        apply_store_rewrite(&mut self.store, r, piece)?;
+        apply_store_rewrite(&mut self.store, r, piece, true)?;
         self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
         Ok(())
     }
     fn apply_store_overwrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
         apply_store_overwrite(&mut self.store, r, piece)?;
         self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
         Ok(())
     }
 }
 
-fn empty_props() -> Arc<[(usize, PropSet<()>)]> {
-    static EMPTY: std::sync::OnceLock<Arc<[(usize, PropSet<()>)]>> = std::sync::OnceLock::new();
+fn empty_props() -> Arc<[(usize, PropSet<StoreVal>)]> {
+    static EMPTY: std::sync::OnceLock<Arc<[(usize, PropSet<StoreVal>)]>> = std::sync::OnceLock::new();
     Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
 }
 
 /// Apply a delete+insert edit to any store buffer (shared by multibyte and unibyte buffers).
 pub(crate) fn apply_store_replace(
-    store: &mut StoreBuffer<()>,
+    store: &mut StoreBuf,
     r: Range<usize>,
     piece: Piece,
     before_markers: bool,
@@ -225,23 +427,31 @@ pub(crate) fn apply_store_replace(
 
 /// Coordinate-only rewrite (GNU `replace_range_2` for casing / byte-width
 /// changes): insert PIECE at `r.end` before all markers, then delete `r` so
-/// markers at `r.start` stay and markers at `r.end` follow PIECE. Never
-/// reports overlay evaporation candidates.
+/// markers at `r.start` stay and markers at `r.end` follow PIECE. With
+/// STRETCH_PROPS, stretches `r.start`'s properties over PIECE. Never reports
+/// overlay evaporation candidates.
 pub(crate) fn apply_store_rewrite(
-    store: &mut StoreBuffer<()>,
+    store: &mut StoreBuf,
     r: Range<usize>,
     piece: Piece,
+    stretch_props: bool,
 ) -> Result<()> {
     let len = store.text().len_bytes();
+    let piece_len = piece.len();
     let after = len
         .checked_sub(r.len())
-        .and_then(|n| n.checked_add(piece.len()))
+        .and_then(|n| n.checked_add(piece_len))
         .ok_or("buffer too large")?;
     if after > romacs_store::buffer::MAX_LEN {
         return Err("buffer too large".into());
     }
+    let kept = if stretch_props && !r.is_empty() && piece_len > 0 {
+        store.props_at(r.start)
+    } else {
+        PropSet::default()
+    };
     let mut place = Place::whole(len);
-    if !piece.is_empty() {
+    if piece_len > 0 {
         store
             .apply(
                 Op::Insert(Insert {
@@ -258,16 +468,20 @@ pub(crate) fn apply_store_rewrite(
                 _ => "index out of range".to_owned(),
             })?;
     }
+    let start = r.start;
     if !r.is_empty() {
         let _ = store
             .apply(Op::Delete { range: r, keep: false }, &mut place)
             .map_err(|_| "index out of range")?;
     }
+    if !kept.is_empty() {
+        store.set_prop_set(start..start + piece_len, kept);
+    }
     Ok(())
 }
 
 /// Overwrite R in place with a same-byte-length PIECE without moving markers or overlays.
-pub(crate) fn apply_store_overwrite(store: &mut StoreBuffer<()>, r: Range<usize>, piece: Piece) -> Result<()> {
+pub(crate) fn apply_store_overwrite(store: &mut StoreBuf, r: Range<usize>, piece: Piece) -> Result<()> {
     let mut place = Place::whole(store.text().len_bytes());
     store
         .apply(Op::Overwrite { range: r, piece }, &mut place)
@@ -277,7 +491,7 @@ pub(crate) fn apply_store_overwrite(store: &mut StoreBuffer<()>, r: Range<usize>
 
 /// Place or detach a marker in STORE directly (unlogged, like `park`/`unpark`).
 pub(crate) fn apply_store_marker(
-    store: &mut StoreBuffer<()>,
+    store: &mut StoreBuf,
     id: romacs_store::AnchorId,
     at: Option<(usize, romacs_store::Bias)>,
 ) -> Result<()> {
@@ -288,7 +502,7 @@ pub(crate) fn apply_store_marker(
 
 /// Apply an overlay edit to STORE; returns any overlay IDs evaporated by it.
 pub(crate) fn apply_store_overlay(
-    store: &mut StoreBuffer<()>,
+    store: &mut StoreBuf,
     id: romacs_store::overlays::OverlayId,
     edit: romacs_store::OverlayEdit,
 ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
@@ -820,7 +1034,7 @@ fn collect_unibyte_bytes(text: &romacs_store::Text) -> (Vec<u8>, Vec<usize>) {
 /// buffer's own point, narrowing, syntax and category tables and identity.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub struct Text {
-    // CELL(Held): Text shared by indirect buffers, its properties among it: `TextBody`'s own write
+    // CELL(Held): Text shared by indirect buffers (`treesit` holds Lisp Values; properties live in `StorePool`).
     // methods.
     body: Shared<TextBody>,
     restriction: Range<ByteOffset>,
@@ -926,27 +1140,43 @@ impl Text {
     /// raw-byte character becomes its byte, so positions after one move
     /// back (`raw_byte_offsets`); the caller moves the anchors.
     pub(crate) fn binary(&self) -> crate::bytes::ByteBuffer {
-        let len = self.len_bytes();
         let (bytes, raw_bytes) = collect_unibyte_bytes(self.store.text());
         let map = |at: ByteOffset| ByteOffset(at.0 - raw_bytes.partition_point(|&p| p < at.0));
-        let properties = self
-            .properties
-            .to_map()
-            .into_iter()
-            .filter(|(at, _)| self.boundary(*at).is_ok())
-            .map(|(at, values)| (map(at), values))
-            .collect();
         let mut out = crate::bytes::ByteBuffer::from_bytes(
             self.state.clone(),
             Default::default(),
             &bytes,
         );
+        if !self.store.props_is_empty() {
+            let mut runs: Vec<(usize, PropSet<StoreVal>)> = Vec::new();
+            let mut cursor = 0usize;
+            for (r, set) in self.store.prop_runs(0..self.len_bytes()) {
+                if set.is_empty() {
+                    continue;
+                }
+                let mut at = r.start;
+                while at < r.end {
+                    let width = self.char_width_at(at);
+                    let dst = map(ByteOffset(at)).0;
+                    if dst > cursor {
+                        runs.push((dst - cursor, PropSet::default()));
+                    }
+                    runs.push((1, set.clone()));
+                    cursor = dst + 1;
+                    at += width;
+                }
+            }
+            if cursor < bytes.len() {
+                runs.push((bytes.len() - cursor, PropSet::default()));
+            }
+            out.store_mut().splice_props(0..bytes.len(), Runs::from_runs(runs));
+        }
         out.syntax_table = self.syntax_table;
         out.category_table = self.category_table;
         out.point = map(self.point);
         out.restriction = map(self.restriction.start)..map(self.restriction.end);
-        out.properties = properties;
-        out.had_intervals = self.properties.has_intervals();
+        out.had_intervals = self.has_intervals();
+        out.has_uninterned_key = self.has_uninterned_key;
         out
     }
     /// The multibyte text of unibyte B (set-buffer-multibyte t): valid
@@ -965,25 +1195,38 @@ impl Text {
             ByteOffset((map(at).0..=len).find(|&i| text.store_text().is_boundary(i)).unwrap_or(len))
         };
         let (point, restriction) = (past(b.point), past(b.restriction.start)..past(b.restriction.end));
-        let properties: std::collections::BTreeMap<ByteOffset, _> =
-            b.properties.iter().map(|(&at, values)| (map(at), values.clone())).collect();
-        for &p in properties.keys() {
-            text.boundary(p)?;
+        if !b.store().props_is_empty() {
+            let mut runs: Vec<(usize, PropSet<StoreVal>)> = Vec::new();
+            let mut cursor = 0usize;
+            for (r, set) in b.store().prop_runs(0..b.len_bytes()) {
+                if set.is_empty() {
+                    continue;
+                }
+                for p in r {
+                    let dst = map(ByteOffset(p));
+                    text.boundary(dst)?;
+                    if dst.0 < len {
+                        let width = text.char_width_at(dst.0);
+                        if dst.0 > cursor {
+                            runs.push((dst.0 - cursor, PropSet::default()));
+                        }
+                        runs.push((width, set.clone()));
+                        cursor = dst.0 + width;
+                    }
+                }
+            }
+            if cursor < len {
+                runs.push((len - cursor, PropSet::default()));
+            }
+            text.store_mut().splice_props(0..len, Runs::from_runs(runs));
         }
         text.point = point;
         text.state = b.state.clone();
         text.syntax_table = b.syntax_table;
         text.category_table = b.category_table;
         text.restriction = restriction;
-        text.properties = crate::properties::BodyProperties::new(Properties::from_map(&properties));
-        for (&at, values) in &properties {
-            if at.0 < len {
-                let width = text.char_width_at(at.0);
-                for (key, value) in values {
-                    text.properties.put(at..ByteOffset(at.0 + width), *key, *value);
-                }
-            }
-        }
+        text.had_intervals = b.had_intervals || !b.store().props_is_empty();
+        text.has_uninterned_key = b.has_uninterned_key;
         Ok((text, grown))
     }
     /// The byte offsets of raw-byte characters, which `binary` shrinks by one byte each.
@@ -1228,16 +1471,8 @@ impl TextBody {
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
-        let ins_bytes = piece.len();
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
         let emptied = self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
-        let property_work = self.properties.replace(r.clone(), ins_bytes);
-        #[cfg(test)]
-        {
-            self.property_edit_visits = property_work;
-        }
-        #[cfg(not(test))]
-        let _ = property_work;
         self.edit_derived(start, end, inserted);
         Ok((end - start + inserted, emptied))
     }
@@ -1246,10 +1481,8 @@ impl TextBody {
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
-        let ins_bytes = piece.len();
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
         self.apply_store_rewrite(r.start.0..r.end.0, piece)?;
-        self.properties.resize_character(r, ins_bytes);
         self.edit_derived(start, end, inserted);
         Ok(())
     }
@@ -1257,7 +1490,7 @@ impl TextBody {
     /// made since they last read them, while the byte ranges still mean
     /// what they did.
     pub(crate) fn sync_syntax_properties(&mut self) {
-        let changes = self.properties.take_syntax_changes();
+        let changes = self.syntax_changes.take().map(|c| *c).unwrap_or_default();
         if changes.all {
             self.syntax.get_mut().forget();
         }
@@ -1270,8 +1503,7 @@ impl TextBody {
             self.syntax.get_mut().touch(start, end);
         }
     }
-    pub(crate) fn visit_values(&mut self, reading: crate::properties::Reading, visit: &mut impl FnMut(&mut Value)) {
-        self.properties.visit_values(reading, visit);
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.treesit.visit_values(visit);
     }
     /// The contiguous bytes from AT to the end of its chunk (or leading ASCII
@@ -1382,7 +1614,7 @@ impl TextBody {
         Ok(if a.is_empty() && b.is_empty() { changed } else { old.len() + replacement.len() })
     }
     /// R of the text as a multibyte Lisp string with its properties, raw bytes kept.
-    pub(crate) fn lisp_string(&self, r: Range<ByteOffset>) -> Result<crate::data::LispString> {
+    pub(crate) fn lisp_string(&self, r: Range<ByteOffset>, pool: &StorePool) -> Result<crate::data::LispString> {
         use crate::data::LispString;
         self.validate_range(&r)?;
         let bytes = self.store.text().bytes(r.start.0..r.end.0);
@@ -1391,7 +1623,9 @@ impl TextBody {
         } else {
             LispString::from_bytes(crate::data::StrBytes::from_slice(&bytes), true)
         };
-        if self.properties.has_intervals() { s.properties.set(self.properties.slice(r)); }
+        if !self.store.props_is_empty() {
+            s.properties.set(crate::store_val::store_runs_to_properties(pool, &self.store, r.start.0..r.end.0));
+        }
         Ok(s)
     }
     /// R of the text as valid UTF-8 (substituting placeholders for any
@@ -1677,7 +1911,7 @@ impl TextBody {
         Ok(GraphemeOffset(text[..at.0].graphemes(true).count()))
     }
     pub(crate) fn storage_bytes(&self, capacity: bool) -> usize {
-        self.properties.storage_bytes()
+        self.store.props().count() * 64
             + self.len_bytes()
             + self.search.storage_bytes(capacity)
     }
@@ -1686,7 +1920,12 @@ impl TextBody {
     #[cfg(test)]
     pub(crate) fn property(&self, at: ByteOffset, key: &str) -> Result<Option<Value>> {
         self.boundary(at)?;
-        Ok(self.properties.get_property(at, Key::test(key)))
+        let sk = store_key(Key::test(key));
+        Ok(self.store.props_ref_at(at.0).and_then(|(s, _)| s.get(sk)).map(|p| match &p.value {
+            StoreVal::Nil => Value::NIL,
+            StoreVal::Int(n) => Value::fixnum(*n).unwrap(),
+            _ => unreachable!("Text::property test helper only stores immediates"),
+        }))
     }
     #[cfg(test)]
     pub(crate) fn put_property(
@@ -1696,12 +1935,17 @@ impl TextBody {
         value: Value,
     ) -> Result<()> {
         self.validate_range(&range)?;
-        self.properties.put(range, Key::test(key), value);
+        let sv = if value == Value::NIL {
+            StoreVal::Nil
+        } else {
+            StoreVal::Int(value.integer_value().expect("Text::put_property test helper only stores immediates"))
+        };
+        self.prop_put(range.start.0..range.end.0, Key::test(key), sv, false);
         Ok(())
     }
     pub fn next_property_change(&self, at: ByteOffset, limit: ByteOffset) -> Result<ByteOffset> {
         self.validate_range(&(at..limit))?;
-        Ok(self.properties.next_change(at, limit))
+        Ok(ByteOffset(self.store.next_prop_change(at.0, limit.0)))
     }
     #[cfg(test)]
     pub(crate) fn find_character(
@@ -1881,16 +2125,18 @@ mod tests {
             for p in r {
                 let b = ByteOffset(self.byte_of_char(p).unwrap());
                 let end = ByteOffset(self.byte_of_char(p + 1).unwrap());
-                self.properties.put(b..end, Key::test(k), Value::integer(v).unwrap());
+                self.prop_put(b.0..end.0, Key::test(k), StoreVal::Int(v), false);
             }
             Ok(())
         }
         fn property_at(&self, p: usize, k: &str) -> std::result::Result<Option<i64>, InvalidPosition> {
             bad(Text::character_at(self, p))?;
-            Ok(self
-                .properties
-                .get_property(ByteOffset(self.byte_of_char(p).unwrap()), Key::test(k))
-                .map(|v| v.as_integer().unwrap()))
+            let byte = self.byte_of_char(p).unwrap();
+            let sk = store_key(Key::test(k));
+            Ok(self.store().props_ref_at(byte).and_then(|(s, _)| s.get(sk)).map(|prop| match &prop.value {
+                StoreVal::Int(n) => *n,
+                _ => panic!("expected int"),
+            }))
         }
     }
     impl MeasuredCoordinates for Text {
@@ -1997,21 +2243,16 @@ mod tests {
     #[test]
     fn sparse_property_insertion_does_not_rewrite_the_suffix() {
         let mut text = crate::text::Text::new(&vec![b'a'; 8192]).unwrap();
+        let mut pool = StorePool::default();
+        let val = pool.intern(Value::TRUE);
         for at in (0..8192).step_by(8) {
-            text.properties
-                .put(ByteOffset(at)..ByteOffset(at + 1), Key::test("x"), Value::TRUE);
+            text.prop_put(at..at + 1, Key::test("x"), val.clone(), false);
         }
         text.replace(ByteOffset(0)..ByteOffset(0), b"prefix").unwrap();
-        assert!(
-            text.property_edit_visits < 64,
-            "property insertion rewrote the sparse suffix: {} visits",
-            text.property_edit_visits
-        );
+        let sk = store_key(Key::test("x"));
         for at in (0..8192).step_by(8) {
-            assert_eq!(
-                text.properties.get_property(ByteOffset(at + 6), Key::test("x")),
-                Some(Value::TRUE)
-            );
+            let got = text.store().props_ref_at(at + 6).and_then(|(s, _)| s.get(sk)).map(|p| pool.resolve(&p.value));
+            assert_eq!(got, Some(Value::TRUE));
         }
     }
 
@@ -2161,18 +2402,19 @@ mod tests {
         let mut t = crate::text::Text::new(&[b'A', 0xc1, 0xa9, b'B']).unwrap();
         t.point = ByteOffset(3);
         t.narrow(ByteOffset(1)..ByteOffset(4)).unwrap();
-        t.put_property(ByteOffset(3)..ByteOffset(4), "p", Value::TRUE).unwrap();
+        t.put_property(ByteOffset(3)..ByteOffset(4), "p", Value::integer(1).unwrap()).unwrap();
         let binary = t.binary();
         assert_eq!(binary.all_bytes().as_ref(), [b'A', 0xe9, b'B']);
         assert_eq!(binary.point, ByteOffset(2));
         assert_eq!(binary.restriction, ByteOffset(1)..ByteOffset(3));
-        assert_eq!(binary.properties.keys().copied().collect::<Vec<_>>(), [ByteOffset(2)]);
+        let non_empty: Vec<_> = binary.store().prop_runs(0..binary.len_bytes()).filter(|(_, s)| !s.is_empty()).map(|(r, _)| r).collect();
+        assert_eq!(non_empty, [2..3]);
         let (back, grown) = crate::text::Text::decode_binary(&binary).unwrap();
         assert_eq!(grown, [1]);
         assert_eq!(bytes_of(&back), &[b'A', 0xc1, 0xa9, b'B']);
         assert_eq!(back.point, ByteOffset(3));
         assert_eq!(back.accessible(), ByteOffset(1)..ByteOffset(4));
-        assert_eq!(back.property(ByteOffset(3), "p"), Ok(Some(Value::TRUE)));
+        assert_eq!(back.property(ByteOffset(3), "p"), Ok(Some(Value::integer(1).unwrap())));
         let (out, grown) = octets_as_multibyte(&[0xe9, b'x', 0xc3, 0xa9, 0xff]);
         assert_eq!(out, [0xc1, 0xa9, b'x', 0xc3, 0xa9, 0xc1, 0xbf]);
         assert_eq!(grown, [0, 4]);

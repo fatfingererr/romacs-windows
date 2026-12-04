@@ -319,7 +319,7 @@ impl Vm {
     fn insertion_reads_properties(&self, buffer: Value) -> bool {
         let Some(Object::Buffer(b)) = self.object_if(buffer) else { return true };
         let keys = [Key::READ_ONLY, Key::CATEGORY, Key::INSERT_BEHIND_HOOKS, Key::INSERT_IN_FRONT_HOOKS];
-        keys.iter().any(|&key| b.properties.has_key(key)) || self.textget_variables() != (Value::NIL, Value::NIL)
+        keys.iter().any(|&key| b.store().has_prop_key(crate::store_val::store_key(key))) || self.textget_variables() != (Value::NIL, Value::NIL)
     }
     fn verify_insertion(&mut self, buffer: Value, position: i64, at: ByteOffset) -> Faulty<(Value, Value)> {
         if !self.insertion_reads_properties(buffer) { return Ok((Value::NIL, Value::NIL)); }
@@ -512,7 +512,7 @@ impl Vm {
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
-        if b.properties.has_intervals() || !b.overlay_values.is_empty() { return None; }
+        if b.has_intervals() || !b.overlay_values.is_empty() { return None; }
         // An edit of shared text moves the other buffers' positions: the
         // general call does that. Decided here, before any twin runs.
         if b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live { return None; }
@@ -681,7 +681,7 @@ impl Vm {
         };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(b) = &self.objects[index] else { return Ok(false) };
-        let propertied = b.properties.has_intervals();
+        let propertied = b.has_intervals();
         if (propertied && (inherit || before_markers)) || !b.overlay_values.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
             return Ok(false);
         }
@@ -724,8 +724,12 @@ impl Vm {
             let mut target = vm.text_at_mut(index)?;
             let at = target.read().point();
             target.replace_with_bias(at..at, text, before)?;
-            if let Object::Buffer(t) = vm.objects.entry_mut(index) {
-                t.properties.graft(at, text.len(), layers);
+            if !layers.is_empty() {
+                let uninterned = layers.iter().any(|(k, _)| vm.is_uninterned_key(*k));
+                let runs = crate::store_val::layers_to_store_runs(&mut vm.store_pool, text.len(), layers);
+                if let Object::Buffer(t) = vm.objects.entry_mut(index) {
+                    t.prop_splice(at.0..at.0 + text.len(), runs, uninterned);
+                }
             }
             vm.display_state.version += 1;
             Ok(Value::NIL)

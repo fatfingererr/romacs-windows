@@ -12,7 +12,7 @@ use crate::chunk::{
 use crate::internal::{self, Unheld};
 use crate::ops::Insert;
 use crate::props::PropSet;
-use crate::tree::{Iter, Summarized, Summary, Tree};
+use crate::tree::{Item, Iter, MonoidSummary, Tree};
 use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
@@ -152,7 +152,7 @@ impl Piece {
         }
         let summary = chunks
             .iter()
-            .fold(TextSummary::default(), |acc, c| acc.add(c.summary()));
+            .fold(TextSummary::default(), |acc, c| acc.add(&c.summary()));
         Self {
             data: PieceData::Chunks(Arc::from(chunks)),
             summary,
@@ -492,13 +492,15 @@ impl Text {
     }
 
     #[must_use]
+    #[inline]
     pub fn len_bytes(&self) -> usize {
         self.tree.len()
     }
 
     #[must_use]
+    #[inline]
     pub fn len_chars(&self) -> usize {
-        self.tree.summary().chars
+        self.tree.summary_ref().map_or(0, |s| s.chars)
     }
 
     /// Lines: newlines plus one.
@@ -516,8 +518,9 @@ impl Text {
 
     /// Whether every character is ASCII (`< 0x80`).
     #[must_use]
+    #[inline]
     pub fn is_ascii(&self) -> bool {
-        !self.tree.summary().non_ascii
+        !self.tree.summary_ref().is_some_and(|s| s.non_ascii)
     }
 
     /// Whether any chunk holds raw bytes (`>= 0x80`).

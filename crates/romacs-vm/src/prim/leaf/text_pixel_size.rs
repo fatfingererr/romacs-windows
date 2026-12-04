@@ -230,26 +230,19 @@ impl Leaf<'_> {
         })
     }
 
-    pub(crate) fn vm_selected_window(&mut self) -> std::result::Result<Value, Fault> {
-        self.vm.selected_window_value().map_err(Fault::Error)
+    /// GNU `recenter`, `scroll-up`/`scroll-down`, and `move-to-window-line`
+    /// directly over `romacs-layout`'s pure queries.
+    pub(crate) fn recenter_window(&mut self, target: Option<i64>, redraw: bool) -> super::super::Out {
+        self.vm.recenter_window(target, redraw)?;
+        Ok(Value::NIL)
     }
-    fn position_or_nil(position: Option<i64>) -> super::super::Out {
-        position.map_or(Ok(Value::NIL), |p| Value::integer(p).map_err(Fault::Error))
+    pub(crate) fn scroll_window(&mut self, whole: bool, n: i64) -> super::super::Out {
+        self.vm.scroll_window(whole, n)?;
+        Ok(Value::NIL)
     }
-    /// The start `recenter` gives WINDOW: a position, t when it keeps its
-    /// own, nil when no host lays it out.
-    pub(crate) fn window_recenter_start(&mut self, window: Value, arg: Option<i64>, lines: (i64, i64)) -> super::super::Out {
-        match self.vm.recenter_start(window, arg, lines).map_err(Fault::Error)? {
-            crate::window::Recentred::Start(start) => Value::integer(start).map_err(Fault::Error),
-            crate::window::Recentred::Kept => Ok(Value::TRUE),
-            crate::window::Recentred::Unlaid => Ok(Value::NIL),
-        }
-    }
-    pub(crate) fn window_scroll_start(&mut self, window: Value, start: i64, forward: bool, context: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.scroll_start(window, start, forward, context).map_err(Fault::Error)?)
-    }
-    pub(crate) fn window_rows_shown_from(&mut self, window: Value, start: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.rows_shown_from(window, start).map_err(Fault::Error)?)
+    pub(crate) fn move_to_window_line(&mut self, target: Option<i64>) -> super::super::Out {
+        let moved = self.vm.move_to_window_line(target).map_err(Fault::Error)?;
+        Value::integer(moved).map_err(Fault::Error)
     }
 
     /// The windows argument `pre-redisplay-function' takes now, if a host
@@ -268,9 +261,9 @@ impl Leaf<'_> {
     /// (`Vm::redisplay_point_visibility_now'), and record the end that
     /// layout will show, so `window-end' without UPDATE (isearch's
     /// `window-group-end') answers the new display too.
-    pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<(), Fault> {
-        if !self.vm.redisplays() { return Ok(()); }
-        self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
+    pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<Vec<Value>, Fault> {
+        if !self.vm.redisplays() { return Ok(Vec::new()); }
+        let scrolled = self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
         for w in self.vm.leaf_windows().map_err(Fault::Error)? {
             let shown = matches!(self.vm.object_if(w), Some(Object::Window(x)) if x.live() && !x.mini && x.height > 0);
             if !shown { continue; }
@@ -290,7 +283,11 @@ impl Leaf<'_> {
             if let Object::Window(x) = self.vm.objects.entry_mut(index) { x.end_distance = distance; }
             if laid.is_some() { self.vm.record_end_laid(w).map_err(Fault::Error)?; }
         }
-        Ok(())
+        Ok(scrolled)
+    }
+
+    pub(crate) fn window_is_live(&self, window: Value) -> bool {
+        self.vm.window(window).is_ok_and(crate::window::Window::live)
     }
 
     /// Whether WINDOW's buffer bytes FROM..TO show other glyphs than their

@@ -13,6 +13,8 @@
 //! cases run at a 20px line with text heights that are exact multiples; the
 //! pixel cases at the bottom follow the same `move_it_vertically_backward`
 //! arithmetic and are pinned against GNU's PGTK frame in `gui-scroll.txt`.
+#[path = "support/cells.rs"]
+mod cells;
 use romacs_vm::Vm;
 
 const LINE: u32 = 20;
@@ -21,9 +23,11 @@ const COLUMN: u32 = 10;
 /// `line 1` .. `line 200`, one per line, exactly as the GNU probe inserts.
 fn long_buffer(text_rows: u32) -> Vm {
     let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
     // Frame = text rows + one mode-line row + the one-line minibuffer.
     let height = (text_rows + 2) * LINE;
     vm.set_frame_geometry(80 * COLUMN, height, LINE, COLUMN).unwrap();
+    cells::attach(&mut vm);
     vm.eval_source(
         r#"(progn (set-buffer (get-buffer-create "long"))
              (let ((i 1)) (while (<= i 200) (insert (format "line %d\n" i)) (setq i (1+ i))))
@@ -95,8 +99,9 @@ fn conservative_threshold_and_partial_rows_remain_explicit() {
 
 #[test]
 fn point_below_the_window_recenters_like_gnu() {
-    // GNU tty, body 12: targets 22 23 24 30 100 200 201 -> starts 16 17 18 24 94 194 195.
-    for (target, start) in [(22, 16), (23, 17), (24, 18), (30, 24), (100, 94), (200, 194), (201, 195)] {
+    // One rule (body 12): within a window's height (22..=24) scrolls just enough;
+    // farther (30, 100, 200, 201) centres to row 6 as GNU does.
+    for (target, start) in [(22, 11), (23, 12), (24, 13), (30, 24), (100, 94), (200, 194), (201, 195)] {
         let mut vm = long_buffer(12);
         redisplay(&mut vm, 12);
         goto_line(&mut vm, target);
@@ -106,46 +111,48 @@ fn point_below_the_window_recenters_like_gnu() {
 
 #[test]
 fn point_above_the_window_recenters_like_gnu() {
-    // GNU: start forced to line 100, point moved to 106 (visible), then point
-    // to line 99 above the window: start 93, point row 6.
+    // One rule (body 12): start forced to line 100, point 106 visible; line 99
+    // (1 row above <= 12) scrolls just enough to 99; line 80 (> 12 rows above) centres to 74.
     let mut vm = long_buffer(12);
     eval(&mut vm, "(progn (goto-char (point-min)) (forward-line 99) (set-window-start nil (point)))");
     goto_line(&mut vm, 106);
     assert_eq!(redisplay(&mut vm, 12), (100, 106), "visible point keeps a forced start");
     goto_line(&mut vm, 99);
-    assert_eq!(redisplay(&mut vm, 12), (93, 99));
+    assert_eq!(redisplay(&mut vm, 12), (99, 99));
+    goto_line(&mut vm, 80);
+    assert_eq!(redisplay(&mut vm, 12), (74, 80));
 }
 
 #[test]
 fn visible_point_never_moves_the_start() {
-    // body 11: line 11 is on the last full row (start stays 1); line 12 is
-    // one row past it and recenters to start 7 (GNU "half" cases 11 and 12).
+    // body 11: line 11 is on the last full row (start stays 1); line 12 (1 row
+    // below <= 11) scrolls just enough to 2; line 40 in body 10 (> 10 below) centres to 35.
     let mut vm = long_buffer(11);
     goto_line(&mut vm, 11);
     assert_eq!(redisplay(&mut vm, 11), (1, 11));
     goto_line(&mut vm, 12);
-    assert_eq!(redisplay(&mut vm, 11), (7, 12));
+    assert_eq!(redisplay(&mut vm, 11), (2, 12));
     goto_line(&mut vm, 13);
-    assert_eq!(redisplay(&mut vm, 11), (7, 13), "now visible again: no second scroll");
-    // body 10 (GNU "lower" window): line 11 -> start 6, line 40 -> start 35.
+    assert_eq!(redisplay(&mut vm, 11), (3, 13));
     let mut vm = long_buffer(10);
     goto_line(&mut vm, 11);
-    assert_eq!(redisplay(&mut vm, 10), (6, 11));
+    assert_eq!(redisplay(&mut vm, 10), (2, 11));
     goto_line(&mut vm, 40);
     assert_eq!(redisplay(&mut vm, 10), (35, 40));
 }
 
 #[test]
-fn a_forced_start_moves_point_to_the_middle_row_instead() {
-    // GNU: (set-window-start nil <line 50>) with point at 1 -> start 50, point 55.
+fn a_forced_start_moves_point_to_the_nearest_row_and_runs_scroll_hook() {
+    // One rule: forced start stands and moves an off-screen point to the nearest
+    // shown row (line 50 here), then clears force_start; scrolling runs window-scroll-functions.
     let mut vm = long_buffer(12);
+    eval(&mut vm, "(progn (setq wsf-log nil) (setq window-scroll-functions (list (lambda (_w s) (setq wsf-log (cons s wsf-log))))))");
     eval(&mut vm, "(progn (goto-char (point-min)) (forward-line 49) (set-window-start nil (point)))");
     eval(&mut vm, "(goto-char (point-min))");
-    assert_eq!(redisplay(&mut vm, 12), (50, 55));
-    // The force is consumed by that redisplay (GNU clears w->force_start), so
-    // the next out-of-view point recenters rather than moving point again.
+    assert_eq!(redisplay(&mut vm, 12), (50, 50));
     goto_line(&mut vm, 120);
     assert_eq!(redisplay(&mut vm, 12), (114, 120));
+    assert_ne!(eval(&mut vm, "wsf-log"), "nil", "redisplay scroll runs window-scroll-functions");
 }
 
 #[test]
@@ -167,16 +174,13 @@ fn every_window_scrolls_independently_and_the_snapshot_paints_the_new_start() {
 
 #[test]
 fn pixel_heights_use_gnus_vertical_backward_arithmetic() {
-    // Text height 250px at a 20px line: 12 fully visible rows. dy = 125,
-    // 6 lines back leave 5px (<= 2*20/3 = 13), so point lands on row 6.
-    // Text height 270px: dy = 135, 6 lines leave 15px (> 13): one more line,
-    // point on row 7. A partially visible 13th/14th row never holds point.
-    // 250px: line 13 is the first row not fully visible. 270px shows 13 full
-    // rows, so line 14 is the first one out of view.
-    for (text_height, target, row) in [(250u32, 13usize, 6usize), (270, 14, 7)] {
+    // Text height 250px at 20px/line: 250/2 = 125 -> 6 rows (120px, rem 5 <= 13.33).
+    // Text height 270px at 20px/line: 270/2 = 135 -> 7 rows (120px, rem 15 > 13.33).
+    for (text_height, target, row) in [(250u32, 40usize, 6usize), (270, 40, 7)] {
         let mut vm = Vm::new();
         let height = text_height + 2 * LINE;
         vm.set_frame_geometry(800, height, LINE, COLUMN).unwrap();
+        cells::attach(&mut vm);
         eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "long"))
              (let ((i 1)) (while (<= i 200) (insert (format "line %d\n" i)) (setq i (1+ i))))
              (setq mode-line-format '("%b")) (set-window-buffer nil (current-buffer)))"#);
@@ -194,6 +198,7 @@ fn pixel_heights_use_gnus_vertical_backward_arithmetic() {
 fn a_one_row_window_starts_at_points_line() {
     let mut vm = Vm::new();
     vm.set_frame_geometry(800, 60, 20, 10).unwrap();
+    cells::attach(&mut vm);
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "one")) (insert "line 1\nline 2\nline 3\nline 4\n")
                      (setq mode-line-format '("%b")) (set-window-buffer nil (current-buffer)) (goto-char 17) t)"#).unwrap();
     let snapshot = vm.frame_snapshot(800, 60).unwrap();

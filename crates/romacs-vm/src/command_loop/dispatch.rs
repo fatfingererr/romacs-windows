@@ -25,8 +25,6 @@ const NATIVE: &[(Known, &str, &[Known])] = &[
     (Known::OtherWindow, "other-window",
      &[Known::WindowNoOtherP, Known::NextWindow, Known::PreviousWindow, Known::WindowParameter, Known::SelectWindow]),
     (Known::KeyboardQuit, "keyboard-quit", &[]),
-    (Known::ScrollUpCommand, "scroll-up-command", &[Known::ScrollUp, Known::ScrollCommandGotoGoalColumn]),
-    (Known::ScrollDownCommand, "scroll-down-command", &[Known::ScrollDown, Known::ScrollCommandGotoGoalColumn]),
 ];
 
 /// The native twin to call for COMMAND, a symbol: its subr while COMMAND

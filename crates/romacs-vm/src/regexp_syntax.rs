@@ -188,6 +188,20 @@ struct PropertySubject {
     base: usize,
 }
 
+enum SyntaxReader<'a> {
+    Store(crate::store_val::StoreKeyReader<'a>),
+    String(crate::properties::KeyReader<'a>),
+}
+impl SyntaxReader<'_> {
+    #[inline]
+    fn get(&self, at: ByteOffset) -> Option<Value> {
+        match self {
+            Self::Store(r) => r.get(at.0),
+            Self::String(r) => r.get(at),
+        }
+    }
+}
+
 pub(crate) struct VmSyntax<'a> {
     vm: &'a Vm,
     table: crate::char_table::TableReader<'a>,
@@ -203,9 +217,9 @@ pub(crate) struct VmSyntax<'a> {
     // CELL(Passing): The category table's reader, borrowing the VM for one search, made at
     // its first `\\cX' test.
     categories: std::cell::OnceCell<Option<crate::char_table::TableReader<'a>>>,
-    /// The subject's `syntax-table` runs, for a text or string: a search
+    /// The subject's `syntax-table` runs, for a buffer or string: a search
     /// reads the property at one position after another.
-    reader: Option<crate::properties::KeyReader<'a>>,
+    reader: Option<SyntaxReader<'a>>,
     id: usize,
 }
 /// The current buffer's category table, else the standard one; none before
@@ -231,8 +245,9 @@ impl<'a> VmSyntax<'a> {
         // properties to read (`Vm::regexp_syntax_source').
         let subject = source.subject;
         let reader = subject.and_then(|s| match vm.object_if(s.object)? {
-            Object::Buffer(t) => Some(t.properties.reader(crate::properties::Key::SYNTAX_TABLE)),
-            Object::String(s) | Object::RawString(s) => Some(s.properties.reader(crate::properties::Key::SYNTAX_TABLE)),
+            Object::Buffer(t) => Some(SyntaxReader::Store(crate::store_val::StoreKeyReader::new_cached(t.store(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, t.syntax_unset_cache()))),
+            Object::ByteBuffer(t) => Some(SyntaxReader::Store(crate::store_val::StoreKeyReader::new(t.store(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE))),
+            Object::String(s) | Object::RawString(s) => Some(SyntaxReader::String(s.properties.reader(crate::properties::Key::SYNTAX_TABLE))),
             _ => None,
         });
         Self {
@@ -489,35 +504,42 @@ impl Vm {
     }
     /// Whether OBJECT, a search subject, has any `syntax-table' property.
     fn has_syntax_properties(&self, object: Value) -> bool {
+        let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
         match self.object_if(object) {
-            Some(Object::Buffer(t)) => t.properties.has_key(crate::properties::Key::SYNTAX_TABLE),
+            Some(Object::Buffer(t)) => t.store().has_prop_key(sk),
+            Some(Object::ByteBuffer(t)) => t.store().has_prop_key(sk),
             Some(Object::String(s) | Object::RawString(s)) => s.properties.has_key(crate::properties::Key::SYNTAX_TABLE),
-            Some(Object::ByteBuffer(t)) => t.properties.values().any(|p| p.contains_key(crate::properties::Key::SYNTAX_TABLE)),
             _ => false,
         }
     }
     /// OBJECT's `syntax-table' property at byte AT.
     fn syntax_property(&self, object: Value, at: usize) -> Option<Value> {
+        let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
         match self.object_if(object)? {
-            Object::Buffer(t) => t.properties.get_property(ByteOffset(at), crate::properties::Key::SYNTAX_TABLE),
+            Object::Buffer(t) => t.store().props_ref_at(at).and_then(|(s, _)| s.get(sk)).map(|p| self.store_pool.resolve(&p.value)),
+            Object::ByteBuffer(t) => t.store().props_ref_at(at).and_then(|(s, _)| s.get(sk)).map(|p| self.store_pool.resolve(&p.value)),
             Object::String(s) | Object::RawString(s) => s.properties.get_property(ByteOffset(at), crate::properties::Key::SYNTAX_TABLE),
-            Object::ByteBuffer(t) => t.properties.get(&ByteOffset(at)).and_then(|p| p.get(crate::properties::Key::SYNTAX_TABLE)).copied(),
             _ => None,
         }
     }
     /// The first byte at or after AT with a `syntax-table' property in
     /// OBJECT, or None when none follows.
     fn syntax_property_free_until(&self, object: Value, at: usize) -> Option<usize> {
-        let next = |p: &crate::properties::Properties, len: usize| {
-            if p.get_property(ByteOffset(at), crate::properties::Key::SYNTAX_TABLE).is_some() { return Some(at); }
-            let next = p.next_single_change(ByteOffset(at), crate::properties::Key::SYNTAX_TABLE, ByteOffset(len)).0;
+        let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
+        let next_store = |store: &crate::text::StoreBuf, len: usize| {
+            if store.props_ref_at(at).is_some_and(|(s, _)| s.get(sk).is_some()) { return Some(at); }
+            let next = store.next_single_prop_change(at, sk, len);
             (next < len).then_some(next)
         };
         match self.object_if(object)? {
-            Object::Buffer(t) => next(&t.properties, t.len_bytes()),
-            Object::String(s) | Object::RawString(s) => next(&s.properties, s.bytes().len()),
-            Object::ByteBuffer(t) => t.properties.range(ByteOffset(at)..)
-                .find(|(_, p)| p.contains_key(crate::properties::Key::SYNTAX_TABLE)).map(|(b, _)| b.0),
+            Object::Buffer(t) => next_store(t.store(), t.len_bytes()),
+            Object::ByteBuffer(t) => next_store(t.store(), t.len_bytes()),
+            Object::String(s) | Object::RawString(s) => {
+                if s.properties.get_property(ByteOffset(at), crate::properties::Key::SYNTAX_TABLE).is_some() { return Some(at); }
+                let len = s.bytes().len();
+                let next = s.properties.next_single_change(ByteOffset(at), crate::properties::Key::SYNTAX_TABLE, ByteOffset(len)).0;
+                (next < len).then_some(next)
+            }
             _ => None,
         }
     }
