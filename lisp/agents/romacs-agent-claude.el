@@ -1201,6 +1201,16 @@ name is longer than Claude Code keeps."
                when (file-exists-p source)
                collect (cons source (expand-file-name name (expand-file-name new projects)))))))
 
+(defun romacs-agent--claude-log-path (session)
+  "Path to SESSION's active Claude Code harness log, or nil."
+  (when-let* ((home (romacs-agent--home 'claude (romacs-agent-config-dir session)))
+              (id (romacs-agent--native-id session)))
+    (or (romacs-agent-claude-history--find home id)
+        (when-let* ((cwd (romacs-agent-cwd session))
+                    (proj (romacs-agent--claude-project cwd))
+                    ((<= (length proj) romacs-agent--claude-project-max)))
+          (expand-file-name (format "projects/%s/%s.jsonl" proj id) home)))))
+
 (defun romacs-agent--claude-mode-kind (mode)
   "Claude Code's permission MODE among every harness's (`romacs-agent-mode-kind')."
   (romacs-agent-driver-mode-kind romacs-agent--claude-modes mode))
@@ -1245,6 +1255,7 @@ name is longer than Claude Code keeps."
   ;; A turn the harness's end cut short goes on (Claude Code's own switch).
   :resume-environment '("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1")
   :native-id-p #'romacs-agent--uuid-p
+  :log-path #'romacs-agent--claude-log-path
   :history '(:files romacs-agent-claude-history--files :find romacs-agent-claude-history--find
              :keep romacs-agent-claude-history--keep
              :describe romacs-agent-claude-history--describe :events romacs-agent-claude-history--events

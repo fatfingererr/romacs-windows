@@ -619,28 +619,40 @@ for it, never loading every session as unlisted."
 (declare-function romacs-agent-events--db "romacs-agent-events" ())
 
 (defun romacs-agent-store-quiet-p (dir)
-  "Whether the session recorded in DIR wants nothing now, as its row says:
-idle (or detached, unstarted), so nothing asked of the user, and no
-error nor anything owed to its parent (`romacs-agent-quiet-p'); and
-nothing came since its state was kept: its records in SQLite go no
-further than the seq that state folded.  One still in a journal is not
-quiet: whether more came cannot be told there without reading it.
-Return the place its records were found to end at (the seq after the
-kept one), or `settled' if the user explicitly put it aside."
-  (when-let* (((fboundp 'romacs-agent-events--db))
-              ;; Its records' tables, made with the database.
-              (db (romacs-agent-events--db))
-              (id (file-name-nondirectory dir))
-              (row (car (sqlite-select db (concat "select state, attention, seq, settled_seq,"
-                                                  " (select 1 from imported where imported.session = sessions.id),"
-                                                  " (select max(seq) from events where events.session = sessions.id)"
-                                                  " from sessions where id = ?")
-                                       (list id)))))
-    (pcase-let ((`(,state ,attention ,seq ,settled ,imported ,last) row))
-      (cond ((eql settled romacs-agent--inactive-settlement) 'settled)
-            ((and (member state romacs-agent-store--quiet-states) (eql attention 0)
-                  imported (integerp seq) (or (null last) (<= last seq)))
-             (1+ seq))))))
+  "Whether the session recorded in DIR wants nothing now, as its row or
+ring-host `status.json' says: idle (or detached, unstarted), so nothing
+asked of the user, no error nor anything owed to its parent
+\(`romacs-agent-quiet-p'), and nothing came since its state was kept.
+Return the place its records were found to end at (a ring host's
+`status.json' seq, or the seq after the kept one in SQLite), or
+`settled' if the user explicitly put it aside."
+  (let ((status (romacs-agent--dir-status dir)))
+    (cond
+     ((and status (romacs-agent--status-active-p status)) nil)
+     ((and status (equal (gethash "state" status) "idle"))
+      (when-let* (((fboundp 'romacs-agent-events--db))
+                  (db (romacs-agent-events--db))
+                  (id (file-name-nondirectory dir))
+                  (row (car (sqlite-select db "select settled_seq from sessions where id = ?" (list id)))))
+        (if (eql (car row) romacs-agent--inactive-settlement)
+            'settled
+          (or (gethash "seq" status) 0))))
+     (status nil)
+     (t
+      (when-let* (((fboundp 'romacs-agent-events--db))
+                  ;; Its records' tables, made with the database.
+                  (db (romacs-agent-events--db))
+                  (id (file-name-nondirectory dir))
+                  (row (car (sqlite-select db (concat "select state, attention, seq, settled_seq,"
+                                                      " (select 1 from imported where imported.session = sessions.id),"
+                                                      " (select max(seq) from events where events.session = sessions.id)"
+                                                      " from sessions where id = ?")
+                                           (list id)))))
+        (pcase-let ((`(,state ,attention ,seq ,settled ,imported ,last) row))
+          (cond ((eql settled romacs-agent--inactive-settlement) 'settled)
+                ((and (member state romacs-agent-store--quiet-states) (eql attention 0)
+                      imported (integerp seq) (or (null last) (<= last seq)))
+                 (1+ seq)))))))))
 
 (defconst romacs-agent-store--row-columns
   "id, dir, harness, provider, model, title, cwd, parent, state, last_time, cost, input_seq, done_seq,
