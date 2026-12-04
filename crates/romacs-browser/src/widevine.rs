@@ -91,7 +91,8 @@ pub fn manifest_version(text: &str) -> Option<Vec<u32>> {
     if !REQUIRED.iter().all(|field| object.get(*field).is_some_and(serde_json::Value::is_string)) {
         return None;
     }
-    Some(version.split('.').map_while(|part| part.parse().ok()).collect())
+    let parts: Vec<u32> = version.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    Some(parts)
 }
 
 /// Where a CDM may be, best first: the one `tools/cef/fetch-widevine.sh`
@@ -182,6 +183,12 @@ fn link(cdm: &Cdm, base: &Path) -> io::Result<PathBuf> {
     }
     let staging = unique(base, LINKED);
     let built = build_links(cdm, &staging).and_then(|()| {
+        if fs::rename(&staging, &dir).is_ok() {
+            return Ok(());
+        }
+        if Cdm::loadable(&dir) {
+            return Ok(());
+        }
         remove(&dir)?;
         fs::rename(&staging, &dir)
     });
@@ -283,13 +290,16 @@ mod tests {
         let root = scratch("layouts");
         let split = Cdm::at(&cdm(&root.join("split"), Layout::Component, "4.10.3112.0")).unwrap();
         assert_eq!((split.layout, split.version), (Layout::Component, vec![4, 10, 3112, 0]));
-        let flat = Cdm::at(&cdm(&root.join("flat"), Layout::Flat, "garbage")).unwrap();
-        assert_eq!((flat.layout, flat.version), (Layout::Flat, vec![]));
+        let flat = Cdm::at(&cdm(&root.join("flat"), Layout::Flat, "4.10.2830.0")).unwrap();
+        assert_eq!((flat.layout, flat.version), (Layout::Flat, vec![4, 10, 2830, 0]));
+        assert_eq!(Cdm::at(&cdm(&root.join("bad"), Layout::Flat, "garbage")), None);
     }
 
     #[test]
     fn a_manifest_must_be_an_object_with_a_version_and_the_cdm_fields() {
         assert_eq!(manifest_version(&manifest("4.10.3112.0")), Some(vec![4, 10, 3112, 0]));
+        assert_eq!(manifest_version(&manifest("9.9.invalid")), None);
+        assert_eq!(manifest_version(&manifest("garbage")), None);
         assert_eq!(manifest_version(r#"[{"version":"4.10.3112.0"}]"#), None);
         assert_eq!(manifest_version(&manifest("")), None);
         assert_eq!(manifest_version(r#"{"version":"4.10.3112.0"}"#), None);

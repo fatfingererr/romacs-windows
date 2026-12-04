@@ -114,8 +114,8 @@ def manifest_of(data):
     if not isinstance(manifest, dict):
         raise Refused('the manifest is not a JSON object')
     version = manifest.get('version')
-    if not isinstance(version, str) or not version:
-        raise Refused('the manifest names no version')
+    if not isinstance(version, str) or not VERSION.fullmatch(version):
+        raise Refused('the manifest names an invalid version')
     missing = [field for field in REQUIRED if not isinstance(manifest.get(field), str)]
     if missing:
         raise Refused(f'the manifest lacks {", ".join(missing)}')

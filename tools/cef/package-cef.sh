@@ -79,7 +79,7 @@ case $name in ''|*/*|.|..) die "bad archive name: $name" ;; esac
 command -v xz >/dev/null || die "xz is required"
 
 mkdir -p -- "$2"
-out=$(cd -- "$2" && pwd)
+out=$(CDPATH='' cd -- "$2" && pwd)
 work=$(mktemp -d "$out/.package-cef.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 copy_runtime "$src" "$work/$name"
