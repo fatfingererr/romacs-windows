@@ -672,7 +672,15 @@ impl<V: Value> crate::runs::Runs<PropSet<V>> {
                 crate::tree::SubtreeDecision::Descend => {}
             }
         }
-        self.find_byte_counted(dir, range.start..end, |s| classify_key_unlike(s, key, bit, absent_ok, &pred), |set| !pred(set.get(key)))
+        let mut search = range.start..end;
+        if dir == crate::runs::Dir::Forward
+            && let Some((set, run)) = self.at(search.start)
+        {
+            if !pred(set.get(key)) { return (Some(search.start), 1); }
+            if run.end >= search.end { return (None, 1); }
+            search.start = run.end;
+        }
+        self.find_byte_counted(dir, search, |s| classify_key_unlike(s, key, bit, absent_ok, &pred), |set| !pred(set.get(key)))
     }
 
     #[must_use]

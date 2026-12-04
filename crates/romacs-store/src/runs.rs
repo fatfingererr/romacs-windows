@@ -291,14 +291,18 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         }
     }
 
-    /// Persistent O(log n) slice of RANGE without cloning untouched subtrees.
+    /// Slice RANGE into a new `Runs`. Single-run and short slices build fresh
+    /// nodes (sharing `V` only) so extracting substrings never pins the
+    /// buffer's treap nodes onto COW paths.
     #[must_use]
     pub fn slice(&self, range: Range<usize>) -> Self {
-        if range.is_empty() {
-            return Self::default();
+        if range.is_empty() { return Self::default(); }
+        if self.summary_mask() == 0 { return Self::new(range.len(), V::default()); }
+        if let Some((val, run)) = self.at(range.start) && run.end >= range.end {
+            return Self::new(range.len(), val.clone());
         }
-        if self.summary_mask() == 0 {
-            return Self::new(range.len(), V::default());
+        if range.len() <= 4096 {
+            return Self::from_runs(self.iter(range).map(|(r, v)| (r.len(), v.clone())));
         }
         let mut copy = self.tree.clone();
         let mut mid = copy.split_off(range.start);
