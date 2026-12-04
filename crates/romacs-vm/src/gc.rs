@@ -852,7 +852,7 @@ impl Vm {
     pub(crate) fn minor_chosen(&self) -> bool {
         // Owed where it can be paid: only a collection at a request's
         // boundary retires request code and starts the count again.
-        let code = self.mutator.stack.at_rest() && self.owner_turns.parked.is_empty()
+        let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
             && self.request_code.since_collection >= self.code_collection_threshold();
         !self.full_due() && !code && (self.minor_due() || (self.gc_stress.shift && self.minor_allowed()))
     }
@@ -1453,7 +1453,7 @@ impl Vm {
         {
             rewrite(v);
         }
-        for turn in &mut self.owner_turns.parked {
+        for turn in self.owner_turns.all_mut() {
             let tops = threaded::register_tops(&turn.mutator, &turn.rest, &self.functions);
             for (file, top) in turn.mutator.stack.files_mut().zip(tops) {
                 file[..top].iter_mut().for_each(&mut *rewrite);
@@ -1532,7 +1532,7 @@ impl Vm {
             + self.retained_lowered_code();
         // Only a collection with no request running retires live request
         // code; one inside an engine must not postpone the next of those.
-        if self.mutator.stack.at_rest() && self.owner_turns.parked.is_empty() {
+        if self.mutator.stack.at_rest() && self.owner_turns.none_parked() {
             self.reset_code_count();
         }
         // Unmarked regions go now: no surviving value names one, and no weak
@@ -1706,7 +1706,7 @@ impl Vm {
         for program in self.programs_mut() {
             program.visit_values(&mut |v| rewrite(v));
         }
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| rewrite(v));
         }
         self.conditions.visit_values(&mut |v| rewrite(v));
@@ -1752,11 +1752,11 @@ impl Vm {
             .into_iter()
             .filter(|&object| self.survives(symbols, regions, object))
             .collect();
-        let mut parked = std::mem::take(&mut self.owner_turns.parked);
-        for turn in &mut parked {
+        let mut turns = std::mem::take(&mut self.owner_turns);
+        for turn in turns.all_mut() {
             turn.mutator.thrown_no_catch.retain(|&object| self.survives(symbols, regions, object));
         }
-        self.owner_turns.parked = parked;
+        self.owner_turns = turns;
         // GNU `sweep_weak_table (h, true)`: drop entries the rule rejects
         // before forwarding, which asserts that every rewritten Value is live.
         for &t in weak_tables {
@@ -2053,7 +2053,7 @@ impl Vm {
         for program in &mut self.mutator_rest.spare_programs {
             program.forget_code();
         }
-        for turn in &mut self.owner_turns.parked {
+        for turn in self.owner_turns.all_mut() {
             turn.mutator.resolved_buffer = None;
             turn.rest.regexp_cache = Default::default();
             for program in &mut turn.rest.spare_programs { program.forget_code(); }
@@ -2182,7 +2182,7 @@ impl Vm {
         if let Some(changed) = minor_changed {
             return changed.to_vec();
         }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.parked.is_empty();
+        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
         let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
             .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
             .collect();
@@ -2199,7 +2199,7 @@ impl Vm {
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
         pending.extend(self.mutator.parked_bases.iter().flatten());
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
         self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
@@ -2287,7 +2287,7 @@ impl Vm {
     }
     fn retained_lowered_code(&self) -> usize {
         let engines = self.mutator_rest.suspended.iter()
-            .chain(self.owner_turns.parked.iter().flat_map(|turn| &turn.rest.suspended));
+            .chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended));
         self.programs().map(threaded::Program::code_len).sum::<usize>()
             + engines.map(threaded::Suspended::code_len).sum::<usize>()
     }
@@ -2296,7 +2296,7 @@ impl Vm {
     /// minor (CHANGED given) reads lowered code as it reads functions, that
     /// of the changed alone (`Suspended::minor_values`).
     fn lowered_roots(&self, changed: Option<&[usize]>, value: &mut impl FnMut(Value)) {
-        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.parked.iter().flat_map(|turn| &turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended)) {
             match changed {
                 None => engine.code_values(value),
                 Some(changed) => engine.minor_values(changed, value),

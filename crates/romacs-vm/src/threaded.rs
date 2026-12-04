@@ -936,7 +936,7 @@ impl Vm {
     /// All active and parked register roots, through each engine's live top.
     pub(crate) fn register_roots(&self) -> Vec<&[Value]> {
         std::iter::once((&self.mutator, &self.mutator_rest))
-            .chain(self.owner_turns.parked.iter().map(|turn| (&turn.mutator, &turn.rest)))
+            .chain(self.owner_turns.all().map(|turn| (&turn.mutator, &turn.rest)))
             .flat_map(|(m, rest)| m.stack.files().zip(register_tops(m, rest, &self.functions)).map(|(f, t)| &f[..t]))
             .collect()
     }
@@ -947,7 +947,7 @@ impl Vm {
     pub(crate) fn clear_dead_tails(&mut self) {
         let whole = self.gc_stress.verify || cfg!(debug_assertions);
         clear_registers(&mut self.mutator, &mut self.mutator_rest, &self.functions, whole);
-        for turn in &mut self.owner_turns.parked {
+        for turn in self.owner_turns.all_mut() {
             clear_registers(&mut turn.mutator, &mut turn.rest, &self.functions, whole);
         }
         // Idle programs' registers are not traced: what their last runs left
@@ -1803,7 +1803,7 @@ impl Vm {
     /// Every retained program: the current one and the nested spares.
     pub(super) fn programs(&self) -> impl Iterator<Item = &Program> {
         std::iter::once(&self.mutator_rest)
-            .chain(self.owner_turns.parked.iter().map(|turn| &turn.rest))
+            .chain(self.owner_turns.all().map(|turn| &turn.rest))
             .chain(&self.owner_turns.spare)
             .flat_map(|rest| std::iter::once(&rest.execution).chain(&rest.spare_programs))
     }

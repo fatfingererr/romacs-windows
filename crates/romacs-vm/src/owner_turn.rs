@@ -27,6 +27,21 @@ pub(super) struct Turns {
     buried_max: std::time::Duration,
 }
 
+impl Turns {
+    /// Every parked turn, for the collector and world checks.
+    pub(super) fn all(&self) -> impl Iterator<Item = &ParkedTurn> {
+        self.parked.iter()
+    }
+
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut ParkedTurn> {
+        self.parked.iter_mut()
+    }
+
+    pub(super) fn none_parked(&self) -> bool {
+        self.parked.is_empty()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum SessionStop {
     Exit(i32),
@@ -80,19 +95,31 @@ impl Vm {
     }
 
     fn park_turn(&mut self, bindings: ParkedBindings, owner: Value, current: Value, command_variables: [Value; 9], wait: Option<&WaitRecord>) {
-        let mut next = Mutator::new();
-        let debug_events = self.debug_event_mask();
-        next.process_signals = false;
-        next.current_stream = self.mutator.current_stream;
         if self.owner_turns.input_signal.is_none() {
             self.owner_turns.input_signal = Some(self.mutator.quit.clone());
         }
         self.publish_parked_owner();
+        let parked = self.take_turn(bindings, current, command_variables, wait);
+        self.owner_turns.parked.push(parked);
+        self.owner_turns.switches += 1;
+        self.set_var(self.buffer_slot, owner);
+        self.sync_owner_quit_target();
+        self.fresh_turn_context();
+    }
+
+    /// The running turn's state taken out of the VM, a fresh pair in its
+    /// place: mutator and rest, bindings, loader, macro, typing, keys and
+    /// command context.
+    fn take_turn(&mut self, bindings: ParkedBindings, current: Value, command_variables: [Value; 9], wait: Option<&WaitRecord>) -> ParkedTurn {
+        let mut next = Mutator::new();
+        let debug_events = self.debug_event_mask();
+        next.process_signals = false;
+        next.current_stream = self.mutator.current_stream;
         self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
         self.store_stream(Store::ExchangeKeys(&mut input));
-        let parked = ParkedTurn {
+        ParkedTurn {
             mutator: std::mem::replace(&mut self.mutator, next),
             rest: std::mem::replace(&mut self.mutator_rest, nested),
             bindings, input,
@@ -113,11 +140,11 @@ impl Vm {
             wait_observed: None,
             #[cfg(debug_assertions)]
             child_id: self.owner_turns.switches + 1,
-        };
-        self.owner_turns.parked.push(parked);
-        self.owner_turns.switches += 1;
-        self.set_var(self.buffer_slot, owner);
-        self.sync_owner_quit_target();
+        }
+    }
+
+    /// A fresh turn's command context: no quit, no command, no match data.
+    fn fresh_turn_context(&mut self) {
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
         let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
@@ -127,10 +154,22 @@ impl Vm {
     }
 
     fn restore_turn(&mut self) {
-        let Some(mut parked) = self.owner_turns.parked.pop() else {
+        let Some(parked) = self.owner_turns.parked.pop() else {
             unreachable!("a nested turn has a caller");
         };
         self.record_buried_wait(&parked);
+        self.put_turn(parked);
+        if self.owner_turns.parked.is_empty() {
+            self.mutator.quit.route_turn_quit(None, None);
+            self.owner_turns.input_signal = None;
+        } else {
+            self.sync_owner_quit_target();
+        }
+    }
+
+    /// PARKED's state back in the VM, the pair it replaces among the spares
+    /// (`take_turn`).
+    fn put_turn(&mut self, mut parked: ParkedTurn) {
         self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
         self.mutator = parked.mutator;
         let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
@@ -150,17 +189,11 @@ impl Vm {
         assert!(self.restore_bindings(parked.bindings).is_ok(), "parked pair and bindings belong together");
         let restored = self.restore_turn_command_variables(parked.command_variables);
         debug_assert!(restored.is_ok(), "unwatched command cells accept the saved values");
-        if self.owner_turns.parked.is_empty() {
-            self.mutator.quit.route_turn_quit(None, None);
-            self.owner_turns.input_signal = None;
-        } else {
-            self.sync_owner_quit_target();
-        }
     }
 
     pub(super) fn visit_turn_roots(&mut self, visit: &mut impl FnMut(&mut Value)) {
         if let Some(owner) = &mut self.owner_turns.owner { visit(owner); }
-        for turn in &mut self.owner_turns.parked { turn.visit_roots(visit); }
+        for turn in self.owner_turns.all_mut() { turn.visit_roots(visit); }
     }
 
     #[cfg(debug_assertions)]
