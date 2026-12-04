@@ -280,7 +280,8 @@ Leaves the table untouched.  Signals on I/O or SQLite error."
   (let ((db-file (romacs-agent-store--file)))
     (when (and (file-attributes db-file) (fboundp 'sqlite-available-p) (sqlite-available-p))
       (let* ((cached (and (equal (caar romacs-agent-store--db) db-file) (cdr romacs-agent-store--db)))
-             (db (or cached (let ((handle (sqlite-open db-file t)))
+             (db (or cached (let ((handle (or (sqlite-open db-file t)
+                                              (error "Cannot open legacy store %s" db-file))))
                               (sqlite-pragma handle (format "busy_timeout = %d" romacs-agent-store-patience))
                               handle))))
         (unwind-protect
@@ -290,17 +291,22 @@ Leaves the table untouched.  Signals on I/O or SQLite error."
 
 (defun romacs-agent-store--legacy-queued (id file)
   "Migrate legacy queued rows for session ID from `sessions.sqlite' into FILE
-once, leaving the SQLite table untouched."
+once, leaving the SQLite table untouched.  Acquires ownership first and
+re-checks FILE under ownership so a stale snapshot never revives deleted rows."
   (condition-case err
-      (let ((items (mapcar (lambda (row)
-                             (romacs-agent-store--item-from-object
-                              (nth 0 row) (nth 1 row) (json-parse-string (nth 2 row))))
-                           (romacs-agent-store--legacy-rows
-                            "queued" "select id, position, item from queued where session = ? order by position"
-                            (list id)))))
-        (when (and items (romacs-agent-store--ensure-owner))
-          (romacs-agent-store--queued-write-file file items))
-        items)
+      (when (file-attributes (romacs-agent-store--file))
+        (let ((owned (romacs-agent-store--ensure-owner)))
+          (if (file-attributes file)
+              (romacs-agent-store--queued-read-file id file)
+            (let ((items (mapcar (lambda (row)
+                                   (romacs-agent-store--item-from-object
+                                    (nth 0 row) (nth 1 row) (json-parse-string (nth 2 row))))
+                                 (romacs-agent-store--legacy-rows
+                                  "queued" "select id, position, item from queued where session = ? order by position"
+                                  (list id)))))
+              (when (and items owned)
+                (romacs-agent-store--queued-write-file file items))
+              items))))
     (error (signal 'romacs-agent-store-unread (list id (error-message-string err))))))
 
 (defun romacs-agent-store-queued (id)
@@ -314,20 +320,24 @@ rows from `sessions.sqlite' once.  Signals `romacs-agent-store-unread' on error.
         (romacs-agent-store--queued-read-file id file)
       (romacs-agent-store--legacy-queued id file))))
 
-(defun romacs-agent-store--queued-mutate (id fn &optional done)
-  "Load session ID's queued items, transform via FN, and write atomically.
-Requires `STATE-ROOT/owner.lock' before writing.  Calls DONE with `(ok t)'
-or `(error ERR)'."
+(defun romacs-agent-store--queued-mutate (id fn &optional done skip-when-missing)
+  "Acquire `STATE-ROOT/owner.lock', load session ID's queued items under it,
+transform via FN, and write atomically.  When SKIP-WHEN-MISSING is non-nil
+and the state root does not exist yet, return `(ok t)' without creating it.
+Calls DONE with `(ok t)' or `(error ERR)'."
   (let ((answer
-         (condition-case err
-             (let* ((file (romacs-agent-store--queued-file id))
-                    (items (romacs-agent-store-queued id))
-                    (next (funcall fn items file)))
-               (unless (eq next :skip)
+         (if (and skip-when-missing (not (file-directory-p (romacs-agent--state-root))))
+             '(ok t)
+           (condition-case err
+               (progn
                  (romacs-agent-store--require-owner)
-                 (romacs-agent-store--queued-write-file file next))
-               '(ok t))
-           (error (list 'error err)))))
+                 (let* ((file (romacs-agent-store--queued-file id))
+                        (items (romacs-agent-store-queued id))
+                        (next (funcall fn items file)))
+                   (unless (eq next :skip)
+                     (romacs-agent-store--queued-write-file file next))
+                   '(ok t)))
+             (error (list 'error err))))))
     (when done (funcall done answer))
     answer))
 
@@ -352,7 +362,8 @@ new position in `DIR/queued.json'."
        (dolist (row items)
          (when-let* ((place (assoc (romacs-agent-item-id row) places)))
            (setf (romacs-agent-item-position row) (cdr place))))
-       items))))
+       items))
+   nil t))
 
 (defun romacs-agent-store-queued-reorder (id items)
   "Move the kept entries of ITEMS for session ID to their current positions."
@@ -367,12 +378,12 @@ new position in `DIR/queued.json'."
    (lambda (items file)
      (let ((remaining (cl-remove-if (lambda (row) (equal (romacs-agent-item-id row) item-id)) items)))
        (if (or items (file-exists-p file)) remaining :skip)))
-   done))
+   done t))
 
 (defun romacs-agent-store-queued-clear (id)
   "Let go of every message kept for session ID in `DIR/queued.json'."
   (romacs-agent-store--queued-mutate
-   id (lambda (items file) (if (or items (file-exists-p file)) nil :skip))))
+   id (lambda (items file) (if (or items (file-exists-p file)) nil :skip)) nil t))
 
 (defun romacs-agent-store--unsure-text (id title texts)
   "Warning message for task ID (TITLE) whose kept TEXTS could not be checked."

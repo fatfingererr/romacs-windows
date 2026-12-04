@@ -577,8 +577,11 @@ paging ever holds live delivery back.
 - *State-root owner lock.*  One writer owns an agents state root at a time,
   enforced by a non-blocking exclusive =flock= on =STATE-ROOT/owner.lock=
   taken when =romacs-agent-service-start= runs (or on first durable write by
-  a standalone editor).  Only the holder writes =service-commands.json= and
-  per-session =DIR/queued.json= or performs one-time legacy migrations from
+  a standalone editor).  Once acquired, the process holds the lock until it
+  exits (=romacs-agent-service-stop= does not release it, so late in-flight
+  completions cannot race a successor; the OS releases =flock= on process
+  exit).  Only the holder writes =service-commands.json= and per-session
+  =DIR/queued.json= or performs one-time legacy migrations from
   =sessions.sqlite=; any other process receives a clear error on those writes
   while read-only lookups still work.
 - *Client ids.*  Every command carries =cid=.  The pair (connection

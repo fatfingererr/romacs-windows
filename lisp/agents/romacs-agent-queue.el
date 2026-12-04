@@ -364,8 +364,8 @@ service's answer is not known (`romacs-agent-remote--unconfirmed')."
   (push item (romacs-agent-queue session))
   (cl-incf (romacs-agent-queue-length session))
   (unless (romacs-agent-queue-tail session) (setf (romacs-agent-queue-tail session) (romacs-agent-queue session)))
-  (romacs-agent--keep-item session item done)
-  (unless romacs-agent--queue-quiet (romacs-agent--changed session)))
+  (prog1 (romacs-agent--keep-item session item done)
+    (unless romacs-agent--queue-quiet (romacs-agent--changed session))))
 
 (defun romacs-agent--enqueue (session item)
   (unless (romacs-agent-item-position item)
@@ -380,8 +380,8 @@ service's answer is not known (`romacs-agent-remote--unconfirmed')."
         (setcdr (romacs-agent-queue-tail session) cell)
       (setf (romacs-agent-queue session) cell))
     (setf (romacs-agent-queue-tail session) cell))
-  (romacs-agent--keep-item session item)
-  (unless romacs-agent--queue-quiet (romacs-agent--changed session)))
+  (prog1 (romacs-agent--keep-item session item)
+    (unless romacs-agent--queue-quiet (romacs-agent--changed session))))
 
 (defun romacs-agent--dequeue (session item &optional skip-unkeep)
   "Take ITEM (by identity) out of SESSION's queue; non-nil when it was there.
@@ -551,21 +551,24 @@ prompt either, written at once or not at all."
 
 (defun romacs-agent--keep-item (session item &optional done)
   "Keep ITEM, waiting in SESSION's queue, across a restart in `DIR/queued.json'
-when the agents' state root exists: its session marked first, so a start
-loads it (`romacs-agent-mark').  Marks ITEM kept only once a write succeeds.
-DONE, when given, receives `(ok VALUE)' or `(error ERR)', or `(ok nil)' when
-nothing is written."
+when the agents' state root exists.  Marks the session (`romacs-agent-mark')
+and sets ITEM kept only once the durable write succeeds.  DONE, when given,
+receives `(ok VALUE)' or `(error ERR)', or `(ok nil)' when nothing is written;
+returns that same answer."
   (if (not (and (romacs-agent--keepable-p item) (not (romacs-agent-item-kept item))
                 (file-directory-p (romacs-agent--state-root)) (romacs-agent--encodable-p item)))
-      (when done (funcall done '(ok nil)))
+      (progn (when done (funcall done '(ok nil))) '(ok nil))
     (setf (romacs-agent-item-id item) (or (romacs-agent-item-id item) (romacs-agent--uuid)))
-    (romacs-agent-mark (romacs-agent-id session) 'queued t)
-    (romacs-agent-store-queued-put
-     (romacs-agent-id session) item
-     (lambda (answer)
-       (when (eq (car answer) 'ok)
-         (setf (romacs-agent-item-kept item) t))
-       (when done (funcall done answer))))))
+    (let ((result nil))
+      (romacs-agent-store-queued-put
+       (romacs-agent-id session) item
+       (lambda (answer)
+         (setq result answer)
+         (when (eq (car answer) 'ok)
+           (romacs-agent-mark (romacs-agent-id session) 'queued t)
+           (setf (romacs-agent-item-kept item) t))
+         (when done (funcall done answer))))
+      (or result '(ok t)))))
 
 (defun romacs-agent--unkeep-item (session item)
   "ITEM is out of SESSION's queue: let go of its kept record, clearing `kept'

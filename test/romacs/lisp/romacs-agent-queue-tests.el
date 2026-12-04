@@ -1146,5 +1146,30 @@ error event raised on a session, newest first, and `sent' each line written."
         (should (equal (romacs-agent-store-queued-put id (romacs-agent-item "after-kill" :id "q2" :position 2.0)) '(ok t)))
         (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("hello" "after-kill")))))))
 
+(ert-deftest romacs-agent-queue-submit-refuses-when-keep-fails ()
+  ;; S5B-07: submitting a user draft when durable keep fails (e.g. non-owner)
+  ;; refuses with owner-unavailable and leaves nothing unkept in memory.
+  (romacs-agent-test-with-store
+    (let* ((root (romacs-agent--state-root))
+           (id "d9d9d9d9-0000-4000-8000-000000000000")
+           (dir (expand-file-name id root))
+           (romacs-agent--sessions (make-hash-table :test #'equal))
+           (romacs-agent--submit-drafts (make-hash-table :test #'equal))
+           (session (progn (make-directory dir t)
+                           (romacs-agent-test-attach
+                            (romacs-agent--make :id id :harness 'claude :state 'running :title "s5b07" :dir dir) t)))
+           (answer nil))
+      (puthash id session romacs-agent--sessions)
+      (cl-letf (((symbol-function 'romacs-agent-store--ensure-owner) (lambda () nil)))
+        (romacs-agent-submit id (list :draft-id "aaaaaaaa-2222-4222-8222-000000000001" :kind 'queue :text "blocked")
+                             (lambda (v) (setq answer v)))
+        (let ((end (+ (float-time) 5.0)))
+          (while (and (not answer) (< (float-time) end)) (accept-process-output nil 0.01))))
+      (should (eq (plist-get answer :status) 'refused))
+      (should (eq (plist-get answer :reason) 'owner-unavailable))
+      (should (string-match-p "owner\\.lock" (plist-get answer :message)))
+      (should-not (romacs-agent-queue session))
+      (should-not (romacs-agent-store-queued id)))))
+
 (provide 'romacs-agent-queue-tests)
 ;;; romacs-agent-queue-tests.el ends here

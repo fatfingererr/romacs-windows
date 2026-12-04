@@ -1859,3 +1859,72 @@ a state root of its own, and a service of its own on `socket'."
                 (sqlite-close db))))
         (romacs-agent-store--release-owner)
         (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-unreadable-legacy-commands-refuse-and-retry ()
+  ;; S5B-03: if legacy `sessions.sqlite' cannot be read, commands stay unloaded,
+  ;; admission refuses without running the effect, and migration retries once readable.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)
+                    (fboundp 'set-file-modes) (not (eql (user-uid) 0))))
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-unr-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-json (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-root nil)
+         (romacs-agent-service--commands-empty nil)
+         (romacs-agent-store--db nil)
+         (rpc (romacs-agent-rpc-make nil (romacs-agent-service--peer-make
+                                          :instance "r" :identity (romacs-agent-rpc-object "login" "u"))))
+         (params (romacs-agent-rpc-object "cid" "c1" "cwd" "/x"))
+         (key (concat (romacs-agent-service--peer-key (romacs-agent-rpc-data rpc)) " c1"))
+         (digest (car (romacs-agent-service--command-digests "agents/start" params)))
+         (runs 0))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
+      (unwind-protect
+          (let* ((db-file (romacs-agent-store--file))
+                 (db (sqlite-open db-file))
+                 (call (lambda ()
+                         (let* ((reply (romacs-agent-service--command
+                                        rpc "agents/start" params
+                                        (lambda () (cl-incf runs) (romacs-agent-rpc-object "state" "new"))))
+                                (out nil))
+                           (if (functionp reply) (progn (funcall reply (lambda (v) (setq out v))) out) reply)))))
+            (unwind-protect
+                (progn
+                  (sqlite-execute db "create table commands (key text primary key, digest text not null, outcome text not null, at real not null)")
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)"
+                                  (list key digest "{\"state\":\"running\",\"id\":\"old-host\"}" (float-time))))
+              (sqlite-close db))
+            (set-file-modes db-file #o000)
+            (unwind-protect
+                (let ((refused (funcall call)))
+                  (should (eq (car refused) 'error))
+                  (should (= (nth 1 refused) -32603))
+                  (should (= runs 0))
+                  (should-not romacs-agent-service--commands-root)
+                  (should-not (file-exists-p (romacs-agent-service--commands-file))))
+              (set-file-modes db-file #o600))
+            ;; Once readable again, legacy migration retries and replays the old outcome.
+            (let ((replayed (funcall call)))
+              (should (equal (gethash "id" replayed) "old-host"))
+              (should (= runs 0))
+              (should (file-exists-p (romacs-agent-service--commands-file)))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-stop-keeps-owner-lock-until-exit ()
+  ;; S5B-08: once acquired, `STATE-ROOT/owner.lock' stays held across
+  ;; `romacs-agent-service-stop' until process exit.
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-stop-lock-" t)))
+         (socket (expand-file-name "service/s.sock" root))
+         (romacs-agent-service--listeners nil)
+         (romacs-agent-service--commands-root nil))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
+              ((symbol-function 'romacs-agent--runtime-root) (lambda () root)))
+      (unwind-protect
+          (progn
+            (romacs-agent-service-start socket)
+            (should (romacs--agent-owner-lock root 'held))
+            (romacs-agent-service-stop)
+            (should (romacs--agent-owner-lock root 'held)))
+        (romacs-agent-service-stop)
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))

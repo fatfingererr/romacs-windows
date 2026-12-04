@@ -5110,7 +5110,12 @@ delivery): kept for the resume instead, the refusal said on SESSION."
     ;; Sent into a turn under way: a steer of that turn alone.
     (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
       (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))
-    (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))
+    (let ((kept (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))))
+      (when (and (eq (car-safe kept) 'error) (romacs-agent-item-user item))
+        (romacs-agent--dequeue session item t)
+        (if (consp (cadr kept))
+            (signal (caadr kept) (cdadr kept))
+          (error "%s" (cadr kept)))))
     (if (romacs-agent--folding-p session)
         (progn
           ;; Dropped with the fold, should its records not be read.

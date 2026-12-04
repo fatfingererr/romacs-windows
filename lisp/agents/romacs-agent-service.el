@@ -159,8 +159,7 @@ user's alone, replacing only a stale socket of this user's."
         romacs-agent-service--list nil romacs-agent-service--dirty nil
         romacs-agent-service--whole-at 0 romacs-agent-service--idle-timer nil
         romacs-agent-service--commands-root nil)
-  (clrhash romacs-agent-service--units)
-  (romacs-agent-store--release-owner))
+  (clrhash romacs-agent-service--units))
 
 ;;; Connections
 
@@ -975,22 +974,41 @@ Drops expired entries older than BEFORE and caps at
   (puthash key (romacs-agent-service--command-json-entry key digest outcome at)
            romacs-agent-service--commands-json))
 
-(defun romacs-agent-service--legacy-commands (before)
+(defun romacs-agent-service--commands-read-file (file before)
+  "Ingest unexpired entries (at >= BEFORE) from JSON FILE into memory."
+  (let ((raw (romacs-agent--read-json file)))
+    (when (hash-table-p raw)
+      (maphash (lambda (key entry)
+                 (when (hash-table-p entry)
+                   (let ((digest (gethash "digest" entry))
+                         (outcome (gethash "outcome" entry))
+                         (at (gethash "at" entry)))
+                     (when (and (stringp digest) (stringp outcome) (numberp at) (>= at before))
+                       (romacs-agent-service--commands-ingest key digest outcome at)))))
+               raw))))
+
+(defun romacs-agent-service--legacy-commands (file before)
   "Load unexpired rows from legacy SQLite `commands' table (leaving it untouched).
-When this process owns `STATE-ROOT/owner.lock', persist them once."
-  (let ((loaded nil))
-    (pcase-dolist (`(,key ,digest ,outcome ,at)
-                   (ignore-errors (romacs-agent-store--legacy-rows
-                                   "commands" "select key, digest, outcome, at from commands where at >= ?"
-                                   (list before))))
-      (when (and (stringp key) (stringp digest) (stringp outcome) (numberp at))
-        (romacs-agent-service--commands-ingest key digest outcome at)
-        (setq loaded t)))
-    (when (and loaded (romacs-agent-store--ensure-owner))
-      (romacs-agent-service--commands-flush before))))
+Acquires ownership first, re-checks FILE under ownership, and signals on a
+legacy DB read error so the table remains unloaded and migration retries later."
+  (when (file-attributes (romacs-agent-store--file))
+    (let ((owned (romacs-agent-store--ensure-owner)))
+      (if (file-exists-p file)
+          (romacs-agent-service--commands-read-file file before)
+        (let ((loaded nil))
+          (pcase-dolist (`(,key ,digest ,outcome ,at)
+                         (romacs-agent-store--legacy-rows
+                          "commands" "select key, digest, outcome, at from commands where at >= ?"
+                          (list before)))
+            (when (and (stringp key) (stringp digest) (stringp outcome) (numberp at))
+              (romacs-agent-service--commands-ingest key digest outcome at)
+              (setq loaded t)))
+          (when (and loaded owned)
+            (romacs-agent-service--commands-flush before)))))))
 
 (defun romacs-agent-service--commands-load ()
-  "Load `service-commands.json' (or legacy SQLite `commands') into memory once."
+  "Load `service-commands.json' (or legacy SQLite `commands') into memory once.
+On read error, leaves the table unloaded so admission is refused and retried."
   (let ((root (romacs-agent--state-root)))
     (unless (and (equal (car-safe romacs-agent-service--commands-root) root)
                  (eq (cdr-safe romacs-agent-service--commands-root) romacs-agent-service--commands)
@@ -1000,17 +1018,8 @@ When this process owns `STATE-ROOT/owner.lock', persist them once."
       (let ((before (- (float-time) romacs-agent-service--command-life))
             (file (romacs-agent-service--commands-file)))
         (if (file-exists-p file)
-            (let ((raw (romacs-agent--read-json file)))
-              (when (hash-table-p raw)
-                (maphash (lambda (key entry)
-                           (when (hash-table-p entry)
-                             (let ((digest (gethash "digest" entry))
-                                   (outcome (gethash "outcome" entry))
-                                   (at (gethash "at" entry)))
-                               (when (and (stringp digest) (stringp outcome) (numberp at) (>= at before))
-                                 (romacs-agent-service--commands-ingest key digest outcome at)))))
-                         raw)))
-          (romacs-agent-service--legacy-commands before)))
+            (romacs-agent-service--commands-read-file file before)
+          (romacs-agent-service--legacy-commands file before)))
       (setq romacs-agent-service--commands-root (cons root romacs-agent-service--commands)
             romacs-agent-service--commands-empty (zerop (hash-table-count romacs-agent-service--commands))))))
 
@@ -1094,27 +1103,32 @@ result's table: a repeat after the service stops gets that.")
 (defun romacs-agent-service--command-admit (key digests effect respond)
   "Keep one admission by KEY before running EFFECT, then call RESPOND.
 DIGESTS includes the legacy digest for rows written by an older service."
-  (romacs-agent-service--commands-load)
-  (let* ((digest (car digests))
-         (at (float-time))
-         (before (- at romacs-agent-service--command-life))
-         (existing (gethash key romacs-agent-service--commands))
-         (entry (list digest at 'waiting respond))
-         (finish (lambda (result &optional kept-at outcome)
-                   (romacs-agent-service--command-finish key entry result kept-at outcome))))
-    (cond
-     ((and existing (>= (cadr existing) before) (not (eq (car-safe (cddr existing)) 'waiting)))
-      (if (member (car existing) digests)
-          (funcall respond (romacs-agent-service--kept-result (cddr existing)))
-        (funcall respond '(error -32015 "cid-conflict" "This cid named another command"))))
-     (t
-      (puthash key entry romacs-agent-service--commands)
-      (puthash key (romacs-agent-service--command-json-entry key digest "{\"state\":\"unknown\"}" at)
-               romacs-agent-service--commands-json)
-      (if (equal (romacs-agent-service--commands-flush before) '(ok t))
-          (romacs-agent-service--command-run key digest effect finish)
-        (remhash key romacs-agent-service--commands-json)
-        (funcall finish '(error -32603 "internal" "The command was not kept: not run")))))))
+  (condition-case err
+      (progn
+        (romacs-agent-service--commands-load)
+        (let* ((digest (car digests))
+               (at (float-time))
+               (before (- at romacs-agent-service--command-life))
+               (existing (gethash key romacs-agent-service--commands))
+               (entry (list digest at 'waiting respond))
+               (finish (lambda (result &optional kept-at outcome)
+                         (romacs-agent-service--command-finish key entry result kept-at outcome))))
+          (cond
+           ((and existing (>= (cadr existing) before) (not (eq (car-safe (cddr existing)) 'waiting)))
+            (if (member (car existing) digests)
+                (funcall respond (romacs-agent-service--kept-result (cddr existing)))
+              (funcall respond '(error -32015 "cid-conflict" "This cid named another command"))))
+           (t
+            (puthash key entry romacs-agent-service--commands)
+            (puthash key (romacs-agent-service--command-json-entry key digest "{\"state\":\"unknown\"}" at)
+                     romacs-agent-service--commands-json)
+            (if (equal (romacs-agent-service--commands-flush before) '(ok t))
+                (romacs-agent-service--command-run key digest effect finish)
+              (remhash key romacs-agent-service--commands-json)
+              (funcall finish '(error -32603 "internal" "The command was not kept: not run")))))))
+    (error
+     (funcall respond (list 'error -32603 "internal"
+                            (format "The command ledger could not be read: %s" (error-message-string err)))))))
 
 (defun romacs-agent-service--peer-key (peer)
   "Who PEER is, as its commands and drafts are kept: its login and its
@@ -1132,8 +1146,15 @@ after admission is kept, even if the service lost the original result."
     (unless (stringp cid) (romacs-agent-service--fail -32602 "bad-params" "A command carries its cid"))
     (let* ((key (concat (romacs-agent-service--peer-key peer) " " cid))
            (digests (romacs-agent-service--command-digests method params))
-           (kept (romacs-agent-service--kept key)))
+           (load-err nil)
+           (kept (condition-case err (romacs-agent-service--kept key)
+                   (error (setq load-err err) nil))))
       (cond
+       (load-err
+        (lambda (respond)
+          (funcall respond (list 'error -32603 "internal"
+                                 (format "The command ledger could not be read: %s"
+                                         (error-message-string load-err))))))
        ((and kept (not (member (car kept) digests)))
         (romacs-agent-service--fail -32015 "cid-conflict" "This cid named another command"))
        ((and kept (eq (car-safe (cddr kept)) 'waiting))
@@ -1171,11 +1192,11 @@ life: served from the authoritative in-memory table (loaded once)."
 (defun romacs-agent-service--commands-prune ()
   "Let go of the commands past their life, and of all but the newest
 `romacs-agent-service--command-most': at idle, never per command."
-  (romacs-agent-service--commands-load)
-  (let ((before (- (float-time) romacs-agent-service--command-life))
-        (count (hash-table-count romacs-agent-service--commands)))
-    (when (and (> count 0) (romacs-agent-store--ensure-owner))
-      (romacs-agent-service--commands-flush before))))
+  (when (ignore-errors (romacs-agent-service--commands-load) t)
+    (let ((before (- (float-time) romacs-agent-service--command-life))
+          (count (hash-table-count romacs-agent-service--commands)))
+      (when (and (> count 0) (romacs-agent-store--ensure-owner))
+        (romacs-agent-service--commands-flush before)))))
 
 (defun romacs-agent-service--live-session (params)
   "The session PARAMS name by id, loaded to act on: unknown-session when
