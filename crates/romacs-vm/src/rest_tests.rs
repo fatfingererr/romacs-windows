@@ -3,21 +3,10 @@
 use super::*;
 
 #[test]
-fn direct_tier_reads_current_buffer_local_value() {
+fn a_short_call_reads_the_current_buffer_local_value() {
     let mut vm = Vm::new();
     vm.eval_source_raw("(defvar dz 1) (set-buffer (get-buffer-create \"direct-local\")) (make-local-variable 'dz) (setq dz 5)").unwrap();
-    let before = vm.source_cache_stats().direct;
-    let answer = vm.eval_source_raw("(+ dz 0)").unwrap();
-    assert_eq!(
-        answer,
-        Value::integer(5).unwrap(),
-        "direct tier must read the current buffer-local binding"
-    );
-    assert_eq!(
-        vm.source_cache_stats().direct,
-        before + 1,
-        "fixture must exercise the direct tier"
-    );
+    assert_eq!(vm.eval_source_raw("(+ dz 0)").unwrap(), Value::integer(5).unwrap());
 }
 
 #[test]

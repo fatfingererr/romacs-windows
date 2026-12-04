@@ -4,9 +4,7 @@ use sha2::{Digest, Sha256};
 mod prepared;
 #[cfg(test)]
 mod cache_tests;
-mod tier;
 pub use prepared::PreparedHandle;
-pub use tier::DIRECT_NODE_LIMIT;
 const COMPILER: &str = concat!("vm2-source-ir-3:", env!("VM2_COMPILER_ID"));
 #[derive(Clone, Copy, Default, Debug, romacs_snapshot::Snapshot)]
 pub struct SourceCacheStats {
@@ -14,7 +12,6 @@ pub struct SourceCacheStats {
     pub compilations: u64,
     pub invalidations: u64,
     pub disk_hits: u64,
-    pub direct: u64,
     /// `(lambda ...)' lists called as functions compiled (`lambda_list_closure').
     pub lambda_compiles: u64,
 }
@@ -101,7 +98,6 @@ impl Vm {
                     s.compilations,
                     s.invalidations,
                     s.disk_hits,
-                    s.direct,
                     self.source_cache.entries.len() as u64,
                 ];
                 let values = values

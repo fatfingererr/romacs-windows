@@ -168,7 +168,6 @@ struct Marked {
     own: gc_mark::Worker,
     doomed: Vec<Value>,
     code_marks: Vec<bool>,
-    census: Census,
     /// The payload (`data::payload_bytes`) of everything it marked.
     payload: usize,
     state: MarkState,
@@ -306,9 +305,9 @@ pub(crate) struct Allocation {
     pub(crate) since: u64,
 }
 
-/// What the last mark found in the objects table: `garbage-collect's
-/// statistics and the pacing's traced slots, counted once per entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+/// What the objects table holds live, by `garbage-collect's statistics'
+/// kinds: counted by a walk when they are asked for (`Vm::live_census`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Census {
     pub(crate) strings: usize,
     pub(crate) string_bytes: usize,
@@ -412,7 +411,7 @@ pub(crate) fn shares_storage(object: &data::Object) -> bool {
 /// whichever buffer was written through is dirty, and each reads the
 /// text's record of its writes then (`AnnotatedBuffer::visit_values_but`).
 pub(crate) fn shares_nodes(object: &data::Object) -> bool {
-    matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_) | data::Object::MapKeymapCursor(_))
+    matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_))
 }
 /// Values an idle collection marks between its looks for a key press
 /// (`Vm::collect_marked'): well under a millisecond of marking in memory,
@@ -861,7 +860,7 @@ impl Vm {
         };
         let proportional = percentage.map_or(0.0, |p| {
             // A cons, the unit, traces two slots.
-            let live = self.gc_retained + self.gc_code + self.gc_retained_slots / 2;
+            let live = self.gc_retained + self.gc_code + self.gc_marked_payload / CONS_BYTES as usize;
             deferral(p) * live as f64
         });
         (allocated, threshold.max(proportional))
@@ -940,7 +939,6 @@ impl Vm {
         self.payload_settled = 0;
         self.allocation.collected_at = self.allocation.allocated;
         self.settle_poll();
-        self.gc_retained_slots = self.gc_census.vector_slots;
         if self.job_budget.is_some() { self.measure_retained_payload(); }
     }
     /// A forced stress collection is due at this Lisp entry.
@@ -949,11 +947,21 @@ impl Vm {
         self.gc_stress.shift |= due;
         due
     }
+    /// The live objects by kind, counted by a walk of the objects table:
+    /// the image's permanent entries as they are, each other one a
+    /// collection left. Right after a full, what its mark reached.
+    pub(crate) fn live_census(&self) -> Census {
+        let mut census = Census::default();
+        for object in self.objects.iter() { census.add(&gc_mark::census_of(object)); }
+        census
+    }
     /// Snapshot before constructing the result, just as GNU snapshots gcstat.
     /// Object arenas share spare storage: no typed free string/float/buffer pools.
+    /// Text properties are runs in the text's store, no interval objects, so
+    /// GNU's `intervals' row, which memory-report reads, counts none.
     pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
-        let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.gc_census;
-        let rows: [(&str, usize, usize, Option<usize>); 8] = [
+        let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.live_census();
+        let rows: [(&str, usize, usize, Option<usize>); 9] = [
             ("conses", size_of::<(Value, Value)>(), self.conses.live(), Some(self.conses.capacity() - self.conses.live())),
             ("symbols", size_of::<Slot>(), self.slots.len() - self.obarray_free_slots.len(), Some(self.obarray_free_slots.len())),
             ("strings", size_of::<data::Object>() + size_of::<data::LispString>(), strings, Some(0)),
@@ -961,6 +969,7 @@ impl Vm {
             ("vectors", size_of::<data::Object>(), vectors, None),
             ("vector-slots", size_of::<Value>(), vector_slots, Some(vector_free)),
             ("floats", size_of::<data::Object>(), floats, Some(0)),
+            ("intervals", 0, 0, Some(0)),
             ("buffers", size_of::<data::Object>(), buffers, None),
         ];
         let mut result = Value::NIL;
@@ -1129,7 +1138,7 @@ impl Vm {
     pub fn heap_stats(&self) -> HeapStats {
         fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
             match o {
-                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
+                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Backing(_) | data::Object::Free => 0,
                 data::Object::Bignum(n) => size_of::<num_bigint::BigInt>() + n.bits().div_ceil(64) as usize * size_of::<u64>(),
                 data::Object::Window(w) => w.storage_bytes(),
                 data::Object::Frame(f) => f.storage_bytes(),
@@ -1148,7 +1157,6 @@ impl Vm {
                 data::Object::Vector(v) | data::Object::Record(v) => (if capacity { v.capacity() } else { v.len() }) * size_of::<Value>(),
                 data::Object::CharTable(t) => t.storage_bytes_seen(capacity, native_nodes),
                 data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, capacity, native_nodes),
-                data::Object::MapKeymapCursor(c) => c.storage_bytes(capacity, native_nodes),
                 data::Object::Buffer(t) => size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(capacity),
                 data::Object::SyntaxTable(t) => size_of_val(t) + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>(),
                 data::Object::HashTable(t) => t.storage_bytes(capacity),
@@ -1316,11 +1324,11 @@ impl Vm {
             + self.objects.live() * std::mem::size_of::<data::Object>()
     }
     /// The live heap's size just after a collection, without a walk: the
-    /// tables, and the strings and vectors the mark counted. It leaves out what
-    /// only `heap_stats`, which walks, sees: buffers' text, hash tables, windows
-    /// and the rest; and frozen regions.
+    /// tables, and the payload the last full's mark summed. It leaves out what
+    /// only `heap_stats`, which walks, sees: buffers' text, windows and the
+    /// rest; the untraced image's payload; and frozen regions.
     fn live_bytes_estimate(&self) -> usize {
-        self.table_bytes() + self.gc_census.string_bytes + self.gc_census.vector_slots * std::mem::size_of::<Value>()
+        self.table_bytes() + self.gc_marked_payload
     }
     /// The running command's name, or the last one's in the command loop's
     /// tail (`romacs--command-loop-top' has cleared the running one).
@@ -1462,12 +1470,12 @@ impl Vm {
         if self.gc_stress.verify {
             self.check_reachable(roots, &marked.code_marks, &marked.state.region_marks, &marked.state.obarray_symbols_live.reached);
         }
-        let Marked { marking, own, doomed, code_marks, census, payload: _, state } = marked;
+        let Marked { marking, own, doomed, code_marks, payload, state } = marked;
         let MarkState { mut native_nodes, nodes_since: _, whole: _, weak_tables, weak_kept: _, live_obarrays, obarray_symbols_live, region_marks, untraced_lists, undo_owners: _, undo: _, undo_strong: _, #[cfg(test)] weak_visits: _, #[cfg(test)] holders_read: _, #[cfg(test)] last_mark } = state;
         #[cfg(test)]
         { self.gc_stress.last_mark = last_mark; }
         lap.lap(&mut self.gc_times, Phase::Mark);
-        self.gc_census = census;
+        self.gc_marked_payload = payload;
         self.settle_cell_pairs();
         self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
         self.doom(&doomed);
@@ -1620,7 +1628,7 @@ impl Vm {
                     data::Object::Frame(f) => f.visit_values(&mut |v| rewrite(v)),
                     data::Object::Terminal(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Sqlite(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
+                    data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
                     data::Object::Treesit(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::Finalizer(function) => rewrite(function),
                     data::Object::Process(p) => p.visit_values(&mut |v| rewrite(v)),
@@ -1632,7 +1640,6 @@ impl Vm {
                     data::Object::Obarray(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::CharTable(t) => t.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::String(_)
                     | data::Object::RawString(_)
                     | data::Object::Float(_)
@@ -1642,6 +1649,9 @@ impl Vm {
                     | data::Object::SyntaxTable(_) => {}
                 }
         });
+        // With the tables' nodes forwarded above, so a subtree a cursor shares
+        // with its table moves once.
+        self.map_cursors.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v));
         // Reclaim dead store handles after dead buffers/strings are dropped above,
         // then forward only live pool values.
         self.store_pool.reclaim_dead(); self.store_pool.rewrite(&mut rewrite);
@@ -1983,14 +1993,14 @@ impl Vm {
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
         // A minor's old include the image; any other mark reads of the image
-        // only what may name what is not of it, and counts the rest.
-        let image = (minor_changed.is_none()).then(|| self.image_roots(&mut pending, &mut code_pending, &mut code_marks));
+        // only what may name what is not of it.
+        if minor_changed.is_none() { self.image_roots(&mut pending, &mut code_pending, &mut code_marks); }
         lap.lap(&mut self.gc_times, Phase::Roots);
         let untraced_lists = self.lambda_lists.keys().copied().collect();
         let undo_strong = keep_weak || matches!(r#for, MarkFor::Minor);
         let mut state = MarkState { region_marks: vec![false; self.regions.len()], untraced_lists, nodes_since: self.allocation.since, whole: true, undo_strong, ..MarkState::default() };
         state.region_marks[0] = true;
-        if minor_changed.is_some() { self.minor_keeps(&mut state); }
+        self.state_roots(minor_changed.is_some(), &mut state, &mut pending);
         // GNU dooms finalizers once, after the roots and before the weak
         // tables' contents are marked.
         let mut finalizers_doomed = false;
@@ -2047,15 +2057,9 @@ impl Vm {
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if !finished { return None; }
-        let mut census = marking.census(&own);
-        // What it did not read of the image, the permanent objects, it counts
-        // as they are: as the restore found them.
-        if image == Some(true) {
-            census.add(&self.world_image.census);
-        }
         let code_marks = code_marks.into_iter().map(|mark| mark.into_inner()).collect();
         let payload = marking.marked_payload(&own);
-        Some(Marked { marking, own, doomed, code_marks, census, payload, state })
+        Some(Marked { marking, own, doomed, code_marks, payload, state })
     }
     /// The functions a mark starts from: a minor's, those changed since the
     /// last collection (MINOR_CHANGED), and no other; any other mark's, the
@@ -2155,6 +2159,14 @@ impl Vm {
     /// A minor reclaims no region and no symbol: to its weak rounds every
     /// one is live, as each is to what it drops afterwards. Of char tables
     /// it reads the nodes written since the last collection.
+    /// The roots read into the mark's own state: a minor's keeps, then the
+    /// traversals' cursors, of whose char tables a minor reads the nodes
+    /// written since the last collection, as an object's.
+    fn state_roots(&mut self, minor: bool, state: &mut MarkState, pending: &mut Vec<Value>) {
+        if minor { self.minor_keeps(state); }
+        let since = if state.whole { 0 } else { state.nodes_since };
+        self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
+    }
     fn minor_keeps(&self, state: &mut MarkState) {
         state.whole = false;
         // The regions attached since the last collection are the young ones,
@@ -2202,7 +2214,7 @@ impl Vm {
         }
         assert_eq!(threads.state.undo.edits, alone.state.undo.edits, "threads and one thread decided different undo edits");
         assert_eq!(threads.code_marks, alone.code_marks, "threads and one thread reached different code");
-        assert_eq!(threads.census, alone.census, "threads and one thread counted different objects");
+        assert_eq!(threads.payload, alone.payload, "threads and one thread summed different payloads");
         assert_eq!(threads.doomed, alone.doomed, "threads and one thread doomed different finalizers");
         assert_eq!(threads.state.obarray_symbols_live, alone.state.obarray_symbols_live, "threads and one thread kept different symbols");
         assert_eq!(threads.state.region_marks, alone.state.region_marks, "threads and one thread kept different regions");
@@ -2260,7 +2272,6 @@ impl Vm {
             data::Object::Process(p) => p.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::CharTable(t) => t.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::MapKeymapCursor(c) => c.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Buffer(t) => self.mark_serial_buffer(i, t, in_obarray, pending, state),
             data::Object::ByteBuffer(t) => self.mark_serial_byte_buffer(i, t, in_obarray, pending, state),
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
@@ -2395,11 +2406,11 @@ mod tests {
             vm.eval_source_raw("(fset 'cache-caller #'(lambda () (cache-callee)))").unwrap();
             vm.eval_source_raw("(cache-caller)").unwrap();
             vm.collect(&mut []);
-            let slots = vm.gc_census.vector_slots;
+            let slots = vm.live_census().vector_slots;
             assert!(slots >= 5000, "the callee holds its vector");
             vm.eval_source_raw("(fset 'cache-callee #'(lambda () nil))").unwrap();
             vm.collect(&mut []);
-            assert!(vm.gc_census.vector_slots + 5000 <= slots, "the old callee's vector died (moving: {moving})");
+            assert!(vm.live_census().vector_slots + 5000 <= slots, "the old callee's vector died (moving: {moving})");
             assert_eq!(vm.eval_source_raw("(cache-caller)").unwrap(), Value::NIL, "and the site calls the new one");
         }
     }
@@ -3180,7 +3191,7 @@ mod tests {
         assert_eq!(actual["vectors"][1], 1, "GC_REAL_VECTORS");
         assert_eq!(actual["vector-slots"][1], 7, "GC_REAL_VECTOR_SLOTS");
         assert_eq!(actual["floats"][1], 1, "GC_REAL_FLOATS");
-        assert!(!actual.contains_key("intervals"), "GC_NO_FABRICATED_INTERVAL_POOL");
+        assert_eq!(actual["intervals"], [0, 0, 0], "GC_NO_FABRICATED_INTERVALS");
     }
 
     #[test]

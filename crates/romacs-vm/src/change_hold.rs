@@ -1,13 +1,15 @@
-//! What an edit holds across the change hooks it calls, kept as entries of
+//! What a primitive holds across the Lisp it calls, kept as entries of
 //! the binding stack so that every exit from their activation releases them:
+//! a traversal's cursor (`Vm::map_cursors`), and for an edit
 //! a position, as GNU's preserve and start/end markers (insdel.c
 //! PRESERVE_VALUE, PRESERVE_START_END), a hook variable to reset should
 //! a hook escape (reset_var_on_error), and the current buffer, with its
 //! point or alone (record_unwind_protect_excursion,
 //! record_unwind_current_buffer). Each is a binding of HOLD, an internal
 //! variable no Lisp reads: its saved value is the payload (a position's
-//! anchor in a fixnum, the hook's symbol, nil once disarmed, an excursion's
-//! marker or the buffer) and its owner the position's buffer. A primitive's
+//! anchor or a cursor's index in a fixnum, the hook's symbol, nil once
+//! disarmed, an excursion's marker or the buffer) and its owner the
+//! position's buffer, or t for a cursor. A primitive's
 //! body pushes them as it asks for a Lisp call (`Vm::bind_for_step`), and the activation that
 //! call opens unbinds them on return and on escape (`unbind_one`).
 use crate::*;
@@ -83,6 +85,12 @@ impl Vm {
         self.push_hold(buffer, Value::NIL);
     }
 
+    /// Hold the traversal cursor fixnum INDEX names for the next
+    /// `Step::Call`'s activation: its return or escape closes the cursor.
+    pub(crate) fn hold_cursor(&mut self, index: Value) {
+        self.push_hold(index, Value::TRUE);
+    }
+
     /// The anchors of the positions held in BUFFERS, by object index.
     pub(crate) fn held_anchors(&self, buffers: &[usize]) -> Vec<AnchorId> {
         let hold = self.known_captured(crate::known::Known::ChangeHold);
@@ -126,6 +134,10 @@ impl Vm {
     pub(crate) fn release_hold(&mut self, payload: Value, owner: Value) -> Result<()> {
         // Unbinding runs in an escape too, where it must not fail: a killed
         // buffer's excursion or current buffer is let go.
+        if owner == Value::TRUE {
+            if let Some(index) = payload.integer_value() { self.map_cursors.close(index as usize); }
+            return Ok(());
+        }
         match self.object_if(payload) {
             Some(Object::Marker(m)) => {
                 if self.live_buffer_value(m.buffer) { self.restore_excursion_data(payload)?; }

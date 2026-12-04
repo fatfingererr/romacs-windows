@@ -45,7 +45,6 @@ known! {
     Sqlite = "sqlite",
     Process = "process",
     Finalizer = "finalizer",
-    Thread = "thread",
     Backing = "frozen-backing",
     TreesitParser = "treesit-parser",
     TreesitNode = "treesit-node",
@@ -534,6 +533,10 @@ known! {
     ChangeMajorModeHook = "change-major-mode-hook",
     // Where escapes deferred to a reach wait (`Vm::defer_escape`).
     DeferredEscapes = "romacs--deferred-escapes",
+    // JSON's default null and false objects (prim/leaf/json.rs), resolved as
+    // the VM starts, so an `unintern' leaves them the original symbols.
+    KeyNull = ":null",
+    KeyFalse = ":false",
 }
 
 impl Known {

@@ -29,9 +29,8 @@ pub(crate) enum Slot {
     Decoder,
     Stderrproc,
     TtyName,
-    Thread,
 }
-pub(crate) const SLOTS: usize = Slot::Thread as usize + 1;
+pub(crate) const SLOTS: usize = Slot::TtyName as usize + 1;
 
 /// The hidden variable that holds GNU's `Vprocess_alist`: (NAME . PROCESS)
 /// for every process `process-list` names.

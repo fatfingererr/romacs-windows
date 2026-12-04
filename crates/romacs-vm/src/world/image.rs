@@ -53,11 +53,13 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 39] = [
+        let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
+            // Each cursor is held by a binding, so none is open at rest.
+            ("map_cursors", self.map_cursors.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
             ("entries", self.mutator.entries == 0),
             ("external_roots", self.mutator.external_roots.is_empty()),
@@ -192,8 +194,6 @@ impl Vm {
     /// The process's own state, rebuilt after a restore of either kind.
     fn process_reinit(&mut self) {
         self.random = crate::random::Random::from_entropy();
-        self.mktime_offset = 0;
-        self.tz_rule_dstoff = 0;
         self.doc_file = None;
         self.rooted = crate::handle::RootSet::default();
         self.gc_stress.rearm();

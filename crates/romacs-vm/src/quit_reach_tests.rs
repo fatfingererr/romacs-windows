@@ -852,7 +852,7 @@ fn a_quit_scope_ends_at_lisp_entry() {
 /// quit waits in `propagated_escape` behind `quit::ESCAPED` for the engine
 /// to raise, so a `throw-on-input` throw would cross it whole. Under
 /// `inhibit-quit` each runs to its end; so does each without the scope, as
-/// the source cache's direct tier, which has no escape channel, calls it.
+/// a native caller with no escape channel calls it.
 #[test]
 fn kernels_the_engine_runs_quit_per_chunk() {
     use crate::Primitive::{Append, DeepEqual, Format, Max, Min};
@@ -1129,8 +1129,8 @@ fn values_of(vm: &mut Vm, form: &str) -> Vec<Value> {
 }
 
 /// P called on ARGS through the engine's call target for it when ENGINE,
-/// else through `Vm::primitive`, which grants no scope, as the source
-/// cache's direct tier calls it.
+/// else through `Vm::primitive`, which grants no scope, as a native caller
+/// calls it.
 fn call_kernel(vm: &mut Vm, p: crate::Primitive, args: &[Value], engine: bool) -> crate::Result<Value> {
     vm.with_kernel_stack(args, |vm, n| {
         if engine { crate::threaded::primitive_target(p)(vm, p, 0, n) } else { vm.primitive(p, 0, n) }

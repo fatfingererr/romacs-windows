@@ -20,9 +20,7 @@ mod reclamation_tests {
         assert_eq!(vm.eval_source_raw("(let ((redirect-global 19)) redirect-global)").unwrap(), Value::integer(19).unwrap());
         assert_eq!(vm.eval_source_raw("redirect-global").unwrap(), Value::integer(17).unwrap());
         vm.eval_source_raw("(set-buffer (get-buffer-create \"redirect-A\")) (make-local-variable 'redirect-local) (setq redirect-local 5) (make-variable-buffer-local 'redirect-auto) (setq redirect-auto 6)").unwrap();
-        let direct = vm.source_cache_stats().direct;
-        assert_eq!(vm.eval_source_raw("(+ redirect-local 0)").unwrap(), Value::integer(5).unwrap(), "direct localized read");
-        assert_eq!(vm.source_cache_stats().direct, direct + 1);
+        assert_eq!(vm.eval_source_raw("(+ redirect-local 0)").unwrap(), Value::integer(5).unwrap(), "localized read");
         assert_eq!(vm.eval_source_raw("(let ((redirect-local 9)) redirect-local)").unwrap(), Value::integer(9).unwrap());
         assert_eq!(vm.eval_source_raw("redirect-local").unwrap(), Value::integer(5).unwrap());
         vm.eval_source_raw("(set-buffer (get-buffer-create \"redirect-B\"))").unwrap();

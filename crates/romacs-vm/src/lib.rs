@@ -264,7 +264,7 @@ mod eval_data;
 mod eval_buffer;
 mod source_cache;
 mod macroexpand;
-pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
+pub use source_cache::{PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
@@ -1458,10 +1458,6 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// The original `:null` and `:false` symbols, even after `unintern`.
-    // Their initial-obarray slots are never reclaimed.
-    // GC_CLASS(Free)
-    json_defaults: [Value; 2],
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
@@ -1721,9 +1717,6 @@ pub struct Vm {
     /// Where the last collection's time went (`romacs--gc-phases').
     // GC_CLASS(Free)
     gc_times: gc::GcTimes,
-    /// What the last mark counted (`garbage-collect's statistics).
-    // GC_CLASS(Free)
-    gc_census: gc::Census,
     /// The restored world image, as `make_image_permanent` found it.
     // The restored image's symbols of obarrays of their own, by slot: roots of
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
@@ -1744,11 +1737,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     payload_settled: usize,
-    /// Vector and record slots the last collection kept, which it traced:
+    /// The payload (`data::payload_bytes`) the last full's mark traced:
     /// with `gc_retained', the live heap the proportional rule paces by, so
-    /// a big kept vector spaces out the collections that trace it.
+    /// a big kept vector or string spaces out the collections that trace it.
     // GC_CLASS(Free)
-    gc_retained_slots: usize,
+    gc_marked_payload: usize,
     /// Compiled code units (IR ops, lowered instructions) the last
     /// collection traced: with `gc_retained', what a collection traverses.
     // GC_CLASS(Free)
@@ -1831,16 +1824,18 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     tracking: Option<Box<world::Tracking>>,
-    /// glibc's localtime_offset: the last mktime result's difference from
-    /// its local time, where the next encode-time starts its search.
-    // GC_CLASS(Free)
-    mktime_offset: i64,
-    /// glibc's rule_dstoff, which __tzfile_default lends a rule-less TZ.
-    // GC_CLASS(Free)
-    tz_rule_dstoff: i64,
+    /// The keymap and char-table traversals under way (`map_keymap::Cursors`).
+    // GC_CLASS(Root)
+    map_cursors: map_keymap::Cursors,
     /// The local time zone set-time-zone-rule installed.
     // GC_CLASS(Free)
     local_zone: LocalZone,
+    /// The zone rule last read, by the TZ rule it was read for (None:
+    /// /etc/localtime, with that file's mtime and inode): another TZ or a
+    /// changed file misses it, set-time-zone-rule drops it.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    zone_cache: Option<(Option<String>, Option<(i64, i64, u64)>, std::sync::Arc<prim::prims::time::ZoneRule>)>,
     /// keyboard.c recent_keys: the last input events and the commands they
     /// ran, as names (the heap may compact under the command loop).
     // GC_CLASS(Free)
@@ -1946,7 +1941,6 @@ impl Vm {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
-            json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             known_slots: [usize::MAX; known::KNOWN_COUNT],
             print_number_index: 0,
@@ -2011,12 +2005,11 @@ impl Vm {
             reads: command_loop::Reads::default(),
             gc_stats: HeapStats::default(),
             gc_times: Default::default(),
-            gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),
             collection_log: gc::CollectionLog::default(),
             gc_retained: 0,
             gc_payload_bytes: 0,
-            gc_retained_slots: 0,
+            gc_marked_payload: 0,
             gc_code: 0,
             gc_floor: None,
             job_budget: None,
@@ -2042,9 +2035,9 @@ impl Vm {
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
-            mktime_offset: 0,
-            tz_rule_dstoff: 0,
+            map_cursors: Default::default(),
             local_zone: LocalZone::Process,
+            zone_cache: None,
             recent_keys: std::collections::VecDeque::new(),
             lossage_limit: RECENT_KEYS,
             conses: Default::default(),
@@ -2164,12 +2157,10 @@ impl Vm {
         for name in forwarded::Forwarded::names() {
             vm.declare_special_name(name);
         }
-        vm.json_defaults = [":null", ":false"].map(|name| {
-            let slot = vm.slot(name);
-            let symbol = Value::reference(slot + 1, 7);
-            vm.set_var(slot, symbol);
-            symbol
-        });
+        for k in [known::Known::KeyNull, known::Known::KeyFalse] {
+            let slot = vm.known_slot(k);
+            vm.set_var(slot, Value::reference(slot + 1, 7));
+        }
         vm.finish_initialization()
     }
 
@@ -3659,7 +3650,6 @@ impl Vm {
                         data::Object::CharTable(_) => char_table::CharTable::LEN,
                         data::Object::Bytes(v) => v.len(),
                         data::Object::SubCharTable(_)
-                        | data::Object::MapKeymapCursor(_)
                         | data::Object::Float(_)
                         | data::Object::Bignum(_)
                         | data::Object::Buffer(_)
@@ -3676,7 +3666,6 @@ impl Vm {
                         | data::Object::Sqlite(_)
                         | data::Object::Treesit(_)
                         | data::Object::Finalizer(_)
-                        | data::Object::Thread
                         | data::Object::Backing(_)
                         | data::Object::FileChunks(_)
                         | data::Object::Process(_)
@@ -3725,7 +3714,6 @@ impl Vm {
                 data::Object::Treesit(t) => Ok(crate::treesit::describe(self, t)),
                 // print.c PVEC_FINALIZER.
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
-                data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
                 data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
@@ -3735,7 +3723,6 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok("#<syntax-table>".into()),
                 data::Object::CharTable(_) => Ok("#<char-table>".into()),
                 data::Object::SubCharTable(_) => Ok("#<sub-char-table>".into()),
-                data::Object::MapKeymapCursor(_) => Err("private traversal cursor".into()),
                 data::Object::HashTable(t) => self.display_table(t, depth),
                 data::Object::Obarray(t) => Ok(format!("#<obarray n={}>", self.obarray_count(t))),
                 data::Object::Free => Err("invalid object reference".into()),

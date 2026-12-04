@@ -318,7 +318,6 @@ mod leaf {
         Sqlite,
         Process,
         Finalizer,
-        Thread,
         Backing,
         TreesitParser,
         TreesitNode,
@@ -352,7 +351,6 @@ mod leaf {
                 Kind::Sqlite => T::Sqlite,
                 Kind::Process => T::Process,
                 Kind::Finalizer => T::Finalizer,
-                Kind::Thread => T::Thread,
                 Kind::Backing => T::Backing,
                 Kind::TreesitParser => T::TreesitParser,
                 Kind::TreesitNode => T::TreesitNode,
@@ -498,7 +496,6 @@ mod leaf {
             self.vm.doc_file = Some((path.to_path_buf(), modified, file.clone()));
             Some(file)
         }
-        pub(crate) fn mktime_offset(&self) -> i64 { self.vm.mktime_offset }
         pub(crate) fn idle_since(&self) -> Option<std::time::Instant> { self.vm.idle_since }
         pub(crate) fn redisplay_since_mark(&self) -> Option<Option<u64>> { self.vm.redisplay_since_mark }
         pub(crate) fn set_redisplay_since_mark(&mut self, mark: Option<Option<u64>>) { self.vm.redisplay_since_mark = mark; }
@@ -506,16 +503,24 @@ mod leaf {
             self.vm.idle_since = since;
             crate::compiled_lisp::note_idle(since);
         }
-        pub(crate) fn set_mktime_offset(&mut self, offset: i64) { self.vm.mktime_offset = offset; }
-        pub(crate) fn tz_rule_dstoff(&self) -> i64 { self.vm.tz_rule_dstoff }
-        pub(crate) fn set_tz_rule_dstoff(&mut self, offset: i64) { self.vm.tz_rule_dstoff = offset; }
         pub(crate) fn local_zone(&self) -> crate::LocalZone { self.vm.local_zone.clone() }
         pub(crate) fn recent_keys(&mut self, include_commands: bool) -> Value { self.vm.recent_keys_value(include_commands) }
         pub(crate) fn record_recent_key(&mut self, value: Value, command: bool) { self.vm.record_recent_value(value, command) }
         pub(crate) fn clear_recent_keys(&mut self) { self.vm.recent_keys.clear() }
         pub(crate) fn lossage_limit(&self) -> usize { self.vm.lossage_limit() }
         pub(crate) fn set_lossage_limit(&mut self, limit: usize) { self.vm.set_lossage_limit(limit) }
-        pub(crate) fn set_local_zone(&mut self, zone: crate::LocalZone) { self.vm.local_zone = zone; }
+        pub(crate) fn set_local_zone(&mut self, zone: crate::LocalZone) {
+            self.vm.local_zone = zone;
+            self.vm.zone_cache = None;
+        }
+        /// The zone rule last read for RULE from a file of identity FILE
+        /// (`Vm::zone_cache`).
+        pub(crate) fn cached_zone(&self, rule: Option<&str>, file: Option<(i64, i64, u64)>) -> Option<std::sync::Arc<crate::prim::prims::time::ZoneRule>> {
+            self.vm.zone_cache.as_ref().filter(|(cached, at, _)| cached.as_deref() == rule && *at == file).map(|(_, _, zone)| zone.clone())
+        }
+        pub(crate) fn cache_zone(&mut self, rule: Option<String>, file: Option<(i64, i64, u64)>, zone: std::sync::Arc<crate::prim::prims::time::ZoneRule>) {
+            self.vm.zone_cache = Some((rule, file, zone));
+        }
         /// WRITE from this leaf (`Vm::write_from_native'). A failure comes back
         /// only from a write made at once: with no engine to complete the
         /// leaf, a watcher's signal stays pending as itself and a `throw',
@@ -1989,7 +1994,6 @@ mod leaf {
                 Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
                 Some(data::Object::CharTable(_)) => Kind::CharTable,
                 Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
-                Some(data::Object::MapKeymapCursor(_)) => Kind::Invalid,
                 Some(data::Object::Window(_)) => Kind::Window,
                 Some(data::Object::Frame(_)) => Kind::Frame,
                 Some(data::Object::Terminal(_)) => Kind::Terminal,
@@ -1997,7 +2001,6 @@ mod leaf {
                 Some(data::Object::Sqlite(_)) => Kind::Sqlite,
                 Some(data::Object::Process(_)) => Kind::Process,
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
-                Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
                 Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {

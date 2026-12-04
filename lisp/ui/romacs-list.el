@@ -81,6 +81,14 @@ first.  Nil: no groups.")
 (defvar-local romacs-list-hint-function nil
   "The list's last line, a function of its width giving it, or nil for none.")
 
+(defvar-local romacs-list-multiline nil
+  "Non-nil when rows may span multiple lines.
+Uses a whole-row selection overlay instead of single-line `hl-line-mode'.")
+
+(defvar-local romacs-list-selection-bar nil
+  "Optional 1-cell display string shown in a list-owned left gutter on
+selected rows.")
+
 (defvar-local romacs-list-banner nil
   "Whether the list's first line is a banner: the chat's working thread
 \(romacs-working.el), moving while the list has something live.")
@@ -136,13 +144,33 @@ mark put over its first columns (`tabulated-list-put-tag') carries none."
   "Move to the row named ID, when it shows; return where it starts."
   (when-let* ((at (romacs-list--find id))) (goto-char at)))
 
+(defun romacs-list-row-bounds (&optional position)
+  "Return (START . END) covering all lines of the row at POSITION, or nil."
+  (save-excursion
+    (when position (goto-char position))
+    (when-let* ((row (romacs-list-row)))
+      (let* ((bol (pos-bol))
+             (at (if (eq (romacs-list--row-at bol) row) bol
+                   (next-single-property-change bol 'romacs-list-row nil (min (point-max) (1+ (pos-eol))))))
+             (start (if (eq (get-text-property at 'romacs-list-row) row)
+                        (or (previous-single-property-change (1+ at) 'romacs-list-row) (point-min))
+                      bol))
+             (end (or (next-single-property-change at 'romacs-list-row) (point-max))))
+        (goto-char start)
+        (setq start (pos-bol))
+        (goto-char (max start (1- end)))
+        (cons start (min (point-max) (1+ (pos-eol))))))))
+
 (defun romacs-list-shown-rows ()
-  "The rows the list shows, in order: one a line."
-  (let ((rows nil))
+  "The rows the list shows, in order: each row once."
+  (let ((rows nil) (prev nil))
     (save-excursion
       (goto-char (point-min))
       (while (not (eobp))
-        (when-let* ((row (romacs-list-row))) (push row rows))
+        (when-let* ((row (romacs-list-row)))
+          (unless (eq row prev)
+            (push row rows)
+            (setq prev row)))
         (forward-line 1)))
     (nreverse rows)))
 
@@ -152,11 +180,21 @@ mark put over its first columns (`tabulated-list-put-tag') carries none."
     (goto-char position)
     (cons (plist-get (romacs-list-row) :id) (line-number-at-pos))))
 
-(defun romacs-list--back (spot)
+(defun romacs-list--back (spot &optional snap-row)
   "Where SPOT (`romacs-list--spot') is in the list drawn anew: its row,
-else the start of its line."
+else the start of its line.  When SNAP-ROW is non-nil in a multi-line
+list, snap to the start of a row."
   (or (romacs-list--find (car spot))
-      (save-excursion (goto-char (point-min)) (forward-line (1- (cdr spot))) (point))))
+      (save-excursion
+        (goto-char (point-min))
+        (forward-line (1- (cdr spot)))
+        (if (not (and snap-row romacs-list-multiline))
+            (point)
+          (if-let* ((bounds (romacs-list-row-bounds)))
+              (car bounds)
+            (romacs-list-next 1)
+            (unless (romacs-list-row) (romacs-list-previous 1))
+            (point))))))
 
 ;;; Columns
 
@@ -222,19 +260,29 @@ cell could not keep its width."
 
 (defvar-local romacs-list--width nil "The width the list was last drawn at.")
 (defvar-local romacs-list--ticker nil "The timer asking the list's live cells again.")
+(defvar-local romacs-list--selection-ov nil "Whole-row selection overlay for multi-line lists.")
+(defvar-local romacs-list--bar-ovs nil "Left-edge bar overlays for multi-line lists.")
 
 (defun romacs-list--level ()
   "The list's level."
   (symbol-value romacs-list-level-variable))
 
+(defun romacs-list--with-gutter (text)
+  "Prepend a 1-cell gutter space to every line of TEXT."
+  (concat " " (string-replace "\n" "\n " text)))
+
 (defun romacs-list--insert-rows (rows width)
-  "Insert ROWS as lines WIDTH wide, a rule before each group but the first."
-  (let ((first t))
+  "Insert ROWS as lines WIDTH wide (including any selection-bar gutter),
+a rule before each group but the first."
+  (let ((first t)
+        (content-w (max 1 (- width (if romacs-list-selection-bar 1 0)))))
     (dolist (row rows)
       (when (and romacs-list-group-kind (eq (plist-get row :kind) romacs-list-group-kind) (not first))
         (insert (propertize (make-string width ?─) 'face romacs-list-rule-face) "\n"))
       (setq first nil)
-      (insert (propertize (funcall romacs-list-line-function row width) 'romacs-list-row row) "\n"))))
+      (let* ((raw (funcall romacs-list-line-function row content-w))
+             (text (if romacs-list-selection-bar (romacs-list--with-gutter raw) raw)))
+        (insert (propertize text 'romacs-list-row row) "\n")))))
 
 (defun romacs-list--stop-banner ()
   "Show the list's banner no more: there is none unless one was shown."
@@ -263,7 +311,10 @@ row, in a level past its heading."
           ((null id) (unless (romacs-list-row) (romacs-list-next 1))
            (when (and (romacs-list--level) (cadr rows)) (romacs-list-next 1)))
           (t (forward-line (max 1 (1- line)))
-             (unless (romacs-list-row) (romacs-list-next 1))))))
+             (if-let* ((bounds (romacs-list-row-bounds)))
+                 (goto-char (car bounds))
+               (romacs-list-next 1)
+               (unless (romacs-list-row) (romacs-list-previous 1)))))))
 
 (defun romacs-list-windows (buffer)
   "The windows showing BUFFER on a visible frame: a hidden layer's kept
@@ -273,20 +324,58 @@ frame shows nothing."
 
 (defun romacs-list-columns (buffer)
   "The columns BUFFER's list has: its narrowest window's, else the
-selected frame's.  Emoji draw a little wider than the two columns they
-count: slack, so a row's last column is not cut."
-  (- (let ((windows (romacs-list-windows buffer)))
-       (if windows (apply #'min (mapcar #'window-body-width windows)) (frame-width)))
-     3))
+selected frame's.  Multi-line lists reserve only the truncation column;
+single-line lists keep emoji slack."
+  (let* ((windows (romacs-list-windows buffer))
+         (raw (if windows (apply #'min (mapcar #'window-body-width windows)) (frame-width)))
+         (multi (buffer-local-value 'romacs-list-multiline buffer)))
+    (max 1 (- raw (if multi 1 3)))))
+
+(defun romacs-list--clear-selection ()
+  "Remove whole-row selection and left-bar overlays in the current buffer."
+  (when (overlayp romacs-list--selection-ov) (delete-overlay romacs-list--selection-ov))
+  (mapc #'delete-overlay romacs-list--bar-ovs)
+  (setq romacs-list--selection-ov nil romacs-list--bar-ovs nil))
+
+(defun romacs-list--sync-bars (start end)
+  "Place left-edge bar overlays on each line in START..END when configured."
+  (mapc #'delete-overlay romacs-list--bar-ovs)
+  (setq romacs-list--bar-ovs nil)
+  (when romacs-list-selection-bar
+    (save-excursion
+      (goto-char start)
+      (while (< (point) end)
+        (let ((bol (pos-bol)) (eol (pos-eol)))
+          (when (< bol eol)
+            (let ((ov (make-overlay bol (1+ bol) nil t nil)))
+              (overlay-put ov 'display romacs-list-selection-bar)
+              (overlay-put ov 'priority 10)
+              (push ov romacs-list--bar-ovs))))
+        (forward-line 1)))))
+
+(defun romacs-list--sync-selection ()
+  "Update the multi-line row selection overlay at point."
+  (if-let* ((bounds (romacs-list-row-bounds)))
+      (progn
+        (if (overlayp romacs-list--selection-ov)
+            (move-overlay romacs-list--selection-ov (car bounds) (cdr bounds))
+          (setq romacs-list--selection-ov (make-overlay (car bounds) (cdr bounds) nil t nil)))
+        (overlay-put romacs-list--selection-ov 'face hl-line-face)
+        (overlay-put romacs-list--selection-ov 'priority -50)
+        (romacs-list--sync-bars (car bounds) (cdr bounds)))
+    (romacs-list--clear-selection))
+  (force-mode-line-update))
 
 (defun romacs-list-highlight ()
   "Highlight the row at point now: hl-line moves it after a command, and a
 draw that no command made is followed by none.  Not from a buffer the
 selected window does not show while the highlight follows that window
 \(`hl-line-sticky-flag' nil): it would take the highlight from it."
-  (when (and (bound-and-true-p hl-line-mode)
-             (or (bound-and-true-p hl-line-sticky-flag) (eq (window-buffer) (current-buffer))))
-    (hl-line-highlight)))
+  (cond
+   (romacs-list-multiline (romacs-list--sync-selection))
+   ((and (bound-and-true-p hl-line-mode)
+         (or (bound-and-true-p hl-line-sticky-flag) (eq (window-buffer) (current-buffer))))
+    (hl-line-highlight))))
 
 (defun romacs-list-render (buffer rows &optional width)
   "Draw ROWS in BUFFER's list, WIDTH columns wide, by default as wide as
@@ -302,16 +391,21 @@ its start, or once drawn first, the row the draw put point on."
       (romacs-list-draw rows (or width (romacs-list-columns buffer)))
       (pcase-dolist (`(,window ,at ,start) spots)
         (if (not drawn)
-            ;; Drawn first: where the draw put point.
-            (set-window-point window (point))
-          (set-window-point window (romacs-list--back at))
+            ;; Drawn first: where the draw put point, starting at the top.
+            (progn
+              (set-window-point window (point))
+              (set-window-start window (point-min) t))
+          (set-window-point window (romacs-list--back at t))
           (set-window-start window (save-excursion (goto-char (romacs-list--back start)) (line-beginning-position))
                             t)))
       ;; A sticky highlight is drawn in the first window showing the list;
       ;; one that follows the selected window is left to it.
-      (if (and windows (bound-and-true-p hl-line-sticky-flag))
-          (with-selected-window (car windows) (romacs-list-highlight))
-        (romacs-list-highlight))
+      (cond
+       ((and windows romacs-list-multiline)
+        (with-selected-window (car windows) (goto-char (window-point)) (romacs-list-highlight)))
+       ((and windows (bound-and-true-p hl-line-sticky-flag))
+        (with-selected-window (car windows) (romacs-list-highlight)))
+       (t (romacs-list-highlight)))
       (when (and windows (not romacs-list--ticker)
                  (text-property-not-all (point-min) (point-max) 'romacs-list-live nil))
         (setq romacs-list--ticker (run-at-time 1 1 #'romacs-list--tick buffer))))))
@@ -351,7 +445,8 @@ while the list shows one; else stop."
 (defun romacs-list--stop ()
   "Stop the list's clock and banner: its buffer goes, or leaves the mode."
   (romacs-list--stop-ticker)
-  (romacs-list--stop-banner))
+  (romacs-list--stop-banner)
+  (romacs-list--clear-selection))
 
 ;;; Windows
 
@@ -376,16 +471,23 @@ another buffer now runs the list's window hooks too."
 
 ;;; Commands
 
+(defun romacs-list--step (step)
+  "Move one row forward (STEP > 0) or backward (STEP < 0), skipping non-rows."
+  (let ((start (point)) (current (romacs-list-row)))
+    (forward-line step)
+    (while (and (or (not (romacs-list-row)) (and current (eq (romacs-list-row) current)))
+                (not (if (> step 0) (eobp) (bobp))))
+      (forward-line step))
+    (if-let* ((bounds (romacs-list-row-bounds)))
+        (goto-char (car bounds))
+      (goto-char start))))
+
 (defun romacs-list-next (&optional n)
   "Move to the Nth next row (previous, N negative)."
   (interactive "p" romacs-list-mode)
   (let ((step (if (< (or n 1) 0) -1 1)))
     (dotimes (_ (abs (or n 1)))
-      (let ((start (point)))
-        (forward-line step)
-        (while (and (not (romacs-list-row)) (not (if (> step 0) (eobp) (bobp))))
-          (forward-line step))
-        (unless (romacs-list-row) (goto-char start))))))
+      (romacs-list--step step))))
 
 (defun romacs-list-previous (&optional n)
   "Move to the Nth previous row."
@@ -413,7 +515,9 @@ up, on the row of the level it came from."
 
 (defun romacs-list--highlight ()
   "Highlight the row at point, in the face the mode chose."
-  (hl-line-mode 1))
+  (if romacs-list-multiline
+      (add-hook 'post-command-hook #'romacs-list--sync-selection nil t)
+    (hl-line-mode 1)))
 
 (defvar-keymap romacs-list-mode-map
   :doc "Keys of a list, besides `special-mode''s."

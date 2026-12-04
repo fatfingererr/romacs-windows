@@ -527,7 +527,7 @@ impl Vm {
     /// own entry granted ([`Self::inside_quit_scope`]), where the caller
     /// raises the escape it leaves in `propagated_escape`, as
     /// [`Self::poll_quit`] leaves it; the failure is [`ESCAPED`]. Reached
-    /// without one (the source cache's direct tier calls the same kernels),
+    /// without one (a native caller's kernel, as process output's),
     /// it only answers inspections.
     // Out of line, as `native_poll`.
     #[cold]

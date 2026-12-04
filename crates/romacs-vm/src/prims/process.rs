@@ -284,14 +284,15 @@ fn set_process_plist(cx, process: Value, plist: Value) {
 defsubr! { name = "set-process-thread", gnu = "process.c:1508", effect = Global,
 fn set_process_thread(cx, process: Value, thread: Value) {
     check_process(cx, process)?;
-    if thread != Value::NIL && cx.kind(thread) != Kind::Thread { return Err(Fault::Wrong("threadp", thread)); }
-    cx.set_process_slot(process, Slot::Thread, thread)
+    // A build without threads: nil, no thread, is the only one a process takes.
+    if thread != Value::NIL { return Err(Fault::Wrong("threadp", thread)); }
+    Ok(Value::NIL)
 }}
 
 defsubr! { name = "process-thread", gnu = "process.c:1533", effect = Reads,
 fn process_thread(cx, process: Value) {
     check_process(cx, process)?;
-    cx.process_slot(process, Slot::Thread)
+    Ok(Value::NIL)
 }}
 
 defsubr! { name = "process-type", gnu = "process.c:1704", effect = Reads,

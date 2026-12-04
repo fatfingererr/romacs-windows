@@ -128,7 +128,7 @@ type Parsed<T> = std::result::Result<T, Fault>;
 impl Leaf<'_> {
     /// json_parse_args: keyword/value pairs, the first occurrence winning.
     fn json_config(&mut self, args: &[Value], object_types: bool) -> std::result::Result<Config, Fault> {
-        let [null, false_] = self.vm.json_defaults;
+        let (null, false_) = (self.vm.known_symbol(Known::KeyNull), self.vm.known_symbol(Known::KeyFalse));
         let mut conf = Config { object: ObjectType::HashTable, array: ArrayType::Array, null, false_ };
         if args.len() % 2 != 0 {
             let list = args.iter().rev().fold(Value::NIL, |tail, &v| self.cons(v, tail));
