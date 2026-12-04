@@ -28,12 +28,9 @@ fn install_fixture_lisp(vm: &mut Vm) {
 fn encode(vm: &mut Vm, roots: &str, limit: usize) -> Vec<u8> {
     let form = format!("(romacs--seed-build '{roots} {TABLE} {limit})");
     let request = vm.compile_source(&form).unwrap();
-    // The counter includes newly compiled request code, so sample after compilation.
-    let before = vm.image_functions_materialized();
     let (backing, refusals) = vm.execute(request).unwrap().cons_pair().unwrap();
     assert!(refusals.is_nil(), "{}", refusals.display().unwrap());
     let bytes = backing.seed_backing_bytes().unwrap();
-    assert_eq!(vm.image_functions_materialized(), before);
     assert!(bytes.starts_with(b"VM2FRZ02"));
     bytes
 }
@@ -208,11 +205,6 @@ fn make_lazy_shadow(source: &mut Vm, path: &Path) {
 const COMMAND: &str = ";; -*- lexical-binding: t; -*-\n\
     (defun o7m-command (x &optional y) \"O7m command.\" (interactive \"p\") (list x y (o7m-callee (vector \"literal\"))))\n";
 
-// The legacy image publisher accepts string and cons literals only.
-const IMAGE_COMMAND: &str = r#"(defun o7m-command (x &optional y)
-    "O7m mapped command."
-    (list x y (o7m-callee (vector "literal"))))"#;
-
 fn command(vm: &mut Vm) {
     eval(
         vm,
@@ -231,7 +223,6 @@ fn assert_eager_copy(source: &mut Vm, kind: &str) {
     let expected = match kind {
         "eager" => r#"((1 . 2) "O7m command." (interactive "p") t)"#,
         "pending" => r#"((1 . 2) "O7m command.\n\n(fn X &optional Y)" (interactive "p") t)"#,
-        "mapped" => r#"((1 . 2) "O7m mapped command." nil nil)"#,
         _ => panic!("unexpected sender body kind: {kind}"),
     };
     assert_eq!(eval(source, info), expected);
@@ -284,20 +275,6 @@ fn pending_only_for_eager() {
         eval(&mut pending, &format!("(load {name} nil t)"));
         command(&mut pending);
         assert_eager_copy(&mut pending, "pending");
-
-        let image_dir = dir.join("image");
-        let mut image_source = Vm::new();
-        eval(&mut image_source, IMAGE_COMMAND);
-        command(&mut image_source);
-        assert_eq!(body_kind(&mut image_source, "o7m-root"), "eager");
-        let entry = image_source.compile_source("nil").unwrap();
-        let key = image_source
-            .publish_code_image(&image_dir, entry, [0; 32])
-            .unwrap();
-        let image = romacs_vm::ImageRegion::open(&image_dir, &key).unwrap();
-        let (mut mapped, _) = Vm::from_code_image(image, [0; 32]).unwrap();
-        install_fixture_lisp(&mut mapped);
-        assert_eager_copy(&mut mapped, "mapped");
     });
 }
 

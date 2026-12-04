@@ -51,16 +51,11 @@ impl Slot {
 }
 
 impl Slot {
-    /// The value cell as stored, past the funnel: what the collector, the
-    /// image and the restore read (`PAST_THE_BARRIER` holds their files).
+    /// The value cell as stored, past the funnel: what the collector
+    /// reads (`PAST_THE_BARRIER` holds its files).
     #[inline(always)]
     pub(crate) fn raw_value(&self) -> Value {
         self.value
-    }
-    /// A slot restored from an image, its value cell VALUE and its function
-    /// cell FUNCTION, past the funnel (the code image's restore).
-    pub(crate) fn image_slot(value: Value, function: Value) -> Self {
-        Self { value, function, ..Self::new() }
     }
     /// As `raw_value`, to rewrite in place (the collector's forwarding, the
     /// restore's relocation).
@@ -180,11 +175,6 @@ impl Slots {
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.list.reserve(additional);
         self.cards.reserve(additional / CARD + 1);
-    }
-    /// No slot at all.
-    pub(crate) fn clear(&mut self) {
-        self.list.clear();
-        self.cards.clear();
     }
     /// The ranges of slots that may have been written since the last
     /// collection, a card each.

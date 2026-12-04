@@ -99,11 +99,11 @@ impl<'a> Encoder<'a> {
         if let Some(&i) = self.function_of.get(&id) {
             return Ok(i);
         }
-        // A body the world holds lazily, or mapped from a code image, is
+        // A body the world holds lazily, or pending in a compiled artifact, is
         // compiled or decoded first, as its first call would.
         // REENTRY(force_lazy, held): an open compiler builder holds collection
         self.vm.force_lazy(id)?;
-        self.vm.materialize_image_function(id)?;
+        self.vm.materialize_pending_function(id)?;
         if self.vm.functions[id].lazy.is_some() {
             return Err("a lazily held function body".into());
         }
@@ -243,14 +243,6 @@ impl<'a> Encoder<'a> {
         }
         if v.tag() == 4 {
             self.closure(v, &mut out)?;
-            return Ok(out.bytes);
-        }
-        if Vm::image_string(v) {
-            let text = self.vm.string_value(v)?.to_owned();
-            out.byte(NODE_STRING);
-            out.byte(1);
-            out.data(text.as_bytes());
-            out.n(0);
             return Ok(out.bytes);
         }
         if let Ok(Object::CharTable(_)) = self.vm.object(v) {

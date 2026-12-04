@@ -978,21 +978,10 @@ impl Vm {
             None => self.str_view_past_table(value),
         }
     }
-    /// `str_view` of a value past the private table: a string of the
-    /// executable image, or a frozen string.
+    /// `str_view` of a value past the private table: a frozen string.
     #[cold]
     #[inline(never)]
     fn str_view_past_table(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
-        if Self::image_string(value) {
-            let text = self.string_value(value).ok()?;
-            let multibyte = !text.is_ascii();
-            return Some(crate::lstring::StrView {
-                bytes: text.as_bytes(),
-                chars: if multibyte { text.chars().count() } else { text.len() },
-                // An image holds literals, whose kind is the reader's rule.
-                multibyte,
-            });
-        }
         object_text(self.object_if(value)?)
     }
     #[inline]
@@ -1001,7 +990,6 @@ impl Vm {
             Some(Object::Vector(v)) => Some(ArraySource::Vector(v)),
             Some(Object::String(s) | Object::RawString(s)) => Some(ArraySource::String(s)),
             Some(object @ Object::Bytes(_)) => object_text(object).map(ArraySource::Plain),
-            None if Self::image_string(value) => self.str_view_past_table(value).map(ArraySource::Plain),
             _ => None,
         }
     }
@@ -1118,7 +1106,7 @@ impl Vm {
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
         let index = array.index_if(0)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return None;
         }
         index.checked_sub(1).filter(|&i| i < self.objects.len())
@@ -1157,8 +1145,7 @@ impl Vm {
         self.allocation.consed.vector_cells += (size_of::<Closure>() / size_of::<Value>() + closure.captures.len() + closure.metadata.len()) as u64;
         Value::reference(self.closures.alloc(closure), 4)
     }
-    /// The object V names, private or frozen (`frozen.rs`); never an
-    /// executable-image string, which `string_value` reads.
+    /// The object V names, private or frozen (`frozen.rs`).
     #[inline]
     pub(super) fn object(&self, value: Value) -> Result<&Object> {
         self.object_if(value).ok_or_else(|| self.object_refusal(value))
@@ -1169,7 +1156,7 @@ impl Vm {
     fn object_refusal(&self, value: Value) -> String {
         match value.index(0) {
             Err(text) => text,
-            Ok(index) if index & crate::image::IMAGE != 0 => "invalid frozen object reference".into(),
+            Ok(index) if index & crate::frozen::IMAGE != 0 => "invalid frozen object reference".into(),
             Ok(0) => "sequence required".into(),
             Ok(_) => "invalid object reference".into(),
         }
@@ -1192,7 +1179,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn object_past_table(&self, index: usize) -> Option<&Object> {
-        if index & crate::image::IMAGE != 0 { self.frozen_object(index) } else { None }
+        if index & crate::frozen::IMAGE != 0 { self.frozen_object(index) } else { None }
     }
     /// The private object V names, for writing: a frozen or image value
     /// refuses with GNU's read-only error, left pending (`refuse_read_only`).
@@ -1203,7 +1190,7 @@ impl Vm {
     /// As `object_mut`, the object's index, for a store that names its slot.
     pub(super) fn writable_object(&mut self, value: Value) -> Result<usize> {
         let index = value.index(0)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return Err(self.refuse_read_only(value));
         }
         let i = index.checked_sub(1).ok_or("sequence required")?;
@@ -1216,13 +1203,60 @@ impl Vm {
     /// conses refuse as `object_mut` does.
     pub(super) fn writable_cons(&mut self, value: Value) -> Result<usize> {
         let index = value.index(3)?;
-        if index & crate::image::IMAGE != 0 {
+        if index & crate::frozen::IMAGE != 0 {
             return Err(self.refuse_read_only(value));
         }
         if index >= self.conses.len() {
             return Err("invalid cons reference".into());
         }
         Ok(index)
+    }
+    /// V's car and cdr when it is a cons of this VM's own table, read in
+    /// place: the case a list walk meets, kept small enough to inline
+    /// into it. None for anything else, which `cons_pair` reads.
+    /// An image or frozen index (bit 60) is past the table, as is any stale one.
+    #[inline]
+    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        v.index_if(3).and_then(|index| self.conses.get(index)).copied()
+    }
+    #[inline(always)]
+    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
+        match self.private_cons(v) {
+            Some(pair) => Ok(pair),
+            None => self.cons_pair_past_table(v),
+        }
+    }
+    /// `cons_pair`, where anything but a cons is no error: a walk to a
+    /// list's end builds no refusal (a `Result`'s error is a String).
+    #[inline(always)]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        if !v.tag_is(3) { return None; }
+        self.cons_pair(v).ok()
+    }
+    /// `cons_pair` of anything but a private cons: a frozen cons,
+    /// or the refusal.
+    #[cold]
+    #[inline(never)]
+    fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
+        let index = v.index(3)?;
+        if index & crate::frozen::IMAGE != 0 {
+            self.frozen_cons(index)
+        } else {
+            self.conses
+                .get(index)
+                .copied()
+                .ok_or_else(|| "invalid private cons".into())
+        }
+    }
+    /// V is not a private heap object: a reference into a frozen region
+    /// (`frozen.rs`). Such a value is never traced, moved or written.
+    #[inline(always)]
+    pub(super) fn image_value(v: Value) -> bool {
+        matches!(v.tag(), 0 | 3) && v.payload() as usize & crate::frozen::IMAGE != 0
+    }
+    #[inline(always)]
+    pub(super) fn list_limit(&self) -> usize {
+        self.conses.len() + self.region_conses()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {
@@ -1557,11 +1591,7 @@ impl Vm {
             Nth => ("listp", self.nth_list_error_argument(x, y)),
             Setcar | Setcdr => ("consp", x),
             Length | Nreverse | CopySequence => ("sequencep", x),
-            Aref | Aset
-                if !Self::image_string(x) && self.object_if(x).is_none() =>
-            {
-                ("arrayp", x)
-            }
+            Aref | Aset if self.object_if(x).is_none() => ("arrayp", x),
             Aref | Aset if error == "character index required" => ("characterp", y),
             Aref | Aset => ("fixnump", y),
             OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
@@ -1642,17 +1672,6 @@ impl Vm {
                     return Err("character index required".into());
                 }
                 let index = usize::try_from(index).map_err(|_| "index out of range")?;
-                if Self::image_string(x) {
-                    if p == Aset {
-                        return Err(self.refuse_read_only(x));
-                    }
-                    return Value::integer(
-                        self.string_value(x)?
-                            .chars()
-                            .nth(index)
-                            .ok_or("index out of range")? as i64,
-                    );
-                }
                 if p == Aref && x.tag() == 4 {
                     return self.closure_slot(x, index);
                 }
@@ -1764,11 +1783,6 @@ impl Vm {
                 }
                 if x.tag() == 3 {
                     return self.copy_list::<false>(x);
-                }
-                if Self::image_string(x) {
-                    let copy = LispString::new(self.string_value(x)?);
-                    let object = self.string_object(copy);
-                    return Ok(self.allocate_object(object));
                 }
                 if let Object::String(s) | Object::RawString(s) = self.object(x)? {
                     let object = self.string_object((**s).clone());

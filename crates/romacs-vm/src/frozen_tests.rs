@@ -315,8 +315,6 @@ fn no_world_is_captured_while_a_region_is_attached() {
     let frozen = vm.eval_source_raw("(freeze (list 1))").unwrap();
     assert!(Vm::frozen(frozen));
     assert_eq!(vm.world_quiescent(), Err("no world captured: regions is not at rest".into()));
-    let entry = vm.compile(&Form::from_json(serde_json::json!(["quote", 1])).unwrap()).unwrap();
-    assert!(vm.publish_code_image(std::path::Path::new("/nonexistent"), entry, [0; 32]).is_err());
 }
 
 #[test]

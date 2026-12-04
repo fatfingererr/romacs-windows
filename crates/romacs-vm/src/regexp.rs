@@ -1006,7 +1006,7 @@ impl Vm {
     /// their order, before it reads either.
     #[inline]
     fn regexp_stringp(&self, v: Value) -> bool {
-        Self::image_string(v) || matches!(self.object_if(v), Some(Object::String(_) | Object::RawString(_) | Object::Bytes(_)))
+        matches!(self.object_if(v), Some(Object::String(_) | Object::RawString(_) | Object::Bytes(_)))
     }
     #[inline]
     fn regexp_preserve(&mut self) -> bool {

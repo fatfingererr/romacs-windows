@@ -1924,7 +1924,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         vm.mutator.propagate_next = propagate;
         forced?;
     }
-    if let Err(error) = vm.materialize_image_function(function) {
+    if let Err(error) = vm.materialize_pending_function(function) {
         vm.mutator.execution_fatal = true;
         return Err(error);
     }
@@ -2109,7 +2109,7 @@ fn lower_function(
     // suspended at a write, with no resize after it.
     if id >= code.len() { code.resize_with(vm.functions.len().max(id + 1), Code::none); }
     if code[id].is_none() {
-        vm.materialize_image_function(id)?;
+        vm.materialize_pending_function(id)?;
         let ops = &vm.functions[id].code;
         // One more for the terminator: building the code moves nothing.
         let mut body = Vec::with_capacity(ops.len() + 1);
