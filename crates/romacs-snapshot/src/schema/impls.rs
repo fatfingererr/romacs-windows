@@ -173,10 +173,7 @@ fn store_chunks_buffer<V: romacs_store::Value + Schema>(
     let mut buf = romacs_store::Buffer::new(&piece, multibyte);
     let len = buf.text().len_bytes();
     if !src.props_is_empty() {
-        let runs = romacs_store::Runs::from_runs(
-            src.prop_runs(0..len).map(|(r, set)| (r.len(), copy_prop_set(set, c))),
-        );
-        buf.splice_props(0..len, runs);
+        buf.splice_props(0..len, src.props().copy(c));
     }
     let markers = src.markers();
     if !markers.is_empty() {
@@ -264,6 +261,34 @@ impl<V: romacs_store::Value + Schema> Schema for romacs_store::Buffer<V> {
             }
         }
         Some(store_chunks_buffer(chunks, multibyte, self, c))
+    }
+}
+
+impl<V: romacs_store::Value + Schema> Schema for romacs_store::Runs<romacs_store::PropSet<V>> {
+    fn walk(&self, w: &mut Walk<'_>) {
+        if !self.props_is_empty() {
+            for (_, set) in self.runs() {
+                for p in set.props() {
+                    p.value.walk(w);
+                }
+            }
+        }
+    }
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, c: &mut Copier) -> Self {
+        if self.is_empty() {
+            return Self::default();
+        }
+        if self.props_is_empty() {
+            return Self::new(self.len(), romacs_store::PropSet::default());
+        }
+        Self::from_runs(self.runs().map(|(len, set)| (len, copy_prop_set(set, c))))
+    }
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(self.count());
     }
 }
 
@@ -1019,8 +1044,8 @@ mod store_tests {
             romacs_store::Buffer::new(&romacs_store::Piece::plain("abcdef"), true);
         let k1 = romacs_store::Key(2);
         let k2 = romacs_store::Key(40);
-        assert!(buf.put_prop(0..3, k1, &TestVal(11), &romacs_store::Typed::None));
-        assert!(buf.put_prop(2..6, k2, &TestVal(22), &romacs_store::Typed::None));
+        assert!(buf.put_props(0..3, &[(k1, TestVal(11), romacs_store::Typed::None)]));
+        assert!(buf.put_props(2..6, &[(k2, TestVal(22), romacs_store::Typed::None)]));
         let mut copier = Copier::new();
         let copied = buf.copy(&mut copier);
         assert_eq!(copied.props_at(0).get(k1).map(|p| &p.value), Some(&TestVal(11)));
@@ -1028,6 +1053,13 @@ mod store_tests {
         assert_eq!(copied.props_at(2).get(k2).map(|p| &p.value), Some(&TestVal(22)));
         assert!(copied.props_at(5).get(k1).is_none());
         assert_eq!(copied.props_at(5).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+
+        let runs_copy = buf.props().copy(&mut copier);
+        assert_eq!(runs_copy.len(), 6);
+        assert_eq!(runs_copy.at(2).and_then(|(s, _)| s.get(k1)).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(runs_copy.at(2).and_then(|(s, _)| s.get(k2)).map(|p| &p.value), Some(&TestVal(22)));
+        let empty_runs: romacs_store::Runs<romacs_store::PropSet<TestVal>> = romacs_store::Runs::default();
+        assert!(empty_runs.copy(&mut copier).is_empty());
     }
 
     #[test]
