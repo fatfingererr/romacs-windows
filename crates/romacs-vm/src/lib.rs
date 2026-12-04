@@ -67,6 +67,7 @@ mod terminal_keys;
 mod browser_keys;
 mod process_jobs;
 mod subprocess;
+mod file_watch;
 mod framing;
 mod tls;
 mod html;
@@ -1718,6 +1719,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// Native file watcher for `filenotify.el` and `autorevert.el`
+    /// (`file_watch/`, `prim/leaf/file_watch.rs`).
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    file_watch: file_watch::FileWatch,
     /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
     /// this process's files.
     #[snapshot(at_rest)]
@@ -2115,6 +2121,7 @@ impl Vm {
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            file_watch: file_watch::FileWatch::default(),
             agent_logs: prim::AgentLogs::default(),
             buffer_slot: 0,
             hold_slot: 0,

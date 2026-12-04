@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 39] = [
+        let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -81,6 +81,7 @@ impl Vm {
             ("isolates", self.isolates.is_empty()),
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),
+            ("file_watch", self.file_watch.is_empty()),
             ("local_zone", matches!(self.local_zone, LocalZone::Process)),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
