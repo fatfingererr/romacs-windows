@@ -1034,7 +1034,8 @@ impl Vm {
     /// `char-property-alias-alist' and `default-text-properties' in the
     /// current buffer, read by their slots: no name is looked up.
     pub(crate) fn textget_variables(&self) -> (Value, Value) {
-        let [aliases, defaults] = self.textget_slots;
+        let aliases = self.known_captured(crate::known::Known::CharPropertyAliasAlist);
+        let defaults = self.known_captured(crate::known::Known::DefaultTextProperties);
         (self.annotation_slot_value(aliases), self.annotation_slot_value(defaults))
     }
     pub(super) fn text_annotation_primitive(

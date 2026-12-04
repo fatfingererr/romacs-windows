@@ -861,7 +861,7 @@ impl Vm {
     /// and a sort for each of the K it holds.
     pub(crate) fn held_local_slots(&self, index: usize) -> Vec<usize> {
         let mut slots = Vec::with_capacity(8);
-        slots.push(self.multibyte_slot);
+        slots.push(self.known_captured(Known::EnableMultibyteCharacters));
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
             slots.extend(b.set_indices().filter(|&i| !self.per_buffer_always_local(i as u16)).filter_map(|i| self.per_buffer_slot(i)));

@@ -2181,7 +2181,7 @@ fn lower(vm: &Vm, op: Op) -> Inst {
         }
         Op::Global(a, b) => {
             // The buffer representation and the first read of truncate-lines need the cold lookup.
-            i.handler = if b == vm.multibyte_slot || b == vm.truncate_lines_slot { cold } else { global };
+            i.handler = if b == vm.known_captured(crate::known::Known::EnableMultibyteCharacters) || b == vm.known_captured(crate::known::Known::TruncateLines) { cold } else { global };
             i.a = a;
             i.b = b;
         }

@@ -1447,8 +1447,6 @@ pub struct Vm {
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
     known_slots: [usize; known::KNOWN_COUNT],
-    // GC_CLASS(Free)
-    case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
@@ -1720,28 +1718,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
-    // GC_CLASS(Free)
-    buffer_slot: usize,
-    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
-    // GC_CLASS(Free)
-    pub(crate) hold_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) multibyte_slot: usize,
-    // GC_CLASS(Free)
-    truncate_lines_slot: usize,
-    /// The slots of `permanent-local' and `permanent-local-hook', the
-    /// properties `kill-all-local-variables' asks each Lisp local about, and
-    /// of the hook it runs first.
-    // GC_CLASS(Free)
-    pub(crate) permanent_local_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) permanent_local_hook_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) change_major_mode_hook_slot: usize,
-    /// The slot of `obarray`, the variable, kept from its making
-    /// (`Vm::slot`); `usize::MAX` until then (`Vm::initial_obarray`).
-    // GC_CLASS(Free)
-    obarray_slot: usize,
     /// Owner of syntax.c's defun-start cache (`BufferState::defun_start`).
     // GC_CLASS(Free)
     defun_start_epoch: u64,
@@ -1766,12 +1742,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     reads: command_loop::Reads,
-    // GC_CLASS(Free)
-    fixnum_slots: [usize; 2],
-    /// `char-property-alias-alist' and `default-text-properties', which
-    /// textget reads for every property a character does not have.
-    // GC_CLASS(Free)
-    textget_slots: [usize; 2],
     // GC_CLASS(Free)
     gc_stats: HeapStats,
     /// The flight recorder's text digests for this VM's steps (flight.rs).
@@ -2015,7 +1985,6 @@ impl Vm {
     fn declare_text_property_specials(&mut self) {
         self.declare_special_raw("default-text-properties", Value::NIL);
         self.declare_special_raw("char-property-alias-alist", Value::NIL);
-        self.textget_slots = [self.slot("char-property-alias-alist"), self.slot("default-text-properties")];
         for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
             self.specials.insert(name.into());
         }
@@ -2032,7 +2001,6 @@ impl Vm {
             json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             known_slots: [usize::MAX; known::KNOWN_COUNT],
-            case_symbols_slot: usize::MAX,
             print_number_index: 0,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
@@ -2111,21 +2079,11 @@ impl Vm {
             inotify: None,
             file_watch: file_watch::FileWatch::default(),
             agent_logs: prim::AgentLogs::default(),
-            buffer_slot: 0,
-            hold_slot: 0,
-            multibyte_slot: 0,
-            truncate_lines_slot: usize::MAX,
-            permanent_local_slot: usize::MAX,
-            permanent_local_hook_slot: usize::MAX,
-            change_major_mode_hook_slot: usize::MAX,
-            obarray_slot: usize::MAX,
             defun_start_epoch: 0, suspension_ids: 0,
             variable_redirects: Vec::new(),
             forwarded: forwarded::Forwarded::default(),
             streams: command_loop::Streams::default(),
             reads: command_loop::Reads::default(),
-            fixnum_slots: [usize::MAX; 2],
-            textget_slots: [usize::MAX; 2],
             gc_stats: HeapStats::default(),
             flight_texts: Default::default(),
             gc_times: Default::default(),
@@ -2198,11 +2156,8 @@ impl Vm {
         let not = vm.slot("not");
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
-        vm.buffer_slot = vm.slot("#:vm2-current-buffer");
         vm.declare_special_raw(change_hold::HOLD, Value::NIL);
-        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
-        vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
             "most-positive-fixnum",
             Value::integer(Value::MAX_FIXNUM).unwrap(),
@@ -2211,10 +2166,6 @@ impl Vm {
             "most-negative-fixnum",
             Value::integer(Value::MIN_FIXNUM).unwrap(),
         );
-        vm.fixnum_slots = [
-            vm.slot("most-positive-fixnum"),
-            vm.slot("most-negative-fixnum"),
-        ];
         vm.initialize_loader();
         vm.initialize_autoload();
         vm.declare_fileio_specials();
@@ -2261,7 +2212,6 @@ impl Vm {
         vm.declare_special_raw("completion-ignore-case", Value::NIL);
         vm.declare_special_raw("completion-regexp-list", Value::NIL);
         vm.declare_special_raw("case-symbols-as-words", Value::NIL);
-        vm.case_symbols_slot = vm.slot("case-symbols-as-words");
         // Declared automatically local at its first lookup (`Vm::binding`).
         vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
         vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
@@ -2289,10 +2239,6 @@ impl Vm {
         }
         vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
         vm.declare_special_raw("macroexp--dynvars", Value::NIL);
-        vm.truncate_lines_slot = vm.slot("truncate-lines");
-        vm.permanent_local_slot = vm.slot("permanent-local");
-        vm.permanent_local_hook_slot = vm.slot("permanent-local-hook");
-        vm.change_major_mode_hook_slot = vm.slot("change-major-mode-hook");
         vm.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
         vm.specials.insert("major-mode".into());
         // GNU's DEFVAR macros mark every built-in variable special.
@@ -2323,8 +2269,15 @@ impl Vm {
         for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
-        for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,
-                  K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
+        for k in [
+            K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters,
+            K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,
+            K::DefaultTextProperties, K::CaseSymbolsAsWords, K::TruncateLines,
+            K::PermanentLocal, K::PermanentLocalHook, K::ChangeMajorModeHook,
+            K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth,
+            K::TimerList, K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents,
+            K::InternalTimerStartIdle, K::RomacsTimerRun,
+        ] {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
@@ -2407,8 +2360,8 @@ impl Vm {
         // The first `obarray' is the variable, its slot kept as GNU's
         // `Vobarray' is its symbol's; one interned after it was uninterned
         // is a plain symbol, as in GNU.
-        if name == "obarray" && self.obarray_slot == usize::MAX {
-            self.obarray_slot = i;
+        if name == "obarray" && self.known_slots[known::Known::Obarray as usize] == usize::MAX {
+            self.known_slots[known::Known::Obarray as usize] = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
             self.specials.insert(name.to_owned());
@@ -3550,7 +3503,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
-        if slot == self.hold_slot { return self.release_hold(value, owner); }
+        if slot == self.known_captured(known::Known::ChangeHold) { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());
@@ -3612,7 +3565,7 @@ impl Vm {
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
         let value = self.unlet_watchers(base, value)?;
-        if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
+        if slot != self.known_captured(known::Known::CurrentBuffer) || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
         }
         Ok(())

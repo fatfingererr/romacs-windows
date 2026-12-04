@@ -122,16 +122,8 @@ impl Vm {
     /// The value of `obarray`, the variable: the obarray a nil OBARRAY
     /// argument means.
     pub(super) fn initial_obarray(&mut self) -> Value {
-        let slot = self.obarray_slot();
+        let slot = self.known_slot(crate::known::Known::Obarray);
         self.var(slot)
-    }
-    /// The slot of `obarray`, the variable: kept since the symbol was made
-    /// (`Vm::slot`, which installs the initial obarray), else made now, so
-    /// a VM makes the obarray only when something asks for it. Kept, it
-    /// survives `obarray-clear` and an `unintern` of `obarray` itself.
-    fn obarray_slot(&mut self) -> usize {
-        if self.obarray_slot == usize::MAX { self.obarray_slot = self.slot("obarray"); }
-        self.obarray_slot
     }
     pub(super) fn resolve_obarray(&mut self, mut value: Value) -> std::result::Result<Value, prim::Fault> {
         if value == Value::NIL { value = self.initial_obarray(); }
@@ -160,8 +152,9 @@ impl Vm {
     /// resolve, fault or text. None sends any other case the general way.
     #[inline]
     pub(super) fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
+        let obarray_slot = self.known_slots[crate::known::Known::Obarray as usize];
         let table = match obarray {
-            Value::NIL if self.obarray_slot != usize::MAX => self.var(self.obarray_slot),
+            Value::NIL if obarray_slot != usize::MAX => self.var(obarray_slot),
             Value::NIL => return None,
             table => table,
         };
@@ -275,7 +268,7 @@ impl Vm {
         if initial {
             // Found before the names go (a code image's names were not made
             // through `Vm::slot`), so the variable keeps its obarray.
-            self.obarray_slot();
+            self.known_slot(crate::known::Known::Obarray);
             let slots = self.names.take_slots();
             for slot in slots { self.set_initial_obarray(slot, false); }
             return Ok(());
