@@ -45,6 +45,10 @@ pub struct QuitSignal {
     // CELL(Plain)
     #[snapshot(fresh)]
     nested_owners: std::sync::Mutex<Vec<u64>>,
+    /// The buffers of commands parked at a wait (`park.rs`), by turn.
+    // CELL(Plain)
+    #[snapshot(fresh)]
+    waiting_owners: std::sync::Mutex<std::collections::BTreeMap<u64, u64>>,
     // CELL(Plain)
     #[snapshot(fresh)]
     turn_route: std::sync::Mutex<Option<TurnRoute>>,
@@ -233,7 +237,8 @@ impl QuitSignal {
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default(), turn_route: Default::default() }
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default(),
+            waiting_owners: Default::default(), turn_route: Default::default() }
     }
 
     pub(super) fn set_busy_owner(&self, depth: usize, owner: u64) {
@@ -247,6 +252,14 @@ impl QuitSignal {
         }
     }
 
+    /// Command TURN, parked at a wait, owns buffer OWNER (a busy buffer id),
+    /// or no longer waits when OWNER is 0.
+    pub(super) fn set_waiting_owner(&self, turn: u64, owner: u64) {
+        if let Ok(mut owners) = self.waiting_owners.lock() {
+            if owner == 0 { owners.remove(&turn); } else { owners.insert(turn, owner); }
+        }
+    }
+
     pub(super) fn restore_busy_owners(&self, depth: usize) {
         if let Ok(mut owners) = self.nested_owners.lock() { owners.truncate(depth); }
     }
@@ -257,6 +270,9 @@ impl QuitSignal {
         let mut owners: Vec<u64> = (root != 0).then_some(root).into_iter().collect();
         if let Ok(nested) = self.nested_owners.lock() {
             owners.extend(nested.iter().copied().filter(|&owner| owner != 0));
+        }
+        if let Ok(waiting) = self.waiting_owners.lock() {
+            owners.extend(waiting.values().copied());
         }
         owners
     }

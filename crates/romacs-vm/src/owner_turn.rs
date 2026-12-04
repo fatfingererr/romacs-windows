@@ -11,6 +11,12 @@ pub(super) struct Turns {
     pub(super) spare: Vec<MutatorRest>,
     pub(super) owner: Option<Value>,
     pub(super) publish_busy: bool,
+    /// The host resumes command turns parked at their waits
+    /// (`Vm::set_host_parking`): no lend then.
+    pub(super) host_parks: bool,
+    /// Waiting command turns C-g was typed in the buffers of
+    /// (`Vm::take_turn_quits`).
+    pub(super) quits: Vec<romacs_core::TurnId>,
     owner_published: bool,
     since: Option<(u64, u64)>,
     queued: Vec<crate::CommandEvent>,
@@ -209,7 +215,7 @@ impl Vm {
     }
 
     pub(crate) fn buffer_current_in_parked_turn(&self, buffer: Value) -> bool {
-        self.owner_turns.parked.iter().any(|turn| turn.current == buffer)
+        self.owner_turns.all().any(|turn| turn.current == buffer)
     }
 
     /// Run a Lisp form as a turn for OWNER in an embedding without a command step.
@@ -500,6 +506,20 @@ impl Vm {
         self.owner_turns.parked.iter().rposition(|turn| turn.buffer_owner() == buffer)
     }
 
+    /// The command turn waiting at a park (`park.rs`) whose buffer BUFFER is.
+    pub(crate) fn waiting_turn_of(&self, buffer: Value) -> Option<romacs_core::TurnId> {
+        self.owner_turns.waiting.iter().find(|(_, turn)| turn.owner == Some(buffer)).map(|(&id, _)| id)
+    }
+
+    /// C-g in BUFFER, a waiting command turn's (LAST its key): the host
+    /// resumes that turn with `Woke::Quit` (`Vm::take_turn_quits`).
+    pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
+        if last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
+        let Some(id) = self.waiting_turn_of(buffer) else { return false };
+        if !self.owner_turns.quits.contains(&id) { self.owner_turns.quits.push(id); }
+        true
+    }
+
     fn hold_owner_input(&mut self, owner: usize) {
         self.owner_turns.held_input = Some(owner);
     }
@@ -538,8 +558,9 @@ impl Vm {
     }
 
     pub(crate) fn selected_owner_accepts_command(&mut self, command: Value) -> bool {
-        if self.owner_turns.parked.is_empty() { return true; }
-        let busy = self.selected_window_buffer_peek().is_some_and(|buffer| self.parked_buffer(buffer).is_some());
+        if self.owner_turns.none_parked() { return true; }
+        let busy = self.selected_window_buffer_peek()
+            .is_some_and(|buffer| self.parked_buffer(buffer).is_some() || self.waiting_turn_of(buffer).is_some());
         !busy || self.busy_owner_command_allowed(command)
     }
 
@@ -656,6 +677,11 @@ impl Vm {
 }
 
 impl ParkedTurn {
+    /// The buffer its command runs for, if a command's.
+    pub(super) fn owner(&self) -> Option<Value> {
+        self.owner
+    }
+
     fn buffer_owner(&self) -> Value {
         self.owner.unwrap_or(if self.command_point.1 != Value::NIL { self.command_point.1 } else { self.current })
     }

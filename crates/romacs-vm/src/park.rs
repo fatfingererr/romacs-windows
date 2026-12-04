@@ -6,7 +6,16 @@
 //! (`Mutator::parkable`): anywhere else a park blocks in place.
 use romacs_core::{Step, TurnId, Wait, Woke};
 
-use crate::{Known, Result, Value, Vm, prim::Leaf, quit::BusyState, threaded};
+use crate::{CommandOutcome, Known, Result, Value, Vm, command::{HostRan, host_outcome}, prim::Leaf, quit::BusyState, threaded};
+
+/// How far a host command's turn got (`Vm::run_command_turn`).
+#[derive(Debug)]
+pub enum CommandStep {
+    /// It ended, as `Vm::host_command`'s does.
+    Ended(CommandOutcome),
+    /// It is parked at its wait, its buffer busy, until the host resumes it.
+    Waiting(Wait),
+}
 
 impl Vm {
     /// Whether a `Step::Park` may leave its engine: the outermost engine of
@@ -21,15 +30,69 @@ impl Vm {
     /// The form's read, compile or uncaught signal; or ID already waits.
     pub fn run_turn(&mut self, id: TurnId, source: &str) -> Result<Step> {
         self.between_turns(id)?;
+        let outer = self.mutator.quit.busy_state();
+        let outcome = self.run_parkable(source);
+        match self.settle_turn(id, outer)? {
+            Some(wait) => Ok(Step::Waiting(wait)),
+            // REENTRY(finish_request, collector): the turn ended and its value is not kept
+            None => self.finish_request(outcome).map(|_| Step::Done),
+        }
+    }
+
+    /// Opt in (ON) to host commands that park at their waits
+    /// (`run_command_turn`). The lend's nested turns are off then.
+    pub fn set_host_parking(&mut self, on: bool) {
+        self.owner_turns.host_parks = on;
+    }
+
+    /// Run the next host command, `host_command`'s, as turn ID, until it
+    /// ends or parks at a wait: its buffer is busy while it waits, and the
+    /// host resumes it with `resume_command_turn` when the wait ends.
+    ///
+    /// # Errors
+    /// As `host_command`'s; or ID already waits.
+    pub fn run_command_turn(&mut self, id: TurnId) -> Result<CommandStep> {
+        self.between_turns(id)?;
+        let outer = self.mutator.quit.busy_state();
+        // As `host_command`'s run, its engine outermost so that it may park.
+        let outcome = self.run_parkable("(romacs--run-host-command)");
+        let ran = host_outcome(self, (), outcome);
+        self.settle_command(id, outer, ran)
+    }
+
+    /// The one form SOURCE, compiled once (the source cache), run with
+    /// its engine outermost: it ends, or parks at a wait (`settle_turn`).
+    fn run_parkable(&mut self, source: &str) -> Result<Value> {
         // REENTRY(read_source_raw, clean): the source is text and nothing is held
         let (value, used) = self.read_source_raw(source)?.ok_or("a turn runs one form")?;
         let form = self.source_form(value, 0)?;
         // REENTRY(cached_source_form, held): an open compiler builder holds collection
         let function = self.cached_source_form(&source[..used], &form)?;
-        let outer = self.mutator.quit.busy_state();
         // REENTRY(execute_raw, clean): a compiled form, nothing held
-        let outcome = self.parkable(|vm| vm.execute_raw(function));
-        self.settle_turn(id, outer, outcome)
+        self.parkable(|vm| vm.execute_raw(function))
+    }
+
+    /// Resume host command turn ID, parked at its wait, with what woke it.
+    ///
+    /// # Errors
+    /// As `resume_turn`'s, and as the command's end (`host_command`).
+    pub fn resume_command_turn(&mut self, id: TurnId, woke: Woke) -> Result<CommandStep> {
+        let (outer, outcome) = self.resume_parked(id, woke)?;
+        let ran = host_outcome(self, (), outcome);
+        self.settle_command(id, outer, ran)
+    }
+
+    fn settle_command(&mut self, id: TurnId, outer: BusyState, ran: Result<HostRan>) -> Result<CommandStep> {
+        if let Some(wait) = self.settle_turn(id, outer)? {
+            return Ok(CommandStep::Waiting(wait));
+        }
+        self.end_command(ran, true).map(CommandStep::Ended)
+    }
+
+    /// The waiting command turns C-g was typed in the buffers of, since the
+    /// last look: the host resumes each with `Woke::Quit`.
+    pub fn take_turn_quits(&mut self) -> Vec<TurnId> {
+        std::mem::take(&mut self.owner_turns.quits)
     }
 
     /// Resume turn ID, parked at its wait, with what woke it: a C-g quits it
@@ -38,11 +101,23 @@ impl Vm {
     /// # Errors
     /// Its uncaught signal; or no turn ID waits, or it waits on no poll.
     pub fn resume_turn(&mut self, id: TurnId, woke: Woke) -> Result<Step> {
+        let (outer, outcome) = self.resume_parked(id, woke)?;
+        match self.settle_turn(id, outer)? {
+            Some(wait) => Ok(Step::Waiting(wait)),
+            // REENTRY(finish_request, collector): the turn ended and its value is not kept
+            None => self.finish_request(outcome).map(|_| Step::Done),
+        }
+    }
+
+    /// Turn ID back in place and run on from its wait with WOKE: the host's
+    /// busy state it replaced, and what the run came to.
+    fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
         self.between_turns(id)?;
         if let Woke::Claimed(_) = woke {
             return Err("a turn parks on a poll only, until buffers are claimed".into());
         }
         let mut turn = self.owner_turns.waiting.remove(&id).ok_or("no turn waits with that id")?;
+        self.mutator.quit.set_waiting_owner(id.0, 0);
         let outer = self.mutator.quit.busy_state();
         let busy = turn.busy.take();
         // The one quit signal goes back to the turn, in place before its
@@ -61,7 +136,7 @@ impl Vm {
         };
         // REENTRY(resume_parked, clean): the parked engine's Values are its turn's registers and suspended record
         let outcome = self.parkable(|vm| threaded::resume_parked(vm, parked, Ok(events)));
-        self.settle_turn(id, outer, outcome)
+        Ok((outer, outcome))
     }
 
     /// Turn IDs run and resume from the top level only, between turns.
@@ -84,20 +159,18 @@ impl Vm {
         out
     }
 
-    /// A run's end: turn ID ended, or its engine parked and the turn goes
-    /// out of the Vm to wait, a fresh turn's state in its place. Either way
-    /// the quit signal's busy state is OUTER again, the host's as it ran it.
-    fn settle_turn(&mut self, id: TurnId, outer: BusyState, outcome: Result<Value>) -> Result<Step> {
+    /// A run's end: turn ID ended (None), or its engine parked and the turn
+    /// goes out of the Vm to wait, a fresh turn's state in its place, its
+    /// owner published busy. Either way the quit signal's busy state is
+    /// OUTER again, the host's as it ran it.
+    fn settle_turn(&mut self, id: TurnId, outer: BusyState) -> Result<Option<Wait>> {
         debug_assert!(self.mutator.entries == 0 && self.mutator.running_engines == 0 && self.mutator.eval_depth == 0,
             "a turn settles with no engine running");
         debug_assert_eq!(self.mutator_rest.suspended.len(), usize::from(self.mutator_rest.parked_engine.is_some()),
             "only a parked engine stays suspended");
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
-        let Some(parked) = &self.mutator_rest.parked_engine else {
-            // REENTRY(finish_request, collector): the turn ended and its value is not kept
-            return self.finish_request(outcome).map(|_| Step::Done);
-        };
+        let Some(parked) = &self.mutator_rest.parked_engine else { return Ok(None) };
         let record = parked.wait.clone();
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
@@ -110,9 +183,12 @@ impl Vm {
         std::mem::swap(&mut self.mutator.quit, &mut turn.mutator.quit);
         self.mutator.process_signals = turn.mutator.process_signals;
         turn.busy = Some(busy);
+        if let Some(owner) = turn.owner().and_then(|owner| self.assign_busy_buffer_id(owner)) {
+            self.mutator.quit.set_waiting_owner(id.0, owner);
+        }
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
-        Ok(Step::Waiting(Wait::Poll { fds: record.fds, deadline: record.deadline }))
+        Ok(Some(Wait::Poll { fds: record.fds, deadline: record.deadline }))
     }
 }
 

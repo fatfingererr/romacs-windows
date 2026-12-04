@@ -229,6 +229,7 @@ impl Drop for Table {
     /// host outlives the VM, so these and the deleted children then pass to
     /// the host's reaper where GNU leaves them to init.
     fn drop(&mut self) {
+        let waited = self.hang_up_waits();
         let deleted = std::mem::take(&mut self.deleted).into_iter().map(|(pid, file)| {
             // HOST(thread): the VM's end: its table drops with it, and no turn follows
             Orphan { pid, pidfd: crate::host::pidfd_open(pid), file }
@@ -238,13 +239,26 @@ impl Drop for Table {
             let _ = crate::host::kill(-c.pid, libc::SIGHUP);
             Orphan { pid: c.pid, pidfd: c.pidfd.take(), file: None }
         });
-        let waited = std::mem::take(&mut self.waits).into_values().map(|c| {
-            // HOST(thread): the VM's end: its table drops with it, and no turn follows
-            let _ = crate::host::kill(-c.pid, libc::SIGHUP);
-            Orphan { pid: c.pid, pidfd: c.pidfd, file: None }
-        });
         let orphans: Vec<Orphan> = deleted.chain(live).chain(waited).collect();
         REAPER.adopt(orphans, spawn_reaper);
+    }
+}
+
+impl Table {
+    /// SIGHUP to the group of each `call-process` child a parked turn waits
+    /// for, as shut_down_emacs's kill_buffer_processes: the session ends
+    /// with them (`Vm::end_session`), or the VM does.
+    fn hang_up_waits(&mut self) -> Vec<Orphan> {
+        std::mem::take(&mut self.waits).into_values().map(|c| {
+            // HOST(thread): the session's or the VM's end: no turn resumes after it
+            let _ = crate::host::kill(-c.pid, libc::SIGHUP);
+            Orphan { pid: c.pid, pidfd: c.pidfd, file: None }
+        }).collect()
+    }
+    /// `hang_up_waits` at the session's end, the children to the reaper.
+    pub(crate) fn end_waits(&mut self) {
+        let orphans = self.hang_up_waits();
+        if !orphans.is_empty() { REAPER.adopt(orphans, spawn_reaper); }
     }
 }
 
@@ -658,7 +672,10 @@ pub fn ready_now(fds: &[(RawFd, i16)]) -> bool {
 }
 
 /// FDS's events now, without waiting: a query, which any caller may make.
-pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
+///
+/// # Errors
+/// The poll's, an interrupted one retried.
+pub fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
     loop {
         match poll_millis(fds, 0, raw_poll) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

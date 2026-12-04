@@ -186,3 +186,68 @@ fn a_command_wait_parks_the_command_loop_step() {
     finish(&mut vm, id, step);
     assert_eq!(text(&mut vm, "(list t-ran t-post t-k)"), "(ran t-wait [f12])");
 }
+
+/// A host keyboard the test types on between turns.
+#[derive(Clone, Default)]
+struct Keys(std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<romacs_vm::CommandEvent>>>);
+
+impl Keys {
+    fn press(&self, key: romacs_vm::CommandEvent) {
+        self.0.lock().unwrap().push_back(key);
+    }
+}
+
+impl romacs_vm::HostInput for Keys {
+    fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
+
+    fn peek_input(&mut self) -> romacs_vm::PendingInput {
+        romacs_vm::PendingInput { keys: self.0.lock().unwrap().iter().cloned().collect(), ..Default::default() }
+    }
+
+    fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(Vec::new()) }
+
+    fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
+        Ok(self.0.lock().unwrap().pop_front().map_or(romacs_vm::HostEvent::Timeout, romacs_vm::HostEvent::Key))
+    }
+}
+
+/// A host command turn (`Vm::run_command_turn`) parks at its wait with its
+/// buffer published busy; a command in another buffer runs meanwhile; C-g
+/// in the waiting buffer runs no command and asks the host to quit that
+/// turn, which then ends in a quit, its buffer no longer busy.
+#[test]
+fn a_waiting_command_s_buffer_is_busy_and_its_c_g_quits_it() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let mut vm = bootstrap(true, false, 0);
+    let signal = std::sync::Arc::new(romacs_vm::QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
+    vm.set_host_parking(true);
+
+    let keys = Keys::default();
+    vm.set_host_input(Some(Box::new(keys.clone())));
+    text(&mut vm, "(progn (defun t-wait () (interactive) (sleep-for 30) (setq t-ran 'ran))
+                     (defun t-other () (interactive) (setq t-other (buffer-name)))
+                     (global-set-key [f12] 't-wait) (global-set-key [f11] 't-other)
+                     (setq t-ran nil t-other nil)
+                     ;; Reported, not the batch exit (cmd_error_internal).
+                     (setq command-error-function #'ignore)
+                     (switch-to-buffer (get-buffer-create \"t-A\")))");
+    let a = TurnId(1);
+    keys.press(CommandEvent::Named("f12".into()));
+    assert!(matches!(vm.run_command_turn(a).unwrap(), CommandStep::Waiting(_)), "the command's wait parked it");
+    assert_eq!(signal.busy_owners().len(), 1, "its buffer is busy");
+    assert_eq!(text(&mut vm, "(condition-case nil (kill-buffer \"t-A\") (error 'refused))"), "nil",
+        "a buffer a waiting turn is in is not killed");
+    text(&mut vm, "(switch-to-buffer (get-buffer-create \"t-B\"))");
+    keys.press(CommandEvent::Named("f11".into()));
+    assert!(matches!(vm.run_command_turn(TurnId(2)).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "t-other"), "\"t-B\"");
+    text(&mut vm, "(switch-to-buffer \"t-A\")");
+    keys.press(CommandEvent::Character(romacs_vm::QUIT_CHAR));
+    assert!(matches!(vm.run_command_turn(TurnId(3)).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(vm.take_turn_quits(), vec![a]);
+    let CommandStep::Ended(outcome) = vm.resume_command_turn(a, Woke::Quit).unwrap() else { panic!("a quit ends it") };
+    assert_eq!(outcome.signal.map(|signal| signal.condition).as_deref(), Some("quit"));
+    assert_eq!(text(&mut vm, "t-ran"), "nil");
+    assert!(signal.busy_owners().is_empty(), "its buffer is free again");
+}

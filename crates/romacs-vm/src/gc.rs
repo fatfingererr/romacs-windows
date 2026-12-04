@@ -712,6 +712,7 @@ impl Vm {
     pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
         // A nested turn could rewrite a buffer this turn is part way through
         // changing, so lends wait for `romacs-owner-turns'.
+        if self.owner_turns.host_parks { return Err("host-parks"); }
         let enabled = self.slot("romacs-owner-turns");
         if self.variable_value(enabled).map_or(true, |value| matches!(value, Value::NIL | Value::UNBOUND)) {
             return Err("owner-turns-off");

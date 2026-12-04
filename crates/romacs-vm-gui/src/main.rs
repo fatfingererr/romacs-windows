@@ -1787,6 +1787,10 @@ fn evaluate(
     reply(json!({"ready":true,"presentation":last_presentation()}))?;
     if let Some(after) = after_first_frame { after(); }
     let (input_tx, input_rx) = std::sync::mpsc::sync_channel(1);
+    // A live command's wait parks its turn, which this loop resumes when
+    // the wait ends: other buffers stay live meanwhile.
+    if live { vm.set_host_parking(true); }
+    let mut turn_waits = romacs_vm_gui::turn_waits::TurnWaits::default();
     if !live { std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             if input_tx.send(line).is_err() {
@@ -1805,6 +1809,25 @@ fn evaluate(
             if native.shown || native.ran { trigger.after_lisp(&mut vm, native.shown, &mut live_presentation, &previous, sender, &host)?; }
             if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                 return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
+            }
+            // Parked commands whose waits ended, or a C-g in their buffers quit.
+            let quits = vm.take_turn_quits();
+            for (id, woke) in turn_waits.take_ready(Instant::now(), &quits) {
+                let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
+                let (outcome, closed) = lent.run(&host, |live| live.resume_command_turn(&mut vm, id, woke, &mut turn_waits));
+                leave_evaluator_busy(&mut vm, sender);
+                match outcome {
+                    Ok(Some(outcome)) => if outcome.bell { eprint!("\x07"); },
+                    Ok(None) => {}
+                    Err(error) => echo::show(&mut vm, &error)?,
+                }
+                trigger.after_lisp(&mut vm, true, &mut live_presentation, &previous, sender, &host)?;
+                if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
+                    return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
+                }
+                if vm.variable_non_nil("romacs-gui-quit-requested") == Some(true) {
+                    return shutdown_editor(&mut vm, sender, exit::Exit::new("gui-quit", "", 0));
+                }
             }
         }
         // This pass handles the input that arrived before it, and any a read
@@ -1915,7 +1938,7 @@ fn evaluate(
                 trigger.command();
                 let outcome = if live {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    let (outcome, closed) = lent.run(&host, |live| live.host_command(&mut vm, first.as_ref()));
+                    let (outcome, closed) = lent.run(&host, |live| live.host_command_turn(&mut vm, first.as_ref(), &mut turn_waits));
                     leave_evaluator_busy(&mut vm, sender);
                     if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
@@ -2080,7 +2103,8 @@ fn evaluate(
                 if !queue(&host).is_empty() { continue; }
                 // read_char's wait_reading_process_output also selects on
                 // the processes: one ready wakes the loop to read it.
-                let processes = vm.process_wait_fds();
+                let mut processes = vm.process_wait_fds();
+                processes.extend(turn_waits.fds());
                 // A termination signal whose wake other work took: back to the top.
                 if romacs_vm::host::termination_signal(true).is_some() { continue; }
                 // A user signal `debug-on-event' names sets `quit-flag': its
@@ -2088,7 +2112,8 @@ fn evaluate(
                 vm.take_debug_event();
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
                 // A live image's pass steps here first, while nothing else is due.
-                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
+                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay),
+                    turn_waits.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()))), &processes) {
                     terminal_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},

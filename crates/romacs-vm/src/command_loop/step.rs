@@ -180,8 +180,9 @@ fn resolve(vm: &mut Vm, keys: Value) -> Result<Option<(Value, Value, Value)>, Fa
     let remapped = get(vm, Known::RomacsKeySequenceRemapped);
     let command = if remapped == Value::NIL { binding } else { remapped };
     let buffer = Leaf::new(vm).current_buffer()?;
-    if vm.route_parked_quit(buffer, last) { return Ok(None); }
-    if vm.parked_buffer(buffer).is_some() && !vm.busy_owner_command_allowed(command) { return Ok(None); }
+    if vm.route_parked_quit(buffer, last) || vm.route_waiting_quit(buffer, last) { return Ok(None); }
+    if (vm.parked_buffer(buffer).is_some() || vm.waiting_turn_of(buffer).is_some())
+        && !vm.busy_owner_command_allowed(command) { return Ok(None); }
     vm.note_command_owner(buffer);
     Ok(Some((command, buffer, modified_tick(vm)?)))
 }
