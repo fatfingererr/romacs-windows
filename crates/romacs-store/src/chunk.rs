@@ -7,7 +7,7 @@
 //! and raw octets (`Raw { multibyte }`).
 
 use crate::internal::{self, BYTE8_OFFSET, Unheld};
-use crate::tree::{Item, Summarized, Summary};
+use crate::tree::{Item, MonoidSummary, Summarized, Summary};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -81,7 +81,14 @@ pub(crate) struct TextSummary {
 }
 
 impl Summary for TextSummary {
-    fn add(self, other: Self) -> Self {
+    #[inline]
+    fn len(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl MonoidSummary for TextSummary {
+    fn add(&self, other: &Self) -> Self {
         Self {
             bytes: self.bytes + other.bytes,
             chars: self.chars + other.chars,
@@ -91,8 +98,8 @@ impl Summary for TextSummary {
         }
     }
 
-    fn len(self) -> usize {
-        self.bytes
+    fn add_len(&mut self, delta: isize) {
+        self.bytes = self.bytes.wrapping_add_signed(delta);
     }
 }
 
@@ -809,7 +816,9 @@ impl Chunk {
 
 impl Summarized for Chunk {
     type Summary = TextSummary;
+}
 
+impl Item for Chunk {
     fn summary(&self) -> TextSummary {
         TextSummary {
             bytes: self.gnu_len(),
@@ -824,9 +833,7 @@ impl Summarized for Chunk {
                 || (matches!(self.enc, Encoding::Raw { .. }) && self.high_bytes > 0),
         }
     }
-}
 
-impl Item for Chunk {
     fn split(&self, at: usize) -> (Self, Self) {
         let mid = if self.is_expanded_raw() {
             self.raw_multibyte_pos(at).0

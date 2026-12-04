@@ -12,7 +12,7 @@ use crate::chunk::{
 use crate::internal::{self, Unheld};
 use crate::ops::Insert;
 use crate::props::PropSet;
-use crate::tree::{Iter, Summarized, Summary, Tree};
+use crate::tree::{Item, Iter, MonoidSummary, Tree};
 use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
@@ -152,7 +152,7 @@ impl Piece {
         }
         let summary = chunks
             .iter()
-            .fold(TextSummary::default(), |acc, c| acc.add(c.summary()));
+            .fold(TextSummary::default(), |acc, c| acc.add(&c.summary()));
         Self {
             data: PieceData::Chunks(Arc::from(chunks)),
             summary,

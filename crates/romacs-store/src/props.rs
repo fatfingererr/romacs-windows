@@ -142,6 +142,39 @@ impl<V> Default for PropSet<V> {
     }
 }
 
+impl<V: Value> crate::runs::DiffMasked for PropSet<V> {
+    fn diff_mask(&self, other: &Self) -> u64 {
+        if <Self as crate::runs::Masked>::same_repr(self, other) {
+            return 0;
+        }
+        let mut diff = self.mask ^ other.mask;
+        let shared = self.mask & other.mask;
+        if shared == 0 {
+            return diff;
+        }
+        for p in self.props() {
+            let bit = key_bit(p.key);
+            if (diff & bit) != 0 {
+                continue;
+            }
+            if other.get(p.key).is_none_or(|q| q.value != p.value) {
+                diff |= bit;
+            }
+        }
+        if (shared >> 32) != 0 {
+            for q in other.props() {
+                if !key_is_exact_bit(q.key) {
+                    let bit = key_bit(q.key);
+                    if (diff & bit) == 0 && self.get(q.key).is_none() {
+                        diff |= bit;
+                    }
+                }
+            }
+        }
+        diff
+    }
+}
+
 impl<V> crate::runs::Masked for PropSet<V> {
     #[inline]
     fn mask(&self) -> u64 {

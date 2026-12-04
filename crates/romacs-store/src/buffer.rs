@@ -175,96 +175,166 @@ impl<V: Value> Buffer<V> {
     /// The first byte after AT (up to LIMIT) where KEY's value differs from AT's.
     #[must_use]
     pub fn next_single_prop_change(&self, at: usize, key: Key, limit: usize) -> usize {
+        self.next_single_prop_change_counted(at, key, limit).0
+    }
+
+    /// Like [`Self::next_single_prop_change`], also returning tree nodes visited
+    /// in the monoid skip phase.
+    #[must_use]
+    pub fn next_single_prop_change_counted(
+        &self,
+        at: usize,
+        key: Key,
+        limit: usize,
+    ) -> (usize, usize) {
         if at >= limit {
-            return limit;
+            return (limit, 0);
         }
         let bit = props::key_bit(key);
-        if (self.props.summary_mask() & bit) == 0 {
-            return limit;
+        if (self.props.summary_mask() & bit) == 0 || (self.props.summary_changed_mask() & bit) == 0 {
+            return (limit, 0);
         }
-        let exact = props::key_is_exact_bit(key);
-        let Some((run, set)) = self
-            .props
-            .find_first_in(at..limit, bit, |s| exact || s.get(key).is_some())
-        else {
-            return limit;
+        let mut iter = self.props.iter(at..limit);
+        let Some((r0, s0)) = iter.next() else {
+            return (limit, 0);
         };
-        if run.start > at {
-            return run.start;
+        if r0.end >= limit {
+            return (limit, 0);
         }
-        if run.end >= limit {
-            return limit;
+        let want = s0.get(key).map(|p| &p.value);
+        let Some((r1, s1)) = iter.next() else {
+            return (limit, 0);
+        };
+        if s1.get(key).map(|p| &p.value) != want {
+            return (r1.start, 0);
         }
-        let want = set.get(key).map(|p| &p.value);
-        for (r, s) in self.props.iter(run.end..limit) {
-            if s.get(key).map(|p| &p.value) != want {
-                return r.start;
-            }
+        if r1.end >= limit {
+            return (limit, 0);
         }
-        limit
+        let absent_ok = want.is_none();
+        let pred = |p: Option<&props::Prop<V>>| p.map(|x| &x.value) == want;
+        let (hit, visits) = self.props.find_first_byte_counted(
+            r1.end..limit,
+            |s| classify_key_unlike(s, key, bit, absent_ok, &pred),
+            |set| !pred(set.get(key)),
+        );
+        (hit.unwrap_or(limit), visits)
     }
 
     /// The last byte before AT (down to LIMIT) where KEY's value before it differs from AT-1's.
     #[must_use]
     pub fn previous_single_prop_change(&self, at: usize, key: Key, limit: usize) -> usize {
+        self.previous_single_prop_change_counted(at, key, limit).0
+    }
+
+    /// Like [`Self::previous_single_prop_change`], also returning tree nodes visited
+    /// in the monoid skip phase.
+    #[must_use]
+    pub fn previous_single_prop_change_counted(
+        &self,
+        at: usize,
+        key: Key,
+        limit: usize,
+    ) -> (usize, usize) {
         if at <= limit {
-            return limit;
+            return (limit, 0);
         }
         let bit = props::key_bit(key);
-        if (self.props.summary_mask() & bit) == 0 {
-            return limit;
+        if (self.props.summary_mask() & bit) == 0 || (self.props.summary_changed_mask() & bit) == 0 {
+            return (limit, 0);
         }
-        let exact = props::key_is_exact_bit(key);
-        let Some((run, set)) = self
-            .props
-            .find_last_in(limit..at, bit, |s| exact || s.get(key).is_some())
-        else {
-            return limit;
+        let Some((s0, r0)) = self.props.at(at - 1) else {
+            return (limit, 0);
         };
-        if run.end < at {
-            return run.end;
+        if r0.start <= limit {
+            return (limit, 0);
         }
-        if run.start <= limit {
-            return limit;
+        let want = s0.get(key).map(|p| &p.value);
+        let absent_ok = want.is_none();
+        let pred = |p: Option<&props::Prop<V>>| p.map(|x| &x.value) == want;
+        let (hit, visits) = self.props.find_last_byte_counted(
+            limit..r0.start,
+            |s| classify_key_unlike(s, key, bit, absent_ok, &pred),
+            |set| !pred(set.get(key)),
+        );
+        (hit.unwrap_or(limit), visits)
+    }
+
+    /// The first byte in RANGE where KEY's value does not satisfy PRED, using
+    /// the monoid summary to skip uniform subtrees in O(log n).
+    #[must_use]
+    pub fn first_prop_unlike_by(
+        &self,
+        range: Range<usize>,
+        key: Key,
+        pred: impl Fn(Option<&props::Prop<V>>) -> bool,
+    ) -> Option<usize> {
+        self.first_prop_unlike_by_counted(range, key, pred).0
+    }
+
+    /// Like [`Self::first_prop_unlike_by`], also returning tree nodes visited.
+    #[must_use]
+    pub fn first_prop_unlike_by_counted(
+        &self,
+        range: Range<usize>,
+        key: Key,
+        pred: impl Fn(Option<&props::Prop<V>>) -> bool,
+    ) -> (Option<usize>, usize) {
+        let end = range.end.min(self.props.len());
+        if range.start >= end {
+            return (None, 0);
         }
-        let want = set.get(key).map(|p| &p.value);
-        let mut cur = run.start;
-        while cur > limit {
-            let Some((s, r)) = self.props.at(cur - 1) else {
-                break;
-            };
-            if s.get(key).map(|p| &p.value) != want {
-                return cur;
+        let bit = props::key_bit(key);
+        let absent_ok = pred(None);
+        if let Some(root) = self.props.root_summary() {
+            match classify_key_unlike(root, key, bit, absent_ok, &pred) {
+                crate::tree::SubtreeDecision::Skip => return (None, 0),
+                crate::tree::SubtreeDecision::AllMatch => return (Some(range.start), 0),
+                crate::tree::SubtreeDecision::Descend => {}
             }
-            cur = r.start;
         }
-        limit
+        self.props.find_first_byte_counted(
+            range.start..end,
+            |s| classify_key_unlike(s, key, bit, absent_ok, &pred),
+            |set| !pred(set.get(key)),
+        )
     }
 
     /// The first byte in RANGE where KEY's value differs from VALUE (None means absent).
     #[must_use]
     pub fn first_prop_unlike(&self, range: Range<usize>, key: Key, value: Option<&V>) -> Option<usize> {
-        if range.is_empty() {
+        self.first_prop_unlike_by(range, key, |p| p.map(|x| &x.value) == value)
+    }
+
+    /// End byte of the last run in RANGE where KEY's value does not satisfy PRED,
+    /// using the monoid summary to skip uniform subtrees in O(log n).
+    #[must_use]
+    pub fn last_prop_unlike_by(
+        &self,
+        range: Range<usize>,
+        key: Key,
+        pred: impl Fn(Option<&props::Prop<V>>) -> bool,
+    ) -> Option<usize> {
+        let end = range.end.min(self.props.len());
+        if range.start >= end {
             return None;
         }
         let bit = props::key_bit(key);
-        if value.is_none() {
-            if (self.props.summary_mask() & bit) == 0 {
-                return None;
+        let absent_ok = pred(None);
+        if let Some(root) = self.props.root_summary() {
+            match classify_key_unlike(root, key, bit, absent_ok, &pred) {
+                crate::tree::SubtreeDecision::Skip => return None,
+                crate::tree::SubtreeDecision::AllMatch => return Some(end),
+                crate::tree::SubtreeDecision::Descend => {}
             }
-            let exact = props::key_is_exact_bit(key);
-            return self
-                .props
-                .find_first_in(range, bit, |s| exact || s.get(key).is_some())
-                .map(|(r, _)| r.start);
-        }
-        if (self.props.summary_mask() & bit) == 0 {
-            return Some(range.start);
         }
         self.props
-            .iter(range)
-            .find(|(_, s)| s.get(key).map(|p| &p.value) != value)
-            .map(|(r, _)| r.start)
+            .find_last_byte_counted(
+                range.start..end,
+                |s| classify_key_unlike(s, key, bit, absent_ok, &pred),
+                |set| !pred(set.get(key)),
+            )
+            .0
     }
 
     /// The first run overlapping RANGE carrying any key in KEYS, clipped to RANGE.
@@ -786,6 +856,33 @@ fn fold_steps(steps: &[(u64, usize)], touched: Vec<(u64, usize)>) -> Vec<(u64, u
     out
 }
 
+/// Classify a subtree summary when searching for bytes where KEY fails PRED.
+fn classify_key_unlike<V: Value>(
+    summary: &crate::runs::RunSummary<PropSet<V>>,
+    key: Key,
+    bit: u64,
+    absent_ok: bool,
+    pred: &impl Fn(Option<&props::Prop<V>>) -> bool,
+) -> crate::tree::SubtreeDecision {
+    use crate::tree::SubtreeDecision;
+    if (summary.mask & bit) == 0 {
+        return if absent_ok {
+            SubtreeDecision::Skip
+        } else {
+            SubtreeDecision::AllMatch
+        };
+    }
+    if (summary.changed_mask & bit) == 0 {
+        let ok = summary.first.as_ref().is_none_or(|f| pred(f.get(key)));
+        return if ok {
+            SubtreeDecision::Skip
+        } else {
+            SubtreeDecision::AllMatch
+        };
+    }
+    SubtreeDecision::Descend
+}
+
 #[cfg(test)]
 mod tests {
     use super::fold_steps;
@@ -874,5 +971,89 @@ mod tests {
         assert!(!buf.set_prop_set(10..20, PropSet::from_pairs(&[(syntax, V::N(1), Typed::None)])));
         buf.reset_props();
         assert!(buf.props_is_empty());
+    }
+
+    #[test]
+    fn monoid_summary_keeps_constant_and_sparse_key_visits_logarithmic() {
+        use super::{Buffer, Piece};
+        use crate::props::{Key, Typed, tests::V};
+        let face = Key(2);
+        let fontified = Key(6);
+        let t = V::N(1);
+
+        // Hold deciding fontified runs fixed (1 constant run, then 3 runs) while
+        // unrelated face runs grow across three orders of magnitude.
+        for &n_faces in &[100usize, 1_000, 10_000, 40_000] {
+            let len = n_faces * 2;
+            let mut buf: Buffer<V> = Buffer::new(&Piece::plain(&"a".repeat(len)), true);
+            assert!(buf.put_prop(0..len, fontified, &t, &Typed::None));
+            for i in 0..n_faces {
+                assert!(buf.put_prop(i * 2..i * 2 + 1, face, &V::N((i % 7) as u32), &Typed::None));
+            }
+            assert!(buf.props().count() >= n_faces);
+
+            // Constant fontified=t across every run: 0 tree node visits.
+            assert_eq!(buf.next_single_prop_change_counted(0, fontified, len), (len, 0));
+            assert_eq!(buf.previous_single_prop_change_counted(len, fontified, 0), (0, 0));
+            assert_eq!(
+                buf.first_prop_unlike_by_counted(0..len, fontified, |p| p.map(|x| &x.value) == Some(&t)),
+                (None, 0),
+            );
+
+            // Now clear one middle gap (3 deciding fontified runs: t, absent, t).
+            let gap = (len / 2)..(len / 2 + 10);
+            assert!(buf.remove_props(gap.clone(), &[fontified]));
+            let (next_pos, next_visits) = buf.next_single_prop_change_counted(0, fontified, len);
+            assert_eq!(next_pos, gap.start);
+            let (prev_pos, prev_visits) = buf.previous_single_prop_change_counted(len, fontified, 0);
+            assert_eq!(prev_pos, gap.end);
+            let (unlike_pos, unlike_visits) =
+                buf.first_prop_unlike_by_counted(0..len, fontified, |p| p.map(|x| &x.value) == Some(&t));
+            assert_eq!(unlike_pos, Some(gap.start));
+
+            let budget = 6 * (len.ilog2() as usize + 4);
+            assert!(
+                next_visits <= budget && prev_visits <= budget && unlike_visits <= budget,
+                "n_faces={n_faces}: visits next={next_visits} prev={prev_visits} unlike={unlike_visits} > budget={budget}"
+            );
+        }
+    }
+
+    #[test]
+    fn monoid_summary_handles_hashed_key_collisions_and_snapshot_isolation() {
+        use super::{Buffer, Piece};
+        use crate::props::{self, Key, Typed, tests::V};
+        // Find two keys >= 32 that collide on the same upper hash bit.
+        let k1 = Key(100);
+        let bit = props::key_bit(k1);
+        let k2 = (101u32..10_000)
+            .map(Key)
+            .find(|&k| props::key_bit(k) == bit)
+            .expect("colliding upper key");
+
+        let mut buf: Buffer<V> = Buffer::new(&Piece::plain(&"x".repeat(200)), true);
+        assert!(buf.put_prop(0..200, k1, &V::N(1), &Typed::None));
+        assert!(buf.put_prop(50..100, k2, &V::N(2), &Typed::None));
+        assert!(buf.put_prop(120..140, k1, &V::N(3), &Typed::None));
+
+        assert_eq!(buf.next_single_prop_change(0, k1, 200), 120);
+        assert_eq!(buf.next_single_prop_change(120, k1, 200), 140);
+        assert_eq!(buf.previous_single_prop_change(200, k1, 0), 140);
+        assert_eq!(buf.previous_single_prop_change(140, k1, 0), 120);
+        assert_eq!(buf.next_single_prop_change(0, k2, 200), 50);
+        assert_eq!(buf.next_single_prop_change(50, k2, 200), 100);
+        assert_eq!(buf.first_prop_unlike(0..200, k1, Some(&V::N(1))), Some(120));
+        assert_eq!(buf.first_prop_unlike(0..200, k2, None), Some(50));
+
+        // Verify in-place unique fast paths preserve cloned snapshots untouched.
+        let snap = buf.clone();
+        assert!(buf.put_prop(50..100, k2, &V::N(99), &Typed::None));
+        assert!(buf.put_prop(45..50, k2, &V::N(99), &Typed::None));
+        assert!(buf.put_prop(100..105, k2, &V::N(99), &Typed::None));
+        assert_eq!(snap.props_at(60).get(k2).map(|p| &p.value), Some(&V::N(2)));
+        assert!(snap.props_at(47).get(k2).is_none());
+        assert!(snap.props_at(102).get(k2).is_none());
+        assert_eq!(buf.props_at(47).get(k2).map(|p| &p.value), Some(&V::N(99)));
+        assert_eq!(buf.props_at(102).get(k2).map(|p| &p.value), Some(&V::N(99)));
     }
 }
