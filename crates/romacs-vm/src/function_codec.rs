@@ -2,17 +2,15 @@
 //! list, capture layout, structural key), what its body names, and its
 //! body, the IR ops. Compiled Lisp's units (`compiled_lisp/unit.rs`) and a
 //! seed's code graph (`frozen/code.rs`) encode functions this one way; each
-//! says what a value, a symbol, a child function and an inline cache are in
-//! its own encoding (`CodeRefs`), and installs what it decoded by
-//! reservation (`install`).
+//! says what a value, a symbol and a child function are in its own encoding
+//! (`CodeRefs`), and installs what it decoded by reservation (`install`).
 //!
-//! A body is encoded apart from the header, after the values, child
-//! functions and caches it names, each once (`BodyRefs`), so an install
-//! leaves it pending (`PendingBody`) and decodes it when it is first called
-//! (`Vm::decode_pending`), as a code image's bodies stay mapped until their
-//! first call. Interned symbols are indices into the encoding's name table;
-//! an uninterned symbol is one of the encoding's own, made afresh at each
-//! install.
+//! A body is encoded apart from the header, after the values and child
+//! functions it names, each once (`BodyRefs`), so an install leaves it
+//! pending (`PendingBody`) and decodes it when it is first called
+//! (`Vm::decode_pending`). Interned symbols are indices into the encoding's
+//! name table; an uninterned symbol is one of the encoding's own, made
+//! afresh at each install.
 use crate::compiled_lisp::codec::{Reader, Writer};
 use crate::{Arc, CaptureBinding, CaptureLayout, CaptureSlot, Form, Function, HashMap, Name, Op, PendingBody, Result, Value, Vm, handle, prim};
 
@@ -74,8 +72,8 @@ pub(crate) fn read_refs(r: &mut Reader) -> Result<Vec<Ref>> {
     (0..n).map(|_| read_ref(r)).collect()
 }
 
-/// What an encoding makes of the values, symbols, functions and caches a
-/// function names.
+/// What an encoding makes of the values, symbols and functions a function
+/// names.
 pub(crate) trait CodeRefs {
     fn vm(&self) -> &Vm;
     /// V as a reference.
@@ -92,21 +90,17 @@ pub(crate) trait CodeRefs {
     fn symbol(&mut self, slot: usize) -> Result<Ref>;
     /// Function ID's index among the encoding's functions.
     fn function(&mut self, id: usize) -> Result<usize>;
-    /// Inline cache CACHE's index among the encoding's caches.
-    fn cache(&mut self, cache: usize) -> usize;
 }
 
 /// What one function's body names of its encoding, each once, in order:
-/// the values (nodes and uninterned symbols), child functions and inline
-/// caches. The body refers to them by these local indices.
+/// the values (nodes and uninterned symbols) and child functions. The body
+/// refers to them by these local indices.
 #[derive(Default)]
 struct Deps {
     values: Vec<Ref>,
     value_of: HashMap<Ref, usize>,
     children: Vec<usize>,
     child_of: HashMap<usize, usize>,
-    caches: Vec<usize>,
-    cache_of: HashMap<usize, usize>,
 }
 fn local<T: Copy + Eq + std::hash::Hash>(list: &mut Vec<T>, of: &mut HashMap<T, usize>, x: T) -> usize {
     *of.entry(x).or_insert_with(|| {
@@ -120,9 +114,6 @@ impl Deps {
     }
     fn child(&mut self, f: usize) -> usize {
         local(&mut self.children, &mut self.child_of, f)
-    }
-    fn cache(&mut self, c: usize) -> usize {
-        local(&mut self.caches, &mut self.cache_of, c)
     }
 }
 
@@ -140,10 +131,8 @@ pub(crate) fn encode(refs: &mut impl CodeRefs, f: &Function) -> Result<Vec<u8>> 
     for &r in &deps.values {
         write_ref(&mut out, r);
     }
-    for list in [&deps.children, &deps.caches] {
-        out.n(list.len());
-        list.iter().for_each(|&x| out.n(x));
-    }
+    out.n(deps.children.len());
+    deps.children.iter().for_each(|&x| out.n(x));
     out.data(&body);
     Ok(out.bytes)
 }
@@ -297,11 +286,10 @@ fn write_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, consts: &mut Vec
             let f = refs.function(id)?;
             n(out, &[d, deps.child(f), site]);
         }
-        Op::Direct(d, s, cache, start, k) => {
+        Op::Direct(d, s, start, k) => {
             out.byte(16);
             let s = local_symbol(refs, s, deps)?;
-            let c = refs.cache(cache);
-            n(out, &[d, s, deps.cache(c), start, k]);
+            n(out, &[d, s, start, k]);
         }
         Op::Condition(d, v, t) => {
             out.byte(20);
@@ -410,7 +398,6 @@ fn read_specials(r: &mut Reader, count: usize, symbols: Symbols) -> Result<Arc<[
 pub(crate) struct BodyRefs {
     pub(crate) values: Vec<Ref>,
     pub(crate) children: Vec<usize>,
-    pub(crate) caches: Vec<usize>,
     pub(crate) body: std::ops::Range<usize>,
     pub(crate) objects: Vec<Ref>,
 }
@@ -421,11 +408,11 @@ pub(crate) fn read_function(r: &mut Reader, base: &[u8], symbols: Symbols, vm: &
     let mut objects = vec![];
     let function = read_header(r, symbols, vm, &mut objects)?;
     let values = read_refs(r)?;
-    let list = |r: &mut Reader| -> Result<Vec<usize>> { let n = r.count()?; (0..n).map(|_| r.n()).collect() };
-    let (children, caches) = (list(r)?, list(r)?);
+    let n = r.count()?;
+    let children = (0..n).map(|_| r.n()).collect::<Result<Vec<_>>>()?;
     let body = r.data()?;
     let start = body.as_ptr() as usize - base.as_ptr() as usize;
-    Ok((function, BodyRefs { values, children, caches, body: start..start + body.len(), objects }))
+    Ok((function, BodyRefs { values, children, body: start..start + body.len(), objects }))
 }
 
 /// A function's header (`write_header`) at R, with no code: the objects
@@ -559,9 +546,9 @@ pub(crate) fn fill_objects(vm: &Vm, forms: &mut [Form], values: &mut impl Iterat
 }
 
 /// Bounds of FUNCTIONS that hold without their bodies: each header, and
-/// what each pending body names among FUNCTIONS and CACHES (a function
-/// with no pending body, a lazy one, has none in REFS).
-pub(crate) fn validate(functions: &[Function], refs: &[Option<BodyRefs>], caches: usize) -> Result<()> {
+/// what each pending body names among FUNCTIONS (a function with no pending
+/// body, a lazy one, has none in REFS).
+pub(crate) fn validate(functions: &[Function], refs: &[Option<BodyRefs>]) -> Result<()> {
     let bad = |what: &str| -> Result<()> { Err(format!("compiled Lisp artifact: invalid {what}")) };
     if functions.len() != refs.len() {
         return bad("function table");
@@ -571,7 +558,7 @@ pub(crate) fn validate(functions: &[Function], refs: &[Option<BodyRefs>], caches
         if (f.regs == 0 && l.is_some()) || f.regs > 65536 || f.captures + f.arity + usize::from(f.rest) > f.regs || f.required > f.arity {
             return bad("function header");
         }
-        if l.as_ref().is_some_and(|l| l.children.iter().any(|&c| c >= functions.len()) || l.caches.iter().any(|&c| c >= caches)) {
+        if l.as_ref().is_some_and(|l| l.children.iter().any(|&c| c >= functions.len())) {
             return bad("body references");
         }
     }
@@ -579,20 +566,17 @@ pub(crate) fn validate(functions: &[Function], refs: &[Option<BodyRefs>], caches
 }
 
 /// Install FUNCTIONS, decoded with REFS out of BYTES, by reservation:
-/// request-owned placeholders and CACHES cache slots first; then PLACE
-/// makes the values the bodies name, given the function ids, and answers
-/// how a reference resolves; then each pending body (a function's REFS)
-/// is left pending and its lambda list's objects filled in; the caches
-/// are claimed last. A failure leaves only placeholders and unclaimed
-/// slots, which a collection reclaims. The ids, in order, and the
-/// resolution.
+/// request-owned placeholders first; then PLACE makes the values the bodies
+/// name, given the function ids, and answers how a reference resolves; then
+/// each pending body (a function's REFS) is left pending and its lambda
+/// list's objects filled in. A failure leaves only unreachable placeholders,
+/// which a collection reclaims. The ids, in order, and the resolution.
 pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
-    vm: &mut Vm, functions: Vec<Function>, refs: Vec<Option<BodyRefs>>, caches: usize, bytes: &Arc<Vec<u8>>,
+    vm: &mut Vm, functions: Vec<Function>, refs: Vec<Option<BodyRefs>>, bytes: &Arc<Vec<u8>>,
     names: &Arc<Vec<usize>>, place: impl FnOnce(&mut Vm, &[usize]) -> Result<F>,
 ) -> Result<(Vec<usize>, F)> {
-    let (ids, cache_ids) = vm.reserve_request_artifact(functions, caches);
+    let ids = vm.reserve_request_artifact(functions);
     let resolve = place(vm, &ids)?;
-    // All or none: a published body owns its cache slots.
     let mut bodies = Vec::with_capacity(refs.len());
     for (l, &id) in refs.into_iter().zip(&ids) {
         let Some(l) = l else { continue };
@@ -602,7 +586,6 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
             body: l.body,
             values: l.values.iter().map(|&r| resolve(r)).collect::<Result<_>>()?,
             children: l.children.iter().map(|&f| ids[f]).collect(),
-            caches: l.caches.iter().map(|&c| cache_ids[c]).collect(),
             names: Arc::clone(names),
         }, objects));
     }
@@ -615,7 +598,6 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
         f.pending = Some(Box::new(pending));
         f.params = params;
     }
-    vm.claim_caches(&cache_ids);
     Ok((ids, resolve))
 }
 
@@ -645,7 +627,7 @@ impl Vm {
         let decoded = Function { capture_mutations, code, regs: f.regs, captures: f.captures, arity: f.arity,
                                  required: f.required, rest: f.rest, sites, lazy: None, dynamic: f.dynamic,
                                  environment: f.environment.clone(), params: f.params.clone(), pending: None, key: f.key, macros: f.macros.clone() };
-        validate_body(&decoded, |child| self.functions.get(child).map(|f| f.captures), self.slots.len(), self.caches.len())?;
+        validate_body(&decoded, |child| self.functions.get(child).map(|f| f.captures), self.slots.len())?;
         Ok(decoded)
     }
     /// Decode function ID's body if it is still pending in a compiled-Lisp
@@ -719,12 +701,7 @@ fn read_op(r: &mut Reader, p: &PendingBody) -> Result<Op> {
         11 => { let d = r.n()?; let c = *p.children.get(r.n()?).ok_or_else(|| bad("closure"))?; Op::Closure(d, c, r.n()?) }
         12 => { let s = symbol(r)?; Op::Define(s, r.n()?) }
         13 => { let s = symbol(r)?; Op::DefineMacro(s, r.n()?) }
-        16 => {
-            let d = r.n()?;
-            let s = symbol(r)?;
-            let c = *p.caches.get(r.n()?).ok_or_else(|| bad("cache"))?;
-            Op::Direct(d, s, c, r.n()?, r.n()?)
-        }
+        16 => { let d = r.n()?; let s = symbol(r)?; Op::Direct(d, s, r.n()?, r.n()?) }
         17 => { let d = r.n()?; let s = symbol(r)?; Op::Sealed(d, s, r.n()?, r.n()?) }
         20 => { let d = r.n()?; let x = pending_value(r, p)?; Op::Condition(d, x, r.n()?) }
         25 => { let s = symbol(r)?; Op::BindLate(s, r.n()?) }
@@ -770,22 +747,21 @@ pub(crate) fn resolve_primitive(bits: u64) -> Result<Value> {
 }
 
 /// Bounds of every operand of a decoded body F, so only valid IR reaches
-/// threaded lowering (as `code_image.rs` checks its own). CAPTURES gives a
-/// child function's capture count; SLOTS and CACHES bound symbols and
-/// inline caches.
-pub(crate) fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usize>, slots: usize, caches: usize) -> Result<()> {
+/// threaded lowering. CAPTURES gives a child function's capture count; SLOTS
+/// bounds symbols.
+pub(crate) fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usize>, slots: usize) -> Result<()> {
     if !matches!(f.code.last(), Some(Op::Return(_) | Op::Jump(_))) {
         return Err(bad("function body"));
     }
     for op in &f.code {
-        if !operands_valid(f, *op, &captures, slots, caches) {
+        if !operands_valid(f, *op, &captures, slots) {
             return Err(bad("operand"));
         }
     }
     Ok(())
 }
 
-fn operands_valid(f: &Function, op: Op, captures: &impl Fn(usize) -> Option<usize>, slots: usize, caches: usize) -> bool {
+fn operands_valid(f: &Function, op: Op, captures: &impl Fn(usize) -> Option<usize>, slots: usize) -> bool {
     let r = |r: usize| r < f.regs;
     let s = |s: usize| s < slots;
     let jump = |t: usize| t < f.code.len();
@@ -812,7 +788,7 @@ fn operands_valid(f: &Function, op: Op, captures: &impl Fn(usize) -> Option<usiz
         Op::Call(d, x, start, n) => r(d) && r(x) && window(start, n),
         Op::MapCall(d, x, start, t) => r(d) && r(x) && window(start, 3) && jump(t),
         Op::MapNext(start, t) => window(start, 3) && jump(t),
-        Op::Direct(d, x, c, start, n) => r(d) && s(x) && c < caches && window(start, n),
+        Op::Direct(d, x, start, n) => r(d) && s(x) && window(start, n),
         Op::Sealed(d, x, start, n) => r(d) && s(x) && window(start, n),
     }
 }

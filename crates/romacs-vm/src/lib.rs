@@ -1047,7 +1047,7 @@ enum Op {
     Define(usize, usize),
     DefineMacro(usize, usize),
     Call(usize, usize, usize, usize),
-    Direct(usize, usize, usize, usize, usize),
+    Direct(usize, usize, usize, usize),
     /// A call GNU compiles to a byte code (sealed.rs): the primitive itself,
     /// never the function cell. (destination, symbol slot, first argument, count)
     Sealed(usize, usize, usize, usize),
@@ -1092,7 +1092,7 @@ impl Op {
     /// A call's argument window: its first register and its count.
     fn window(&self) -> Option<(usize, usize)> {
         match *self {
-            Self::Call(_, _, start, count) | Self::Direct(_, _, _, start, count) | Self::Sealed(_, _, start, count) => {
+            Self::Call(_, _, start, count) | Self::Direct(_, _, start, count) | Self::Sealed(_, _, start, count) => {
                 Some((start, count))
             }
             // The argument, the tail and the count.
@@ -1127,7 +1127,7 @@ impl Op {
                 *start = map(*start);
             }
             Self::MapNext(start, _) => *start = map(*start),
-            Self::Direct(d, _, _, start, _) | Self::Sealed(d, _, start, _) => {
+            Self::Direct(d, _, start, _) | Self::Sealed(d, _, start, _) => {
                 *d = map(*d);
                 *start = map(*start);
             }
@@ -1188,15 +1188,14 @@ struct Function {
 }
 /// A function body a compiled load left in its artifact's bytes
 /// (`Vm::decode_pending`), with what the body names: a collection keeps
-/// its VALUES (moving them with the heap) and CHILDREN alive, and its
-/// inline CACHES claimed, as it would through decoded code.
+/// its VALUES (moving them with the heap) and CHILDREN alive, as it would
+/// through decoded code.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct PendingBody {
     bytes: Arc<Vec<u8>>,
     body: std::ops::Range<usize>,
     values: Vec<Value>,
     children: Vec<usize>,
-    caches: Vec<usize>,
     /// The artifact's names, as slots.
     names: Arc<Vec<usize>>,
 }
@@ -1332,11 +1331,6 @@ fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
         return Err("missing rest parameter".into());
     }
     Ok((positional - usize::from(rest), required, rest))
-}
-#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
-struct Cache {
-    version: u64,
-    target: Value,
 }
 use slots::Slot;
 /// A variable's declaration as one with buffer-local values: written at
@@ -1543,12 +1537,6 @@ pub struct Vm {
     // A dead string's box, holding no Value; emptied before a capture.
     // GC_CLASS(Free)
     string_pool: data::KeptStrings,
-    /// The call caches filled since the last collection, up to
-    /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
-    /// what a minor frees.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    caches_filled: Vec<u32>,
     /// GNU's image caches (graphics.rs): facts of the images frames have
     /// loaded, their pixels the display host's.
     #[snapshot(at_rest)]
@@ -1968,8 +1956,6 @@ pub struct Vm {
     command_set: command_set::CommandSet,
     // GC_CLASS(Free)
     completion_case_memo: Option<(u64, usize, std::sync::Arc<Vec<(u32, u32, i64)>>)>,
-    // GC_CLASS(Cache)
-    caches: Vec<Cache>,
     /// alloc.c's `finalizers': every finalizer not yet found unreachable.
     /// Not roots; the collector dooms those it does not reach.
     // Not roots: the collector dooms those it does not reach.
@@ -2079,7 +2065,6 @@ impl Vm {
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
-            caches_filled: Vec::new(),
             names_added: Vec::new(),
             store_pool: store_val::StorePool::default(),
             next_anchor_serial: 1,
@@ -2189,7 +2174,6 @@ impl Vm {
             completion_walks: 0,
             command_set: command_set::CommandSet::default(),
             completion_case_memo: None,
-            caches: vec![],
             finalizers: vec![],
             doomed_finalizers: Default::default(),
             post_gc_due: false,
@@ -3100,8 +3084,7 @@ impl Vm {
         let bound = b.emit(Op::Jump(0));
         b.code[void] = Op::Unless(cell, b.code.len());
         let r = b.reg();
-        let cache = self.install_cache();
-        b.emit(Op::Direct(r, slot, cache, b.next, 0));
+        b.emit(Op::Direct(r, slot, b.next, 0));
         let after = b.emit(Op::Jump(0));
         b.code[bound] = Op::Jump(b.code.len());
         after
@@ -3452,8 +3435,8 @@ impl Vm {
                     Op::Call(d, t, start, n) => {
                         format!("r{d} = funcall r{t} args r{start} count {n}")
                     }
-                    Op::Direct(d, s, cache, start, n) => {
-                        format!("r{d} = call s{s} cache c{cache} args r{start} count {n}")
+                    Op::Direct(d, s, start, n) => {
+                        format!("r{d} = call s{s} args r{start} count {n}")
                     }
                     Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
                     Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
@@ -4012,7 +3995,7 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     }
                     targets.insert(to);
                 }
-                Op::Direct(d, _, _, start, n) | Op::Sealed(d, _, start, n) => {
+                Op::Direct(d, _, start, n) | Op::Sealed(d, _, start, n) => {
                     for r in start..start + n {
                         read(r);
                     }
@@ -4061,8 +4044,8 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     Some(Op::Closure(out, f, site)) if out == s => Some(Op::Closure(d, f, site)),
                     Some(Op::Call(out, t, a, n)) if out == s => Some(Op::Call(d, t, a, n)),
                     Some(Op::MapCall(out, t, a, done)) if out == s => Some(Op::MapCall(d, t, a, done)),
-                    Some(Op::Direct(out, slot, cache, a, n)) if out == s => {
-                        Some(Op::Direct(d, slot, cache, a, n))
+                    Some(Op::Direct(out, slot, a, n)) if out == s => {
+                        Some(Op::Direct(d, slot, a, n))
                     }
                     Some(Op::Sealed(out, slot, a, n)) if out == s => Some(Op::Sealed(d, slot, a, n)),
                     _ => None,
