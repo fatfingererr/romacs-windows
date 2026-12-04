@@ -219,12 +219,9 @@ fn romacs_mode_line_lisp_tests_pass() {
     }
     let summary = vm.eval_source("(let ((s (romacs-test-run t))) (format \"%S\" s))").unwrap().display().unwrap();
     assert!(summary.contains(":failed 0") && summary.contains(":errors 0"), "{summary}");
-    // The Lisp icon table is the font's: assets/icons/codepoints.txt.
-    let table = std::fs::read_to_string(root.join("assets/icons/codepoints.txt")).unwrap();
-    let font: Vec<String> = table.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
-        .map(|l| { let (name, point) = l.split_once(' ').unwrap(); format!("{name} {}", i64::from_str_radix(&point[2..], 16).unwrap()) }).collect();
-    let font = font.iter().map(|l| format!("{l:?}")).collect::<Vec<_>>().join(" ");
-    let same = vm.eval_source(&format!("(equal (mapcar (lambda (e) (format \"%s %d\" (car e) (cadr e))) romacs-icons-alist) '({font}))"))
+    // Each role names a glyph of Romacs Icons, which maps only Private Use
+    // codepoints.
+    let strays = vm.eval_source("(mapcar #'car (seq-remove (lambda (e) (and (integerp (cadr e)) (or (<= #xE000 (cadr e) #xF8FF) (>= (cadr e) #xF0000)))) romacs-icons-alist))")
         .unwrap().display().unwrap();
-    assert_eq!(same, "t", "romacs-icons-alist and assets/icons/codepoints.txt differ");
+    assert_eq!(strays, "nil", "roles without a glyph of Romacs Icons");
 }

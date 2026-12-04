@@ -291,9 +291,9 @@ fn viewport_start(text: &str, screen: usize, cursor: usize, rows: usize) -> usiz
 }
 
 /// The single replacement used by the original, unidentified protocol:
-/// OLD's PLACEHOLDERS (`shared_ends`) are always replaced.
-fn snapshot_edit(old: &str, new: &str, placeholders: &[u32]) -> TerminalEdit {
-    let (prefix, suffix) = shared_ends(old, new, placeholders);
+/// non-UTF-8 bytes in OLD (raw bytes, surrogates, etc.) are always replaced.
+fn snapshot_edit(old: &[u8], new: &str) -> TerminalEdit {
+    let (prefix, suffix) = shared_ends(old, new);
     TerminalEdit { bytes: prefix..old.len() - suffix, text: new[prefix..new.len() - suffix].to_owned() }
 }
 
@@ -435,10 +435,12 @@ impl Vm {
     fn apply_terminal_snapshot(&mut self, index: usize, snapshot: TerminalSnapshot) -> Result<(), String> {
         snapshot.validate()?;
         let buffer = self.terminal_bindings[index].buffer;
-        let Object::Buffer(text) = self.object(buffer)? else {
+        let text = self.text(buffer)?;
+        if !text.multibyte() {
             return Err("Terminal requires a Unicode buffer".into());
-        };
-        let edit = snapshot_edit(text.as_str(), &snapshot.text, text.raw_in(0..text.as_str().len()));
+        }
+        let old = text.all_internal_bytes();
+        let edit = snapshot_edit(&old, &snapshot.text);
         let edits = if edit.bytes.is_empty() && edit.text.is_empty() { &[][..] } else { std::slice::from_ref(&edit) };
         self.update_terminal_buffer(index, edits, snapshot.cursor_byte, snapshot.screen_start_byte,
                                     snapshot.alternate_screen, false)?;
@@ -505,9 +507,19 @@ impl Vm {
             // Preserve its coordinates without flattening the buffer.
             let end = text.len_bytes();
             let mut incoming = edit.text.as_bytes();
-            if end == incoming.len() && text.chunks_in(0..end).all(|chunk| {
-                incoming.strip_prefix(chunk).is_some_and(|rest| { incoming = rest; true })
-            }) {
+            let same = end == incoming.len()
+                && text.store_text().chunks(0..end).is_ok_and(|mut it| {
+                    it.all(|(slice, _)| match slice {
+                        romacs_store::Slice::Utf8(s) => incoming
+                            .strip_prefix(s.as_bytes())
+                            .is_some_and(|rest| { incoming = rest; true }),
+                        romacs_store::Slice::Verbatim(b) => incoming
+                            .strip_prefix(b)
+                            .is_some_and(|rest| { incoming = rest; true }),
+                        romacs_store::Slice::Raw(_) => false,
+                    })
+                });
+            if same {
                 delta.edits.clear();
             } else {
                 edit.bytes.end = end;
@@ -660,7 +672,7 @@ impl Vm {
 
     fn terminal_anchor(&mut self, buffer: Value, position: Value) -> Result<Value, String> {
         let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
-            buffer: Value::NIL, anchor: None, bias: crate::anchors::Bias::Left, last_position: 0,
+            buffer: Value::NIL, anchor: None, bias: romacs_store::Bias::Left, last_position: 0,
         })));
         self.set_marker_object(marker, position, buffer)
     }
@@ -726,17 +738,17 @@ impl Vm {
         let marks = self.family_record(index);
         let Object::Buffer(text) = self.objects.entry_mut(index) else { unreachable!("terminal buffer") };
         if discard_views { text.discard_contiguous_views(); }
+        let mut emptied = Vec::new();
         let applied = edits.iter().rev().try_for_each(|edit| {
-            text.replace(ByteOffset(edit.bytes.start)..ByteOffset(edit.bytes.end), edit.text.as_bytes())
+            emptied.extend(text.replace_emptied(
+                ByteOffset(edit.bytes.start)..ByteOffset(edit.bytes.end),
+                edit.text.as_bytes(),
+            )?);
+            Ok::<(), String>(())
         });
         self.family_fetch(marks);
         applied?;
-        let (mut old, mut new) = (0, 0);
-        for edit in edits {
-            let at = new + edit.bytes.start - old;
-            (old, new) = (edit.bytes.end, at + edit.text.len());
-            self.evaporate_overlays_at(buffer, ByteOffset(at)..ByteOffset(new))?;
-        }
+        self.evaporate_overlays(buffer, emptied)?;
         Ok(())
     }
 
@@ -1105,15 +1117,15 @@ mod tests {
 /// placeholder of OLD (PLACEHOLDERS, its offsets) is not the Unicode
 /// character it borrows, which NEW may hold: what lies from the first to
 /// past the last is never shared.
-fn shared_ends(old: &str, new: &str, placeholders: &[u32]) -> (usize, usize) {
-    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
-    if let Some(&first) = placeholders.first() { prefix = prefix.min(first as usize); }
-    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
-    if let Some(&last) = placeholders.last() {
-        let last_end = last as usize + crate::text::placeholder_len(old.as_bytes()[last as usize]);
-        suffix = suffix.min(old.len() - last_end.max(prefix));
-    }
+fn is_internal_boundary(bytes: &[u8], at: usize) -> bool {
+    at == bytes.len() || (bytes[at] & 0xC0) != 0x80
+}
+
+fn shared_ends(old: &[u8], new: &str) -> (usize, usize) {
+    let new_bytes = new.as_bytes();
+    let mut prefix = old.iter().zip(new_bytes).take_while(|(a, b)| a == b).count();
+    while !is_internal_boundary(old, prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
+    let mut suffix = old[prefix..].iter().rev().zip(new_bytes[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
+    while !is_internal_boundary(old, old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
     (prefix, suffix)
 }

@@ -4,7 +4,7 @@ use super::casing::CaseReader;
 
 /// Characters between two looks at the quit probe.
 const POLL: usize = super::quit_poll::POLL_STEPS as usize;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::CharOffset;
 
 struct CharacterSet {
     negate: bool,
@@ -101,6 +101,41 @@ impl CharacterSet {
     }
 }
 
+/// Advance AT across unibyte BUFFER up to LIMIT while bytes match SET; returns
+/// true when a non-matching byte or EOF stopped the scan.
+fn skip_unibyte(
+    buffer: &crate::bytes::ByteBuffer,
+    set: &CharacterSet,
+    syntax: Option<&dyn romacs_regex::SyntaxLookup>,
+    tables: Option<&[CaseReader<'_>; 2]>,
+    at: &mut usize,
+    limit: usize,
+    forward: bool,
+) -> std::result::Result<bool, Fault> {
+    while *at != limit {
+        let chunk = if forward {
+            let c = buffer.chunk_from(*at);
+            &c[..c.len().min(limit - *at)]
+        } else {
+            let (c, _) = buffer.chunk_before(*at);
+            &c[c.len().saturating_sub(*at - limit)..]
+        };
+        if chunk.is_empty() { return Ok(true); }
+        if forward {
+            for &byte in chunk {
+                if !set.contains(u32::from(byte), false, syntax, tables)? { return Ok(true); }
+                *at += 1;
+            }
+        } else {
+            for &byte in chunk.iter().rev() {
+                if !set.contains(u32::from(byte), false, syntax, tables)? { return Ok(true); }
+                *at -= 1;
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl Leaf<'_> {
     pub fn skip_characters(&mut self, string: Value, limit: Value, forward: bool) -> super::super::Out {
         let set = CharacterSet::parse(self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?)?;
@@ -154,19 +189,17 @@ impl Leaf<'_> {
                                 if run < whole || whole == 0 { break; }
                             }
                         }
+                        let store = buffer.store_text();
+                        let mut cursor = buffer.body().cursor_mut();
                         while at != limit {
                             let character = if forward { at } else { at - 1 };
-                            let Some(code) = buffer.character_of_char(CharOffset(character)).map_err(Fault::Error)? else { ended = true; break; };
+                            let Some(code) = cursor.char_at_char(store, character) else { ended = true; break; };
                             if !set.contains(code, true, syntax, tables.as_ref())? { ended = true; break; }
                             if forward { at += 1; } else { at -= 1; }
                         }
                     }
                     data::Object::ByteBuffer(buffer) => {
-                        while at != limit {
-                            let character = if forward { at } else { at - 1 };
-                            if !set.contains(u32::from(buffer.bytes[character]), false, syntax, tables.as_ref())? { ended = true; break; }
-                            if forward { at += 1; } else { at -= 1; }
-                        }
+                        ended = skip_unibyte(buffer, &set, syntax, tables.as_ref(), &mut at, limit, forward)?;
                     }
                     _ => unreachable!("checked above"),
                 }
@@ -176,11 +209,9 @@ impl Leaf<'_> {
             if ended { break; }
             self.native_poll()?;
         }
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(buffer) => buffer.point = buffer.byte_of_char(CharOffset(at)).map_err(Fault::Error)?,
-            data::Object::ByteBuffer(buffer) => buffer.point = ByteOffset(at),
-            _ => unreachable!(),
-        }
+        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let point = text.read().byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
+        text.set_point(point);
         Value::integer(at as i64 - start as i64).map_err(Fault::Error)
     }
 }

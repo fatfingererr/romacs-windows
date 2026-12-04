@@ -1,0 +1,6 @@
+pear
+apple
+fig
+banana
+cherry
+date

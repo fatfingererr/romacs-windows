@@ -532,7 +532,7 @@ loaded or not."
 
 (declare-function romacs-agent-store-queued-put "romacs-agent-store" (id item &optional done))
 (declare-function romacs-agent-store-queued "romacs-agent-store" (id))
-(declare-function romacs-agent-store-queued-delete "romacs-agent-store" (id item-id))
+(declare-function romacs-agent-store-queued-delete "romacs-agent-store" (id item-id &optional done))
 (declare-function romacs-agent-store--file "romacs-agent-store" ())
 (declare-function romacs-agent-store-queued-clear "romacs-agent-store" (id))
 
@@ -544,33 +544,44 @@ prompt either, written at once or not at all."
 (defun romacs-agent--keep-item (session item &optional done)
   "Keep ITEM, waiting in SESSION's queue, across a restart, in the agents'
 store when there is one (the editor's writer makes it as it starts): its
-session marked first, so a start loads it (`romacs-agent-mark').  DONE,
-when given, is called with the write's answer (`romacs-agent-write') once
-it is kept, at once with (ok nil) when nothing is written.  Its record is
-JSON: one JSON cannot carry (`romacs-agent--encodable-p') is not kept, and
-dispatch lets it go."
+session marked first, so a start loads it (`romacs-agent-mark').  Marks
+ITEM kept only once a write succeeds.  DONE, when given, receives `(ok
+VALUE)' or `(error ERR)', or `(ok nil)' when nothing is written."
   (if (not (and (romacs-agent--keepable-p item) (not (romacs-agent-item-kept item))
                 (file-exists-p (romacs-agent-store--file)) (romacs-agent--encodable-p item)))
       (when done (funcall done '(ok nil)))
-    (setf (romacs-agent-item-id item) (or (romacs-agent-item-id item) (romacs-agent--uuid))
-          (romacs-agent-item-kept item) t)
+    (setf (romacs-agent-item-id item) (or (romacs-agent-item-id item) (romacs-agent--uuid)))
     (romacs-agent-mark (romacs-agent-id session) 'queued t)
-    (romacs-agent-store-queued-put (romacs-agent-id session) item done)))
+    (romacs-agent-store-queued-put
+     (romacs-agent-id session) item
+     (lambda (answer)
+       (when (eq (car answer) 'ok)
+         (setf (romacs-agent-item-kept item) t))
+       (when done (funcall done answer))))))
 
 (defun romacs-agent--unkeep-item (session item)
-  "ITEM is out of SESSION's queue: so is its record; the session's mark
-goes with its last."
-  (when (romacs-agent-item-kept item)
-    (setf (romacs-agent-item-kept item) nil)
-    (romacs-agent-store-queued-delete (romacs-agent-id session) (romacs-agent-item-id item))
-    ;; Its mark goes with the last row the store keeps, not the last in
-    ;; this queue: rows whose sending was unsure stay for the next load.
-    (unless (or (cl-some #'romacs-agent-item-kept (romacs-agent-queue session))
-                (condition-case nil
-                    (cl-some (lambda (row) (not (equal (romacs-agent-item-id row) (romacs-agent-item-id item))))
-                             (romacs-agent-store-queued (romacs-agent-id session)))
-                  (romacs-agent-store-unread t)))
-      (romacs-agent-mark (romacs-agent-id session) 'queued nil))))
+  "ITEM is out of SESSION's queue: let go of its kept record (or any pending
+put for it), clearing the session's mark once the delete succeeds and no
+rows remain."
+  (when (and (romacs-agent-item-id item)
+             (or (romacs-agent-item-kept item)
+                 (and (romacs-agent--keepable-p item)
+                      (file-exists-p (romacs-agent-store--file)))))
+    (let ((id (romacs-agent-id session))
+          (item-id (romacs-agent-item-id item)))
+      (setf (romacs-agent-item-kept item) nil)
+      (romacs-agent-store-queued-delete
+       id item-id
+       (lambda (answer)
+         (when (eq (car answer) 'ok)
+           ;; Its mark goes with the last row the store keeps, not the last in
+           ;; this queue: rows whose sending was unsure stay for the next load.
+           (unless (or (cl-some #'romacs-agent-item-kept (romacs-agent-queue session))
+                       (condition-case nil
+                           (cl-some (lambda (row) (not (equal (romacs-agent-item-id row) item-id)))
+                                    (romacs-agent-store-queued id))
+                         (romacs-agent-store-unread t)))
+             (romacs-agent-mark id 'queued nil))))))))
 
 (provide 'romacs-agent-queue)
 ;;; romacs-agent-queue.el ends here

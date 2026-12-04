@@ -40,7 +40,7 @@ as a worker makes it, kept in a fresh cache file bound to `cache'."
 (ert-deftest romacs-help-index-reads-definitions-by-kind ()
   "The index has each definition by kind, commands apart, and making it
 loads none of the libraries."
-  (romacs-help-index-tests--with-index '("5x5" "mpuz" "icalendar-mode" "imenu" "python")
+  (romacs-help-index-tests--with-index '("5x5" "mpuz" "imenu" "python")
     (should (equal (gethash "5x5-grid-size" romacs-help-index) '((variable . "5x5"))))
     (should (assq 'command (gethash "5x5" romacs-help-index)))
     (should (assq 'function (gethash "5x5" romacs-help-index)))
@@ -51,10 +51,22 @@ loads none of the libraries."
     (should (equal (gethash "imenu-sort-function" romacs-help-index) '((variable . "imenu"))))
     (should (assq 'variable (gethash "python-base-mode-map" romacs-help-index)))
     (should (equal (gethash "mpuz-unsolved" romacs-help-index) '((face . "mpuz"))))
-    ;; Read as `read-symbol-shorthands' make it.
-    (should (gethash "icalendar--format-decode-buffer" romacs-help-index))
-    (should-not (gethash "ical:-format-decode-buffer" romacs-help-index))
     (should-not (featurep '5x5))))
+
+(ert-deftest romacs-help-index-reads-shorthands ()
+  "The index has a definition by the name `read-symbol-shorthands' make."
+  (let ((dir (make-temp-file "romacs-help-index-" t))
+        (cache (make-temp-file "romacs-help-index-cache-")))
+    (unwind-protect
+        (let ((file (expand-file-name "rhi-short.el" dir)))
+          (with-temp-file file
+            (insert "(defun rs-decode () nil)\n\n;; Local Variables:\n"
+                    ";; read-symbol-shorthands: ((\"rs-\" . \"rhi-short--\"))\n;; End:\n"))
+          (let ((index (romacs-help-index-build '("rhi-short") (list dir) cache)))
+            (should (gethash "rhi-short--decode" index))
+            (should-not (gethash "rs-decode" index))))
+      (delete-directory dir t)
+      (delete-file cache))))
 
 (ert-deftest romacs-help-index-keeps-and-renews-its-cache ()
   "The index is read from its cache while no source changed, and read

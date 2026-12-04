@@ -140,6 +140,10 @@ pub(super) enum Object {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     Backing(crate::frozen::Backing),
+    /// Chunked raw bytes read by `insert-file-contents` before coding
+    /// completes, moved zero-copy into `romacs_store::Piece`.
+    // GC_CLASS(Free)
+    FileChunks(Box<Vec<Vec<u8>>>),
     /// A free table entry (table.rs `sweep`): no Value names it but a
     /// stale one, which finds no object here. Never in an image, whose
     /// tables are dense (gc.rs `collect_compacting`).
@@ -179,7 +183,7 @@ impl Object {
             | Object::WindowConfiguration(_) | Object::String(_) | Object::RawString(_) | Object::Vector(_)
             | Object::BoolVector(_) | Object::Record(_) | Object::CharTable(_) | Object::SubCharTable(_)
             | Object::MapKeymapCursor(_) | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::Bytes(_)
-            | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Thread | Object::Free => None,
+            | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Thread | Object::Free => None,
         }
     }
 }
@@ -1008,6 +1012,12 @@ impl Vm {
         let object = self.string_object(LispString::from_bytes(bytes, multibyte));
         self.allocate_object(object)
     }
+    /// Multibyte string whose byte layout, character count and UTF-8 flag the
+    /// caller already established (`LispString::from_multibyte`).
+    pub(crate) fn make_multibyte_lisp_string(&mut self, bytes: impl Into<StrBytes>, chars: usize, utf8: bool) -> Value {
+        let object = self.string_object(LispString::from_multibyte(bytes, chars, utf8));
+        self.allocate_object(object)
+    }
     /// Charge BYTES of payload to the next collection (`collection_budget`).
     pub(super) fn charge_payload(&mut self, bytes: usize) {
         self.gc_payload_bytes = self.gc_payload_bytes.saturating_add(bytes);
@@ -1653,6 +1663,7 @@ impl Vm {
                             | Object::Finalizer(_)
                             | Object::Thread
                             | Object::Backing(_)
+                            | Object::FileChunks(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                         | Object::SyntaxTable(_) => Err("array required".into()),
@@ -1711,6 +1722,7 @@ impl Vm {
                             | Object::Finalizer(_)
                             | Object::Thread
                             | Object::Backing(_)
+                            | Object::FileChunks(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                     | Object::SyntaxTable(_) => {
@@ -1757,6 +1769,7 @@ impl Vm {
                             | Object::Finalizer(_)
                             | Object::Thread
                             | Object::Backing(_)
+                            | Object::FileChunks(_)
                             | Object::Process(_)
                         | Object::HashTable(_)
                         | Object::SyntaxTable(_)

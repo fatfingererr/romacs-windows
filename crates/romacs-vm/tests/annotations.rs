@@ -149,7 +149,7 @@ fn evaporation_preserves_overlay_order_across_processes() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert_eq!(result.stdout, b"(1 0 3 7 6 5 4 2)\n");
+        assert_eq!(result.stdout, b"(0 1 2 3 4 5 6 7)\n");
     }
 }
 #[test]

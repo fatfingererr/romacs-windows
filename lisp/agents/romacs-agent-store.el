@@ -40,6 +40,11 @@
        plan_offer integer)"
     "create index if not exists sessions_state on sessions (state)"
     "create index if not exists sessions_recent on sessions (last_time desc)"
+    "create index if not exists sessions_attention on sessions (id, state, attention, plan_offer)
+       where state in ('starting', 'running', 'waiting-approval') or attention = 1 or plan_offer is not null"
+    "create index if not exists sessions_recent_roots on sessions (parent, last_time desc, id desc, settled_seq)
+       where settled_seq is null or settled_seq != -1"
+    "create index if not exists sessions_recent_parent on sessions (parent, last_time desc, id desc)"
     "create index if not exists sessions_cwd on sessions (cwd)"
     "create index if not exists sessions_parent on sessions (parent, request)"
     "create table if not exists board_folds (project text primary key)"
@@ -619,28 +624,40 @@ for it, never loading every session as unlisted."
 (declare-function romacs-agent-events--db "romacs-agent-events" ())
 
 (defun romacs-agent-store-quiet-p (dir)
-  "Whether the session recorded in DIR wants nothing now, as its row says:
-idle (or detached, unstarted), so nothing asked of the user, and no
-error nor anything owed to its parent (`romacs-agent-quiet-p'); and
-nothing came since its state was kept: its records in SQLite go no
-further than the seq that state folded.  One still in a journal is not
-quiet: whether more came cannot be told there without reading it.
-Return the place its records were found to end at (the seq after the
-kept one), or `settled' if the user explicitly put it aside."
-  (when-let* (((fboundp 'romacs-agent-events--db))
-              ;; Its records' tables, made with the database.
-              (db (romacs-agent-events--db))
-              (id (file-name-nondirectory dir))
-              (row (car (sqlite-select db (concat "select state, attention, seq, settled_seq,"
-                                                  " (select 1 from imported where imported.session = sessions.id),"
-                                                  " (select max(seq) from events where events.session = sessions.id)"
-                                                  " from sessions where id = ?")
-                                       (list id)))))
-    (pcase-let ((`(,state ,attention ,seq ,settled ,imported ,last) row))
-      (cond ((eql settled romacs-agent--inactive-settlement) 'settled)
-            ((and (member state romacs-agent-store--quiet-states) (eql attention 0)
-                  imported (integerp seq) (or (null last) (<= last seq)))
-             (1+ seq))))))
+  "Whether the session recorded in DIR wants nothing now, as its row or
+ring-host `status.json' says: idle (or detached, unstarted), so nothing
+asked of the user, no error nor anything owed to its parent
+\(`romacs-agent-quiet-p'), and nothing came since its state was kept.
+Return the place its records were found to end at (a ring host's
+`status.json' seq, or the seq after the kept one in SQLite), or
+`settled' if the user explicitly put it aside."
+  (let ((status (romacs-agent--dir-status dir)))
+    (cond
+     ((and status (romacs-agent--status-active-p status)) nil)
+     ((and status (equal (gethash "state" status) "idle"))
+      (when-let* (((fboundp 'romacs-agent-events--db))
+                  (db (romacs-agent-events--db))
+                  (id (file-name-nondirectory dir))
+                  (row (car (sqlite-select db "select settled_seq from sessions where id = ?" (list id)))))
+        (if (eql (car row) romacs-agent--inactive-settlement)
+            'settled
+          (or (gethash "seq" status) 0))))
+     (status nil)
+     (t
+      (when-let* (((fboundp 'romacs-agent-events--db))
+                  ;; Its records' tables, made with the database.
+                  (db (romacs-agent-events--db))
+                  (id (file-name-nondirectory dir))
+                  (row (car (sqlite-select db (concat "select state, attention, seq, settled_seq,"
+                                                      " (select 1 from imported where imported.session = sessions.id),"
+                                                      " (select max(seq) from events where events.session = sessions.id)"
+                                                      " from sessions where id = ?")
+                                           (list id)))))
+        (pcase-let ((`(,state ,attention ,seq ,settled ,imported ,last) row))
+          (cond ((eql settled romacs-agent--inactive-settlement) 'settled)
+                ((and (member state romacs-agent-store--quiet-states) (eql attention 0)
+                      imported (integerp seq) (or (null last) (<= last seq)))
+                 (1+ seq)))))))))
 
 (defconst romacs-agent-store--row-columns
   "id, dir, harness, provider, model, title, cwd, parent, state, last_time, cost, input_seq, done_seq,
@@ -723,6 +740,62 @@ header's facts too.  Nil with no row.  Acting on it loads it
   (let ((rows (funcall (if romacs-agent-store--require-readable #'sqlite-execute #'sqlite-select)
                        db query values)))
     (and (consp rows) rows)))
+
+(defun romacs-agent-store--row-settled-p (row)
+  "Whether ROW (`romacs-agent-store--row-columns') is settled."
+  (when-let* ((settled (nth 14 row)))
+    (or (eql settled romacs-agent--inactive-settlement)
+        (>= settled (max (or (nth 11 row) 0) (or (nth 12 row) 0))))))
+
+(defun romacs-agent-store--window-db ()
+  "Open the store for window queries, signaling on strict unread checks."
+  (if romacs-agent-store--require-readable
+      (romacs-agent-store--readable 'sessions)
+    (romacs-agent-store--open)))
+
+(defun romacs-agent-store-attention-ids ()
+  "Return session ids needing attention via the partial covering index."
+  (when-let* ((db (romacs-agent-store--window-db)))
+    (mapcar #'car
+            (romacs-agent-store--select
+             db (concat "select id from sessions"
+                        " where state in ('starting', 'running', 'waiting-approval')"
+                        "    or attention = 1 or plan_offer is not null")))))
+
+(defun romacs-agent-store-recent-ids (limit &optional include-children include-settled before-time before-id)
+  "Return (PAIRS . MORE-P) of up to LIMIT newest (ID . LAST-TIME) pairs via
+covering indexes, continuing strictly before (BEFORE-TIME . BEFORE-ID)."
+  (when-let* ((db (romacs-agent-store--window-db)))
+    (let* ((conds (append (unless include-children '("parent is null"))
+                          (unless include-settled
+                            '("(settled_seq is null or settled_seq != -1)"))
+                          (when before-time '("last_time <= ? and (last_time < ? or id < ?)"))))
+           (where (if conds (concat " where " (string-join conds " and ")) ""))
+           (order (if include-children " order by last_time desc" " order by last_time desc, id desc"))
+           (params (append (when before-time (list before-time before-time (or before-id "")))
+                           (list (1+ limit))))
+           (rows (romacs-agent-store--select
+                  db (concat "select id, last_time from sessions" where order " limit ?") params))
+           (more (> (length rows) limit))
+           (pairs (mapcar (lambda (r) (cons (car r) (or (cadr r) 0.0)))
+                          (if more (seq-take rows limit) rows))))
+      (cons pairs more))))
+
+(defun romacs-agent-store-window-rows (limit &optional skip-ids include-children include-settled)
+  "Read SQLite attention rows and up to LIMIT newest matching unloaded rows,
+skipping ids in hash table SKIP-IDS.  Return (ROWS . MORE-P)."
+  (when (romacs-agent-store--window-db)
+    (let* ((seen (make-hash-table :test #'equal))
+           (rows nil)
+           (rec (romacs-agent-store-recent-ids limit include-children include-settled)))
+      (dolist (id (append (romacs-agent-store-attention-ids) (mapcar #'car (car rec))))
+        (unless (or (gethash id romacs-agent--sessions)
+                    (gethash id seen)
+                    (and skip-ids (gethash id skip-ids)))
+          (when-let* ((row (romacs-agent-store-row id)))
+            (puthash id t seen)
+            (push row rows))))
+      (cons (nreverse rows) (cdr rec)))))
 
 (defun romacs-agent-store-unloaded-rows (&optional parent)
   "The rows (`romacs-agent-store--row-columns') of the sessions not loaded,
@@ -823,55 +896,102 @@ item's text goes in its envelope, not an empty body."
                        :user (eq (gethash "user" object) t)
                        :id id :position position :kept t)))
 
+(defun romacs-agent-store--with-queued-db (fn)
+  "Call FN with a writable handle to the agents' store.
+When other writes are queued to the writer, opens a short-lived writable
+handle so queued-prompt changes commit synchronously without waiting on an
+exit drain."
+  (if (not (romacs-agent-writer-queued-p))
+      (funcall fn (or (romacs-agent-store--open)
+                      (error "No agents store to keep queued messages in")))
+    (let* ((file (romacs-agent-store--file))
+           (db (and (fboundp 'sqlite-available-p) (sqlite-available-p)
+                    (file-exists-p file) (sqlite-open file))))
+      (unless db (error "No agents store to keep queued messages in"))
+      (unwind-protect
+          (progn
+            (sqlite-pragma db (format "busy_timeout = %d" romacs-agent-store-patience))
+            (funcall fn db))
+        (ignore-errors (sqlite-close db))))))
+
+(defun romacs-agent-store--busy-error-p (err)
+  "Non-nil when SQLite error ERR indicates a busy or locked database."
+  (or (eq (car err) 'sqlite-locked-error)
+      (and (stringp (cadr err)) (string-match-p "locked\\|busy" (cadr err)))))
+
+(defun romacs-agent-store--sync-write (function args &optional done key)
+  "Apply FUNCTION to ARGS synchronously; hand off to `romacs-agent-write'
+when locked.  DONE receives `(ok VALUE)' or `(error ERR)' on completion."
+  (condition-case err
+      (let ((answer (list 'ok (apply function args))))
+        (when done (funcall done answer))
+        answer)
+    (error
+     (if (and (romacs-agent-writer-queued-p) (romacs-agent-store--busy-error-p err))
+         (romacs-agent-write function args done key)
+       (let ((answer (list 'error err)))
+         (when done (funcall done answer))
+         answer)))))
+
 (defun romacs-agent-store-queued-put (id item &optional done)
-  "Keep ITEM, waiting in the queue of the session ID names, by the writer;
-DONE as `romacs-agent-write' says."
-  (romacs-agent-write 'romacs-agent-store--queued-row
-                      (list id (romacs-agent-item-id item) (romacs-agent-item-position item)
-                            (romacs-agent-store--item-json item))
-                      done (list 'queued id (romacs-agent-item-id item))))
+  "Keep ITEM, waiting in the queue of the session ID names, synchronously;
+hands off to the writer on lock contention.  DONE receives `(ok VALUE)'
+or `(error ERR)'."
+  (romacs-agent-store--sync-write
+   #'romacs-agent-store--queued-row
+   (list id (romacs-agent-item-id item) (romacs-agent-item-position item)
+         (romacs-agent-store--item-json item))
+   done (list 'queued id (romacs-agent-item-id item))))
 
 (defun romacs-agent-store-queued-reorder (id items)
   "Move the rows of ITEMS, waiting for the session ID names, to their
-positions now, all in one transaction, by the writer."
+positions now, synchronously in one transaction; hands off if locked."
   (when items
-    (romacs-agent-write 'romacs-agent-store--queued-places
-                        (list id (mapcar (lambda (item) (cons (romacs-agent-item-id item) (romacs-agent-item-position item)))
-                                         items))
-                        nil (list 'queued-order id))))
+    (romacs-agent-store--sync-write
+     #'romacs-agent-store--queued-places
+     (list id (mapcar (lambda (item) (cons (romacs-agent-item-id item) (romacs-agent-item-position item)))
+                      items))
+     nil (list 'queued-order id))))
 
 (defun romacs-agent-store--queued-places (id places)
   "Move each row of session ID in PLACES, (ITEM-ID . POSITION), to its
 position in one transaction, here: a row let go meanwhile (sent,
 cleared) stays gone.  A failure signals, none of them moved."
-  (let ((db (or (romacs-agent-store--open) (error "No agents store to keep queued messages in"))))
-    (sqlite-execute db "begin immediate")
-    (condition-case err
-        (progn (pcase-dolist (`(,item-id . ,position) places)
-                 (sqlite-execute db "update queued set position = ? where session = ? and id = ?" (list position id item-id)))
-               (sqlite-execute db "commit"))
-      (error (ignore-errors (sqlite-execute db "rollback"))
-             (signal (car err) (cdr err))))
-    t))
+  (romacs-agent-store--with-queued-db
+   (lambda (db)
+     (sqlite-execute db "begin immediate")
+     (condition-case err
+         (progn (pcase-dolist (`(,item-id . ,position) places)
+                  (sqlite-execute db "update queued set position = ? where session = ? and id = ?"
+                                  (list position id item-id)))
+                (sqlite-execute db "commit"))
+       (error (ignore-errors (sqlite-execute db "rollback"))
+              (signal (car err) (cdr err))))
+     t)))
 
-(defun romacs-agent-store-queued-delete (id item-id)
-  "Let go of the kept message ITEM-ID of the session ID names, by the writer."
-  (romacs-agent-write 'romacs-agent-store--queued-row (list id item-id nil nil)
-                      nil (list 'queued id item-id)))
+(defun romacs-agent-store-queued-delete (id item-id &optional done)
+  "Let go of kept message ITEM-ID of session ID, synchronously; hands off
+to the writer if locked.  DONE receives `(ok VALUE)' or `(error ERR)'."
+  (romacs-agent-store--sync-write
+   #'romacs-agent-store--queued-row (list id item-id nil nil)
+   done (list 'queued id item-id)))
 
 (defun romacs-agent-store-queued-clear (id)
-  "Let go of every message kept for the session ID names, by the writer."
+  "Let go of every message kept for session ID, synchronously; hands off if locked."
   (when (file-exists-p (romacs-agent-store--file))
-    (romacs-agent-write 'romacs-agent-store--queued-row (list id nil nil nil) nil (list 'queued id))))
+    (romacs-agent-store--sync-write
+     #'romacs-agent-store--queued-row (list id nil nil nil)
+     nil (list 'queued id))))
 
 (defun romacs-agent-store--queued-row (id item-id position json)
   "Keep the message ITEM-ID of session ID at POSITION as JSON, or with
 none let it go (ITEM-ID nil: every one of ID's), here.  A failure signals."
-  (let ((db (or (romacs-agent-store--open) (error "No agents store to keep a queued message in"))))
-    (cond (json (sqlite-execute db "insert or replace into queued values (?, ?, ?, ?)" (list id item-id position json)))
-          (item-id (sqlite-execute db "delete from queued where session = ? and id = ?" (list id item-id)))
-          (t (sqlite-execute db "delete from queued where session = ?" (list id))))
-    t))
+  (romacs-agent-store--with-queued-db
+   (lambda (db)
+     (cond (json (sqlite-execute db "insert or replace into queued values (?, ?, ?, ?)" (list id item-id position json)))
+           (item-id (sqlite-execute db "delete from queued where session = ? and id = ?" (list id item-id)))
+           (t (sqlite-execute db "delete from queued where session = ?" (list id))))
+     t)))
 
 (defun romacs-agent-store-queued (id)
   "The messages kept waiting for the session ID names, in order; none when
@@ -1073,16 +1193,13 @@ with REQUEST, or nil."
     nil))
 
 (add-hook 'romacs-agent-kept-functions #'romacs-agent-store-put)
-(add-hook 'romacs-agent-requested-functions #'romacs-agent-store-requested)
-;; Restored: the rows of sessions recorded with none are made, off the
-;; editor, once a process: the sessions a fill finds load late, and their
-;; restore's hook runs again (`romacs-agent--restore-finish'), never a
-;; second fill on the first's heels.
+;; `romacs-agent-index' owns listing, prefix, mtime-watermark, requested, and
+;; ring quiet checks without SQLite; `romacs-agent-store-*' helpers remain for
+;; legacy callers and Step 5 retirement.
 (defun romacs-agent-store--fill-at-restore ()
   "Fill the store once this process, at its first restore."
   (unless romacs-agent-store--filled (romacs-agent-store-fill-soon)))
 
-(add-hook 'romacs-agent-restored-hook #'romacs-agent-store--fill-at-restore)
 (defun romacs-agent-store-listed-ids ()
   "The ids of the sessions with a row, as a table: one query, however many.
 A store that cannot be read signals `romacs-agent-store-unread'."
@@ -1097,21 +1214,20 @@ A store that cannot be read signals `romacs-agent-store-unread'."
     (mapcar #'car (sqlite-select db "select id from sessions where id >= ? and id < ?"
                                  (list short (concat short "\uffff"))))))
 
-(defun romacs-agent-store-rows-since (place)
+(defun romacs-agent-store-rows-since (place &optional since-time)
   "(IDS . PLACE): the ids of the sessions whose rows were written after
 PLACE, and the place after them.  Inserts, replacements and updates
-take a new rowid.  Nil PLACE starts at the end; nil result means no listing."
+take a new rowid.  Nil PLACE starts at the end (or returns rows with
+`last_time' >= SINCE-TIME when given); nil result means no listing."
   (when-let* ((db (romacs-agent-store--open)))
     (if (null place)
-        (cons nil (or (caar (sqlite-select db "select max(rowid) from sessions")) 0))
+        (let ((max-id (or (caar (sqlite-select db "select max(rowid) from sessions")) 0))
+              (ids (when since-time
+                     (mapcar #'car (sqlite-select db "select id from sessions where last_time >= ?"
+                                                  (list since-time))))))
+          (cons ids max-id))
       (let ((rows (sqlite-select db "select id, rowid from sessions where rowid > ? order by rowid" (list place))))
         (cons (mapcar #'car rows) (if rows (cadr (car (last rows))) place))))))
-
-(setq romacs-agent-listed-p #'romacs-agent-store-listed-p)
-(setq romacs-agent-prefixed-ids #'romacs-agent-store-prefixed-ids)
-(setq romacs-agent-rows-since #'romacs-agent-store-rows-since)
-(setq romacs-agent-listed-ids #'romacs-agent-store-listed-ids)
-(setq romacs-agent-quiet-p #'romacs-agent-store-quiet-p)
 
 (provide 'romacs-agent-store)
 ;;; romacs-agent-store.el ends here

@@ -177,7 +177,7 @@ Format specifiers are as used by `format-time-string'."
   :group 'type-break)
 
 (defcustom type-break-demo-functions
-  '(type-break-demo-boring type-break-demo-life type-break-demo-hanoi)
+  '(type-break-demo-boring)
   "List of functions to consider running as demos during typing breaks.
 When a typing break begins, one of these functions is selected randomly
 to have Emacs do something interesting.
@@ -994,52 +994,6 @@ With optional non-nil ALL, force redisplay of all mode-lines."
   (and (eventp last-input-event)
        (memq 'down (event-modifiers last-input-event))
        (read-event)))
-
-;; This is a wrapper around hanoi that calls it with an arg large enough to
-;; make the largest discs possible that will fit in the window.
-;; Also, clean up the *Hanoi* buffer after we're done.
-(defun type-break-demo-hanoi ()
-  "Take a hanoiing typing break."
-  (and (get-buffer "*Hanoi*")
-       (kill-buffer "*Hanoi*"))
-  (condition-case ()
-      (progn
-        (hanoi (/ (window-width) 8))
-        ;; Wait for user to come back.
-        (read-event)
-	(type-break-catch-up-event)
-        (kill-buffer "*Hanoi*"))
-    (quit
-     (read-event)
-     (type-break-catch-up-event)
-     (and (get-buffer "*Hanoi*")
-          (kill-buffer "*Hanoi*")))))
-
-;; This is a wrapper around life that calls it with a `sleep' arg to make
-;; it run a little more leisurely.
-;; Also, clean up the *Life* buffer after we're done.
-(defun type-break-demo-life ()
-  "Take a typing break and get a life."
-  (let ((continue t))
-    (while continue
-      (setq continue nil)
-      (and (get-buffer "*Life*")
-           (kill-buffer "*Life*"))
-      (condition-case err
-          (progn
-            (life 3)
-            ;; wait for user to return
-            (read-event)
-	    (type-break-catch-up-event)
-            (kill-buffer "*Life*"))
-        (life-extinct
-         (message "%s" (error-message-string err))
-         ;; restart demo
-         (setq continue t))
-        (quit
-	 (type-break-catch-up-event)
-         (and (get-buffer "*Life*")
-              (kill-buffer "*Life*")))))))
 
 ;; Boring demo, but doesn't use many cycles
 (defun type-break-demo-boring ()

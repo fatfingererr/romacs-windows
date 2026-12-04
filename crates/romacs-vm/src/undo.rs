@@ -523,11 +523,7 @@ impl Vm {
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
         let unmodified = !self.buffer_state(Value::reference(buffer + 1, 0))?.modified();
         let length = self.str_view(text).ok_or("deleted text required")?.len() as i64;
-        let point = match &self.objects[buffer] {
-            Object::Buffer(b) => b.char_of_byte(b.point)?.0 as i64 + 1,
-            Object::ByteBuffer(b) => b.point.0 as i64 + 1,
-            _ => return Err("buffer required".into()),
-        };
+        let point = self.text_at(buffer)?.pt()?;
         self.record_point(buffer, beg, unmodified)?;
         let position = if point == beg + length { -beg } else { beg };
         if record_markers {
@@ -600,11 +596,7 @@ impl Vm {
     /// loop and undo-boundary record them for record_point.
     pub(crate) fn note_command_point(&mut self) -> Result<()> {
         let buffer = self.current_undo_buffer()?;
-        let point = match &self.objects[buffer] {
-            Object::Buffer(b) => b.char_of_byte(b.point)?.0 as i64 + 1,
-            Object::ByteBuffer(b) => b.point.0 as i64 + 1,
-            _ => return Err("buffer required".into()),
-        };
+        let point = self.text_at(buffer)?.pt()?;
         self.command_point = (point, Value::reference(buffer + 1, 0));
         Ok(())
     }

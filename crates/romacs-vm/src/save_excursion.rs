@@ -1,6 +1,7 @@
 //! GNU editfns.c:776-840: an excursion is a left-biased point marker,
 //! not a numeric position or a binding of the current-buffer slot.
-use crate::{Builder, Form, Op, Primitive, Result, Value, Vm, anchors::Bias, annotations::Marker, coordinates::ByteOffset, data::Object};
+use crate::{Builder, Form, Op, Primitive, Result, Value, Vm, annotations::Marker, coordinates::ByteOffset, data::Object};
+use romacs_store::Bias;
 
 impl Vm {
     // Use immutable native callable constants: rebinding Lisp function cells
@@ -99,12 +100,12 @@ impl Vm {
     pub(crate) fn save_excursion_data(&mut self) -> Result<Value> {
         let index = self.buffer_index()?;
         let buffer = self.buffer_cell();
-        let point = match &self.objects[index] {
-            Object::Buffer(t) => t.point,
-            Object::ByteBuffer(b) => b.point,
-            _ => return Err("buffer required".into()),
-        };
-        let anchor = self.marker_anchors_mut(buffer)?.create(point.0 as u32, Bias::Left).expect("excursion anchor");
+        let serial = self.next_anchor_serial;
+        self.next_anchor_serial = serial.wrapping_add(1).max(1);
+        let mut text = self.text_at_mut(index)?;
+        let point = text.read().point();
+        let anchor = romacs_store::AnchorId { origin: 0, serial };
+        text.set_marker(anchor, point.0, Bias::Left)?;
         Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left , last_position: 0 }))))
     }
 
@@ -113,20 +114,19 @@ impl Vm {
     /// position (clipped to the accessible portion, as goto-char does), then
     /// detach the marker. Returns the buffer, or nil when it was killed.
     pub(crate) fn restore_excursion_data(&mut self, data: Value) -> Result<Value> {
-        let buffer = self.marker(data)?.buffer;
+        let m = self.marker(data)?;
+        let (buffer, anchor) = (m.buffer, m.anchor);
         if buffer == Value::NIL { return Ok(Value::NIL); }
         self.require_live_buffer(buffer)?;
         self.set_buffer_cell(buffer);
-        let at = ByteOffset(self.marker_byte(self.marker(data)?)?.ok_or("invalid marker anchor")?);
-        match self.object_mut(buffer)? {
-            Object::Buffer(t) => {
-                let accessible = t.accessible();
-                t.point = at.clamp(accessible.start, accessible.end);
-            }
-            Object::ByteBuffer(b) => b.point = at.clamp(b.restriction.start, b.restriction.end),
-            _ => unreachable!(),
+        let anchor = anchor.ok_or("invalid marker anchor")?;
+        let mut text = self.text_mut(buffer)?;
+        let pos = text.remove_marker(anchor).ok_or("invalid marker anchor")?;
+        text.set_point_clipped(ByteOffset(pos));
+        if let Object::Marker(target) = self.object_mut(data)? {
+            target.buffer = Value::NIL;
+            target.anchor = None;
         }
-        self.set_marker_object(data, Value::NIL, Value::NIL)?;
         self.display_state.version += 1;
         Ok(buffer)
     }
@@ -167,14 +167,13 @@ impl Vm {
     /// `save_restriction_save_1`.
     fn saved_restriction(&mut self, index: usize) -> Result<Value> {
         let buffer = self.buffer_cell();
-        let bounds = match &self.objects[index] {
-            Object::Buffer(t) if t.accessible() != (ByteOffset(0)..ByteOffset(t.len_bytes())) => t.accessible(),
-            Object::ByteBuffer(b) if b.restriction != (ByteOffset(0)..ByteOffset(b.bytes.len())) => b.restriction.clone(),
-            _ => return Ok(buffer),
-        };
-        let tree = self.marker_anchors_mut(buffer)?;
-        let beg = tree.create(bounds.start.0 as u32, Bias::Left).expect("restriction anchor");
-        let end = tree.create(bounds.end.0 as u32, Bias::Right).expect("restriction anchor");
+        let text = self.text_at(index)?;
+        let bounds = text.accessible();
+        if bounds == (ByteOffset(0)..ByteOffset(text.len_bytes())) {
+            return Ok(buffer);
+        }
+        let beg = self.create_buffer_marker(buffer, 0, bounds.start.0, Bias::Left)?;
+        let end = self.create_buffer_marker(buffer, 0, bounds.end.0, Bias::Right)?;
         let [beg, end] = [(beg, Bias::Left), (end, Bias::Right)].map(|(anchor, bias)| {
             self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias, last_position: 0 })))
         });
@@ -199,11 +198,7 @@ impl Vm {
         }
         let Ok((car, cdr)) = self.cons_pair(data) else {
             if self.buffer_state(data)?.live {
-                match self.object_mut(data)? {
-                    Object::Buffer(t) => t.widen(),
-                    Object::ByteBuffer(b) => b.restriction = ByteOffset(0)..ByteOffset(b.bytes.len()),
-                    _ => unreachable!(),
-                }
+                self.text_mut(data)?.widen();
                 self.display_state.version += 1;
             }
             return Ok(());
@@ -211,14 +206,7 @@ impl Vm {
         let buffer = self.marker(car)?.buffer;
         if let (Some(beg), Some(end)) = (self.marker_byte(self.marker(car)?)?, self.marker_byte(self.marker(cdr)?)?) {
             let bounds = ByteOffset(beg.min(end))..ByteOffset(beg.max(end));
-            match self.object_mut(buffer)? {
-                Object::Buffer(t) => t.narrow(bounds)?,
-                Object::ByteBuffer(b) => {
-                    b.point = b.point.clamp(bounds.start, bounds.end);
-                    b.restriction = bounds;
-                }
-                _ => unreachable!(),
-            }
+            self.text_mut(buffer)?.narrow(bounds)?;
             self.display_state.version += 1;
         }
         for marker in [car, cdr] { self.set_marker_object(marker, Value::NIL, Value::NIL)?; }

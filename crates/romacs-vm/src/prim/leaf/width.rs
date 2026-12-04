@@ -25,12 +25,6 @@ impl Leaf<'_> {
         }
         Ok(None)
     }
-    /// CHARACTER_WIDTH of one character, by the current buffer's rule
-    /// (width_rule.rs); a scan reads the rule once instead.
-    pub(super) fn character_width(&mut self, c: u32) -> std::result::Result<i64, Fault> {
-        let rule = self.vm.width_rule().map_err(Fault::Error)?;
-        Ok(rule.width(c) as i64)
-    }
     /// char_width: a display-table vector entry is the sum of its glyphs'
     /// widths (a glyph code's character, or a character).
     fn char_width_in(&mut self, c: u32, display: Option<Value>, rule: &crate::width_rule::WidthRule) -> std::result::Result<i64, Fault> {

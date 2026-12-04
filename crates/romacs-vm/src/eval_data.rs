@@ -720,7 +720,7 @@ impl Vm {
     pub(crate) fn marker_text(&self, value: Value, escaped: bool) -> Option<String> {
         let Some(data::Object::Marker(marker)) = self.object_if(value) else { return None };
         let mut text = String::from("#<marker ");
-        if marker.bias == crate::anchors::Bias::Right { text.push_str("(moves after insertion) "); }
+        if marker.bias == romacs_store::Bias::Right { text.push_str("(moves after insertion) "); }
         let name = self.buffer_state(marker.buffer).ok().and_then(|state| state.name.clone());
         match (name, self.marker_position_value(value).ok().and_then(|p| p.as_integer().ok())) {
             (Some(name), Some(position)) => {

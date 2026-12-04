@@ -1,41 +1,155 @@
-//! Lisp's row questions answered by paint's layout (ledger/divergences
-//! VM2-VMOTION1): the rows a question needs are the lines it touches, laid
-//! out alone as painting lays them out (`Vm::rows_between`), in the GUI's
-//! fonts or a batch session's character cells.
-use crate::coordinates::ByteOffset;
-use crate::text::{Newlines, TextBody};
-use crate::display::{Span, SpanRow};
+//! Lisp's row questions answered by pure layout queries (`LayoutHost::query`;
+//! ledger/divergences VM2-VMOTION1): plain buffers borrow `&TextBody` directly
+//! via `BufferView` with zero snapshot or text copying; buffers with display
+//! specs, invisibility, overlays, or face properties fall back to `ShownText`.
+use crate::coordinates::{ByteOffset, CharOffset};
+use crate::display::ShownText;
+use crate::known::Known;
+use crate::layout_view::{QueryOpts, px_f32};
+use crate::text::Newlines;
 use crate::{Result, Value, Vm};
+use romacs_layout_input::{Goal, LineWrap, Query, Reply};
 
-/// The rows a motion goes between polls, at least.
-const MOTION_STEP: usize = 1024;
+/// The rows a motion goes between quit polls, at most.
+const MOTION_STEP: i64 = 1024;
+const ZERO_VSCROLL: QueryOpts = QueryOpts { width: None, body_height: None, vscroll_px: Some(0), point_byte: None };
 
 impl Vm {
-    /// GNU's vertical-motion over paint's rows: from the row holding byte
-    /// PT of WINDOW's buffer, LINES rows down (up when negative), as far as
-    /// the accessible text allows: the byte the row reached starts at (the
-    /// text's end when the rows end first, the first row's start when they
-    /// begin first), and the rows moved; None with no layout host. A row
-    /// that starts at PT (a display string's) is stepped over, as the row
-    /// holding PT is the last to start at or before it.
-    ///
-    /// A long motion goes in steps of [`MOTION_STEP`] rows or more, each
-    /// laid out from the row the last reached, and polls between them, so
-    /// C-g, `debug-on-event` and an inspection land within one step.
-    pub(crate) fn rows_vertical_motion(&mut self, window: Value, pt: usize, lines: i64) -> Result<Option<(usize, i64)>> {
-        self.with_window_buffer(window, |vm, buffer| {
-            let (mut at, mut moved) = (pt, 0i64);
-            loop {
-                let Some((reached, taken, more)) = vm.rows_motion_step(window, buffer, at, lines - moved, moved != 0)? else { return Ok(None) };
-                (at, moved) = (reached, moved + taken);
-                if !more || taken == 0 { return Ok(Some((at, moved))); }
-                vm.native_poll_text()?;
-            }
-        })
+    /// GNU's vertical-motion over paint's rows, stepping in [`MOTION_STEP`]
+    /// chunks with quit polls. None with no layout host.
+    pub(crate) fn rows_vertical_motion(&mut self, window: Value, pt: usize, lines: i64, goal_x: Option<f32>) -> Result<Option<(usize, i64)>> {
+        if !self.has_layout_host() { return Ok(None); }
+        self.with_window_buffer(window, |vm, buffer| vm.vertical_motion_in(window, buffer, pt, lines, goal_x, false))
     }
 
-    /// RUN with WINDOW's buffer current, as a row question reads its
-    /// variables (`buffer-invisibility-spec`) there.
+    fn vertical_motion_in(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64)>> {
+        if self.is_plain_for_query(window, buffer)? {
+            return self.plain_vertical_motion(window, buffer, pt, lines, goal_x, from_row);
+        }
+        self.shown_vertical_motion(window, buffer, pt, lines, goal_x, from_row)
+    }
+
+    fn plain_vertical_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64)>> {
+        let (begv, start) = self.motion_bounds(window, buffer)?;
+        let (mut at, moved) = if !from_row && self.window_line_wrap(window, buffer)? == LineWrap::Truncate {
+            let line = crate::window::line_start(self.shown_text(buffer)?, begv, pt);
+            let anchor = if line < start && start <= pt { start } else { line };
+            if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? }
+        } else {
+            let (mut at, mut moved) = (pt, 0i64);
+            loop {
+                let step = (lines - moved).clamp(-MOTION_STEP, MOTION_STEP);
+                let q = Query::Rows { from: at, n: step, anchor: (moved == 0).then_some(start), row_start: from_row || moved != 0 };
+                let Some(Reply::Rows(r)) = self.query_plain(window, buffer, ZERO_VSCROLL, q)? else { return Ok(None) };
+                (at, moved) = (r.pos, moved + r.moved);
+                if moved == lines || r.moved != step || r.moved == 0 { break; }
+                self.native_poll_text()?;
+            }
+            (at, moved)
+        };
+        if let Some(gx) = goal_x {
+            let Some(Reply::PositionAt(byte)) = self.query_plain(window, buffer, ZERO_VSCROLL, Query::PositionAt { row_start: at, goal: Goal::Text(gx) })? else { return Ok(None) };
+            at = byte;
+        }
+        Ok(Some((at, moved)))
+    }
+
+    fn shown_vertical_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, goal_x: Option<f32>, from_row: bool) -> Result<Option<(usize, i64)>> {
+        let (begv, start) = self.motion_bounds(window, buffer)?;
+        if !from_row {
+            let line = self.visible_line_start(window, buffer, pt)?;
+            let anchor = if line < start && start <= pt { start } else { line };
+            let (fast_at, fast_moved) = if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? };
+            if self.rows_are_lines(window, buffer, fast_at.min(anchor)..fast_at.max(pt))? {
+                let at = match goal_x { Some(gx) => match self.shown_row_goal(window, buffer, fast_at, gx)? { Some(b) => b, None => return Ok(None) }, None => fast_at };
+                return Ok(Some((at, fast_moved)));
+            }
+        }
+        let (mut at, mut moved) = (pt, 0i64);
+        let mut shows;
+        loop {
+            let step = (lines - moved).clamp(-MOTION_STEP, MOTION_STEP);
+            let Some(((reached, first), taken, more)) = self.shown_motion_step(window, buffer, at, step, from_row || moved != 0, begv, start)? else { return Ok(None) };
+            (at, moved, shows) = (reached, moved + taken, first);
+            if !more || taken == 0 || moved == lines { break; }
+            self.native_poll_text()?;
+        }
+        if let Some(gx) = goal_x {
+            let Some(byte) = self.shown_row_goal(window, buffer, shows, gx)? else { return Ok(None) };
+            at = byte;
+        }
+        Ok(Some((at, moved)))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal step helper for ShownText motion fallback")]
+    fn shown_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool, begv: usize, win_start: usize) -> Result<Option<((usize, usize), i64, bool)>> {
+        let zv = self.shown_text(buffer)?.accessible().end.0;
+        let line = if row_start { pt } else { self.visible_line_start(window, buffer, pt)? };
+        let anchor = if !row_start && line < win_start && win_start <= pt { win_start } else { line };
+        let mut span = usize::try_from(lines.unsigned_abs()).unwrap_or(usize::MAX).saturating_add(usize::from(lines >= 0));
+        loop {
+            let (from, to) = {
+                let b = self.shown_text(buffer)?;
+                if lines >= 0 {
+                    let found = b.newlines_after(pt, zv, span);
+                    (anchor, found.last.filter(|_| found.count == span).map_or(zv, |nl| nl + 1))
+                } else {
+                    let found = b.newlines_before(line, begv, span.saturating_add(1));
+                    let from = if found.count <= span { begv } else { found.last.map_or(begv, |n| n + 1) };
+                    (from, b.newline_after(pt, zv).map_or(zv, |nl| nl + 1))
+                }
+            };
+            let from = if lines < 0 { self.visible_line_start(window, buffer, from)? } else { from };
+            let to = self.visible_line_end(window, buffer, to, zv)?;
+            let shown = self.window_text_kept(window, 0, Some(from..to), true, Some(pt))?;
+            let q = Query::Rows { from: shown.point_byte, n: lines, anchor: None, row_start };
+            let Some(Reply::Rows(r)) = self.query_shown(window, buffer, &shown, ZERO_VSCROLL, q)? else { return Ok(None) };
+            let hit_edge = if lines >= 0 { to >= zv } else { from <= begv };
+            if hit_edge || (r.moved == lines && (lines < 0 || r.pos < shown.text.utf8.len())) {
+                let first = if lines < 0 && from <= begv && r.pos == 0 && shown.buffer_byte(0) >= zv { (zv, zv) }
+                    else { (shown_row_start(&shown, self.shown_text(buffer)?, from, r.pos), shown.buffer_byte(r.pos)) };
+                return Ok(Some((first, r.moved, !hit_edge && r.moved == lines)));
+            }
+            self.native_poll_text()?;
+            span = span.saturating_mul(2);
+        }
+    }
+
+    fn visible_line_end(&mut self, window: Value, buffer: Value, mut to: usize, zv: usize) -> Result<usize> {
+        while to < zv && to > 0 && self.hides_newline(window, buffer, to - 1)? {
+            to = self.shown_text(buffer)?.newline_after(to, zv).map_or(zv, |nl| nl + 1);
+            self.native_poll_text()?;
+        }
+        Ok(to)
+    }
+
+    fn shown_row_goal(&mut self, window: Value, buffer: Value, from: usize, goal_x: f32) -> Result<Option<usize>> {
+        let zv = self.shown_text(buffer)?.accessible().end.0;
+        let to = self.shown_text(buffer)?.newline_after(from, zv).map_or(zv, |nl| nl + 1);
+        let to = self.visible_line_end(window, buffer, to, zv)?;
+        let shown = self.window_text_kept(window, 0, Some(from..to), true, None)?;
+        let Some(Reply::PositionAt(byte)) = self.query_shown(window, buffer, &shown, ZERO_VSCROLL, Query::PositionAt { row_start: 0, goal: Goal::Text(goal_x) })? else { return Ok(None) };
+        Ok(Some(shown.buffer_byte(byte)))
+    }
+
+    fn motion_bounds(&mut self, window: Value, buffer: Value) -> Result<(usize, usize)> {
+        let start = self.window(window)?.start;
+        let start_pos = if self.marker(start)?.buffer != buffer { 1 }
+            else { usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1) };
+        let b = self.shown_text(buffer)?;
+        Ok((b.accessible().start.0, b.byte_of_char(CharOffset(start_pos - 1))?.0))
+    }
+
+    /// RUN with WINDOW showing BUFFER (wset_buffer) for a question.
+    pub(crate) fn showing<T>(&mut self, window: Value, buffer: Value, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let own = self.window(window)?.buffer;
+        if own == buffer { return run(self); }
+        self.window_mut(window)?.buffer = buffer;
+        let out = run(self);
+        self.window_mut(window)?.buffer = own;
+        out
+    }
+
     fn with_window_buffer<T>(&mut self, window: Value, run: impl FnOnce(&mut Self, Value) -> Result<T>) -> Result<T> {
         let buffer = self.window(window)?.buffer;
         let saved = self.replace_buffer_cell(buffer);
@@ -44,237 +158,107 @@ impl Vm {
         out
     }
 
-    /// A step of `rows_vertical_motion`, LINES rows (those left) from byte
-    /// PT, laid out from PT when ROW_START, a row's start a step reached:
-    /// the byte reached, the rows moved, and whether another step is due.
-    fn rows_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool) -> Result<Option<(usize, i64, bool)>> {
-        let start = self.window(window)?.start;
-        let start = usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1);
-        let (begv, zv, start) = {
-            let b = self.shown_text(buffer)?;
-            let r = b.accessible();
-            (r.start.0, r.end.0, b.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0)
-        };
-        let line = if row_start { pt } else { self.visible_line_start(window, buffer, pt)? };
-        // A line holding the window's start is laid out from there, as the
-        // window shows it: a long line costs a window, not the line.
-        let anchor = if !row_start && line < start && start <= pt { start } else { line };
-        // Where rows are lines, the line index answers: a long line costs
-        // nothing past its first row.
-        let (at, moved) = if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? };
-        if self.rows_are_lines(window, buffer, at.min(anchor)..at.max(pt))? { return Ok(Some((at, moved, false))); }
-        if lines < 0 && anchor > line && let Some(at) = self.rows_up_in_window(window, buffer, anchor, pt, lines)? {
-            return Ok(Some((at, lines, false)));
-        }
-        let left = usize::try_from(lines.unsigned_abs()).unwrap_or(usize::MAX);
-        let wanted = left.min(MOTION_STEP);
-        // Each line is a row or more: down, the line it starts on and those
-        // wanted below it; up, those wanted above it.
-        let mut span = if lines < 0 { wanted } else { wanted.saturating_add(1) };
-        // The bytes read past PT: up, they need only settle PT's row.
-        let mut budget = self.row_bytes(window)?.saturating_mul(if lines < 0 { 1 } else { span.saturating_add(1) });
-        let origin = Start { begv, zv, line, anchor, pt };
-        loop {
-            let (from, mut to, mut whole, limit) = origin.read(self.shown_text(buffer)?, lines, span, budget);
-            // A hidden newline starts no line: up from the line before the
-            // first read, and a read that ends in one goes on to its limit.
-            let from = if lines < 0 { self.visible_line_start(window, buffer, from)? } else { from };
-            if whole && to < zv && self.hides_newline(window, buffer, to - 1)? { (to, whole) = (limit, limit >= zv); }
-            let Some((rows, _)) = self.rows_of_span(window, Span::Upto(from, to))? else { return Ok(None) };
-            if rows.is_empty() { return Ok(Some((pt, 0, false))); }
-            // A row the text was cut inside may start elsewhere in the whole
-            // line (a word that wraps): the rows before it are settled.
-            let settled = if whole { rows.len() } else { rows.len() - 1 };
-            let at = rows.iter().rposition(|row| row.0 <= pt).unwrap_or(0);
-            let rows_moved = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-            if at < settled && lines >= 0 {
-                let below = settled - 1 - at;
-                if left <= below { return Ok(Some((rows[at + left].0, lines, false))); }
-                // Past the last row: the text's end, on that row.
-                if to >= zv { return Ok(Some((zv, rows_moved(below), false))); }
-                // Else a step's worth, to the last row settled.
-                if below >= wanted { return Ok(Some((rows[at + below].0, rows_moved(below), true))); }
-            } else if at < settled {
-                // Up to a first row that shows nothing, all of the text
-                // hidden, GNU's iterator stands at its end.
-                let first = if from <= begv && rows[0].2 >= zv { zv } else { rows[0].0 };
-                if at > left { return Ok(Some((rows[at - left].0, lines, false))); }
-                if at == left || from <= begv { return Ok(Some((first, -rows_moved(at), false))); }
-                // Else a step's worth, to the first row, a line's start.
-                if at >= wanted { return Ok(Some((rows[0].0, -rows_moved(at), true))); }
-            }
-            self.native_poll_text()?;
-            span = span.saturating_mul(2);
-            budget = budget.saturating_mul(2);
-        }
-    }
-
-    /// Up LINES rows (negative) from byte PT, whose line holds the
-    /// window's start ANCHOR before it, over the rows laid out from there,
-    /// as the window shows them: a long line costs what the window shows
-    /// of it. None where the motion goes above the window's start.
-    fn rows_up_in_window(&mut self, window: Value, buffer: Value, anchor: usize, pt: usize, lines: i64) -> Result<Option<usize>> {
-        let back = usize::try_from(lines.unsigned_abs()).unwrap_or(usize::MAX);
-        let mut budget = self.row_bytes(window)?;
-        loop {
-            let (to, whole) = self.line_end(window, buffer, pt, budget)?;
-            let Some((rows, _)) = self.rows_of_span(window, Span::Upto(anchor, to))? else { return Ok(None) };
-            let settled = if whole { rows.len() } else { rows.len().saturating_sub(1) };
-            let at = rows.iter().rposition(|row| row.0 <= pt).unwrap_or(0);
-            if at < settled { return Ok(at.checked_sub(back).map(|k| rows[k].0)); }
-            self.native_poll_text()?;
-            budget = budget.saturating_mul(2);
-        }
-    }
-
-    /// Where the line holding byte PT of BUFFER ends as WINDOW shows it,
-    /// read no further than BUDGET bytes past PT: past its newline, or at
-    /// the limit (passing a hidden newline, which ends no row); and whether
-    /// that ends the line or the text.
-    fn line_end(&mut self, window: Value, buffer: Value, pt: usize, budget: usize) -> Result<(usize, bool)> {
-        let (to, whole, limit, zv) = {
-            let b = self.shown_text(buffer)?;
-            let zv = b.accessible().end.0;
-            let limit = boundary(b, pt.saturating_add(budget), zv).max(pt);
-            let (to, whole) = b.newline_after(pt, limit).map_or((limit, limit >= zv), |newline| (newline + 1, true));
-            (to, whole, limit, zv)
-        };
-        if whole && to < zv && self.hides_newline(window, buffer, to - 1)? { return Ok((limit, limit >= zv)); }
-        Ok((to, whole))
-    }
-
-    /// The rows WINDOW shows of its buffer from byte TOP, a row's start,
-    /// laid out by paint until DONE answers over them: it is given the
-    /// rows settled (all but one the text was cut inside) and whether they
-    /// reach ZV. WANTED rows are read first. None with no layout host.
-    fn rows_from<T>(&mut self, window: Value, top: usize, wanted: usize, mut done: impl FnMut(&[SpanRow], bool) -> Option<T>) -> Result<Option<T>> {
-        self.with_window_buffer(window, |vm, buffer| {
-            let mut budget = vm.row_bytes(window)?.saturating_mul(wanted.saturating_add(1));
-            loop {
-                let (to, zv) = {
-                    let b = vm.shown_text(buffer)?;
-                    let zv = b.accessible().end.0;
-                    (boundary(b, top.saturating_add(budget), zv).max(top), zv)
-                };
-                let Some((rows, _)) = vm.rows_of_span(window, Span::Upto(top, to))? else { return Ok(None) };
-                let whole = to >= zv;
-                let settled = if whole { rows.len() } else { rows.len().saturating_sub(1) };
-                if let Some(answer) = done(&rows[..settled], whole) { return Ok(Some(answer)); }
-                if whole { return Ok(None); }
-                vm.native_poll_text()?;
-                budget = budget.saturating_mul(2);
-            }
-        })
-    }
-
-    /// Where ROWS rows of WINDOW's buffer from byte START end: the byte its
-    /// next row starts at, or ZV (GNU's `window_end_pos` for a window of
-    /// ROWS rows), over paint's rows; None with no layout host.
+    /// Where ROWS rows of WINDOW's buffer from byte START end, or ZV.
     pub(crate) fn rows_end(&mut self, window: Value, start: usize, rows: usize) -> Result<Option<usize>> {
-        let zv = self.shown_text(self.window(window)?.buffer)?.accessible().end.0;
-        self.rows_from(window, start, rows, |laid, whole| match laid.get(rows) {
-            Some(row) => Some(row.0),
-            None => whole.then_some(zv),
-        })
+        if !self.has_layout_host() { return Ok(None); }
+        let n = i64::try_from(rows).unwrap_or(i64::MAX);
+        self.with_window_buffer(window, |vm, buffer| Ok(vm.vertical_motion_in(window, buffer, start, n, None, true)?.map(|(pos, _)| pos)))
     }
 
-    /// `window-end` with UPDATE over paint's rows: from WINDOW's start TOP,
-    /// the first byte of the first row at or below BODY pixels, as GNU's
-    /// `move_it_vertically` and `move_it_past_eol` reach it, or ZV.
+    /// `window-end` with UPDATE over paint's rows: first byte at or below BODY pixels, or ZV.
     pub(crate) fn rows_window_end(&mut self, window: Value, top: usize, body: u32) -> Result<Option<usize>> {
-        let zv = self.shown_text(self.window(window)?.buffer)?.accessible().end.0;
-        let wanted = self.rows_held(window, body)?.saturating_add(1);
-        self.rows_from(window, top, wanted, |laid, whole| {
-            let mut y = 0.0;
-            for row in laid {
-                if y >= f64::from(body) { return Some(row.0); }
-                y += f64::from(row.1);
+        if !self.has_layout_host() { return Ok(None); }
+        self.with_window_buffer(window, |vm, buffer| {
+            let zv = vm.shown_text(buffer)?.accessible().end.0;
+            let limit = px_f32(body);
+            let opts = QueryOpts { body_height: Some(limit), ..ZERO_VSCROLL };
+            if vm.is_plain_for_query(window, buffer)? {
+                let q = Query::RowsBetween { from: top, to: zv, y_limit: Some(limit) };
+                return Ok(match vm.query_plain(window, buffer, opts, q)? { Some(Reply::RowsBetween(s)) => Some(s.end), _ => None });
             }
-            whole.then_some(zv)
+            let mut lines = vm.rows_held(window, body)?.saturating_add(1);
+            loop {
+                let to = { let b = vm.shown_text(buffer)?; let f = b.newlines_after(top, zv, lines); f.last.filter(|_| f.count == lines).map_or(zv, |nl| nl + 1) };
+                let shown = vm.window_text_kept(window, 0, Some(top..to), true, None)?;
+                let q = Query::RowsBetween { from: 0, to: shown.text.utf8.len(), y_limit: Some(limit) };
+                let Some(Reply::RowsBetween(span)) = vm.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
+                if to >= zv || span.height >= limit {
+                    return Ok(Some(if span.end >= shown.text.utf8.len() && to >= zv { zv } else { shown_row_start(&shown, vm.shown_text(buffer)?, top, span.end) }));
+                }
+                vm.native_poll_text()?;
+                lines = lines.saturating_mul(2);
+            }
         })
     }
 
-    /// The rows of the least height WINDOW's faces give (`row_floor_of`)
-    /// BODY pixels hold.
     fn rows_held(&mut self, window: Value, body: u32) -> Result<usize> {
         let faces = self.window_faces(window)?;
         Ok(usize::try_from(body / self.row_floor_of(&faces).max(1)).unwrap_or(usize::MAX))
     }
 
-    /// Whether byte POINT of WINDOW's buffer shows on a whole row of a
-    /// text area BODY pixels tall from byte TOP, a row's start, the rows its
-    /// vscroll hides above it hidden.
     fn shows_whole(&mut self, window: Value, top: usize, point: usize, body: u32) -> Result<bool> {
-        if point < top { return Ok(false); }
-        let vscroll = self.window(window)?.vscroll_px;
-        let wanted = self.rows_held(window, body.saturating_add(vscroll))?.saturating_add(1);
-        let body = f64::from(body);
-        let shown = self.rows_from(window, top, wanted, |laid, whole| {
-            let mut y = -f64::from(vscroll);
-            for (k, row) in laid.iter().enumerate() {
-                if y >= body { return Some(false); }
-                // Point's row: the last to start at or before it.
-                if laid.get(k + 1).is_some_and(|next| next.0 > point) || (k + 1 == laid.len() && whole) {
-                    return Some(row.0 <= point && y >= 0.0 && y + f64::from(row.1) <= body);
-                }
-                y += f64::from(row.1);
+        if point < top || body == 0 || !self.has_layout_host() { return Ok(false); }
+        self.with_window_buffer(window, |vm, buffer| {
+            let vscroll = vm.window(window)?.vscroll_px;
+            let limit = px_f32(body);
+            let opts = QueryOpts { body_height: Some(limit), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
+            if vm.is_plain_for_query(window, buffer)? {
+                let reply = vm.query_plain(window, buffer, opts, Query::Visible { start: top, pos: Some(point) })?;
+                return Ok(matches!(reply, Some(Reply::Visible(Some(p))) if p.row_y >= 0.0 && p.row_y + p.row_height <= limit));
             }
-            None
-        })?;
-        Ok(shown.unwrap_or(false))
-    }
-
-    /// redisplay_window's window start over paint's rows (VM2-RD1) for
-    /// WINDOW showing its buffer from byte START with point at byte POINT
-    /// in a text area BODY pixels tall: None when point shows on a whole
-    /// row; else, when MINIMAL, the start that just shows it on the first
-    /// or last whole row, otherwise the start BACK rows above point's.
-    /// START when point shows; None with no layout host.
-    pub(crate) fn rows_window_start(&mut self, window: Value, (start, point): (usize, usize), body: u32, (minimal, back): (bool, usize))
-        -> Result<Option<usize>> {
-        if !self.has_layout_host() { return Ok(None); }
-        if self.shows_whole(window, start, point, body)? { return Ok(Some(start)); }
-        let above = |vm: &mut Self, rows: usize| -> Result<Option<usize>> {
-            let lines = i64::try_from(rows).map_or(i64::MIN, |rows| -rows);
-            Ok(vm.rows_vertical_motion(window, point, lines)?.map(|(byte, _)| byte))
-        };
-        if !minimal || point < start { return above(self, if minimal { 0 } else { back }); }
-        // As many whole rows above point's as still show it: laid out once
-        // from the farthest, the first whose rows reach point's bottom.
-        let most = self.rows_held(window, body)?;
-        let Some(from) = above(self, most)? else { return Ok(None) };
-        let body = f64::from(body);
-        self.rows_from(window, from, most.saturating_add(1), |laid, whole| {
-            let at = laid.iter().rposition(|row| row.0 <= point)?;
-            if at + 1 == laid.len() && !whole { return None; }
-            let tops: Vec<f64> = laid.iter().scan(0.0, |y, row| { let top = *y; *y += f64::from(row.1); Some(top) }).collect();
-            let bottom = tops[at] + f64::from(laid[at].1);
-            Some((0..=at).find(|&k| bottom - tops[k] <= body).map_or(laid[at].0, |k| laid[k].0))
+            let zv = vm.shown_text(buffer)?.accessible().end.0;
+            let mut wanted = vm.rows_held(window, body.saturating_add(vscroll))?.saturating_add(1);
+            loop {
+                let to = { let b = vm.shown_text(buffer)?; let f = b.newlines_after(top, zv, wanted); f.last.filter(|_| f.count == wanted).map_or(zv, |nl| nl + 1) };
+                let shown = vm.window_text_kept(window, 0, Some(top..to), true, Some(point))?;
+                if point >= shown.range.start && (point < shown.range.end || to >= zv) {
+                    let reply = vm.query_shown(window, buffer, &shown, QueryOpts { point_byte: Some(shown.point_byte), ..opts }, Query::Visible { start: shown.start_byte(), pos: Some(shown.point_byte) })?;
+                    return Ok(matches!(reply, Some(Reply::Visible(Some(p))) if p.row_y >= 0.0 && p.row_y + p.row_height <= limit));
+                }
+                if to >= zv { return Ok(false); }
+                if let Some(Reply::Visible(Some(last))) = vm.query_shown(window, buffer, &shown, QueryOpts { point_byte: None, ..opts }, Query::Visible { start: shown.start_byte(), pos: None })? {
+                    let filled = if shown.text.utf8.ends_with('\n') {
+                        last.row_start < shown.text.utf8.len() && last.row_y + last.row_height >= limit
+                    } else {
+                        last.row_y + last.row_height > limit
+                    };
+                    if filled { return Ok(false); }
+                }
+                vm.native_poll_text()?;
+                wanted = wanted.saturating_mul(2);
+            }
         })
     }
 
-    /// Motion by LINES lines (back when negative) from the line holding
-    /// byte PT of BUFFER's accessible text: the start of the line reached
-    /// (BEGV before the first, the text's end past the last) and the lines
-    /// moved, found in the text's line index. Rows are these lines with no
-    /// layout host, and where `rows_are_lines`.
+    /// redisplay_window's window start over paint's rows (VM2-RD1).
+    pub(crate) fn rows_window_start(&mut self, window: Value, (start, point): (usize, usize), body: u32, (minimal, back): (bool, usize)) -> Result<Option<usize>> {
+        if !self.has_layout_host() { return Ok(None); }
+        if self.shows_whole(window, start, point, body)? { return Ok(Some(start)); }
+        let above = |vm: &mut Self, rows: usize| -> Result<Option<usize>> {
+            Ok(vm.rows_vertical_motion(window, point, i64::try_from(rows).map_or(i64::MIN, |r| -r), None)?.map(|(byte, _)| byte))
+        };
+        if !minimal || point < start { return above(self, if minimal { 0 } else { back }); }
+        let most = self.rows_held(window, body)?;
+        let Some(from) = above(self, most)? else { return Ok(None) };
+        let Some(laid) = self.rows_between(window, from, point, None)? else { return Ok(None) };
+        let Some(at) = laid.iter().rposition(|row| row.0 <= point) else { return Ok(None) };
+        let tops: Vec<f64> = laid.iter().scan(0.0, |y, row| { let top = *y; *y += f64::from(row.1); Some(top) }).collect();
+        let bottom = tops[at] + f64::from(laid[at].1);
+        Ok(Some((0..=at).find(|&k| bottom - tops[k] <= f64::from(body)).map_or(laid[at].0, |k| laid[k].0)))
+    }
+
+    /// Motion by LINES buffer lines from byte PT of BUFFER's accessible text.
     pub(crate) fn line_motion(&self, buffer: Value, pt: usize, lines: i64) -> Result<(usize, i64)> {
         let b = self.shown_text(buffer)?;
-        let r = b.accessible();
-        let (begv, zv) = (r.start.0, r.end.0);
-        let line_of = |byte: usize| b.line_of_byte(ByteOffset(byte));
-        let (first, here, last) = (line_of(begv)?, line_of(pt.clamp(begv, zv))?, line_of(zv)?);
-        let want = i64::try_from(here).unwrap_or(i64::MAX).saturating_add(lines);
+        let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
+        let (first, here, last) = (b.line_of_byte(ByteOffset(begv))?, b.line_of_byte(ByteOffset(pt.clamp(begv, zv)))?, b.line_of_byte(ByteOffset(zv))?);
         let line = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        let want = line(here).saturating_add(lines);
         if want > line(last) { return Ok((zv, line(last) - line(here))); }
         let want = usize::try_from(want.max(line(first))).unwrap_or(first);
         Ok((b.byte_of_line(want)?.0.max(begv), line(want) - line(here)))
     }
 
-    /// GNU's `back_to_previous_visible_line_start`: the start of the line holding
-    /// byte AT of BUFFER, the current buffer, as WINDOW shows it, passing
-    /// back over each newline that is itself invisible, which starts no
-    /// line. A hidden run is passed at once, back to where it begins.
     fn visible_line_start(&mut self, window: Value, buffer: Value, at: usize) -> Result<usize> {
         let line_start = |vm: &Self, at: usize| -> Result<(usize, usize)> {
             let b = vm.shown_text(buffer)?;
@@ -290,124 +274,68 @@ impl Vm {
         Ok(start)
     }
 
-    /// Whether the newline at byte AT of BUFFER, the current buffer, is
-    /// hidden as WINDOW shows it: `invisible-p` of it.
     fn hides_newline(&mut self, window: Value, buffer: Value, at: usize) -> Result<bool> {
-        let invisible = self.intern("invisible");
+        let invisible = self.known_symbol(Known::Invisible);
         if self.char_property_absent(buffer, invisible, at..at + 1) { return Ok(false); }
         let property = self.char_property_at_byte(buffer, at, invisible, Some(window))?.0;
         Ok(crate::prim::Leaf::new(self).invisible_kind(property).map_err(crate::watchers::fault_text)? != 0)
     }
 
-    /// Where the run of BUFFER's text holding the newline at byte AT, with
-    /// its `invisible` value, begins: `previous-single-char-property-change`
-    /// after it.
     fn hidden_run_start(&mut self, buffer: Value, at: usize) -> Result<usize> {
         let (after, begv) = {
             let b = self.shown_text(buffer)?;
-            let pos = |byte: usize| -> Result<Value> { Value::integer(i64::try_from(b.char_of_byte(ByteOffset(byte))?.0).unwrap_or(i64::MAX).saturating_add(1)) };
+            let pos = |byte: usize| Value::integer(i64::try_from(b.char_of_byte(ByteOffset(byte))?.0).unwrap_or(i64::MAX).saturating_add(1));
             (pos(at + 1)?, pos(b.accessible().start.0)?)
         };
-        let invisible = self.intern("invisible");
+        let invisible = self.known_symbol(Known::Invisible);
         let found = self.previous_single_char_property_change_values(after, invisible, buffer, begv).map_err(crate::watchers::fault_text)?;
         let found = usize::try_from(found.integer_value().unwrap_or(1).saturating_sub(1)).unwrap_or(0);
-        Ok(self.shown_text(buffer)?.byte_of_char(crate::coordinates::CharOffset(found))?.0)
+        Ok(self.shown_text(buffer)?.byte_of_char(CharOffset(found))?.0)
     }
 
-    /// Whether WINDOW's rows over BUFFER's bytes AT are its lines: it
-    /// truncates them, and nothing there shows other text, hides or
-    /// replaces it (a property, an overlay, `selective-display` or a
-    /// display table), so that each line is one row whatever its length.
     fn rows_are_lines(&mut self, window: Value, buffer: Value, at: std::ops::Range<usize>) -> Result<bool> {
-        if self.window_line_wrap(window, buffer)? != romacs_layout_input::LineWrap::Truncate { return Ok(false); }
-        if self.window(window)?.display_table != Value::NIL { return Ok(false); }
-        for name in ["selective-display", "buffer-display-table", "standard-display-table"] {
-            if !matches!(self.buffer_variable(buffer, name)?, Value::NIL | Value::UNBOUND) { return Ok(false); }
+        if self.window_line_wrap(window, buffer)? != LineWrap::Truncate || self.window(window)?.display_table != Value::NIL { return Ok(false); }
+        for k in [Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable] {
+            if !matches!(self.buffer_known(buffer, k)?, Value::NIL | Value::UNBOUND) { return Ok(false); }
         }
-        self.char_properties_absent(buffer, &["display", "invisible", "before-string", "after-string"], at)
-    }
-
-    /// Whether no property NAMES names, of text or an overlay, is on
-    /// BUFFER's bytes AT or the characters either side of them: an overlay
-    /// ending at the first shows its after-string there, one starting at
-    /// the last newline its before-string, and the newline before AT ends
-    /// the line it starts, or does not when it is hidden.
-    fn char_properties_absent(&mut self, buffer: Value, names: &[&str], at: std::ops::Range<usize>) -> Result<bool> {
         let around = {
             let b = self.shown_text(buffer)?;
             let r = b.accessible();
-            let high = b.byte_at(at.end).map_or(at.end, |lead| at.end + crate::display::utf8_width(lead));
+            let high = b.char_end_at(at.end);
             b.char_start_before(at.start).max(r.start.0)..high.min(r.end.0)
         };
-        let keys: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();
+        let keys: Vec<Value> = [Known::Display, Known::Invisible, Known::BeforeString, Known::AfterString].into_iter().map(|k| self.known_symbol(k)).collect();
         Ok(keys.into_iter().all(|key| self.char_property_absent(buffer, key, around.clone())))
     }
 
-    /// The bytes a row question first reads for each row of WINDOW it
-    /// wants: twice the columns a row shows, its hscroll's too, so that a
-    /// long line costs what it reads; doubled while the rows are not there.
-    fn row_bytes(&self, window: Value) -> Result<usize> {
-        let w = self.window(window)?;
-        let columns = self.window_text_width(window)? / self.window_state.column.max(1);
-        let scrolled = usize::try_from(w.hscroll).unwrap_or(0);
-        Ok(usize::try_from(columns).unwrap_or(80).saturating_add(scrolled).saturating_mul(2).max(64))
-    }
-
-    /// GNU's line-pixel-height over paint's rows: the height of the row
-    /// holding WINDOW's buffer's point (the row after the last newline at
-    /// the text's end); None with no layout host.
+    /// GNU's line-pixel-height: height of the row holding point in WINDOW.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row is whole pixels tall")]
     pub(crate) fn rows_line_height(&mut self, window: Value) -> Result<Option<u32>> {
+        if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
             let Ok(pt) = vm.shown_text(buffer).map(|b| b.point.0) else { return Ok(None) };
-            let mut budget = vm.row_bytes(window)?;
-            let line = vm.visible_line_start(window, buffer, pt)?;
-            loop {
-                let (to, whole) = vm.line_end(window, buffer, pt, budget)?;
-                let Some((rows, end)) = vm.rows_of_span(window, Span::Upto(line, to))? else { return Ok(None) };
-                let Some(at) = rows.iter().rposition(|row| row.0 <= pt) else { return Ok(None) };
-                // Point's row is whole when another follows it, the line ends,
-                // or the row was truncated before the text read ends.
-                if whole || at + 1 < rows.len() || end.is_some_and(|place| place.truncated_right) {
-                    return Ok(Some(rows[at].1.round() as u32));
-                }
-                vm.native_poll_text()?;
-                budget = budget.saturating_mul(2);
-            }
+            let reply = if vm.is_plain_for_query(window, buffer)? {
+                vm.query_plain(window, buffer, ZERO_VSCROLL, Query::Rows { from: pt, n: 0, anchor: None, row_start: false })?
+            } else {
+                let line = vm.visible_line_start(window, buffer, pt)?;
+                let zv = vm.shown_text(buffer)?.accessible().end.0;
+                let to = vm.shown_text(buffer)?.newline_after(pt, zv).map_or(zv, |nl| nl + 1);
+                let to = vm.visible_line_end(window, buffer, to, zv)?;
+                let shown = vm.window_text_kept(window, 0, Some(line..to), true, Some(pt))?;
+                vm.query_shown(window, buffer, &shown, ZERO_VSCROLL, Query::Rows { from: shown.point_byte, n: 0, anchor: None, row_start: false })?
+            };
+            Ok(match reply { Some(Reply::Rows(r)) => Some(r.height.round() as u32), _ => None })
         })
     }
 }
 
-/// Where a motion over rows starts in its buffer's accessible text, BEGV
-/// to ZV: byte PT, on the line starting at LINE, laid out from ANCHOR.
-struct Start { begv: usize, zv: usize, line: usize, anchor: usize, pt: usize }
-
-impl Start {
-    /// The text a motion by LINES lays out, its SPAN lines read no further
-    /// than BUDGET bytes past PT: from, to, whether that ends a line or the
-    /// text, and how far BUDGET reaches.
-    fn read(&self, b: &TextBody, lines: i64, span: usize, budget: usize) -> (usize, usize, bool, usize) {
-        let Self { begv, zv, line, anchor, pt } = *self;
-        let reach = |at: usize| boundary(b, at.saturating_add(budget), zv).max(at);
-        if lines >= 0 {
-            let limit = reach(pt);
-            let found = b.newlines_after(pt, limit, span);
-            return match found.last.filter(|_| found.count == span) {
-                Some(newline) => (anchor, newline + 1, true, limit),
-                None => (anchor, limit, limit >= zv, limit),
-            };
-        }
-        let found = b.newlines_before(line, begv, span.saturating_add(1));
-        let from = if found.count <= span { begv } else { found.last.map_or(begv, |n| n + 1) };
-        let limit = reach(pt);
-        match b.newline_after(pt, limit) {
-            Some(newline) => (from, newline + 1, true, limit),
-            None => (from, limit, limit >= zv, limit),
-        }
+/// Map display byte AT in SHOWN back to its buffer row start.
+pub(crate) fn shown_row_start(shown: &ShownText, b: &crate::text::Text, from: usize, at: usize) -> usize {
+    let bytes = shown.text.utf8.as_bytes();
+    let own = |newline: usize| !shown.has_segments() || b.newline_at(newline);
+    match at.checked_sub(1).filter(|&i| bytes.get(i) == Some(&b'\n')).map(|i| shown.buffer_byte(i)) {
+        Some(newline) if own(newline) => newline + 1,
+        None if at == 0 => from,
+        _ => shown.buffer_byte(at),
     }
-}
-
-/// The start of the character holding byte AT of TEXT, or ZV past it.
-fn boundary(text: &TextBody, at: usize, zv: usize) -> usize {
-    if at >= zv { zv } else { text.char_start_before(at + 1) }
 }

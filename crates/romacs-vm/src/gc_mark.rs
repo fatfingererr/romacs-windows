@@ -105,6 +105,19 @@ pub(super) fn trim_after_graves(asked: usize) {
     });
 }
 
+/// A VM's last field: once the VM's other fields are dropped, the arena's
+/// free memory goes back to the system (`world::arena::settle`), on the
+/// graves' thread, behind any graves the VM left.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct ArenaSettle;
+
+impl Drop for ArenaSettle {
+    fn drop(&mut self) {
+        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
+        undertaker().spawn(crate::world::arena::settle);
+    }
+}
+
 fn threads_named(name: &'static str, n: usize) -> rayon::ThreadPool {
     let pool = crate::host::with_signals_blocked(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("{name}-{i}")).build());
     pool.expect("collector threads")
@@ -176,7 +189,7 @@ impl<'a> Seen<'a> {
             String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
             HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
-            SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) => Seen::Inert,
+            SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | FileChunks(_) => Seen::Inert,
             Finalizer(function) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.

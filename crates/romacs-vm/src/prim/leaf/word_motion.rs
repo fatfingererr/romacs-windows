@@ -50,17 +50,9 @@ impl Leaf<'_> {
         // Byte offsets stay relative to the accessible region, matching the
         // syntax properties. Characters are read where they lie, from
         // point on, so a motion costs the text it crosses.
-        let (low, start, end) = match &self.vm.objects[index] {
-            data::Object::Buffer(buffer) => {
-                let r = buffer.accessible();
-                (r.start.0, buffer.point.0 - r.start.0, r.end.0 - r.start.0)
-            }
-            data::Object::ByteBuffer(buffer) => {
-                let r = &buffer.restriction;
-                (r.start.0, buffer.point.0 - r.start.0, r.end.0 - r.start.0)
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let r = text.accessible();
+        let (low, start, end) = (r.start.0, text.point().0 - r.start.0, r.end.0 - r.start.0);
         let objects = &self.vm.objects;
         // The code of the character at OFFSET, a raw byte's as itself, and
         // the offset after it.
@@ -71,7 +63,7 @@ impl Leaf<'_> {
                     let code = buffer.character_at(ByteOffset(at)).ok().flatten().map_or(0, |code| code as u32);
                     (code, offset + crate::lstring::char_string(code, &mut [0; 5]))
                 }
-                data::Object::ByteBuffer(buffer) => (u32::from(buffer.bytes[low + offset]), offset + 1),
+                data::Object::ByteBuffer(buffer) => (u32::from(buffer.byte_at(low + offset).unwrap_or(0)), offset + 1),
                 _ => unreachable!("buffer_index validates"),
             }
         };
@@ -143,60 +135,54 @@ impl Leaf<'_> {
         // counted but the characters crossed, and only a LIMIT, a
         // position Lisp gave, is converted. The syntax lookup takes byte
         // offsets relative to the accessible start.
-        let (moved, point) = match &self.vm.objects[index] {
-            data::Object::Buffer(buffer) => {
-                let accessible = buffer.accessible();
-                let (low, high) = (accessible.start.0, accessible.end.0);
-                let bound = match limit {
-                    None => if forward { high } else { low },
-                    Some(limit) => {
-                        let before = usize::try_from(limit - 1).unwrap_or(0);
-                        let byte = if before < buffer.len_chars() { buffer.byte_of_char(CharOffset(before)).map_err(Fault::Error)?.0 } else { buffer.len_bytes() };
-                        byte.clamp(low, high)
-                    }
+        let (moved, point) = {
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            let accessible = text.accessible();
+            let (low, high) = (accessible.start.0, accessible.end.0);
+            let multibyte = text.multibyte();
+            let bound = match limit {
+                None => if forward { high } else { low },
+                Some(limit) => {
+                    let before = usize::try_from(limit - 1).unwrap_or(0);
+                    let byte = if before < text.len_chars() {
+                        text.byte_of_char(CharOffset(before)).map_err(Fault::Error)?.0
+                    } else {
+                        text.len_bytes()
+                    };
+                    byte.clamp(low, high)
+                }
+            };
+            let class_at = |byte: usize| -> std::result::Result<Option<(u32, bool)>, Fault> {
+                let Some(code) = text.char_at(ByteOffset(byte)).map_err(Fault::Error)? else {
+                    return Ok(None);
                 };
-                let class_at = |byte: usize| -> std::result::Result<Option<(u32, bool)>, Fault> {
-                    let code = buffer.character_at(ByteOffset(byte)).map_err(Fault::Error)?;
-                    Ok(code.map(|code| (code as u32, skipped(syntax.code_syntax_at(code as u32, byte - low)))))
-                };
-                let (mut at, mut moved) = (buffer.point.0, 0_i64);
-                if forward {
-                    while at < bound {
-                        let Some((code, true)) = class_at(at)? else { break };
-                        at += crate::lstring::char_string(code, &mut [0; 5]);
-                        moved += 1;
-                    }
+                let code = code as u32;
+                let class = if multibyte {
+                    syntax.code_syntax_at(code, byte - low)
                 } else {
-                    while at > bound {
-                        let before = buffer.char_start_before(at);
-                        let Some((_, true)) = class_at(before)? else { break };
-                        at = before;
-                        moved -= 1;
-                    }
+                    syntax.char_syntax_at(char::from(code as u8), byte - low)
+                };
+                Ok(Some((code, skipped(class))))
+            };
+            let (mut at, mut moved) = (text.point().0, 0_i64);
+            if forward {
+                while at < bound {
+                    let Some((code, true)) = class_at(at)? else { break };
+                    at += if multibyte { crate::lstring::char_string(code, &mut [0; 5]) } else { 1 };
+                    moved += 1;
                 }
-                (moved, ByteOffset(at))
-            }
-            data::Object::ByteBuffer(buffer) => {
-                let (low, high) = (buffer.restriction.start.0, buffer.restriction.end.0);
-                let start = buffer.point.0;
-                let bound = limit.unwrap_or(if forward { high as i64 + 1 } else { low as i64 + 1 })
-                    .clamp(low as i64 + 1, high as i64 + 1) as usize - 1;
-                let mut at = start;
-                while if forward { at < bound } else { at > bound } {
-                    let character = if forward { at } else { at - 1 };
-                    if !skipped(syntax.char_syntax_at(char::from(buffer.bytes[character]), character - low)) { break; }
-                    if forward { at += 1; } else { at -= 1; }
+            } else {
+                while at > bound {
+                    let before = text.char_start_before(at);
+                    let Some((_, true)) = class_at(before)? else { break };
+                    at = before;
+                    moved -= 1;
                 }
-                (at as i64 - start as i64, ByteOffset(at))
             }
-            _ => return Err(Fault::Error("buffer required".into())),
+            (moved, ByteOffset(at))
         };
         drop(syntax);
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(buffer) => buffer.point = point,
-            data::Object::ByteBuffer(buffer) => buffer.point = point,
-            _ => unreachable!("matched above"),
-        }
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(point);
         Value::integer(moved).map_err(Fault::Error)
     }
 }

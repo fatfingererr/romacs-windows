@@ -3,6 +3,8 @@
 //! evaluated form by form in one session and compared, as printed, with
 //! pinned GNU X11's answers (child_frames.gnu, child_frames_oracle.py).
 use romacs_vm::Vm;
+#[path = "support/cells.rs"]
+mod cells;
 
 fn forms(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
@@ -13,6 +15,7 @@ fn child_frame_queries_match_pinned_gnu() {
     let probe = include_str!("child_frames.el");
     let expected: Vec<&str> = forms(include_str!("child_frames.gnu")).collect();
     let mut vm = Vm::new();
+    cells::attach(&mut vm);
     vm.install_lisp_prelude().unwrap();
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
     let mut failures = Vec::new();

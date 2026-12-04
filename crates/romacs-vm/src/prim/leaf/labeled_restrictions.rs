@@ -10,7 +10,8 @@
 //! buffer, goes with it, and an indirect buffer starts without one. A list
 //! is never changed in place: a push conses onto it, a pop takes its tail.
 use super::{Fault, Leaf, Primitive, Result, Value, Vm};
-use crate::{anchors::Bias, annotations::Marker, data::Object, prim::Out};
+use crate::{annotations::Marker, data::Object, prim::Out};
+use romacs_store::Bias;
 
 impl Vm {
     /// Buffer INDEX's labeled restrictions, nil when it has none.
@@ -62,11 +63,8 @@ impl Vm {
             return Ok((Primitive::Narrow, vec![Value::integer(begv)?, Value::integer(zv)?]));
         }
         let (Ok(s), Ok(e)) = (args[0].as_integer(), args[1].as_integer()) else { return Ok((p, args)) };
-        let z = match &self.objects[index] {
-            Object::Buffer(t) => i64::try_from(t.len_chars()).map_err(|_| "buffer too large")? + 1,
-            Object::ByteBuffer(b) => i64::try_from(b.bytes.len()).map_err(|_| "buffer too large")? + 1,
-            _ => return Ok((p, args)),
-        };
+        let Ok(text) = self.text_at(index) else { return Ok((p, args)) };
+        let z = text.z()?;
         // A position outside the buffer is refused unclipped, as GNU refuses it.
         if s.min(e) < 1 || s.max(e) > z { return Ok((p, args)); }
         let clip = |n: i64| Value::integer(n.clamp(begv, zv));
@@ -76,14 +74,10 @@ impl Vm {
     /// (LABEL BEGV ZV) at buffer INDEX's bounds now, its markers of
     /// insertion type nil, as `point-min-marker` and `point-max-marker` make them.
     fn labeled_entry(&mut self, index: usize, label: Value) -> Result<Value> {
-        let bounds = match &self.objects[index] {
-            Object::Buffer(t) => t.accessible(),
-            Object::ByteBuffer(b) => b.restriction.clone(),
-            _ => return Err("buffer required".into()),
-        };
+        let bounds = self.text_at(index)?.accessible();
         let buffer = self.buffer_cell();
-        let tree = self.marker_anchors_mut(buffer)?;
-        let [begv, zv] = [bounds.start, bounds.end].map(|at| tree.create(u32::try_from(at.0).expect("an anchor offset"), Bias::Left).expect("restriction anchor"));
+        let begv = self.create_buffer_marker(buffer, 0, bounds.start.0, Bias::Left)?;
+        let zv = self.create_buffer_marker(buffer, 0, bounds.end.0, Bias::Left)?;
         let [begv, zv] = [begv, zv].map(|anchor| {
             self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left, last_position: 0 })))
         });

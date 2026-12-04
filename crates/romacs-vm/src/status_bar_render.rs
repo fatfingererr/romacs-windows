@@ -136,7 +136,7 @@ fn format_position(line: usize, col: usize, start: usize, end: usize, begv: usiz
 
 fn text_columns(s: &str, rule: Option<&WidthRule>) -> usize {
     if s.is_ascii() { return s.len(); }
-    s.chars().map(|c| if ('\u{FE000}'..='\u{FE0FF}').contains(&c) { 1 } else { rule.map_or(1, |r| r.width(c as u32)) }).sum()
+    s.chars().map(|c| if matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}') { 1 } else { rule.map_or(1, |r| r.width(c as u32)) }).sum()
 }
 
 fn kept_pieces(pieces: &[PieceOut], columns: usize) -> Vec<bool> {
@@ -280,7 +280,7 @@ impl Vm {
         if let Some((ls, pb)) = need_rule {
             let r = self.buffer_width_rule(buf)?;
             let b = self.shown_text(buf)?;
-            col = b.slice(ByteOffset(ls)..ByteOffset(pb))?.char_indices().fold(0, |c, (at, ch)| c + r.columns(b.column_code(ls + at, ch), c));
+            col = b.column_range(ls..pb, &r, None)?.unwrap_or(0);
         }
         Ok((line, col, start, end, begv, zv, z, region))
     }

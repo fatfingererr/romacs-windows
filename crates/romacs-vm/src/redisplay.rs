@@ -49,6 +49,8 @@ pub(crate) fn shown_bytes(text: &TextBody, accessible: std::ops::Range<usize>, s
     line_start(text, accessible.start, start)..rows_end(text, start, rows, accessible.end)
 }
 
+type RowSpan = Vec<(usize, f32, usize)>;
+
 impl Vm {
     /// Redisplay's one point-visibility step for live WINDOW, whose text
     /// area is TEXT_HEIGHT pixels: its start shows point on a whole row
@@ -88,15 +90,13 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
         let accessible = b.accessible();
         let point_byte = b.byte_of_char(CharOffset((point.max(1) - 1) as usize))?.0.clamp(accessible.start.0, accessible.end.0);
-        let line = published.and_then(|(snapshot, at)| point_line_snapshot(snapshot, at));
-        let place = match line {
-            Some(line) if self.has_layout_host() => self.lay_out_alone(line, buffer)?.point,
-            // The window's own layout placed point already, as painting
-            // will; else point's line alone is laid out.
-            _ => match self.laid_point(window, point_byte)? {
-                place @ Some(_) => place,
-                None => self.point_place(window, point_byte)?,
+        let place = match published {
+            Some((snapshot, at)) if self.has_layout_host() => match self.query_snapshot(snapshot, buffer, romacs_layout_input::Query::XOf { pos: at })? {
+                Some(romacs_layout_input::Reply::XOf(place)) => Some(place),
+                _ => None,
             },
+            // Point's line alone is laid out.
+            _ => self.point_place(window, point_byte)?,
         };
         let Some(place) = place else { return Ok(false) };
         let current_line = self.hscrolls_current_line(window, buffer)?;
@@ -447,16 +447,31 @@ impl Vm {
     /// The rows painting lays out in WINDOW from FROM's line until they
     /// reach REACH pixels past the row showing FROM, or ZV: those rows and
     /// the index of FROM's.
-    fn rows_down(&mut self, window: Value, from: usize, reach: f32) -> Result<Option<(Vec<(usize, f32, usize)>, usize)>> {
+    fn rows_down(&mut self, window: Value, from: usize, reach: f32) -> Result<Option<(RowSpan, usize)>> {
+        let buffer = self.window(window)?.buffer;
+        if self.is_plain_for_query(window, buffer)? {
+            let Object::Buffer(b) = self.object(buffer)? else { return Ok(None) };
+            let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
+            let start = crate::prim::line_beginning(b.body(), begv, zv, from, 0);
+            let mut limit = reach + 0.5;
+            loop {
+                let Some(rows) = self.rows_between(window, start, zv, Some(limit))? else { return Ok(None) };
+                let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
+                let before = rows[..at].iter().fold(0.0f32, |y, r| y + r.1);
+                let total = rows[at..].iter().fold(before, |y, r| y + r.1);
+                let next = before + reach + 0.5;
+                if total < limit || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach || next <= limit { return Ok(Some((rows, at))); }
+                limit = next;
+            }
+        }
         let mut lines = (reach / self.window_state.line.max(1) as f32).ceil() as i64 + 2;
         loop {
-            let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Ok(None) };
-            let accessible = b.accessible();
-            let (begv, zv) = (accessible.start.0, accessible.end.0);
+            let Object::Buffer(b) = self.object(buffer)? else { return Ok(None) };
+            let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
             let (start, to) = (crate::prim::line_beginning(b.body(), begv, zv, from, 0), crate::prim::line_beginning(b.body(), begv, zv, from, lines));
-            let Some(rows) = self.rows_between(window, start, to)? else { return Ok(None) };
+            let Some(rows) = self.rows_between(window, start, to, None)? else { return Ok(None) };
             let Some(at) = rows.iter().rposition(|r| r.0 <= from) else { return Ok(None) };
-            if to >= zv || rows[at..].iter().map(|r| r.1).sum::<f32>() >= reach { return Ok(Some((rows, at))); }
+            if to >= zv || rows[at..].iter().map(|r| r.1).sum::<f32>() > reach { return Ok(Some((rows, at))); }
             lines = lines.saturating_mul(2);
         }
     }
@@ -557,7 +572,7 @@ impl Vm {
             let (begv, zv) = (accessible.start.0, accessible.end.0);
             let stop = crate::prim::line_beginning(b.body(), begv, zv, stop.clamp(begv, point_byte), 0);
             let from = crate::prim::line_beginning(b.body(), begv, zv, point_byte, -lines).max(stop);
-            let Some(rows) = self.rows_between(window, from, point_byte)? else { return Ok(None) };
+            let Some(rows) = self.rows_between(window, from, point_byte, None)? else { return Ok(None) };
             let (height, above) = above_point(&rows, point_byte);
             if from == stop || (height >= reach && above >= count) { return Ok(Some(rows)); }
             lines = lines.saturating_mul(2);
@@ -571,7 +586,7 @@ impl Vm {
     /// Below, the rows that measured it, from the start's line or LIMIT
     /// rows above the window. None without a layout.
     fn scroll_distance(&mut self, window: Value, (start_byte, point_byte): (usize, usize), rows: usize, limit: usize, below: bool)
-        -> Result<(Option<usize>, Option<Vec<(usize, f32, usize)>>)> {
+        -> Result<(Option<usize>, Option<RowSpan>)> {
         if below {
             let Some(laid) = self.rows_above(window, point_byte, (0.0, rows + limit + 1), start_byte)? else { return Ok((None, None)) };
             let at = above_point(&laid, point_byte).1;
@@ -590,7 +605,7 @@ impl Vm {
             let (begv, zv) = (accessible.start.0, accessible.end.0);
             let (line, start_line) = (crate::prim::line_beginning(b.body(), begv, zv, point_byte, 0), crate::prim::line_beginning(b.body(), begv, zv, start_byte, 0));
             let to = crate::prim::line_beginning(b.body(), begv, zv, point_byte, lines).min(start_line);
-            let Some(laid) = self.rows_between(window, line, to)? else { return Ok((None, None)) };
+            let Some(laid) = self.rows_between(window, line, to, None)? else { return Ok((None, None)) };
             let at = above_point(&laid, point_byte).1;
             if to == start_line {
                 let start = laid.iter().rposition(|r| r.0 <= start_byte).unwrap_or(0);
@@ -785,43 +800,6 @@ impl Step {
             _ => Step::Columns(0),
         }
     }
-}
-
-/// Point's line of PUBLISHED, a window's snapshot with point at byte
-/// POINT of its text, as a snapshot of its own: the line's text, runs, raw
-/// bytes and stretches from its start, and only the faces they use, the
-/// default first, so that laying it out costs the line rather than the
-/// face table. None for a snapshot whose rows number their lines.
-fn point_line_snapshot(published: &romacs_layout_input::WindowSnapshot, point: usize) -> Option<romacs_layout_input::WindowSnapshot> {
-    use romacs_layout_input::{FaceHandle, FaceRun, InlineImage, Stretch, TextSlice, WindowChrome, WindowSnapshot};
-    let text = &published.text.utf8;
-    if point > text.len() || published.line_numbers.is_some() || !text.is_char_boundary(point) { return None; }
-    let from = text[..point].rfind('\n').map_or(0, |at| at + 1);
-    let to = text[point..].find('\n').map_or(text.len(), |at| point + at + 1);
-    let (mut used, mut index) = (vec![0u32], std::collections::HashMap::from([(0u32, 0u32)]));
-    let mut handle = |face: FaceHandle| FaceHandle(*index.entry(face.0).or_insert_with(|| {
-        used.push(face.0);
-        used.len() as u32 - 1
-    }));
-    let face_runs = published.text.face_runs.iter().filter(|r| r.bytes.end > from && r.bytes.start < to)
-        .map(|r| FaceRun { bytes: r.bytes.start.max(from) - from..r.bytes.end.min(to) - from, face: handle(r.face) }).collect();
-    let raw = published.text.raw.iter().filter(|&&b| (from..to).contains(&(b as usize))).map(|&b| b - from as u32).collect();
-    let stretches = published.stretches.iter().filter(|s| (from..to).contains(&s.byte)).map(|s| Stretch { byte: s.byte - from, width: s.width }).collect();
-    let images = published.images.iter().filter(|i| (from..to).contains(&i.byte)).map(|i| InlineImage { byte: i.byte - from, ..*i }).collect();
-    let wrap_flips = published.wrap_flips.iter().filter(|&&b| (from..to).contains(&(b as usize))).map(|&b| b - from as u32).collect();
-    let faces = used.iter().map(|&f| published.faces.get(f as usize).cloned()).collect::<Option<Vec<_>>>()?;
-    Some(WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(),
-        id: published.id, width: published.width, height: 1 << 24, start_byte: 0, point_byte: point - from, buffer_version: 0,
-        text: TextSlice { extends: vec![], utf8: text[from..to].into(), face_runs, raw },
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: published.hscroll, faces, tab_width: published.tab_width, wrap: published.wrap,
-        cursor_off: false, cursor: Default::default(), stretches, images, wrap_flips, line_numbers: None,
-        // Only the fringes' widths and the glyphs a truncated or continued
-        // row ends in place the row; their bitmaps' faces are not kept.
-        chrome: WindowChrome { left_fringe: published.chrome.left_fringe, right_fringe: published.chrome.right_fringe,
-            left_margin: published.chrome.left_margin, right_margin: published.chrome.right_margin,
-            line_glyphs: published.chrome.line_glyphs, ..WindowChrome::default() },
-    })
 }
 
 #[cfg(test)]

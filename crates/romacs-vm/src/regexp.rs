@@ -12,6 +12,7 @@ pub(crate) use syntax::{parse_syntax_descriptor, VmSyntax};
 mod entry_tests;
 #[path = "regexp_plain.rs"]
 mod plain;
+pub(crate) use plain::FileNamePatterns;
 #[path = "regexp_lines.rs"]
 mod lines;
 pub(crate) use lines::{LineKind, LineScan};
@@ -580,7 +581,7 @@ impl Vm {
             let range = accessible.start.0..accessible.end.0;
             // Without raw bytes the text is its internal form: both read
             // the accessible text in place, as one window.
-            let raw = !b.raw_in(range.clone()).is_empty();
+            let raw = b.has_non_utf8_in(range.clone());
             if !raw {
                 b.search_window(range.clone(), range.clone());
             }
@@ -635,11 +636,6 @@ impl Vm {
             Ok(found)
         };
         run(self).map_err(|fault| self.regexp_fault(fault))
-    }
-
-    /// GNU fast_string_match: case-sensitive, current syntax, no match-data writes.
-    pub(crate) fn file_name_match(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, prim::Fault> {
-        self.string_match_no_data(pattern, string, Translation::None, None)
     }
 
     /// [`Self::string_match_no_data`]'s match, as its groups in character positions.
@@ -821,16 +817,9 @@ impl Vm {
     /// no position is converted until Lisp is to see one.
     fn regexp_search_buffer(&mut self) -> SearchResult<SearchBuffer> {
         let index = self.buffer_index()?;
-        Ok(match &self.objects[index] {
-            Object::Buffer(t) => {
-                let r = t.accessible();
-                SearchBuffer { index, accessible: r.start.0..r.end.0, point: t.point.0, multibyte: true }
-            }
-            Object::ByteBuffer(t) => {
-                SearchBuffer { index, accessible: t.restriction.start.0..t.restriction.end.0, point: t.point.0, multibyte: false }
-            }
-            _ => unreachable!("buffer_index validates"),
-        })
+        let text = self.text_at(index)?;
+        let r = text.accessible();
+        Ok(SearchBuffer { index, accessible: r.start.0..r.end.0, point: text.point().0, multibyte: text.multibyte() })
     }
     /// The one-based character position of byte BYTE in the buffer at
     /// object INDEX.
@@ -888,21 +877,47 @@ impl Vm {
     /// lies within its accessible bytes, readable contiguously: for a
     /// multibyte buffer, the window its text gives (`search_window`), read
     /// through `&` while the flat text serves it.
+    /// Whether `looking-at` at ORIGIN can be rejected by the compiled fastmap
+    /// without materializing the buffer's contiguous `SearchView`.
+    fn looking_at_fastmap_rejects(&self, index: usize, id: PatternId, origin: usize, high: usize) -> SearchResult<bool> {
+        let compiled = self.regexp_cached(id)?;
+        let first = if origin >= high {
+            None
+        } else {
+            match &self.objects[index] {
+                Object::Buffer(t) => t.store_text().bytes(origin..origin + 1).first().copied(),
+                Object::ByteBuffer(t) => t.byte_at(origin),
+                _ => unreachable!("buffer_index validates"),
+            }
+        };
+        Ok(compiled.fastmap_rejects_first_byte(first))
+    }
     fn regexp_buffer_window(&mut self, index: usize, need: Range<usize>) -> Range<usize> {
-        let (t, bounds) = match &self.objects[index] {
-            Object::Buffer(t) => { let r = t.accessible(); (t, r.start.0..r.end.0) }
-            Object::ByteBuffer(t) => return t.restriction.start.0..t.restriction.end.0,
+        let bounds = match &self.objects[index] {
+            Object::Buffer(t) => {
+                let r = t.accessible();
+                let bounds = r.start.0..r.end.0;
+                if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
+                bounds
+            }
+            Object::ByteBuffer(t) => {
+                let bounds = t.restriction.start.0..t.restriction.end.0;
+                if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
+                bounds
+            }
             _ => unreachable!("buffer_index validates"),
         };
-        if let Some(window) = t.flat_search_window(&bounds) { return window; }
-        let Object::Buffer(t) = self.objects.entry_mut(index) else { unreachable!("buffer_index validates") };
-        t.search_window(need, bounds)
+        match self.objects.entry_mut(index) {
+            Object::Buffer(t) => t.search_window(need, bounds),
+            Object::ByteBuffer(t) => t.search_window(need, bounds),
+            _ => unreachable!("buffer_index validates"),
+        }
     }
     /// WINDOW of the buffer at object INDEX, for one search.
     fn regexp_buffer_input(&self, index: usize, window: Range<usize>) -> BufferInput<'_> {
         match &self.objects[index] {
             Object::Buffer(t) => BufferInput { bytes: t.search_bytes(window.clone()), point: t.point.0 - window.start },
-            Object::ByteBuffer(t) => BufferInput { bytes: &t.bytes[window.clone()], point: t.point.0 - window.start },
+            Object::ByteBuffer(t) => BufferInput { bytes: t.search_bytes(window.clone()), point: t.point.0 - window.start },
             _ => unreachable!("buffer_index validates"),
         }
     }
@@ -932,7 +947,7 @@ impl Vm {
         // in its window, and a scan's window need not hold point.
         let bytes = match &self.objects[index] {
             Object::Buffer(t) => t.search_bytes(window.clone()),
-            Object::ByteBuffer(t) => &t.bytes[window.clone()],
+            Object::ByteBuffer(t) => t.search_bytes(window.clone()),
             _ => unreachable!("buffer_index validates"),
         };
         Ok(Some(scan(&bytes[from - window.start..to - window.start], multibyte)))
@@ -1206,7 +1221,7 @@ impl Vm {
                             self.allocate_object(Object::Marker(Box::new(annotations::Marker {
                                 buffer: Value::NIL,
                                 anchor: None,
-                                bias: anchors::Bias::Left, last_position: 0
+                                bias: romacs_store::Bias::Left, last_position: 0
                             })));
                         self.set_marker_object(
                             m,
@@ -1429,17 +1444,12 @@ impl Vm {
                 (id, Some(source))
             }
         };
+        if looking && self.looking_at_fastmap_rejects(index, id, origin, high)? { return Ok(Value::NIL); }
         let save = (!looking || bound == Value::NIL) && !self.regexp_preserve();
         // What the engine can read: the candidates and the matches, which
         // end at the bound forward and at point backward (GNU's STOP), and
         // a margin for the characters assertions look at on either side.
-        let reach = if looking {
-            origin..high
-        } else if count > 0 {
-            origin..limit
-        } else {
-            limit..origin
-        };
+        let reach = if looking { origin..high } else if count > 0 { origin..limit } else { limit..origin };
         let need = reach.start.saturating_sub(SEARCH_MARGIN).max(low)..(reach.end + SEARCH_MARGIN).min(high);
         let window = self.regexp_buffer_window(index, need);
         let armed = self.arm_regexp_quit();
@@ -1502,11 +1512,7 @@ impl Vm {
                 return Ok(Value::NIL);
             }
         }
-        match self.objects.entry_mut(index) {
-            Object::Buffer(t) => t.point = ByteOffset(point + window.start),
-            Object::ByteBuffer(t) => t.point = ByteOffset(point + window.start),
-            _ => unreachable!("buffer_index validates"),
-        }
+        self.text_at_mut(index)?.set_point(ByteOffset(point + window.start));
         match value {
             Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
             None => Ok(Value::NIL),

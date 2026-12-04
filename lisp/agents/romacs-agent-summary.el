@@ -28,18 +28,14 @@
 
 (require 'cl-lib)
 (require 'romacs-agent)
+(require 'romacs-agent-store)
+(require 'romacs-agent-index)
 
 (declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
 (declare-function romacs-agent-tools--wake-rule "romacs-agent-tools" (child))
 (declare-function romacs-agent-tools--wanted-p "romacs-agent-tools" (session seq &optional summary))
-(declare-function romacs-agent-store-unloaded-rows "romacs-agent-store" (&optional parent))
-(declare-function romacs-agent-store-row "romacs-agent-store" (id))
-(declare-function romacs-agent-store-row-parent "romacs-agent-store" (row))
-(declare-function romacs-agent-store--row-of "romacs-agent-store" (row))
-(declare-function romacs-agent-store--row-unsupervised-p "romacs-agent-store" (row))
 (declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
 (declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
-(declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
 
 (cl-defstruct (romacs-agent-summary (:type list) :named
@@ -62,10 +58,11 @@
   ;; `approval', `question' or `plan', and how many; its state's key
   ;; (`romacs-agent-ui--states'); the unit it watches; the tool its
   ;; running turn called last; the model it is to run (else the one it
-  ;; runs), and, while it names no effort, the default effort of the one
-  ;; it runs.
+  ;; runs), and the effort its harness reported for the model it runs.
+  ;; The model's catalogue default effort is read when asked, never kept
+  ;; (`romacs-agent-summary-default-effort').
   plan-offer user-wait-kind user-wait-count state-key watch-unit active-tool
-  selected-model default-effort
+  selected-model reported-effort
   ;; As a task record says it (`romacs-agent-tools--task'): whether the
   ;; plan it offers waits on its user (`romacs-agent-plan-offer-waits');
   ;; its turns, its last reply (the record's own string, not copied:
@@ -109,6 +106,19 @@ when a limit resets, with no write to say so."
   (romacs-agent--alternatives (romacs-agent-summary-harness summary)
                               (romacs-agent-summary-provider summary)))
 
+(defun romacs-agent-summary-default-effort (summary)
+  "The default effort of the model SUMMARY runs, while it names no effort
+of its own: read when asked, never kept, as the model catalogue and
+inherited program options can change with no session event
+\(`romacs-agent-summary-alternatives')."
+  (unless (romacs-agent-summary-effort summary)
+    (or (romacs-agent-summary-reported-effort summary)
+        (romacs-agent--instance-default-effort
+         (romacs-agent-summary-harness summary)
+         (romacs-agent-summary-provider summary)
+         (or (romacs-agent-summary-model summary)
+             (romacs-agent-summary-selected-model summary))))))
+
 (defun romacs-agent-summary--worker (row)
   "Worker ROW (`romacs-agent-ui--summarize-children') as data: a
 delegated session's by its id."
@@ -131,7 +141,7 @@ made from it: no MAKE."
   (list (romacs-agent-id session) session known))
 
 (defun romacs-agent-summary--row-entry (row known)
-  "Store ROW as an entry (`romacs-agent-summary--entries'), stamped by
+  "Session ROW as an entry (`romacs-agent-summary--entries'), stamped by
 itself and whether its supervisor is gone
 \(`romacs-agent-store--row-unsupervised-p'), its record made from it alone
 \(`romacs-agent-store--row-of')."
@@ -141,30 +151,45 @@ itself and whether its supervisor is gone
 (defun romacs-agent-summary--parent-known (parent)
   "Whether session PARENT is known, loaded or by its row, as
 `romacs-agent-get' finds it; nil for no PARENT."
-  (and parent (or (romacs-agent-loaded parent) (romacs-agent-store-row parent)) t))
+  (and parent (or (romacs-agent-loaded parent) (romacs-agent-index-one parent)) t))
 
-(defun romacs-agent-summary--own (id)
+(defun romacs-agent-summary--entries-of (sessions rows)
+  "Build summary entries for loaded SESSIONS and unloaded ROWS."
+  (let ((ids (make-hash-table :test #'equal :size (+ (length sessions) (length rows)))))
+    (dolist (session sessions) (puthash (romacs-agent-id session) t ids))
+    (dolist (row rows) (puthash (car row) t ids))
+    (cl-flet ((known (parent) (and parent (gethash parent ids) t)))
+      (append (mapcar (lambda (session)
+                        (romacs-agent-summary--loaded-entry
+                         session (known (plist-get (romacs-agent-options session) :parent))))
+                      sessions)
+              (mapcar (lambda (row)
+                        (romacs-agent-summary--row-entry row (known (romacs-agent-store-row-parent row))))
+                      rows)))))
+
+(defvar romacs-agent-summary--window-more 0
+  "Unread older sessions remaining from the last windowed `romacs-agent-summary'.")
+
+(defun romacs-agent-summary--own (id &optional window)
   "This editor's own entries (`romacs-agent-summary--entries'), the loaded
-ones first, as the registry holds them, then those not loaded, by their
-store rows, left unloaded."
+ones first, as the registry holds them, then those not loaded, from disk.
+When ID is nil and WINDOW is a positive integer, scan only the newest WINDOW
+unloaded root sessions via `romacs-agent-index-window'."
   (if id
       (if-let* ((session (romacs-agent-loaded id)))
           (list (romacs-agent-summary--loaded-entry
                  session (romacs-agent-summary--parent-known (plist-get (romacs-agent-options session) :parent))))
-        (and-let* ((row (romacs-agent-store-row id)))
+        (and-let* ((row (romacs-agent-index-one id)))
           (list (romacs-agent-summary--row-entry
                  row (romacs-agent-summary--parent-known (romacs-agent-store-row-parent row))))))
-    (let* ((sessions (hash-table-values romacs-agent--sessions)) (rows (romacs-agent-store-unloaded-rows))
-           (ids (make-hash-table :test #'equal :size (+ (length sessions) (length rows)))))
-      (dolist (session sessions) (puthash (romacs-agent-id session) t ids))
-      (dolist (row rows) (puthash (car row) t ids))
-      (cl-flet ((known (parent) (and parent (gethash parent ids) t)))
-        (append (mapcar (lambda (session)
-                          (romacs-agent-summary--loaded-entry
-                           session (known (plist-get (romacs-agent-options session) :parent))))
-                        sessions)
-                (mapcar (lambda (row) (romacs-agent-summary--row-entry row (known (romacs-agent-store-row-parent row))))
-                        rows))))))
+    (let* ((sessions (hash-table-values romacs-agent--sessions))
+           (rows (if (and (integerp window) (> window 0))
+                     (let ((res (romacs-agent-index-window window nil nil)))
+                       (setq romacs-agent-summary--window-more (or (plist-get res :more) 0))
+                       (plist-get res :rows))
+                   (setq romacs-agent-summary--window-more 0)
+                   (romacs-agent-index-unloaded))))
+      (romacs-agent-summary--entries-of sessions rows))))
 
 (cl-defmethod romacs-agent-summary--entries (_source id)
   "This editor's own (`romacs-agent-summary--own')."
@@ -191,22 +216,11 @@ it OFFERs to proceed with while that waits on the user
                 (offer 'plan))
           (+ asks (if offer 1 0)))))
 
-(defvar romacs-agent-summary--defaults nil
-  "While every session's summary is made at once, the default efforts read
-\(`romacs-agent-ui--default-effort'), by what each is read from: the
-sessions on one model share its catalogue's read.")
-
-(defun romacs-agent-summary--default-effort (session selection)
-  "SESSION's default effort for SELECTION (`romacs-agent-ui--default-effort'),
-read once a summary pass (`romacs-agent-summary--defaults')."
-  (if (null romacs-agent-summary--defaults)
-      (romacs-agent-ui--default-effort session selection)
-    (let* ((key (list (romacs-agent-harness session) selection (romacs-agent-model session)
-                      (plist-get (romacs-agent-driver-state session) :reported-effort)))
-           (known (gethash key romacs-agent-summary--defaults 'unread)))
-      (if (eq known 'unread)
-          (puthash key (romacs-agent-ui--default-effort session selection) romacs-agent-summary--defaults)
-        known))))
+(defun romacs-agent-summary--reported-effort (session)
+  "The effort SESSION's harness reported for its running model, or nil."
+  (when-let* ((reported (plist-get (romacs-agent-driver-state session) :reported-effort))
+              ((equal (romacs-agent-model session) (car reported))))
+    (cdr reported)))
 
 (defun romacs-agent-summary--of (source session known)
   "SOURCE's SESSION as a summary (`romacs-agent-summary'), KNOWN whether
@@ -245,7 +259,7 @@ its parent is known."
             :state-key key :watch-unit (romacs-agent-watch-unit session)
             :active-tool (romacs-agent-activity session)
             :selected-model (or (plist-get selection :model) (romacs-agent-model session))
-            :default-effort (unless (plist-get options :effort) (romacs-agent-summary--default-effort session selection))))))
+            :reported-effort (romacs-agent-summary--reported-effort session)))))
     (romacs-agent-summary--task summary session (and offer t))))
 
 (defun romacs-agent-summary--task (summary session offer)
@@ -278,23 +292,14 @@ its user: as data, its reply shared, not copied
 
 (defvar romacs-agent-summary--made-under nil
   "What every summary kept (`romacs-agent--summaries') was made under: the
-approval policy, the models and the providers.")
+approval policy.")
 
 (defun romacs-agent-summary--still ()
   "Drop every summary kept when what all of them were made under changed."
-  (pcase-let ((`(,policy ,models . ,providers) romacs-agent-summary--made-under)
-              (now (romacs-agent--providers)))
-    (unless (and romacs-agent-summary--made-under (eq policy romacs-agent-approval-policy)
-                 (eq models romacs-agent-models) (eq providers now))
-      (clrhash romacs-agent--summaries)
-      (setq romacs-agent-summary--made-under
-            (cons romacs-agent-approval-policy (cons romacs-agent-models now))))))
-
-(defun romacs-agent-summary--all-stale (&rest _)
-  "Every summary kept is stale: the models reported changed."
-  (clrhash romacs-agent--summaries))
-
-(add-hook 'romacs-agent-models-changed-functions #'romacs-agent-summary--all-stale)
+  (unless (and romacs-agent-summary--made-under
+               (eq (car romacs-agent-summary--made-under) romacs-agent-approval-policy))
+    (clrhash romacs-agent--summaries)
+    (setq romacs-agent-summary--made-under (list romacs-agent-approval-policy))))
 
 (defun romacs-agent-summary--kept (source entry)
   "ENTRY's summary (`romacs-agent-summary--entries'), SOURCE's: the one
@@ -307,6 +312,22 @@ and kept, as (STAMP KNOWN . SUMMARY)."
         (cddr kept)
       (cddr (puthash id (cl-list* stamp known (romacs-agent-summary--of source (if make (funcall make) stamp) known))
                      romacs-agent--summaries)))))
+
+(defun romacs-agent-summary--retime (session)
+  "Make SESSION's kept summary, if any, say its last time, all else as it
+was: a stream's increment changes nothing more of what it says
+\(`romacs-agent--increments').  A copy of it is kept in its place, so the
+one a view may hold stays as it was, and none is made again
+\(`romacs-agent-summary--of').  One made from another record of its id (a
+replay's copy, a store row) is dropped instead, as any other event does."
+  (let* ((id (romacs-agent-id session)) (time (romacs-agent-last-time session))
+         (kept (gethash id romacs-agent--summaries)))
+    (cond ((null kept))
+          ((not (eq (car kept) session)) (romacs-agent--summary-stale id))
+          ((not (eql (romacs-agent-summary-last-time (cddr kept)) time))
+           (let ((summary (copy-sequence (cddr kept))))
+             (setf (romacs-agent-summary-last-time summary) time)
+             (puthash id (cl-list* session (cadr kept) summary) romacs-agent--summaries))))))
 
 (defun romacs-agent-summary-kept (id)
   "Session ID's summary as kept, not checked against what it was made
@@ -322,21 +343,26 @@ made from that record as it was."
   (or (romacs-agent-summary (romacs-agent-id session))
       (romacs-agent-summary--of nil session (and (plist-get (romacs-agent-options session) :parent) t))))
 
-(defun romacs-agent-summary (id &optional source)
+(defun romacs-agent-summary (id &optional source window)
   "Session ID's summary (the `romacs-agent-summary' type), or nil when no
 session is known by ID; with ID nil, a list of every session's.  The
 sessions are SOURCE's (`romacs-agent-log--source'), by default this
-editor's own: one not loaded is read from its store row alone, as
-`romacs-agent-store-row-session' makes it, and stays unloaded.  Each is
-made once, and kept while what it was made from holds."
+editor's own: one not loaded is read from disk alone, as
+`romacs-agent-index-session' makes it, and stays unloaded.  When ID is nil
+and WINDOW is a positive integer for the local source, read only the newest
+WINDOW unloaded root sessions.  Each is made once, and kept while what it
+was made from holds."
   (romacs-agent-summary--still)
   ;; This editor's own read without a generic's dispatch: views and tools
   ;; read a summary often.
-  (let ((entries (if source (romacs-agent-summary--entries source id) (romacs-agent-summary--own id))))
+  (let* ((local (or (null source) (romacs-agent-log-local-source-p source)))
+         (entries (if (and source (not local))
+                      (progn (setq romacs-agent-summary--window-more 0)
+                             (romacs-agent-summary--entries source id))
+                    (romacs-agent-summary--own id window))))
     (if id
         (and entries (romacs-agent-summary--kept source (car entries)))
-      (let ((romacs-agent-summary--defaults (make-hash-table :test #'equal)))
-        (mapcar (lambda (entry) (romacs-agent-summary--kept source entry)) entries)))))
+      (mapcar (lambda (entry) (romacs-agent-summary--kept source entry)) entries))))
 
 (provide 'romacs-agent-summary)
 ;;; romacs-agent-summary.el ends here

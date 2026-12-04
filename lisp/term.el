@@ -300,7 +300,6 @@
 (defconst term-protocol-version "0.96")
 
 (eval-when-compile
-  (require 'ange-ftp)
   (require 'cl-lib))
 (require 'comint) ; Password regexp.
 (require 'ansi-color)
@@ -755,9 +754,6 @@ Buffer local variable.")
 (defvar term-ansi-at-dir nil)
 (defvar term-ansi-at-user nil)
 (defvar term-ansi-at-message nil)
-(defvar term-ansi-at-save-user nil)
-(defvar term-ansi-at-save-pwd nil)
-(defvar term-ansi-at-save-anon nil)
 (defvar term-ansi-current-bold nil)
 (defvar term-ansi-current-faint nil)
 (defvar term-ansi-current-italic nil)
@@ -984,7 +980,6 @@ underlying shell."
     (define-key map [S-insert] 'term-paste)
     (define-key map [prior] 'term-send-prior)
     (define-key map [next] 'term-send-next)
-    (define-key map [xterm-paste] #'term--xterm-paste)
     (define-key map [?\C-/] #'term-send-C-_)
     (define-key map [?\C- ] #'term-send-C-@)
     (define-key map [?\C-\M-/] #'term-send-C-M-_)
@@ -1207,11 +1202,6 @@ Entry to this mode runs the hooks on `term-mode-hook'."
   (setq-local term-ansi-at-dir default-directory)
   (setq-local term-ansi-at-message nil)
 
-  ;; For user tracking purposes -mm
-  (make-local-variable 'ange-ftp-default-user)
-  (make-local-variable 'ange-ftp-default-password)
-  (make-local-variable 'ange-ftp-generate-anonymous-password)
-
   ;; You may want to have different scroll-back sizes -mm
   (make-local-variable 'term-buffer-maximum-size)
 
@@ -1254,8 +1244,6 @@ Entry to this mode runs the hooks on `term-mode-hook'."
   (term-ansi-reset)
   (add-hook 'menu-bar-update-hook 'term--update-term-menu)
   (setq-local term-pending-frame nil)
-  ;; Cua-mode's keybindings interfere with the term keybindings, disable it.
-  (setq-local cua-mode nil)
 
   (setq-local font-lock-defaults '(nil t))
 
@@ -1434,18 +1422,6 @@ Entry to this mode runs the hooks on `term-mode-hook'."
   "Insert the last stretch of killed text at point."
   (interactive)
    (term-send-raw-string (current-kill 0)))
-
-(defun term--xterm-paste (event)
-  "Insert the text pasted in an XTerm bracketed paste operation."
-  (interactive "e")
-  (unless (eq (car-safe event) 'xterm-paste)
-    (error "term--xterm-paste must be found to xterm-paste event"))
-  (let ((str (nth 1 event)))
-    (unless (stringp str)
-      (error "term--xterm-paste provided event does not contain paste text"))
-    (term-send-raw-string str)))
-
-(declare-function xterm--pasted-text "term/xterm" ())
 
 ;; Which would be better:  "\e[A" or "\eOA"? readline accepts either.
 ;; For my configuration it's definitely better \eOA but YMMV. -mm
@@ -3013,29 +2989,14 @@ See `term-prompt-regexp'."
 	     (setq ignore t)))
 
       ;; Update default-directory based on the changes this command made.
-      (if ignore
-	  nil
+      (unless ignore
 	(setq default-directory
 	      (file-name-as-directory
 	       (if (and (string= term-ansi-at-host (system-name))
                         (string= term-ansi-at-user (user-real-login-name)))
 		   (expand-file-name term-ansi-at-dir)
                  (concat "/-:" term-ansi-at-user "@" term-ansi-at-host ":"
-                         term-ansi-at-dir))))
-
-	;; I'm not sure this is necessary,
-	;; but it's best to be on the safe side.
-	(if (string= term-ansi-at-host (system-name))
-	    (progn
-	      (setq ange-ftp-default-user term-ansi-at-save-user)
-	      (setq ange-ftp-default-password term-ansi-at-save-pwd)
-	      (setq ange-ftp-generate-anonymous-password term-ansi-at-save-anon))
-	  (setq term-ansi-at-save-user ange-ftp-default-user)
-	  (setq term-ansi-at-save-pwd ange-ftp-default-password)
-	  (setq term-ansi-at-save-anon ange-ftp-generate-anonymous-password)
-	  (setq ange-ftp-default-user nil)
-	  (setq ange-ftp-default-password nil)
-	  (setq ange-ftp-generate-anonymous-password nil)))))
+                         term-ansi-at-dir)))))))
   message)
 
 

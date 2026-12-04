@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-EGLOT-ASYNC-CONNECT | Default value of `eglot-sync-connect` | `eglot-sync-connect` defaults to `3` (`lisp/progmodes/eglot.el`), blocking `eglot--connect` (and `find-file` via `eglot-ensure`) for up to 3 seconds waiting for the LSP handshake. | `eglot-sync-connect` defaults to `nil` (`lisp/progmodes/eglot.el`), so LSP connections never block `find-file` or the command loop and Flymake receives diagnostics asynchronously once the server connects. `test/romacs/lisp/eglot-sync-connect-tests.el` | **Package-observable:** callers inspecting `eglot-sync-connect` or expecting `eglot-ensure` to block up to 3 s see `nil` and background connection instead; callers that require a synchronous handshake bind `eglot-sync-connect` to `t` or a number as before. Blocking for 3 s stalled `find-file` in every Eglot mode and could leave Flymake deferred until the next key when the handshake finished inside `post-command-hook`. | <!-- symbols: eglot-sync-connect, eglot--connect, eglot-ensure -->

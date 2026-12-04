@@ -57,7 +57,7 @@
 (declare-function romacs-agent-events-waiting-p "romacs-agent-events" (id))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-store--file "romacs-agent-store" ())
-(declare-function romacs-agent-store-row-session "romacs-agent-store" (id))
+(declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (defvar romacs-agent--kept)
 (defvar romacs-agent--keep-every)
 (defvar romacs-agent--keeping)
@@ -77,6 +77,7 @@
 (declare-function romacs-agent--recorded-p "romacs-agent-kept" (session))
 (declare-function romacs-agent--journal-end "romacs-agent-kept" (session))
 (declare-function romacs-agent--journal-after "romacs-agent-kept" (session seq &optional limit))
+(declare-function romacs-agent--journal-notes "romacs-agent-kept" (session type &optional end))
 (declare-function romacs-agent--load "romacs-agent-kept" (dir))
 (declare-function romacs-agent--folding-p "romacs-agent-fold" (session))
 (declare-function romacs-agent--when-folded "romacs-agent-fold" (sessions then))
@@ -215,16 +216,53 @@ not of that shape, is left out: Romacs's own server is never replaced."
                                                              (:env (alist :key-type string :value-type string))))))
   :group 'romacs-agent)
 
-(defun romacs-agent--extra-mcp-servers ()
-  "`romacs-agent-extra-mcp-servers' as (NAME COMMAND ARGS ENV), each part
-checked: the ones not of its shape, and one named romacs, left out."
+(defvar romacs-agent-directory-functions nil
+  "Functions giving an agent session what its directory calls for, each
+called with the directory, local and absolute, as the session's harness
+launches, and returning a plist or nil: :mcp-servers, entries shaped as
+`romacs-agent-extra-mcp-servers'' that the session gets after those, and
+:note, a line its harness is told after `romacs-agent--runtime-note'.
+A function that signals is said, and given nothing.")
+
+(defun romacs-agent--directory-call (function dir)
+  "FUNCTION's plist for DIR (`romacs-agent-directory-functions'), or nil
+when it gives none or signals, which is said."
+  (let ((plist (condition-case err (funcall function dir)
+                 (error (message "romacs-agent: %s: %s" function (error-message-string err))
+                        nil))))
+    (and (proper-list-p plist) plist)))
+
+(defun romacs-agent--directory-extras (session key)
+  "The KEY values that `romacs-agent-directory-functions' give SESSION's
+directory, each function's in order, nil ones left out; none for a
+remote directory."
+  (let ((dir (and (romacs-agent-p session) (romacs-agent-cwd session))) values)
+    (when (and (stringp dir) (not (file-remote-p dir)))
+      (run-hook-wrapped 'romacs-agent-directory-functions
+                        (lambda (function)
+                          (when-let* ((value (plist-get (romacs-agent--directory-call
+                                                         function (expand-file-name dir))
+                                                        key)))
+                            (push value values))
+                          nil)))
+    (nreverse values)))
+
+(defun romacs-agent--extra-mcp-servers (session)
+  "`romacs-agent-extra-mcp-servers', then the servers SESSION's directory
+calls for (`romacs-agent-directory-functions'), as (NAME COMMAND ARGS ENV),
+each part checked: the ones not of its shape, one named romacs, and a
+second of one name left out."
   (let (servers)
-    (dolist (entry romacs-agent-extra-mcp-servers (nreverse servers))
+    (dolist (entry (append romacs-agent-extra-mcp-servers
+                           (apply #'append (seq-filter #'proper-list-p
+                                                       (romacs-agent--directory-extras session :mcp-servers))))
+                   (nreverse servers))
       (let* ((name (car-safe entry)) (spec (cdr-safe entry))
              (command (and (proper-list-p spec) (plist-get spec :command)))
              (args (and (proper-list-p spec) (plist-get spec :args)))
              (env (and (proper-list-p spec) (plist-get spec :env))))
         (when (and (stringp name) (string-match-p "\\`[A-Za-z0-9_-]+\\'" name) (not (equal name "romacs"))
+                   (not (assoc name servers))
                    (stringp command) (proper-list-p args) (cl-every #'stringp args)
                    (proper-list-p env)
                    (cl-every (lambda (pair)
@@ -347,6 +385,28 @@ next read.")
 (defun romacs-agent--summary-stale (id)
   "Session ID's summary no longer says it: made again when next read."
   (remhash id romacs-agent--summaries))
+
+(defconst romacs-agent--increments '(delta thinking tool-output)
+  "The events of a stream's increments, as they come: a reply's text, its
+reasoning's, a running tool's output.  Applying one changes no fact of its
+session a summary says (`romacs-agent-summary') but its last time, so
+raising one keeps the summary, retimed: an event function that writes such
+a fact on one drops the summary itself (`romacs-agent--summary-stale').")
+
+(declare-function romacs-agent-summary--retime "romacs-agent-summary" (session))
+
+(defun romacs-agent--increments-only-p (record cursor events)
+  "Whether journal RECORD, of driver CURSOR and decoded EVENTS, changes no
+fact a summary says, its time aside: a harness's line (its \"out\", no
+\"in\", no CURSOR) whose EVENTS are a stream's increments alone
+\(`romacs-agent--increments'), the parser's note of what streamed, or
+none at all."
+  (and (hash-table-p (gethash "out" record)) (eq (gethash "in" record :absent) :absent) (null cursor)
+       (cl-every (lambda (event)
+                   (let ((type (plist-get event :type)) (state (plist-get event :state)))
+                     (or (memq type romacs-agent--increments)
+                         (and (eq type 'record-state) (eq (car state) :streamed) (null (cddr state))))))
+                 events)))
 
 (defun romacs-agent--changed (session)
   "Tell SESSION's views its state changed where no harness event says so
@@ -493,7 +553,7 @@ or has not reached): every caller that names a session by its id gets it.
 With ROW-ONLY, read the store's row for an unloaded session without
 loading its records or attaching.  Nil when none is recorded."
   (or (gethash id romacs-agent--sessions)
-      (if row-only (romacs-agent-store-row-session id) (romacs-agent-load-session id))))
+      (if row-only (romacs-agent-index-session id) (romacs-agent-load-session id))))
 
 (defun romacs-agent-loaded (id)
   "The session ID names when this process has it loaded, else nil: for a
@@ -1269,8 +1329,14 @@ instances) is derived again when it changes.")
       returns (PATH SIZE MTIME) rows; :find (DIRECTORY ID) returns a path
       or nil.  :keep (OBJECT) selects parsed JSON lines.  :describe
       (OBJECTS PATH) returns the description of a bounded head, or nil;
-      :events (OBJECTS) returns chat events in order.  The reader owns
-      the format; `romacs-agent-history' owns indexing and display.
+      :events (OBJECTS) returns chat events in order.  :page-events
+      (ITEMS ABOVE BELOW), optional, reads a page `romacs--harness-log-fill'
+      gives as chat events, ABOVE when the transcript goes on above it
+      (its first turn may have begun there), BELOW when below it (its
+      last turn may go on); with it a view reads the transcript a page
+      at a time.  The
+      reader owns the format; `romacs-agent-history' owns indexing and
+      display.
 
 The file defining it is kept (:file) so background readers can load its driver.
 Defining it again replaces it."
@@ -1713,14 +1779,19 @@ does not know, or of none named."
   (if model (assoc model models)
     (seq-find (lambda (row) (plist-get (cdr row) :default-model)) models)))
 
-(defun romacs-agent--model-default-effort (session selection)
-  "The reported default effort for SELECTION's model in SESSION."
-  (when-let* ((provider (plist-get selection :provider))
-              (harness (romacs-agent-harness session))
+(defun romacs-agent--instance-default-effort (harness provider model)
+  "The reported default effort for MODEL on HARNESS's PROVIDER instance,
+or the instance's own model when MODEL is nil."
+  (when-let* ((provider provider)
               ((gethash harness romacs-agent--driver-table))
               (instance (romacs-agent--instance provider harness)))
-    (let ((model (or (plist-get selection :model) (plist-get instance :model))))
+    (let ((model (or model (plist-get instance :model))))
       (plist-get (cdr (romacs-agent--model-row (romacs-agent--models instance) model)) :default-effort))))
+
+(defun romacs-agent--model-default-effort (session selection)
+  "The reported default effort for SELECTION's model in SESSION."
+  (romacs-agent--instance-default-effort
+   (romacs-agent-harness session) (plist-get selection :provider) (plist-get selection :model)))
 
 (defun romacs-agent--efforts-of (instance model)
   "The efforts INSTANCE offers MODEL, its own model when nil; those of
@@ -1891,12 +1962,17 @@ says how to answer it, its id or address filled in, or that your turn's reply do
   "What every session's harness is told of where it runs, beside its own
 instructions.")
 
-(defun romacs-agent--instructions (_session)
-  "What a session's harness is told of Romacs, for its system prompt: the
-same for every session, so a delegated one on the same model can reuse its
-parent's cached prompt.  What a delegated one is told besides is in its
-brief."
-  romacs-agent--runtime-note)
+(defun romacs-agent--instructions (session)
+  "What SESSION's harness is told of Romacs, for its system prompt:
+`romacs-agent--runtime-note', then the notes its directory calls for
+\(`romacs-agent-directory-functions').  The same for every session whose
+directory calls for none, so a delegated one on the same model can reuse
+its parent's cached prompt.  What a delegated one is told besides is in
+its brief."
+  (mapconcat #'identity
+             (cons romacs-agent--runtime-note
+                   (seq-filter #'stringp (romacs-agent--directory-extras session :note)))
+             "\n\n"))
 
 ;;; Writing to a harness
 
@@ -2153,15 +2229,30 @@ what the turn it goes on from answered; any other its MESSAGES' own
                             (lambda () (romacs-agent--run-hook 'romacs-agent-input-functions
                                                                session (plist-get request :id)))))
 
+(defvar romacs-agent--message-uuid nil
+  "Turn UUID shared by journal and wire messages during `romacs-agent--input'.")
+
+(defvar romacs-agent--turn-uuids (make-hash-table :test #'eq :weakness 'key)
+  "Each live session's active turn UUID, for `romacs.jsonl' answer pairing.")
+
+(defun romacs-agent--romacs-log (session object)
+  "Append JSON OBJECT as one line to SESSION's `romacs.jsonl'."
+  (when-let* ((dir (romacs-agent-dir session))
+              ((file-directory-p dir)))
+    (ignore-errors
+      (write-region (concat (json-serialize object) "\n") nil
+                    (expand-file-name "romacs.jsonl" dir) t 'silent))))
+
 (defun romacs-agent--input (session text &optional images messages own queued)
   "Write TEXT to SESSION's persistent harness, with the attached IMAGES.
 MESSAGES, when given, are deliveries from other sessions.  OWN names a
 prompt Romacs supplies.  QUEUED names the persisted queue entry.
 The harness reads the delivery envelopes and any renewal brief.  The
 journal keeps the original text, file paths, and metadata for replay.
-Both encodings use the same request id."
+Both encodings use the same request id and turn uuid."
   (romacs-agent--fold-now session)
-  (let* ((encode (romacs-agent--harness-get session :input))
+  (let* ((romacs-agent--message-uuid (romacs-agent--uuid))
+         (encode (romacs-agent--harness-get session :input))
          (images (romacs-agent--sendable-images images))
          (id (romacs-agent-request-id session))
          (record (funcall encode session text id))
@@ -2170,14 +2261,21 @@ Both encodings use the same request id."
                      (romacs-agent-brief session)))
          (request (list :id id :own own :queued queued :images images :messages (cdr prompt) :brief brief))
          ;; Resolve the parent before handing the request to the transport.
-         (answering (romacs-agent--turn-answers own (cdr prompt) (romacs-agent-answering session))))
+         (answering (romacs-agent--turn-answers own (cdr prompt) (romacs-agent-answering session)))
+         (turn-uuid nil))
     (romacs-agent--decorate-input-record record request)
     (let ((wire (let ((romacs-agent--message-images images))
                   (funcall encode session (if brief (concat brief (car prompt)) (car prompt)) id))))
+      (setq turn-uuid (romacs-agent--value (gethash "uuid" wire)))
       (romacs-agent--sent (lambda () (romacs-agent--line session wire record))))
     ;; Written: what fails after is said, never a failed write.
-    (romacs-agent--after-write "romacs-agent--input-sent"
-                              (lambda () (romacs-agent--input-sent session request answering)))))
+    (romacs-agent--after-write
+     "romacs-agent--input-sent"
+     (lambda ()
+       (when (stringp turn-uuid)
+         (puthash session turn-uuid romacs-agent--turn-uuids)
+         (romacs-agent--romacs-log session (romacs-mcp--object "type" "sent" "request" id "uuid" turn-uuid)))
+       (romacs-agent--input-sent session request answering)))))
 
 (defun romacs-agent--uuid-p (id)
   "Whether ID is a UUID, as Claude Code's and Codex's conversations are named."
@@ -2401,7 +2499,7 @@ through, a refusal of that login is kept no more
           (romacs-agent-state session) 'running)
     (when (and native (not (equal native before)))
       (condition-case err
-          (romacs-agent--manifest-put session "harnessSession" native)
+          (romacs-agent--put-harness-session session native)
         (file-error (message "Could not keep the harness session for %s: %s"
                              (romacs-agent-id session) (error-message-string err))))))
   (when-let* ((mode (plist-get event :permission-mode)))
@@ -2557,12 +2655,15 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
   "Apply EVENT to SESSION's state and give it to the event functions.
 A usage report is no activity of SESSION's: a session asked its
 account's usage while idle stays as idle (its reaper, its place on the
-board)."
+board).  SESSION's summary is made again when next read, except after a
+stream's increment (`romacs-agent--increments'), which only retimes it."
   (when-let* ((time (plist-get event :time))
               ((not (eq (plist-get event :type) 'rate-limit))))
     (setf (romacs-agent-last-time session) time))
   (romacs-agent--apply-event session event)
-  (romacs-agent--summary-stale (romacs-agent-id session))
+  (if (memq (plist-get event :type) romacs-agent--increments)
+      (romacs-agent-summary--retime session)
+    (romacs-agent--summary-stale (romacs-agent-id session)))
   (romacs-agent--run-hook 'romacs-agent-event-functions session event))
 
 (defcustom romacs-agent-preambles
@@ -2705,14 +2806,18 @@ What is asked is done, whatever the thread says now: a view passes what
 the user saw, never a toggle of state that may be a moment ahead of its
 draw.  Return nil when the thread is gone."
   (let* ((live (gethash id romacs-agent--sessions))
-         (session (or live (romacs-agent-store-row-session id))))
+         (session (or live (romacs-agent-index-session id))))
     (when (and session (or live (file-readable-p (expand-file-name "manifest.json" (romacs-agent-dir session)))))
       (if live (romacs-agent-settle live undo)
         (romacs-agent--keep-settlement session undo)
         (unless undo (remhash id romacs-agent--quiet))
-        (romacs-agent-store-project-settlement
-         session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
-                                      (romacs-agent--unloaded-p (romacs-agent-dir session)))))))
+        (if (file-exists-p (romacs-agent-store--file))
+            (romacs-agent-store-project-settlement
+             session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
+                                          (romacs-agent--unloaded-p (romacs-agent-dir session))))))
+          (romacs-agent--raise session (list :type 'settled))
+          (when (and undo (not (gethash id romacs-agent--sessions)))
+            (romacs-agent--unloaded-p (romacs-agent-dir session)))))
       t)))
 
 (defun romacs-agent--note-end (session)
@@ -2902,19 +3007,23 @@ The original session acknowledges held notes during catch-up."
         ;; is none of its records'.
         (unless (eq harness (romacs-agent-harness session))
           (setf (romacs-agent-harness-session session) nil))
-        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)))
+        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)
+        (romacs-agent--summary-stale (romacs-agent-id session))))
     (when (and (integerp seq) (> seq (romacs-agent-seq session)))
       (setf (romacs-agent-seq session) seq)
-      (when-let* ((cursor (romacs-agent--record-cursor record)))
-        (romacs-agent--apply-driver-state session cursor))
-      (let ((input (gethash "in" record :absent)))
+      (let ((cursor (romacs-agent--record-cursor record))
+            (input (gethash "in" record :absent)))
+        (when cursor
+          (romacs-agent--apply-driver-state session cursor))
         (unless (eq input :absent)
           (romacs-agent--record-echo session input))
-        (let* ((events (romacs-agent--apply-record-events session (romacs-agent--record-events session record input)))
+        (let* ((decoded (romacs-agent--record-events session record input))
+               (events (romacs-agent--apply-record-events session decoded))
                (time (gethash "t" record))
                (ends (cl-some (lambda (event) (memq (plist-get event :type) '(done exit))) events)))
           ;; Its bookkeeping (a request withdrawn) raises no event.
-          (romacs-agent--summary-stale (romacs-agent-id session))
+          (unless (romacs-agent--increments-only-p record cursor decoded)
+            (romacs-agent--summary-stale (romacs-agent-id session)))
           (romacs-agent--deliver-record-events session events seq time)
           (romacs-agent--after-record session seq ends))))))
 
@@ -3324,15 +3433,107 @@ answer not handled leaves its session starting)."
     (with-demoted-errors "romacs-agent: reporting a record's failure: %S"
       (romacs-agent--raise session (list :type 'error :text text)))))
 
+(defun romacs-agent--ring-launch-p (session)
+  "Known harness log path for launching SESSION in ring mode, or nil.
+Returns nil when the harness cannot name its log (e.g. a fresh Claude
+conversation in a project slug over 200 characters), keeping the old path."
+  (when-let* (((not (romacs-agent--per-turn-p session)))
+              (log-fn (romacs-agent--harness-get session :log-path)))
+    (funcall log-fn session)))
+
+(defun romacs-agent--ring-host-p (session)
+  "Whether SESSION's supervisor `host.json' declares memory-only ring mode."
+  (when-let* ((dir (romacs-agent-dir session))
+              (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
+    (eq (gethash "ring" meta) t)))
+
+(defun romacs-agent--dir-status (dir)
+  "Read host-written `status.json' in DIR as a hash table, or nil."
+  (when dir
+    (let ((file (expand-file-name "status.json" dir)))
+      (when (file-exists-p file)
+        (romacs-agent--read-json file)))))
+
+(defun romacs-agent--read-status (session)
+  "Read SESSION's host-written `status.json' hash table, or nil."
+  (romacs-agent--dir-status (romacs-agent-dir session)))
+
+(defun romacs-agent--status-active-p (status)
+  "Whether host STATUS hash table shows running, starting, or attention."
+  (and (hash-table-p status)
+       (or (member (gethash "state" status) '("starting" "running" "ask"))
+           (> (or (gethash "attention" status) 0) 0))))
+
+(defun romacs-agent--status-state (name)
+  "Map host status string NAME to a `romacs-agent' state symbol, or nil."
+  (pcase name
+    ("starting" 'starting) ("running" 'running) ("ask" 'waiting-approval)
+    ("idle" 'idle) ("exited" 'ended)))
+
+(defun romacs-agent--apply-status (session status &optional keep-seq)
+  "Apply host STATUS fields to SESSION and return its mapped state symbol.
+When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
+  (when (hash-table-p status)
+    (let ((seq (gethash "seq" status))
+          (done (gethash "doneSeq" status))
+          (failed (romacs-agent--value (gethash "failed" status)))
+          (state (romacs-agent--status-state (gethash "state" status))))
+      (when (and (not keep-seq) (integerp seq) (> seq (romacs-agent-seq session)))
+        (setf (romacs-agent-seq session) seq))
+      (when (and (integerp done) (> done (romacs-agent-completed-seq session)))
+        (setf (romacs-agent-completed-seq session) done
+              (romacs-agent-done-seq session) done))
+      (when (stringp failed) (setf (romacs-agent-failed session) failed))
+      state)))
+
+(defun romacs-agent--parse-ring-snapshot (text)
+  "Parse a host's ring reply TEXT into `(:meta HASH :records LIST)', or nil."
+  (let ((parsed nil))
+    (dolist (line (split-string text "\n" t))
+      (when-let* ((obj (ignore-errors
+                         (json-parse-string line :object-type 'hash-table
+                                            :null-object :null :false-object :false)))
+                  ((hash-table-p obj)))
+        (push obj parsed)))
+    (let* ((ordered (nreverse parsed))
+           (meta (car (last ordered))))
+      (when (and (hash-table-p meta) (eq (gethash "ring" meta) t))
+        (list :meta meta :records (butlast ordered))))))
+
+(defun romacs-agent--fetch-ring (session)
+  "Request a read-only ring snapshot from SESSION's live ring host socket.
+Sends nothing unless SESSION's `host.json' declares `\"ring\": true'.
+Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
+  (let ((socket (romacs-agent-host-socket session)))
+    (when (and (romacs-agent--ring-host-p session) socket (file-exists-p socket))
+      (condition-case nil
+          (let* ((chunks nil) (done nil)
+                 (proc (make-network-process
+                        :name "romacs-agent-ring" :family 'local :service socket
+                        :coding 'no-conversion :noquery t
+                        :filter (lambda (_p chunk) (push chunk chunks))
+                        :sentinel (lambda (_p _ev) (setq done t)))))
+            (unwind-protect
+                (progn
+                  (process-send-string proc "{\"ring\":true}\n")
+                  (let ((deadline (+ (float-time) 2.0)))
+                    (while (and (not done) (process-live-p proc) (< (float-time) deadline))
+                      (accept-process-output proc 0.05 nil 1)))
+                  (romacs-agent--parse-ring-snapshot
+                   (decode-coding-string (apply #'concat (nreverse chunks)) 'utf-8)))
+              (when (process-live-p proc) (delete-process proc))))
+        (error nil)))))
+
 (defun romacs-agent--attachment-record-kind (record notes-only)
   "Classify RECORD received by an attachment.
 NOTES-ONLY is non-nil when the connection was opened for a notes host."
   (cond ((not (hash-table-p record)) nil)
         ((gethash "refused" record) (if notes-only 'notes-refused 'refused))
-        ((not (gethash "attached" record)) 'journal)
-        (notes-only 'notes-attached)
-        ((eq (gethash "notesOnly" record) t) 'unexpected-notes-host)
-        (t 'attached)))
+        ((gethash "attached" record)
+         (cond (notes-only 'notes-attached)
+               ((eq (gethash "notesOnly" record) t) 'unexpected-notes-host)
+               (t 'attached)))
+        (t 'journal)))
 
 (defun romacs-agent--attached-state (approvals-p input-seq completed-seq)
   "Derive a detached session's state from APPROVALS-P and its turn cursors.
@@ -3341,17 +3542,29 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
         ((> (or input-seq 0) completed-seq) 'running)
         (t 'idle)))
 
-(defun romacs-agent--supervisor-attached (session process)
-  "Finish SESSION's replay from PROCESS and let its live work go."
+(defun romacs-agent--apply-ring-attached (session process record)
+  "Apply ring-host metadata from attached RECORD to SESSION and PROCESS.
+Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
+  (when (and (hash-table-p record) (eq (gethash "ring" record) t))
+    (process-put process 'ring-host t)
+    (let ((ring-state (romacs-agent--apply-status session record)))
+      (cons ring-state (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0))))))
+
+(defun romacs-agent--supervisor-attached (session process &optional record)
+  "Finish SESSION's replay from PROCESS (with ack RECORD) and let work go."
   (romacs-agent--kept session process)
   (romacs-agent--send-held session process)
   (remhash session romacs-agent--reattaching)
-  (when (eq (romacs-agent-state session) 'detached)
-    (setf (romacs-agent-state session)
-          (romacs-agent--attached-state (> (hash-table-count (romacs-agent-approvals session)) 0)
-                                        (romacs-agent-input-seq session)
-                                        (romacs-agent-completed-seq session)))
-    (romacs-agent--raise session (list :type 'status :text "attached")))
+  (let ((ring (romacs-agent--apply-ring-attached session process record)))
+    (when (eq (romacs-agent-state session) 'detached)
+      (setf (romacs-agent-state session)
+            (or (car ring)
+                (romacs-agent--attached-state (> (hash-table-count (romacs-agent-approvals session)) 0)
+                                              (romacs-agent-input-seq session)
+                                              (romacs-agent-completed-seq session))))
+      (romacs-agent--raise session (list :type 'status :text "attached")))
+    (when (cdr ring)
+      (romacs-agent--raise session (cdr ring))))
   (setf (romacs-agent-caught-up session) t)
   (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
   (romacs-agent--keep-soon session)
@@ -3382,7 +3595,7 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
          (setf (romacs-agent-connection session) nil))
        (delete-process process)
        (run-at-time 0.1 nil #'romacs-agent--attach session romacs-agent--launch-tries))
-      ('attached (romacs-agent--supervisor-attached session process)))))
+      ('attached (romacs-agent--supervisor-attached session process record)))))
 
 (defun romacs-agent--filter-lines (process until)
   "Handle the lines waiting from PROCESS until time UNTIL, one at least,
@@ -3502,6 +3715,12 @@ state, which may be most of its history."
          (romacs-agent-connection session))
         (t (romacs-agent--connect session tries steal))))
 
+(defun romacs-agent--attach-from (session)
+  "Initial attach `from' seq for SESSION (0 on cold attach to a ring host)."
+  (if (and (zerop (romacs-agent-seq session)) (romacs-agent--ring-host-p session))
+      0
+    (max 1 (romacs-agent-seq session))))
+
 (defun romacs-agent--connect (session tries steal)
   "Connect to SESSION's supervisor and ask to attach, TRIES more times
 while it does not yet listen; the connection it replaces is let go."
@@ -3514,12 +3733,9 @@ while it does not yet listen; the connection it replaces is let go."
                       :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel))))
         (process-put process 'romacs-agent session)
         (setf (romacs-agent-connection session) process (romacs-agent-caught-up session) nil)
-        ;; From the last record seen, not the one after: a kept attachment
-        ;; always hears a line back (that record, seen and skipped, or the
-        ;; acknowledgement), the proof its relays may lead here.
         (process-send-string
          process (concat (json-serialize
-                          (romacs-mcp--object "attach" (romacs-mcp--object "from" (max 1 (romacs-agent-seq session))
+                          (romacs-mcp--object "attach" (romacs-mcp--object "from" (romacs-agent--attach-from session)
                                                                            "steal" (if steal t :false))))
                          "\n"))
         (when (and (processp old) (process-live-p old)) (delete-process old))
@@ -3612,6 +3828,14 @@ What the replay folded is kept, so the next start reads on from there."
                         (setq ended t)))
                  (romacs-agent--record session record))
        (romacs-agent-journal-start session))
+      (when (and (not ended)
+                 (let ((status (romacs-agent--read-status session)))
+                   (and status (equal (gethash "state" status) "exited")
+                        (or (not launching) (> (or (gethash "seq" status) 0) seen)))))
+        (let ((status (romacs-agent--read-status session)))
+          (romacs-agent--apply-status session status)
+          (setf (romacs-agent-state session) (romacs-agent--ended-state session))
+          (setq ended t)))
       (romacs-agent--keep-soon session)
       ended)))
 
@@ -3823,9 +4047,16 @@ Asked to another account while at its limit, it goes on there first
     (when (and (plist-get switch :provider) (not (equal (plist-get switch :provider) (plist-get from :provider))))
       (romacs-agent--moved session (plist-get from :provider) (plist-get to :provider) limited))
     ;; One write: a stop before it leaves the selection to apply again.
-    (romacs-agent--manifest-put session "options" (romacs-agent--options-object (romacs-agent-options session))
-                                "switch" :null "provider" (romacs-agent-provider session)
-                                "configDir" (or (romacs-agent-config-dir session) :null))
+    (when (and (romacs-agent-segments session) (romacs-agent-harness-session session))
+      (romacs-agent--record-segment session (romacs-agent-harness session)
+                                    (romacs-agent-config-dir session)
+                                    (romacs-agent-harness-session session)))
+    (apply #'romacs-agent--manifest-put session
+           "options" (romacs-agent--options-object (romacs-agent-options session))
+           "switch" :null "provider" (romacs-agent-provider session)
+           "configDir" (or (romacs-agent-config-dir session) :null)
+           (when (romacs-agent-segments session)
+             (list "segments" (romacs-agent--segments-object (romacs-agent-segments session)))))
     (romacs-agent--changed session)
     (romacs-agent--note session (romacs-mcp--object "type" "selection"
                                                     "from" (romacs-agent--selection-object from)
@@ -3958,7 +4189,7 @@ with the conversation it leaves, and its next message tells it
       (setf (romacs-agent-cwd session) to
             (romacs-agent-brief session) (romacs-agent--with-note (romacs-agent-brief session)
                                                                   (romacs-agent--cwd-note from to lost)))
-      (romacs-agent--manifest-put session "cwd" to "harnessSession" (or (romacs-agent-harness-session session) :null))
+      (romacs-agent--put-harness-session session (romacs-agent-harness-session session) "cwd" to)
       (romacs-agent--note session (romacs-mcp--object "type" "cwd" "from" from "to" to "lost" (if lost t :false)
                                                       "conversation" conversation
                                                       "anew" (if lost (or (romacs-agent-harness-session session) :null) :null)))
@@ -3975,7 +4206,7 @@ it live).  Its status line."
   (when-let* ((anew (plist-get event :anew))
               ((not (equal anew (romacs-agent-harness-session session)))))
     (setf (romacs-agent-harness-session session) anew)
-    (romacs-agent--manifest-put session "harnessSession" anew))
+    (romacs-agent--put-harness-session session anew))
   (unless (romacs-agent-caught-up session)
     (setf (romacs-agent-brief session)
           (romacs-agent--with-note (romacs-agent-brief session)
@@ -4026,6 +4257,19 @@ attached (another may be)."
              (romacs-agent-host-socket session) (romacs-agent--supervisor-listens-p session))
     (user-error "Session %s is detached: attach to it (show its chat) first" (romacs-agent-title session))))
 
+(defun romacs-agent--flush-batch-notes ()
+  "In `--batch', wait for held notes to echo through their host before exiting.
+Interactive sessions and warm restarts never install or run this hook."
+  (when (and noninteractive (> (romacs-agent-held-notes-count) 0))
+    (romacs-agent--held-hosts)
+    (let ((deadline (+ (float-time) 10.0)))
+      (while (and (> (romacs-agent-held-notes-count) 0)
+                  (romacs-agent-held-notes-live-p)
+                  (< (float-time) deadline))
+        (accept-process-output nil 0.05)))
+    (when (> (romacs-agent-held-notes-count) 0)
+      (romacs-agent--held-given-up))))
+
 (defun romacs-agent--note (session note)
   "Record NOTE in SESSION's records, through the host that writes them: its
 supervisor, or a notes-only host started for it
@@ -4043,6 +4287,8 @@ supervisor that may run (`romacs-agent--check-note')."
     (puthash (romacs-agent-id session)
              (append (gethash (romacs-agent-id session) romacs-agent--held-notes) (list held))
              romacs-agent--held-notes)
+    (when noninteractive
+      (add-hook 'kill-emacs-hook #'romacs-agent--flush-batch-notes 89))
     (if-let* ((host (if (process-live-p connection) connection (romacs-agent--notes-attached session))))
         (process-send-string host (concat (json-serialize (romacs-mcp--object "note" held)) "\n"))
       (romacs-agent--ensure-host session))))
@@ -4927,7 +5173,162 @@ USER: its user wrote it, theirs to change while it waits."
 
 ;;; Lifecycle
 
+(defvar romacs-agent--segments (make-hash-table :test #'eq :weakness 'key)
+  "Each session to its recorded manifest segments, oldest first: each
+\(:harness SYM :config-dir DIR-OR-NIL :id ID).")
+
+(defun romacs-agent-segments (session)
+  "SESSION's recorded manifest segments, oldest first, or nil."
+  (gethash session romacs-agent--segments))
+
+(defun romacs-agent--set-segments (session segments)
+  "Store SEGMENTS as SESSION's recorded manifest segments."
+  (if segments (puthash session segments romacs-agent--segments)
+    (remhash session romacs-agent--segments))
+  segments)
+
+(defun romacs-agent--segment-of (object)
+  "Decode manifest segment hash table OBJECT into (:harness :config-dir :id),
+or nil when malformed."
+  (when (hash-table-p object)
+    (let ((harness (romacs-agent--value (gethash "harness" object)))
+          (id (romacs-agent--value (gethash "id" object)))
+          (config-dir (romacs-agent--value (gethash "configDir" object))))
+      (when (and (stringp harness) (not (string-empty-p harness))
+                 (stringp id) (not (string-empty-p id)))
+        (list :harness (intern harness) :config-dir config-dir :id id)))))
+
+(defun romacs-agent--segments-of (raw)
+  "Decode RAW, a manifest `segments' vector or list, oldest first."
+  (when (or (vectorp raw) (listp raw))
+    (delq nil (mapcar #'romacs-agent--segment-of raw))))
+
+(defun romacs-agent--segments-object (segments)
+  "Encode SEGMENTS, oldest first, as a JSON vector for `manifest.json'."
+  (vconcat (mapcar (lambda (seg)
+                     (romacs-mcp--object "harness" (symbol-name (plist-get seg :harness))
+                                         "configDir" (or (plist-get seg :config-dir) :null)
+                                         "id" (plist-get seg :id)))
+                   segments)))
+
+(defun romacs-agent--record-segment (session harness config-dir id)
+  "Record segment (HARNESS CONFIG-DIR ID) in SESSION's segments.
+Segments are keyed by (HARNESS, ID): an existing entry with the same
+HARNESS and ID has its `:config-dir' replaced in place; otherwise the
+segment is appended.  Return non-nil if SESSION's segments changed."
+  (when (and harness (stringp id) (not (string-empty-p id)))
+    (let* ((seg (list :harness harness :config-dir config-dir :id id))
+           (current (romacs-agent-segments session))
+           (found (cl-position-if (lambda (item)
+                                    (and (eq (plist-get item :harness) harness)
+                                         (equal (plist-get item :id) id)))
+                                  current)))
+      (cond
+       (found
+        (unless (equal (nth found current) seg)
+          (let ((copy (copy-sequence current)))
+            (setcar (nthcdr found copy) seg)
+            (romacs-agent--set-segments session copy))
+          t))
+       (t
+        (romacs-agent--set-segments session (append current (list seg)))
+        t)))))
+
+(defun romacs-agent--legacy-chain (notes harness config-dir current-id)
+  "Derive oldest-first segments from `renew' NOTES and CURRENT-ID, or nil.
+Returns nil if any note names a harness switch or a null conversation id."
+  (let ((ids nil) (ok t))
+    (dolist (note notes)
+      (let ((from (romacs-agent--value (gethash "from" note)))
+            (to (romacs-agent--value (gethash "to" note)))
+            (switched (romacs-agent--value (gethash "harness" note))))
+        (if (or switched
+                (not (stringp from)) (string-empty-p from)
+                (not (stringp to)) (string-empty-p to))
+            (setq ok nil)
+          (unless (equal (car ids) from) (push from ids))
+          (unless (equal (car ids) to) (push to ids)))))
+    (when ok
+      (unless (equal (car ids) current-id) (push current-id ids))
+      (mapcar (lambda (id) (list :harness harness :config-dir config-dir :id id))
+              (nreverse ids)))))
+
+(defun romacs-agent--derive-legacy-segments (session)
+  "Derive exact segments for legacy SESSION from `manifest.json' and `renew' notes.
+Returns nil when SESSION switched harnesses (`startHarness' or `run' note),
+lost its conversation on rehome, or has a `renew' note with a null id."
+  (or (romacs-agent-segments session)
+      (let* ((manifest (romacs-agent--manifest-of session))
+             (start (or (and manifest (romacs-agent--value (gethash "startHarness" manifest)))
+                        (romacs-agent--switched-from session)))
+             (harness-name (and manifest (romacs-agent--value (gethash "harness" manifest))))
+             (harness (if (and (stringp harness-name) (not (string-empty-p harness-name)))
+                          (intern harness-name)
+                        (romacs-agent-harness session)))
+             (config-dir (or (and manifest (romacs-agent--value (gethash "configDir" manifest)))
+                             (romacs-agent-config-dir session)))
+             (current-id (or (and manifest (romacs-agent--value (gethash "harnessSession" manifest)))
+                             (romacs-agent-harness-session session))))
+        (when (and (not start) harness (stringp current-id) (not (string-empty-p current-id)))
+          (require 'romacs-agent-kept)
+          (unless (or (cl-some (lambda (n) (eq (gethash "lost" n) t))
+                               (romacs-agent--journal-notes session "cwd"))
+                      (cl-some (lambda (n)
+                                 (let ((h (romacs-agent--value (gethash "harness" n))))
+                                   (and (stringp h) (not (eq (intern h) harness)))))
+                               (romacs-agent--journal-notes session "run")))
+            (romacs-agent--legacy-chain
+             (romacs-agent--journal-notes session "renew") harness config-dir current-id))))))
+
+(defun romacs-agent--seed-segments (session)
+  "Seed SESSION's segments from on-disk `manifest.json' or exact `renew' notes."
+  (unless (romacs-agent-segments session)
+    (when-let* ((manifest (romacs-agent--manifest-of session)))
+      (if-let* ((existing (romacs-agent--segments-of (gethash "segments" manifest))))
+          (romacs-agent--set-segments session existing)
+        (when-let* ((derived (romacs-agent--derive-legacy-segments session)))
+          (romacs-agent--set-segments session derived))))))
+
+(defun romacs-agent--legacy-incomplete-p (session)
+  "Non-nil when SESSION's existing legacy manifest could not derive exact segments."
+  (and (not (romacs-agent-segments session))
+       (when-let* ((manifest (romacs-agent--manifest-of session)))
+         (and (not (romacs-agent--segments-of (gethash "segments" manifest)))
+              (or (romacs-agent--value (gethash "startHarness" manifest))
+                  (romacs-agent--value (gethash "harnessSession" manifest)))))))
+
+(defun romacs-agent--put-harness-session (session native &rest extra)
+  "Write NATIVE as SESSION's `harnessSession' (and any EXTRA manifest fields),
+seeding exact legacy segments and recording NATIVE in `segments'."
+  (romacs-agent--seed-segments session)
+  (when (and native (not (romacs-agent--legacy-incomplete-p session)))
+    (romacs-agent--record-segment session (romacs-agent-harness session)
+                                  (romacs-agent-config-dir session) native))
+  (apply #'romacs-agent--manifest-put session
+         "harnessSession" (or native :null)
+         (append (when (romacs-agent-segments session)
+                   (list "segments" (romacs-agent--segments-object (romacs-agent-segments session))))
+                 extra)))
+
+(defun romacs-agent--session-segments (session)
+  "SESSION's exact harness segments, oldest first: each (:harness :config-dir :id).
+Returns explicit `segments' from the manifest when present; otherwise
+derives them from `renew' notes (`romacs-agent--derive-legacy-segments')."
+  (romacs-agent--derive-legacy-segments session))
+
+(defun romacs-agent--live-host-p (session)
+  "Whether SESSION has a live supervisor connection or listening host socket."
+  (or (process-live-p (romacs-agent-connection session))
+      (and (romacs-agent-host-socket session)
+           (romacs-agent--supervisor-listens-p session))))
+
 (defun romacs-agent--manifest (session argv)
+  (romacs-agent--seed-segments session)
+  (when (and (romacs-agent-harness-session session)
+             (not (romacs-agent--legacy-incomplete-p session)))
+    (romacs-agent--record-segment session (romacs-agent-harness session)
+                                  (romacs-agent-config-dir session)
+                                  (romacs-agent-harness-session session)))
   (romacs-agent--write-json
    (expand-file-name "manifest.json" (romacs-agent-dir session))
    (romacs-mcp--object "id" (romacs-agent-id session) "harness" (symbol-name (romacs-agent-harness session))
@@ -4945,6 +5346,9 @@ USER: its user wrote it, theirs to change while it waits."
                        "startHarness" (or (romacs-agent--switched-from session) :null)
                        ;; A per-turn harness's thread, known before any turn when imported.
                        "harnessSession" (or (romacs-agent-harness-session session) :null)
+                       "segments" (if (romacs-agent-segments session)
+                                      (romacs-agent--segments-object (romacs-agent-segments session))
+                                    :null)
                        "created" (float-time) "argv" (vconcat argv)
                        "unit" (or (romacs-agent-unit session) :null)
                        "options" (romacs-agent--options-object (romacs-agent-options session))
@@ -5057,6 +5461,24 @@ run is of that login (`romacs-agent--attempt-stamp')."
                          "credentials" (if (romacs-agent--valid-stamp-p stamp) (car stamp) :null)
                          "stamp" (if (romacs-agent--valid-stamp-p stamp) (romacs-agent--time-text (cdr stamp)) :null)))))
 
+(defun romacs-agent--host-command (session argv input images)
+  "Build `romacs-agent-host' argv for SESSION running ARGV with INPUT/IMAGES.
+Uses memory-only `--ring' mode (with `--log' and `--seq-floor') when the
+harness names its log path, keeping `--store' / journal otherwise."
+  (let* ((host (romacs-agent--program "romacs-agent-host"))
+         (log-path (romacs-agent--ring-launch-p session)))
+    (append (list host "--dir" (romacs-agent-dir session)
+                  "--socket" (romacs-agent-host-socket session)
+                  "--note" (romacs-agent--run-note session))
+            (if log-path
+                (append (list "--ring" "--log" log-path)
+                        (and (> (romacs-agent-seq session) 0)
+                             (list "--seq-floor" (number-to-string (romacs-agent-seq session)))))
+              (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))
+            (and input (list "--input" input))
+            (and images (list "--input-images" (json-serialize (vconcat images))))
+            (cons "--" argv))))
+
 (defun romacs-agent--launch (session argv &optional input images)
   "Run SESSION's supervisor with harness ARGV, as a user unit when a user
 manager answers, else detached.  INPUT is a file the supervisor gives the
@@ -5070,15 +5492,7 @@ to it."
     (romacs-agent--changed session)
     (user-error "Session %s is not started: the editor is ending" (romacs-agent-title session)))
   (romacs-agent--before-launch session)
-  (let* ((host (romacs-agent--program "romacs-agent-host"))
-         (command (append (list host "--dir" (romacs-agent-dir session)
-                                "--socket" (romacs-agent-host-socket session)
-                                ;; Journaled first: where this run's records start.
-                                "--note" (romacs-agent--run-note session))
-                          (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file)))
-                          (and input (list "--input" input))
-                          (and images (list "--input-images" (json-serialize (vconcat images))))
-                          (cons "--" argv)))
+  (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
          (default-directory (file-name-as-directory (romacs-agent-cwd session))))
     (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
@@ -5457,21 +5871,32 @@ its policy, or another machine's through its service."
 A presented plan is allowed once: its ALLOW is t, no rule for the session."
   (let ((line (funcall (romacs-agent--harness-get session :respond) session request-id allow message)))
     (when-let* ((actor (romacs-agent--actor by)))
-      (romacs-agent--note session (romacs-mcp--object
-                                   "type" "answer" "request" request-id "by" (symbol-name (plist-get actor :kind))
-                                   "login" (or (plist-get actor :login) :null) "client" (or (plist-get actor :client) :null)
-                                   "decision" (if allow "allow" "deny")
-                                   "scope" (if (and (consp allow) (plist-get allow :always)) "session" "once")
-                                   "reason" (or message :null)
-                                   "answers" (let ((object (romacs-mcp--object)))
-                                               (pcase-dolist (`(,question . ,answer) (and (consp allow) (plist-get allow :answers)))
-                                                 (puthash question answer object))
-                                               object))))
+      (let ((note (romacs-mcp--object
+                   "type" "answer" "request" request-id "by" (symbol-name (plist-get actor :kind))
+                   "login" (or (plist-get actor :login) :null) "client" (or (plist-get actor :client) :null)
+                   "decision" (if allow "allow" "deny")
+                   "scope" (if (and (consp allow) (plist-get allow :always)) "session" "once")
+                   "reason" (or message :null)
+                   "answers" (let ((object (romacs-mcp--object)))
+                               (pcase-dolist (`(,question . ,answer) (and (consp allow) (plist-get allow :answers)))
+                                 (puthash question answer object))
+                               object))))
+        (romacs-agent--note session note)
+        (when-let* ((turn-uuid (gethash session romacs-agent--turn-uuids)))
+          (let ((copy (copy-hash-table note)))
+            (puthash "turnUuid" turn-uuid copy)
+            (romacs-agent--romacs-log session copy)))))
     (romacs-agent--line session line)))
 
 (defun romacs-agent--host-pid (session)
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
     (and host (gethash "pid" host))))
+
+(defun romacs-agent--host-pid-gone-p (session)
+  "Whether SESSION's `host.json' names a supervisor pid that is no longer alive."
+  (when-let* ((pid (romacs-agent--host-pid session))
+              ((integerp pid)))
+    (not (eql (signal-process pid 0) 0))))
 
 (defun romacs-agent-harness-pid (session)
   "The pid of SESSION's harness, from its supervisor's record."
@@ -5506,9 +5931,10 @@ Return non-nil when an existing stop marker was removed."
   "Return the state recorded by the stop marker in DIR, or nil."
   (when-let* (dir (file (expand-file-name "stopped" dir)) ((file-exists-p file)))
     (ignore-error file-missing
-      (with-temp-buffer
-        (insert-file-contents file)
-        (if (equal (buffer-string) "reaped") 'idle 'ended)))))
+      (let ((coding-system-for-read 'no-conversion))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (if (equal (buffer-string) "reaped") 'idle 'ended))))))
 
 (defun romacs-agent-reaped-p (session)
   "Whether SESSION's harness was stopped to sleep, so it can resume."
@@ -5563,11 +5989,16 @@ reads idle, and its next message resumes it."
         ((eq (romacs-agent-state session) 'starting)
          (romacs-agent--when-attached session (lambda () (romacs-agent--stop-harness session))))))
 
+(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history" (session))
+
 (defun romacs-agent--conversation-p (session)
   "Whether SESSION's harness has a conversation to resume: one imported or
-forked, or one a message was sent to."
+forked, one a message was sent to, or one with a non-empty segment log."
   (or (romacs-agent-imported session) (plist-get (romacs-agent-options session) :fork)
-      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)))
+      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)
+      (and (or (romacs-agent-segments session) (romacs-agent-harness-session session))
+           (progn (require 'romacs-agent-history)
+                  (romacs-agent-history-conversation-log-p session)))))
 
 (defvar romacs-agent--resuming (make-hash-table :test #'equal)
   "The ids of the sessions resumed whose launch waits for their move.")

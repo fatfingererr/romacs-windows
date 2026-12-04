@@ -136,6 +136,8 @@ delegated review task of a registered parent."
   (romacs-agent-issues-tests--with
     (setf (romacs-agent-caught-up task) nil)
     (romacs-agent-issues-tests--event task :type 'done :seq 3 :text "")
+    ;; A harness's refusal to start is journaled: its replay is not told again.
+    (romacs-agent-issues-tests--event task :type 'unstarted :seq 2 :last t :text "not signed in")
     (let ((copy (romacs-agent--make :id (romacs-agent-id task) :caught-up t :options (romacs-agent-options task))))
       (romacs-agent-issues-tests--event copy :type 'done :seq 3 :text ""))
     (should-not (romacs-agent-issues-read))))

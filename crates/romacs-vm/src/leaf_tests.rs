@@ -204,7 +204,7 @@ fn leaf_kind_covers_every_current_storage_variant() {
     cases.push((vm.byte_string(b"\xffraw"), Kind::Bytes));
     vm.cells.push(Value::NIL);
     cases.push((Value::reference(vm.cells.len()-1, 5), Kind::Cell));
-    cases.push((vm.allocate_object(data::Object::ByteBuffer(Box::new(bytes::ByteBuffer { state: Default::default(), case_tables: [Value::NIL; 4], local_keymap: Value::NIL, bytes: vec![], syntax_table: Value::NIL, category_table: Value::NIL, point: coordinates::ByteOffset(0), restriction: coordinates::ByteOffset(0)..coordinates::ByteOffset(0), anchors: crate::anchors::AnchorTree::new(0), properties: Default::default(), had_intervals: false, per_buffer: Default::default(), held: None, mirror: None }))), Kind::ByteBuffer));
+    cases.push((vm.allocate_object(data::Object::ByteBuffer(Box::new(bytes::ByteBuffer::empty(Default::default(), Default::default())))), Kind::ByteBuffer));
     cases.push((vm.eval_source_raw("(freeze \"x\")").unwrap(), Kind::String));
     cases.push((vm.allocate_object(data::Object::Free), Kind::Invalid));
     // An executable-image string, by its bits: `kind` reads no image for it.
@@ -265,7 +265,9 @@ fn a_unibyte_buffers_mirror_follows_every_edit() {
     ] {
         vm.eval_source(edit).unwrap();
         let crate::data::Object::ByteBuffer(b) = vm.object(buffer).unwrap() else { panic!("unibyte buffer") };
-        assert_eq!(b.shown().unwrap().bytes().to_vec(), crate::text::octets_to_multibyte(&b.bytes), "after {edit}");
+        let shown = b.shown().unwrap();
+        let all = crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(shown.len_bytes());
+        assert_eq!(shown.internal(all).unwrap().as_ref(), crate::text::octets_to_multibyte(&b.all_bytes()).as_slice(), "after {edit}");
     }
 }
 

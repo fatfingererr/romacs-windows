@@ -144,6 +144,7 @@ impl Vm {
         values.extend_from_slice(&self.standard_case_tables);
         values.push(self.command_point.1);
         self.charsets.trace(values);
+        self.store_pool.trace_all_live(values);
     }
     /// The reference walk, from ROOTS and the VM's own roots.
     fn reference_walk(&mut self, roots: &[Value]) -> Reached {
@@ -271,7 +272,7 @@ impl Vm {
                     Marker(m) => m.visit_values(&mut push),
                     Overlay(o) => o.visit_values(&mut push),
                     Obarray(t) => t.visit_values(&mut push),
-                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | Free => {}
+                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | FileChunks(_) | SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | Free => {}
                 }
             }
             _ => {}

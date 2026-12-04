@@ -52,6 +52,13 @@ wrap_client! {
         fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.page)) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.page)) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.page)) }
+        /// The render process's word of where the page's focus went.
+        fn on_process_message_received(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+                                       _source_process: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
+            let Some(editable) = message.and_then(|message| crate::render::focus_message(message)) else { return 0 };
+            update(self.page, |state| state.editable_focus = editable);
+            1
+        }
     }
 }
 
@@ -61,7 +68,8 @@ wrap_display_handler! {
         fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if is_main(frame) {
                 let url = text(url);
-                update(self.page, |state| state.url = url);
+                state::with(|helper| helper.address_changed(self.page, &url));
+                update(self.page, |_| ());
             }
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -90,7 +98,14 @@ wrap_load_handler! {
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
             let url = CefString::from(&frame.url()).to_string();
-            state::with(|helper| helper.load_started(self.page, &url));
+            state::with(|helper| {
+                helper.load_started(self.page, &url);
+                if let Some(entry) = helper.pages.get_mut(&self.page) {
+                    entry.hold.document_started();
+                    // The new document has focused nothing yet.
+                    entry.dirty |= std::mem::take(&mut entry.state.editable_focus);
+                }
+            });
         }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: ::std::os::raw::c_int) {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
@@ -126,6 +141,13 @@ wrap_render_handler! {
             info.available_rect = info.rect.clone();
             1
         }
+        /// A headless page paints in memory, which only says it painted.
+        fn on_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType, _dirty_rects: Option<&[Rect]>,
+                    _buffer: *const u8, _width: ::std::os::raw::c_int, _height: ::std::os::raw::c_int) {
+            if *type_.as_ref() == sys::cef_paint_element_type_t::PET_VIEW {
+                crate::requests::painted(self.page);
+            }
+        }
         /// Paints come as shared textures, and only to a framed helper.
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType,
                                 _dirty_rects: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
@@ -133,6 +155,7 @@ wrap_render_handler! {
                 crate::paint::popup();
             } else if let Some(info) = info {
                 crate::paint::send(self.page, info);
+                crate::requests::painted(self.page);
             }
         }
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
@@ -150,6 +173,10 @@ wrap_request_handler! {
             let status = i64::from(*status.as_ref() as i32);
             state::with(|helper| {
                 helper.fail_calls(self.page, &format!("page {} crashed", self.page));
+                if let Some(entry) = helper.pages.get_mut(&self.page) {
+                    entry.hold.clear();
+                    entry.buttons = 0;
+                }
                 helper.event(self.page, PageEvent::Crashed, status);
             });
         }

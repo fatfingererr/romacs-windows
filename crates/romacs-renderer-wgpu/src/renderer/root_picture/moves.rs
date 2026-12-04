@@ -216,7 +216,7 @@ fn distances(sides: &Sides<'_>, changed: &[Key], scale: f32) -> Vec<(i64, f32)> 
 /// where they start and of each one's kind, character and face.
 fn signature(frame: &FrameGlyphBuffer, runs: &[Run], at: &[usize]) -> u64 {
     let mut hasher = FxHasher::default();
-    let mut glyphs = at.iter().flat_map(|&i| frame.glyphs[runs[i].glyphs.clone()].iter());
+    let mut glyphs = at.iter().flat_map(|&i| frame.glyphs.range(runs[i].glyphs.clone()));
     // Where it starts, then every glyph's kind and character: rows that
     // sign alike are alike in text, and `moved` checks every field.
     if let Some(bounds) = glyphs.clone().next().and_then(FrameGlyph::geometry) {
@@ -251,8 +251,8 @@ fn moved(sides: &Sides<'_>, key: Key, dy: f32, inks: Inks<'_>, scale: f32) -> bo
     let clear = |glyph: &FrameGlyph| {
         !reads_y(sides.new, glyph) && clip(glyph).is_none_or(|clip| inside(clip, inked) && inside(clip, before))
     };
-    let mut olds = was.iter().flat_map(|&at| sides.old.frame.glyphs[sides.old.runs[at].glyphs.clone()].iter());
-    let mut news = is.iter().flat_map(|&at| sides.new.glyphs[sides.runs[at].glyphs.clone()].iter());
+    let mut olds = was.iter().flat_map(|&at| sides.old.frame.glyphs.range(sides.old.runs[at].glyphs.clone()));
+    let mut news = is.iter().flat_map(|&at| sides.new.glyphs.range(sides.runs[at].glyphs.clone()));
     loop {
         match (olds.next(), news.next()) {
             (None, None) => return true,
@@ -500,10 +500,9 @@ fn alone(sides: &Sides<'_>, changed: &[Key], placed: &[Key], (area, step): (Rect
     // A group the old picture drew reaches as far as it did there; one the
     // new frame adds, as far as any ink the picture drew.
     let fits = |frame: &FrameGlyphBuffer, run: &Run, place: Rect, reach: Reach| {
-        let glyphs = &frame.glyphs[run.glyphs.clone()];
-        if glyphs.iter().all(|g| uniform(g).is_some()) {
+        let glyphs = frame.glyphs.range(run.glyphs.clone());
+        if glyphs.clone().all(|g| uniform(g).is_some()) {
             glyphs
-                .iter()
                 .filter_map(|g| uniform(g).flatten())
                 .all(|r| spans(r) || !damage::overlaps(r, place))
         } else {

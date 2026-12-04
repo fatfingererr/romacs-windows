@@ -722,7 +722,7 @@ fn face_fill_does_not_claim_the_pointer_slot_of_a_grid_glyph() {
 
     let materialized = state.materialize();
     assert!(matches!(
-        materialized.glyphs.as_slice(),
+        materialized.glyphs.to_vec().as_slice(),
         [
             FrameGlyph::Background { .. },
             FrameGlyph::Char { char: '2', .. }

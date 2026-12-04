@@ -112,12 +112,13 @@
     (let ((romacs-icons-ascii t))
       (romacs-should (equal (romacs-icon 'modified) "*"))))
   (let ((romacs-icons--font t))
-    (romacs-should (equal (romacs-icon 'modified) (string #xFE001)))
+    (romacs-should (equal (romacs-icon 'modified) (string (romacs-icons-glyph "nf-md-content_save_edit"))))
     (romacs-should (equal (get-text-property 0 'face (romacs-icon 'error 'error)) '(error romacs-icon)))
     (with-temp-buffer
       (emacs-lisp-mode)
       (romacs-status-bar--refresh-mode-icon)
-      (romacs-should (string-prefix-p (string #xFE015 ?\s) romacs-status-bar--mode-icon)))
+      (romacs-should (string-prefix-p (string (romacs-icons-glyph "nf-custom-emacs") ?\s) romacs-status-bar--mode-icon)))
+    ;; A mode no icon names (fundamental, special) shows Romacs's R.
     (dolist (mode '(fundamental-mode special-mode))
       (with-temp-buffer
         (funcall mode)

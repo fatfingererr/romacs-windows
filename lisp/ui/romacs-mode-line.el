@@ -197,9 +197,11 @@
     (dolist (v romacs-status-bar--icon-vars) (funcall w v #'romacs-status-bar--on-icon-var)))
   (if romacs-mode-line-mode
       (progn (romacs-mode-line-pill-faces) (romacs-status-bar--refresh-icons)
-             (add-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon 90) (romacs-status-bar--sync-segments)
+             (add-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon 90)
+             (add-hook 'romacs-icons-refresh-hook #'romacs-status-bar--refresh-icons 90) (romacs-status-bar--sync-segments)
              (when (eq (default-value 'mode-line-format) romacs-mode-line--gnu-default) (setq-default mode-line-format romacs-mode-line-format)))
     (romacs-status-bar--sync-segments) (remove-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon)
+    (remove-hook 'romacs-icons-refresh-hook #'romacs-status-bar--refresh-icons)
     (when (eq (default-value 'mode-line-format) romacs-mode-line-format) (setq-default mode-line-format romacs-mode-line--gnu-default))))
 
 (add-hook 'enable-theme-functions #'romacs-mode-line-pill-faces)

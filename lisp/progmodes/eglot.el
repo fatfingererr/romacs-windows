@@ -458,7 +458,7 @@ If nil, never time out."
   :type '(choice (number :tag "Number of seconds")
                  (const  :tag "Never time out" nil)))
 
-(defcustom eglot-sync-connect 3
+(defcustom eglot-sync-connect nil
   "Control blocking of LSP connection attempts.
 If t, block for `eglot-connect-timeout' seconds.  A positive
 integer number means block for that many seconds, and then wait

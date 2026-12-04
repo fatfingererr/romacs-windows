@@ -19,7 +19,8 @@ pub(super) struct Window {
     pub combination_limit: Value,
     // A buffer is stored here only by `show` and `new`, reached through
     // `Vm::show_in_window` and `Vm::allocate_window`, which record it as
-    // named (`BufferState::window_named`); any other write stores nil.
+    // named (`BufferState::window_named`); any other write stores nil
+    // but `Vm::showing`'s, which a question puts back before Lisp runs.
     pub buffer: Value,
     pub point: Value,
     pub start: Value,
@@ -302,15 +303,15 @@ impl Vm {
     }
     /// How text inserted at a window's point moves its old point:
     /// `window-point-insertion-type' in the window's BUFFER.
-    pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<anchors::Bias> {
+    pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<romacs_store::Bias> {
         let slot = self.known_slot(Known::WindowPointInsertionType);
-        Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { anchors::Bias::Left } else { anchors::Bias::Right })
+        Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { romacs_store::Bias::Left } else { romacs_store::Bias::Right })
     }
     fn window_marker(&mut self, buffer: Value, position: Value) -> Result<Value> {
         let v = self.allocate_object(Object::Marker(Box::new(annotations::Marker {
             buffer: Value::NIL,
             anchor: None,
-            bias: anchors::Bias::Left, last_position: 0
+            bias: romacs_store::Bias::Left, last_position: 0
         })));
         self.set_marker_object(v, position, buffer)?;
         Ok(v)
@@ -437,11 +438,14 @@ impl Vm {
             _ => Err("unknown frame".into()),
         }
     }
+    /// WINDOW's point: its buffer's when it is selected, or shows another
+    /// buffer for a question (`Vm::showing`), else its marker's.
     pub(super) fn window_point_value(&mut self, v: Value) -> Result<Value> {
-        if v == self.window_root(SELECTED) {
-            Value::integer(self.buffer_point_position(self.window(v)?.buffer)?)
+        let (buffer, point) = { let w = self.window(v)?; (w.buffer, w.point) };
+        if v == self.window_root(SELECTED) || self.marker(point)?.buffer != buffer {
+            Value::integer(self.buffer_point_position(buffer)?)
         } else {
-            self.marker_position_value(self.window(v)?.point)
+            self.marker_position_value(point)
         }
     }
     pub(super) fn set_buffer_point_for_window(&mut self, v: Value, pos: Value) -> Result<()> {
@@ -449,11 +453,8 @@ impl Vm {
         let marker = self.window(v)?.point;
         self.set_marker_object(marker, pos, buffer)?;
         let pos = self.marker_position_value(marker)?.as_integer()?;
-        match self.object_mut(buffer)? {
-            Object::Buffer(b) => b.point = b.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?,
-            Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset((pos - 1) as usize),
-            _ => return Err("buffer required".into()),
-        }
+        let at = self.text(buffer)?.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?;
+        self.text_mut(buffer)?.set_point(at);
         Ok(())
     }
     /// GNU window_discard_buffer_from_window (ALL false): BUFFER leaves
@@ -506,13 +507,7 @@ impl Vm {
             // 32.0.50, assigning a buffer whose point is 7 leaves
             // window-point at 7 and selecting the window puts point
             // at 7.
-            let pos = {
-                match self.object(buffer)? {
-                    Object::Buffer(buf) => Value::integer((buf.char_of_byte(buf.point)?.0 + 1) as i64)?,
-                    Object::ByteBuffer(buf) => Value::integer(buf.point.0 as i64 + 1)?,
-                    _ => return Err("buffer required".into()),
-                }
-            };
+            let pos = Value::integer(self.buffer_point_position(buffer)?)?;
             self.set_marker_object(point, pos, buffer)?;
             // GNU restores `b->last_window_start` here; VM2 keeps no
             // per-buffer last window start, so it starts at 1. See
@@ -1856,12 +1851,9 @@ pub(crate) struct TextArea {
     pub columns: i64,
     pub left_margin: i64,
     pub right_margin: i64,
-    pub rightmost: bool,
-    pub full_width: bool,
-    /// GNU `w->hscroll`, and the columns init_iterator hides at each
-    /// line's left (first_visible_x): `min_hscroll` under
-    /// `auto-hscroll-mode' `current-line', else the hscroll.
-    pub hscroll: i64,
+    /// The columns init_iterator hides at each line's left
+    /// (first_visible_x): `min_hscroll` under `auto-hscroll-mode'
+    /// `current-line', else the hscroll.
     pub first_visible: i64,
     pub mode_line: i64,
     pub header_line: i64,
@@ -2192,11 +2184,12 @@ impl<'a> Windows<'a> {
         } else if pos == Value::NIL && w == self.vm.window_root(SELECTED) {
             // PT: the current buffer's point, whichever buffer W shows.
             let index = self.vm.buffer_index().map_err(internal)?;
-            Some(match &self.vm.objects[index] {
-                Object::Buffer(b) => b.char_of_byte(b.point).map_err(internal)?.0 as i64 + 1,
-                Object::ByteBuffer(b) => b.point.0 as i64 + 1,
-                _ => return Err(internal("buffer required".into())),
-            })
+            Some(
+                self.vm
+                    .text_at(index)
+                    .and_then(crate::text_access::TextRef::pt)
+                    .map_err(internal)?,
+            )
         } else if pos == Value::NIL {
             let point = self.get(w)?.point;
             Some(self.vm.marker_position_value(point).map_err(internal)?.as_integer().map_err(internal)?)
@@ -2214,15 +2207,11 @@ impl<'a> Windows<'a> {
         let (start, buffer) = { let x = self.get(w)?; (x.start, x.buffer) };
         let top = self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)?;
         // A unibyte buffer's positions are its bytes'.
-        let (begv, zv) = match self.vm.object(buffer).map_err(internal)? {
-            Object::Buffer(b) => {
-                let accessible = b.accessible();
-                let char_at = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(internal);
-                (char_at(accessible.start)?, char_at(accessible.end)?)
-            }
-            Object::ByteBuffer(b) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => return Err(internal("buffer required".into())),
-        };
+        let (begv, zv) = self
+            .vm
+            .text(buffer)
+            .and_then(crate::text_access::TextRef::bounds)
+            .map_err(internal)?;
         if posint.is_some_and(|p| p < top || p > zv) || top < begv || top > zv || !self.vm.display_state.hosted {
             return Ok(None);
         }
@@ -2260,15 +2249,13 @@ impl<'a> Windows<'a> {
         }
         let header_line = self.header_line_pixels(w, wants_mode_line)?;
         let (column, line) = (i64::from(self.vm.window_state.column), i64::from(self.vm.window_state.line));
-        let root = self.vm.root_of(w).map_err(internal)?;
-        let (root_x, root_width) = self.vm.window(root).map_or((0, 0), |r| (i64::from(r.x), i64::from(r.width)));
         let fringes = self.vm.window_fringe_widths(w).map_err(internal)?;
         let [right_divider, bottom_divider] = self.vm.window_dividers(w).map_err(internal)?.map(i64::from);
         let buffer = self.get(w)?.buffer;
         let current_line = self.vm.hscrolls_current_line(w, buffer).map_err(internal)?;
         let x = self.get(w)?;
         let first_visible = if current_line { x.min_hscroll } else { x.hscroll };
-        let (left, width) = (i64::from(x.x), i64::from(x.width));
+        let width = i64::from(x.width);
         let body_width = (width - i64::from(x.left_margin + x.right_margin) * column - i64::from(fringes[0] + fringes[1]) - right_divider).max(0);
         let body_height = (i64::from(x.height) - mode_line - header_line - bottom_divider).max(0);
         Ok(TextArea {
@@ -2277,9 +2264,6 @@ impl<'a> Windows<'a> {
             columns: width / column,
             left_margin: i64::from(x.left_margin),
             right_margin: i64::from(x.right_margin),
-            rightmost: left + width >= root_x + root_width,
-            full_width: left == root_x && width == root_width,
-            hscroll: x.hscroll,
             first_visible,
             mode_line,
             header_line,

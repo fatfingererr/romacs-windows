@@ -130,10 +130,30 @@ fn adopt(image: &Json) {
     println!("LIVE-IMAGE {}", json!({"counts": counts, "held": held, "fresh": fresh, "ended": ended}));
 }
 
+/// A worker adopting an image captured while memory profiling was on must
+/// restore with profiling off and enter closures cleanly on the fast path.
+fn adopt_profiled(image: &Json) {
+    let file = std::fs::File::open(image["file"].as_str().unwrap()).unwrap();
+    assert_eq!(arena::adopt(&file), arena::Restore::Mapped);
+    let generation = u32::try_from(image["generation"].as_u64().unwrap()).unwrap();
+    let key = romacs_vm::world::save::live_key(&WORLD, generation);
+    let (mut vm, ()) = romacs_vm::world::image::restore::<()>(&key).unwrap();
+    vm.live_reinit();
+    let out = eval(
+        &mut vm,
+        "(progn (romacs--live-image-adopted)
+                (list (profiler-memory-running-p)
+                      (funcall (lambda (x) (+ x 1)) 41)
+                      (funcall 'live-function)))",
+    );
+    println!("LIVE-IMAGE-PROFILED {out}");
+}
+
 fn act_in_role() -> bool {
     let image = std::env::var("ROMACS_LIVE_IMAGE").ok().map(|image| serde_json::from_str::<Json>(&image).unwrap());
     match std::env::var(ROLE).as_deref() {
         Ok("adopt") => adopt(&image.unwrap()),
+        Ok("adopt_profiled") => adopt_profiled(&image.unwrap()),
         _ => return false,
     }
     true
@@ -194,10 +214,23 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert!(!vm.live_image_copying(), "an abandoned pass ends at once");
     // The next image holds the new value; the one before stays while a
     // worker may still be starting from it, until the image after.
+    // Capture with memory profiling on: the restored worker gets a fresh
+    // profiler (`at_rest`) and must resync `Vm::call_flags` before entering
+    // a closure.
+    eval(&mut vm, "(profiler-memory-start)");
     ask(&mut vm, &dir);
     let (_, next) = pass(&mut vm, Duration::from_millis(1));
+    eval(&mut vm, "(profiler-memory-stop)");
     assert!(next["generation"].as_u64() > image["generation"].as_u64());
     assert!(Path::new(image["file"].as_str().unwrap()).exists(), "the image before the last is kept");
+    let profiled = child("adopt_profiled", &next).output().unwrap();
+    let profiled_text = String::from_utf8_lossy(&profiled.stdout);
+    assert!(profiled.status.success(), "{profiled_text}{}", String::from_utf8_lossy(&profiled.stderr));
+    let profiled_out = profiled_text
+        .lines()
+        .find_map(|l| l.split_once("LIVE-IMAGE-PROFILED ").map(|(_, out)| out))
+        .unwrap_or_else(|| panic!("no profiled outcome: {profiled_text}{}", String::from_utf8_lossy(&profiled.stderr)));
+    assert_eq!(profiled_out, "(nil 42 42)");
     ask(&mut vm, &dir);
     let (_, third) = pass(&mut vm, Duration::from_millis(1));
     assert!(!Path::new(image["file"].as_str().unwrap()).exists() && Path::new(next["file"].as_str().unwrap()).exists(),

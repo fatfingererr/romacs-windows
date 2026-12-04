@@ -495,23 +495,13 @@ PREFIX is a string, and defaults to \"g\"."
                (setq gensym-counter (1+ gensym-counter)))))
     (make-symbol (format "%s%d" (or prefix "g") num))))
 
-(defun ignore (&rest _arguments)
-  "Ignore ARGUMENTS, do nothing, and return nil.
-This function accepts any number of arguments in ARGUMENTS.
-Also see `always'."
-  ;; Not declared `side-effect-free' because we don't want calls to it
-  ;; elided; see `byte-compile-ignore'.
-  (declare (ftype (function (&rest t) null))
-           (pure t) (completion ignore))
-  (interactive)
-  nil)
-
-(defun always (&rest _arguments)
-  "Ignore ARGUMENTS, do nothing, and return t.
-This function accepts any number of arguments in ARGUMENTS.
-Also see `ignore'."
-  (declare (pure t) (side-effect-free error-free))
-  t)
+;; `ignore' and `always' are subrs (prims/ignore.rs), as natively compiled
+;; GNU's are; their declarations stay here.
+(function-put 'ignore 'function-type '(function (&rest t) null))
+(function-put 'ignore 'pure t)
+(function-put 'ignore 'completion-predicate #'ignore)
+(function-put 'always 'pure t)
+(function-put 'always 'side-effect-free 'error-free)
 
 (defun error (string &rest args)
   "Signal an error, making a message by passing ARGS to `format-message'.
@@ -2282,12 +2272,6 @@ instead; it will indirectly limit the specpdl stack size as well.")
 (make-obsolete 'point-at-bol "use `line-beginning-position' or `pos-bol' instead." "29.1")
 (define-obsolete-function-alias 'user-original-login-name #'user-login-name "28.1")
 
-;; These are in obsolete/autoload.el, but are commonly used by
-;; third-party scripts that assume that they exist without requiring
-;; autoload.  These should be removed when obsolete/autoload.el is
-;; removed.
-(autoload 'make-directory-autoloads "autoload" nil t)
-(autoload 'update-directory-autoloads "autoload" nil t)
 
 
 ;;;; Hook manipulation functions.
@@ -3691,12 +3675,9 @@ calls `read-key' or `read-event'.")
 
 This function exists for backward compatibility in code packaged
 with Emacs.  Do not call it directly in your own packages."
-  ;; `xterm-mouse-mode' events must go through `read-key' as they
-  ;; are decoded via `input-decode-map'.
-  (if (or xterm-mouse-mode
-          ;; If a touch screen is being employed, then mouse events
-          ;; are subject to translation as well.
-          touch-screen-events-received)
+  ;; If a touch screen is being employed, then mouse events are
+  ;; decoded via `input-decode-map', so they must go through `read-key'.
+  (if touch-screen-events-received
       (read-key nil
                 ;; Normally `read-key' discards all mouse button
                 ;; down events.  However, we want them here.

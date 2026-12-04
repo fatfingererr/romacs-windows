@@ -15,9 +15,14 @@ romacs-display-protocol = { path = "../romacs-display-protocol" }
 romacs-face = { path = "../romacs-face" }
 romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
+romacs-store = { path = "../romacs-store" }
 romacs-json = { path = "../romacs-json" }
+# Agent harnesses' own logs read a page at a time (src/prims/agent_log.rs).
+romacs-agent-log = { path = "../romacs-agent-log" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
+# Romacs Icons' glyph names (prims/icons.rs).
+romacs-icon-font = { path = "../romacs-icon-font" }
 str_indices = "=0.4.4"
 serde_json = "1"
 num-bigint = "0.4"
@@ -44,7 +49,6 @@ unicode-bidi = "0.3.18"
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"
 writeable = "=0.6.4"
-ropey_stable = { package = "ropey", version = "=1.6.1", default-features = false, features = ["simd"] }
 # FxHash for maps keyed by VM-allocated slots and ids; foldhash, seeded per
 # map, for maps keyed by names that Lisp, files and the network supply.
 rustc-hash = "2"

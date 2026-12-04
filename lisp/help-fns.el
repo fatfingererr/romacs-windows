@@ -278,6 +278,8 @@ interactive command."
     (list fn)))
 
 (declare-function project-combine-directories "project" (&rest lists))
+(declare-function xref-matches-in-directory "xref"
+                  (regexp files dir ignores &optional delimited))
 
 (cl-defmethod xref-backend-references ((_backend (eql 'elisp)) identifier
                                        &context (major-mode help-mode))
@@ -286,13 +288,13 @@ interactive command."
      (message "Searching %s..." dir)
      (redisplay)
      (prog1
-         (xref-references-in-directory identifier dir)
+         (xref-matches-in-directory (regexp-quote identifier) "*.el" dir nil
+                                    'symbol)
        (message "Searching %s... done" dir)))
    (project-combine-directories (elisp-load-path-roots))))
 
 (defun help-fns--setup-xref-backend ()
-  (add-hook 'xref-backend-functions #'elisp--xref-backend nil t)
-  (setq-local semantic-symref-filepattern-alist '((help-mode "*.el"))))
+  (add-hook 'xref-backend-functions #'elisp--xref-backend nil t))
 
 ;;;###autoload
 (defun describe-function (function)

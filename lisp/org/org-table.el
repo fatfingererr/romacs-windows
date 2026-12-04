@@ -2655,6 +2655,8 @@ location of point."
 
 	  (setq ev (if (and duration (string-match "^[0-9]+:[0-9]+\\(?::[0-9]+\\)?$" form))
 		       form
+		     (unless (fboundp 'calc-eval)
+		       (user-error "Org table Calc formulas require the calc package (use a Lisp formula '...)"))
 		     (calc-eval (cons form calc-modes)
 				(when (and (not keep-empty) numbers) 'num)))
 		ev (if (and duration

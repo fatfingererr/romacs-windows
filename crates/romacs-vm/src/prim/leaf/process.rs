@@ -3,7 +3,7 @@
 //! here calls Lisp; lisp/vm/subprocess.el composes these with filters,
 //! sentinels and timers.
 use super::*;
-use crate::anchors::Bias;
+use romacs_store::Bias;
 use crate::annotations::Marker;
 use crate::prim::Out;
 use crate::subprocess::{self as sp, Channel, Process, Slot};

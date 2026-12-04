@@ -69,7 +69,7 @@ impl Vm {
         let root_x = self.frame(frame).ok().and_then(|f| self.window(f.root).ok()).map_or(0, |r| r.x);
         let fringe_face = self.named(self.face_table(table), "fringe").unwrap_or_default();
         let top = self.top_frame(frame);
-        let pane = self.frame_parameter_of(top, "romacs-pane-chrome")?.is_some_and(|v| v != Value::NIL);
+        let pane = self.frame_parameter_known(top, crate::known::Known::RomacsPaneChrome)?.is_some_and(|v| v != Value::NIL);
         let fringe_background = if pane { self.named(self.face_table(table), "default").unwrap_or_default() } else { fringe_face };
         let [right_divider, bottom_divider] = self.window_dividers(window)?;
         // A frame with right dividers draws them instead (gui_draw_vertical_border).
@@ -90,8 +90,8 @@ impl Vm {
     /// display table, its `buffer-display-table' else `standard-display-table'
     /// (window_display_table), that are characters without a face.
     pub(crate) fn line_glyphs(&mut self, buffer: Value) -> Result<[Option<char>; 2]> {
-        for name in ["buffer-display-table", "standard-display-table"] {
-            let table = self.buffer_variable(buffer, name)?;
+        for k in [crate::known::Known::BufferDisplayTable, crate::known::Known::StandardDisplayTable] {
+            let table = self.buffer_known(buffer, k)?;
             if let Some(slots) = self.display_table_line_slots(table) {
                 return Ok(slots.map(|glyph| self.plain_glyph(glyph)));
             }
@@ -101,7 +101,7 @@ impl Vm {
 
     /// TABLE's truncation and continuation slots when it is a display table.
     pub(crate) fn display_table_line_slots(&mut self, table: Value) -> Option<[Value; 2]> {
-        let purpose = self.display_symbol("display-table");
+        let purpose = self.known_symbol(crate::known::Known::DisplayTable);
         let Some(crate::data::Object::CharTable(t)) = self.object_if(table) else { return None };
         (t.purpose() == purpose && t.extras().len() >= 2).then(|| [t.extras()[0], t.extras()[1]])
     }

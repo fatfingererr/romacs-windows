@@ -1162,6 +1162,34 @@ impl Vm {
     /// Allocated heap accounting; unreachable objects are included until collection.
     /// After collection these are retained/live counts, excluding compiler and image.
     pub fn heap_stats(&self) -> HeapStats {
+        fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
+            match o {
+                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
+                data::Object::Bignum(n) => size_of::<num_bigint::BigInt>() + n.bits().div_ceil(64) as usize * size_of::<u64>(),
+                data::Object::Window(w) => w.storage_bytes(),
+                data::Object::Frame(f) => f.storage_bytes(),
+                data::Object::Terminal(t) => t.storage_bytes(),
+                data::Object::WindowConfiguration(c) => c.storage_bytes(),
+                data::Object::Sqlite(h) => h.storage_bytes(),
+                data::Object::Treesit(t) => t.storage_bytes(),
+                data::Object::Process(p) => p.storage_bytes(),
+                data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(capacity),
+                data::Object::Bytes(v) => if capacity { v.capacity() } else { v.len() },
+                data::Object::FileChunks(chunks) => chunks.iter().map(|c| if capacity { c.capacity() } else { c.len() }).sum(),
+                data::Object::BoolVector(v) => size_of::<data::BoolVector>() + if capacity { v.bytes.capacity() } else { v.bytes.len() },
+                data::Object::ByteBuffer(b) => size_of::<bytes::ByteBuffer>() + b.storage_bytes(capacity),
+                data::Object::Marker(_) => size_of::<annotations::Marker>(),
+                data::Object::Overlay(o) => size_of::<annotations::Overlay>() + (if capacity { o.properties.capacity() } else { o.properties.len() }) * size_of::<(Value, Value)>(),
+                data::Object::Vector(v) | data::Object::Record(v) => (if capacity { v.capacity() } else { v.len() }) * size_of::<Value>(),
+                data::Object::CharTable(t) => t.storage_bytes_seen(capacity, native_nodes),
+                data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, capacity, native_nodes),
+                data::Object::MapKeymapCursor(c) => c.storage_bytes(capacity, native_nodes),
+                data::Object::Buffer(t) => size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(capacity),
+                data::Object::SyntaxTable(t) => size_of_val(t) + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>(),
+                data::Object::HashTable(t) => t.storage_bytes(capacity),
+                data::Object::Obarray(t) => t.storage_bytes(capacity),
+            }
+        }
         let mut s = self.gc_stats;
         s.allocations += (self.heap_objects() - self.gc_retained) as u64;
         s.live_objects = self.heap_objects();
@@ -1177,43 +1205,7 @@ impl Vm {
         s.live_bytes += self
             .objects
             .iter()
-            .map(|o| match o {
-                data::Object::Float(_) => 0,
-                data::Object::Bignum(n) => size_of::<num_bigint::BigInt>()
-                    + n.bits().div_ceil(64) as usize * size_of::<u64>(),
-                data::Object::Window(w) => w.storage_bytes(),
-                data::Object::Frame(f) => f.storage_bytes(),
-                data::Object::Terminal(t) => t.storage_bytes(),
-                data::Object::WindowConfiguration(c) => c.storage_bytes(),
-                data::Object::Sqlite(h) => h.storage_bytes(),
-                data::Object::Treesit(t) => t.storage_bytes(),
-                data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
-                data::Object::Process(p) => p.storage_bytes(),
-                data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(false),
-                data::Object::Bytes(v) => v.len(),
-                data::Object::BoolVector(v) => size_of::<data::BoolVector>() + v.bytes.len(),
-                data::Object::ByteBuffer(b) => {
-                    size_of::<bytes::ByteBuffer>() + b.storage_bytes(false)
-                }
-                data::Object::Marker(_) => size_of::<annotations::Marker>(),
-                data::Object::Overlay(o) => {
-                    size_of::<annotations::Overlay>()
-                        + o.properties.len() * size_of::<(Value, Value)>()
-                }
-                data::Object::Vector(v) | data::Object::Record(v) => v.len() * std::mem::size_of::<Value>(),
-                data::Object::CharTable(t) => t.storage_bytes_seen(false, &mut native_nodes),
-                data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, false, &mut native_nodes),
-                data::Object::MapKeymapCursor(c) => c.storage_bytes(false, &mut native_nodes),
-                data::Object::Buffer(t) => {
-                    size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(false)
-                }
-                data::Object::SyntaxTable(t) => {
-                    size_of_val(t)
-                        + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>()
-                }
-                data::Object::HashTable(t) => t.storage_bytes(false),
-                data::Object::Obarray(t) => t.storage_bytes(false),
-            })
+            .map(|o| object_storage_bytes(o, false, &mut native_nodes))
             .sum::<usize>();
         s.capacity_bytes = self.conses.capacity_bytes()
             + self.cells.capacity_bytes()
@@ -1228,43 +1220,7 @@ impl Vm {
             + self
                 .objects
                 .iter()
-                .map(|o| match o {
-                    data::Object::Float(_) => 0,
-                    data::Object::Bignum(n) => size_of::<num_bigint::BigInt>()
-                        + n.bits().div_ceil(64) as usize * size_of::<u64>(),
-                    data::Object::Window(w) => w.storage_bytes(),
-                    data::Object::Frame(f) => f.storage_bytes(),
-                    data::Object::Terminal(t) => t.storage_bytes(),
-                    data::Object::WindowConfiguration(c) => c.storage_bytes(),
-                    data::Object::Sqlite(h) => h.storage_bytes(),
-                    data::Object::Treesit(t) => t.storage_bytes(),
-                    data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
-                    data::Object::Process(p) => p.storage_bytes(),
-                    data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(true),
-                    data::Object::Bytes(v) => v.capacity(),
-                    data::Object::BoolVector(v) => size_of::<data::BoolVector>() + v.bytes.capacity(),
-                    data::Object::ByteBuffer(b) => {
-                        size_of::<bytes::ByteBuffer>() + b.storage_bytes(true)
-                    }
-                    data::Object::Marker(_) => size_of::<annotations::Marker>(),
-                    data::Object::Overlay(o) => {
-                        size_of::<annotations::Overlay>()
-                            + o.properties.capacity() * size_of::<(Value, Value)>()
-                    }
-                    data::Object::Vector(v) | data::Object::Record(v) => v.capacity() * std::mem::size_of::<Value>(),
-                    data::Object::CharTable(t) => t.storage_bytes_seen(true, &mut native_nodes),
-                    data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, true, &mut native_nodes),
-                    data::Object::MapKeymapCursor(c) => c.storage_bytes(true, &mut native_nodes),
-                    data::Object::Buffer(t) => {
-                        size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(true)
-                    }
-                    data::Object::SyntaxTable(t) => {
-                        size_of_val(t)
-                            + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>()
-                    }
-                    data::Object::HashTable(t) => t.storage_bytes(true),
-                    data::Object::Obarray(t) => t.storage_bytes(true),
-                })
+                .map(|o| object_storage_bytes(o, true, &mut native_nodes))
                 .sum::<usize>();
         s
     }
@@ -1311,6 +1267,7 @@ impl Vm {
         // Every cache's target is old.
         self.caches_filled.clear();
         self.names_added.clear();
+        self.store_pool.settle_minor();
         self.conditions.settle();
         // Everything charged since the last collection is old now.
         self.payload_settled = self.gc_payload_bytes;
@@ -1505,6 +1462,8 @@ impl Vm {
         }
         self.visit_turn_roots(rewrite);
         self.buffer_order.visit_values(rewrite);
+        self.store_pool.reclaim_dead();
+        self.store_pool.rewrite(rewrite);
     }
 
     /// Collect at a strand wait point. All externally retained Values must be in
@@ -1515,6 +1474,7 @@ impl Vm {
     /// local marks, and an undo list's cut waits for the end of the mark).
     /// Whether it collected.
     pub(super) fn collect_at_wait(&mut self, roots: &mut [Value], until_key: bool) -> bool {
+        let _native = crate::stall_sample::NativeGuard::enter(crate::stall_sample::GC);
         crate::gap_probe::within(self, move || "(gc)", |vm| vm.collect_marked(roots, until_key))
     }
     fn collect_marked(&mut self, roots: &mut [Value], until_key: bool) -> bool {
@@ -1714,7 +1674,7 @@ impl Vm {
                     data::Object::Frame(f) => f.visit_values(&mut |v| rewrite(v)),
                     data::Object::Terminal(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Sqlite(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => {}
+                    data::Object::Sqlite(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
                     data::Object::Treesit(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::Finalizer(function) => rewrite(function),
                     data::Object::Process(p) => p.visit_values(&mut |v| rewrite(v)),
@@ -1836,8 +1796,8 @@ impl Vm {
                 let buffer = m.buffer;
                 let Ok(index) = buffer.index(0) else { continue };
                 match self.objects.collector_entries_mut().get_mut(index.saturating_sub(1)) {
-                    Some(data::Object::Buffer(b)) => { b.anchors.remove(anchor); }
-                    Some(data::Object::ByteBuffer(b)) => { b.anchors.remove(anchor); }
+                    Some(data::Object::Buffer(b)) => { let _ = crate::text::apply_store_marker(b.store_mut(), anchor, None); }
+                    Some(data::Object::ByteBuffer(b)) => { let _ = crate::text::apply_store_marker(b.store_mut(), anchor, None); }
                     _ => {}
                 }
             }
@@ -1934,6 +1894,7 @@ impl Vm {
     /// promotes everything instead.
     /// Whether it collected.
     pub(crate) fn collect_minor(&mut self, roots: &[Value]) -> bool {
+        let _native = crate::stall_sample::NativeGuard::enter(crate::stall_sample::GC);
         crate::gap_probe::within(self, move || "(gc minor)", |vm| vm.collect_minor_probed(roots))
     }
     fn collect_minor_probed(&mut self, roots: &[Value]) -> bool {
@@ -2052,6 +2013,7 @@ impl Vm {
         self.region_young.clear();
         self.payload_settled = self.gc_payload_bytes;
         self.names_added.clear();
+        self.store_pool.settle_minor();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
@@ -2062,6 +2024,7 @@ impl Vm {
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
         self.names_added.clear();
+        self.store_pool.reclaim_dead();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
@@ -2267,6 +2230,7 @@ impl Vm {
         pending.extend_from_slice(&self.standard_case_tables);
         pending.push(self.command_point.1);
         self.charsets.trace(&mut pending);
+        self.store_pool.mark_roots(minor, &mut pending);
         pending
     }
     /// The functions a minor reads, those changed since the last collection:
@@ -2747,7 +2711,7 @@ mod tests {
         vm.eval_source_raw("(setq gc-cons-threshold 1000000000 minor-buffer (get-buffer-create \"minor-markers\")) (set-buffer minor-buffer) (insert \"hello\")").unwrap();
         vm.collect(&mut []);
         let buffer = vm.eval_source_raw("minor-buffer").unwrap().index(0).unwrap() - 1;
-        let anchors = |vm: &Vm| match &vm.objects[buffer] { data::Object::Buffer(b) => b.anchors.len(), _ => unreachable!("a buffer") };
+        let anchors = |vm: &Vm| match &vm.objects[buffer] { data::Object::Buffer(b) => b.store().markers().len(), _ => unreachable!("a buffer") };
         let before = anchors(&vm);
         vm.eval_source_raw("(dotimes (_ 100) (copy-marker 3))").unwrap();
         assert_eq!(anchors(&vm), before + 100, "each marker is anchored");

@@ -36,6 +36,7 @@
 (require 'romacs-agent-rpc)
 (require 'romacs-agent-board)
 (require 'romacs-agent-summary)
+(require 'romacs-agent-index)
 (require 'romacs-agent-wire)
 (require 'romacs-agent-events)
 (require 'romacs-agent-turns)
@@ -461,8 +462,7 @@ CHANGED REMOVED), or nil when nothing changed."
 (defun romacs-agent-service--whole-updates (list)
   "Check every session for updates to LIST, as (ID . SUMMARY) pairs.
 A served id that is gone has a nil summary."
-  (let* ((romacs-agent-store--require-readable t)
-         (summaries (romacs-agent-summary nil))
+  (let* ((summaries (romacs-agent-summary nil))
          (texts (romacs-agent-service--list-texts list))
          (seen (make-hash-table :test #'equal :size (length summaries)))
          (updates nil))
@@ -521,7 +521,7 @@ too big for one message, that it is stale, and they ask for what changed."
 (defun romacs-agent-service--catch-up ()
   "Refresh the kept rows before answering the first reader after a gap."
   (unless (romacs-agent-service--listening-p)
-    (let ((place (and romacs-agent-rows-since (romacs-agent-store--readable 'sessions)
+    (let ((place (and romacs-agent-rows-since
                       (cdr (funcall romacs-agent-rows-since nil)))))
       (romacs-agent-service--refresh t)
       (setq romacs-agent-service--store-place place))))
@@ -548,8 +548,7 @@ session's fold."
 
 (defun romacs-agent-service--reconcile-ids ()
   "Queue ids whose membership or summary changed outside the event stream."
-  (let* ((romacs-agent-store--require-readable t)
-         (ids (romacs-agent-store-listed-ids))
+  (let* ((ids (romacs-agent-index-ids))
          (list romacs-agent-service--list)
          (texts (romacs-agent-service--list-texts list))
          dirty)
@@ -1436,7 +1435,7 @@ follow from, the last record kept; then its subscription made.  It reads:
 a session not loaded stays so."
   (romacs-agent-service--catch-up)
   (let* ((id (gethash "id" params))
-         (session (and (stringp id) (or (romacs-agent-loaded id) (romacs-agent-store-row-session id)))))
+         (session (and (stringp id) (or (romacs-agent-loaded id) (romacs-agent-index-session id)))))
     (unless session (romacs-agent-service--fail -32010 "unknown-session" "No such session"))
     (let* ((seq (romacs-agent-service--last-seq session))
            (cursor (romacs-agent-service--cursor session seq))
@@ -1497,7 +1496,7 @@ meanwhile, or a read after a place would fold too many."
                     (if (and (integerp records) (> records 0))
                         (min records romacs-agent-service--records)
                       romacs-agent-service--records)))
-         (session (and (stringp id) (or (romacs-agent-loaded id) (romacs-agent-store-row-session id)))))
+         (session (and (stringp id) (or (romacs-agent-loaded id) (romacs-agent-index-session id)))))
     (unless session (romacs-agent-service--fail -32010 "unknown-session" "No such session"))
     (unless (and (integerp upto) (or (null after) (and (integerp after) (<= after upto))))
       (romacs-agent-service--fail -32602 "bad-params" "upto, and after when given, are seqs, after <= upto"))

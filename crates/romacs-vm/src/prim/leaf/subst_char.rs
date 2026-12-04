@@ -19,12 +19,9 @@ impl Leaf<'_> {
             .map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", v));
         let (from_c, to_c) = (character(from)?, character(to)?);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let multibyte = matches!(self.vm.objects[index], data::Object::Buffer(_));
-        let (begv, zv) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => (b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.0 as i64 + 1, b.char_of_byte(b.accessible().end).map_err(Fault::Error)?.0 as i64 + 1),
-            data::Object::ByteBuffer(b) => (b.restriction.start.0 as i64 + 1, b.restriction.end.0 as i64 + 1),
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let multibyte = text.multibyte();
+        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
         // validate_region: args_out_of_range_3 (current_buffer, START, END).
         if lo < begv || hi > zv {
             let buffer = self.vm.buffer_cell();
@@ -48,18 +45,11 @@ impl Leaf<'_> {
         let mut hits = Vec::new();
         for start in span.clone().step_by(chunk) {
             let part = start..span.end.min(start + chunk);
-            match &self.vm.objects[index] {
-                data::Object::Buffer(b) => {
-                    for at in part {
-                        if b.character_of_char(CharOffset(at)).map_err(Fault::Error)? == Some(from) {
-                            hits.push(at as i64 + 1);
-                        }
-                    }
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            for at in part {
+                if text.char_of_char(CharOffset(at)).map_err(Fault::Error)? == Some(from) {
+                    hits.push(at as i64 + 1);
                 }
-                data::Object::ByteBuffer(b) => {
-                    hits.extend(part.filter(|&at| u32::from(b.bytes[at]) == from).map(|at| at as i64 + 1));
-                }
-                _ => unreachable!("buffer checked above"),
             }
             self.native_poll()?;
         }
@@ -75,11 +65,8 @@ impl Leaf<'_> {
         if !noundo && !self.vm.buffer_state(buffer).map_err(Fault::Error)?.modified() {
             self.vm.record_first_change().map_err(Fault::Error)?;
         }
-        let state = match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => &mut b.state,
-            data::Object::ByteBuffer(b) => &mut b.state,
-            _ => unreachable!(),
-        };
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let state = target.state_mut();
         state.record_text_change((end - pos) as usize);
         if noundo { state.modification.keep_unmodified(); }
         Ok(())
@@ -93,18 +80,15 @@ impl Leaf<'_> {
         let mut encoded = [0; 5];
         let width = crate::lstring::char_string(to_c, &mut encoded);
         let text = &encoded[..width];
+        let byte_buf = [to_c as u8];
         // NOPOLL: the hits, each a same-width overwrite; inside modify_text's
         // bracket, which a quit would leave without its after-change call.
         for &at in hits {
             if !noundo { self.vm.record_change(index, at).map_err(Fault::Error)?; }
-            match self.vm.objects.entry_mut(index) {
-                data::Object::Buffer(b) => {
-                    let byte = b.byte_of_char(CharOffset((at - 1) as usize)).map_err(Fault::Error)?;
-                    b.overwrite(byte..ByteOffset(byte.0 + text.len()), text).map_err(Fault::Error)?;
-                }
-                data::Object::ByteBuffer(b) => b.set_byte((at - 1) as usize, to_c as u8).map_err(Fault::Error)?,
-                _ => unreachable!(),
-            }
+            let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+            let replacement = if target.read().multibyte() { text } else { &byte_buf };
+            let byte = target.read().byte_of_char(CharOffset((at - 1) as usize)).map_err(Fault::Error)?;
+            target.overwrite(byte..ByteOffset(byte.0 + replacement.len()), replacement).map_err(Fault::Error)?;
         }
         self.vm.display_state.version += 1;
         Ok(())

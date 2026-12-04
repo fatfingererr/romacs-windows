@@ -443,7 +443,7 @@ impl RenderApp {
 
 impl RenderApp {
     pub(super) fn apply_extra_spacing(
-        glyphs: &mut [FrameGlyph],
+        glyphs: &mut romacs_display_protocol::Glyphs,
         cursors: &mut [WindowCursor],
         line_spacing: f32,
         letter_spacing: f32,

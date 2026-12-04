@@ -348,12 +348,12 @@ fn the_native_parts_read_the_window_and_its_buffer() {
     let text = |vm: &mut Vm| bar(vm).text.utf8;
     let shown = text(&mut vm);
     assert!(shown.contains("3:3 ") && !shown.contains('%') && !shown.contains("Top"), "{shown:?}");
-    assert!(!shown.contains(['\u{FE001}', '\u{FE005}']), "{shown:?}");
+    assert!(!shown.contains(['\u{F0CFB}', '\u{F054E}']), "{shown:?}");
     eval(&mut vm, "(progn (transient-mark-mode 1) (push-mark (point) t t) (forward-line 2))");
     assert!(text(&mut vm).contains(" 2×11"), "{:?}", text(&mut vm));
     eval(&mut vm, "(progn (deactivate-mark) (narrow-to-region 1 50) (insert \"x\"))");
     let shown = text(&mut vm);
-    assert!(shown.contains(" \u{FE005}") && shown.contains(" \u{FE001}") && !shown.contains('×'), "{shown:?}");
+    assert!(shown.contains(" \u{F054E}") && shown.contains(" \u{F0CFB}") && !shown.contains('×'), "{shown:?}");
     eval(&mut vm, "(progn (widen) (goto-char (point-min)) (forward-line 100) (set-window-start nil (point)))");
     let shown = text(&mut vm);
     assert!(shown.contains("101:0 ") && shown.contains('%'), "{shown:?}");
@@ -390,10 +390,12 @@ impl romacs_vm::LayoutHost for Rows {
         Ok(romacs_layout_input::Measured { glyphs: input.text.utf8.chars().map(|_| (10, heights[0])).collect(), ascents: input.text.utf8.chars().map(|_| heights[0] * 4 / 5).collect(), face_ascents: heights.iter().map(|h| h * 4 / 5).collect(), face_heights: heights, fallback: input.text.utf8.chars().map(|_| false).collect() })
     }
     fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        Ok(frame.windows.iter().map(|w| {
-            let len = w.snapshot.text.utf8.len();
-            romacs_vm::WindowEnd { id: w.snapshot.id, end: len, visible_end: len, body_height: w.snapshot.height as f32, rows: vec![], origin_y: 0.0, point: None }
-        }).collect())
+        let w = &frame.windows[0].snapshot;
+        let len = w.text.utf8.len();
+        Ok(vec![romacs_vm::WindowEnd { id: w.id, end: len, visible_end: len, body_height: w.height as f32, rows: vec![], origin_y: 0.0, point: None }])
+    }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        romacs_layout::LayoutEngine::cells(25, 10).query(view, ctx, columns, query)
     }
 }
 
@@ -524,7 +526,7 @@ fn the_buffer_pill_names_its_text_and_leaves_the_mark_its_face() {
     };
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xd4, 0xc5, 0xa0]), "the text");
-    let (mark, _) = shown.text.utf8.char_indices().find(|(_, c)| ('\u{FE000}'..='\u{FE0FF}').contains(c)).expect("the mark");
+    let (mark, _) = shown.text.utf8.char_indices().find(|(_, c)| *c == '\u{FE038}').expect("the mark");
     assert_eq!(foreground(mark), [0xe0, 0x6c, 0x75], "the mark");
 }
 
@@ -550,12 +552,12 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     assert_eq!(buffer.pill.map(|p| (p.background, p.foreground)), Some(([0x5a, 0x14, 0x14], Some([0xd4, 0xc5, 0xa0]))));
     assert!(shown.text.utf8[buffer.bytes.clone()].contains("*scratch*"));
     // The unmodified *scratch* shows no modified icon.
-    assert!(!shown.text.utf8[buffer.bytes.clone()].contains(['-', '\u{FE001}']), "{:?}", shown.text.utf8);
+    assert!(!shown.text.utf8[buffer.bytes.clone()].contains(['-', '\u{F0CFB}']), "{:?}", shown.text.utf8);
     eval(&mut vm, "(insert \"x\")");
     let shown = bar(&mut vm);
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xe0, 0xa0, 0x30]), "modified");
-    assert!(shown.text.utf8[buffer.bytes.clone()].ends_with(" \u{FE001}"), "{:?}", shown.text.utf8);
+    assert!(shown.text.utf8[buffer.bytes.clone()].ends_with(" \u{F0CFB}"), "{:?}", shown.text.utf8);
     // The drawn text: the bar's 119 columns, each marker's room in whole
     // cells, the right side at the end.
     let drawn = eval(&mut vm, "(romacs-status-bar-string)");
@@ -581,7 +583,7 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     // Icons only while wanted: not with `romacs-icons-ascii' or the `text'
     // source, though the font is there, where the modified state shows `*'.
     // An option's change shows when the mode line is updated, as GNU's.
-    let modified = |vm: &mut Vm| bar(vm).text.utf8.contains('\u{FE001}');
+    let modified = |vm: &mut Vm| bar(vm).text.utf8.contains('\u{F0CFB}');
     eval(&mut vm, "(setq romacs-icons-ascii t)");
     assert!(!modified(&mut vm) && bar(&mut vm).text.utf8.contains(" *"));
     eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text)");

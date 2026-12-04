@@ -20,6 +20,8 @@ impl romacs_vm::DisplayHost for Pgtk {
 pub fn gnu_session() -> Vm {
     let mut vm = gnu_ert_vm::bootstrapped();
     vm.set_frame_geometry(1216, 876, 25, 10).unwrap();
+    // Laid out in those cells.
+    gnu_ert_vm::gnu_lisp::cells::attach(&mut vm);
     vm.set_display_host(Some(Box::new(Pgtk)));
     assert!(vm.open_display());
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();

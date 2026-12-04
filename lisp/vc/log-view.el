@@ -109,9 +109,7 @@
 
 ;;; Code:
 
-(require 'pcvs-util)
 (require 'easy-mmode)
-(require 'log-edit)
 (autoload 'vc-find-revision "vc")
 (autoload 'vc-diff-internal "vc")
 (autoload 'vc--pick-or-revert "vc")
@@ -693,9 +691,13 @@ If called interactively, visit the version at point."
 
 (declare-function vc-modify-change-comment "vc" (files rev oldcomment))
 
+(defvar log-edit-hook)
+(declare-function log-edit--make-header-line "log-edit" (header &optional value))
+
 (defun log-view-modify-change-comment ()
   "Edit the change comment displayed at point."
   (interactive)
+  (require 'log-edit)
   (let* ((files (list (if log-view-per-file-logs
 			  (log-view-current-file)
 		        (car log-view-vc-fileset))))

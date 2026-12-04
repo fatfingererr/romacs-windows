@@ -15,6 +15,8 @@
 (let ((load-path (cons (file-name-directory load-file-name) load-path)))
   (require 'romacs-agent-test-stored))
 (require 'romacs-agent-summary)
+(let ((load-path (cons (file-name-directory load-file-name) load-path)))
+  (require 'romacs-agent-test-stored))
 (require 'romacs-agent-board)
 (require 'romacs-agent-menu)
 
@@ -139,6 +141,7 @@ plan of seq 43."
     (should-not (eq (romacs-agent-plan-offer-rules-tests--key) 'question))
     (should-error (romacs-agent-proceed id 43) :type 'user-error)
     ;; As its row says it, after a restart: plan 0, plan_offer 43.
+    (romacs-agent-test-write-row session)
     (should (romacs-agent-store--put session nil))
     (remhash id romacs-agent--sessions)
     (should (equal (sqlite-select (romacs-agent-store--open) "select plan, plan_offer from sessions") '((0 43))))

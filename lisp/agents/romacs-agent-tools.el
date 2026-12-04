@@ -26,6 +26,7 @@
 (require 'romacs-mcp-dev)
 (require 'romacs-agent)
 (require 'romacs-agent-summary)
+(require 'romacs-agent-index)
 (require 'romacs-agent-worktree)
 (require 'romacs-agent-renew)
 (require 'romacs-agent-issues)
@@ -398,7 +399,7 @@ delegated tasks with ALL."
      (lambda (id)
        (when-let* ((summary (romacs-agent-summary id)))
          (romacs-agent-tools--listed-p summary caller t)))
-     (romacs-agent-store-prefixed-ids prefix))))
+     (romacs-agent-index-prefixed-ids prefix))))
 
 (defun romacs-agent-tools--ask-owner (id &optional then)
   "Ask session ID's owner for it by id, loading it: nil when no session is
@@ -1275,7 +1276,7 @@ shell of its at work."
 `romacs-agent--quiet') is a task idle its time by its row: loaded then,
 so the reaper sees it attached.  Nil for one to look at again later, and
 `never' for one no reaper stops (`romacs-agent-tools--reap-delay')."
-  (let* ((row (romacs-agent-store-row-session id))
+  (let* ((row (romacs-agent-index-session id))
          (delay (and row (romacs-agent-tools--reap-delay row))))
     (cond ((not delay) 'never)
           ((>= (- (float-time) (or (romacs-agent-last-time row) 0)) delay) t))))
@@ -2321,7 +2322,7 @@ nothing."
                       ((not (romacs-agent-cancelled at))))
             (push at found))
           (setq todo (append (mapcar #'romacs-agent-id (gethash id romacs-agent--children))
-                             (mapcar #'car (romacs-agent-store-unloaded-rows id))
+                             (mapcar #'car (romacs-agent-index-unloaded id))
                              todo)))))
     (nreverse found)))
 

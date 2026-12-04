@@ -243,6 +243,9 @@ pub(crate) struct Ask<'a> {
     pub(crate) ops: Option<&'a mut Vec<Op>>,
     /// Stop before this byte and answer the state there.
     pub(crate) until: Option<usize>,
+    /// Stop at the drawn glyph that reaches past this goal and answer the
+    /// state there: a Lisp query's goal (`romacs_layout_input::Goal`).
+    pub(crate) goal: Option<romacs_layout_input::Goal>,
     /// The walk starts above the window's start, which is its first byte:
     /// nothing is drawn until the row that starts there begins.
     pub(crate) starting: bool,
@@ -462,6 +465,7 @@ impl Walk<'_> {
     }
 
     /// The row from STANDING on: `Walked`.
+    // SMELL(long-function): one row of the frame-at-once loop, kept in its order; a question's goal stops it in place.
     #[allow(clippy::too_many_lines, reason = "one row of the frame-at-once loop, kept in its order")]
     #[expect(clippy::float_cmp, reason = "layout coordinates are whole pixels, compared as the frame-at-once loop compared them")]
     pub(crate) fn row(&mut self, from: &Standing, restart: &Restart, mut ask: Ask) -> Walked {
@@ -594,10 +598,15 @@ impl Walk<'_> {
                     inside: before_inside, cluster_rise: before_rise, composed: s.composed };
                 advance_px = self.shown_advance(&shown, slot, space, (x0, x0 + s.continued, x0)) + lead + trail;
             }
+            if drawing && ask.goal.is_some_and(|goal| match goal {
+                romacs_layout_input::Goal::Window(x) => s.x + advance_px > x.max(x0 + shift),
+                romacs_layout_input::Goal::Text(x) => s.x + advance_px > x0 + x,
+            }) { (s.at, s.x0) = (byte, x0); return Walked::At(s); }
             s.row_height = s.row_height.max(height);
             s.mixed |= own_mixed;
             let visible = drawing && seen(height) && s.x - shift < context.width;
             if truncate && s.x + advance_px > last_x + shift && !matches!(shown, Shown::Inside) {
+                if drawing && ask.goal.is_some() { (s.at, s.x0) = (byte, x0); return Walked::At(s); }
                 if visible && context.glyphs_mark && let Some(ops) = ask.ops.as_deref_mut() { ops.push(self.glyph(context.special, s.x)); }
                 (s.hidden, s.cut) = (true, s.x);
                 if at_point {

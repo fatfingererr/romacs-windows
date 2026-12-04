@@ -621,7 +621,7 @@ def check_indicators(args, output, report, env, process, state, keys, glyphs):
     setup = read_plist(state.read_text())
     if setup['selected'] != 'w.el':
         raise AssertionError(f'selected {setup}')
-    narrow = chr(0xFE005)
+    narrow = chr(0xF054E)
     wanted = [setup['time'], '[alpha]', '[Compiling]', narrow]
     fio.wait(lambda: all(w in bar() for w in wanted), args.timeout, f'bar holds {wanted}', process)
     time.sleep(.5)

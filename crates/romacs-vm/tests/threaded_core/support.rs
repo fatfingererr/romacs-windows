@@ -21,6 +21,7 @@ struct Inst {
     kernel: Handler,
     a: usize,
     b: usize,
+    c: u32,
     a8: u8,
     b8: u8,
     d8: u8,
@@ -58,6 +59,12 @@ const poll_resume: Handler = stub;
 fn fail(_: &mut Engine<'_>, _: &str) -> Value {
     Value::NIL
 }
+// The engine's cons reader, which `Hot::cons` calls.
+mod traversal {
+    pub(super) fn pair(vm: &super::Vm, _: super::Value) -> Option<(super::Value, super::Value)> {
+        vm.conses.first().copied()
+    }
+}
 
 /// A body as the core's entries take one: generic over its call's brand,
 /// its `Pc` of one kind.
@@ -69,9 +76,9 @@ where
 
 fn main() {
     use audited::*;
-    let _: [Handler; 20] = [
-        t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_car, t_cdr,
-        t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq, terminator,
+    let _: [Handler; 22] = [
+        t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
+        t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq, terminator,
     ];
     check(misuse::body);
     let _ = is_typed(stub);

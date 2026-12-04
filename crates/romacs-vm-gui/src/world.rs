@@ -132,8 +132,12 @@ pub fn open(store: PathBuf) -> Result<World, String> {
 
 /// The recipe of a live `--loadup` launch: the chain over this Lisp tree.
 fn recipe() -> Result<Vec<String>, String> {
-    let dir = startup::lisp_root(&startup::lisp_dir())?;
-    Ok(vec!["consumer romacs-vm-gui".to_owned(), "launch loadup live".into(), format!("lisp {}", dir.display())])
+    Ok(recipe_for(&startup::lisp_root(&startup::lisp_dir())?))
+}
+
+fn recipe_for(dir: &Path) -> Vec<String> {
+    vec!["consumer romacs-vm-gui".to_owned(), "launch loadup live".into(),
+         format!("lisp {}", dir.display()), startup::lisp_subdirs_recipe(dir)]
 }
 
 /// Where a launch keeps its worlds when no --world-store names a place:
@@ -412,6 +416,37 @@ mod tests {
         let store = world.store.clone().into_os_string();
         assert_eq!(args, ["--loadup", "--world-store", store.to_str().unwrap()]
             .map(std::ffi::OsString::from));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn deleting_or_restoring_a_lisp_subdir_changes_the_world_key() {
+        let scratch = std::env::temp_dir().join(format!("romacs-world-subdirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let store = scratch.join("store");
+        let lisp = scratch.join("lisp");
+        std::fs::create_dir_all(lisp.join("a/sub")).unwrap();
+        std::fs::create_dir_all(lisp.join("obsolete")).unwrap();
+
+        let gui_all = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;
+        let batch_all = World::new(store.clone(), crate::batch::recipe(&lisp)).unwrap().key;
+
+        std::fs::remove_dir_all(lisp.join("obsolete")).unwrap();
+        let gui_no_obs = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;
+        let batch_no_obs = World::new(store.clone(), crate::batch::recipe(&lisp)).unwrap().key;
+        assert_ne!(gui_no_obs, gui_all, "deleting lisp/obsolete must invalidate GUI world key");
+        assert_ne!(batch_no_obs, batch_all, "deleting lisp/obsolete must invalidate batch world key");
+
+        std::fs::remove_dir_all(lisp.join("a/sub")).unwrap();
+        let gui_no_nested = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;
+        assert_ne!(gui_no_nested, gui_no_obs, "deleting a nested subdir must invalidate world key");
+
+        std::fs::create_dir_all(lisp.join("a/sub")).unwrap();
+        std::fs::create_dir_all(lisp.join("obsolete")).unwrap();
+        let gui_restored = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;
+        let batch_restored = World::new(store.clone(), crate::batch::recipe(&lisp)).unwrap().key;
+        assert_eq!(gui_restored, gui_all, "restoring subdirs must restore GUI world key");
+        assert_eq!(batch_restored, batch_all, "restoring subdirs must restore batch world key");
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

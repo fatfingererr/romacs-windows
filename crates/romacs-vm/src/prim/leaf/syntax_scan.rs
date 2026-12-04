@@ -143,16 +143,30 @@ impl<'a> View<'a> {
         let (mut base, mut bytes) = self.window.get();
         if !(end > base && end <= base + bytes.len()) {
             let (chunk, start) = t.chunk_before(end);
+            if chunk.is_empty() {
+                return t.char_start_before(end);
+            }
             (base, bytes) = (start, chunk);
             self.window.set((base, bytes));
         }
         crate::text::char_start_in(bytes, base, end)
     }
+    /// The bytes from BYTE to the end of its chunk in a unibyte buffer.
+    #[inline]
+    fn ahead_unibyte(&self, b: &'a crate::bytes::ByteBuffer, byte: usize) -> &'a [u8] {
+        let (base, bytes) = self.window.get();
+        if byte >= base && byte < base + bytes.len() {
+            return &bytes[byte - base..];
+        }
+        let bytes = b.chunk_from(byte);
+        self.window.set((byte, bytes));
+        bytes
+    }
     #[inline]
     fn len(&self) -> usize {
         match self.body {
             Body::Multibyte(t, _) => t.len_bytes(),
-            Body::Unibyte(b) => b.bytes.len(),
+            Body::Unibyte(b) => b.len_bytes(),
         }
     }
     /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
@@ -195,17 +209,18 @@ impl scan::Text for View<'_> {
         match self.body {
             Body::Multibyte(t, _) => {
                 let bytes = self.ahead(t, at.byte);
-                let Some(&lead) = bytes.first() else { return 0 };
-                if lead < 0x80 { return u32::from(lead); }
+                if let Some(&lead) = bytes.first()
+                    && lead < 0x80
+                {
+                    return u32::from(lead);
+                }
                 let (byte, code) = self.last.get();
                 if byte == at.byte { return code; }
-                let width = utf8_width(lead).min(bytes.len());
-                let code = std::str::from_utf8(&bytes[..width]).ok().and_then(|s| s.chars().next())
-                    .map_or(0, |c| t.code_at(at.byte, c));
+                let code = t.store_text().code_at(at.byte).unwrap_or(0);
                 self.last.set((at.byte, code));
                 code
             }
-            Body::Unibyte(b) => b.bytes.get(at.byte).map_or(0, |&byte| {
+            Body::Unibyte(b) => self.ahead_unibyte(b, at.byte).first().map_or(0, |&byte| {
                 if byte < 128 { u32::from(byte) } else { u32::from(byte) + crate::lstring::BYTE8_OFFSET }
             }),
         }
@@ -215,7 +230,11 @@ impl scan::Text for View<'_> {
         let width = match self.body {
             // A placeholder's UTF-8 width is its raw byte's internal width.
             Body::Multibyte(..) if at.byte >= self.len() => 1,
-            Body::Multibyte(t, _) => self.ahead(t, at.byte).first().map_or(1, |&lead| utf8_width(lead)),
+            Body::Multibyte(t, _) => match self.ahead(t, at.byte).first() {
+                Some(&lead) if lead < 0x80 => 1,
+                Some(&lead) => utf8_width(lead),
+                None => t.char_width_at(at.byte).max(1),
+            },
             Body::Unibyte(_) => 1,
         };
         Pos { char: at.char + 1, byte: at.byte + width }
@@ -239,7 +258,7 @@ impl scan::Text for View<'_> {
                 Pos { char: c, byte }
             }
             Body::Unibyte(b) => {
-                let c = charpos.clamp(1, b.bytes.len() as i64 + 1);
+                let c = charpos.clamp(1, b.len_bytes() as i64 + 1);
                 Pos { char: c, byte: c as usize - 1 }
             }
         }
@@ -680,23 +699,21 @@ impl Leaf<'_> {
     }
     /// The buffer's (BEGV, ZV, point) as engine positions.
     fn syntax_bounds(&self, index: usize) -> std::result::Result<(Pos, Pos, Pos), Fault> {
-        match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                // The text's own ends are known without a search for them,
-                // which would also displace the one position it remembers.
-                let at = |byte: ByteOffset| -> std::result::Result<Pos, Fault> {
-                    let before = if byte.0 == 0 { 0 } else if byte.0 == b.len_bytes() { b.len_chars() } else { b.char_of_byte(byte).map_err(Fault::Error)?.0 };
-                    Ok(Pos { char: before as i64 + 1, byte: byte.0 })
-                };
-                let range = b.accessible();
-                Ok((at(range.start)?, at(range.end)?, at(b.point)?))
-            }
-            data::Object::ByteBuffer(b) => {
-                let at = |byte: ByteOffset| Pos { char: byte.0 as i64 + 1, byte: byte.0 };
-                Ok((at(b.restriction.start), at(b.restriction.end), at(b.point)))
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        // The text's own ends are known without a search for them,
+        // which would also displace the one position it remembers.
+        let at = |byte: ByteOffset| -> std::result::Result<Pos, Fault> {
+            let before = if byte.0 == 0 {
+                0
+            } else if byte.0 == text.len_bytes() {
+                text.len_chars()
+            } else {
+                text.char_of_byte(byte).map_err(Fault::Error)?.0
+            };
+            Ok(Pos { char: before as i64 + 1, byte: byte.0 })
+        };
+        let range = text.accessible();
+        Ok((at(range.start)?, at(range.end)?, at(text.point())?))
     }
     fn state_at(&self, index: usize) -> &crate::bytes::BufferState {
         match &self.vm.objects[index] {
@@ -719,11 +736,12 @@ impl Leaf<'_> {
     }
     pub(crate) fn syntax_set_point(&mut self, charpos: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.point = b.byte_of_char(CharOffset(charpos as usize - 1)).map_err(Fault::Error)?,
-            data::Object::ByteBuffer(b) => b.point = ByteOffset(charpos as usize - 1),
-            _ => unreachable!("buffer_index validates"),
-        }
+        let at = self
+            .vm
+            .text_at(index)
+            .and_then(|text| text.byte_of_char(CharOffset(charpos as usize - 1)))
+            .map_err(Fault::Error)?;
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
     }
     /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
@@ -953,10 +971,10 @@ impl Leaf<'_> {
     }
 
     fn finish_syntax_scan(&mut self, index: usize, result: Result_) -> std::result::Result<Outcome, Fault> {
-        let set_point = |leaf: &mut Self, at: Pos| match leaf.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.point = ByteOffset(at.byte),
-            data::Object::ByteBuffer(b) => b.point = ByteOffset(at.byte),
-            _ => unreachable!("buffer_index validates"),
+        let set_point = |leaf: &mut Self, at: Pos| {
+            if let Ok(mut text) = leaf.vm.text_at_mut(index) {
+                text.set_point(ByteOffset(at.byte));
+            }
         };
         Ok(Outcome::Done(match result {
             Result_::Comment(at, found) => {

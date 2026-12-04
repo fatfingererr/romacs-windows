@@ -17,28 +17,19 @@ impl Leaf<'_> {
     /// positions.
     pub fn point_positions(&mut self) -> std::result::Result<[i64; 3], Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match &self.vm.objects[index] {
-            data::Object::Buffer(t) => {
-                let accessible = t.accessible();
-                let at = |b: ByteOffset| t.char_of_byte(b).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                Ok([at(t.point)?, at(accessible.start)?, at(accessible.end)?])
-            }
-            data::Object::ByteBuffer(b) => {
-                let r = &b.restriction;
-                Ok([b.point.0 as i64 + 1, r.start.0 as i64 + 1, r.end.0 as i64 + 1])
-            }
-            _ => Err(Fault::Error("buffer required".into())),
-        }
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
+        Ok([text.pt().map_err(Fault::Error)?, begv, zv])
     }
 
     /// Fbuffer_size of BUFFER, nil for the current one.
     pub fn buffer_size_of(&mut self, buffer: Value) -> Out {
         let buffer = self.decode_buffer(buffer)?;
-        let size = match self.vm.object_if(buffer) {
-            Some(data::Object::Buffer(t)) => t.len_chars(),
-            Some(data::Object::ByteBuffer(b)) => b.bytes.len(),
-            _ => return Err(Fault::Wrong("bufferp", buffer)),
-        };
+        let size = self
+            .vm
+            .text(buffer)
+            .map_err(|_| Fault::Wrong("bufferp", buffer))?
+            .len_chars();
         Value::integer(size as i64).map_err(Fault::Error)
     }
 
@@ -62,17 +53,10 @@ impl Leaf<'_> {
     pub fn goto_position(&mut self, position: Value) -> Out {
         let c = self.integer_or_marker(position)?.saturating_sub(1).max(0);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(t) => {
-                let accessible = t.accessible();
-                let c = (c as usize).min(t.len_chars());
-                t.point = t.byte_of_char(CharOffset(c)).map_err(Fault::Error)?.clamp(accessible.start, accessible.end);
-            }
-            data::Object::ByteBuffer(b) => {
-                b.point = ByteOffset(c as usize).clamp(b.restriction.start, b.restriction.end);
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        }
+        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let c = (c as usize).min(text.read().len_chars());
+        let at = text.read().byte_of_char(CharOffset(c)).map_err(Fault::Error)?;
+        text.set_point_clipped(at);
         Ok(position)
     }
 
@@ -86,7 +70,7 @@ impl Leaf<'_> {
                 let gone = || Fault::Error("Marker does not point anywhere".into());
                 let anchor = marker.anchor.ok_or_else(gone)?;
                 let owner = self.vm.marker_anchors(marker.buffer).map_err(|_| gone())?;
-                Some(owner.resolve(anchor).ok_or_else(gone)? as usize)
+                Some(owner.resolve(anchor).ok_or_else(gone)?)
             }
             _ => None,
         };
@@ -99,31 +83,18 @@ impl Leaf<'_> {
         } else {
             return Err(Fault::Wrong("integer-or-marker-p", position));
         };
-        let character = match &self.vm.objects[index] {
-            data::Object::Buffer(t) => {
-                let at = match scalar {
-                    Some(c) if c < 1 || (c - 1) as usize > t.len_chars() => return Ok(Value::NIL),
-                    Some(c) => t.byte_of_char(CharOffset((c - 1) as usize)).map_err(Fault::Error)?,
-                    None => ByteOffset(marker_byte.unwrap_or(t.point.0)),
-                };
-                if !t.accessible().contains(&at) {
-                    return Ok(Value::NIL);
-                }
-                t.character_at(at).map_err(Fault::Error)?
-            }
-            data::Object::ByteBuffer(b) => {
-                let at = match scalar {
-                    Some(c) if c < 1 => return Ok(Value::NIL),
-                    Some(c) => (c - 1) as usize,
-                    None => marker_byte.unwrap_or(b.point.0),
-                };
-                if !(b.restriction.start.0..b.restriction.end.0).contains(&at) {
-                    return Ok(Value::NIL);
-                }
-                Some(i64::from(b.bytes[at]))
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let at = match scalar {
+            Some(c) if c < 1 || (c - 1) as usize > text.len_chars() => return Ok(Value::NIL),
+            Some(c) => text
+                .byte_of_char(CharOffset((c - 1) as usize))
+                .map_err(Fault::Error)?,
+            None => ByteOffset(marker_byte.unwrap_or(text.point().0)),
         };
+        if !text.accessible().contains(&at) {
+            return Ok(Value::NIL);
+        }
+        let character = text.char_at(at).map_err(Fault::Error)?;
         Ok(character.map_or(Value::NIL, |c| Value::integer(c).expect("a character is a fixnum")))
     }
 }

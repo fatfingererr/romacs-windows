@@ -112,9 +112,18 @@ pub struct BrowserStatus {
     /// The CEF directory the helper runs from, and its version.
     pub cef_dir: Option<String>,
     pub cef_version: Option<String>,
-    /// Something the user should know of a running helper (a temporary
-    /// profile in place of a locked one).
+    /// Something the user should know of a running helper: a temporary
+    /// profile in place of a locked one.
     pub note: Option<String>,
+    /// Why a window's helper runs headless, its pages painting nothing
+    /// the window shows; None when it paints for the window, and in a
+    /// session with no display.
+    pub headless: Option<String>,
+    /// The paints copied and delivered into bound page surfaces, and those
+    /// dropped (unbound, no GPU, stale binding, or import error), since the
+    /// session started.
+    pub paints: u64,
+    pub paints_dropped: u64,
     /// Why the last start failed, as plain text.
     pub error: Option<String>,
 }
@@ -125,6 +134,52 @@ pub struct BrowserStatus {
 pub struct BrowserTicket {
     pub id: u64,
     pub ready: OwnedFd,
+}
+
+/// One press of a key on a page: its Windows key code (Chromium's
+/// `VKEY_*`, 0 for a key with none), its modifiers (Emacs's Meta is Alt),
+/// the text it types (empty for none), and any Chromium editing commands
+/// the press runs (empty for a plain key).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserKey {
+    pub code: u16,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub text: String,
+    pub commands: Vec<String>,
+}
+
+/// A mouse button: Emacs's 1, 2 and 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserButton {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What the pointer did on a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPointer {
+    Move,
+    /// BUTTON went down, the CLICKS-th time in a row.
+    Down { button: BrowserButton, clicks: u8 },
+    Up { button: BrowserButton, clicks: u8 },
+    /// The wheel turned DX, DY CSS pixels, positive DY scrolling up.
+    Wheel { dx: i32, dy: i32 },
+    Leave,
+}
+
+/// The pointer's ACTION at (X, Y) of a page's view, in CSS pixels, with
+/// its modifiers (Emacs's Meta is Alt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserMouse {
+    pub action: BrowserPointer,
+    pub x: i32,
+    pub y: i32,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
 }
 
 /// The embedder's browser. Its pages are its own; the VM holds ids.
@@ -140,6 +195,12 @@ pub trait BrowserHost {
     fn resize(&mut self, page: u64, width: u32, height: u32, scale: f32) -> Result<(), String>;
     fn set_hidden(&mut self, page: u64, hidden: bool) -> Result<(), String>;
     fn focus(&mut self, page: u64, focused: bool) -> Result<(), String>;
+    /// Press KEY on PAGE: down, its text, up.
+    fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String>;
+    /// Type TEXT into PAGE's focused element at once.
+    fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+    /// Do the pointer's MOUSE on PAGE.
+    fn mouse(&mut self, page: u64, mouse: &BrowserMouse) -> Result<(), String>;
     /// Close PAGE: a `Closed` event follows, and the page leaves. A dead
     /// page stays, with its last state, until it is closed.
     fn close(&mut self, page: u64) -> Result<(), String>;
@@ -161,6 +222,9 @@ pub trait BrowserHost {
     /// The queued events, drained: a page's changes of state as one.
     fn take_events(&mut self) -> Vec<BrowserEvent>;
     fn status(&mut self) -> BrowserStatus;
+    /// The directory holding the first CEF runtime among DIRS, found as a
+    /// start finds it; no helper starts.
+    fn cef_runtime(&mut self, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf>;
     /// End the helper: every page is dead, and the next open starts another.
     fn shutdown(&mut self);
     /// The flag the host sets while events are queued, read without it.

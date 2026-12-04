@@ -254,7 +254,6 @@
 (load "minibuffer") ; Needs cl-generic, seq (and define-minor-mode).
 (load "frame")
 (load "startup")
-(load "term/tty-colors")
 (load "font-core")
 (load "emacs-lisp/syntax")
 (load "font-lock")
@@ -288,7 +287,6 @@
 ;; Romacs: the list tabulated-list-mode derives from (ledger/divergences/LISP-TABULATED-LIST.md).
 (load "ui/romacs-list")
 (load "emacs-lisp/tabulated-list")
-(load "buff-menu")
 
 (if (fboundp 'x-create-frame)
     (progn
@@ -310,52 +308,6 @@
       (load "term/common-win")
       (load "term/x-win")))
 
-(if (featurep 'haiku)
-    (progn
-      (load "term/common-win")
-      (load "term/haiku-win")))
-
-(if (featurep 'android)
-    (progn
-      (load "ls-lisp")
-      (load "touch-screen")
-      (load "term/common-win")
-      (load "term/android-win")))
-
-(if (or (eq system-type 'windows-nt)
-        (featurep 'w32))
-    (progn
-      (load "term/common-win")
-      (load "w32-vars")
-      (load "term/w32-win")
-      (load "disp-table")
-      (when (eq system-type 'windows-nt)
-        (load "term/w32-nt")
-        (load "w32-fns")
-        (load "ls-lisp")
-        (load "dos-w32"))
-      (load "touch-screen")))
-(if (eq system-type 'ms-dos)
-    (progn
-      (load "dos-w32")
-      (load "dos-fns")
-      (load "dos-vars")
-      ;; Don't load term/common-win: it isn't appropriate for the `pc'
-      ;; ``window system'', which generally behaves like a terminal.
-      (load "term/internal")
-      (load "term/pc-win")
-      (load "ls-lisp")
-      (load "disp-table"))) ; needed to setup ibm-pc char set, see internal.el
-(if (featurep 'ns)
-    (progn
-      (load "term/common-win")
-      ;; Don't load ucs-normalize.el unless uni-*.el files were
-      ;; already produced, because it needs uni-*.el files that might
-      ;; not be built early enough during bootstrap.
-      (when (featurep 'charprop)
-        (load "international/mule-util")
-        (load "international/ucs-normalize")
-        (load "term/ns-win"))))
 (if (featurep 'pgtk)
     (progn
       (load "pgtk-dnd")
