@@ -52,14 +52,14 @@ def release(root, damaged=False):
     return root
 
 
-def cef_archive(root, layout='split', name='cef_mock.tar.gz'):
+def cef_archive(root, layout='split', name='cef_mock.tar.gz', payload=b'fake-libcef', mode='w:gz'):
     """Build a mock CEF tarball (split or flat) and return (path, sha256)."""
-    stage = root / f'cef-src-{layout}'
+    stage = root / f'cef-src-{name}'
     if layout == 'split':
         top = stage / 'cef_binary_158.0.7_linux64_minimal'
         (top / 'Release').mkdir(parents=True)
         (top / 'Resources').mkdir(parents=True)
-        (top / 'Release/libcef.so').write_bytes(b'fake-libcef')
+        (top / 'Release/libcef.so').write_bytes(payload)
         (top / 'Resources/icudtl.dat').write_bytes(b'fake-icu')
         (top / 'LICENSE.txt').write_text('BSD-3-Clause\n')
         (top / 'CMakeLists.txt').write_text('# excluded from split runtime\n')
@@ -67,11 +67,11 @@ def cef_archive(root, layout='split', name='cef_mock.tar.gz'):
     else:
         top = stage / 'cef-flat'
         top.mkdir(parents=True)
-        (top / 'libcef.so').write_bytes(b'fake-libcef')
+        (top / 'libcef.so').write_bytes(payload)
         (top / 'icudtl.dat').write_bytes(b'fake-icu')
         add_target, arcname = top, top.name
     archive = root / name
-    with tarfile.open(archive, 'w:gz') as tar:
+    with tarfile.open(archive, mode) as tar:
         tar.add(add_target, arcname=arcname)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     return archive, digest
@@ -763,6 +763,155 @@ class InstallTests(unittest.TestCase):
         run = self.run_script('--uninstall', env_extra={'XDG_DATA_HOME': str(manual)})
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue((manual_cef / 'libcef.so').is_file())
+
+    def test_managed_cef_upgrades_when_sha256_changes_and_skips_when_current(self):
+        v1_tar, v1_sha = cef_archive(self.root, layout='split', name='cef-v1.tar.gz', payload=b'cef-v1')
+        v2_tar, v2_sha = cef_archive(self.root, layout='split', name='cef-v2.tar.gz', payload=b'cef-v2')
+        xdg = self.root / 'xdg-upgrade'
+        cef = xdg / 'romacs/cef'
+
+        # Initial install writes target SHA-256 into the marker.
+        run = self.run_script('--with-cef', env_extra=self.cef_env(xdg, v1_tar, v1_sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v1')
+        self.assertEqual((cef / '.romacs-installer-managed').read_text().strip(), v1_sha)
+
+        # Matching SHA-256 skips re-download even with --with-cef.
+        run_same = self.run_script(
+            '--with-cef',
+            env_extra=self.cef_env(xdg, self.root / 'nonexistent.tar.gz', v1_sha),
+        )
+        self.assertEqual(run_same.returncode, 0, run_same.stderr)
+        self.assertIn(f'CEF runtime found at {cef}'.encode(), run_same.stdout)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v1')
+
+        # Non-interactive without --with-cef/--yes keeps existing and notes --with-cef.
+        run_nonint = self.run_script(
+            env_extra=self.cef_env(xdg, self.root / 'nonexistent.tar.gz', v2_sha),
+        )
+        self.assertEqual(run_nonint.returncode, 0, run_nonint.stderr)
+        self.assertIn(b'pass --with-cef to update', run_nonint.stdout)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v1')
+
+        # --no-cef skips update even when newer SHA-256 is available.
+        run_skip = self.run_script(
+            '--no-cef',
+            env_extra=self.cef_env(xdg, self.root / 'nonexistent.tar.gz', v2_sha),
+        )
+        self.assertEqual(run_skip.returncode, 0, run_skip.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v1')
+
+        # Interactive prompt defaults to yes and respects 'n'.
+        tty_no = self.root / 'up-tty-no'
+        tty_no.write_text('n\n')
+        run_decline = self.run_script(
+            env_extra=self.cef_env(xdg, self.root / 'nonexistent.tar.gz', v2_sha, ROMACS_TTY=str(tty_no)),
+        )
+        self.assertEqual(run_decline.returncode, 0, run_decline.stderr)
+        self.assertIn(f'Update CEF runtime at {cef}? [Y/n]'.encode(), run_decline.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v1')
+
+        tty_yes = self.root / 'up-tty-yes'
+        tty_yes.write_text('\n')
+        run_accept = self.run_script(
+            env_extra=self.cef_env(xdg, v2_tar, v2_sha, ROMACS_TTY=str(tty_yes)),
+        )
+        self.assertEqual(run_accept.returncode, 0, run_accept.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v2')
+        self.assertEqual((cef / '.romacs-installer-managed').read_text().strip(), v2_sha)
+        self.assertEqual(self.cef_leftovers(xdg / 'romacs'), [])
+
+        # --with-cef atomically upgrades to v1 and updates the marker.
+        run_up = self.run_script('--with-cef', env_extra=self.cef_env(xdg, v1_tar, v1_sha))
+        self.assertEqual(run_up.returncode, 0, run_up.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v1')
+        self.assertEqual((cef / '.romacs-installer-managed').read_text().strip(), v1_sha)
+        self.assertEqual(self.cef_leftovers(xdg / 'romacs'), [])
+
+        # Empty marker from an earlier installer release upgrades cleanly too.
+        (cef / '.romacs-installer-managed').write_text('')
+        run_legacy = self.run_script('--with-cef', env_extra=self.cef_env(xdg, v2_tar, v2_sha))
+        self.assertEqual(run_legacy.returncode, 0, run_legacy.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v2')
+        self.assertEqual((cef / '.romacs-installer-managed').read_text().strip(), v2_sha)
+
+        # Failed upgrade keeps the existing managed runtime untouched.
+        run_bad = self.run_script('--with-cef', env_extra=self.cef_env(xdg, v1_tar, '0' * 64))
+        self.assertEqual(run_bad.returncode, 0, run_bad.stderr)
+        self.assertIn(b'CEF was not updated; keeping existing runtime', run_bad.stderr)
+        self.assertEqual((cef / 'Release/libcef.so').read_bytes(), b'cef-v2')
+        self.assertEqual((cef / '.romacs-installer-managed').read_text().strip(), v2_sha)
+
+    def test_hand_installed_cef_is_never_updated(self):
+        v2_tar, v2_sha = cef_archive(self.root, layout='split', name='cef-hand.tar.gz', payload=b'cef-v2')
+        xdg = self.root / 'xdg-hand'
+        cef = xdg / 'romacs/cef'
+        cef.mkdir(parents=True)
+        (cef / 'libcef.so').write_bytes(b'mine')
+        (cef / 'icudtl.dat').write_bytes(b'icu')
+        run = self.run_script('--with-cef', env_extra=self.cef_env(xdg, v2_tar, v2_sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((cef / 'libcef.so').read_bytes(), b'mine')
+        self.assertFalse((cef / '.romacs-installer-managed').exists())
+
+    def test_missing_bzip2_offers_install_and_unpacks_bz2(self):
+        real_bzip2 = subprocess.run(['sh', '-c', 'command -v bzip2'], capture_output=True, text=True).stdout.strip()
+        if not real_bzip2:
+            self.skipTest('host has no bzip2')
+        bz2_tar, bz2_sha = cef_archive(self.root, layout='split', name='cef-bz2.tar.bz2', mode='w:bz2')
+        # Build a PATH without bzip2 by mirroring every PATH dir that holds bzip2.
+        path_parts = []
+        for idx, entry in enumerate(os.environ['PATH'].split(os.pathsep)):
+            d = Path(entry)
+            if d.is_dir() and (d / 'bzip2').exists():
+                mirror = self.root / f'no-bzip2-{idx}'
+                mirror.mkdir()
+                for item in d.iterdir():
+                    if item.name != 'bzip2':
+                        try:
+                            (mirror / item.name).symlink_to(item)
+                        except OSError:
+                            pass
+                path_parts.append(str(mirror))
+            else:
+                path_parts.append(entry)
+        stubs = self.root / 'bz2-stubs'
+        stubs.mkdir()
+        sudo_log = self.root / 'bz2-sudo-calls'
+        (stubs / 'sudo').write_text(
+            f'#!/bin/sh\n'
+            f'printf "%s\\n" "$*" >>"{sudo_log}"\n'
+            f'case "$*" in *bzip2*) ln -sf "{real_bzip2}" "{stubs}/bzip2" ;; esac\n'
+        )
+        (stubs / 'sudo').chmod(0o755)
+        no_bzip2_path = os.pathsep.join([str(stubs), *path_parts])
+
+        # Declining bzip2 install warns with the apt command and leaves Romacs installed.
+        tty_no = self.root / 'bz2-tty-no'
+        tty_no.write_text('n\n')
+        xdg_no = self.root / 'xdg-bz2-no'
+        run_no = self.run_script(
+            '--with-cef',
+            path=no_bzip2_path,
+            env_extra=self.cef_env(xdg_no, bz2_tar, bz2_sha, ROMACS_TTY=str(tty_no)),
+        )
+        self.assertEqual(run_no.returncode, 0, run_no.stderr)
+        self.assertIn(b'sudo apt-get update && sudo apt-get install -y bzip2', run_no.stderr)
+        self.assertFalse((xdg_no / 'romacs/cef').exists())
+
+        # Accepting installs bzip2 via sudo and unpacks the .tar.bz2 CEF archive.
+        tty_yes = self.root / 'bz2-tty-yes'
+        tty_yes.write_text('y\n')
+        xdg_yes = self.root / 'xdg-bz2-yes'
+        run_yes = self.run_script(
+            '--with-cef',
+            path=no_bzip2_path,
+            env_extra=self.cef_env(xdg_yes, bz2_tar, bz2_sha, ROMACS_TTY=str(tty_yes)),
+        )
+        self.assertEqual(run_yes.returncode, 0, run_yes.stderr)
+        self.assertTrue((xdg_yes / 'romacs/cef/Release/libcef.so').is_file())
+        calls = sudo_log.read_text().splitlines()
+        self.assertEqual(calls, ['apt-get update', 'apt-get install -y bzip2'])
 
 
 if __name__ == '__main__':
