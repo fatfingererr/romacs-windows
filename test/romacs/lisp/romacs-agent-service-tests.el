@@ -536,13 +536,15 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   (romacs-agent-rpc-make nil (romacs-agent-service--peer-make :hello t)))
 
 (defun romacs-agent-service-tests--write-manifest (id &optional parent)
-  "Write a minimal manifest for session ID under the test state root."
+  "Write minimal ring manifest and status for session ID under the test state root."
   (let* ((dir (expand-file-name id (romacs-agent--state-root)))
-         (obj (romacs-mcp--object "id" id "harness" "claude" "seenSeq" 1)))
+         (obj (romacs-mcp--object "id" id "harness" "claude" "seenSeq" 1))
+         (status (romacs-mcp--object "state" "idle" "harness" "claude" "seq" 1 "doneSeq" 1)))
     (when parent
       (puthash "options" (romacs-mcp--object "parent" parent) obj))
     (make-directory dir t)
-    (romacs-agent--write-json (expand-file-name "manifest.json" dir) obj)))
+    (romacs-agent--write-json (expand-file-name "manifest.json" dir) obj)
+    (romacs-agent--write-json (expand-file-name "status.json" dir) status)))
 
 (ert-deftest romacs-agent-service-lock-first-watch ()
   ;; An error reading rows on first watch refuses the watch without marking
