@@ -58,7 +58,7 @@ loaded and `stored' a row alone."
        (dolist (session (list lead worker other))
          (puthash (romacs-agent-id session) session romacs-agent--sessions)
          (romacs-agent--index session))
-       (should (romacs-agent-store--put stored nil))
+       (romacs-agent-test-write-row stored)
        (cl-letf (((symbol-function 'romacs-agent--note) #'ignore)
                  ((symbol-function 'romacs-agent--manifest-put) #'ignore)
                  ((symbol-function 'romacs-agent--keep-soon) #'ignore))
@@ -253,8 +253,9 @@ of all, equal those made anew; each is kept again for the next change."
 (ert-deftest romacs-agent-summary-cache-follows-rows-and-loads ()
   (romacs-agent-summary-cache-tests--with
     (let ((id (romacs-agent-id stored)))
-      ;; Its row written by any process: what its summary is made from.
-      (sqlite-execute (romacs-agent-store--open) "update sessions set title = 'From elsewhere' where id = ?" (list id))
+      ;; Its manifest written by any process: what its summary is made from.
+      (setf (romacs-agent-title stored) "From elsewhere")
+      (romacs-agent-test-write-row stored)
       (romacs-agent-summary-cache-tests--same)
       (should (equal (romacs-agent-summary-title (romacs-agent-summary id)) "From elsewhere"))
       (romacs-agent--write-json

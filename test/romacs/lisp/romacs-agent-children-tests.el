@@ -178,7 +178,7 @@
       (unwind-protect
           (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
                     ((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent)))
-                    ((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore)
+                    ((symbol-function 'romacs-agent-index-unloaded) #'ignore)
                     ((symbol-function 'romacs-agent-stop) (lambda (s &rest _) (push s stopped))))
             (romacs-agent-tools--cancel (romacs-mcp--object "taskId" (romacs-agent-id coordinator)))
             (should (romacs-agent-cancelled coordinator))
@@ -188,7 +188,7 @@
             (let ((late (romacs-agent--make :id "llllllll-0000-4000-8000-000000000000" :harness 'claude :state 'running
                                             :dir (car dirs) :options '(:parent "gone-coordinator"))))
               (puthash (romacs-agent-id late) late romacs-agent--sessions)
-              (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows)
+              (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
                          (lambda (id) (and (equal id (romacs-agent-id coordinator)) '(("gone-coordinator")))))
                         ((symbol-function 'romacs-agent-loaded)
                          (lambda (id) (and (not (equal id "gone-coordinator")) (gethash id romacs-agent--sessions)))))

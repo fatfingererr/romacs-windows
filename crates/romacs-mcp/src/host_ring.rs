@@ -95,11 +95,14 @@ fn log_line_uuid(line: &[u8]) -> Option<String> {
 pub struct RingStore {
     dir: PathBuf,
     log_path: Option<PathBuf>,
+    harness: String,
+    host_run: String,
     verified_log_offset: u64,
     seen_uuids: HashMap<String, u64>,
     state: HostState,
     seq: u64,
     seq_reserved: u64,
+    last_turn_seq: Option<u64>,
     done_seq: u64,
     failed: Option<String>,
     exit_code: Option<i32>,
@@ -116,17 +119,26 @@ pub struct RingRecord<'a> {
 }
 
 impl RingStore {
-    pub fn open(dir: &Path, log_path: Option<PathBuf>, seq_floor: u64) -> Result<Self, String> {
+    pub fn open(
+        dir: &Path,
+        log_path: Option<PathBuf>,
+        seq_floor: u64,
+        harness: String,
+        host_run: String,
+    ) -> Result<Self, String> {
         let base = initial_seq(dir, seq_floor);
         let verified_log_offset = log_size(log_path.as_deref());
         let store = Self {
             dir: dir.to_path_buf(),
             log_path,
+            harness,
+            host_run,
             verified_log_offset,
             seen_uuids: HashMap::new(),
             state: HostState::Starting,
             seq: base,
             seq_reserved: base.saturating_add(SEQ_RESERVE),
+            last_turn_seq: None,
             done_seq: 0,
             failed: None,
             exit_code: None,
@@ -316,7 +328,7 @@ impl RingStore {
             }
             if self.active_turn().is_none() && is_input_turn_start(&payload) {
                 let uuid = payload.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned);
-                self.begin_turn(uuid);
+                self.begin_turn(rec.seq, uuid);
                 dirty = true;
             }
         }
@@ -349,7 +361,7 @@ impl RingStore {
             return true;
         }
         if method == Some("turn/started") && self.active_turn().is_none() {
-            self.begin_turn(None);
+            self.begin_turn(rec.seq, None);
             dirty = true;
         }
         if let Some(id) = ask_id(kind, payload) {
@@ -397,7 +409,8 @@ impl RingStore {
         true
     }
 
-    fn begin_turn(&mut self, start_uuid: Option<String>) {
+    fn begin_turn(&mut self, seq: u64, start_uuid: Option<String>) {
+        self.last_turn_seq = Some(seq);
         self.turns.push_back(RingTurn::new(start_uuid));
         self.sync_log_evidence();
         self.prune_evidenced_turns();
@@ -518,10 +531,12 @@ impl RingStore {
 
     fn write_status(&self) -> Result<(), String> {
         let status = json!({
+            "harness": self.harness,
+            "hostRun": self.host_run,
             "state": self.state.as_str(),
             "seq": self.seq,
             "seqReserved": self.seq_reserved,
-            "turnSeq": self.active_turn_seq(),
+            "turnSeq": self.last_turn_seq,
             "doneSeq": self.done_seq,
             "attention": self.asks.len(),
             "asksBytes": self.asks_bytes(),
@@ -712,7 +727,7 @@ mod tests {
         let log = dir.join("claude.jsonl");
         append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
         let initial_end = log_size(Some(&log));
-        let mut store = RingStore::open(&dir, Some(log.clone()), 0).unwrap();
+        let mut store = RingStore::open(&dir, Some(log.clone()), 0, "claude".into(), "run-1".into()).unwrap();
 
         keep_one(&mut store, 1, "note", &json!({"type": "run", "harness": "claude"}));
         keep_one(&mut store, 2, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1"}));
@@ -791,7 +806,7 @@ mod tests {
         let log = dir.join("claude.jsonl");
         append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
         let prior_end = log_size(Some(&log));
-        let mut store = RingStore::open(&dir, Some(log.clone()), 0).unwrap();
+        let mut store = RingStore::open(&dir, Some(log.clone()), 0, "claude".into(), "run-1".into()).unwrap();
 
         // Keep several large unevidenced turns: none are dropped without exact log evidence.
         for i in 1u64..=4 {
@@ -814,7 +829,7 @@ mod tests {
         let log = dir.join("claude.jsonl");
         append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
         let prior_end = log_size(Some(&log));
-        let mut store = RingStore::open(&dir, Some(log.clone()), 0).unwrap();
+        let mut store = RingStore::open(&dir, Some(log.clone()), 0, "claude".into(), "run-1".into()).unwrap();
 
         // Turn 1: earlier assistant block, then new message_start + streamed text interrupted before its uuid.
         keep_one(&mut store, 1, "in", &json!({"type": "user", "uuid": "u-1"}));
@@ -848,12 +863,12 @@ mod tests {
     #[test]
     fn seq_reserved_advances_and_prevents_reuse_across_runs() {
         let dir = temp_dir("seq-reserve");
-        let mut store = RingStore::open(&dir, None, 0).unwrap();
+        let mut store = RingStore::open(&dir, None, 0, "claude".into(), "run-1".into()).unwrap();
         assert_eq!(store.last_numbered(), 0);
         keep_one(&mut store, 5, "out", &json!({"type": "assistant"}));
         drop(store);
 
-        let mut next = RingStore::open(&dir, None, 0).unwrap();
+        let mut next = RingStore::open(&dir, None, 0, "claude".into(), "run-2".into()).unwrap();
         assert_eq!(next.last_numbered(), SEQ_RESERVE);
         keep_one(&mut next, SEQ_RESERVE * 2, "out", &json!({"type": "assistant"}));
         let status: Json = serde_json::from_str(&std::fs::read_to_string(dir.join("status.json")).unwrap()).unwrap();
@@ -866,7 +881,7 @@ mod tests {
         let dir = temp_dir("reconnect");
         let log = dir.join("claude.jsonl");
         append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
-        let mut store = RingStore::open(&dir, Some(log), 100).unwrap();
+        let mut store = RingStore::open(&dir, Some(log), 100, "claude".into(), "run-1".into()).unwrap();
         keep_one(&mut store, 101, "in", &json!({"type": "user", "uuid": "u-1"}));
         keep_one(&mut store, 102, "out", &json!({"type": "assistant", "uuid": "a-1"}));
         keep_one(&mut store, 103, "out", &json!({"type": "result", "subtype": "success"}));
@@ -879,7 +894,7 @@ mod tests {
     #[test]
     fn codex_and_agy_turn_boundaries_update_state() {
         let dir = temp_dir("multi-harness");
-        let mut store = RingStore::open(&dir, None, 0).unwrap();
+        let mut store = RingStore::open(&dir, None, 0, "claude".into(), "run-1".into()).unwrap();
         keep_one(&mut store, 1, "out", &json!({"method": "turn/started"}));
         assert_eq!(store.state, HostState::Running);
         keep_one(&mut store, 2, "out", &json!({"method": "turn/completed"}));

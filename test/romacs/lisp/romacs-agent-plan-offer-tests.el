@@ -7,6 +7,8 @@
 (let ((load-path (cons (file-name-directory load-file-name) load-path)))
   (require 'romacs-agent-test-stored))
 (require 'romacs-agent-summary)
+(let ((load-path (cons (file-name-directory load-file-name) load-path)))
+  (require 'romacs-agent-test-stored))
 (require 'romacs-agent-board)
 (require 'romacs-agent-menu)
 (require 'romacs-agent-codex)
@@ -151,11 +153,7 @@
   (romacs-agent-plan-offer-tests--with
     (romacs-agent-plan-offer-tests--offer session 41)
     (romacs-agent-plan-offer-tests--offer session 43)
-    (romacs-agent--write-json
-     (expand-file-name "manifest.json" (romacs-agent-dir session))
-     (romacs-mcp--object "id" romacs-agent-plan-offer-tests--id "harness" "codex"
-                         "cwd" "/p/offer/" "title" "Plan fixture"
-                         "options" (romacs-mcp--object "plan" t)))
+    (romacs-agent-test-write-row session)
     (romacs-agent-store-put session)
     (romacs-agent-plan-offer-tests--close-store)
     (clrhash romacs-agent--sessions)
@@ -203,8 +201,9 @@
       (should (equal (sqlite-select db "pragma user_version") '((7))))
       (should (equal (sqlite-select db "select title, plan, plan_offer from sessions")
                      '(("Kept" 1 nil))))
-      (should (equal (romacs-agent-summary-title (romacs-agent-plan-offer-tests--summary)) "Kept"))
-      (should-not (romacs-agent-plan-offer-tests--current)))))
+      (let ((migrated (romacs-agent-store-row-session romacs-agent-plan-offer-tests--id)))
+        (should (equal (romacs-agent-title migrated) "Kept"))
+        (should-not (romacs-agent-plan-offer migrated))))))
 
 (ert-deftest romacs-agent-plan-offer-chat-divider-and-header ()
   (romacs-agent-plan-offer-tests--with

@@ -57,6 +57,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--store FILE | --ring [--log PATH] [--seq-floor N]] (-- PROGRAM [ARG...] | --notes-only)";
 
@@ -338,8 +339,8 @@ impl Store {
         }
     }
 
-    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64) -> Result<Store, String> {
-        host_ring::RingStore::open(dir, log, seq_floor).map(Store::Ring)
+    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64, harness: String, host_run: String) -> Result<Store, String> {
+        host_ring::RingStore::open(dir, log, seq_floor, harness, host_run).map(Store::Ring)
     }
 
     fn ack_json(&self, id: u64, harness: bool) -> Json {
@@ -684,17 +685,37 @@ fn output_line(line: &[u8]) -> String {
     text.trim_end_matches(['\n', '\r']).to_owned()
 }
 
-fn open_store(config: &Config) -> Result<Store, String> {
-    if config.ring {
-        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor)
-    } else {
-        Store::open(&config.dir, config.store.as_deref())
-    }
+fn host_run_id() -> String {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}", std::process::id())
 }
 
-fn write_host_json(config: &Config, harness_pid: u32) -> Result<(), String> {
+fn resolve_harness(config: &Config) -> String {
+    if let Some(h) = config.note.as_ref().and_then(|n| n.get("harness")).and_then(Json::as_str) {
+        return h.to_owned();
+    }
+    if let Ok(text) = std::fs::read_to_string(config.dir.join("manifest.json"))
+        && let Ok(doc) = serde_json::from_str::<Json>(&text)
+        && let Some(h) = doc.get("harness").and_then(Json::as_str)
+    {
+        return h.to_owned();
+    }
+    "claude".to_owned()
+}
+
+fn open_store(config: &Config) -> Result<(Store, String), String> {
+    let host_run = host_run_id();
+    let store = if config.ring {
+        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor, resolve_harness(config), host_run.clone())?
+    } else {
+        Store::open(&config.dir, config.store.as_deref())?
+    };
+    Ok((store, host_run))
+}
+
+fn write_host_json(config: &Config, harness_pid: u32, host_run: &str) -> Result<(), String> {
     let mut meta = json!({"pid": std::process::id(), "harness": harness_pid,
-        "socket": config.socket, "started": now(), "argv": config.argv});
+        "socket": config.socket, "started": now(), "argv": config.argv, "hostRun": host_run});
     if config.ring {
         meta["ring"] = json!(true);
         if let Some(log) = &config.log { meta["log"] = json!(log); }
@@ -713,14 +734,14 @@ fn run(config: Config) -> Result<i32, String> {
     // here, and never answers for it or numbers its records meanwhile.
     let _lock = lock_session(&config.dir)?;
     let listener = listen(&config.socket)?;
-    let store = open_store(&config)?;
+    let (store, host_run) = open_store(&config)?;
     let seq = store.last_numbered();
     if config.notes_only { return run_notes(&config, listener, store, seq); }
     let stderr = OpenOptions::new().create(true).append(true).open(config.dir.join("harness.stderr")).map_err(|e| e.to_string())?;
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr)
         .spawn().map_err(|e| format!("{}: {e}", config.argv[0]))?;
-    write_host_json(&config, child.id())?;
+    write_host_json(&config, child.id(), &host_run)?;
     let stdout = child.stdout.take().ok_or("harness stdout")?;
     let mut stdin = child.stdin.take();
     let mut shared = Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
@@ -1890,7 +1911,7 @@ mod tests {
         let dir = test_session("ring-socket");
         let log = dir.join("claude.jsonl");
         std::fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
-        let store = Store::open_ring(&dir, Some(log), 0).unwrap();
+        let store = Store::open_ring(&dir, Some(log), 0, "claude".into(), "run-test".into()).unwrap();
         let mut shared = test_shared(store);
         let (server, client) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();

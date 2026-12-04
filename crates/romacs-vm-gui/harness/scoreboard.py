@@ -82,6 +82,7 @@ TREE = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / 'perfbench'))
 
+import board_fixture  # noqa: E402
 import parity_live  # noqa: E402
 import restart_score  # noqa: E402
 import transcript_fixture  # noqa: E402
@@ -89,7 +90,7 @@ sys.path.insert(0, str(HERE / 'keypath'))
 import score as keypath_score  # noqa: E402
 
 SMOKE_LOAD = 8
-ROWS = ('startup', 'restart', 'open-large', 'agent-stream', 'agent-type', 'transcript', 'transcript-live')
+ROWS = ('startup', 'restart', 'open-large', 'agent-stream', 'agent-type', 'transcript', 'transcript-live', 'agent-board')
 
 
 # --- the machine ----------------------------------------------------------------
@@ -406,6 +407,27 @@ def transcript_live(run):
     return rows
 
 
+def agent_board(run):
+    """The agent board's first paint on 250-session and 2,500-session fixtures,
+    cold (POSIX_FADV_DONTNEED on fixture files) and warm (page cache primed)."""
+    staged = staged_install(run)
+    cache = fixture_cache(run, 'agent-board')
+    fixtures = board_fixture.ensure(cache)
+    run.meta['agent_board_fixtures'] = {name: json.loads((home / '.done').read_text()) for name, home in fixtures.items()}
+    rows = []
+    for name, fixture in fixtures.items():
+        for regime in ('cold', 'warm'):
+            samples = [board_fixture.open_once(staged, fixture, regime, run.dir / 'agent-board', run.args.tools, cache)
+                       for _ in range(run.args.runs)]
+            label = f'agent-board ({name}, {regime})'
+            primary(rows, label, [s['main'] for s in samples if s.get('main')])
+            rows.append({'row': label, 'metric': 'first paint s', 'romacs': spread([s.get('seconds') for s in samples]),
+                         'gnu': None, 'bar': None,
+                         'note': '; '.join(sorted({s['note'] for s in samples if s.get('note')}))
+                         or f"rows={samples[0].get('rows')}, sqlite={samples[0].get('sqlite_calls')}, scanned={samples[0].get('scanned_files')}; GNU has no agent board"})
+    return rows
+
+
 def restart(run):
     """A supervised restart, the agents' store empty and heavy; the heavy
     store's part beside them."""
@@ -469,7 +491,7 @@ def staged_install(run):
 
 
 RUNNERS = {'startup': startup, 'restart': restart, 'open-large': open_large, 'agent-stream': agent_stream, 'agent-type': agent_type,
-           'transcript': transcript, 'transcript-live': transcript_live}
+           'transcript': transcript, 'transcript-live': transcript_live, 'agent-board': agent_board}
 
 
 # --- the table ----------------------------------------------------------------------------

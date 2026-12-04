@@ -798,7 +798,7 @@ It moves no session's records to SQLite: the editor alone does."
   "Make what the installer staged the sessions' own once the editor is
 idle (`romacs-agent-events--migrate-start'), with the store on."
   (when (and romacs-agent-events-store (not noninteractive) (fboundp 'isolate-spawn) (isolate-main-p)
-             (romacs-agent-events--db))
+             (sqlite-available-p))
     (run-with-idle-timer 5 nil #'romacs-agent-events--migrate-start)))
 
 (defun romacs-agent-events-migrate-batch ()

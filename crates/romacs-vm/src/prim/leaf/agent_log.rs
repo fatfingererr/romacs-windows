@@ -4,8 +4,9 @@
 //! past a fill's cap; a page's lines become Lisp strings only as it gives
 //! them.
 use super::*;
+use romacs_agent_log::rows::{self, SessionRow, Stamp};
 use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -129,6 +130,198 @@ impl Leaf<'_> {
             plist.push(value);
         }
         Ok(self.vm.list_value(&plist))
+    }
+
+    /// Parse ROOT as a filesystem path.
+    fn agent_rows_root(&self, root: Value) -> Result<PathBuf> {
+        Ok(PathBuf::from(OsString::from_vec(self.file_name_bytes(root)?)))
+    }
+
+    /// Parse an optional Lisp string.
+    fn agent_rows_opt_str(&self, value: Value) -> Result<Option<String>> {
+        if value == Value::NIL {
+            return Ok(None);
+        }
+        Ok(Some(self.string_text(value)?))
+    }
+
+    /// Parse a Lisp list of ID strings into a `HashSet`.
+    fn agent_rows_exclude(&self, value: Value) -> Result<HashSet<String>> {
+        if value == Value::NIL {
+            return Ok(HashSet::new());
+        }
+        let items = self.vm.list_values(value).map_err(|_| Fault::Wrong("listp", value))?;
+        let mut set = HashSet::with_capacity(items.len());
+        for item in items {
+            set.insert(self.string_text(item)?);
+        }
+        Ok(set)
+    }
+
+    /// Encode one `SessionRow` as the 23-element list `romacs-agent-store--row-columns` expects.
+    fn agent_row_value(&mut self, row: &SessionRow) -> Out {
+        let opt_s = |s: &Option<String>, cx: &mut Self| s.as_deref().map_or(Value::NIL, |t| cx.string(t));
+        let opt_f = |f: Option<f64>, cx: &mut Self| f.map_or(Value::NIL, |v| cx.float(v));
+        let opt_i = |n: Option<i64>| -> Result<Value> {
+            match n {
+                Some(v) => Value::integer(v).map_err(Fault::Error),
+                None => Ok(Value::NIL),
+            }
+        };
+        let fields = [
+            self.string(&row.id),
+            self.string(&row.dir),
+            self.string(&row.harness),
+            self.string(&row.provider),
+            opt_s(&row.model, self),
+            opt_s(&row.title, self),
+            opt_s(&row.cwd, self),
+            opt_s(&row.parent, self),
+            self.string(&row.state),
+            opt_f(row.last_time, self),
+            opt_f(row.cost, self),
+            opt_i(row.input_seq)?,
+            Value::integer(row.done_seq).map_err(Fault::Error)?,
+            opt_i(row.seen_seq)?,
+            opt_i(row.settled_seq)?,
+            opt_s(&row.effort, self),
+            Value::integer(i64::from(row.plan)).map_err(Fault::Error)?,
+            opt_s(&row.permission_mode, self),
+            opt_i(row.context_used)?,
+            opt_i(row.context_window)?,
+            opt_f(row.resume_time, self),
+            Value::integer(i64::from(row.failed)).map_err(Fault::Error)?,
+            opt_i(row.plan_offer)?,
+        ];
+        Ok(self.vm.list_value(&fields))
+    }
+
+    /// Encode a slice of `SessionRow` into a Lisp list.
+    fn agent_rows_list(&mut self, rows: &[SessionRow]) -> Out {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.agent_row_value(row)?);
+        }
+        Ok(self.vm.list_value(&out))
+    }
+
+    /// Select ring candidate IDs under ROOT (`offset`..`offset + limit`).
+    pub(crate) fn agent_rows_candidates(
+        &mut self,
+        root: Value,
+        exclude: Value,
+        offset: i64,
+        limit: i64,
+    ) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let exclude = self.agent_rows_exclude(exclude)?;
+        let offset = usize::try_from(offset.max(0)).unwrap_or(0);
+        let limit = usize::try_from(limit.max(0)).unwrap_or(0);
+        let res = rows::read_candidates(&root, &exclude, offset, limit)
+            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        let attn_vals: Vec<Value> = res.attention.iter().map(|s| self.string(s)).collect();
+        let attn = self.vm.list_value(&attn_vals);
+        let mut recent_vals = Vec::with_capacity(res.recent.len());
+        for (id, mtime) in &res.recent {
+            let id_v = self.string(id);
+            let mt_v = self.float(*mtime);
+            recent_vals.push(self.cons(id_v, mt_v));
+        }
+        let recent = self.vm.list_value(&recent_vals);
+        let fields = [
+            (":attention", attn),
+            (":recent", recent),
+            (":more", number(res.more as u64)?),
+            (":total", number(res.total as u64)?),
+            (":has-non-ring", flag(res.has_non_ring)),
+        ];
+        let mut plist = Vec::with_capacity(fields.len() * 2);
+        for (key, value) in fields {
+            plist.push(self.intern(key));
+            plist.push(value);
+        }
+        Ok(self.vm.list_value(&plist))
+    }
+
+    /// Read every non-excluded ring row under ROOT (optionally matching PARENT).
+    pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let parent = self.agent_rows_opt_str(parent)?;
+        let exclude = self.agent_rows_exclude(exclude)?;
+        let all = rows::read_all(&root, parent.as_deref(), &exclude)
+            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        let rows_val = self.agent_rows_list(&all.rows)?;
+        let fields = [
+            (":rows", rows_val),
+            (":legacy-count", number(all.legacy_count as u64)?),
+        ];
+        let mut plist = Vec::with_capacity(fields.len() * 2);
+        for (key, value) in fields {
+            plist.push(self.intern(key));
+            plist.push(value);
+        }
+        Ok(self.vm.list_value(&plist))
+    }
+
+    /// Read one session row by ID under ROOT.
+    pub(crate) fn agent_rows_one(&mut self, root: Value, id: Value) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let id = self.string_text(id)?;
+        match rows::read_one(&root, &id).map_err(|e| Fault::Error(format!("Agent rows: {e}")))? {
+            Some(row) => self.agent_row_value(&row),
+            None => Ok(Value::NIL),
+        }
+    }
+
+    /// List session IDs under ROOT matching optional PREFIX.
+    pub(crate) fn agent_rows_ids(&mut self, root: Value, prefix: Value) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let prefix = self.agent_rows_opt_str(prefix)?;
+        let ids = rows::list_ids(&root, prefix.as_deref())
+            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        let vals: Vec<Value> = ids.iter().map(|s| self.string(s)).collect();
+        Ok(self.vm.list_value(&vals))
+    }
+
+    /// Return `(IDS . (SEC . NSEC))` for sessions changed since PLACE.
+    pub(crate) fn agent_rows_since(&mut self, root: Value, place: Value) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let since: Option<Stamp> = if place == Value::NIL {
+            None
+        } else {
+            let (sec, nsec) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
+            let sec = sec.as_integer().map_err(|_| Fault::Wrong("integerp", sec))?;
+            let nsec = nsec.as_integer().map_err(|_| Fault::Wrong("integerp", nsec))?;
+            Some((sec, nsec))
+        };
+        let (ids, next) = rows::rows_since(&root, since)
+            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        let id_vals: Vec<Value> = ids.iter().map(|s| self.string(s)).collect();
+        let ids_list = self.vm.list_value(&id_vals);
+        let sec = Value::integer(next.0).map_err(Fault::Error)?;
+        let nsec = Value::integer(next.1).map_err(Fault::Error)?;
+        let next_cons = self.cons(sec, nsec);
+        Ok(self.cons(ids_list, next_cons))
+    }
+
+    /// Return the newest session ID matching PARENT and REQUEST under ROOT.
+    pub(crate) fn agent_rows_requested(&mut self, root: Value, parent: Value, request: Value, exclude: Value) -> Out {
+        gated()?;
+        let root = self.agent_rows_root(root)?;
+        let parent = self.agent_rows_opt_str(parent)?;
+        let request = self.string_text(request)?;
+        let exclude = self.agent_rows_exclude(exclude)?;
+        match rows::find_requested(&root, parent.as_deref(), &request, &exclude)
+            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?
+        {
+            Some(id) => Ok(self.string(&id)),
+            None => Ok(Value::NIL),
+        }
     }
 }
 
