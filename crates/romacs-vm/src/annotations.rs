@@ -180,14 +180,14 @@ impl Vm {
             // These definitions belong to the VM, not the user's macro world.
             // In particular, interning from the reader must never execute a
             // user macro (and thereby collect its partially constructed datum).
-            let macros = std::mem::take(&mut self.macros);
+            let inhibited = std::mem::replace(&mut self.macros_inhibited, true);
             let compiled = self.function(
                 items[0].list().unwrap(),
                 &crate::node::form_nodes(&items[1..]),
                 &NameMap::default(),
                 &crate::LocalSpecials::default(),
             );
-            self.macros = macros;
+            self.macros_inhibited = inhibited;
             let (function, _) = compiled.expect("valid built-in annotation function");
             let value = self.alloc_closure(Closure {
                 function,
