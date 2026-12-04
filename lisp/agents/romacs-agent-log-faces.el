@@ -13,8 +13,8 @@
 ;; reply.  Plain words after plain text need no batch.  Its end refaces
 ;; what is left.  Should faces fail, the reply keeps its text and says so
 ;; under it; it is not faced again.  A table is drawn as a grid once
-;; text follows it (`romacs-agent-log-tables-draw'), not at the
-;; reply's end.
+;; it has ended, a whole line and text after it
+;; (`romacs-agent-log-tables-draw'), not at the reply's end.
 
 ;;; Code:
 
@@ -89,7 +89,7 @@ one before where it last ended written again; keep why, should it fail."
                   romacs-agent-log-faces--end (set-marker (or romacs-agent-log-faces--end (make-marker)) end))))
       (error (setq romacs-agent-log-faces--failed (error-message-string err))
              (message "The chat's reply is shown without its faces: %s" romacs-agent-log-faces--failed)))
-    ;; A table text follows is whole: drawn now, never read as Markdown
+    ;; A table that has ended is whole: drawn now, never read as Markdown
     ;; again.  Not in a reply read whole, faced again from its start as
     ;; Markdown: its tables are drawn at its end.
     (unless (or romacs-agent-log-faces--failed romacs-agent-log-faces--whole)

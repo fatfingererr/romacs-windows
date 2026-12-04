@@ -73,17 +73,24 @@ its entry and round on the first character, the rest throughout."
               (setq at next))))))
     (length grid)))
 
+(defun romacs-agent-log-tables--ended-p (stop end)
+  "Whether a table that stops at STOP, a line's start, has ended in the
+text up to END: a whole line follows, blank or no row, and then text.
+A line still coming may yet become a row."
+  (save-excursion
+    (goto-char stop)
+    (and (search-forward "\n" end t)
+         (progn (goto-char stop) (re-search-forward "[^ \t\n]" end t)))))
+
 (defun romacs-agent-log-tables-draw (start end &optional closed)
   "Draw each top-level pipe table of the reply START..END as a grid at
 the chat's width, but for one drawn already; with CLOSED, only those
-text follows, as a reply streams.  Return where the last one
+that have ended, as a reply streams.  Return where the last one
 drawn ends, if any."
   (when-let* (((save-excursion (goto-char start) (search-forward "|" end t)))
               (tables (cl-remove-if-not (lambda (block)
                                           (and (eq (car block) 'table) (eql (plist-get (nthcdr 3 block) :depth) 0)
-                                               ;; Text after it: the table ended before it.
-                                               (or (not closed)
-                                                   (save-excursion (goto-char (nth 2 block)) (re-search-forward "[^ \t\n]" end t)))))
+                                               (or (not closed) (romacs-agent-log-tables--ended-p (nth 2 block) end))))
                                         (romacs-markdown-blocks start end))))
     (let ((width (romacs-agent-log-tables--width)) last)
       ;; From the last, so the places of those before stay.
