@@ -273,4 +273,20 @@
      (should (romacs-icons-tests--is (romacs-icons-for-mode (car pair)) (cdr pair))))
    (should-not (assq 'eww-mode romacs-icons-modes))))
 
+;; One face sizes every icon, coloured or not: a mode line or status bar
+;; that reads only an icon's first face takes it from either, so no
+;; buffer's band stands taller than another's.  The font makes icons
+;; large, so the face leaves their height to the text.  A theme's spec
+;; replaces the defface's, so the bundled themes' say it too.
+(ert-deftest romacs-icons-hue-faces-inherit-the-icon-face ()
+  (require 'romacs-theme)
+  (should (equal (get 'romacs-icon 'face-defface-spec) '((t))))
+  (dolist (hue '(red orange yellow green cyan blue magenta dim))
+    (let* ((face (intern (format "romacs-icons-%s" hue)))
+           (spec (get face 'face-defface-spec)))
+      (should (= (length spec) 2))
+      (dolist (clause spec)
+        (should (eq (plist-get (cdr clause) :inherit) 'romacs-icon)))
+      (should (eq (plist-get (cdr (assq face romacs-theme-face-table)) :inherit) 'romacs-icon)))))
+
 ;;; romacs-icons-tests.el ends here

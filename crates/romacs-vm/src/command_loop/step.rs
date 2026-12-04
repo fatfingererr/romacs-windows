@@ -314,12 +314,10 @@ fn posted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     }
 }
 
-/// The command's flight step, then the keyboard macro being defined takes
-/// its keys, unless a prefix argument carries on to the next command.
+/// The keyboard macro being defined takes the command's keys, unless a
+/// prefix argument carries on to the next command.
 fn marked(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     let vm = cx.vm_mut();
-    let command = get(vm, Known::ThisCommand);
-    Leaf::new(vm).flight_step(command)?;
     if get(vm, Known::DefiningKbdMacro) != Value::NIL && get(vm, Known::PrefixArg) == Value::NIL {
         let f = cx.known_symbol(Known::RomacsFinalizeKbdMacroChars);
         return Ok(Step::Call { f, args: Vec::new(), then: finished, saved: Vec::new() });
