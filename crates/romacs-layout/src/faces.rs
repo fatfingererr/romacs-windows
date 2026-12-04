@@ -135,9 +135,6 @@ impl Faces {
         self.fonts.clear();
     }
 
-    /// A resolved font kept for a character bound by any realised face.
-    pub(crate) fn font(&self, id: ResolvedFontId) -> Option<&ResolvedFont> { self.fonts.get(&id) }
-
     /// FACE realised, DEFAULT its fallback (the table's first face; none
     /// for a face realised alone): the one kept for that content, or made
     /// now. Nothing here stops the display: a face whose font cannot be
@@ -229,9 +226,6 @@ impl Realized {
     /// Its font; only a face realised in cells has none, and nothing that
     /// needs a font (publishing, a glyphless box) reaches one.
     fn font(&self) -> &Font { self.font.as_ref().expect("a face in character cells asked for its font") }
-
-    /// The resolved font id of its primary font.
-    pub(crate) fn primary_font_id(&self) -> ResolvedFontId { self.font().primary.id }
 
     /// Its box, when it has one.
     pub(crate) fn boxed(&self) -> Option<romacs_layout_input::BoxLine> { self.face.decor.boxed }
@@ -348,7 +342,7 @@ impl Realized {
 
     /// Publish this face as ID in FRAME: its colours, lines and box, its
     /// font, and where RULES put its underline.
-    pub(crate) fn publish(&self, frame: &mut FrameGlyphBuffer, id: FaceId, rules: UnderlineRules) {
+    fn publish(&self, frame: &mut FrameGlyphBuffer, id: FaceId, rules: UnderlineRules) {
         let face = &self.face;
         let Font { request, primary } = self.font();
         let line = |line: Option<romacs_layout_input::Line>| line.map_or((0, None), |l| (l.style, l.color.map(color)));
@@ -482,36 +476,27 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
         let unresolved: Vec<char> = wide.into_iter().filter(|&ch| !real.bind(frame, id, ch, faces, resolver)).collect();
         if real.per_glyph { bind_ascii(&real, frame, id, shows.ascii, faces, resolver); }
         if unresolved.is_empty() { continue; }
-        bind_glyphless(&real, (index, id), (derived, count), &unresolved, (frame, &mut glyphless), faces, resolver)?;
+        let (digits, line) = (id_at(derived, 2 * index)?, id_at(derived, 2 * index + 1)?);
+        let spare = [id_at(derived, 2 * count + 2 * index)?, id_at(derived, 2 * count + 2 * index + 1)?];
+        let digit_face = real.digits(faces, resolver);
+        if let Some(digit_face) = &digit_face {
+            digit_face.publish(frame, digits, UnderlineRules::default());
+            if digit_face.per_glyph {
+                let mut text = Shows::default();
+                for &ch in &unresolved { if let Some(code) = glyphless::text_of(&faces.no_font, ch) { text.add_text(&code); } }
+                bind_ascii(digit_face, frame, digits, text.ascii, faces, resolver);
+            }
+        }
+        let face = &real.face;
+        frame.set_face_with_font(line, real.foreground, Some(real.foreground), &face.family, face.weight, face.italic, face.pixel_size, 0, None, 0, None, 0, None, false);
+        let shown_in = glyphless::Faces { digits: digit_face.as_ref().map(|d| (digits, d.metrics.2)), line, spare };
+        for ch in unresolved {
+            if let Bound::Glyphless(_, _, glyph) = real.bound(ch, faces, resolver) {
+                glyphless.bind(frame, (index, id), &real.font().primary, ch, (*glyph).clone(), shown_in);
+            }
+        }
     }
     Ok((metrics, glyphless))
-}
-
-/// Publish the glyphless digit and box-line faces for REAL at `(INDEX, ID)`
-/// and bind each character in UNRESOLVED.
-pub(crate) fn bind_glyphless(real: &Realized, (index, id): (usize, FaceId), (derived, count): (u32, usize), unresolved: &[char],
-                             (frame, glyphless): (&mut FrameGlyphBuffer, &mut Glyphless), faces: &mut Faces, resolver: &mut Fonts<'_>) -> Result<(), String> {
-    let id_at = |base: u32, i: usize| u32::try_from(i).ok().and_then(|i| base.checked_add(i)).map(FaceId::new).ok_or("too many faces");
-    let (digits, line) = (id_at(derived, 2 * index)?, id_at(derived, 2 * index + 1)?);
-    let spare = [id_at(derived, 2 * count + 2 * index)?, id_at(derived, 2 * count + 2 * index + 1)?];
-    let digit_face = real.digits(faces, resolver);
-    if let Some(digit_face) = &digit_face {
-        digit_face.publish(frame, digits, UnderlineRules::default());
-        if digit_face.per_glyph {
-            let mut text = Shows::default();
-            for &ch in unresolved { if let Some(code) = glyphless::text_of(&faces.no_font, ch) { text.add_text(&code); } }
-            bind_ascii(digit_face, frame, digits, text.ascii, faces, resolver);
-        }
-    }
-    let face = &real.face;
-    frame.set_face_with_font(line, real.foreground, Some(real.foreground), &face.family, face.weight, face.italic, face.pixel_size, 0, None, 0, None, 0, None, false);
-    let shown_in = glyphless::Faces { digits: digit_face.as_ref().map(|d| (digits, d.metrics.2)), line, spare };
-    for &ch in unresolved {
-        if let Bound::Glyphless(_, _, glyph) = real.bound(ch, faces, resolver) {
-            glyphless.bind(frame, (index, id), &real.font().primary, ch, (*glyph).clone(), shown_in);
-        }
-    }
-    Ok(())
 }
 
 /// Bind the printable ASCII characters of ASCII, a bit each, in ID.
