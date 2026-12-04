@@ -564,8 +564,6 @@ session's fold."
                    (push id dirty))))
              ids)
     (maphash (lambda (id _) (unless (gethash id ids) (push id dirty))) texts)
-    (maphash (lambda (id _) (when (gethash id ids) (push id dirty)))
-             romacs-agent-store--settlements)
     (setq romacs-agent-service--dirty (append dirty romacs-agent-service--dirty)
           romacs-agent-service--whole-at (float-time))
     (when romacs-agent-service--dirty (romacs-agent-service--refresh-soon))))

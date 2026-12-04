@@ -302,11 +302,22 @@ newest first."
                           t known)
                  (when-let* ((imported (romacs-agent-imported session))) (puthash (plist-get imported :path) t known)))
                romacs-agent--sessions)
-      ;; And a session kept as its row alone (quiet, or ended), by the
-      ;; transcript its row names.
-      (when-let* ((db (romacs-agent-history--db)))
-        (dolist (row (ignore-errors (sqlite-select db "select transcript from sessions where transcript is not null")))
-          (puthash (car row) t known)))
+      ;; And an unloaded session kept on disk, by its manifest's imported
+      ;; transcript path or native conversation key.
+      (let ((root (romacs-agent--state-root)))
+        (when (file-directory-p root)
+          (dolist (id (hash-table-keys (romacs-agent-index-ids)))
+            (unless (gethash id romacs-agent--sessions)
+              (when-let* ((manifest (romacs-agent--read-json (expand-file-name "manifest.json" (expand-file-name id root)))))
+                (when-let* ((imported (romacs-agent--value (gethash "imported" manifest)))
+                            (path (and (hash-table-p imported) (romacs-agent--value (gethash "path" imported)))))
+                  (puthash path t known))
+                (when-let* ((native (romacs-agent--value (gethash "harnessSession" manifest)))
+                            (harness (romacs-agent--value (gethash "harness" manifest))))
+                  (puthash (romacs-agent--native-key (intern harness)
+                                                     (romacs-agent--value (gethash "configDir" manifest))
+                                                     native)
+                           t known)))))))
       (sort (cl-remove-if (lambda (item)
                             (or (gethash (romacs-agent--native-key (plist-get item :harness) (plist-get item :config-dir)
                                                                    (plist-get item :id))
