@@ -164,7 +164,7 @@ fn encode_concat_chars(cx: &mut Leaf<'_>, values: &[Value]) -> std::result::Resu
 /// property boundaries, including a long sequence of short raw strings.
 struct ConcatOutput {
     bytes: Vec<u8>,
-    properties: crate::properties::Properties,
+    properties: crate::data::StringProperties,
     multibyte: bool,
     utf8: bool,
     chars: usize,
@@ -174,7 +174,7 @@ struct ConcatOutput {
 impl ConcatOutput {
     fn new(capacity: usize, multibyte: bool) -> Self {
         Self {
-            bytes: Vec::with_capacity(capacity), properties: crate::properties::Properties::new(),
+            bytes: Vec::with_capacity(capacity), properties: crate::data::StringProperties::default(),
             multibyte, utf8: true, chars: 0, budget: KERNEL_CHUNK,
         }
     }
@@ -186,13 +186,13 @@ impl ConcatOutput {
         } else {
             LispString::from_bytes(self.bytes, false)
         };
-        string.properties.set(self.properties);
+        let len = string.bytes().len();
+        string.properties = self.properties.into_for_len(len);
         string
     }
 
     fn push(&mut self, part: crate::prim::leaf::ConcatPart<'_>, mut stop: impl FnMut() -> bool)
         -> std::result::Result<(), crate::quit::Stopped> {
-        use crate::coordinates::ByteOffset;
         let at = self.bytes.len();
         self.chars += part.chars;
         let widen = self.multibyte && !part.multibyte && !part.ascii;
@@ -229,17 +229,17 @@ impl ConcatOutput {
         if let Some(props) = part.properties.filter(|props| !props.is_empty()) && widen {
             // Widths come from the encoder's output at the property boundaries.
             // The same pass emits both the text and the mapped offsets.
-            let mut runs = props.runs(ByteOffset(0)..ByteOffset(part.bytes.len()));
-            for (range, _) in &mut runs {
-                let start = self.bytes.len() - at;
-                copy(&mut self.bytes, &part.bytes[range.start.0..range.end.0])?;
-                *range = ByteOffset(start)..ByteOffset(self.bytes.len() - at);
+            let mut widened = Vec::new();
+            for (range, set) in props.runs().iter(0..part.bytes.len()) {
+                let start = self.bytes.len();
+                copy(&mut self.bytes, &part.bytes[range])?;
+                if self.bytes.len() > start { widened.push((self.bytes.len() - start, set.clone())); }
             }
-            self.properties.append_widened_runs(ByteOffset(at), self.bytes.len() - at, runs);
+            self.properties.append_runs_at(at, romacs_store::Runs::from_runs(widened), props.has_uninterned_key());
         } else {
             copy(&mut self.bytes, part.bytes)?;
             if let Some(props) = part.properties {
-                self.properties.append_string(ByteOffset(at), props);
+                self.properties.append_at(at, props);
             }
         }
         self.utf8 &= if widen { self.bytes.len() - at == part.bytes.len() } else { part.utf8 };

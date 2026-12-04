@@ -669,7 +669,7 @@ impl Vm {
                 (_, Some(Object::String(text) | Object::RawString(text))) => {
                     hasher.update([b's', u8::from(text.is_multibyte())]);
                     framed(&mut hasher, text.bytes());
-                    stack.extend(property_runs(&text.properties, text.bytes().len(), &mut hasher));
+                    stack.extend(property_runs(&text.properties, &self.store_pool, text.bytes().len(), &mut hasher));
                 }
                 (_, Some(Object::Bytes(bytes))) => {
                     hasher.update([b'y']);
@@ -754,22 +754,24 @@ fn framed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
 /// TEXT's property runs as Lisp sees them, their count and each run's
 /// bounds into HASHER: the property keys' symbols and the values, for the
 /// caller to digest.
-fn property_runs(properties: &crate::properties::Properties, len: usize, hasher: &mut sha2::Sha256) -> Vec<Value> {
-    use crate::coordinates::ByteOffset;
+fn property_runs(
+    properties: &crate::data::StringProperties,
+    pool: &crate::store_val::StorePool,
+    len: usize,
+    hasher: &mut sha2::Sha256,
+) -> Vec<Value> {
     use sha2::Digest;
-    let mut runs = Vec::new();
-    let mut at = 0;
-    while at < len && !properties.is_empty() {
-        let end = properties.next_change(ByteOffset(at), ByteOffset(len)).0;
-        runs.push((at, end, properties.properties_at(ByteOffset(at))));
-        at = end;
-    }
+    let runs: Vec<_> = if properties.is_empty() {
+        Vec::new()
+    } else {
+        properties.runs().iter(0..len).collect()
+    };
     hasher.update(runs.len().to_le_bytes());
     let mut values = Vec::new();
-    for (at, end, properties) in runs {
-        hasher.update([at, end, properties.len()].map(usize::to_le_bytes).concat());
-        for (key, value) in properties {
-            values.extend([key.symbol(), value]);
+    for (range, set) in runs {
+        hasher.update([range.start, range.end, set.props().len()].map(usize::to_le_bytes).concat());
+        for p in set.props() {
+            values.extend([crate::store_val::key_from_store(p.key).symbol(), pool.resolve(&p.value)]);
         }
     }
     values.reverse();

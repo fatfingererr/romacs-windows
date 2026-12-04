@@ -106,10 +106,10 @@ impl<'a> View<'a> {
         let body = match &vm.objects[index] {
             data::Object::Buffer(b) => {
                 let text: &crate::text::Text = b;
-                Body::Multibyte(text, properties.then(|| crate::store_val::StoreKeyReader::new_cached(text.store(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, text.syntax_unset_cache())))
+                Body::Multibyte(text, properties.then(|| crate::store_val::StoreKeyReader::new_cached(text.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, text.syntax_unset_cache())))
             }
             data::Object::ByteBuffer(b) => {
-                Body::Unibyte(b, properties.then(|| crate::store_val::StoreKeyReader::new(b.store(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE)))
+                Body::Unibyte(b, properties.then(|| crate::store_val::StoreKeyReader::new(b.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE)))
             }
             _ => unreachable!("buffer_index validates"),
         };

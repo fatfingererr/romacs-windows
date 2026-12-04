@@ -165,177 +165,58 @@ impl<V: Value> Buffer<V> {
         self.props.has_prop_key(key)
     }
 
-    /// The first byte after AT (up to LIMIT) where KEY's value differs from AT's.
-    #[must_use]
-    pub fn next_single_prop_change(&self, at: usize, key: Key, limit: usize) -> usize {
-        self.next_single_prop_change_counted(at, key, limit).0
-    }
-
-    /// Like [`Self::next_single_prop_change`], also returning tree nodes visited.
-    #[must_use]
-    pub fn next_single_prop_change_counted(&self, at: usize, key: Key, limit: usize) -> (usize, usize) {
-        self.props.single_prop_change_by_counted(crate::runs::Dir::Forward, at, limit, key, |a, b| {
-            a.map(|x| &x.value) == b.map(|x| &x.value)
-        })
-    }
-
-    /// The last byte before AT (down to LIMIT) where KEY's value before it differs from AT-1's.
-    #[must_use]
-    pub fn previous_single_prop_change(&self, at: usize, key: Key, limit: usize) -> usize {
-        self.previous_single_prop_change_counted(at, key, limit).0
-    }
-
-    /// Like [`Self::previous_single_prop_change`], also returning tree nodes visited.
-    #[must_use]
-    pub fn previous_single_prop_change_counted(&self, at: usize, key: Key, limit: usize) -> (usize, usize) {
-        self.props.single_prop_change_by_counted(crate::runs::Dir::Backward, at, limit, key, |a, b| {
-            a.map(|x| &x.value) == b.map(|x| &x.value)
-        })
-    }
-
-    /// First byte in RANGE where KEY's value does not satisfy PRED.
-    #[must_use]
-    pub fn first_prop_unlike_by(
-        &self,
-        range: Range<usize>,
-        key: Key,
-        pred: impl Fn(Option<&props::Prop<V>>) -> bool,
-    ) -> Option<usize> {
-        self.props.prop_unlike_by(crate::runs::Dir::Forward, range, key, pred)
-    }
-
-    /// Like [`Self::first_prop_unlike_by`], also returning tree nodes visited.
-    #[must_use]
-    pub fn first_prop_unlike_by_counted(
-        &self,
-        range: Range<usize>,
-        key: Key,
-        pred: impl Fn(Option<&props::Prop<V>>) -> bool,
-    ) -> (Option<usize>, usize) {
-        self.props.prop_unlike_by_counted(crate::runs::Dir::Forward, range, key, pred)
-    }
-
-    /// The first byte in RANGE where KEY's value differs from VALUE (None means absent).
-    #[must_use]
-    pub fn first_prop_unlike(&self, range: Range<usize>, key: Key, value: Option<&V>) -> Option<usize> {
-        self.first_prop_unlike_by(range, key, |p| p.map(|x| &x.value) == value)
-    }
-
-    /// End byte of the last run in RANGE where KEY's value does not satisfy PRED.
-    #[must_use]
-    pub fn last_prop_unlike_by(
-        &self,
-        range: Range<usize>,
-        key: Key,
-        pred: impl Fn(Option<&props::Prop<V>>) -> bool,
-    ) -> Option<usize> {
-        self.props.prop_unlike_by(crate::runs::Dir::Backward, range, key, pred)
-    }
-
-    /// The first run overlapping RANGE carrying any key in KEYS, clipped to RANGE.
-    #[must_use]
-    pub fn first_prop_with_any_key(
-        &self,
-        range: Range<usize>,
-        keys: &[Key],
-    ) -> Option<(Range<usize>, &PropSet<V>)> {
-        self.props.first_prop_with_any_key(range, keys)
-    }
-
     /// Put all PAIRS over RANGE in one pass without op-log retention; returns whether anything changed.
     pub fn put_props(&mut self, range: Range<usize>, pairs: &[(Key, V, props::Typed)]) -> bool {
         let changed = self.props.put_props(range, pairs);
-        if changed {
-            self.modiff += 1;
-        }
+        if changed { self.modiff += 1; }
         changed
     }
 
     /// Remove KEYS over RANGE without op-log retention; returns whether anything changed.
     pub fn remove_props(&mut self, range: Range<usize>, keys: &[Key]) -> bool {
         let changed = self.props.remove_props(range, keys);
-        if changed {
-            self.modiff += 1;
-        }
+        if changed { self.modiff += 1; }
         changed
     }
 
     /// Replace RANGE with a uniform property SET without op-log retention.
     pub fn set_prop_set(&mut self, range: Range<usize>, set: PropSet<V>) -> bool {
         let changed = self.props.set_prop_set(range, set);
-        if changed {
-            self.modiff += 1;
-        }
+        if changed { self.modiff += 1; }
         changed
-    }
-
-    /// Clear all properties in RANGE without op-log retention.
-    pub fn clear_props(&mut self, range: Range<usize>) -> bool {
-        if range.is_empty() || self.props_is_empty() {
-            return false;
-        }
-        self.set_prop_set(range, PropSet::default())
     }
 
     /// Splice pre-built RUNS (whose length must equal `range.len()`) over RANGE without op-log retention.
     pub fn splice_props(&mut self, range: Range<usize>, runs: Runs<PropSet<V>>) {
         debug_assert_eq!(runs.len(), range.len());
-        if range.is_empty() {
-            return;
-        }
+        if range.is_empty() { return; }
         self.props.splice(range, runs);
         self.modiff += 1;
     }
 
     /// Clear every property in the buffer in O(1) without op-log retention.
     pub fn reset_props(&mut self) {
-        if self.props_is_empty() {
-            return;
-        }
+        if self.props_is_empty() { return; }
         self.props = Runs::new(self.text.len_bytes(), PropSet::default());
         self.modiff += 1;
     }
 
     /// Map each property run over RANGE without op-log retention; returns whether anything changed.
-    pub fn map_props_direct(
-        &mut self,
-        range: Range<usize>,
-        f: impl FnMut(Range<usize>, &PropSet<V>) -> PropSet<V>,
-    ) -> bool {
+    pub fn map_props_direct(&mut self, range: Range<usize>, f: impl FnMut(Range<usize>, &PropSet<V>) -> PropSet<V>) -> bool {
         let changed = self.props.map_changed(range, f);
-        if changed {
-            self.modiff += 1;
-        }
+        if changed { self.modiff += 1; }
         changed
     }
 
     /// The properties of the character at byte AT (empty past the end).
     #[must_use]
     pub fn props_at(&self, at: usize) -> PropSet<V> {
-        self.props
-            .at(at)
-            .map(|(p, _)| p.clone())
-            .unwrap_or_default()
+        self.props.at(at).map(|(p, _)| p.clone()).unwrap_or_default()
     }
 
     /// The property runs meeting RANGE.
-    pub fn prop_runs(
-        &self,
-        range: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, &PropSet<V>)> {
+    pub fn prop_runs(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, &PropSet<V>)> {
         self.props.iter(range)
-    }
-
-    /// GNU's `next-property-change` over every property.
-    #[must_use]
-    pub fn next_prop_change(&self, at: usize, limit: usize) -> usize {
-        self.props.next_change(at, limit)
-    }
-
-    /// GNU's `previous-property-change` over every property.
-    #[must_use]
-    pub fn previous_prop_change(&self, at: usize, limit: usize) -> usize {
-        self.props.previous_change(at, limit)
     }
 
     #[must_use]
@@ -788,21 +669,23 @@ mod tests {
         assert!(buf.has_prop_key(face));
         assert!(!buf.has_prop_key(syntax));
         assert!(!buf.has_prop_key(custom));
-        assert_eq!(buf.next_single_prop_change(0, syntax, 20_000), 20_000);
-        assert_eq!(buf.previous_single_prop_change(20_000, syntax, 0), 0);
-        assert_eq!(buf.first_prop_unlike(0..20_000, syntax, None), None);
+        use crate::runs::Dir::{Backward, Forward};
+        let unlike = |b: &Buffer<V>, r, k, v: Option<&V>| b.props().prop_unlike_by(Forward, r, k, |p| p.map(|x| &x.value) == v);
+        assert_eq!(buf.props().single_prop_change(Forward, 0, 20_000, syntax).0, 20_000);
+        assert_eq!(buf.props().single_prop_change(Backward, 20_000, 0, syntax).0, 0);
+        assert_eq!(unlike(&buf, 0..20_000, syntax, None), None);
 
         assert!(buf.put_props(12_345..12_350, &[(syntax, V::N(7), Typed::None)]));
         assert!(buf.put_props(18_000..18_010, &[(custom, V::N(9), Typed::None)]));
         assert!(buf.has_prop_key(syntax));
         assert!(buf.has_prop_key(custom));
-        assert_eq!(buf.next_single_prop_change(0, syntax, 20_000), 12_345);
-        assert_eq!(buf.next_single_prop_change(12_345, syntax, 20_000), 12_350);
-        assert_eq!(buf.previous_single_prop_change(20_000, syntax, 0), 12_350);
-        assert_eq!(buf.previous_single_prop_change(12_350, syntax, 0), 12_345);
-        assert_eq!(buf.first_prop_unlike(0..20_000, custom, None), Some(18_000));
-        assert_eq!(buf.first_prop_unlike(12_345..12_350, syntax, Some(&V::N(7))), None);
-        assert_eq!(buf.first_prop_unlike(12_345..12_351, syntax, Some(&V::N(7))), Some(12_350));
+        assert_eq!(buf.props().single_prop_change(Forward, 0, 20_000, syntax).0, 12_345);
+        assert_eq!(buf.props().single_prop_change(Forward, 12_345, 20_000, syntax).0, 12_350);
+        assert_eq!(buf.props().single_prop_change(Backward, 20_000, 0, syntax).0, 12_350);
+        assert_eq!(buf.props().single_prop_change(Backward, 12_350, 0, syntax).0, 12_345);
+        assert_eq!(unlike(&buf, 0..20_000, custom, None), Some(18_000));
+        assert_eq!(unlike(&buf, 12_345..12_350, syntax, Some(&V::N(7))), None);
+        assert_eq!(unlike(&buf, 12_345..12_351, syntax, Some(&V::N(7))), Some(12_350));
 
         assert!(!buf.remove_props(0..20_000, &[Key(999)]));
         assert!(buf.remove_props(0..20_000, &[syntax, custom]));
@@ -833,23 +716,24 @@ mod tests {
             }
             assert!(buf.props().count() >= n_faces);
 
+            use crate::runs::Dir::{Backward, Forward};
             // Constant fontified=t across every run: 0 tree node visits.
-            assert_eq!(buf.next_single_prop_change_counted(0, fontified, len), (len, 0));
-            assert_eq!(buf.previous_single_prop_change_counted(len, fontified, 0), (0, 0));
+            assert_eq!(buf.props().single_prop_change(Forward, 0, len, fontified), (len, 0));
+            assert_eq!(buf.props().single_prop_change(Backward, len, 0, fontified), (0, 0));
             assert_eq!(
-                buf.first_prop_unlike_by_counted(0..len, fontified, |p| p.map(|x| &x.value) == Some(&t)),
+                buf.props().prop_unlike_by_counted(Forward, 0..len, fontified, |p| p.map(|x| &x.value) == Some(&t)),
                 (None, 0),
             );
 
             // Now clear one middle gap (3 deciding fontified runs: t, absent, t).
             let gap = (len / 2)..(len / 2 + 10);
             assert!(buf.remove_props(gap.clone(), &[fontified]));
-            let (next_pos, next_visits) = buf.next_single_prop_change_counted(0, fontified, len);
+            let (next_pos, next_visits) = buf.props().single_prop_change(Forward, 0, len, fontified);
             assert_eq!(next_pos, gap.start);
-            let (prev_pos, prev_visits) = buf.previous_single_prop_change_counted(len, fontified, 0);
+            let (prev_pos, prev_visits) = buf.props().single_prop_change(Backward, len, 0, fontified);
             assert_eq!(prev_pos, gap.end);
             let (unlike_pos, unlike_visits) =
-                buf.first_prop_unlike_by_counted(0..len, fontified, |p| p.map(|x| &x.value) == Some(&t));
+                buf.props().prop_unlike_by_counted(Forward, 0..len, fontified, |p| p.map(|x| &x.value) == Some(&t));
             assert_eq!(unlike_pos, Some(gap.start));
 
             let budget = 6 * (len.ilog2() as usize + 4);
@@ -877,14 +761,16 @@ mod tests {
         assert!(buf.put_props(50..100, &[(k2, V::N(2), Typed::None)]));
         assert!(buf.put_props(120..140, &[(k1, V::N(3), Typed::None)]));
 
-        assert_eq!(buf.next_single_prop_change(0, k1, 200), 120);
-        assert_eq!(buf.next_single_prop_change(120, k1, 200), 140);
-        assert_eq!(buf.previous_single_prop_change(200, k1, 0), 140);
-        assert_eq!(buf.previous_single_prop_change(140, k1, 0), 120);
-        assert_eq!(buf.next_single_prop_change(0, k2, 200), 50);
-        assert_eq!(buf.next_single_prop_change(50, k2, 200), 100);
-        assert_eq!(buf.first_prop_unlike(0..200, k1, Some(&V::N(1))), Some(120));
-        assert_eq!(buf.first_prop_unlike(0..200, k2, None), Some(50));
+        use crate::runs::Dir::{Backward, Forward};
+        let unlike = |r, k, v: Option<&V>| buf.props().prop_unlike_by(Forward, r, k, |p| p.map(|x| &x.value) == v);
+        assert_eq!(buf.props().single_prop_change(Forward, 0, 200, k1).0, 120);
+        assert_eq!(buf.props().single_prop_change(Forward, 120, 200, k1).0, 140);
+        assert_eq!(buf.props().single_prop_change(Backward, 200, 0, k1).0, 140);
+        assert_eq!(buf.props().single_prop_change(Backward, 140, 0, k1).0, 120);
+        assert_eq!(buf.props().single_prop_change(Forward, 0, 200, k2).0, 50);
+        assert_eq!(buf.props().single_prop_change(Forward, 50, 200, k2).0, 100);
+        assert_eq!(unlike(0..200, k1, Some(&V::N(1))), Some(120));
+        assert_eq!(unlike(0..200, k2, None), Some(50));
 
         // Verify in-place unique fast paths preserve cloned snapshots untouched.
         let snap = buf.clone();
@@ -916,16 +802,17 @@ mod tests {
                 snap_at_half = Some(buf.clone());
             }
         }
-        assert_eq!(buf.next_single_prop_change_counted(0, fontified, len), (len, 0));
-        assert_eq!(buf.next_single_prop_change(0, face, len), 2);
-        assert_eq!(buf.next_single_prop_change(2, face, len), 5);
-        assert_eq!(buf.next_single_prop_change(5, face, len), 9);
-        assert_eq!(buf.previous_single_prop_change(len, face, 0), 499 * 7 + 5);
+        use crate::runs::Dir::{Backward, Forward};
+        assert_eq!(buf.props().single_prop_change(Forward, 0, len, fontified), (len, 0));
+        assert_eq!(buf.props().single_prop_change(Forward, 0, len, face).0, 2);
+        assert_eq!(buf.props().single_prop_change(Forward, 2, len, face).0, 5);
+        assert_eq!(buf.props().single_prop_change(Forward, 5, len, face).0, 9);
+        assert_eq!(buf.props().single_prop_change(Backward, len, 0, face).0, 499 * 7 + 5);
 
         let snap = snap_at_half.expect("snapshot taken");
         assert!(snap.props_at(300 * 7 + 3).get(face).is_none());
         assert_eq!(buf.props_at(300 * 7 + 3).get(face).map(|p| &p.value), Some(&V::N(300 % 11)));
-        assert_eq!(snap.next_single_prop_change_counted(0, fontified, len), (len, 0));
+        assert_eq!(snap.props().single_prop_change(Forward, 0, len, fontified), (len, 0));
     }
 
     #[test]

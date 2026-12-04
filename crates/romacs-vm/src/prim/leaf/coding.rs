@@ -77,10 +77,10 @@ impl Leaf<'_> {
         }
         let key = crate::properties::Key::of(self.intern("dired-filename")).expect("property symbol");
         let mut string = crate::data::LispString::new(text);
-        use crate::coordinates::ByteOffset;
+        let str_len = string.bytes().len();
         for (i, range) in names.into_iter().enumerate() {
             if i % 256 == 0 { self.native_poll()?; }
-            string.properties.put(ByteOffset(range.start)..ByteOffset(range.end), key, Value::TRUE);
+            string.properties.put_value(str_len, range, key, Value::TRUE, false, &mut self.vm.store_pool);
         }
         Ok(self.vm.allocate_object(crate::data::string_object(string)))
     }

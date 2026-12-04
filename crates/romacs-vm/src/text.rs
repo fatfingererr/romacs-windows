@@ -2,7 +2,7 @@
 //! restrictions remain byte-canonical.
 #[cfg(test)]
 use crate::properties::Key;
-use crate::store_val::{StorePool, StoreVal, store_key};
+use crate::store_val::{StoreVal, store_key};
 use crate::{Result, Value, coordinates::*, indirect::Shared};
 use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Runs, Slice, Typed};
 use std::borrow::Cow;
@@ -202,29 +202,11 @@ impl TextBody {
             }
         }
     }
-    /// Put one property over RANGE, tracking `had_intervals`, `has_uninterned_key`, and `syntax_changes`.
+    /// Put PAIRS over RANGE, tracking `had_intervals`, `has_uninterned_key`, and `syntax_changes`.
     pub(crate) fn prop_put(
         &mut self,
         range: Range<usize>,
-        key: crate::properties::Key,
-        value: StoreVal,
-        uninterned: bool,
-    ) -> bool {
-        if range.is_empty() {
-            return false;
-        }
-        self.had_intervals = true;
-        self.has_uninterned_key |= uninterned;
-        if key == crate::properties::Key::SYNTAX_TABLE {
-            self.note_syntax_runs(range.clone(), |had| had != Some(&value));
-        }
-        self.store.put_props(range, &[(store_key(key), value, Typed::None)])
-    }
-    /// Put multiple `(key, value)` pairs over RANGE in one pass.
-    pub(crate) fn prop_put_many(
-        &mut self,
-        range: Range<usize>,
-        pairs: &[(crate::properties::Key, StoreVal)],
+        pairs: &[(romacs_store::Key, StoreVal, Typed)],
         uninterned: bool,
     ) -> bool {
         if range.is_empty() || pairs.is_empty() {
@@ -232,25 +214,21 @@ impl TextBody {
         }
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        if let Some((_, val)) = pairs.iter().rev().find(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        if let Some((_, val, _)) = pairs.iter().rev().find(|(k, _, _)| *k == syn_k) {
             self.note_syntax_runs(range.clone(), |had| had != Some(val));
         }
-        let store_pairs: Vec<_> = pairs.iter().map(|(k, v)| (store_key(*k), v.clone(), Typed::None)).collect();
-        self.store.put_props(range, &store_pairs)
+        self.store.put_props(range, pairs)
     }
-    /// Remove KEYS over RANGE.
-    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[crate::properties::Key]) -> bool {
+    /// Remove store KEYS over RANGE.
+    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[romacs_store::Key]) -> bool {
         if range.is_empty() || keys.is_empty() {
             return false;
         }
-        if keys.contains(&crate::properties::Key::SYNTAX_TABLE) {
+        if keys.contains(&store_key(crate::properties::Key::SYNTAX_TABLE)) {
             self.note_syntax_runs(range.clone(), |had| had.is_some());
         }
-        if let [single] = keys {
-            return self.store.remove_props(range, &[store_key(*single)]);
-        }
-        let store_keys: Vec<_> = keys.iter().map(|&k| store_key(k)).collect();
-        self.store.remove_props(range, &store_keys)
+        self.store.remove_props(range, keys)
     }
     /// Replace RANGE with a uniform property SET.
     pub(crate) fn prop_set(&mut self, range: Range<usize>, set: PropSet<StoreVal>, uninterned: bool) -> bool {
@@ -295,57 +273,23 @@ impl TextBody {
         self.store.reset_props();
     }
     /// Merge inherited sticky pairs under any own properties already on RANGE.
-    pub(crate) fn prop_inherit(
-        &mut self,
-        range: Range<usize>,
-        inherited: &[(crate::properties::Key, StoreVal)],
-        uninterned: bool,
-    ) {
-        if range.is_empty() || inherited.is_empty() {
-            return;
-        }
-        self.had_intervals = true;
-        self.has_uninterned_key |= uninterned;
-        if inherited.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
-            self.bump_syntax_gen();
-            crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
-        }
-        crate::store_val::merge_sticky_props(&mut self.store, range, inherited);
+    pub(crate) fn prop_inherit(&mut self, range: Range<usize>, inherited: &[(crate::properties::Key, StoreVal)], uninterned: bool) {
+        if range.is_empty() || inherited.is_empty() { return; }
+        self.prop_merge(range, inherited, uninterned, false);
     }
     /// Apply category default pairs on RANGE without overriding own keys already present.
-    pub(crate) fn prop_merge_defaults(
-        &mut self,
-        range: Range<usize>,
-        defaults: &[(crate::properties::Key, StoreVal)],
-        uninterned: bool,
-    ) -> bool {
-        if range.is_empty() || defaults.is_empty() {
-            return false;
-        }
+    pub(crate) fn prop_merge_defaults(&mut self, range: Range<usize>, defaults: &[(crate::properties::Key, StoreVal)], uninterned: bool) -> bool {
+        if range.is_empty() || defaults.is_empty() { return false; }
+        self.prop_merge(range, defaults, uninterned, true)
+    }
+    fn prop_merge(&mut self, range: Range<usize>, pairs: &[(crate::properties::Key, StoreVal)], uninterned: bool, own_wins: bool) -> bool {
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        if defaults.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
+        if pairs.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
             self.bump_syntax_gen();
             crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
         }
-        let base_pairs: Vec<_> = defaults.iter().map(|(k, v)| (store_key(*k), v.clone(), Typed::None)).collect();
-        let base_set = PropSet::from_pairs(&base_pairs);
-        let mut changed = false;
-        self.store.map_props_direct(range, |_, own| {
-            let next = if own.is_empty() {
-                base_set.clone()
-            } else {
-                let own_pairs: Vec<_> = own
-                    .props()
-                    .iter()
-                    .map(|p| (p.key, p.value.clone(), p.typed.clone()))
-                    .collect();
-                base_set.put_many(&own_pairs)
-            };
-            changed |= &next != own;
-            next
-        });
-        changed
+        crate::store_val::merge_sticky_props(&mut self.store, range, pairs, own_wins)
     }
     /// Borrow the reusable store cursor (for tight sequential scans like skip-chars).
     #[inline]
@@ -1614,8 +1558,8 @@ impl TextBody {
         Ok(if a.is_empty() && b.is_empty() { changed } else { old.len() + replacement.len() })
     }
     /// R of the text as a multibyte Lisp string with its properties, raw bytes kept.
-    pub(crate) fn lisp_string(&self, r: Range<ByteOffset>, pool: &StorePool) -> Result<crate::data::LispString> {
-        use crate::data::LispString;
+    pub(crate) fn lisp_string(&self, r: Range<ByteOffset>) -> Result<crate::data::LispString> {
+        use crate::data::{LispString, StringProperties};
         self.validate_range(&r)?;
         let bytes = self.store.text().bytes(r.start.0..r.end.0);
         let mut s = if self.is_ascii() {
@@ -1624,7 +1568,7 @@ impl TextBody {
             LispString::from_bytes(crate::data::StrBytes::from_slice(&bytes), true)
         };
         if !self.store.props_is_empty() {
-            s.properties.set(crate::store_val::store_runs_to_properties(pool, &self.store, r.start.0..r.end.0));
+            s.properties = StringProperties::from_runs(self.store.props().slice(r.start.0..r.end.0), self.has_uninterned_key);
         }
         Ok(s)
     }
@@ -1940,12 +1884,12 @@ impl TextBody {
         } else {
             StoreVal::Int(value.integer_value().expect("Text::put_property test helper only stores immediates"))
         };
-        self.prop_put(range.start.0..range.end.0, Key::test(key), sv, false);
+        self.prop_put(range.start.0..range.end.0, &[(store_key(Key::test(key)), sv, Typed::None)], false);
         Ok(())
     }
     pub fn next_property_change(&self, at: ByteOffset, limit: ByteOffset) -> Result<ByteOffset> {
         self.validate_range(&(at..limit))?;
-        Ok(ByteOffset(self.store.next_prop_change(at.0, limit.0)))
+        Ok(ByteOffset(self.store.props().next_change(at.0, limit.0)))
     }
     #[cfg(test)]
     pub(crate) fn find_character(
@@ -2125,7 +2069,7 @@ mod tests {
             for p in r {
                 let b = ByteOffset(self.byte_of_char(p).unwrap());
                 let end = ByteOffset(self.byte_of_char(p + 1).unwrap());
-                self.prop_put(b.0..end.0, Key::test(k), StoreVal::Int(v), false);
+                self.prop_put(b.0..end.0, &[(store_key(Key::test(k)), StoreVal::Int(v), Typed::None)], false);
             }
             Ok(())
         }
@@ -2243,10 +2187,10 @@ mod tests {
     #[test]
     fn sparse_property_insertion_does_not_rewrite_the_suffix() {
         let mut text = crate::text::Text::new(&vec![b'a'; 8192]).unwrap();
-        let mut pool = StorePool::default();
+        let mut pool = crate::store_val::StorePool::default();
         let val = pool.intern(Value::TRUE);
         for at in (0..8192).step_by(8) {
-            text.prop_put(at..at + 1, Key::test("x"), val.clone(), false);
+            text.prop_put(at..at + 1, &[(store_key(Key::test("x")), val.clone(), Typed::None)], false);
         }
         text.replace(ByteOffset(0)..ByteOffset(0), b"prefix").unwrap();
         let sk = store_key(Key::test("x"));

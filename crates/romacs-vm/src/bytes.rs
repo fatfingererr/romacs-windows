@@ -1,5 +1,5 @@
 //! Binary edge storage is not text and never validates or decodes UTF-8.
-use crate::{Result, Value, coordinates::ByteOffset, store_val::StorePool, text::StoreBuf};
+use crate::{Result, Value, coordinates::ByteOffset, text::StoreBuf};
 use romacs_store::{Piece, Slice};
 use std::{borrow::Cow, ops::Range};
 /// Non-Lisp buffer identity and modification state; contains no moving Values.
@@ -241,48 +241,28 @@ impl ByteBuffer {
         }
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        crate::store_val::merge_sticky_props(&mut self.store, range, inherited);
+        crate::store_val::merge_sticky_props(&mut self.store, range, inherited, false);
     }
-    /// Put one `(key, value)` pair over RANGE without allocating a temporary `Vec`.
+    /// Put PAIRS over RANGE.
     pub(crate) fn prop_put(
         &mut self,
         range: Range<usize>,
-        key: crate::properties::Key,
-        val: crate::store_val::StoreVal,
+        pairs: &[(romacs_store::Key, crate::store_val::StoreVal, romacs_store::Typed)],
         uninterned: bool,
     ) {
-        if range.is_empty() {
+        if range.is_empty() || pairs.is_empty() {
             return;
         }
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        self.store.put_props(range, &[(crate::store_val::store_key(key), val, romacs_store::Typed::None)]);
+        self.store.put_props(range, pairs);
     }
-    /// Put multiple `(key, value)` pairs over RANGE.
-    pub(crate) fn prop_put_many(
-        &mut self,
-        range: Range<usize>,
-        pairs: &[(crate::properties::Key, crate::store_val::StoreVal)],
-        uninterned: bool,
-    ) {
-        if range.is_empty() || pairs.is_empty() { return; }
-        self.had_intervals = true;
-        self.has_uninterned_key |= uninterned;
-        let store_pairs: Vec<_> = pairs
-            .iter()
-            .map(|(k, v)| (crate::store_val::store_key(*k), v.clone(), romacs_store::Typed::None))
-            .collect();
-        self.store.put_props(range, &store_pairs);
-    }
-    /// Remove KEYS over RANGE.
-    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[crate::properties::Key]) {
-        if range.is_empty() || keys.is_empty() { return; }
-        if let [single] = keys {
-            self.store.remove_props(range, &[crate::store_val::store_key(*single)]);
+    /// Remove store KEYS over RANGE.
+    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[romacs_store::Key]) {
+        if range.is_empty() || keys.is_empty() {
             return;
         }
-        let sk: Vec<_> = keys.iter().map(|&k| crate::store_val::store_key(k)).collect();
-        self.store.remove_props(range, &sk);
+        self.store.remove_props(range, keys);
     }
     /// Replace RANGE with a uniform property SET.
     pub(crate) fn prop_set(
@@ -393,17 +373,17 @@ impl ByteBuffer {
     }
     /// make_buffer_string_both with properties for R: its bytes, as a
     /// unibyte string holding R's text properties when it has any.
-    pub(crate) fn text_object(&self, r: Range<ByteOffset>, pool: &StorePool) -> crate::data::Object {
+    pub(crate) fn text_object(&self, r: Range<ByteOffset>) -> crate::data::Object {
         let bytes = self.store.text().bytes(r.start.0..r.end.0).into_owned();
         if self.store.props_is_empty() {
             return crate::data::unibyte_object(bytes);
         }
-        let props = crate::store_val::store_runs_to_properties(pool, &self.store, r.start.0..r.end.0);
+        let props = crate::data::StringProperties::from_runs(self.store.props().slice(r.start.0..r.end.0), self.has_uninterned_key);
         if props.is_empty() {
             return crate::data::unibyte_object(bytes);
         }
         let mut string = crate::data::LispString::from_bytes(bytes, false);
-        string.properties.set(props);
+        string.properties = props;
         crate::data::string_object(string)
     }
     /// A unibyte buffer holding BYTES, with STATE and PER_BUFFER.

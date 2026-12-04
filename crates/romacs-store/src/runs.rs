@@ -436,8 +436,8 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         classify: impl Fn(&RunSummary<V>) -> SubtreeDecision,
         item_ok: impl Fn(&V) -> bool,
     ) -> (Option<usize>, usize) {
-        self.tree
-            .find_byte_counted(dir == Dir::Forward, range.start, range.end, classify, |r| item_ok(&r.value))
+        let (hit, visits) = self.tree.find_in(dir == Dir::Forward, range.start, range.end, classify, |r| item_ok(&r.value));
+        (hit.map(|(b, _)| b), visits)
     }
 
     /// The first run overlapping RANGE whose mask intersects MASK and satisfies PRED,
@@ -448,12 +448,14 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         mask: u64,
         pred: impl Fn(&V) -> bool,
     ) -> Option<(Range<usize>, &V)> {
-        let (run, start) = self.tree.find_first_matching(
+        let (hit, _) = self.tree.find_in(
+            true,
             range.start,
             range.end,
-            |s| (s.mask & mask) != 0,
+            |s| if (s.mask & mask) != 0 { SubtreeDecision::Descend } else { SubtreeDecision::Skip },
             |r| (r.value.mask() & mask) != 0 && pred(&r.value),
-        )?;
+        );
+        let (run, start) = hit?.1?;
         Some((start.max(range.start)..(start + run.len).min(range.end), &run.value))
     }
 

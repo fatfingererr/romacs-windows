@@ -623,56 +623,31 @@ impl<V: Value> Merge<'_, V> {
 
 /// Classify a subtree summary when searching for bytes where KEY fails PRED.
 fn classify_key_unlike<V: Value>(
-    summary: &crate::runs::RunSummary<PropSet<V>>,
+    s: &crate::runs::RunSummary<PropSet<V>>,
     key: Key,
     bit: u64,
     absent_ok: bool,
     pred: &impl Fn(Option<&Prop<V>>) -> bool,
 ) -> crate::tree::SubtreeDecision {
-    use crate::tree::SubtreeDecision;
-    if (summary.mask & bit) == 0 {
-        return if absent_ok { SubtreeDecision::Skip } else { SubtreeDecision::AllMatch };
+    use crate::tree::SubtreeDecision::{AllMatch, Descend, Skip};
+    if (s.mask & bit) == 0 {
+        if absent_ok { Skip } else { AllMatch }
+    } else if (s.changed_mask & bit) == 0 {
+        if pred(s.first.get(key)) { Skip } else { AllMatch }
+    } else {
+        Descend
     }
-    if (summary.changed_mask & bit) == 0 {
-        return if pred(summary.first.get(key)) { SubtreeDecision::Skip } else { SubtreeDecision::AllMatch };
-    }
-    SubtreeDecision::Descend
 }
 
 impl<V: Value> crate::runs::Runs<PropSet<V>> {
-    /// Whether no byte in these runs has any text property, in O(1).
-    #[must_use]
-    #[inline]
-    pub fn props_is_empty(&self) -> bool {
-        self.summary_mask() == 0
-    }
+    #[must_use] #[inline] pub fn props_is_empty(&self) -> bool { self.summary_mask() == 0 }
 
     /// Whether any byte carries KEY. O(1) for `key.0 < 32` or absent; O(log r) otherwise.
-    #[must_use]
-    #[inline]
+    #[must_use] #[inline]
     pub fn has_prop_key(&self, key: Key) -> bool {
         let bit = key_bit(key);
-        if (self.summary_mask() & bit) == 0 {
-            return false;
-        }
-        if key_is_exact_bit(key) {
-            return true;
-        }
-        self.find_first_in(0..self.len(), bit, |s| s.get(key).is_some()).is_some()
-    }
-
-    /// First run overlapping RANGE carrying any key in KEYS, clipped to RANGE.
-    #[must_use]
-    pub fn first_prop_with_any_key(
-        &self,
-        range: std::ops::Range<usize>,
-        keys: &[Key],
-    ) -> Option<(std::ops::Range<usize>, &PropSet<V>)> {
-        let mask = keys_mask(keys);
-        if mask == 0 {
-            return None;
-        }
-        self.find_first_in(range, mask, |s| keys.iter().any(|&k| s.get(k).is_some()))
+        (self.summary_mask() & bit) != 0
+            && (key_is_exact_bit(key) || self.find_first_in(0..self.len(), bit, |s| s.get(key).is_some()).is_some())
     }
 
     /// Directional monoid search: first (`Forward`) or end-of-last (`Backward`) byte
@@ -686,47 +661,26 @@ impl<V: Value> crate::runs::Runs<PropSet<V>> {
         pred: impl Fn(Option<&Prop<V>>) -> bool,
     ) -> (Option<usize>, usize) {
         let end = range.end.min(self.len());
-        if range.start >= end {
-            return (None, 0);
-        }
-        let bit = key_bit(key);
-        let absent_ok = pred(None);
+        if range.start >= end { return (None, 0); }
+        let (bit, absent_ok) = (key_bit(key), pred(None));
         if let Some(root) = self.root_summary() {
             match classify_key_unlike(root, key, bit, absent_ok, &pred) {
                 crate::tree::SubtreeDecision::Skip => return (None, 0),
                 crate::tree::SubtreeDecision::AllMatch => {
-                    let hit = match dir {
-                        crate::runs::Dir::Forward => range.start,
-                        crate::runs::Dir::Backward => end,
-                    };
-                    return (Some(hit), 0);
+                    return (Some(if dir == crate::runs::Dir::Forward { range.start } else { end }), 0);
                 }
                 crate::tree::SubtreeDecision::Descend => {}
             }
         }
-        self.find_byte_counted(
-            dir,
-            range.start..end,
-            |s| classify_key_unlike(s, key, bit, absent_ok, &pred),
-            |set| !pred(set.get(key)),
-        )
+        self.find_byte_counted(dir, range.start..end, |s| classify_key_unlike(s, key, bit, absent_ok, &pred), |set| !pred(set.get(key)))
     }
 
-    /// Directional monoid search without node-visit count.
     #[must_use]
-    pub fn prop_unlike_by(
-        &self,
-        dir: crate::runs::Dir,
-        range: std::ops::Range<usize>,
-        key: Key,
-        pred: impl Fn(Option<&Prop<V>>) -> bool,
-    ) -> Option<usize> {
+    pub fn prop_unlike_by(&self, dir: crate::runs::Dir, range: std::ops::Range<usize>, key: Key, pred: impl Fn(Option<&Prop<V>>) -> bool) -> Option<usize> {
         self.prop_unlike_by_counted(dir, range, key, pred).0
     }
 
-    /// One directional single-key change query (`Forward`: first byte after AT up to LIMIT;
-    /// `Backward`: last boundary before AT down to LIMIT), comparing values with SAME
-    /// (supporting both raw `Option<&V>` and Lisp `Value` with explicit nil == absent).
+    /// Directional single-key change query (`Forward` or `Backward`), comparing values with SAME.
     #[must_use]
     pub fn single_prop_change_by_counted(
         &self,
@@ -736,36 +690,25 @@ impl<V: Value> crate::runs::Runs<PropSet<V>> {
         key: Key,
         same: impl Fn(Option<&Prop<V>>, Option<&Prop<V>>) -> bool,
     ) -> (usize, usize) {
-        let empty = match dir {
-            crate::runs::Dir::Forward => at >= limit,
-            crate::runs::Dir::Backward => at <= limit,
-        };
         let bit = key_bit(key);
+        let empty = if dir == crate::runs::Dir::Forward { at >= limit } else { at <= limit };
         if empty || (self.summary_mask() & bit) == 0 || (self.summary_changed_mask() & bit) == 0 {
             return (limit, 0);
         }
         match dir {
             crate::runs::Dir::Forward => {
                 let Some(((s0, r0), next)) = self.at_with_next(at) else { return (limit, 0) };
-                if r0.end >= limit {
-                    return (limit, 0);
-                }
+                if r0.end >= limit { return (limit, 0); }
                 let want = s0.get(key);
                 let Some((s1, r1)) = next else { return (limit, 0) };
-                if !same(want, s1.get(key)) {
-                    return (r1.start, 0);
-                }
-                if r1.end >= limit {
-                    return (limit, 0);
-                }
+                if !same(want, s1.get(key)) { return (r1.start, 0); }
+                if r1.end >= limit { return (limit, 0); }
                 let (hit, visits) = self.prop_unlike_by_counted(dir, r1.end..limit, key, |p| same(want, p));
                 (hit.unwrap_or(limit), visits)
             }
             crate::runs::Dir::Backward => {
                 let Some((s0, r0)) = self.at(at - 1) else { return (limit, 0) };
-                if r0.start <= limit {
-                    return (limit, 0);
-                }
+                if r0.start <= limit { return (limit, 0); }
                 let want = s0.get(key);
                 let (hit, visits) = self.prop_unlike_by_counted(dir, limit..r0.start, key, |p| same(want, p));
                 (hit.unwrap_or(limit), visits)
@@ -773,29 +716,26 @@ impl<V: Value> crate::runs::Runs<PropSet<V>> {
         }
     }
 
+    /// Single-key change query comparing raw `Option<&V>` equality, returning `(byte, visits)`.
+    #[must_use]
+    pub fn single_prop_change(&self, dir: crate::runs::Dir, at: usize, limit: usize, key: Key) -> (usize, usize) {
+        self.single_prop_change_by_counted(dir, at, limit, key, |a, b| a.map(|x| &x.value) == b.map(|x| &x.value))
+    }
+
     /// Put all PAIRS over RANGE in one pass, returning whether any run changed.
     pub fn put_props(&mut self, range: std::ops::Range<usize>, pairs: &[(Key, V, Typed)]) -> bool {
-        if pairs.is_empty() {
-            return false;
-        }
-        self.map_changed(range, |_, set| set.put_many(pairs))
+        !pairs.is_empty() && self.map_changed(range, |_, set| set.put_many(pairs))
     }
 
     /// Remove KEYS over RANGE, returning whether any run changed.
     pub fn remove_props(&mut self, range: std::ops::Range<usize>, keys: &[Key]) -> bool {
         let mask = keys_mask(keys);
-        if range.is_empty() || mask == 0 || (self.summary_mask() & mask) == 0 {
-            return false;
-        }
-        self.map_changed(range, |_, set| set.without(keys))
+        !range.is_empty() && mask != 0 && (self.summary_mask() & mask) != 0 && self.map_changed(range, |_, set| set.without(keys))
     }
 
     /// Replace RANGE with a uniform property SET, returning whether anything changed.
     pub fn set_prop_set(&mut self, range: std::ops::Range<usize>, set: PropSet<V>) -> bool {
-        if range.is_empty() {
-            return false;
-        }
-        if self.at(range.start).is_some_and(|(cur, r)| r.end >= range.end && *cur == set) {
+        if range.is_empty() || self.at(range.start).is_some_and(|(cur, r)| r.end >= range.end && *cur == set) {
             return false;
         }
         let len = range.len();
