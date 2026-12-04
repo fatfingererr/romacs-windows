@@ -15,14 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Anchor origin reserved for `save-match-data` pins.
 pub(crate) const PIN_ORIGIN: u32 = 1;
 
-/// Whether ID is a `save-match-data` pin (either an explicit `PIN_ORIGIN`
-/// anchor or an odd-tagged direct-slot anchor).
-#[inline(always)]
-pub(crate) fn is_pin(id: AnchorId) -> bool {
-    id.origin == PIN_ORIGIN
-        || (romacs_store::anchors::is_direct_origin(id.origin) && (id.origin & 1) == 1)
-}
-
 /// The next save's id, unique across VMs.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -129,13 +121,8 @@ impl Vm {
                 let byte = text.read().byte_of_char(CharOffset(clamped))?.0;
                 let serial = self.next_anchor_serial;
                 self.next_anchor_serial = serial.wrapping_add(1).max(1);
-                let anchor = if serial <= romacs_store::anchors::DIRECT_TAG_MAX / 2 {
-                    text.alloc_marker((serial << 1) | 1, byte, Bias::Left)?
-                } else {
-                    let id = AnchorId { origin: PIN_ORIGIN, serial };
-                    text.set_marker(id, byte, Bias::Left)?;
-                    id
-                };
+                let anchor = AnchorId { origin: PIN_ORIGIN, serial };
+                text.set_marker(anchor, byte, Bias::Left)?;
                 pins.push(anchor);
                 count += 1;
             }

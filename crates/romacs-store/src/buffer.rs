@@ -211,17 +211,6 @@ impl<V: Value> Buffer<V> {
         Ok(())
     }
 
-    /// Allocate a fresh marker directly without logging to the op log (as
-    /// `park`/`unpark` bypass it: neither undo, snapshots, nor display reads
-    /// marker history from the log). Returns a direct-slot id tagged with TAG.
-    ///
-    /// # Errors
-    /// `Error::Position` when POS is out of bounds or off a character boundary.
-    pub fn alloc_marker(&mut self, tag: u32, pos: usize, bias: Bias) -> Result<AnchorId, Error> {
-        self.check_pos(pos)?;
-        Ok(Arc::make_mut(&mut self.markers).alloc_anchor(tag, pos, bias))
-    }
-
     /// Detach a marker directly without logging to the op log, returning its
     /// last byte position when it was present.
     pub fn remove_marker(&mut self, id: AnchorId) -> Option<usize> {

@@ -104,13 +104,8 @@ impl Vm {
         self.next_anchor_serial = serial.wrapping_add(1).max(1);
         let mut text = self.text_at_mut(index)?;
         let point = text.read().point();
-        let anchor = if serial <= romacs_store::anchors::DIRECT_TAG_MAX / 2 {
-            text.alloc_marker(serial << 1, point.0, Bias::Left)?
-        } else {
-            let id = romacs_store::AnchorId { origin: 0, serial };
-            text.set_marker(id, point.0, Bias::Left)?;
-            id
-        };
+        let anchor = romacs_store::AnchorId { origin: 0, serial };
+        text.set_marker(anchor, point.0, Bias::Left)?;
         Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer, anchor: Some(anchor), bias: Bias::Left , last_position: 0 }))))
     }
 

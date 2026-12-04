@@ -283,6 +283,16 @@ impl<K: Clone + Eq + Hash, V: Clone> PMap<K, V> {
         old
     }
 
+    /// Insert `make()` under K when K is absent (returning None); when K is
+    /// already present, return `Some(existing)` without calling `make`.
+    pub(crate) fn insert_or_get(&mut self, k: K, make: impl FnOnce() -> V) -> Option<V> {
+        let existing = put_if_absent(&mut self.root, hash(&k), 0, k, make);
+        if existing.is_none() {
+            self.len += 1;
+        }
+        existing
+    }
+
     pub(crate) fn remove(&mut self, k: &K) -> Option<V> {
         let (h, mut node, mut shift) = (hash(k), &mut self.root, 0);
         let old = loop {
@@ -326,6 +336,51 @@ fn put<K: Clone + Eq, V: Clone>(
                 put(kid, eh, shift + BITS, ek, ev);
             }
             *cur = MNode::Inner(kids);
+        }
+        match cur {
+            MNode::Inner(kids) => {
+                node =
+                    kids[slot(h, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
+                shift += BITS;
+            }
+            MNode::Leaf(_) => return None,
+        }
+    }
+}
+
+fn put_if_absent<K: Clone + Eq, V: Clone>(
+    mut node: &mut Arc<MNode<K, V>>,
+    h: u64,
+    mut shift: u32,
+    k: K,
+    make: impl FnOnce() -> V,
+) -> Option<V> {
+    loop {
+        let cur = Arc::make_mut(node);
+        if let MNode::Leaf(items) = cur {
+            if let Some(e) = items.iter().find(|(eh, ek, _)| *eh == h && *ek == k) {
+                return Some(e.2.clone());
+            }
+            let v = make();
+            if items.len() < LEAF || shift + BITS >= u64::BITS {
+                items.push((h, k, v));
+                return None;
+            }
+            let mut kids: Kids<K, V> = Box::new(std::array::from_fn(|_| None));
+            for (eh, ek, ev) in items.drain(..) {
+                let kid =
+                    kids[slot(eh, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())));
+                put(kid, eh, shift + BITS, ek, ev);
+            }
+            *cur = MNode::Inner(kids);
+            let kid = match cur {
+                MNode::Inner(kids) => {
+                    kids[slot(h, shift)].get_or_insert_with(|| Arc::new(MNode::Leaf(Vec::new())))
+                }
+                MNode::Leaf(_) => unreachable!(),
+            };
+            let _ = put(kid, h, shift + BITS, k, v);
+            return None;
         }
         match cur {
             MNode::Inner(kids) => {

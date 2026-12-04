@@ -292,18 +292,6 @@ pub(crate) fn apply_store_marker(
         .map_err(|_| "position out of range".to_owned())
 }
 
-/// Allocate a fresh direct-slot marker in STORE directly (unlogged).
-pub(crate) fn alloc_store_marker(
-    store: &mut StoreBuffer<()>,
-    tag: u32,
-    pos: usize,
-    bias: romacs_store::Bias,
-) -> Result<romacs_store::AnchorId> {
-    store
-        .alloc_marker(tag, pos, bias)
-        .map_err(|_| "position out of range".to_owned())
-}
-
 /// Apply an overlay edit to STORE; returns any overlay IDs evaporated by it.
 pub(crate) fn apply_store_overlay(
     store: &mut StoreBuffer<()>,

@@ -31,28 +31,6 @@ pub struct AnchorId {
 
 const NIL: u32 = u32::MAX;
 
-/// Direct-slot origin range: `origin` carries a unique generation in
-/// `DIRECT_MIN..=DIRECT_MAX` and `serial` is the arena slot directly,
-/// bypassing `PMap`. `PARKED` (`u32::MAX`) and `ROWS` (`u32::MAX - 1`) sit
-/// above `DIRECT_MAX`.
-const DIRECT_MIN: u32 = 1 << 31;
-const DIRECT_MAX: u32 = u32::MAX - 16;
-
-/// Largest caller-supplied tag that fits in the direct-slot origin range.
-pub const DIRECT_TAG_MAX: u32 = DIRECT_MAX - DIRECT_MIN;
-
-/// Whether ORIGIN belongs to the direct-slot range allocated by `alloc_anchor`.
-#[inline(always)]
-#[must_use]
-pub const fn is_direct_origin(origin: u32) -> bool {
-    origin >= DIRECT_MIN && origin <= DIRECT_MAX
-}
-
-#[inline(always)]
-fn is_direct(origin: u32) -> bool {
-    is_direct_origin(origin)
-}
-
 /// A pending change of position: `assign` (NIL for none), then `add`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Tag {
@@ -122,7 +100,6 @@ pub struct Anchors {
     /// Whether any node in each tree may carry a pending `Tag != KEEP`.
     has_tags: [bool; 2],
     free: u32,
-    live: usize,
     born: u64,
 }
 
@@ -134,7 +111,6 @@ impl Default for Anchors {
             roots: [NIL; 2],
             has_tags: [false; 2],
             free: NIL,
-            live: 0,
             born: 0,
         }
     }
@@ -409,28 +385,7 @@ impl Anchors {
 
     #[inline(always)]
     fn slot(&self, id: AnchorId) -> Option<u32> {
-        if is_direct(id.origin) {
-            let s = id.serial;
-            if (s as usize) < self.arena.len() && self.e(s).id == Some(id) {
-                return Some(s);
-            }
-            if self.slots.len() == 0 {
-                return None;
-            }
-        }
         self.slots.get(&id).copied()
-    }
-
-    fn alloc(&mut self, entry: Entry) -> u32 {
-        if self.free == NIL {
-            self.arena.push(entry);
-            narrow(self.arena.len() - 1)
-        } else {
-            let slot = self.free;
-            self.free = self.e(slot).l;
-            *self.e_mut(slot) = entry;
-            slot
-        }
     }
 
     fn has_in_range(&self, t: u32, above: Tag, (a, b): (u32, u32)) -> bool {
@@ -470,13 +425,13 @@ impl Anchors {
     /// How many anchors there are.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.live
+        self.slots.len()
     }
 
     /// Whether there are none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.live == 0
+        self.slots.len() == 0
     }
 
     #[inline]
@@ -537,62 +492,34 @@ impl Anchors {
         }
     }
 
-    /// Allocate a new anchor at POS with a direct-slot id carrying TAG as its
-    /// unique generation (bypassing `PMap` while keeping O(1) resolution and
-    /// cross-buffer uniqueness when TAG is unique across buffers).
-    pub fn alloc_anchor(&mut self, tag: u32, pos: usize, bias: Bias) -> AnchorId {
-        if tag > DIRECT_MAX - DIRECT_MIN {
-            let id = AnchorId { origin: 0, serial: tag };
-            self.create(id, pos, bias);
-            return id;
-        }
-        let birth = self.born;
-        let origin = DIRECT_MIN + tag;
-        let (slot, id) = if self.free == NIL {
-            let slot = narrow(self.arena.len());
-            let id = AnchorId { origin, serial: slot };
-            self.arena.push(Self::fresh_entry(id, pos, bias, birth));
-            (slot, id)
-        } else {
-            let slot = self.free;
-            self.free = self.e(slot).l;
-            let id = AnchorId { origin, serial: slot };
-            *self.e_mut(slot) = Self::fresh_entry(id, pos, bias, birth);
-            (slot, id)
-        };
-        self.born += 1;
-        self.live += 1;
-        self.place_at(slot, narrow(pos), usize::from(bias == Bias::Right));
-        id
-    }
-
     /// Make ID at POS, or move it there when it exists.
     pub fn create(&mut self, id: AnchorId, pos: usize, bias: Bias) {
-        if let Some(old) = self.slot(id) {
+        let mut created = NIL;
+        let entry = Self::fresh_entry(id, pos, bias, self.born);
+        let existing = self.slots.insert_or_get(id, || {
+            let slot = if self.free == NIL {
+                self.arena.push(entry);
+                narrow(self.arena.len() - 1)
+            } else {
+                let slot = self.free;
+                self.free = self.arena.get(slot as usize).l;
+                *self.arena.get_mut(slot as usize) = entry;
+                slot
+            };
+            created = slot;
+            slot
+        });
+        if let Some(old) = existing {
             self.move_slot(old, pos, bias);
             return;
         }
-        let slot = self.alloc(Self::fresh_entry(id, pos, bias, self.born));
-        self.slots.insert(id, slot);
         self.born += 1;
-        self.live += 1;
-        self.place(slot);
+        self.place_at(created, narrow(pos), usize::from(bias == Bias::Right));
     }
 
     /// Drop ID and return its last byte position; None when it is unknown.
     pub fn remove_with_pos(&mut self, id: AnchorId) -> Option<usize> {
-        let slot = if is_direct(id.origin)
-            && (id.serial as usize) < self.arena.len()
-            && self.e(id.serial).id == Some(id)
-        {
-            if self.slots.len() != 0 {
-                let _ = self.slots.remove(&id);
-            }
-            id.serial
-        } else {
-            self.slots.remove(&id)?
-        };
-        self.live -= 1;
+        let slot = self.slots.remove(&id)?;
         let pos = self.detach(slot);
         let free = self.free;
         let e = self.e_mut(slot);
@@ -1014,26 +941,5 @@ pub(crate) mod tests {
         let serials = |v: Vec<AnchorId>| v.into_iter().map(|i| i.serial).collect::<Vec<_>>();
         assert_eq!(serials(t.in_range(3, 9)), vec![1, 2, 3, 4]);
         assert_eq!(serials(t.in_range(3, 6)), vec![2, 3, 4]);
-    }
-
-    #[test]
-    fn direct_anchors_reject_stale_ids_across_slot_reuse_and_snapshots() {
-        let mut t = Anchors::default();
-        let a = t.alloc_anchor(1, 5, Bias::Left);
-        let b = t.alloc_anchor(2, 9, Bias::Right);
-        assert_eq!((t.len(), t.resolve(a), t.resolve(b)), (2, Some(5), Some(9)));
-        let snap = t.clone();
-        assert_eq!(t.remove_with_pos(a), Some(5));
-        assert_eq!(t.remove_with_pos(a), None);
-        let c = t.alloc_anchor(3, 2, Bias::Left);
-        assert_eq!(c.serial, a.serial);
-        assert_ne!(c, a);
-        assert_eq!((t.len(), t.resolve(a), t.resolve(c)), (2, None, Some(2)));
-        assert_eq!((snap.len(), snap.resolve(a), snap.resolve(c)), (2, Some(5), None));
-        t.insert(2, 4, false);
-        assert_eq!((t.resolve(c), t.resolve(b)), (Some(2), Some(13)));
-        assert_eq!(t.remove_with_pos(b), Some(13));
-        assert!(t.set(c, 7, Bias::Right));
-        assert_eq!((t.resolve(c), t.bias(c)), (Some(7), Some(Bias::Right)));
     }
 }
