@@ -285,12 +285,11 @@ impl Barrier {
 
 /// NEW, which names an entry, was stored in an old one. A reference into the
 /// private heap may name a young entry, and a frozen value a young region,
-/// which a minor frees unreached (`Vm::sweep_young_regions`); the executable
-/// image's values are never collected.
+/// which a minor frees unreached (`Vm::sweep_young_regions`).
 #[cold]
 #[inline(never)]
 fn on_store(barrier: &mut Barrier, new: Value) {
-    if barrier.lost || (crate::Vm::image_value(new) && crate::frozen::executable_image(new.payload())) { return; }
+    if barrier.lost { return; }
     barrier.values.push(new);
     if barrier.values.len() >= LOG_GIVES_UP {
         *barrier = Barrier { lost: true, ..Barrier::default() };
@@ -635,6 +634,7 @@ impl<T> Table<T> {
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

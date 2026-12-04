@@ -45,7 +45,7 @@ impl Vm {
 
 impl Leaf<'_> {
     /// report_file_notify_error: (file-notify-error STRING ERRNO-TEXT . DATA).
-    fn file_notify_error(&mut self, what: &str, error: &std::io::Error, data: Value) -> Fault {
+    pub(super) fn file_notify_error(&mut self, what: &str, error: &std::io::Error, data: Value) -> Fault {
         let text = error.to_string();
         let text = text.rsplit_once(" (os error ").map_or(text.as_str(), |(s, _)| s);
         let data = if data == Value::NIL || self.pair(data).is_some() { data } else { self.cons(data, Value::NIL) };

@@ -238,7 +238,7 @@ fn backing(vm: &mut Vm) {
     assert_eq!(eval(vm, &form), "nil");
 }
 
-// R4. The same sealed VM2FRZ02 backing goes down the wire on both sends.
+// R4. The same sealed VM2FRZ03 backing goes down the wire on both sends.
 // Comparing the FD identity exposes an accidental decode/encode even if
 // both encoders produce byte-identical output.
 #[test]
@@ -269,7 +269,7 @@ fn backing_encoded_once() {
         assert_eq!(actual, "((nil (8192 . code)) (nil (8192 . code)))");
         assert_eq!(
             fs::read_to_string(log).unwrap(),
-            format!("{dev} {inode} VM2FRZ02\n").repeat(2)
+            format!("{dev} {inode} VM2FRZ03\n").repeat(2)
         );
     });
 }
@@ -312,14 +312,14 @@ fn collection_after_drop() {
     let before_code = request_code_counts(&mut vm);
     let held = receive_and_drop(&mut vm, &transfer);
     assert!(
-        held.0 > before_code.0 && held.1 > before_code.1,
-        "{before_code:?} -> {held:?}"
+        held > before_code,
+        "{before_code} -> {held}"
     );
     assert_eq!(request_code_counts(&mut vm), before_code);
     eval(&mut vm, "(isolate-kill o7m-iso)");
 }
 
-fn receive_and_drop(vm: &mut Vm, transfer: &str) -> (i64, i64) {
+fn receive_and_drop(vm: &mut Vm, transfer: &str) -> i64 {
     assert_eq!(eval(vm, transfer), "t");
     vm.collect_compacting();
     assert_eq!(eval(vm, "(funcall o7m-received)"), "(live)");
@@ -331,15 +331,11 @@ fn receive_and_drop(vm: &mut Vm, transfer: &str) -> (i64, i64) {
     held
 }
 
-fn request_code_counts(vm: &mut Vm) -> (i64, i64) {
+fn request_code_counts(vm: &mut Vm) -> i64 {
     let counts = vm.eval_source("(romacs--request-code-counts)").unwrap();
-    let (functions, tail) = counts.cons_pair().unwrap();
-    let (caches, end) = tail.cons_pair().unwrap();
+    let (functions, end) = counts.cons_pair().unwrap();
     assert!(end.is_nil());
-    (
-        functions.as_integer().unwrap(),
-        caches.as_integer().unwrap(),
-    )
+    functions.as_integer().unwrap()
 }
 
 fn hold_seed(vm: &mut Vm, root: &str) -> String {

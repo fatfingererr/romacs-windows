@@ -101,13 +101,9 @@ const FLQ: &str = ";;; flq.el --- -*- lexical-binding: t -*-
 (setq flp-2 (let ((flp-x 43)) (flp-get)))
 ";
 
-/// Eager (source-cached) VM with FLP/FLQ on its load path, optionally with a
-/// persistent store.
-fn cached_vm(dir: &std::path::Path, store: Option<&std::path::Path>) -> Vm {
+/// Eager (source-cached) VM with FLP/FLQ on its load path.
+fn cached_vm(dir: &std::path::Path) -> Vm {
     let mut vm = Vm::new();
-    if let Some(store) = store {
-        vm.set_source_cache_store(store.to_path_buf()).unwrap();
-    }
     vm.set_load_path(&[dir.to_path_buf()]).unwrap();
     vm.eval_source("(defalias 'internal-macroexpand-for-load (lambda (form _full) form))").unwrap();
     vm
@@ -118,24 +114,6 @@ fn eval_display(vm: &mut Vm, source: &str) -> String {
     value.display().unwrap()
 }
 
-/// Review finding (Sol, af1209d0): the persistent cache recompiled a
-/// file-local special as a GLOBAL declaration, so the warm load bound the
-/// lambda parameter dynamically (42) where the cold load bound it lexically
-/// (`unbound`, GNU 32.0.50 interpreted and byte-compiled alike, VM2-VD1).
-/// A cache must reproduce the compilation it replaces.
-#[test]
-fn the_persistent_cache_keeps_a_file_local_special_file_local() {
-    let dir = scratch("persist");
-    std::fs::write(dir.join("flp.el"), FLP).unwrap();
-    let store = dir.join("store");
-    let cold = eval_display(&mut cached_vm(&dir, Some(&store)), "(progn (load \"flp\") (list flp-1 flp-2))");
-    let mut warm_vm = cached_vm(&dir, Some(&store));
-    let warm = eval_display(&mut warm_vm, "(progn (load \"flp\") (list flp-1 flp-2))");
-    assert!(warm_vm.source_cache_stats().disk_hits > 0, "the warm load must actually use the store");
-    assert_eq!(cold, "(unbound 43)", "GNU's answer, cold");
-    assert_eq!(warm, cold, "a persisted compilation changed binding semantics");
-}
-
 /// The in-memory cache must not reuse FLP's file-local compilation of a form
 /// for the identical text in FLQ, where the symbol is globally special (or the
 /// reverse): its validity key has to tell the two kinds of declaration apart.
@@ -144,12 +122,12 @@ fn the_memory_cache_tells_a_file_local_special_from_a_global_one() {
     let dir = scratch("kinds");
     std::fs::write(dir.join("flp.el"), FLP).unwrap();
     std::fs::write(dir.join("flq.el"), FLQ).unwrap();
-    let mut shared = cached_vm(&dir, None);
+    let mut shared = cached_vm(&dir);
     let first = eval_display(&mut shared, "(progn (load \"flp\") (list flp-1 flp-2))");
     let after = eval_display(&mut shared, "(progn (load \"flq\") (list flp-1 flp-2))");
     // The same flq.el compiled with nothing cached from flp.el: flp-get comes
     // from a differently spelled definition, so no flq form text is shared.
-    let mut fresh = cached_vm(&dir, None);
+    let mut fresh = cached_vm(&dir);
     eval_display(&mut fresh, "(defun flp-get () (if (boundp (quote flp-x)) flp-x (quote unbound)))");
     let alone = eval_display(&mut fresh, "(progn (load \"flq\") (list flp-1 flp-2))");
     assert_eq!(first, "(unbound 43)");

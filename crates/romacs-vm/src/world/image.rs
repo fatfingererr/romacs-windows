@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 40] = [
+        let checks: [(&str, bool); 39] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -76,12 +76,12 @@ impl Vm {
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
-            ("image", self.image.is_none() && self.functions.iter().all(|f| f.mapped_code.is_none())),
             // A frozen region is a mapping or a descriptor of this process.
             ("regions", self.regions_empty()),
             ("isolates", self.isolates.is_empty()),
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),
+            ("file_watch", self.file_watch.is_empty()),
             ("local_zone", matches!(self.local_zone, LocalZone::Process)),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
@@ -100,7 +100,6 @@ impl Vm {
             ("unwinding", self.mutator.unwinding == 0),
             ("rooted_write", !self.mutator.rooted_write),
             ("deferred_writes", self.mutator.deferred_writes.is_empty()),
-            ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
             // What laying a window out found is this process's: derived,
             // never carried (`DisplayState::laid_empty`).
             ("laid", self.display_state.laid_empty()),
@@ -119,7 +118,6 @@ impl Vm {
             ("treesit_queries", self.treesit_queries.is_empty()),
             ("flat_tables", self.flat_tables.is_empty()),
             ("string_pool", self.string_pool_empty()),
-            ("mode_line_forms", self.mode_line_forms.is_empty()),
             ("lambda_lists", self.lambda_lists.is_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
@@ -506,18 +504,7 @@ mod tests {
         assert!(not_captured(|vm| vm.mutator.gc_holds = 1).contains("gc_holds"));
         assert!(not_captured(|vm| vm.mutator.rooted_write = true).contains("rooted_write"));
         assert!(not_captured(|vm| vm.mutator.deferred_writes.push((crate::watchers::NativeWrite::set(0, crate::Value::NIL), crate::Value::NIL))).contains("deferred_writes"));
-        // A cache slot a builder reserved that no installed code owns.
-        assert!(not_captured(|vm| { vm.install_cache(); }).contains("unclaimed_caches"));
         // A window's layout record, derived display state.
         assert!(not_captured(|vm| vm.display_state.record_laid_for_test()).contains("laid"));
-    }
-
-    #[test]
-    fn a_collection_reclaims_an_unclaimed_cache_and_the_vm_is_at_rest_again() {
-        let mut vm = Vm::new();
-        vm.install_cache();
-        assert!(vm.world_quiescent().unwrap_err().contains("unclaimed_caches"));
-        vm.collect(&mut []);
-        assert_eq!(vm.world_quiescent(), Ok(()));
     }
 }

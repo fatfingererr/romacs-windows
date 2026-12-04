@@ -545,7 +545,7 @@ fn a_hash_put_logs_its_values_or_dirties_its_weak_table() {
         stores.stored(key);
         stores.stored(value);
         // Nothing that names no entry, or one no collection frees by parts.
-        for inert in [Value::NIL, Value::TRUE, Value::UNBOUND, Value::integer(1).unwrap(), Value::reference(3, 7), Value::reference(crate::image::IMAGE | 3, 3)] {
+        for inert in [Value::NIL, Value::TRUE, Value::UNBOUND, Value::integer(1).unwrap(), Value::reference(3, 7)] {
             stores.stored(inert);
         }
     }

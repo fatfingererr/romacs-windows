@@ -1,5 +1,5 @@
 //! Code graphs (O7m §2.2, §2.3): the frozen encoding extended to closures,
-//! capture cells, function code and subrs, `VM2FRZ02`. Only a seed
+//! capture cells, function code and subrs, `VM2FRZ03`. Only a seed
 //! (`seed.rs`) is encoded so: `freeze`, `thaw` and a plain send stay
 //! `VM2FRZ01` and refuse code. A receiver places a code graph as private,
 //! mutable copies, never in a region, by reservation as compiled Lisp
@@ -21,11 +21,11 @@ use super::{
 use crate::compiled_lisp::codec::{Reader as Bytes, Writer as Out};
 use crate::function_codec::{self, BodyRefs, CodeRefs, Ref, Symbols};
 
-const MAGIC: &[u8; 8] = b"VM2FRZ02";
-/// The magic, then twelve words: the counts of conses, objects, symbols,
-/// closures, cells, functions, subrs and generated names; the inline
-/// caches; the blob's length; the root; the code format.
-const HEADER: usize = 8 + 8 * 12;
+const MAGIC: &[u8; 8] = b"VM2FRZ03";
+/// The magic, then eleven words: the counts of conses, objects, symbols,
+/// closures, cells, functions, subrs and generated names; the blob's
+/// length; the root; the code format.
+const HEADER: usize = 8 + 8 * 11;
 const EAGER: u8 = 0;
 const LAZY: u8 = 1;
 /// A lazy name's kinds: an interned name, a generated name with a symbol
@@ -81,7 +81,6 @@ pub(super) struct CodeWalk<'a> {
     names: HashMap<String, usize>,
     anonymous: Vec<GeneratedName>,
     anonymous_of: HashMap<GeneratedName, usize>,
-    caches: HashMap<usize, usize>,
     spine: Vec<(Spine, Spine)>,
     /// The table of each command's `(SPEC . THUNK)` by its closure, or
     /// nil: read per closure, never copied.
@@ -94,7 +93,7 @@ impl<'a> CodeWalk<'a> {
         let interactive = vm.names.get(prim::INTERACTIVE_TABLE).map_or(Value::NIL, |&slot| vm.var(slot));
         CodeWalk { data: Walk::new(vm), closures: vec![], cells: vec![], subrs: vec![], functions: vec![], function_of: HashMap::default(),
                    symbol_values: vec![], names: HashMap::default(), anonymous: vec![], anonymous_of: HashMap::default(),
-                   caches: HashMap::default(), spine: vec![], interactive, work: 0 }
+                   spine: vec![], interactive, work: 0 }
     }
 
     /// CLOSURE's `(SPEC . THUNK)`, when it is a command.
@@ -308,10 +307,6 @@ impl CodeRefs for CodeWalk<'_> {
     fn function(&mut self, id: usize) -> Result<usize> {
         self.function_of.get(&id).copied().ok_or_else(|| "a function outside the graph".into())
     }
-    fn cache(&mut self, cache: usize) -> usize {
-        let next = self.caches.len();
-        *self.caches.entry(cache).or_insert(next)
-    }
 }
 
 impl CodeWalk<'_> {
@@ -417,7 +412,7 @@ impl CodeWalk<'_> {
             w.0
         }).collect::<Vec<_>>();
         let counts = [self.data.cons_nodes.len() + self.spine.len(), self.data.object_nodes.len(), self.data.symbols.len(), closures.len(), cells.len(),
-                      function_bytes.len(), subrs.len(), generated.len(), self.caches.len()];
+                      function_bytes.len(), subrs.len(), generated.len()];
         let mut sections: Vec<Vec<u8>> = self.data.object_nodes.iter().map(|&node| {
             let mut w = Writer(vec![]);
             let object = self.data.vm.object_if(self.data.nodes[node].value).ok_or("a discovered object is gone")?;
@@ -460,7 +455,7 @@ impl CodeWalk<'_> {
     /// The bytes: the header with COUNTS, ROOT and the code format, the
     /// cons pairs, the table of SECTIONS (each flagged per FLAGS, false
     /// past it), and the blob.
-    fn layout(&self, counts: &[usize; 9], root: Spine, sections: &[Vec<u8>], flags: &[bool]) -> Result<Vec<u8>> {
+    fn layout(&self, counts: &[usize; 8], root: Spine, sections: &[Vec<u8>], flags: &[bool]) -> Result<Vec<u8>> {
         let mut w = Writer(MAGIC.to_vec());
         for &n in counts { w.u64(n as u64); }
         let blob_len: usize = sections.iter().map(Vec::len).sum();
@@ -503,7 +498,6 @@ struct Graph {
     functions: Vec<std::ops::Range<usize>>,
     subrs: Vec<String>,
     generated: Vec<(u8, usize)>,
-    caches: usize,
 }
 
 fn decode(bytes: &[u8]) -> Result<Graph> {
@@ -511,7 +505,7 @@ fn decode(bytes: &[u8]) -> Result<Graph> {
     let mut r = Reader { bytes, at: 8 };
     let mut count = || r.count();
     let (conses, objects, symbols, closures, cells) = (count()?, count()?, count()?, count()?, count()?);
-    let (functions, subrs, generated, caches, blob_len) = (count()?, count()?, count()?, count()?, count()?);
+    let (functions, subrs, generated, blob_len) = (count()?, count()?, count()?, count()?);
     let root_word = r.u64()?;
     if r.u64()? != code_format() { return Err("frozen code format differs".into()); }
     let counts = Counts { conses, objects, symbols, closures, cells, subrs };
@@ -527,7 +521,7 @@ fn decode(bytes: &[u8]) -> Result<Graph> {
     let subrs = at.by_ref().take(subrs).map(|(b, ..)| std::str::from_utf8(b).map(str::to_owned).map_err(|_| "frozen subr name is not UTF-8".into()))
         .collect::<Result<Vec<_>>>()?;
     let generated = at.map(|(b, ..)| decode_generated(b)).collect::<Result<Vec<_>>>()?;
-    Ok(Graph { data: Decoded { conses: pairs, objects: data_objects, symbols: names, root }, counts, closures, cells, functions, subrs, generated, caches })
+    Ok(Graph { data: Decoded { conses: pairs, objects: data_objects, symbols: names, root }, counts, closures, cells, functions, subrs, generated })
 }
 
 fn decode_closure(bytes: &[u8], counts: &Counts) -> Result<ClosureEntry> {
@@ -636,7 +630,7 @@ impl Vm {
         let table = Symbols { names: &slots, uninterned: &slots, specials: None };
         let (functions, refs, lazies) = self.code_functions(&graph, bytes, table, &anonymous)?;
         validate(&graph, &functions, &refs, &lazies)?;
-        let (_, resolve) = function_codec::install(self, functions, refs, graph.caches, bytes, &slots, |vm, ids| {
+        let (_, resolve) = function_codec::install(self, functions, refs, bytes, &slots, |vm, ids| {
             let placed = vm.place_shells(&graph, ids, symbols, subrs)?;
             vm.fill_code(&graph, &placed)?;
             for (lazy, &id) in lazies.into_iter().zip(ids) {
@@ -806,7 +800,7 @@ impl Vm {
 /// GRAPH's bounds beyond its edges': each closure's function and capture
 /// count, each lazy body's layout, and one cell to a lexical pair.
 fn validate(graph: &Graph, functions: &[Function], refs: &[Option<BodyRefs>], lazies: &[Option<LazyParts>]) -> Result<()> {
-    function_codec::validate(functions, refs, graph.caches)?;
+    function_codec::validate(functions, refs)?;
     for closure in &graph.closures {
         if functions.get(closure.function).is_none_or(|f| f.captures != closure.captures.len()) {
             return Err("frozen closure does not match its function".into());

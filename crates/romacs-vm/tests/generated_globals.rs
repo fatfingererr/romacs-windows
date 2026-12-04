@@ -40,27 +40,7 @@ fn escaped_generated_variable_can_be_set_without_interning_its_spelling() {
         vm.eval_source("(use-leak)").unwrap().as_integer().unwrap(),
         3
     );
-    let entry = vm.compile_source("(use-leak)").unwrap();
-    let store = std::env::temp_dir().join(format!("s40-generated-{}", std::process::id()));
-    std::fs::create_dir(&store).unwrap();
-    let key = vm.publish_code_image(&store, entry, [40; 32]).unwrap();
-    let image = romacs_vm::ImageRegion::open(&store, &key).unwrap();
-    let (mut restored, entry) = Vm::from_code_image(image, [40; 32]).unwrap();
-    assert_eq!(restored.execute(entry).unwrap().as_integer().unwrap(), 3);
-    assert_eq!(
-        restored
-            .eval_source("(use-leak)")
-            .unwrap()
-            .as_integer()
-            .unwrap(),
-        3
-    );
-    // `intern` lazily creates a mutable obarray, which code images cannot
-    // serialize. Check symbol identity only after publishing the image.
-    for vm in [&mut vm, &mut restored] {
-        let spelling = vm.eval_source("leaked").unwrap().display().unwrap();
-        let same = vm.eval_source(&format!("(eq leaked (intern {:?}))", spelling)).unwrap();
-        assert!(same.is_nil(), "generated symbol must not be the interned {spelling}");
-    }
-    std::fs::remove_dir_all(store).unwrap();
+    let spelling = vm.eval_source("leaked").unwrap().display().unwrap();
+    let same = vm.eval_source(&format!("(eq leaked (intern {:?}))", spelling)).unwrap();
+    assert!(same.is_nil(), "generated symbol must not be the interned {spelling}");
 }

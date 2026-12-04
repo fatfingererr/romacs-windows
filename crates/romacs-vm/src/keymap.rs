@@ -488,15 +488,7 @@ impl Vm {
     /// the characters stepped since its last use, not INDEX.
     fn key_event_at(&mut self, key: Value, index: usize, at: &mut Option<usize>) -> Result<Decoded> {
         let short = "key sequence shorter than its length";
-        let (event, bytes) = if Self::image_string(key) {
-            // An image's literal is multibyte unless ASCII, where the two read
-            // alike.  Its first read checks it whole (`string_value`); the
-            // others read one character, its pages checked.
-            let start = match *at { Some(byte) => byte, None => char_byte(self.string_value(key)?.as_bytes(), index) };
-            let (c, width) = self.image_string_char(key, start)?.ok_or(short)?;
-            *at = Some(start + width);
-            (Value::integer(i64::from(c))?, false)
-        } else if let Some(view) = self.str_view(key) {
+        let (event, bytes) = if let Some(view) = self.str_view(key) {
             let (text, multibyte) = (view.bytes(), view.is_multibyte());
             let start = match *at {
                 Some(byte) => byte,
@@ -651,16 +643,6 @@ impl Vm {
             _ => unreachable!(),
         }
     }
-}
-
-/// The byte of the character at INDEX in TEXT, multibyte text.
-fn char_byte(text: &[u8], index: usize) -> usize {
-    let mut byte = 0;
-    for _ in 0..index {
-        if byte >= text.len() { break; }
-        byte += crate::lstring::string_char(&text[byte..]).1;
-    }
-    byte
 }
 
 /// The character at byte START of TEXT, multibyte text, and its width.

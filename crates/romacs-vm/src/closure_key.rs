@@ -276,11 +276,6 @@ fn value(vm: &Vm, canon: &mut Canon, item: Value, depth: usize) -> Option<()> {
         canon.text(b'y', name.as_bytes());
         return Some(());
     }
-    if Vm::image_string(item) {
-        let view = vm.str_view(item)?;
-        canon.string(view.bytes, view.multibyte);
-        return Some(());
-    }
     match vm.object_if(item)? {
         Object::Float(f) => canon.float(*f),
         Object::String(_) | Object::RawString(_) | Object::Bytes(_) => {

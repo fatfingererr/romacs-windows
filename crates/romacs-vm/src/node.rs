@@ -649,10 +649,9 @@ impl Vm {
             b.emit(Op::Sealed(r, self.slot(head), start, args.len()));
         } else {
             // GNU's Bcall (bytecode.c): the arguments first, then the
-            // function cell, read through this site's cache.
+            // function cell.
             let slot = self.slot(head);
-            let cache = self.install_cache();
-            b.emit(Op::Direct(r, slot, cache, start, args.len()));
+            b.emit(Op::Direct(r, slot, start, args.len()));
         }
         if let Some(after) = loader_guard {
             b.code[after] = Op::Jump(b.code.len());
@@ -679,8 +678,7 @@ impl Vm {
         if sealed {
             b.emit(Op::Sealed(r, slot, start, args.len()));
         } else {
-            let cache = self.install_cache();
-            b.emit(Op::Direct(r, slot, cache, start, args.len()));
+            b.emit(Op::Direct(r, slot, start, args.len()));
         }
         if let Some(after) = loader_guard {
             b.code[after] = Op::Jump(b.code.len());
@@ -955,8 +953,7 @@ impl Vm {
             b.emit(Op::Move(start + i, r));
         }
         let r = b.reg();
-        let cache = self.install_cache();
-        b.emit(Op::Direct(r, slot, cache, start, args.len()));
+        b.emit(Op::Direct(r, slot, start, args.len()));
         if let Some(after) = guard {
             b.code[after] = Op::Jump(b.code.len());
         }

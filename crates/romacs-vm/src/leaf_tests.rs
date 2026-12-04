@@ -207,8 +207,6 @@ fn leaf_kind_covers_every_current_storage_variant() {
     cases.push((vm.allocate_object(data::Object::ByteBuffer(Box::new(bytes::ByteBuffer::empty(Default::default(), Default::default())))), Kind::ByteBuffer));
     cases.push((vm.eval_source_raw("(freeze \"x\")").unwrap(), Kind::String));
     cases.push((vm.allocate_object(data::Object::Free), Kind::Invalid));
-    // An executable-image string, by its bits: `kind` reads no image for it.
-    cases.push((Value::reference(crate::image::IMAGE | 1, 0), Kind::String));
     cases.push((Value::reference(usize::MAX >> 3, 0), Kind::Invalid));
     let cx = Leaf::new(&mut vm);
     for (value, kind) in cases {
@@ -308,28 +306,4 @@ fn a_held_representation_keeps_no_copy_of_the_locals() {
     assert!(Leaf::new(&mut vm).fileio_set_multibyte_flag(true).is_ok());
     let after = vm.eval_source_raw("(list enable-multibyte-characters (local-variable-p 'hb-dropped) hb-kept)").unwrap();
     assert_eq!(vm.display(after).unwrap(), "(t nil kept)");
-}
-
-/// An executable-image string whose page fails its hash is still `stringp`,
-/// but no text reader accepts it: `is_readable_string` answers as
-/// `string_bytes` does, where `is_string` answers as `stringp`.
-#[test]
-fn an_unreadable_image_string_is_a_string_no_reader_accepts() {
-    use std::os::unix::fs::{FileExt, PermissionsExt};
-    let store = std::env::temp_dir().join(format!("vm2-unreadable-text-{}", std::process::id()));
-    let mut b = crate::image::ImageBuilder::default();
-    b.string_raw(&"x".repeat(4096 * 3));
-    let key = b.publish(&store, [0; 32]).unwrap();
-    let path = store.join(&key);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::OpenOptions::new().write(true).open(&path).unwrap().write_all_at(&[255], 4096 * 2).unwrap();
-    let image = crate::image::ImageRegion::open(&store, &key).unwrap();
-    let text = image.string_reference_raw(0).unwrap();
-    let mut vm = Vm::new();
-    vm.attach_image(image).unwrap();
-    let cx = Leaf::new(&mut vm);
-    assert!(cx.is_string(text));
-    assert!(cx.string_bytes(text).is_err());
-    assert!(!cx.is_readable_string(text));
-    std::fs::remove_dir_all(store).unwrap();
 }

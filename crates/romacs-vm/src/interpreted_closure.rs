@@ -21,30 +21,6 @@ mod tests {
         }
     }
     #[test]
-    fn ordinary_document_survives_a_code_image() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(defalias 'image-document (lambda () (:documentation 'image-kind) 7)) (defalias 'image-string-document (lambda () \"κείμενο\" 8))").unwrap();
-        let entry = vm.compile_source("(if (eq (romacs--oclosure-type (symbol-function 'image-document)) 'image-kind) (image-document) -1)").unwrap();
-        let path = std::env::temp_dir().join(format!("romacs-document-image-{}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
-        let key = vm.publish_code_image(&path, entry, [93; 32]).unwrap();
-        let image = ImageRegion::open(&path, &key).unwrap();
-        let (mut loaded, entry) = Vm::from_code_image(image, [93; 32]).unwrap();
-        loaded.collect(&mut []);
-        assert_eq!(loaded.execute_raw(entry).unwrap().as_integer().unwrap(), 7);
-        let f = loaded.slots[loaded.names["image-document"]].function;
-        assert!(loaded.closures[f.index(4).unwrap()].metadata.is_empty());
-        let f = loaded.slots[loaded.names["image-string-document"]].function;
-        let document = loaded.closures[f.index(4).unwrap()].document;
-        assert!(!Vm::image_value(document));
-        assert_eq!(loaded.str_view(document).unwrap().bytes(), "κείμενο".as_bytes());
-        assert_eq!(loaded.closure_slot(f, 0).unwrap_err(), "array required");
-        assert_eq!(loaded.closure_slot(f, 2).unwrap_err(), "array required");
-        assert_eq!(loaded.closure_length(f).unwrap(), 5);
-        assert_eq!(loaded.closure_slot(f, 4).unwrap(), document);
-        std::fs::remove_dir_all(path).unwrap();
-    }
-    #[test]
     fn interpreted_metadata_and_document_evaluation() {
         let mut vm = Vm::new();
         check(
@@ -141,26 +117,6 @@ mod tests {
             "(let ((f (make-interpreted-closure '(x) '(x) '(t) 'kind '(interactive \"p\")))) (list (interactive-form f) (funcall f 12) (aref f 5)))",
             "((interactive \"p\") 12 \"p\")",
         );
-        let mut source = Vm::new();
-        source
-            .eval_source_raw(
-                "(defalias 'frozen-closure (make-interpreted-closure '(x) '((+ x 1)) '(t) 'kind nil))",
-            )
-            .unwrap();
-        let entry = source.compile_source("(frozen-closure 8)").unwrap();
-        let path = std::env::temp_dir().join(format!("closure-image-{}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
-        let key = source.publish_code_image(&path, entry, [37; 32]).unwrap();
-        let image = ImageRegion::open(&path, &key).unwrap();
-        let (mut loaded, entry) = Vm::from_code_image(image, [37; 32]).unwrap();
-        loaded.collect(&mut []);
-        assert_eq!(loaded.execute_raw(entry).unwrap().as_integer().unwrap(), 9);
-        check(
-            &mut loaded,
-            "(let ((f (symbol-function 'frozen-closure))) (list (aref f 0) (aref f 1) (aref f 2) (aref f 4)))",
-            "((x) ((+ x 1)) (t) kind)",
-        );
-        std::fs::remove_dir_all(path).unwrap();
     }
     #[test]
     fn eager_source_load_defers_constant_errors_in_uncalled_bodies() {
@@ -596,7 +552,6 @@ impl Vm {
         let environment = self.capture_layout(&names, outer, specials, None);
         let function = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
-            mapped_code: None,
             code: vec![],
             regs: names.len() + arity + usize::from(rest),
             captures: names.len(),

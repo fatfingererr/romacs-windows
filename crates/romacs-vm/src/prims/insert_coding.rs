@@ -10,11 +10,11 @@
 //! `after-insert-file-functions' (5186-5306).
 //!
 //! Every Lisp call is a `Step::Call'; the state waits in the registers
-//! below. GNU's unwind and binding extents are `lambda' forms, evaluated by
-//! a `Step::Call' of `eval' and then called with the live objects
-//! (`closure_then'): `unwind-protect' around the empty-buffer decision,
-//! `save-current-buffer' around the work buffer, and `let' of the two
-//! inhibit variables around `format-decode'.
+//! below. GNU's unwind and binding extents are static `lambda' forms,
+//! evaluated once per VM into internal function symbols and then called
+//! directly with the live objects (`cached_closure_then'): `unwind-protect'
+//! around the empty-buffer decision, `save-current-buffer' around the work
+//! buffer, and `let' of the two inhibit variables around `format-decode'.
 use super::*;
 use super::fileio::{file_errno, refuse, var};
 use super::write_coding::{need, raw_text_coding_system};
@@ -259,13 +259,25 @@ fn encoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fa
     Ok(encoded)
 }
 
-/// Evaluate the `lambda' form SOURCE into a closure, then (in THEN) call
-/// it with the live objects as arguments. Romacs's `eval' copies quoted
-/// constants, so data whose identity matters is never quoted into a form.
-pub(super) fn closure_then(cx: &mut Leaf<'_>, source: &str, then: crate::prim::Then, saved: Vec<Value>) -> Next {
-    let text = cx.string(source);
+/// Ensure internal symbol NAME holds the compiled closure of static `lambda`
+/// form SOURCE (evaluated once per VM via `fset`, and captured in prepared
+/// worlds), then pass it to THEN with the live objects as arguments. Romacs's
+/// `eval` copies quoted constants, so live data is always passed as arguments.
+pub(super) fn cached_closure_then(
+    cx: &mut Leaf<'_>,
+    name: &str,
+    source: &str,
+    then: crate::prim::Then,
+    saved: Vec<Value>,
+) -> Next {
+    let sym = cx.intern(name);
+    if cx.fboundp(sym) {
+        return then(cx, sym, &saved);
+    }
+    let defun = format!("(fset '{name} {source})");
+    let text = cx.string(&defun);
     let read = cx.read_from_string(text, Value::NIL, Value::NIL)?;
-    let (form, _) = cx.pair(read).expect("read result");
+    let (form, _) = cx.pair(read).ok_or_else(|| Fault::Error("cached_closure_then read failed".into()))?;
     Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then, saved })
 }
 
@@ -277,13 +289,18 @@ fn auto_coding_work(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
     if sample.is_empty() { return alist(cx, r, Value::NIL); }
     let mut r = r;
     r[DATA] = cx.make_string(sample, false);
-    closure_then(cx, "(lambda (romacs--name romacs--n romacs--directory romacs--sample)
-                        (save-current-buffer
-                          (set-buffer (get-buffer-create \" *code-converting-work*\" t))
-                          (set (make-local-variable 'default-directory) romacs--directory)
-                          (romacs--code-converting-work romacs--sample)
-                          (funcall set-auto-coding-function romacs--name romacs--n)))",
-                 auto_closure, r)
+    cached_closure_then(
+        cx,
+        "romacs--insert-file-contents-auto-coding",
+        "(lambda (romacs--name romacs--n romacs--directory romacs--sample)
+           (save-current-buffer
+             (set-buffer (get-buffer-create \" *code-converting-work*\" t))
+             (set (make-local-variable 'default-directory) romacs--directory)
+             (romacs--code-converting-work romacs--sample)
+             (funcall set-auto-coding-function romacs--name romacs--n)))",
+        auto_closure,
+        r,
+    )
 }
 
 fn auto_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
@@ -345,15 +362,20 @@ fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     if r[INSERTED] != fixnum(0)? && var(cx, "set-auto-coding-function")? != Value::NIL {
         r[DATA] = encoded_name(cx, r[ORIG])?;
     }
-    closure_then(cx, "(lambda (romacs--name romacs--n romacs--orig romacs--visit romacs--beg romacs--end romacs--buffer romacs--data)
-                        (unwind-protect
-                            (or (and (> romacs--n 0) set-auto-coding-function
-                                     (funcall set-auto-coding-function romacs--name romacs--n))
-                                (car-safe (find-operation-coding-system 'insert-file-contents romacs--orig
-                                                                        romacs--visit romacs--beg romacs--end nil)))
-                          (set-buffer romacs--buffer)
-                          (romacs--insert-file-contents-undecide romacs--data)))",
-                 decide_closure, r)
+    cached_closure_then(
+        cx,
+        "romacs--insert-file-contents-decide-empty",
+        "(lambda (romacs--name romacs--n romacs--orig romacs--visit romacs--beg romacs--end romacs--buffer romacs--data)
+           (unwind-protect
+               (or (and (> romacs--n 0) set-auto-coding-function
+                        (funcall set-auto-coding-function romacs--name romacs--n))
+                   (car-safe (find-operation-coding-system 'insert-file-contents romacs--orig
+                                                           romacs--visit romacs--beg romacs--end nil)))
+             (set-buffer romacs--buffer)
+             (romacs--insert-file-contents-undecide romacs--data)))",
+        decide_closure,
+        r,
+    )
 }
 
 /// Enter the decision's extent: DATA = (MULTIBYTE UNDO . BUFFER), then the
@@ -953,13 +975,18 @@ fn coding_set(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
 fn format(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
     let format_decode = cx.intern("format-decode");
     if count(&r) == 0 || !cx.fboundp(format_decode) { return finish(cx, &r); }
-    closure_then(cx, "(lambda (romacs--inserted romacs--visit romacs--empty-undo)
-                        (let ((inhibit-point-motion-hooks t) (inhibit-modification-hooks t))
-                          (romacs--insert-file-contents-format romacs--inserted romacs--visit romacs--empty-undo)))",
-                 format_closure, r)
+    cached_closure_then(
+        cx,
+        "romacs--insert-file-contents-format-wrap",
+        "(lambda (romacs--inserted romacs--visit romacs--empty-undo)
+           (let ((inhibit-point-motion-hooks t) (inhibit-modification-hooks t))
+             (romacs--insert-file-contents-format romacs--inserted romacs--visit romacs--empty-undo)))",
+        format_closure,
+        r,
+    )
 }
 
-fn format_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
+fn format_closure(_cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let r = saved.to_vec();
     let empty_undo = if has(&r, EMPTY_UNDO) { Value::TRUE } else { Value::NIL };
     let args = vec![r[INSERTED], r[VISIT], empty_undo];
@@ -1227,5 +1254,30 @@ mod stream_tests {
         );
         assert_eq!(eval(&ext_form), "(3 1114112 utf-8-unix)");
         let _ = std::fs::remove_file(&ext);
+    }
+
+    /// Repeated `insert-file-contents` and `write-region` calls reuse the
+    /// cached wrapper closures instead of calling `read-from-string` and `eval`.
+    #[test]
+    fn cached_closures_are_built_once_per_vm() {
+        let path = temp_file("cached-closures", b"reaped");
+        let p = path.to_str().unwrap();
+        let form = format!(
+            "(progn
+               (with-temp-buffer (insert-file-contents {p:?}))
+               (with-temp-buffer (insert \"hello\") (write-region nil nil {p:?} nil 'silent))
+               (let ((f1 (symbol-function 'romacs--insert-file-contents-decide-empty))
+                     (f2 (symbol-function 'romacs--insert-file-contents-format-wrap))
+                     (f3 (symbol-function 'romacs--write-region-wrap-widen)))
+                 (with-temp-buffer (insert-file-contents {p:?}))
+                 (with-temp-buffer (insert \"reaped\") (write-region nil nil {p:?} nil 'silent))
+                 (list (functionp f1) (functionp f2) (functionp f3)
+                       (eq f1 (symbol-function 'romacs--insert-file-contents-decide-empty))
+                       (eq f2 (symbol-function 'romacs--insert-file-contents-format-wrap))
+                       (eq f3 (symbol-function 'romacs--write-region-wrap-widen))
+                       (with-temp-buffer (insert-file-contents {p:?}) (buffer-string)))))"
+        );
+        assert_eq!(eval(&form), "(t t t t t t \"reaped\")");
+        let _ = std::fs::remove_file(&path);
     }
 }

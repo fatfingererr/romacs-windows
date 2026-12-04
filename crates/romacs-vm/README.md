@@ -10,14 +10,6 @@ GNU 32.0.50 remains the semantic oracle. Deliberate departures belong in
 [the divergence ledger](../../ledger/divergences/README.md), beginning with scalar `aset` replacement.
 A recorded departure changes an exact expected result; it never disables a test.
 
-## Executable images
-
-Compiled IR, stable symbols and a constrained configured-world snapshot can be
-persisted in the existing authenticated mapped store. Function bodies are decoded
-and lowered only when called. See [CODE-IMAGE.md](CODE-IMAGE.md) for the CLI,
-compiler/config identity, integrity/GC proofs, eager metadata costs and limits.
-GUI startup does not use these code images; it restores a world image (`src/world`).
-
 ## Build and verify
 
 Run from the repository root with the configured Rust toolchain:
@@ -94,18 +86,11 @@ Mutable quoted/string/vector literals are conservatively excluded from source
 reuse: rereading source must not reuse a previously mutated literal. Prepared
 functions instead retain their literal identity across invocations.
 
-`--cache-store DIRECTORY` opts into persistent, content-addressed authenticated
-images. Portable units use the executable-image opcode codec, symbolic slot
-relocation and relative function/cache IDs so they can enter an existing VM.
-Macro-bearing units currently remain memory-only. Bad hints, compiler mismatches
-and invalid artifacts recompile. This does not claim zero-copy execution of
-portable units; whole-world images have a separate lazy-body interface below.
-
 Lisp inspection: `(eval-cache-stats)` returns
 `[hits compilations invalidations disk-hits direct-calls entries]`;
 `(eval-cache-entries)` returns sorted source keys. `(eval-cache-clear)` clears
-lookups and persistent source-index hints, not immutable shared blobs or compiled
-functions that may still be referenced by closures.
+in-memory lookups, not compiled functions that may still be referenced by
+closures.
 
 At most eight syntax nodes, atomic arguments, and an installed supported
 primitive qualify for direct apply without compilation. This is a bounded
@@ -136,28 +121,21 @@ reading many inherited source literals does **not** establish their executabilit
 Nested loads retain and, when needed, rebase suspended register frames/handlers.
 Compaction is inhibited during these nested executions until the outer frame
 resumes; tests cover wider newly loaded functions, outer roots and error recovery.
-Fatal executable-image errors remain uncatchable across that boundary. General
-nonlocal exits across load boundaries, autoloads, load-history/after-load machinery,
+General nonlocal exits across load boundaries, autoloads, load-history/after-load machinery,
 full coding-system support and complete bootstrap remain unfinished. Buffer-name
 lookup currently supplies the initial `*scratch*`; a full named-buffer lifecycle
 is not implemented.
 
-## Executable images and GC
-
-Compiled IR and stable symbol/function cells can be saved in the authenticated
-mapped store. Function bodies decode/lower only when called. See
-[CODE-IMAGE.md](CODE-IMAGE.md) for compiler/config binding and limits. Integration
-restores the source symbol-name table and macro flags; the directory ABI is
-`VM2CODE5`. Whole-world image publication still rejects unsupported private object
-kinds, including boxed floats; portable source-cache units can persist floats.
+## Heap objects and GC
 
 Unicode strings own UTF-8; byte strings enforce octets. Floats are boxed binary64
 leaf objects. All private object references move during mark/compact collection;
-embedder-held values require explicit mutable roots. Mapped graph objects remain
-untraced, with `PROT_NONE` tests before and after executable lowering.
+embedder-held values require explicit mutable roots. Frozen-region values remain
+untraced and read-only (`src/frozen.rs`), and GUI startup restores a world image
+(`src/world/`).
 
 Release uses threaded sibling-call handlers; debug drives the same handlers one
-at a time. Named call caches guard mutable function cells. Activations consult
+at a time. World-epoch entry caches and slot versions guard mutable function cells. Activations consult
 the dynamically bound `max-lisp-eval-depth`; register storage and native
 reentry stacks grow at guarded boundaries, and activations and the compiler
 refuse recoverably on low remaining native stack. There are signed 62-bit

@@ -4,10 +4,8 @@ use super::*;
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct RequestCode {
     pub(super) permanent: Vec<bool>,
-    pub(super) image_caches: usize,
     pub(super) live: Vec<bool>,
     free: Vec<usize>,
-    free_caches: Vec<usize>,
     compiling: bool,
     compiled: Vec<usize>,
     /// Request functions that may have become garbage since the last
@@ -20,10 +18,6 @@ pub(super) struct RequestCode {
     /// body never counts, being live with its function. A definition
     /// another one replaces counts again (`charge_definition').
     counted: Vec<bool>,
-    /// Cache slots a builder took that no installed function's code owns
-    /// yet: at a collection, where no builder is open, those of a failed or
-    /// discarded build.
-    unclaimed_caches: Vec<usize>,
 }
 
 impl RequestCode {
@@ -36,11 +30,6 @@ impl RequestCode {
     pub(super) fn free_ids(&self) -> &[usize] {
         &self.free
     }
-    /// Whether every cache slot a builder took is owned: no build is open
-    /// and none left one behind.
-    pub(super) fn unclaimed_caches_empty(&self) -> bool {
-        self.unclaimed_caches.is_empty()
-    }
 }
 
 impl Vm {
@@ -52,21 +41,9 @@ impl Vm {
         }
     }
     pub(super) fn install_code(&mut self, function: Function) -> usize {
-        // The function's code now owns the cache slots its builder took.
-        let caches: Vec<usize> = owned_caches(&function).collect();
-        self.claim_caches(&caches);
         self.install_slot(function, self.request_code.compiling)
     }
-    /// The installed code that uses CACHES now owns them.
-    pub(super) fn claim_caches(&mut self, caches: &[usize]) {
-        let unclaimed = &mut self.request_code.unclaimed_caches;
-        for cache in caches {
-            if let Some(i) = unclaimed.iter().rposition(|c| c == cache) {
-                unclaimed.swap_remove(i);
-            }
-        }
-    }
-    /// Install FUNCTION, request-owned when REQUEST, claiming no cache slot.
+    /// Install FUNCTION, request-owned when REQUEST.
     fn install_slot(&mut self, function: Function, request: bool) -> usize {
         #[cfg(test)]
         INSTALLS.set(INSTALLS.get() + 1);
@@ -186,30 +163,6 @@ impl Vm {
         result
     }
 
-    pub(super) fn install_cache(&mut self) -> usize {
-        self.install_cache_slot(self.request_code.compiling)
-    }
-    /// A cache slot, unclaimed until installed code that uses it is
-    /// (`claim_caches'); a request reuses a free one.
-    fn install_cache_slot(&mut self, request: bool) -> usize {
-        let cache = Cache {
-            version: 0,
-            target: Value::UNBOUND,
-        };
-        let id = if request
-            && let Some(id) = self.request_code.free_caches.pop()
-        {
-            self.caches[id] = cache;
-            id
-        } else {
-            let id = self.caches.len();
-            self.caches.push(cache);
-            id
-        };
-        self.request_code.unclaimed_caches.push(id);
-        id
-    }
-
     pub(super) fn compile_request<'n>(&mut self, node: impl Into<Node<'n>>) -> Result<(usize, Vec<usize>)> {
         // REENTRY(compile_node, held): an open compiler builder holds collection
         self.request_compilation(|vm| vm.compile_node(node.into()))
@@ -272,7 +225,6 @@ impl Vm {
             Arc::get_mut(self.functions.change(id)).expect("fresh code is private"),
             Function {
                 capture_mutations: Vec::new(),
-                mapped_code: None,
                 code: Vec::new(),
                 regs: 0,
                 captures: 0,
@@ -300,24 +252,13 @@ impl Vm {
     pub(super) fn reserve_request_artifact(
         &mut self,
         functions: impl IntoIterator<Item = Function>,
-        caches: usize,
-    ) -> (Vec<usize>, Vec<usize>) {
-        // Request-owned placeholders holding no code, so installing them
-        // claims nothing and a failed install leaves nothing naming a slot.
-        // The slots stay unclaimed until the caller has rewritten and stored
-        // the functions that use them (`claim_caches'). No state is changed and
-        // restored here, so an unwinding failure leaves only unreachable
-        // placeholders and unclaimed slots, which a collection reclaims.
-        let ids = functions
+    ) -> Vec<usize> {
+        // Request-owned placeholders holding no code: an unwinding failure
+        // leaves only unreachable placeholders, which a collection reclaims.
+        functions
             .into_iter()
-            .map(|f| {
-                #[cfg(test)]
-                artifact_fault(ArtifactFault::Installing);
-                self.install_slot(f, true)
-            })
-            .collect();
-        let cache_ids = (0..caches).map(|_| self.install_cache_slot(true)).collect();
-        (ids, cache_ids)
+            .map(|f| self.install_slot(f, true))
+            .collect()
     }
 
     /// Evaluate a single-use form. Unlike `compile`, this does not create a
@@ -362,7 +303,7 @@ impl Vm {
 
     pub(super) fn release_request_entry(&mut self, id: usize) {
         // A compiled-Lisp entry whose run failed before its first call still
-        // holds its body pending, and the caches that body names.
+        // holds its body pending.
         self.uncount_code(id);
         self.drop_request_function(id);
         for program in self.programs_mut() {
@@ -413,15 +354,13 @@ impl Vm {
     /// collects: 1024 functions, or a quarter of the code installed, so that,
     /// as with objects (`gc_threshold`), the collections a load pays grow
     /// with what it adds rather than with what the heap already holds.
-    /// The request-owned functions alive, and the cache slots past the
-    /// image's they own: what placed code adds while it is held and gives
-    /// back once a collection finds it dropped.
-    pub(crate) fn request_code_counts(&self) -> (usize, usize) {
+    /// The request-owned functions alive: what placed code adds while it is
+    /// held and gives back once a collection finds it dropped.
+    pub(crate) fn request_code_counts(&self) -> usize {
         let code = &self.request_code;
-        let live = (0..self.functions.len()).filter(|&id| code.live[id] && !code.permanent[id]);
-        live.fold((0, 0), |(functions, caches), id| {
-            (functions + 1, caches + owned_caches(&self.functions[id]).filter(|&c| c >= code.image_caches).count())
-        })
+        (0..self.functions.len())
+            .filter(|&id| code.live[id] && !code.permanent[id])
+            .count()
     }
     pub(super) fn code_collection_threshold(&self) -> usize {
         ((self.functions.len() - self.request_code.free.len()) / 4).max(1024)
@@ -431,33 +370,16 @@ impl Vm {
         for program in self.programs_mut() {
             program.retire_code(marks);
         }
-        // No builder is open at a collection: a slot no installed function
-        // owns belongs to a build that failed or discarded that code.
-        for id in std::mem::take(&mut self.request_code.unclaimed_caches) {
-            self.caches[id] = Cache { version: 0, target: Value::UNBOUND };
-            self.request_code.free_caches.push(id);
-        }
         // The work follows what died, not what lives.
         for id in 0..marks.len() {
             if !marks[id] && self.request_code.live[id] {
                 self.drop_request_function(id);
             }
         }
-        if self.gc_stress.verify {
-            self.verify_cache_owners();
-        }
     }
-    /// Free request function ID and what only it owns: its code, any lazy
-    /// or pending body, and its cache slots. A slot has one owner
-    /// (`claim_caches'); image ordinals stay reserved for undecoded bodies.
+    /// Free request function ID and what only it owns: its code and any lazy
+    /// or pending body.
     fn drop_request_function(&mut self, id: usize) {
-        let caches: Vec<usize> = owned_caches(&self.functions[id]).collect();
-        for cache in caches {
-            if cache >= self.request_code.image_caches {
-                self.caches[cache] = Cache { version: 0, target: Value::UNBOUND };
-                self.request_code.free_caches.push(cache);
-            }
-        }
         // Retirement is the collector's: the table's `Arc` stays its own.
         let f = Arc::get_mut(self.functions.collector_change(id)).expect("request code is private at a wait point");
         f.code = Vec::new();
@@ -469,50 +391,12 @@ impl Vm {
         self.request_code.live[id] = false;
         self.request_code.free.push(id);
     }
-    /// `ROMACS_GC_VERIFY': every cache slot past the image's has exactly
-    /// one owner, a live function or the free list.
-    fn verify_cache_owners(&self) {
-        let mut owners = vec![0u32; self.caches.len()];
-        let live = self.functions.iter().zip(&self.request_code.live).filter(|&(_, &live)| live);
-        for cache in live.flat_map(|(function, _)| owned_caches(function)).chain(self.request_code.free_caches.iter().copied()) {
-            owners[cache] += 1;
-        }
-        let image = self.request_code.image_caches;
-        if let Some(cache) = (image..owners.len()).find(|&cache| owners[cache] != 1) {
-            panic!("cache slot {cache} has {} owners", owners[cache]);
-        }
-    }
-}
-
-/// The cache slots FUNCTION's code, compiled or pending, names.
-fn owned_caches(function: &Function) -> impl Iterator<Item = usize> + '_ {
-    let direct = function.code.iter().filter_map(|op| match *op {
-        Op::Direct(_, _, cache, _, _) => Some(cache),
-        _ => None,
-    });
-    direct.chain(function.pending.iter().flat_map(|body| body.caches.iter().copied()))
-}
-
-/// Test-only failure points in persistent artifact installation.
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum ArtifactFault {
-    Installing,
-    Remapped,
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static ARTIFACT_FAULT: std::cell::Cell<Option<ArtifactFault>> = const { std::cell::Cell::new(None) };
     /// Functions installed on this thread, request-owned or not.
     pub(super) static INSTALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn artifact_fault(at: ArtifactFault) {
-    if ARTIFACT_FAULT.get() == Some(at) {
-        panic!("injected artifact installation failure");
-    }
 }
 
 #[cfg(test)]
@@ -548,12 +432,6 @@ mod tests {
             "invalid function"
         );
         assert_eq!(vm.dump_ir(id).unwrap_err().to_string(), "invalid function");
-        assert_eq!(
-            vm.publish_code_image(std::path::Path::new("unused-store"), id, [0; 32])
-                .unwrap_err()
-                .to_string(),
-            "invalid function"
-        );
         assert_eq!(
             vm.execute_raw(usize::MAX).unwrap_err().to_string(),
             "invalid function"
@@ -627,118 +505,6 @@ mod tests {
         assert_eq!(vm.heap_stats().collections, before, "5000 released eval entries forced a collection");
         assert!(vm.request_code.since_collection < 16, "{} retirable functions counted", vm.request_code.since_collection);
     }
-    /// A compilation that fails after its builder took a cache slot (for
-    /// `(foo)'; `(lambda)' fails at compile time) installs no function to
-    /// own it; collections reclaim it.
-    #[test]
-    fn failed_compilations_do_not_accumulate_cache_slots() {
-        let mut vm = Vm::new();
-        for i in 0..2_000 {
-            assert!(vm.eval_source_raw("(progn (foo) (lambda))").is_err());
-            if i == 0 {
-                assert!(!vm.request_code.unclaimed_caches.is_empty(), "the failure left its slot unowned");
-            }
-            if i % 10 == 0 {
-                vm.collect(&mut []);
-            }
-        }
-        vm.collect(&mut []);
-        // Slots reclaimed by one collection serve the next ten failures.
-        assert!(vm.caches.len() <= 64, "orphaned cache slots accumulate: {}", vm.caches.len());
-        assert_eq!(vm.request_code.unclaimed_caches, Vec::<usize>::new(), "every builder's slot is owned or reclaimed");
-    }
-    /// A persistent IR artifact numbers its caches from 0; installing it
-    /// claims the slots it receives, never a failed build's slot that only
-    /// shares an artifact ordinal.
-    #[test]
-    fn a_persistent_artifact_claims_only_the_slots_it_receives() {
-        let dir = std::env::temp_dir().join(format!("romacs-artifact-claim-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = "(defalias 'gr-art (lambda () (gr-callee 1)))";
-        let mut cold = Vm::new();
-        cold.set_source_cache_store(dir.clone()).unwrap();
-        cold.eval_source_raw(source).unwrap();
-        let mut vm = Vm::new();
-        vm.set_source_cache_store(dir.clone()).unwrap();
-        assert!(vm.eval_source_raw("(progn (foo) (lambda))").is_err());
-        let orphans = vm.request_code.unclaimed_caches.clone();
-        assert!(orphans.contains(&0), "the failed build left slot 0: {orphans:?}");
-        vm.eval_source_raw(source).unwrap();
-        assert_eq!(vm.source_cache_stats().disk_hits, 1, "the artifact came from the store");
-        vm.collect(&mut []);
-        // The loaded function stays live through gr-art.
-        let owned: Vec<usize> = vm.functions.iter().zip(&vm.request_code.live).filter(|&(_, &live)| live)
-            .flat_map(|(f, _)| f.code.iter().filter_map(|op| match *op {
-                Op::Direct(_, _, cache, _, _) => Some(cache),
-                _ => None,
-            }))
-            .collect();
-        assert!(!owned.is_empty(), "the artifact's call owns a slot");
-        for orphan in &orphans {
-            assert!(!owned.contains(orphan) && vm.request_code.free_caches.contains(orphan), "orphan {orphan} reclaimed");
-        }
-        assert!(owned.iter().all(|c| !vm.request_code.free_caches.contains(c)), "the artifact's slots stay claimed");
-        assert_eq!(vm.request_code.unclaimed_caches, Vec::<usize>::new());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-    /// Cache slots the code of live functions uses.
-    fn owned_caches(vm: &Vm) -> Vec<usize> {
-        vm.functions.iter().zip(&vm.request_code.live).filter(|&(_, &live)| live)
-            .flat_map(|(f, _)| f.code.iter().filter_map(|op| match *op {
-                Op::Direct(_, _, cache, _, _) => Some(cache),
-                _ => None,
-            }))
-            .collect()
-    }
-
-    /// A panic while a persistent artifact is installed, before or after its
-    /// slots are reserved, leaves nothing to restore: the unclaimed list
-    /// holds what it held plus any slots reserved, `compiling' is untouched,
-    /// and a collection then reclaims every slot no live code owns.
-    #[test]
-    fn a_panic_while_installing_an_artifact_leaves_reclaimable_state() {
-        let dir = std::env::temp_dir().join(format!("romacs-artifact-panic-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = "(defalias 'gr-art (lambda () (list (gr-callee 1) (gr-callee 2))))";
-        let mut cold = Vm::new();
-        cold.set_source_cache_store(dir.clone()).unwrap();
-        cold.eval_source_raw(source).unwrap();
-        for fault in [ArtifactFault::Installing, ArtifactFault::Remapped] {
-            let mut vm = Vm::new();
-            vm.set_source_cache_store(dir.clone()).unwrap();
-            assert!(vm.eval_source_raw("(progn (foo) (lambda))").is_err());
-            let before = vm.request_code.unclaimed_caches.clone();
-            assert!(!before.is_empty());
-            ARTIFACT_FAULT.set(Some(fault));
-            let caught = vm.catching(|vm| vm.eval_source_raw(source));
-            ARTIFACT_FAULT.set(None);
-            assert!(caught.is_err(), "the injected failure unwinds");
-            assert!(!vm.request_code.compiling, "compiling is untouched");
-            let after = vm.request_code.unclaimed_caches.clone();
-            assert_eq!(after[..before.len()], before[..], "the unclaimed list keeps what it held");
-            match fault {
-                ArtifactFault::Installing => assert_eq!(after, before, "no slot was reserved yet"),
-                ArtifactFault::Remapped => assert!(after.len() > before.len(), "the reserved slots stay unclaimed"),
-            }
-            vm.collect(&mut []);
-            assert_eq!(vm.request_code.unclaimed_caches, Vec::<usize>::new());
-            let owned = owned_caches(&vm);
-            for slot in &after {
-                assert!(!owned.contains(slot) && vm.request_code.free_caches.contains(slot), "slot {slot} reclaimed");
-            }
-            // The VM still loads the artifact and runs it.
-            vm.eval_source_raw("(defun gr-callee (x) (* x 10))").unwrap();
-            let hits = vm.source_cache_stats().disk_hits;
-            vm.eval_source_raw(source).unwrap();
-            assert_eq!(vm.source_cache_stats().disk_hits, hits + 1, "the artifact came from the store");
-            let value = vm.eval_source_raw("(gr-art)").unwrap();
-            assert_eq!(vm.display(value).unwrap(), "(10 20)");
-            vm.collect(&mut []);
-            let owned = owned_caches(&vm);
-            assert!(owned.iter().all(|c| !vm.request_code.free_caches.contains(c)), "live slots stay claimed");
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
     /// A loaded file's top-level entries go as they return and its
     /// definitions are live: the load leaves no code a collection must
     /// retire, and its function slots grow by the definitions only.
@@ -785,11 +551,11 @@ mod tests {
         assert_eq!(vm.eval_form_raw(&form(r#"["funcall","redef-keeper"]"#)).unwrap().as_integer().unwrap(), 0);
         assert_eq!(vm.eval_form_raw(&form(r#"["redef-probe"]"#)).unwrap().as_integer().unwrap(), 4999);
     }
-    /// Retiring code frees its sites and cache slots where they are: rounds
-    /// of dropped definitions take them back, the tables stay flat, and a
-    /// function that lives through it keeps its code and its warm call.
+    /// Retiring code frees its sites where they are: rounds of dropped
+    /// definitions take them back, the tables stay flat, and a function
+    /// that lives through it keeps its code and its warm call.
     #[test]
-    fn retired_code_gives_its_sites_and_caches_back() {
+    fn retired_code_gives_its_sites_back() {
         let mut vm = Vm::new();
         vm.set_gc_stress(0);
         vm.eval_source_raw("(defun retire-callee (x) (1+ x)) (defun retire-keeper (x) (retire-callee x))").unwrap();
@@ -801,10 +567,10 @@ mod tests {
             }
             assert_eq!(vm.eval_source_raw("(retire-keeper 1)").unwrap().as_integer().unwrap(), 2);
             vm.collect(&mut []);
-            sizes.push((vm.mutator_rest.execution.sites(), vm.caches.len()));
+            sizes.push(vm.mutator_rest.execution.sites());
         }
-        // Natural collections land anywhere in a round; kept code would add 200 caches a round.
-        assert!(sizes[5].0 < sizes[1].0 * 2 && sizes[5].1 < sizes[1].1 * 2, "sites and caches grew across rounds: {sizes:?}");
+        // Natural collections land anywhere in a round; kept code would grow sites every round.
+        assert!(sizes[5] < sizes[1] * 2, "sites grew across rounds: {sizes:?}");
         assert_eq!(vm.eval_source_raw("(retire-keeper 2)").unwrap().as_integer().unwrap(), 3);
         vm.gc_stress.verify = true;
         vm.collect(&mut []);
@@ -847,7 +613,6 @@ mod tests {
         // at once, with nothing left for a collection to retire.
         assert_eq!(vm.heap_stats().collections, 0);
         assert!(vm.functions.len() <= 1024, "function high-water slots grow");
-        assert!(vm.caches.len() <= 1024, "IR caches grow");
         vm.collect(&mut []);
         assert!(vm.request_code.live.iter().all(|live| !live));
         assert!(vm.mutator_rest.execution.code_is_empty());
