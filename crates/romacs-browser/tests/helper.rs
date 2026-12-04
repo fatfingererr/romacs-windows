@@ -1186,3 +1186,21 @@ fn a_framed_popup_paints_once_shown() {
     display.check(&gpu.1);
     shut(child, session);
 }
+
+/// An OAuth library's way: an empty popup first, its location set after.
+#[test]
+fn an_empty_popup_takes_the_location_its_opener_sets() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("popup-empty");
+    let next = fixture(&dir, "next.html", "Next");
+    let (child, mut session) = page_with(&dir, &runtime, "<p>opener");
+    evaluate_call(&mut session, 11, &format!("window.w = open('', 'p', 'width=300,height=200'); w.location = {}; 1", serde_json::json!(next)));
+    let opened = session.until("the popup", |push| matches!(push, Push::PopupOpened { .. }));
+    assert!(matches!(&opened, Push::PopupOpened { opener: 1, page: POPUP, url, .. } if url.is_empty() || url == "about:blank"), "{opened:?}");
+    // Its blank document is its first load; the location the opener sets
+    // is the page's own navigation, as a link it follows would be.
+    session.until("its blank load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.until("the location set", |push| matches!(push, Push::State { page: POPUP, state: PageState { url, title, .. } } if *url == next && title == "Next"));
+    session.until("its end", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, .. }));
+    shut(child, session);
+}

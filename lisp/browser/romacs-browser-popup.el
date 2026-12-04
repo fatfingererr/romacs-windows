@@ -68,16 +68,19 @@ keeps it, saying the page closed."
 (defun romacs-browser-popup-open (_opener plist)
   "Give the page a page opened, PLIST's :popup-page, a browser buffer of
 its own, shown as `romacs-browser-popup-action' says for PLIST's
-:disposition; the `popup' event's handler.  Returns the buffer."
-  (let ((page (plist-get plist :popup-page))
-        (buffer (generate-new-buffer "*web*")))
-    (with-current-buffer buffer
-      (romacs-browser-mode)
-      (romacs-browser-view-attach page)
-      ;; Its first states came before its buffer did.
-      (romacs-browser--on-own-event 'state (romacs-browser-page-state page)))
-    (romacs-browser-popup--show buffer (romacs-browser-popup--action (plist-get plist :disposition)))
-    (romacs-browser--sync-views)
+:disposition; the `popup' event's handler.  Returns the buffer, or nil
+when the page is gone already (it closed in the same batch of events)."
+  (let* ((page (plist-get plist :popup-page))
+         (state (ignore-errors (romacs-browser-page-state page)))
+         (buffer (and state (generate-new-buffer "*web*"))))
+    (when buffer
+      (with-current-buffer buffer
+        (romacs-browser-mode)
+        (romacs-browser-view-attach page)
+        ;; Its first states came before its buffer did.
+        (romacs-browser--on-own-event 'state state))
+      (romacs-browser-popup--show buffer (romacs-browser-popup--action (plist-get plist :disposition)))
+      (romacs-browser--sync-views))
     buffer))
 
 (defun romacs-browser-popup-closed ()

@@ -1335,6 +1335,24 @@ shows no page."
           (kill-buffer popup))
         (kill-buffer opener)))))
 
+(ert-deftest romacs-browser-popup-gone-before-its-event-gets-no-buffer ()
+  "A page that opens and closes itself before Lisp hears of it gets no
+buffer, and the events after it are still delivered."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((opener (romacs-browser-tests--opener dir))
+             (page (buffer-local-value 'romacs-browser-page opener))
+             (buffers (length (buffer-list)))
+             (id (plist-get (romacs-browser-call page "Stub.popup" nil 30) :page)))
+        (romacs-browser-call id "Stub.close-self" nil 30)
+        (romacs-browser-call page "Stub.popup-tab" nil 30)
+        (let ((tab (romacs-browser-tests--until (lambda () (gethash (1+ id) romacs-browser--buffers)))))
+          (should (buffer-live-p tab))
+          (should-not (gethash id romacs-browser--buffers))
+          (should (= (length (buffer-list)) (1+ buffers)))
+          (kill-buffer tab))
+        (kill-buffer opener)))))
+
 (ert-deftest romacs-browser-popup-login-posts-to-its-opener-cef ()
   "On the real helper a login popup runs linked to its opener: its
 message reaches the opener, and its `window.close()' takes its buffer."
