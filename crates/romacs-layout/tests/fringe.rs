@@ -443,3 +443,73 @@ fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
     let shown = cells(bar(&long, run, plain(), BandMarks::default()));
     assert_eq!(shown.last().map(|c| c.2), Some(Right), "{shown:?}");
 }
+
+/// Changing only the status bar's text across paints keeps the frame's face
+/// table unchanged (same ids, same entries, no growth) while repainting the
+/// new text and pill glyphs.
+#[test]
+fn status_bar_text_change_keeps_face_table_unchanged() {
+    let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+    let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]) };
+    let make = |text: &str, point: usize| {
+        let mut w = window("abcde", LineWrap::Window);
+        w.point_byte = point;
+        let mut s = frame(w, None);
+        s.status_bar = Some(StatusBarSnapshot {
+            x: 0, y: 150, width: 116, height: 20,
+            text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![] },
+            face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50]), face([180; 3], [10, 20, 30])],
+            window: 1, focused: true,
+            marks: BandMarks { segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }], icons: vec![(6, '\u{F0CFB}')] },
+        });
+        s
+    };
+    let cursor = Some((1, romacs_display_protocol::Color::WHITE));
+    let (first, _) = engine.layout_frame(&make(" 1:10 *", 0), 1, cursor).unwrap();
+    let (second, _) = engine.layout_frame(&make(" 1:11 *", 1), 2, cursor).unwrap();
+    let (third, _) = engine.layout_frame(&make(" 2:99 *", 2), 3, cursor).unwrap();
+    assert_eq!(second.faces, first.faces, "face table changed on text-only bar update");
+    assert_eq!(third.faces, first.faces, "face table grew or shifted on second text-only update");
+    assert_eq!(chars(&second, GlyphRowRole::StatusBar), " 1:11 \u{F0CFB}");
+    assert_eq!(chars(&third, GlyphRowRole::StatusBar), " 2:99 \u{F0CFB}");
+    let pill_fg = third.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, char: '9', face_id, .. } => Some(third.faces[face_id].foreground),
+        _ => None,
+    });
+    assert_eq!(pill_fg, Some(romacs_display_protocol::Color::from_pixel(0x01_0203)));
+}
+
+/// Changing the status bar's faces (theme switch) or a pill's foreground
+/// re-realizes the band's faces without leaking old entries.
+#[test]
+fn status_bar_face_or_pill_change_rerealizes() {
+    let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+    let make = |fg: [u8; 3], bg: [u8; 3], pill_fg: [u8; 3]| {
+        let mut s = frame(window("x", LineWrap::Window), None);
+        let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg) };
+        s.status_bar = Some(StatusBarSnapshot {
+            x: 0, y: 150, width: 116, height: 20,
+            text: TextSlice { extends: vec![], utf8: " ab ".into(), face_runs: vec![], raw: vec![] },
+            face: FaceHandle(0), faces: vec![face(fg, bg)], window: 1, focused: true,
+            marks: BandMarks { segments: vec![Segment { bytes: 1..3, name: "buf".into(), pill: Some(pill) }], icons: vec![] },
+        });
+        s
+    };
+    let face_of = |f: &romacs_display_protocol::FrameGlyphBuffer, ch: char| {
+        let id = f.glyphs.iter().find_map(|g| match g {
+            FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, char, face_id, .. } if *char == ch => Some(*face_id),
+            _ => None,
+        }).unwrap();
+        f.faces[&id].clone()
+    };
+    let (first, _) = engine.layout_frame(&make([200; 3], [30, 40, 50], [1, 2, 3]), 1, None).unwrap();
+    let (themed, _) = engine.layout_frame(&make([250, 240, 230], [60, 70, 80], [1, 2, 3]), 2, None).unwrap();
+    assert_eq!(themed.faces.len(), first.faces.len());
+    assert_eq!(face_of(&themed, ' ').background, romacs_display_protocol::Color::from_pixel(0x3c_4650));
+    assert_eq!(face_of(&themed, ' ').foreground, romacs_display_protocol::Color::from_pixel(0xfa_f0e6));
+    assert_eq!(face_of(&themed, 'a').background, romacs_display_protocol::Color::from_pixel(0x3c_4650));
+    assert_eq!(face_of(&themed, 'a').foreground, romacs_display_protocol::Color::from_pixel(0x01_0203));
+    let (recoloured, _) = engine.layout_frame(&make([250, 240, 230], [60, 70, 80], [9, 8, 7]), 3, None).unwrap();
+    assert_eq!(recoloured.faces.len(), first.faces.len());
+    assert_eq!(face_of(&recoloured, 'a').foreground, romacs_display_protocol::Color::from_pixel(0x09_0807));
+}
