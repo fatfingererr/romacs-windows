@@ -31,6 +31,7 @@ struct WorkerState {
 pub struct Blocker {
     state: Arc<ArcSwap<BlockerState>>,
     updating: Arc<AtomicBool>,
+    stop_flag: Arc<AtomicBool>,
     worker: Arc<(Mutex<WorkerState>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
@@ -42,28 +43,37 @@ impl Default for Blocker {
 }
 
 impl Blocker {
-    /// Start a new blocker with default empty state and a coalesced refresh thread.
+    /// Start a new blocker, loading any cached `engine.dat` synchronously from
+    /// the default cache directory without blocking on the network.
     #[must_use]
     pub fn new() -> Self {
-        let state = Arc::new(ArcSwap::from_pointee(BlockerState::default()));
+        let config = BlockerConfig::default();
+        let initial = match load_cached(&config.cache_dir, config.resources_path.as_deref()) {
+            Ok(Some((engine, meta))) => BlockerState {
+                engine: Arc::new(engine),
+                enabled: config.enabled,
+                disabled_sites: config.disabled_sites.clone(),
+                generation: 1,
+                meta,
+            },
+            _ => BlockerState::default(),
+        };
+        let state = Arc::new(ArcSwap::from_pointee(initial));
         let updating = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::new(AtomicBool::new(false));
         let worker = Arc::new((
-            Mutex::new(WorkerState {
-                config: BlockerConfig::default(),
-                refresh_needed: false,
-                stop: false,
-                waiters: Vec::new(),
-            }),
+            Mutex::new(WorkerState { config, refresh_needed: false, stop: false, waiters: Vec::new() }),
             Condvar::new(),
         ));
         let state_bg = Arc::clone(&state);
         let updating_bg = Arc::clone(&updating);
+        let stop_bg = Arc::clone(&stop_flag);
         let worker_bg = Arc::clone(&worker);
         let thread = thread::Builder::new()
             .name("romacs-adblock".into())
-            .spawn(move || worker_loop(&state_bg, &updating_bg, &worker_bg))
+            .spawn(move || worker_loop(&state_bg, &updating_bg, &stop_bg, &worker_bg))
             .ok();
-        Self { state, updating, worker, thread }
+        Self { state, updating, stop_flag, worker, thread }
     }
 
     /// Lock-free handle to the current [`BlockerState`].
@@ -199,6 +209,7 @@ impl Blocker {
 
 impl Drop for Blocker {
     fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
         let (lock, cv) = &*self.worker;
         {
             let mut guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -226,6 +237,7 @@ fn should_refresh(config: &BlockerConfig, meta: &EngineMeta, lists_changed: bool
 fn worker_loop(
     state: &ArcSwap<BlockerState>,
     updating: &AtomicBool,
+    stop: &AtomicBool,
     worker: &(Mutex<WorkerState>, Condvar),
 ) {
     let (lock, cv) = worker;
@@ -259,7 +271,7 @@ fn worker_loop(
             (guard.config.clone(), std::mem::take(&mut guard.waiters))
         };
         updating.store(true, Ordering::Release);
-        let result = run_refresh(state, &config, lock);
+        let result = run_refresh(state, &config, stop, lock);
         updating.store(false, Ordering::Release);
         for waiter in waiters {
             waiter(result.clone());
@@ -279,12 +291,13 @@ fn next_periodic_wait(config: &BlockerConfig, last_updated: u64) -> Option<Durat
 fn run_refresh(
     state: &ArcSwap<BlockerState>,
     config: &BlockerConfig,
+    stop: &AtomicBool,
     lock: &Mutex<WorkerState>,
 ) -> Result<(), String> {
     let prev = state.load();
     let prev_lists: HashMap<&str, &ListMeta> =
         prev.meta.lists.iter().map(|m| (m.url.as_str(), m)).collect();
-    let fetched = fetch_all_lists(&config.lists, &config.cache_dir, &prev_lists);
+    let fetched = fetch_all_lists(&config.lists, &config.cache_dir, &prev_lists, stop);
     let (texts, metas) = match fetched {
         Ok(pair) => pair,
         Err(err) => {
@@ -346,11 +359,15 @@ fn fetch_all_lists(
     specs: &[ListSpec],
     cache_dir: &Path,
     prev: &HashMap<&str, &ListMeta>,
+    stop: &AtomicBool,
 ) -> Result<FetchedLists, String> {
     let mut texts = Vec::with_capacity(specs.len());
     let mut metas = Vec::with_capacity(specs.len());
     for spec in specs {
-        let (text, meta) = fetch_one_list(spec, cache_dir, prev.get(spec.url.as_str()).copied())?;
+        if stop.load(Ordering::Acquire) {
+            return Err("blocker shutting down".into());
+        }
+        let (text, meta) = fetch_one_list(spec, cache_dir, prev.get(spec.url.as_str()).copied(), stop)?;
         texts.push((text, meta.trusted));
         metas.push(meta);
     }
@@ -361,6 +378,7 @@ fn fetch_one_list(
     spec: &ListSpec,
     cache_dir: &Path,
     prev: Option<&ListMeta>,
+    stop: &AtomicBool,
 ) -> Result<(String, ListMeta), String> {
     let trusted = spec.is_trusted();
     let filename = list_filename(&spec.url);
@@ -370,7 +388,7 @@ fn fetch_one_list(
         let _ = save_list(cache_dir, &filename, &text);
         (text, None, None)
     } else {
-        fetch_http(&spec.url, cache_dir, &filename, prev)?
+        fetch_http(&spec.url, cache_dir, &filename, prev, stop)?
     };
     let (network_rules, cosmetic_rules) = count_list_rules(&text, trusted);
     let meta = ListMeta {
@@ -395,6 +413,7 @@ fn fetch_http(
     cache_dir: &Path,
     filename: &str,
     prev: Option<&ListMeta>,
+    stop: &AtomicBool,
 ) -> Result<(String, Option<String>, Option<String>), String> {
     let has_cached = cache_dir.join("lists").join(filename).is_file();
     let seq = FETCH_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -408,7 +427,9 @@ fn fetch_http(
         .arg("--dump-header")
         .arg(&hdr_path)
         .arg("--output")
-        .arg(&body_path);
+        .arg(&body_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     if has_cached {
         if let Some(etag) = prev.and_then(|m| m.etag.as_deref()) {
             cmd.args(["-H", &format!("If-None-Match: {etag}")]);
@@ -418,11 +439,26 @@ fn fetch_http(
         }
     }
     cmd.arg(url);
-    let output = cmd.output();
+    let output = run_cancellable(&mut cmd, stop);
     let result = finish_http(url, cache_dir, filename, prev, &hdr_path, &body_path, output);
     let _ = fs::remove_file(&hdr_path);
     let _ = fs::remove_file(&body_path);
     result
+}
+
+fn run_cancellable(cmd: &mut Command, stop: &AtomicBool) -> std::io::Result<std::process::Output> {
+    let mut child = cmd.spawn()?;
+    loop {
+        if let Some(_status) = child.try_wait()? {
+            return child.wait_with_output();
+        }
+        if stop.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "shutting down"));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn finish_http(
