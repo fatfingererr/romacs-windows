@@ -483,6 +483,8 @@ known! {
     ScrollPreserveScreenPosition = "scroll-preserve-screen-position",
     NextScreenContextLines = "next-screen-context-lines",
     ScrollMargin = "scroll-margin",
+    ScrollConservatively = "scroll-conservatively",
+    WindowScrollFunctions = "window-scroll-functions",
     MaximumScrollMargin = "maximum-scroll-margin",
     BeginningOfBuffer = "beginning-of-buffer",
     EndOfBuffer = "end-of-buffer",

@@ -657,7 +657,7 @@ fn plain_bytes(chunk: &[u8]) -> bool {
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
-const DISPLAY_VARIABLES: [&str; 40] = [
+const DISPLAY_VARIABLES: [&str; 39] = [
     "mode-line-format", "header-line-format", "truncate-lines", "word-wrap", "tab-width",
     // HOST(delayed-variable): the window record's display variables, read through variable_value,
     // which checks the fence
@@ -666,7 +666,7 @@ const DISPLAY_VARIABLES: [&str; 40] = [
     "cursor-type", "show-trailing-whitespace", "buffer-display-table", "fontification-functions",
     "display-line-numbers", "display-line-numbers-width", "display-line-numbers-current-absolute",
     "fringe-indicator-alist", "indicate-empty-lines", "indicate-buffer-boundaries", "auto-hscroll-mode",
-    "hscroll-margin", "maximum-scroll-margin",
+    "hscroll-margin",
     // Where underlines go (`buffer_underline_rules').
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
     // What the iterator shows a character as (`Look`) and what text reads its
@@ -2330,44 +2330,15 @@ impl Vm {
         let crop = (row.y + row.height - body).max(0.0);
         list(self, [(row.height + row.y.min(0.0) - crop) as i64, at as i64, row.y as i64, crop as i64])
     }
-    /// GNU's window_scroll_margin in pixels for WINDOW, whose text area is
-    /// BODY pixels tall: `scroll-margin' lines of the frame's, at most a
-    /// `maximum-scroll-margin' fraction of the window's lines and less
-    /// than half of them.
-    pub(crate) fn scroll_margin_px(&mut self, window: Value, body: f32) -> Result<f32> {
+    /// Effective `scroll-margin` in rows for WINDOW, whose text area is BODY
+    /// pixels tall: capped at a quarter of the window (and less than half).
+    pub(crate) fn scroll_margin_rows(&mut self, window: Value, body: u32) -> Result<i64> {
         let buffer = self.window(window)?.buffer;
-        let margin = self.buffer_variable(buffer, "scroll-margin")?.integer_value().unwrap_or(0);
-        if margin <= 0 { return Ok(0.0); }
-        let line = self.window_state.line.max(1);
-        let lines = (body.max(0.0) as u32 / line) as i64;
-        let ratio = self.buffer_variable(buffer, "maximum-scroll-margin")?;
-        let ratio = match self.object(ratio) { Ok(Object::Float(f)) => f.clamp(0.0, 0.5), _ => 0.25 };
-        let most = ((lines - 1) / 2).min((lines as f64 * ratio) as i64);
-        Ok((margin.clamp(0, most.max(0)) * i64::from(line)) as f32)
-    }
-    /// The buffer bytes point may take in WINDOW without leaving its scroll
-    /// margins, at the rows painting lays out from its start (try_window's
-    /// and try_cursor_movement's check): from the first row below the top
-    /// margin, unless the window starts at BEGV (GNU has no exception for
-    /// a window that shows ZV), through the
-    /// last row whose top is above the bottom margin, which a partly shown
-    /// last row moves up. None without a margin or a layout.
-    pub(crate) fn margin_bounds(&mut self, window: Value) -> Result<Option<(usize, usize)>> {
-        // Most windows have none: say so before laying anything out.
-        let buffer = self.window(window)?.buffer;
-        if self.buffer_variable(buffer, "scroll-margin")?.integer_value().is_none_or(|m| m <= 0) { return Ok(None); }
-        let Some((end, shown)) = self.lay_out_window(window)? else { return Ok(None) };
-        let margin = self.scroll_margin_px(window, end.body_height)?;
-        if margin == 0.0 { return Ok(None); }
-        let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-        let begv = b.accessible().start.0;
-        let at_bob = shown.buffer_byte(shown.start_byte) <= begv;
-        let body = end.body_height;
-        let partial = end.rows.iter().find(|r| r.y < body && r.y + r.height > body).map_or(0.0, |r| body - r.y);
-        let byte = |row: Option<&romacs_layout_input::Row>| row.map_or(usize::MAX, |r| shown.buffer_byte(r.start));
-        let top = if at_bob { 0 } else { byte(end.rows.iter().find(|r| r.y >= margin)) };
-        let bottom = byte(end.rows.iter().find(|r| r.y > body - partial - margin - 1.0));
-        Ok(Some((top, bottom)))
+        let margin = self.buffer_known(buffer, crate::known::Known::ScrollMargin)?.integer_value().unwrap_or(0);
+        if margin <= 0 { return Ok(0); }
+        let lines = i64::from(body / self.window_state.line.max(1));
+        let most = ((lines - 1) / 2).min(lines / 4).max(0);
+        Ok(margin.min(most))
     }
     /// The rows WINDOW's buffer shows from byte FROM through the end of byte
     /// TO's line via `Query::RowsBetween`: each row's buffer byte, height, and
@@ -3019,8 +2990,26 @@ impl Vm {
             let bands = self.window_state.line * (u32::from(format.is_some()) + u32::from(header != Value::NIL));
             self.set_var(root, v);
             self.set_buffer_cell(self.window(v)?.buffer);
-            self.keep_point_visible(v, height.saturating_sub(bands))?;
+            if self.keep_point_visible(self.var(root), height.saturating_sub(bands))? {
+                self.run_window_scroll_functions_for(root)?;
+            }
         }
+        Ok(())
+    }
+    /// Run `window-scroll-functions` for the window rooted at ROOT when the
+    /// hook is non-nil in its buffer and `run-hook-with-args` is defined.
+    fn run_window_scroll_functions_for(&mut self, root: usize) -> Result<()> {
+        let window = self.var(root);
+        let Ok(w) = self.window(window) else { return Ok(()) };
+        if !w.live() { return Ok(()); }
+        let buffer = w.buffer;
+        if self.buffer_known(buffer, crate::known::Known::WindowScrollFunctions)? == Value::NIL {
+            return Ok(());
+        }
+        let rha = self.slot("run-hook-with-args");
+        if matches!(self.slots[rha].function, Value::UNBOUND | Value::NIL) { return Ok(()); }
+        // REENTRY(call_prepared_source_propagating, clean): window is rooted in ROOT; callers re-read it from ROOT after
+        let _ = self.call_prepared_source_propagating("(lambda (w) (run-window-scroll-functions w))", &[window]);
         Ok(())
     }
     /// GNU `redisplay_window` order for one window: make its buffer current,
@@ -3032,9 +3021,7 @@ impl Vm {
         let saved = self.slot("#:vm2-band-saved-current-buffer");
         self.set_var(saved, self.buffer_cell());
         self.set_buffer_cell(self.var(buffer_slot));
-        self.display_state.building_band = true;
         let outcome = self.redisplay_window_inner(root, buffer_slot, height, layout);
-        self.display_state.building_band = false;
         if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
             self.set_buffer_cell(self.var(saved));
         }
@@ -3067,15 +3054,30 @@ impl Vm {
             let plan = self.fontify_plan(root, buffer_slot)?;
             let ahead = match plan { Some(Plain::No) => self.fontify_ahead(root, buffer_slot)?, _ => Ahead::Not };
             if matches!(ahead, Ahead::Gone) { return Ok(Bands::default()); }
-            self.keep_point_visible(self.var(root), text_height)?;
+            let id = self.window(self.var(root))?.id;
+            let prev_start = self.display_state.shown.get(&id).map(|s| s.key.start);
+            let moved = self.keep_point_visible(self.var(root), text_height)?;
+            let cur_start = self.marker_position_value(self.window(self.var(root))?.start)?.integer_value().unwrap_or(1);
+            if moved || prev_start.is_some_and(|prev| prev != cur_start) {
+                self.run_window_scroll_functions_for(root)?;
+                if !self.window(self.var(root)).is_ok_and(|w| w.live()) { return Ok(Bands::default()); }
+                let buf = self.window(self.var(root))?.buffer;
+                self.set_var(buffer_slot, buf);
+                self.set_buffer_cell(buf);
+            }
             if !self.redisplay_window_fontify(root, buffer_slot, text_height, plan, ahead)? {
                 return Ok(Bands::default());
             }
         }
         if format.is_none() && header.is_none() { return Ok(Bands::default()); }
-        let state = self.mode_line_state(root, buffer_slot, text_height)?;
-        let [header_line, mode_line] = self.expand_bands(root, buffer_slot, &state, [header.as_ref(), format.as_ref()])?;
-        Ok(Bands { header_line, mode_line })
+        self.display_state.building_band = true;
+        let outcome = (|| {
+            let state = self.mode_line_state(root, buffer_slot, text_height)?;
+            let [header_line, mode_line] = self.expand_bands(root, buffer_slot, &state, [header.as_ref(), format.as_ref()])?;
+            Ok(Bands { header_line, mode_line })
+        })();
+        self.display_state.building_band = false;
+        outcome
     }
     /// The mode-line FORMS (header line, mode line) of the window in ROOT
     /// showing the buffer in BUFFER_SLOT, the current one, expanded over
