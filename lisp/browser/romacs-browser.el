@@ -79,6 +79,9 @@ TEXT), TEXT saying why no browser could start and what to do), or one of
 `romacs-browser-event-handlers' types.  They run between commands, with
 the buffer that owns PAGE current when it has one.")
 
+;; A session that opened pages with no browser buffer has not loaded it.
+(autoload 'romacs-browser-popup-open "romacs-browser-popup")
+
 (defvar romacs-browser-event-handlers
   '((prompt . romacs-browser-dialogs-handle)
     (prompt-gone . romacs-browser-dialogs-forget)
@@ -194,7 +197,12 @@ The idle round calls it only when events are pending.  Returns non-nil
 when it delivered any."
   (let ((events (romacs-browser--take-events)))
     (dolist (event events)
-      (romacs-browser--deliver (car event) (cadr event) (cddr event)))
+      ;; One event's failure (a page closed meanwhile) is said, and the
+      ;; rest are still delivered.
+      (condition-case err
+          (romacs-browser--deliver (car event) (cadr event) (cddr event))
+        (error (message "Browser event %s of page %s: %s"
+                        (cadr event) (car event) (error-message-string err)))))
     (and events t)))
 
 (provide 'romacs-browser)

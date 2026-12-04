@@ -1,6 +1,7 @@
 //! What the render thread and the import thread share: the device, the
-//! page→surface bindings, the textures pages are copied into (with any
-//! popup widget over them), and the mail.
+//! page→surface bindings (which the session's sender sets as it binds),
+//! the textures pages are copied into (with any popup widget over them),
+//! and the mail.
 //!
 //! Each binding carries an epoch, new at every bind and at every attach of
 //! a helper. The import thread copies under the epoch it read; what it

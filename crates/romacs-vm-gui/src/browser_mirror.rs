@@ -12,9 +12,10 @@
 //!
 //! A page a page opens (a popup, a link to a new tab) is the helper's:
 //! it names it, above the session's own ids, and the mirror holds it as
-//! one the session opened, under the opener's `popup` event. A helper
-//! that started after another died counts its ids again: a page of the
-//! dead one still held under the same id is closed first.
+//! one the session opened, under the opener's `popup` event. Each helper
+//! counts its ids from a base of its own (`browser_service.rs`), so no id
+//! names pages of two helpers. A page that closed itself says so in its
+//! `closed` event (`:itself`).
 //!
 //! Some questions stall their page until Lisp answers, and Lisp answers
 //! between commands, so the session never waits on itself: a question
@@ -128,7 +129,7 @@ impl Mirror {
             Push::State { page, state } => self.set_state(page, &state),
             Push::Event { page, event, status, load } => self.edge(page, event, status, load),
             Push::Reply { request, ok, result } => self.answer(request, if ok { Ok(result) } else { Err(result) }),
-            Push::Closed { page } => self.forget(page),
+            Push::Closed { page, itself } => self.leave(page, itself),
             Push::Prompt { page, prompt, ask } => self.ask(page, prompt, &ask),
             Push::PromptGone { page, prompt } => {
                 if let Some(id) = self.asks.gone(prompt) {
@@ -143,7 +144,6 @@ impl Mirror {
     /// OPENER opened PAGE at URL, to be shown as DISPOSITION says: PAGE is
     /// held as an open's, and Lisp hears it as OPENER's `popup`.
     fn popup(&mut self, opener: u64, page: u64, url: &str, disposition: PopupDisposition) {
-        if self.pages.get(&page).is_some_and(|known| known.orphan) { self.forget(page); }
         self.open(page, url);
         let disposition = match disposition {
             PopupDisposition::Popup => "popup",
@@ -194,10 +194,15 @@ impl Mirror {
     }
 
     /// PAGE is gone: it leaves, and Lisp hears `closed`.
-    fn forget(&mut self, page: u64) {
+    fn forget(&mut self, page: u64) { self.leave(page, false); }
+
+    /// PAGE is gone, by ITSELF (`window.close()`) or not: it leaves, and
+    /// Lisp hears `closed`, with `:itself` when it closed itself.
+    fn leave(&mut self, page: u64, itself: bool) {
         if self.pages.remove(&page).is_none() { return }
         self.changed.retain(|&p| p != page);
-        self.push_edge(page, BrowserEventKind::Closed, 0);
+        let fields = if itself { vec![(":itself", BrowserField::Flag(true))] } else { Vec::new() };
+        self.push_fields(page, BrowserEventKind::Closed, fields);
     }
 
     /// Close PAGE here when no helper hosts it: whether it was such a page.
@@ -441,7 +446,7 @@ mod tests {
         for page in 1..=3 { mirror.open(page, "file:///a"); }
         mirror.apply(Push::Event { page: 2, event: PageEvent::Crashed, status: 9, load: 1 });
         assert_eq!(mirror.close_orphan(2), Ok(false), "a crashed page's helper still hosts it");
-        mirror.apply(Push::Closed { page: 2 });
+        mirror.apply(Push::Closed { page: 2, itself: false });
         mirror.die();
         assert_eq!(mirror.close_orphan(1), Ok(true));
         assert_eq!(mirror.close_orphan(3), Ok(true));
@@ -589,25 +594,23 @@ mod tests {
         assert_eq!(mirror.load_serial(POPUP, true), Ok(2), "navigations count on from its first load");
         mirror.apply(confirm_on(POPUP, 4));
         assert!(mirror.take_events().iter().any(|e| e.page == POPUP && e.kind == BrowserEventKind::Prompt), "its prompts reach Lisp");
-        mirror.apply(Push::Closed { page: POPUP });
-        assert_eq!(mirror.take_events().last().map(|e| (e.page, e.kind)), Some((POPUP, BrowserEventKind::Closed)), "window.close() closes it alone");
+        mirror.apply(Push::Closed { page: POPUP, itself: true });
+        let closed = mirror.take_events().pop().map(|e| (e.page, e.kind, e.fields));
+        assert_eq!(closed, Some((POPUP, BrowserEventKind::Closed, vec![(":itself", BrowserField::Flag(true))])), "window.close() closes it alone");
         assert!(mirror.state(1).is_ok() && mirror.state(POPUP).is_err());
     }
 
     #[test]
-    fn a_popup_dies_with_its_helper_and_a_new_helpers_id_retires_the_old_page() {
+    fn a_popup_dies_with_its_helper_and_a_page_the_session_closed_says_nothing_more() {
         let mut mirror = Mirror::default();
         mirror.open(1, "file:///a");
+        mirror.open(2, "file:///b");
         mirror.apply(popup(1, POPUP));
+        mirror.apply(Push::Closed { page: 2, itself: false });
+        let closed = mirror.take_events().into_iter().find(|e| e.page == 2).map(|e| (e.kind, e.fields));
+        assert_eq!(closed, Some((BrowserEventKind::Closed, vec![])));
         mirror.die();
         assert!(mirror.state(POPUP).is_ok_and(|s| s.dead) && mirror.settled(POPUP) == Ok(true));
-        let _ = mirror.take_events();
-        (mirror.gone, mirror.generation) = (None, mirror.generation + 1);
-        mirror.open(2, "file:///b");
-        mirror.apply(popup(2, POPUP));
-        let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.page, e.kind)).collect();
-        assert_eq!(kinds, [(POPUP, BrowserEventKind::Closed), (2, BrowserEventKind::Popup)], "the dead page closes before the new one opens");
-        assert!(mirror.state(POPUP).is_ok_and(|s| !s.dead), "the id is the new helper's page");
     }
 
     fn confirm_on(page: u64, prompt: u64) -> Push {

@@ -330,7 +330,7 @@ fn a_page_opens_answers_navigates_and_closes() {
     session.until("the second title", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } } if title == "Second fixture"));
 
     session.send(&Request::Close { page: 1 });
-    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1, itself: false }));
     session.send(&Request::Shutdown);
     let (code, stderr) = wait(&mut child);
     println!("exit {code:?}: {stderr}");
@@ -645,7 +645,7 @@ fn text_commits_into_password_and_text_inputs() {
     expect_text(&mut session, "ce.focus(); true", false, "rich text", "ce.textContent");
 
     session.send(&Request::Close { page: 1 });
-    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1, .. }));
     session.send(&Request::Shutdown);
     let (code, stderr) = wait(&mut child);
     assert_eq!(code, Some(0), "{stderr}");
@@ -695,13 +695,13 @@ fn close_during_bootstrap_keeps_helper_alive() {
     for page in 1..=5u64 {
         session.send(&Request::Open { page, url: url.clone(), viewport: viewport(), hidden: false, load: 1 });
         session.send(&Request::Close { page });
-        session.until("Closed", |push| matches!(push, Push::Closed { page: p } if *p == page));
+        session.until("Closed", |push| matches!(push, Push::Closed { page: p, .. } if *p == page));
     }
     session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
     session.until("blank loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
     assert_eq!(session.evaluate(10, "1+1"), Some(serde_json::json!(2)));
     session.send(&Request::Close { page: 1 });
-    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1, .. }));
     session.send(&Request::Shutdown);
     let (code, stderr) = wait(&mut child);
     stop.store(true, Ordering::Release);
@@ -731,7 +731,7 @@ fn reload_stop_and_history_during_bootstrap() {
     assert_eq!(hist["entries"].as_array().map(Vec::len), Some(1), "{hist}");
     assert_eq!(hist["entries"][0]["url"], url, "{hist}");
     session.send(&Request::Close { page: 1 });
-    session.until("Closed 1", |push| matches!(push, Push::Closed { page: 1 }));
+    session.until("Closed 1", |push| matches!(push, Push::Closed { page: 1, .. }));
 
     // B2: Open(load=1) -> immediate Go(Stop) settles and never contacts the HTTP server.
     hits.store(0, Ordering::SeqCst);
@@ -741,13 +741,13 @@ fn reload_stop_and_history_during_bootstrap() {
     std::thread::sleep(Duration::from_millis(350));
     assert_eq!(hits.load(Ordering::SeqCst), 0, "stopped bootstrap must not hit the HTTP server");
     session.send(&Request::Close { page: 2 });
-    session.until("Closed 2", |push| matches!(push, Push::Closed { page: 2 }));
+    session.until("Closed 2", |push| matches!(push, Push::Closed { page: 2, .. }));
 
     // Direct about:blank open still settles serial 1 cleanly.
     session.send(&Request::Open { page: 3, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
     session.until("blank settled", |push| matches!(push, Push::Event { page: 3, event: PageEvent::LoadFinished, load: 1, .. }));
     session.send(&Request::Close { page: 3 });
-    session.until("Closed 3", |push| matches!(push, Push::Closed { page: 3 }));
+    session.until("Closed 3", |push| matches!(push, Push::Closed { page: 3, .. }));
 
     session.send(&Request::Shutdown);
     let (code, stderr) = wait(&mut child);
@@ -867,7 +867,7 @@ fn a_closing_page_drops_its_prompts() {
     let (prompt, _) = next_prompt(&mut session);
     session.send(&Request::Close { page: 1 });
     session.until("the prompt gone", |push| matches!(push, Push::PromptGone { page: 1, prompt: p } if *p == prompt));
-    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1, .. }));
     shut(child, session);
 }
 
@@ -1094,8 +1094,21 @@ fn window_open_makes_a_linked_page_that_closes_itself() {
         std::thread::sleep(Duration::from_millis(50));
     }
     evaluate_on(&mut session, POPUP, 13, "window.close()");
-    session.until("the popup closed", |push| matches!(push, Push::Closed { page: POPUP }));
+    session.until("the popup closed", |push| matches!(push, Push::Closed { page: POPUP, itself: true }));
     assert_eq!(session.evaluate(14, "1+1"), Some(serde_json::json!(2)), "the opener stays");
+    shut(child, session);
+}
+
+#[test]
+fn a_popup_takes_its_id_past_the_base_the_session_gave() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("popup-base");
+    let (child, mut session) = page_with(&dir, &runtime, "<p>opener");
+    let base = 5 * POPUP_BASE;
+    session.send(&Request::PopupIds { base });
+    evaluate_call(&mut session, 11, "window.open('about:blank', 'x', 'width=300,height=200') !== null");
+    let opened = session.until("the popup", |push| matches!(push, Push::PopupOpened { .. }));
+    assert!(matches!(opened, Push::PopupOpened { page, .. } if page == base + 1), "{opened:?}");
     shut(child, session);
 }
 
@@ -1114,7 +1127,7 @@ fn a_blank_target_link_opens_a_page_at_its_url() {
     evaluate_on(&mut session, POPUP, 12, "innerWidth");
     assert_eq!(value_of(&mut session, 12), serde_json::json!(640), "it takes its own size");
     session.send(&Request::Close { page: POPUP });
-    session.until("Closed", |push| matches!(push, Push::Closed { page: POPUP }));
+    session.until("Closed", |push| matches!(push, Push::Closed { page: POPUP, itself: false }));
     shut(child, session);
 }
 
@@ -1154,7 +1167,7 @@ fn a_popup_asks_and_blocks_as_any_page() {
     session.send(&Request::PromptReply { prompt, ok: true, values: vec![] });
     assert_eq!(value_of(&mut session, 12), serde_json::json!(true));
     session.send(&Request::Close { page: 1 });
-    session.until("the opener closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.until("the opener closed", |push| matches!(push, Push::Closed { page: 1, .. }));
     evaluate_on(&mut session, POPUP, 13, "document.title");
     assert_eq!(value_of(&mut session, 13), serde_json::json!("blocked"), "a popup outlives its opener");
     stop.store(true, Ordering::Release);

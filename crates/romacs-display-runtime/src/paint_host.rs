@@ -41,6 +41,9 @@ pub struct PaintSender {
     panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
     busy_completion_watch: std::sync::Arc<std::sync::atomic::AtomicBool>,
     input_cutoff: std::sync::Arc<crate::thread_comm::InputCutoff>,
+    /// The browser's page→surface bindings, the render thread's.
+    #[cfg(target_os = "linux")]
+    browser_bindings: std::sync::Arc<crate::browser_frames::Shared>,
 }
 
 /// The pane mailbox as the ownership side posts to it: each post wakes the
@@ -115,7 +118,7 @@ impl PaintHost {
                 .map_err(|error| error.to_string())?;
         }
         let panes = std::sync::Arc::<crate::pane_mailbox::PaneMailbox>::default();
-        let busy_completion_watch = render.busy_completion_watch.clone();
+        let (busy_completion_watch, browser_bindings) = (render.busy_completion_watch.clone(), render.browser_bindings.clone());
         Ok((
             Self {
                 event_loop,
@@ -134,6 +137,7 @@ impl PaintHost {
                 panes,
                 busy_completion_watch,
                 input_cutoff,
+                browser_bindings,
             },
         ))
     }
@@ -485,15 +489,28 @@ impl PaintSender {
         self.send_asset(crate::thread_comm::AssetCommand::BrowserFramesAttach { stream })
     }
 
-    /// Paints of browser PAGE draw as SURFACE, from the next one on. False
-    /// while the channel is full.
+    /// Paints of browser PAGE draw as SURFACE, from the next one on: bound
+    /// here and now, so the page, shown next, paints into it. A surface
+    /// the page showed as before goes to the render thread to be freed;
+    /// false when the full channel refused it.
     ///
     /// # Errors
     /// The render thread is gone.
+    #[cfg(target_os = "linux")]
     pub fn bind_browser_surface(&self, page: u64, surface: u32) -> Result<bool, String> {
         romacs_display_protocol::call_count::count("sender.bind_browser_surface");
-        self.send_asset(crate::thread_comm::AssetCommand::BrowserBind { page, surface })
+        match self.browser_bindings.bind(page, surface).filter(|old| *old != surface) {
+            Some(old) => self.send_asset(crate::thread_comm::AssetCommand::BrowserFree { surface: old }),
+            None => Ok(true),
+        }
     }
+
+    /// No browser paints off Linux: nothing to bind.
+    ///
+    /// # Errors
+    /// Never.
+    #[cfg(not(target_os = "linux"))]
+    pub fn bind_browser_surface(&self, _page: u64, _surface: u32) -> Result<bool, String> { Ok(true) }
 
     /// Browser PAGE's paints are dropped and its surface freed. False while
     /// the channel is full.

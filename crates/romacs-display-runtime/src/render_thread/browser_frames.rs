@@ -1,8 +1,10 @@
 //! The render thread's side of the browser's frames
 //! (`crate::browser_frames`): it starts the import thread on the frame
-//! socket the session attaches, as the attach arrives, keeps the
-//! page→surface bindings, hands the thread each new device, and installs
-//! the textures it leaves.
+//! socket the session attaches, as the attach arrives, unbinds pages and
+//! frees their surfaces, hands the thread each new device, and installs
+//! the textures it leaves. The session binds a page itself, at once
+//! (`PaintSender::bind_browser_surface`): a paint the page makes as soon
+//! as it is shown finds its binding.
 
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -12,7 +14,6 @@ use crate::browser_frames::{Binding, Gpu, Install, Shared};
 use super::RenderApp;
 
 /// The frame socket and its import thread, as the render thread holds them.
-#[derive(Default)]
 pub(crate) struct BrowserFrames {
     shared: Arc<Shared>,
     /// A socket attached before the event loop's waker was known, for the
@@ -25,6 +26,11 @@ pub(crate) struct BrowserFrames {
     reading: Option<UnixStream>,
     /// Which device the renderer has: one more for each it made.
     generation: u64,
+}
+
+impl BrowserFrames {
+    /// Frames of pages SHARED binds, the session's sender binding them.
+    pub(super) fn new(shared: Arc<Shared>) -> Self { Self { shared, pending: None, waker: None, reading: None, generation: 0 } }
 }
 
 impl RenderApp {
@@ -54,14 +60,6 @@ impl RenderApp {
         }
     }
 
-    /// Paints of PAGE show as SURFACE from its next paint on. A surface the
-    /// page showed as before is freed.
-    pub(super) fn handle_browser_bind(&mut self, page: u64, surface: u32) {
-        if let Some(old) = self.browser_frames.shared.bind(page, surface).filter(|old| *old != surface) {
-            self.free_browser_surface(old);
-        }
-    }
-
     /// PAGE's paints are dropped, and its surface freed.
     pub(super) fn handle_browser_unbind(&mut self, page: u64) {
         if let Some(surface) = self.browser_frames.shared.unbind(page) {
@@ -71,7 +69,7 @@ impl RenderApp {
 
     /// Free SURFACE; the windows showing it redraw
     /// (`redraw_written_surfaces`).
-    fn free_browser_surface(&mut self, surface: u32) {
+    pub(super) fn free_browser_surface(&mut self, surface: u32) {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.free_surface(surface);
         }

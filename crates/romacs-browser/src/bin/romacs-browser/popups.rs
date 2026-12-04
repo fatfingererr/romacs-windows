@@ -3,8 +3,9 @@
 //! (an OAuth login's `postMessage`) works, and windowless like every page.
 //!
 //! On the UI thread CEF asks first (`on_before_popup`): the helper gives
-//! the page an id of its own, past `POPUP_BASE` (the session's own stay
-//! below it), enters it as opening, at its opener's size and hidden until
+//! the page an id of its own, past the base the session gave it
+//! (`Request::PopupIds`, else `POPUP_BASE`; the session's own stay below
+//! it), enters it as opening, at its opener's size and hidden until
 //! the session shows it, and hands CEF its client. Once CEF made it
 //! (`on_after_created`) the session hears of it, then of anything else of
 //! it; until then nothing of it is pushed ([`of_page`]). A popup CEF gave
@@ -16,7 +17,7 @@ use std::sync::atomic::AtomicU64;
 use arc_swap::ArcSwap;
 use cef::{Browser, BrowserSettings, Client, ImplBrowser, ImplBrowserHost, Registration, WindowInfo, WindowOpenDisposition};
 use romacs_browser::adblock::{BlockerState, host_of_url};
-use romacs_browser_proto::{POPUP_BASE, PopupDisposition, Push};
+use romacs_browser_proto::{POPUP_BASE, POPUP_LIMIT, PopupDisposition, Push};
 
 use crate::state::{self, Helper, Page};
 use crate::{client, requests};
@@ -36,7 +37,7 @@ pub struct Opening {
 /// The page a push names, but for a popup's own `PopupOpened`.
 pub fn of_page(push: &Push) -> Option<u64> {
     match push {
-        Push::State { page, .. } | Push::Event { page, .. } | Push::Closed { page } | Push::Prompt { page, .. }
+        Push::State { page, .. } | Push::Event { page, .. } | Push::Closed { page, .. } | Push::Prompt { page, .. }
         | Push::PromptGone { page, .. } | Push::Download { page, .. } => Some(*page),
         Push::Ready { .. } | Push::Reply { .. } | Push::PopupOpened { .. } => None,
     }
@@ -82,6 +83,14 @@ pub fn before(asked: Asked<'_>) -> ::std::os::raw::c_int {
 }
 
 impl Helper {
+    /// The pages pages open take ids from BASE + 1 on: a multiple of
+    /// `POPUP_BASE` below `POPUP_LIMIT`, else the base stays.
+    pub fn popup_ids(&mut self, base: u64) {
+        if base.is_multiple_of(POPUP_BASE) && (POPUP_BASE..POPUP_LIMIT).contains(&base) {
+            (self.popup_base, self.last_popup) = (base, 0);
+        }
+    }
+
     /// Enter OPENING's page, its main frame's HOST and BLOCKED count
     /// shared with its client: its id, whether it paints frames, and the
     /// blocker. `None` when the opener may open none.
@@ -89,11 +98,12 @@ impl Helper {
                      -> Option<(u64, bool, Arc<ArcSwap<BlockerState>>)> {
         let opener = self.pages.get(&opening.opener).filter(|entry| !entry.closing && entry.opening.is_none())?;
         let open = self.pages.keys().filter(|&&page| page >= POPUP_BASE).count();
-        if self.ending || open >= MAX_POPUPS { return None }
+        // The ids of one base run out before the next base's.
+        if self.ending || open >= MAX_POPUPS || self.last_popup + 1 >= POPUP_BASE { return None }
         let mut entry = Page::new(&opening.url, 1, opener.viewport, true, Arc::clone(host), Arc::clone(blocked));
         entry.opening = Some(opening);
         self.last_popup += 1;
-        let page = POPUP_BASE + self.last_popup;
+        let page = self.popup_base + self.last_popup;
         self.pages.insert(page, entry);
         Some((page, self.frames.is_some(), self.blocker.state()))
     }

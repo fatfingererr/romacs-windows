@@ -1353,6 +1353,38 @@ buffer, and the events after it are still delivered."
           (kill-buffer tab))
         (kill-buffer opener)))))
 
+(ert-deftest romacs-browser-only-a-popup-closing-itself-takes-its-buffer ()
+  "The close action is for a page a page opened that closed itself: a
+popup the session closed keeps its buffer, and so does a page the
+session opened that closed itself."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((opener (romacs-browser-tests--opener dir))
+             (page (buffer-local-value 'romacs-browser-page opener))
+             (popup (romacs-browser-tests--popup page "Stub.popup"))
+             (id (buffer-local-value 'romacs-browser-page popup)))
+        (should (buffer-local-value 'romacs-browser-popup-p popup))
+        (should-not (buffer-local-value 'romacs-browser-popup-p opener))
+        (romacs-browser-close-page id)
+        (romacs-browser-call page "Stub.close-self" nil 30)
+        (should (romacs-browser-tests--until
+                 (lambda () (not (or (gethash id romacs-browser--buffers) (gethash page romacs-browser--buffers))))))
+        (should (buffer-live-p popup))
+        (should (buffer-live-p opener))
+        (kill-buffer popup)
+        (kill-buffer opener)))))
+
+(ert-deftest romacs-browser-dispatch-delivers-past-a-failing-event ()
+  "An event whose handling signals is said, and the events after it in
+the same batch are still delivered."
+  (let* ((seen nil)
+         (romacs-browser-event-handlers (list (cons 'boom (lambda (_page _plist) (error "Boom")))))
+         (romacs-browser-page-functions (list (lambda (page type _plist) (push (cons page type) seen)))))
+    (cl-letf (((symbol-function 'romacs-browser--take-events)
+               (lambda () (list (list 1 'boom) (list 2 'state :title "T")))))
+      (should (romacs--browser-dispatch)))
+    (should (equal seen '((2 . state))))))
+
 (ert-deftest romacs-browser-popup-login-posts-to-its-opener-cef ()
   "On the real helper a login popup runs linked to its opener: its
 message reaches the opener, and its `window.close()' takes its buffer."

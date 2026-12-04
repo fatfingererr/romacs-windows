@@ -15,7 +15,8 @@ call, and says the download completed at /tmp/data.bin.  `Stub.popup'
 opens a page of the page's own, as `window.open' does, at its params'
 :url (the page's own when they give none), with the disposition
 `Stub.popup-tab' names instead (a foreground tab), and answers with its
-id; `Stub.close-self' closes the page, as its `window.close()' does.  Its hello is the session's own, echoed, so it
+id, counted past the base `PopupIds' gave; `Stub.close-self' closes the
+page, as its `window.close()' does, saying it closed itself.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.  Started with --frames-fd it wants the
 display (`Display') first, as the helper does, and writes on the frame socket
 the line "display NODE FOURCC:MODIFIER ..." it was told, and its CEF version
@@ -47,11 +48,11 @@ CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
 DISPLAY = 10
 MOUSE = 13
-PROMPT_REPLY, DOWNLOAD = 14, 15
+PROMPT_REPLY, DOWNLOAD, POPUP_IDS = 14, 15, 16
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
 PROMPT, PROMPT_GONE, DOWNLOAD_STATE, POPUP_OPENED = 25, 26, 27, 28
 POPUP_BASE = 1 << 32
-POPUPS = [0]
+POPUPS = [POPUP_BASE, 0]
 PAGES = {}
 DOWNLOAD_ACTIONS = {0: 'cancel', 1: 'pause', 2: 'resume'}
 PROMPTS = [0]
@@ -187,7 +188,7 @@ def call(sock, page, request, method, params):
     if method == 'Stub.close-self':
         record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
         PAGES.pop(page, None)
-        record(sock, CLASS, CLOSED, u64(page))
+        record(sock, CLASS, CLOSED, u64(page) + u8(1))
         return
     if method == 'Runtime.evaluate' and 'new Promise' in params:
         return
@@ -214,8 +215,8 @@ def ask(sock, page, request, method):
 def popup(sock, opener, request, url, tab):
     """OPENER opens a page of its own at URL, as a popup or a foreground
     TAB, which loads; the call's answer is its id."""
-    POPUPS[0] += 1
-    page = POPUP_BASE + POPUPS[0]
+    POPUPS[1] += 1
+    page = POPUPS[0] + POPUPS[1]
     PAGES[page] = url
     record(sock, CLASS, POPUP_OPENED, u64(opener) + u64(page) + text(url) + u8(1 if tab else 0))
     load(sock, page, url, 1)
@@ -275,7 +276,9 @@ def serve(sock):
         elif kind == CLOSE:
             page = r.u64()
             pages.pop(page, None)
-            record(sock, CLASS, CLOSED, u64(page))
+            record(sock, CLASS, CLOSED, u64(page) + u8(0))
+        elif kind == POPUP_IDS:
+            POPUPS[:] = [r.u64(), 0]
         elif kind == SHUTDOWN:
             return
 

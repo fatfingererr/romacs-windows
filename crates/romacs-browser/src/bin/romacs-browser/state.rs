@@ -120,7 +120,10 @@ pub struct Helper {
     pub flush_posted: bool,
     /// The session asked the helper to end; it does once no page is left.
     pub ending: bool,
-    /// The last page id given to a page a page opened, past `POPUP_BASE`.
+    /// The ids of pages pages open count from past it
+    /// (`Request::PopupIds`).
+    pub popup_base: u64,
+    /// The last page id given to a page a page opened, past `popup_base`.
     pub last_popup: u64,
 }
 
@@ -142,6 +145,7 @@ pub fn install(control: Sender, frames: Option<Frames>) {
         downloads: crate::downloads::Downloads::default(),
         flush_posted: false,
         ending: false,
+        popup_base: romacs_browser_proto::POPUP_BASE,
         last_popup: 0,
     };
     HELPER.with(|cell| *cell.borrow_mut() = Some(helper));
@@ -429,14 +433,17 @@ impl Helper {
     }
 
     /// Forget PAGE, now gone: fail its calls, say its prompts are gone and
-    /// that it closed. The page is returned so that the caller refuses its
-    /// prompts and drops it, and its CEF references, outside the borrow.
+    /// that it closed, and whether by itself: made, and closed with neither
+    /// the session nor the helper's end asking. The page is returned so
+    /// that the caller refuses its prompts and drops it, and its CEF
+    /// references, outside the borrow.
     pub fn closed(&mut self, page: u64) -> Option<Page> {
         let entry = self.pages.remove(&page);
         self.fail_calls(page, &format!("page {page} closed"));
         if let Some(entry) = &entry {
             self.prompts_gone(page, &entry.prompts);
-            self.push(&Push::Closed { page });
+            let itself = entry.browser.is_some() && !entry.closing && !self.ending;
+            self.push(&Push::Closed { page, itself });
         }
         entry
     }

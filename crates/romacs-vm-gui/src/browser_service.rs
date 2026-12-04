@@ -197,6 +197,7 @@ impl Service {
             (owned.link, owned.error) = (Link::Starting(Vec::new()), None);
             mirror.gone = None;
             mirror.generation += 1;
+            let _ = owned.enqueue(popup_ids(mirror.generation));
             (retired, Some(mirror.generation))
         };
         mirror.open(page, &open.url);
@@ -433,6 +434,13 @@ fn retire_on_eof(enqueue: &Weak<Sender<Job>>, shared: &Shared, owned: &Mutex<Own
 }
 
 fn viewport(width: u32, height: u32, scale: f32) -> Viewport { Viewport { width, height, scale } }
+
+/// The first request to the helper of start GENERATION: the base its
+/// popups' ids count from, its own, so a page of an earlier helper (a
+/// buffer's, until Lisp hears it died) never shares an id with one of its.
+fn popup_ids(generation: u64) -> Vec<u8> {
+    wire(&Request::PopupIds { base: proto::POPUP_BASE.saturating_mul(generation) }).unwrap_or_default()
+}
 
 impl BrowserHost for Service {
     fn open(&mut self, open: &BrowserOpen) -> Result<u64, String> {
@@ -946,8 +954,26 @@ mod tests {
         svc.navigate(popup, "file:///q.html").expect("and navigates");
         assert_eq!(answered(&mut svc, popup, "Stub.close-self", "{}"), Ok("{}".into()));
         let events = events_until(&mut svc, |event| event.page == popup && event.kind == BrowserEventKind::Closed);
-        assert!(events.iter().any(|event| event.page == popup && event.kind == BrowserEventKind::Closed), "{events:?}");
+        let closed = events.iter().find(|event| event.page == popup && event.kind == BrowserEventKind::Closed);
+        assert_eq!(closed.map(|event| event.fields.clone()), Some(vec![(":itself", romacs_vm::BrowserField::Flag(true))]), "{events:?}");
         assert!(svc.page_state(popup).is_err() && svc.page_state(1).is_ok(), "the opener stays");
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each helper's popups take ids no earlier helper's took: a dead
+    /// popup's buffer, until it hears, never names a new one's page.
+    #[test]
+    fn a_restarted_helpers_popups_take_ids_of_their_own() {
+        let (dir, cef) = scratch("popup-ids");
+        let mut svc = service(&dir, None);
+        assert!(started(&mut svc, &cef).running);
+        let first = answered(&mut svc, 1, "Stub.popup", "{}");
+        svc.shutdown();
+        assert!(started(&mut svc, &cef).running);
+        let again = answered(&mut svc, 2, "Stub.popup", "{}");
+        assert_eq!(first, Ok(format!("{{\"page\":{}}}", proto::POPUP_BASE + 1)));
+        assert_eq!(again, Ok(format!("{{\"page\":{}}}", 3 * proto::POPUP_BASE + 1)), "the third start's base, past the first's ids");
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
     }

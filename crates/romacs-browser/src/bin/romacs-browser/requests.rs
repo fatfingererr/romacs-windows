@@ -141,6 +141,7 @@ fn perform(request: Request) {
         Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } => give(page, &request),
         Request::PromptReply { prompt, ok, values } => crate::prompts::reply(prompt, ok, &values),
         Request::Download { download, action } => crate::downloads::act(download, action),
+        Request::PopupIds { base } => { state::with(|helper| helper.popup_ids(base)); }
     }
 }
 

@@ -1011,6 +1011,8 @@ impl RenderApp {
     ) -> Self {
         let frame_windows =
             Self::initial_frame_windows(comms.keep_alive_without_frames, width, height, title);
+        #[cfg(target_os = "linux")]
+        let browser_frames = super::browser_frames::BrowserFrames::new(std::sync::Arc::clone(&comms.browser_bindings));
 
         let requested_visual_config = VisualConfig::default();
         let backend_profile = RenderBackendProfile::pending();
@@ -1071,7 +1073,7 @@ impl RenderApp {
             models: romacs_renderer_wgpu::model::ModelStore::new(),
             documents: romacs_renderer_wgpu::document::DocumentStore::default(),
             #[cfg(target_os = "linux")]
-            browser_frames: super::browser_frames::BrowserFrames::default(),
+            browser_frames,
             document_press: None,
             model_wheel: Default::default(),
         }

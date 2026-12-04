@@ -13,10 +13,11 @@
 ;; a background tab nowhere until visited.  It paints once a window shows
 ;; its buffer.
 ;;
-;; A page that closes itself (`window.close()', as a login popup does
-;; once done) leaves its buffer as `romacs-browser-popup-close-action'
+;; Such a page that closes itself (`window.close()', as a login popup
+;; does once done) leaves its buffer as `romacs-browser-popup-close-action'
 ;; says: by default the buffer goes, and its window returns to what it
-;; showed before, the opener most often.
+;; showed before, the opener most often.  A page closed otherwise (by the
+;; session, or one the session opened) leaves its buffer be.
 
 ;;; Code:
 
@@ -26,6 +27,9 @@
 (declare-function romacs-browser-mode "romacs-browser-mode" ())
 (declare-function romacs-browser--on-own-event "romacs-browser-mode" (type plist))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
+
+(defvar-local romacs-browser-popup-p nil
+  "Non-nil in the buffer of a page a page opened.")
 
 (defcustom romacs-browser-popup-action
   '((popup . other-window)
@@ -70,12 +74,15 @@ keeps it, saying the page closed."
 its own, shown as `romacs-browser-popup-action' says for PLIST's
 :disposition; the `popup' event's handler.  Returns the buffer, or nil
 when the page is gone already (it closed in the same batch of events)."
+  ;; The mode needs this file: it loads here, not at its top.
+  (require 'romacs-browser-mode)
   (let* ((page (plist-get plist :popup-page))
          (state (ignore-errors (romacs-browser-page-state page)))
          (buffer (and state (generate-new-buffer "*web*"))))
     (when buffer
       (with-current-buffer buffer
         (romacs-browser-mode)
+        (setq romacs-browser-popup-p t)
         (romacs-browser-view-attach page)
         ;; Its first states came before its buffer did.
         (romacs-browser--on-own-event 'state state))

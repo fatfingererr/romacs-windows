@@ -15,8 +15,8 @@
 //!
 //! A page is named by the id the session gave it when it opened it, or,
 //! for a page a page opened (a popup, a link to a new tab), by the id the
-//! helper gave it, at or above [`POPUP_BASE`]: one id everywhere, the
-//! frame socket's included. Both sides are built from one tree, so each speaks exactly [`VERSION`], and
+//! helper gave it, from the base [`Request::PopupIds`] gives it (at least
+//! [`POPUP_BASE`]): one id everywhere, the frame socket's included. Both sides are built from one tree, so each speaks exactly [`VERSION`], and
 //! [`FRAME_VERSION`] on the frame socket.
 //!
 //! What a page asks the user (a dialog, a file, a permission, credentials,
@@ -43,12 +43,16 @@ pub const NAME: &str = "browser";
 pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak: 6 added
-/// [`Push::PopupOpened`].
+/// [`Push::PopupOpened`], [`Request::PopupIds`] and the self-close flag of
+/// [`Push::Closed`].
 pub const VERSION: u16 = 6;
-/// The first id the helper gives a page a page opened; the session's own
-/// count from 1 and stay below it. Both are Lisp fixnums.
+/// The least base of the ids the helper gives pages pages open; the
+/// session's own count from 1 and stay below it. Each helper's popups
+/// take ids above its base and below the next [`POPUP_BASE`] multiple.
 pub const POPUP_BASE: u64 = 1 << 32;
-const _: () = assert!(POPUP_BASE < 1 << 60, "a popup's id is a Lisp fixnum");
+/// The bases stay below it: every id is a Lisp fixnum.
+pub const POPUP_LIMIT: u64 = 1 << 60;
+const _: () = assert!(POPUP_BASE < POPUP_LIMIT, "a popup's id is a Lisp fixnum");
 /// The frame socket's version, apart from the control socket's: 5 added
 /// the popup widget's records.
 pub const FRAME_VERSION: u16 = 5;
@@ -156,6 +160,10 @@ pub enum Request {
     PromptReply { prompt: u64, ok: bool, values: Vec<String> },
     /// Do ACTION to download DOWNLOAD.
     Download { download: u32, action: DownloadAction },
+    /// The pages pages open take ids from BASE + 1 on, BASE a multiple of
+    /// [`POPUP_BASE`] below [`POPUP_LIMIT`]: each helper the session starts
+    /// gets a new one first, so no id names pages of two helpers.
+    PopupIds { base: u64 },
 }
 
 /// A mouse button, as CEF numbers them.
@@ -262,6 +270,8 @@ pub mod kind {
     pub const PROMPT_REPLY: u16 = 14;
     /// download u32, action u8 (0 cancel, 1 pause, 2 resume).
     pub const DOWNLOAD: u16 = 15;
+    /// base u64.
+    pub const POPUP_IDS: u16 = 16;
 
     /// Helper: cef version str, chromium version str, api version u32.
     /// Sent once, after libcef initialised.
@@ -272,7 +282,7 @@ pub mod kind {
     pub const EVENT: u16 = 22;
     /// Helper: request u64, ok u8, result str (JSON, or an error message).
     pub const REPLY: u16 = 23;
-    /// Helper: page u64. The page is gone; its id is free.
+    /// Helper: page u64, itself u8 (it closed itself). The page is gone; its id is free.
     pub const CLOSED: u16 = 24;
     /// Helper: page u64, prompt u64, then [`super::Ask`] (tag u8 and its fields).
     pub const PROMPT: u16 = 25;
@@ -316,6 +326,7 @@ impl Request {
             }
             Request::PromptReply { prompt, ok, values } => (kind::PROMPT_REPLY, prompt::write_values(w.u64(*prompt).u8(u8::from(*ok)), values)),
             Request::Download { download, action } => (kind::DOWNLOAD, w.u32(*download).u8(action.code())),
+            Request::PopupIds { base } => (kind::POPUP_IDS, w.u64(*base)),
         };
         (kind, w.finish())
     }
@@ -357,6 +368,7 @@ impl Request {
             },
             kind::PROMPT_REPLY => Request::PromptReply { prompt: r.u64()?, ok: r.u8()? != 0, values: prompt::read_values(&mut r)? },
             kind::DOWNLOAD => Request::Download { download: r.u32()?, action: DownloadAction::of(r.u8()?)? },
+            kind::POPUP_IDS => Request::PopupIds { base: r.u64()? },
             _ => return Ok(None),
         }))
     }
@@ -463,7 +475,9 @@ pub enum Push {
     /// The answer to a [`Request::Call`]: OK with the result object as JSON,
     /// or not with the error's message.
     Reply { request: u64, ok: bool, result: String },
-    Closed { page: u64 },
+    /// PAGE is gone; ITSELF when the page closed itself (`window.close()`),
+    /// not when the session closed it or the helper could not make it.
+    Closed { page: u64, itself: bool },
     /// PAGE asks ASK and waits for the answer to PROMPT, a helper-wide id.
     Prompt { page: u64, prompt: u64, ask: Ask },
     /// PAGE no longer waits on PROMPT: it closed, moved on or crashed.
@@ -485,7 +499,7 @@ impl Push {
             Push::State { page, state } => (kind::STATE, state.write(w.u64(*page))),
             Push::Event { page, event, status, load } => (kind::EVENT, w.u64(*page).u8(event.code()).i64(*status).u32(*load)),
             Push::Reply { request, ok, result } => (kind::REPLY, w.u64(*request).u8(u8::from(*ok)).str(result)),
-            Push::Closed { page } => (kind::CLOSED, w.u64(*page)),
+            Push::Closed { page, itself } => (kind::CLOSED, w.u64(*page).u8(u8::from(*itself))),
             Push::Prompt { page, prompt, ask } => (kind::PROMPT, ask.write(w.u64(*page).u64(*prompt))),
             Push::PromptGone { page, prompt } => (kind::PROMPT_GONE, w.u64(*page).u64(*prompt)),
             Push::Download { page, download } => (kind::DOWNLOAD_STATE, download.write(w.u64(*page))),
@@ -510,7 +524,7 @@ impl Push {
                 Push::Event { page, event, status: r.i64()?, load: r.u32()? }
             }
             kind::REPLY => Push::Reply { request: r.u64()?, ok: r.u8()? != 0, result: r.str()?.to_owned() },
-            kind::CLOSED => Push::Closed { page: r.u64()? },
+            kind::CLOSED => Push::Closed { page: r.u64()?, itself: r.u8()? != 0 },
             kind::PROMPT => Push::Prompt { page: r.u64()?, prompt: r.u64()?, ask: Ask::read(&mut r)? },
             kind::PROMPT_GONE => Push::PromptGone { page: r.u64()?, prompt: r.u64()? },
             kind::DOWNLOAD_STATE => Push::Download { page: r.u64()?, download: Download::read(&mut r)? },
