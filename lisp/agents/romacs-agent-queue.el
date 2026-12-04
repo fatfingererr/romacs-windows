@@ -533,7 +533,6 @@ loaded or not."
 (declare-function romacs-agent-store-queued-put "romacs-agent-store" (id item &optional done))
 (declare-function romacs-agent-store-queued "romacs-agent-store" (id))
 (declare-function romacs-agent-store-queued-delete "romacs-agent-store" (id item-id &optional done))
-(declare-function romacs-agent-store--file "romacs-agent-store" ())
 (declare-function romacs-agent-store-queued-clear "romacs-agent-store" (id))
 
 (defun romacs-agent--keepable-p (item)
@@ -542,13 +541,13 @@ prompt either, written at once or not at all."
   (not (or (romacs-agent-item-delivered item) (romacs-agent-item-valid item) (romacs-agent-item-token item))))
 
 (defun romacs-agent--keep-item (session item &optional done)
-  "Keep ITEM, waiting in SESSION's queue, across a restart, in the agents'
-store when there is one (the editor's writer makes it as it starts): its
-session marked first, so a start loads it (`romacs-agent-mark').  Marks
-ITEM kept only once a write succeeds.  DONE, when given, receives `(ok
-VALUE)' or `(error ERR)', or `(ok nil)' when nothing is written."
+  "Keep ITEM, waiting in SESSION's queue, across a restart in `DIR/queued.json'
+when the agents' state root exists: its session marked first, so a start
+loads it (`romacs-agent-mark').  Marks ITEM kept only once a write succeeds.
+DONE, when given, receives `(ok VALUE)' or `(error ERR)', or `(ok nil)' when
+nothing is written."
   (if (not (and (romacs-agent--keepable-p item) (not (romacs-agent-item-kept item))
-                (file-exists-p (romacs-agent-store--file)) (romacs-agent--encodable-p item)))
+                (file-directory-p (romacs-agent--state-root)) (romacs-agent--encodable-p item)))
       (when done (funcall done '(ok nil)))
     (setf (romacs-agent-item-id item) (or (romacs-agent-item-id item) (romacs-agent--uuid)))
     (romacs-agent-mark (romacs-agent-id session) 'queued t)
@@ -566,7 +565,7 @@ rows remain."
   (when (and (romacs-agent-item-id item)
              (or (romacs-agent-item-kept item)
                  (and (romacs-agent--keepable-p item)
-                      (file-exists-p (romacs-agent-store--file)))))
+                      (file-directory-p (romacs-agent--state-root)))))
     (let ((id (romacs-agent-id session))
           (item-id (romacs-agent-item-id item)))
       (setf (romacs-agent-item-kept item) nil)
