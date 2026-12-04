@@ -555,8 +555,6 @@ impl Vm {
             ("deferred_writes", self.mutator.deferred_writes.is_empty()),
             // A frozen region's values point into a mapping of this process.
             ("regions", self.regions_empty()),
-            // A mapped body reads the code image, which is never dropped.
-            ("image", self.image.is_none()),
             // What the copy carries as it is, which a restore needs at rest:
             // no entry running, and no cache a failed build left unclaimed
             // until the next collection.

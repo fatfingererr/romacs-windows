@@ -295,7 +295,13 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
                     (let ((delete-by-moving-to-trash nil))
                       (if (eq kind 'directory) (delete-directory file t) (delete-file file nil)))
                     nil)";
-    super::insert_coding::closure_then(cx, source, across_devices_closure, vec![copy, symlink, file, newname, ok, kind, link])
+    super::insert_coding::cached_closure_then(
+        cx,
+        "romacs--rename-across-devices",
+        source,
+        across_devices_closure,
+        vec![copy, symlink, file, newname, ok, kind, link],
+    )
 }
 
 fn across_devices_closure(_: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {

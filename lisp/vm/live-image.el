@@ -94,6 +94,8 @@ an image, its features noted (`romacs--live-image-features')."
           (dolist (feature require t)
             (unless (memq feature held) (throw 'lacks nil))))))))
 
+(declare-function auto-revert-notify-rm-watch "autorevert" ())
+
 (defun romacs--live-image-adopted ()
   "In a worker restored from a live image: drop what the session's
 process held and this one does not, once.  Its timers, which would run
@@ -105,13 +107,31 @@ sockets are the session's.  Its processes left the process list as the
 image was restored, no sentinel run (`Vm::live_reinit')."
   (setq timer-list nil timer-idle-list nil kill-emacs-hook nil)
   (dolist (buffer (buffer-list))
-    (with-current-buffer buffer (setq buffer-auto-save-file-name nil)))
+    (with-current-buffer buffer
+      (setq buffer-auto-save-file-name nil)
+      (when (and (boundp 'auto-revert-notify-watch-descriptor)
+                 (symbol-value 'auto-revert-notify-watch-descriptor))
+        (set 'auto-revert-notify-watch-descriptor nil)
+        (when (boundp 'auto-revert-notify-modified-p)
+          (set 'auto-revert-notify-modified-p nil))
+        (when (boundp 'auto-revert--lockout-timer)
+          (set 'auto-revert--lockout-timer nil))
+        (remove-hook 'kill-buffer-hook #'auto-revert-notify-rm-watch t))))
   (setq romacs--isolates nil romacs--isolate-inbox nil romacs--isolate-waiting nil
         romacs--isolate-deferred nil romacs--isolate-forks nil)
   (clrhash romacs--isolate-zygotes)
   (clrhash romacs--isolate-zygote-images)
   (setq romacs--inotify-watch-list nil)
-  (dolist (variable '(romacs-agent-service--listeners romacs-agent-service--peers))
+  (when (boundp 'romacs--special-events)
+    (set 'romacs--special-events
+         (delq nil (mapcar (lambda (ev)
+                             (unless (eq (car-safe ev) 'file-notify) ev))
+                           (symbol-value 'romacs--special-events)))))
+  (dolist (table '(file-notify-descriptors auto-revert--buffer-by-watch-descriptor))
+    (when (and (boundp table) (hash-table-p (symbol-value table)))
+      (clrhash (symbol-value table))))
+  (dolist (variable '(file-notify--pending-rename auto-revert--polled
+                      romacs-agent-service--listeners romacs-agent-service--peers))
     (when (boundp variable) (set variable nil))))
 
 (provide 'live-image)

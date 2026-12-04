@@ -73,8 +73,13 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
         dispatched = true;
     }
     let notify = if read { Known::RomacsFileNotifyDispatch } else { Known::RomacsFileNotifyIdle };
-    if m.leaf(read, move |vm, _| (var(vm, Known::RomacsSpecialEvents) != Value::NIL || var(vm, Known::RomacsInotifyWatchList) != Value::NIL)
-        && fboundp_at(vm, notify)) {
+    if m.leaf(read, move |vm, _| {
+        if vm.file_watch_pending() {
+            let _ = Leaf::new(vm).file_watch_drain_to_special();
+        }
+        (var(vm, Known::RomacsSpecialEvents) != Value::NIL || var(vm, Known::RomacsInotifyWatchList) != Value::NIL)
+            && fboundp_at(vm, notify)
+    }) {
         call_quiet(m, gc.by_ref(), own, notify, read)?;
         dispatched |= answered(m, own);
     }

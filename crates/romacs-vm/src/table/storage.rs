@@ -30,6 +30,7 @@ impl<T> Storage<T> {
     pub(crate) fn len(&self) -> usize {
         self.vec.len()
     }
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0

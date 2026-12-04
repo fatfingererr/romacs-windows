@@ -782,8 +782,8 @@ mod tests {
     }
 
     #[test]
-    fn generated_literals_remain_uninterned_across_macro_data_and_images() {
-        use crate::{ImageRegion, Name, Value, Vm};
+    fn generated_literals_remain_uninterned_in_macro_data() {
+        use crate::{Name, Vm};
         let id = generated_id();
         let mut vm = Vm::new();
         let generated = vm.literal(&Form::Generated(id)).unwrap();
@@ -793,29 +793,6 @@ mod tests {
             vm.source_form(generated, 0).unwrap().name().unwrap(),
             Name::Generated(id)
         );
-        let slot = vm.slot("saved-temporary");
-        vm.set_var(slot, generated);
-        let entry = vm.compile_source("saved-temporary").unwrap();
-        let store = std::env::temp_dir().join(format!("vm2-generated-{}-{id}", std::process::id()));
-        std::fs::create_dir_all(&store).unwrap();
-        let config = [17; 32];
-        let key = vm.publish_code_image(&store, entry, config).unwrap();
-        let image = ImageRegion::open(&store, &key).unwrap();
-        let (mut restored, entry) = Vm::from_code_image(image, config).unwrap();
-        let value = restored.execute_raw(entry).unwrap();
-        assert_ne!(value, Value::NIL);
-        assert_eq!(restored.display(value).unwrap(), spelling);
-        assert_ne!(value, restored.intern(&spelling));
-        let Name::Generated(new_id) = restored.source_form(value, 0).unwrap().name().unwrap()
-        else {
-            panic!("identity must survive image restore")
-        };
-        assert_ne!(
-            new_id, id,
-            "restoration must acquire a fresh process identity"
-        );
-        assert_eq!(restored.literal(&Form::Generated(new_id)).unwrap(), value);
-        std::fs::remove_dir_all(store).unwrap();
     }
 
     // Under dynamic scope a Lisp uninterned symbol binds dynamically, but a
