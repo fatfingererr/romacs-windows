@@ -14,7 +14,7 @@ use crate::wrap::{Ask, Clip, Context, Pointed, Restart, Row as Wrapped, Walk, Wa
 use crate::{LayoutEngine, Metrics, px};
 use romacs_layout_input::{
     Columns, Goal, MotionRows, PlacedPos, PointPlace, Query, Reply, Row, Slice, SpanRows,
-    TextView, WindowCtx,
+    TextView, Visibility, WindowCtx,
 };
 use std::borrow::Cow;
 use std::ops::ControlFlow;
@@ -94,6 +94,11 @@ pub(crate) fn query(
             Query::PositionAtXy { win_start, x, y } => Ok(Reply::PositionAtXy(hit_xy(&mut env, view, kept, win_start.clamp(b.start, b.end), x, y)?)),
             Query::XOf { pos } => Ok(Reply::XOf(x_of(&mut env, view, kept, pos.clamp(b.start, b.end))?)),
             Query::Visible { start, pos } => Ok(Reply::Visible(visible(&mut env, view, kept, start.clamp(b.start, b.end), pos)?)),
+            Query::StartForRows { from, n } => Ok(Reply::Start(start_for_rows(&mut env, view, kept, from.clamp(b.start, b.end), n)?)),
+            Query::Centre { pos, row, margin } => Ok(Reply::Centre(centre(&mut env, view, kept, pos.clamp(b.start, b.end), row, margin)?)),
+            Query::JustVisible { start, pos, margin, force_start, never_centre } => Ok(Reply::JustVisible(just_visible(
+                &mut env, view, kept, start.clamp(b.start, b.end), pos.clamp(b.start, b.end), margin, force_start, never_centre,
+            )?)),
         }
     });
     store.cache.finish();
@@ -610,6 +615,25 @@ fn walk_window_rows<'v, T>(
     }
 }
 
+fn row_contains(
+    handle: &LineHandle,
+    row: &Wrapped,
+    target: usize,
+    next_line: &mut dyn FnMut() -> Option<usize>,
+    zv: usize,
+) -> bool {
+    let rstart = handle.start + row.restart.at;
+    rstart <= target && if row.continued {
+        target < handle.start + row.end
+    } else if target <= handle.end {
+        true
+    } else if handle.cut_short {
+        next_line().map_or(target <= zv, |next| target < next)
+    } else {
+        false
+    }
+}
+
 fn visible<'v>(
     env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
     start: usize, pos: Option<usize>,
@@ -622,16 +646,7 @@ fn visible<'v>(
         let rstart = handle.start + vis.row.restart.at;
         last_vis = Some((vis.vpos, rstart, vis.y, vis.row.height));
         let Some(target) = pos else { return ControlFlow::Continue(()) };
-        let on_row = rstart <= target && if vis.row.continued {
-            target < handle.start + vis.row.end
-        } else if target <= handle.end {
-            true
-        } else if handle.cut_short {
-            next_line().map_or(target <= zv, |next| target < next)
-        } else {
-            false
-        };
-        if on_row {
+        if row_contains(handle, &vis.row, target, next_line, zv) {
             return ControlFlow::Break(place_on_row(handle, &vis, target, body, kept));
         }
         ControlFlow::Continue(())
@@ -687,6 +702,273 @@ fn place_on_row(
         byte: target, row_start, row_y: vis.y, row_height: probed_row.height,
         vpos: vis.vpos, rect, left_hidden, right_hidden,
     }
+}
+
+fn start_for_rows<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    from: usize, n: i64,
+) -> Result<usize, String> {
+    Ok(rows(env, view, kept, from, n, None, false)?.pos)
+}
+
+/// Walk screen rows backwards from `pos`'s row while `can_add(above_px, prev_h, count, pos_h)` holds.
+fn rows_above_while<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    pos: usize, mut can_add: impl FnMut(f32, f32, usize, f32) -> bool,
+) -> Result<(usize, f32), String> {
+    let begv = view.bounds().start;
+    let line = line_start(view, pos);
+    let cur_rows = line_rows_through(env, view, kept, line, pos)?;
+    let at = cur_rows.iter().rposition(|r| r.0 <= pos).unwrap_or(0);
+    let (mut top, p_h) = cur_rows[at];
+    let (mut above, mut count) = (0.0f32, 0usize);
+    for &(r_start, r_h) in cur_rows[..at].iter().rev() {
+        if !can_add(above, r_h, count, p_h) { return Ok((top, p_h)); }
+        (top, above, count) = (r_start, above + r_h, count + 1);
+    }
+    let mut cur_line = line;
+    while cur_line > begv && can_add(above, 0.001, count, p_h) {
+        let prev_start = line_start(view, cur_line - 1);
+        let handle = env.read_line(view, kept, prev_start, cur_line, false, None)?;
+        for row in handle.all_rows(kept).iter().rev() {
+            if !can_add(above, row.height, count, p_h) { return Ok((top, p_h)); }
+            (top, above, count) = (handle.start + row.restart.at, above + row.height, count + 1);
+        }
+        cur_line = prev_start;
+    }
+    Ok((top, p_h))
+}
+
+#[expect(clippy::cast_precision_loss, reason = "window row counts fit in f32")]
+fn rows_below_height<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    pos: usize, lines: usize,
+) -> Result<f32, String> {
+    let zv = view.bounds().end;
+    let line_h = env.metrics0.1.max(1.0);
+    let mut cur = line_start(view, pos);
+    let (mut found, mut taken, mut total) = (false, 0usize, 0.0f32);
+    while taken < lines {
+        let handle = env.read_line(view, kept, cur, zv, false, None)?;
+        let mut i = 0;
+        while let Some(row) = handle.row(i, kept) {
+            let rstart = handle.start + row.restart.at;
+            if (found || !row.continued || pos < handle.start + row.end) && (found || rstart <= pos) {
+                found = true;
+                total += row.height;
+                taken += 1;
+                if taken == lines { return Ok(total); }
+            }
+            if !row.continued { break; }
+            i += 1;
+        }
+        let Some(next) = handle.next_line_start(view, zv) else { break };
+        cur = next;
+    }
+    Ok(total + (lines - taken) as f32 * line_h)
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "window row counts are small non-negative integers")]
+fn centre<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    pos: usize, row: Option<i64>, margin: f32,
+) -> Result<Option<usize>, String> {
+    let body = env.ctx.body_height;
+    if env.ctx.width == 0 || body <= 0.0 { return Ok(Some(pos)); }
+    let line_h = env.metrics0.1.max(1.0);
+    let body_rows = (body / line_h).floor() as i64;
+    let margin = margin.clamp(0.0, (body / 4.0).max(0.0));
+    let margin_rows = (margin / line_h).floor() as i64;
+    match row {
+        None => Ok(Some(centre_middle(env, view, kept, pos, body)?)),
+        Some(k) if k >= 0 => {
+            let want = k.clamp(margin_rows, (body_rows - margin_rows - 1).max(margin_rows)) as usize;
+            let (top, _) = rows_above_while(env, view, kept, pos, |above, h, count, p_h| {
+                count < want && above + h + p_h <= body
+            })?;
+            Ok(Some(top))
+        }
+        Some(k) => {
+            let lines = k.saturating_neg().clamp(margin_rows + 1, (body_rows - margin_rows).max(margin_rows + 1)) as usize;
+            let target = body - rows_below_height(env, view, kept, pos, lines)?;
+            if target <= 0.0 { return Ok(None); }
+            let (top, _) = rows_above_while(env, view, kept, pos, |above, h, _, _| above + h <= target)?;
+            Ok(Some(top))
+        }
+    }
+}
+
+fn centre_middle<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    pos: usize, body: f32,
+) -> Result<usize, String> {
+    let (top, _) = rows_above_while(env, view, kept, pos, |above, h, _, p_h| {
+        above + h <= (body / 2.0).min((body - p_h).max(0.0))
+    })?;
+    Ok(top)
+}
+
+fn just_visible_above<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    pos: usize, body: f32, margin: f32,
+) -> Result<usize, String> {
+    let (top, _) = rows_above_while(env, view, kept, pos, |above, h, _, p_h| {
+        if p_h > body { return false; }
+        let eff = margin.min(((body - p_h) / 2.0).max(0.0));
+        above < eff && above + h + p_h <= body - eff
+    })?;
+    Ok(top)
+}
+
+fn just_visible_below<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    pos: usize, body: f32, margin: f32,
+) -> Result<usize, String> {
+    let (top, _) = rows_above_while(env, view, kept, pos, |above, h, _, p_h| {
+        if p_h > body { return false; }
+        let eff = margin.min(((body - p_h) / 2.0).max(0.0));
+        above + h <= (body - p_h - eff).max(0.0)
+    })?;
+    Ok(top)
+}
+
+fn row_margin_fit(y: f32, h: f32, body: f32, margin: f32, at_bob: bool) -> (bool, bool) {
+    if h > body {
+        let shown = y < body && y + h > 0.0;
+        return (shown, shown);
+    }
+    let eff = margin.min(((body - h) / 2.0).max(0.0));
+    (if at_bob { y >= 0.0 } else { y >= eff }, y + h <= body - eff)
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal pure distance probe")]
+fn within_height<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    from: usize, target: usize, init_px: f32, limit: f32, row_start: bool, include_target: bool,
+) -> Result<bool, String> {
+    let zv = view.bounds().end;
+    let mut dist = init_px;
+    if dist > limit { return Ok(false); }
+    let (mut handle, mut first_idx) = if row_start {
+        first_line_rows(env, view, kept, from)?
+    } else {
+        let line = line_start(view, from);
+        let h = env.read_line(view, kept, line, zv, false, None)?;
+        let at = from - line;
+        let mut idx = 0;
+        while let Some(r) = h.row(idx, kept) {
+            if !r.continued || r.end > at { break; }
+            idx += 1;
+        }
+        (h, idx)
+    };
+    loop {
+        let mut next_line: Option<Option<usize>> = None;
+        let mut i = first_idx;
+        first_idx = 0;
+        while let Some(row) = handle.row(i, kept) {
+            let rstart = handle.start + row.restart.at;
+            if !include_target && rstart >= target { return Ok(dist <= limit); }
+            dist += row.height;
+            let mut get_next = || *next_line.get_or_insert_with(|| handle.next_line_start(view, zv));
+            if include_target && (row_contains(&handle, &row, target, &mut get_next, zv) || rstart > target) {
+                return Ok(dist <= limit);
+            }
+            if dist > limit { return Ok(false); }
+            if !row.continued { break; }
+            i += 1;
+        }
+        let Some(next) = next_line.unwrap_or_else(|| handle.next_line_start(view, zv)) else {
+            return Ok(dist <= limit);
+        };
+        handle = env.read_line(view, kept, next, zv, false, None)?;
+    }
+}
+
+#[derive(Default)]
+struct ScreenScan {
+    hit: Option<(bool, bool)>,
+    good: (Option<usize>, Option<usize>),
+    full: (Option<usize>, Option<usize>),
+    any: (Option<usize>, Option<usize>),
+    end_after: Option<usize>,
+    last_bottom: f32,
+}
+
+impl ScreenScan {
+    fn record(slot: &mut (Option<usize>, Option<usize>), rstart: usize) {
+        if slot.0.is_none() { slot.0 = Some(rstart); }
+        slot.1 = Some(rstart);
+    }
+
+    fn nearest(&self, above: bool, fallback: usize) -> usize {
+        let pair = if self.good.0.is_some() { self.good }
+            else if self.full.0.is_some() { self.full }
+            else { self.any };
+        if above { pair.0 } else { pair.1 }.unwrap_or(fallback)
+    }
+}
+
+fn scan_screen<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    start: usize, pos: usize, margin: f32, force_start: bool,
+) -> Result<ScreenScan, String> {
+    let (zv, body, at_bob) = (view.bounds().end, env.ctx.body_height, start == view.bounds().start && env.ctx.vscroll_px == 0);
+    let mut scan = ScreenScan::default();
+    walk_window_rows(env, view, kept, start, |handle, vis, next_line, _| {
+        let rstart = handle.start + vis.row.restart.at;
+        let fit = row_margin_fit(vis.y, vis.row.height, body, margin, at_bob);
+        let full = (vis.row.height > body && vis.y < body && vis.y + vis.row.height > 0.0)
+            || (vis.y >= 0.0 && vis.y + vis.row.height <= body);
+        if vis.y + vis.row.height > 0.0 { ScreenScan::record(&mut scan.any, rstart); }
+        if full { ScreenScan::record(&mut scan.full, rstart); }
+        if fit == (true, true) { ScreenScan::record(&mut scan.good, rstart); }
+        scan.last_bottom = vis.y + vis.row.height;
+        scan.end_after = if vis.row.continued { Some(handle.start + vis.row.end) } else { next_line() };
+        if row_contains(handle, &vis.row, pos, next_line, zv) {
+            scan.hit = Some(fit);
+            if !force_start && fit == (true, true) { return ControlFlow::Break(()); }
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(scan)
+}
+
+#[expect(clippy::too_many_arguments, reason = "pure point-visibility entrypoint matching Query::JustVisible")]
+fn just_visible<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    start: usize, pos: usize, margin: f32, force_start: bool, never_centre: bool,
+) -> Result<Visibility, String> {
+    let body = env.ctx.body_height;
+    if env.ctx.width == 0 || body <= 0.0 {
+        return Ok(Visibility { start, point: pos, clear_vscroll: false });
+    }
+    let margin = margin.clamp(0.0, (body / 4.0).max(0.0));
+    if !force_start && pos < start {
+        let near = never_centre || within_height(env, view, kept, pos, start, 0.0, body, false, false)?;
+        let new_start = if near { just_visible_above(env, view, kept, pos, body, margin)? }
+            else { centre_middle(env, view, kept, pos, body)? };
+        return Ok(Visibility { start: new_start, point: pos, clear_vscroll: true });
+    }
+    let scan = scan_screen(env, view, kept, start, pos, margin, force_start)?;
+    if scan.hit == Some((true, true)) {
+        return Ok(Visibility { start, point: pos, clear_vscroll: false });
+    }
+    if force_start {
+        let above = pos < start || scan.hit.is_some_and(|(top_ok, _)| !top_ok);
+        return Ok(Visibility { start, point: scan.nearest(above, start), clear_vscroll: false });
+    }
+    if scan.hit.is_some_and(|(top_ok, _)| !top_ok) {
+        let new_start = just_visible_above(env, view, kept, pos, body, margin)?;
+        return Ok(Visibility { start: new_start, point: pos, clear_vscroll: true });
+    }
+    let near = never_centre || scan.hit.is_some() || match scan.end_after {
+        Some(after) => within_height(env, view, kept, after, pos, (scan.last_bottom - body).max(0.0), body, true, true)?,
+        None => true,
+    };
+    let new_start = if near { just_visible_below(env, view, kept, pos, body, margin)? }
+        else { centre_middle(env, view, kept, pos, body)? };
+    Ok(Visibility { start: new_start, point: pos, clear_vscroll: true })
 }
 
 #[cfg(test)]
@@ -887,5 +1169,84 @@ mod tests {
         });
         assert_eq!(counts[0], counts[1], "work must follow view width, not line length: {counts:?}");
         assert!(counts[0].0 < 1024 && counts[0].1 < 2048, "expected bounded reads: {:?}", counts[0]);
+    }
+
+    #[test]
+    fn start_for_rows_centre_and_just_visible_rules() {
+        let mut engine = LayoutEngine::cells(10, 10);
+        let hold = CtxHold::new();
+        // 50 lines of 4 bytes each ("L00\n" .. "L49\n"), body 10 rows (100px).
+        let text: String = (0..50).map(|i| format!("L{i:02}\n")).collect();
+        let slice = plain_slice(&text);
+        let view = SliceView::new(&slice);
+        let ctx = hold.ctx(100, 100.0, LineWrap::Window, Hscroll::default());
+        let line = |n: usize| n * 4;
+
+        // start_for_rows: down, up, zero, clamped at edges.
+        assert_eq!(engine.start_for_rows(&view, &ctx, &OneColumn, line(10) + 2, 0).unwrap(), line(10));
+        assert_eq!(engine.start_for_rows(&view, &ctx, &OneColumn, line(10), 8).unwrap(), line(18));
+        assert_eq!(engine.start_for_rows(&view, &ctx, &OneColumn, line(10), -4).unwrap(), line(6));
+        assert_eq!(engine.start_for_rows(&view, &ctx, &OneColumn, line(2), -10).unwrap(), 0);
+        assert_eq!(engine.start_for_rows(&view, &ctx, &OneColumn, line(48), 10).unwrap(), text.len());
+
+        // centre: middle (5 rows above in 10-row window), top K, bottom -K, margin cap, kept when -K fills window.
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, line(25) + 1, None, 0.0).unwrap(), Some(line(20)));
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, line(25), Some(0), 0.0).unwrap(), Some(line(25)));
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, line(25), Some(0), 20.0).unwrap(), Some(line(23)));
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, line(25), Some(-1), 0.0).unwrap(), Some(line(16)));
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, line(25), Some(-3), 0.0).unwrap(), Some(line(18)));
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, line(25), Some(-20), 0.0).unwrap(), None);
+        assert_eq!(engine.centre(&view, &ctx, &OneColumn, text.len(), Some(-3), 0.0).unwrap(), Some(line(43)));
+
+        // just_visible: visible stays; near (<= 10 rows off) scrolls just enough; far (> 10 rows off) centres.
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(15), 0.0, false, false).unwrap(),
+                   Visibility { start: line(10), point: line(15), clear_vscroll: false });
+        // 1 row below screen (line 20) -> scroll just enough (start = line 11).
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(20), 0.0, false, false).unwrap(),
+                   Visibility { start: line(11), point: line(20), clear_vscroll: true });
+        // 10 rows below screen (line 29) -> still within window height -> scroll just enough (start = line 20).
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(29), 0.0, false, false).unwrap(),
+                   Visibility { start: line(20), point: line(29), clear_vscroll: true });
+        // 11 rows below screen (line 30) -> far -> centre (start = line 25).
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(30), 0.0, false, false).unwrap(),
+                   Visibility { start: line(25), point: line(30), clear_vscroll: true });
+        // Same far jump with never_centre -> just enough (start = line 21).
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(30), 0.0, false, true).unwrap(),
+                   Visibility { start: line(21), point: line(30), clear_vscroll: true });
+        // Above: 1 row above -> just enough; 11 rows above -> centre.
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(20), line(19), 0.0, false, false).unwrap(),
+                   Visibility { start: line(19), point: line(19), clear_vscroll: true });
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(20), line(9), 0.0, false, false).unwrap(),
+                   Visibility { start: line(4), point: line(9), clear_vscroll: true });
+
+        // Margin (2 rows = 20px; capped at 25px = 2.5 rows in 100px window):
+        // At BOB, top margin exempt; below BOB, top margin triggers upward scroll.
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, 0, line(1), 20.0, false, false).unwrap(),
+                   Visibility { start: 0, point: line(1), clear_vscroll: false });
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(11), 20.0, false, false).unwrap(),
+                   Visibility { start: line(9), point: line(11), clear_vscroll: true });
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(10), line(18), 20.0, false, false).unwrap(),
+                   Visibility { start: line(11), point: line(18), clear_vscroll: true });
+
+        // force_start stands and moves offscreen/in-margin point to nearest shown row inside margin.
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(20), line(5), 20.0, true, false).unwrap(),
+                   Visibility { start: line(20), point: line(22), clear_vscroll: false });
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(20), line(40), 20.0, true, false).unwrap(),
+                   Visibility { start: line(20), point: line(27), clear_vscroll: false });
+        assert_eq!(engine.just_visible(&view, &ctx, &OneColumn, line(20), line(25), 20.0, true, false).unwrap(),
+                   Visibility { start: line(20), point: line(25), clear_vscroll: false });
+
+        // vscroll: shown row keeps vscroll; row hidden by vscroll clears vscroll.
+        let mut vctx = ctx;
+        vctx.vscroll_px = 20;
+        assert_eq!(engine.just_visible(&view, &vctx, &OneColumn, line(10), line(15), 0.0, false, false).unwrap(),
+                   Visibility { start: line(10), point: line(15), clear_vscroll: false });
+        assert_eq!(engine.just_visible(&view, &vctx, &OneColumn, line(10), line(10), 0.0, false, false).unwrap(),
+                   Visibility { start: line(10), point: line(10), clear_vscroll: true });
+
+        // Row taller than window (10px row in 6px window) counts as shown without moving.
+        let tiny = hold.ctx(100, 6.0, LineWrap::Window, Hscroll::default());
+        assert_eq!(engine.just_visible(&view, &tiny, &OneColumn, line(10), line(10), 0.0, false, false).unwrap(),
+                   Visibility { start: line(10), point: line(10), clear_vscroll: false });
     }
 }

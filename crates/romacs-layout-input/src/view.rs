@@ -220,6 +220,18 @@ pub enum Query {
     /// Visibility and cursor rectangle of `pos` (or the last visible row if
     /// `None`) in a window starting at `start`.
     Visible { start: usize, pos: Option<usize> },
+    /// Window start `n` screen rows below (`n > 0`) or above (`n < 0`) `from`
+    /// (or `from`'s own row start when `n == 0`).
+    StartForRows { from: usize, n: i64 },
+    /// Window start putting `pos` on visual row `row` (0-based from top,
+    /// negative from bottom, or `None` for the middle), respecting `margin` px.
+    /// Returns `None` when a negative `row` asks for more below `pos` than fits.
+    Centre { pos: usize, row: Option<i64>, margin: f32 },
+    /// Point visibility rule: keep `start` when `pos` is fully shown inside
+    /// `margin` px; else scroll just enough when within a window's height (or
+    /// `never_centre`) and centre otherwise; when `force_start` is true, keep
+    /// `start` and move `pos` to the nearest shown row inside `margin`.
+    JustVisible { start: usize, pos: usize, margin: f32, force_start: bool, never_centre: bool },
 }
 
 /// Answer to a `Query`.
@@ -231,6 +243,20 @@ pub enum Reply {
     PositionAtXy(Option<PlacedPos>),
     XOf(PointPlace),
     Visible(Option<PlacedPos>),
+    Start(usize),
+    Centre(Option<usize>),
+    JustVisible(Visibility),
+}
+
+/// Result of `Query::JustVisible`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visibility {
+    /// New window start byte (unchanged when `pos` already shows or `force_start`).
+    pub start: usize,
+    /// New point byte (only differs from input `pos` under `force_start`).
+    pub point: usize,
+    /// True when the window's vertical scroll should be zeroed.
+    pub clear_vscroll: bool,
 }
 
 /// Result of `Query::Rows`: the row reached after stepping `n` screen rows.
