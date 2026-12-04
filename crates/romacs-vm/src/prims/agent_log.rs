@@ -37,14 +37,13 @@ fn agent_log_close(cx, handle: Integer) {
     Ok(Value::NIL)
 }}
 
-// (romacs--agent-rows-window ROOT LIMIT EXCLUDE INCLUDE-CHILDREN INCLUDE-SETTLED):
-// scan ROOT for ring rows needing attention (plus their ancestors) followed by
-// up to LIMIT newest matching ring rows by status.json mtime.  Return
-// (:rows ROWS :more N :total TOTAL :scanned-files M :legacy-count L
-// :missing-parents IDS).
-defsubr! { name = "romacs--agent-rows-window", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_window(cx, root: Value, limit: Integer, exclude: Value, include_children: Value, include_settled: Value) {
-    cx.agent_rows_window(root, limit.0, exclude, include_children != Value::NIL, include_settled != Value::NIL)
+// (romacs--agent-rows-candidates ROOT EXCLUDE OFFSET LIMIT): select ring
+// candidate IDs under ROOT without reading manifests.  Return
+// (:attention IDS :recent PAIRS :more N :total TOTAL :has-non-ring BOOL),
+// PAIRS a page [OFFSET, OFFSET + LIMIT) of (ID . MTIME) newest first.
+defsubr! { name = "romacs--agent-rows-candidates", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_candidates(cx, root: Value, exclude: Value, offset: Integer, limit: Integer) {
+    cx.agent_rows_candidates(root, exclude, offset.0, limit.0)
 }}
 
 // (romacs--agent-rows-all ROOT PARENT EXCLUDE): read every validated ring row

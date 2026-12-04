@@ -1,12 +1,11 @@
-//! Session summary rows read directly from ring session directories
-//! (`manifest.json`, `status.json`, optional `host.json` and stop/cancel
-//! markers), without `SQLite`.
+//! Session summary rows read directly from validated ring session directories
+//! (`manifest.json`, `status.json`, `host.json`, and stop/cancel markers),
+//! without `SQLite`.
 //!
-//! Two-source rule: a session comes from disk only when `status.json` exists
-//! and matches `manifest.json`'s current harness and `host.json`'s current
-//! host run.  Sessions without a matching ring status (Codex, agy, pre-ring
-//! legacy, or stale status left across a harness switch) are counted in
-//! `legacy_count` and read from `SQLite` by the caller.
+//! Single keyed resolver rule (`read_one`): a session comes from disk only when
+//! `host.json` has `ring: true`, is not `notesOnly`, has a non-empty `hostRun`
+//! matching `status.json`, and `status.json`'s `harness` matches `manifest.json`.
+//! Any other session falls back to `SQLite` in Lisp.
 
 use rustix::fd::OwnedFd;
 use serde_json::Value as Json;
@@ -52,24 +51,25 @@ pub struct SessionRow {
     pub request: Option<String>,
 }
 
-/// Result of an attention-first visible-window scan (`read_window`).
-#[derive(Clone, Debug)]
-pub struct WindowResult {
-    pub rows: Vec<SessionRow>,
-    /// Unread ring session directories remaining beyond the window.
+/// Result of an ID-only candidate selection scan (`read_candidates`).
+#[derive(Clone, Debug, Default)]
+pub struct CandidatesResult {
+    /// Non-excluded ring IDs whose `status.json` sniffed an attention state.
+    pub attention: Vec<String>,
+    /// Page `[offset, offset + limit)` of non-excluded ring `(id, mtime_secs)`
+    /// candidates ordered newest-first.
+    pub recent: Vec<(String, f64)>,
+    /// Remaining non-excluded ring candidates after this page.
     pub more: usize,
     /// Total session directories found in the root.
     pub total: usize,
-    /// Number of ring directories whose `manifest.json` was read.
-    pub scanned_files: usize,
-    /// Directories without a matching ring `status.json` (served from `SQLite`).
-    pub legacy_count: usize,
-    /// Ancestor IDs of attention rows not satisfied by a ring directory.
-    pub missing_parents: Vec<String>,
+    /// Whether any non-ring / invalid-ring session or empty-disk `SQLite` store
+    /// requires consulting `SQLite`.
+    pub has_non_ring: bool,
 }
 
 /// Result of a full ring scan (`read_all`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct AllResult {
     pub rows: Vec<SessionRow>,
     /// Directories without a matching ring `status.json` (served from `SQLite`).
@@ -152,6 +152,13 @@ fn dir_names(root: &Path) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
+fn rel_path<'a>(rel: &'a mut String, id: &str, suffix: &str) -> &'a str {
+    rel.clear();
+    rel.push_str(id);
+    rel.push_str(suffix);
+    rel.as_str()
+}
+
 /// List session directory names under `root`, optionally matching `prefix`,
 /// checking `manifest.json` presence via `statx` with zero file reads.
 ///
@@ -164,15 +171,7 @@ pub fn list_ids(root: &Path, prefix: Option<&str>) -> io::Result<Vec<String>> {
     let mut ids = Vec::new();
     let mut rel = String::with_capacity(64);
     for id in dir_names(root)? {
-        if let Some(p) = prefix
-            && !id.starts_with(p)
-        {
-            continue;
-        }
-        rel.clear();
-        rel.push_str(&id);
-        rel.push_str("/manifest.json");
-        if statx_exists(&root_fd, &rel) {
+        if prefix.is_none_or(|p| id.starts_with(p)) && statx_exists(&root_fd, rel_path(&mut rel, &id, "/manifest.json")) {
             ids.push(id);
         }
     }
@@ -180,83 +179,88 @@ pub fn list_ids(root: &Path, prefix: Option<&str>) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Check whether the JSON value immediately after a field key has its first
-/// non-whitespace/colon byte outside `ignore`.
-fn value_not_in(mut rest: &[u8], ignore: &[u8]) -> bool {
+fn skip_ws_colon(mut rest: &[u8]) -> &[u8] {
     while let Some(&b) = rest.first() {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b':') {
-            rest = &rest[1..];
-        } else {
-            return !ignore.contains(&b);
-        }
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b':') { rest = &rest[1..]; } else { break; }
     }
-    false
+    rest
+}
+
+fn json_val_after<'a>(bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let pos = memchr::memmem::find(bytes, key)?;
+    Some(skip_ws_colon(&bytes[pos + key.len()..]))
 }
 
 /// Fast single-pass byte prefilter over raw `status.json`: returns false only
 /// when the status definitely has no active/ask/failed/plan-offer attention state.
 fn status_bytes_maybe_attention(bytes: &[u8]) -> bool {
+    let not_in = |rest: &[u8], ignore: &[u8]| skip_ws_colon(rest).first().is_some_and(|b| !ignore.contains(b));
     for i in memchr::memchr_iter(b'"', bytes) {
         let rest = &bytes[i + 1..];
         let matched = match rest.first() {
-            Some(b'a') => {
-                rest.starts_with(b"ask\"")
-                    || (rest.starts_with(b"attention\"") && value_not_in(&rest[10..], b"0"))
-            }
+            Some(b'a') => rest.starts_with(b"ask\"") || (rest.starts_with(b"attention\"") && not_in(&rest[10..], b"0")),
             Some(b'r') => rest.starts_with(b"running\""),
             Some(b's') => rest.starts_with(b"starting\""),
             Some(b'w') => rest.starts_with(b"waiting-approval\""),
-            Some(b'f') => rest.starts_with(b"failed\"") && value_not_in(&rest[7..], b"nf"),
-            Some(b'p') => rest.starts_with(b"planOffer\"") && value_not_in(&rest[10..], b"n"),
+            Some(b'f') => rest.starts_with(b"failed\"") && not_in(&rest[7..], b"nf"),
+            Some(b'p') => rest.starts_with(b"planOffer\"") && not_in(&rest[10..], b"n"),
             _ => false,
         };
-        if matched {
-            return true;
-        }
+        if matched { return true; }
     }
     false
 }
 
-/// Open `rel` under `root_fd` once, returning its mtime and whether its bytes
-/// match `status_bytes_maybe_attention` (conservatively true if > 1 KiB).
-fn sniff_status_at(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, bool)> {
+fn json_str_slice<'a>(bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let rest = json_val_after(bytes, key)?.strip_prefix(b"\"")?;
+    let end = memchr::memchr(b'"', rest)?;
+    (end > 0).then_some(&rest[..end])
+}
+
+fn host_matches_status(root_fd: &OwnedFd, id: &str, status_bytes: &[u8], rel: &mut String) -> bool {
+    let Some(status_run) = json_str_slice(status_bytes, b"\"hostRun\"") else { return false };
+    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
+    // HOST(rustix::file, acquisition): open host.json to detect non-ring/switched hosts.
+    let Ok(fd) = rustix::fs::openat(root_fd, rel_path(rel, id, "/host.json"), flags, rustix::fs::Mode::empty()) else {
+        return false;
+    };
+    let mut hbuf = [0u8; 512];
+    let n = File::from(fd).read(&mut hbuf).unwrap_or(0);
+    let h = &hbuf[..n];
+    json_val_after(h, b"\"ring\"").is_some_and(|v| v.starts_with(b"true"))
+        && !json_val_after(h, b"\"notesOnly\"").is_some_and(|v| v.starts_with(b"true"))
+        && json_str_slice(h, b"\"hostRun\"") == Some(status_run)
+}
+
+fn sniff_status_at(root_fd: &OwnedFd, id: &str, rel: &mut String, check_host: bool) -> Option<(Stamp, bool, bool)> {
     let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
     // HOST(rustix::file, acquisition): open status.json once for fstat + sniff.
-    let fd = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()).ok()?;
+    let fd = rustix::fs::openat(root_fd, rel_path(rel, id, "/status.json"), flags, rustix::fs::Mode::empty()).ok()?;
     // HOST(rustix::file, pure): read mtime from the already-open status.json fd.
     let st = rustix::fs::fstat(&fd).ok()?;
     let stamp = (st.st_mtime, i64::try_from(st.st_mtime_nsec).unwrap_or(0));
     let mut stack = [0u8; 1024];
-    let mut file = File::from(fd);
-    let n = file.read(&mut stack).unwrap_or(0);
-    let maybe = n == stack.len() || status_bytes_maybe_attention(&stack[..n]);
-    Some((stamp, maybe))
+    let n = File::from(fd).read(&mut stack).unwrap_or(0);
+    let bytes = &stack[..n];
+    let maybe = n == stack.len() || status_bytes_maybe_attention(bytes);
+    let host_ok = !check_host || host_matches_status(root_fd, id, bytes, rel);
+    Some((stamp, maybe, host_ok))
 }
 
-/// Scan `root` for ring candidates (`status.json` present) and count legacy
-/// session directories (`manifest.json` present without `status.json`).
-fn scan_ring_candidates(root: &Path, root_fd: &OwnedFd, sniff_attention: bool) -> io::Result<(Vec<RingEntry>, usize)> {
+fn scan_ring_candidates(root: &Path, root_fd: &OwnedFd, sniff: bool, check_host: bool) -> io::Result<(Vec<RingEntry>, usize)> {
     let names = dir_names(root)?;
-    let mut ring = Vec::with_capacity(names.len());
-    let mut legacy = 0usize;
-    let mut rel = String::with_capacity(64);
+    let (mut ring, mut legacy, mut rel) = (Vec::with_capacity(names.len()), 0usize, String::with_capacity(64));
     for id in names {
-        rel.clear();
-        rel.push_str(&id);
-        rel.push_str("/status.json");
-        let found = if sniff_attention {
-            sniff_status_at(root_fd, &rel)
+        let found = if sniff {
+            sniff_status_at(root_fd, &id, &mut rel, check_host && legacy == 0)
         } else {
-            statx_mtime(root_fd, &rel).map(|s| (s, false))
+            statx_mtime(root_fd, rel_path(&mut rel, &id, "/status.json")).map(|s| (s, false, true))
         };
-        if let Some((stamp, maybe_attention)) = found {
-            ring.push(RingEntry { id, stamp, maybe_attention });
-        } else {
-            rel.truncate(id.len());
-            rel.push_str("/manifest.json");
-            if statx_exists(root_fd, &rel) {
-                legacy += 1;
-            }
+        match found {
+            Some((stamp, maybe_attention, true)) => ring.push(RingEntry { id, stamp, maybe_attention }),
+            Some((_, _, false)) => legacy += 1,
+            None if statx_exists(root_fd, rel_path(&mut rel, &id, "/manifest.json")) => legacy += 1,
+            None => {}
         }
     }
     Ok((ring, legacy))
@@ -296,45 +300,32 @@ fn json_f64(obj: &Json, key: &str) -> Option<f64> {
     obj.get(key).and_then(Json::as_f64).filter(|v| v.is_finite())
 }
 
-/// Verify that `status.json` belongs to `manifest.json`'s current harness and
-/// `host.json`'s current host run.
-fn status_matches(manifest: &Json, status: &Json, host: Option<&Json>) -> bool {
-    if !status.is_object() {
+/// Strict ring authority check: `host.json` must declare `ring: true`, must not
+/// be `notesOnly`, and its non-empty `hostRun` must match `status.json`;
+/// `status.json`'s `harness` must match `manifest.json`.
+fn status_matches(manifest: &Json, status: &Json, host: &Json) -> bool {
+    if host.get("ring").and_then(Json::as_bool) != Some(true)
+        || host.get("notesOnly").and_then(Json::as_bool) == Some(true)
+    {
         return false;
     }
-    let m_harness = manifest.get("harness").and_then(Json::as_str).unwrap_or("claude");
-    match status.get("harness").and_then(Json::as_str) {
-        Some(s_harness) if s_harness != m_harness => return false,
-        None if m_harness != "claude" => return false,
-        _ => {}
+    let Some(host_run) = host.get("hostRun").and_then(Json::as_str).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if status.get("hostRun").and_then(Json::as_str) != Some(host_run) {
+        return false;
     }
-    if let Some(h) = host.filter(|v| v.is_object())
-        && h.get("notesOnly").and_then(Json::as_bool) != Some(true)
-    {
-        if h.get("ring").and_then(Json::as_bool) != Some(true) {
-            return false;
-        }
-        if let Some(h_run) = h.get("hostRun").and_then(Json::as_str)
-            && status.get("hostRun").and_then(Json::as_str) != Some(h_run)
-        {
-            return false;
-        }
-    }
-    true
+    let Some(m_harness) = manifest.get("harness").and_then(Json::as_str).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    status.get("harness").and_then(Json::as_str) == Some(m_harness)
 }
 
-/// Read `dir/stopped` marker when present: `"idle"` for `"reaped"`, else `"ended"`.
 fn read_stopped_state(root_fd: &OwnedFd, id: &str, rel: &mut String, buf: &mut Vec<u8>) -> Option<&'static str> {
-    rel.clear();
-    rel.push_str(id);
-    rel.push_str("/stopped");
-    if !statx_exists(root_fd, rel) {
-        return None;
-    }
-    if !read_bytes_at(root_fd, rel, buf) {
-        return Some("ended");
-    }
-    Some(if buf.as_slice() == b"reaped" { "idle" } else { "ended" })
+    let path = rel_path(rel, id, "/stopped");
+    statx_exists(root_fd, path).then(|| {
+        if read_bytes_at(root_fd, path, buf) && buf.as_slice() == b"reaped" { "idle" } else { "ended" }
+    })
 }
 
 /// Build a `SessionRow` purely from validated ring `manifest.json` + `status.json`.
@@ -382,16 +373,9 @@ fn build_ring_row(
     })
 }
 
-enum DirRow {
-    Ring(Box<SessionRow>),
-    FilteredOut,
-    Legacy,
-}
-
-/// Read one validated ring session directory into a `SessionRow`.
-/// Returns `DirRow::FilteredOut` when `parent_filter` misses the manifest bytes,
-/// and `DirRow::Legacy` when `manifest.json` or `status.json` is missing,
-/// invalid, or does not match the current harness / host run.
+/// Read one validated ring session directory into `SessionRow`.
+/// Returns `Ok(None)` when `parent_filter` misses the manifest bytes,
+/// `Err(())` when missing/invalid/non-ring, and `Ok(Some(row))` on match.
 fn read_ring_dir_row(
     root: &Path,
     root_fd: &OwnedFd,
@@ -400,72 +384,35 @@ fn read_ring_dir_row(
     parent_filter: Option<&str>,
     rel: &mut String,
     buf: &mut Vec<u8>,
-) -> DirRow {
-    rel.clear();
-    rel.push_str(id);
-    rel.push_str("/manifest.json");
-    if !read_bytes_at(root_fd, rel, buf) {
-        return DirRow::Legacy;
+) -> Result<Option<SessionRow>, ()> {
+    if !read_bytes_at(root_fd, rel_path(rel, id, "/manifest.json"), buf) {
+        return Err(());
     }
-    if let Some(p) = parent_filter
-        && memchr::memmem::find(buf, p.as_bytes()).is_none()
-    {
-        return DirRow::FilteredOut;
+    if parent_filter.is_some_and(|p| memchr::memmem::find(buf, p.as_bytes()).is_none()) {
+        return Ok(None);
     }
-    let Ok(manifest) = serde_json::from_slice::<Json>(buf) else {
-        return DirRow::Legacy;
-    };
-    rel.truncate(id.len());
-    rel.push_str("/status.json");
-    let Some(status) = read_json_at(root_fd, rel, buf) else {
-        return DirRow::Legacy;
-    };
-    rel.truncate(id.len());
-    rel.push_str("/host.json");
-    let host = read_json_at(root_fd, rel, buf);
-    if !status_matches(&manifest, &status, host.as_ref()) {
-        return DirRow::Legacy;
+    let manifest: Json = serde_json::from_slice(buf).map_err(|_| ())?;
+    let status = read_json_at(root_fd, rel_path(rel, id, "/status.json"), buf).ok_or(())?;
+    let host = read_json_at(root_fd, rel_path(rel, id, "/host.json"), buf).ok_or(())?;
+    if !status_matches(&manifest, &status, &host) {
+        return Err(());
     }
-    rel.truncate(id.len());
-    rel.push_str("/cancelled");
-    let state = if statx_exists(root_fd, rel) {
-        "ended".to_owned()
+    let state = if statx_exists(root_fd, rel_path(rel, id, "/cancelled")) {
+        "ended"
     } else if let Some(st) = read_stopped_state(root_fd, id, rel, buf) {
-        st.to_owned()
+        st
     } else {
-        map_host_state(status.get("state").and_then(Json::as_str).unwrap_or("detached")).to_owned()
+        map_host_state(status.get("state").and_then(Json::as_str).unwrap_or("detached"))
     };
     let dir = root.join(id).to_string_lossy().into_owned();
-    build_ring_row(id, dir, &manifest, &status, state, stamp_secs(stamp))
-        .map_or(DirRow::Legacy, |row| DirRow::Ring(Box::new(row)))
+    build_ring_row(id, dir, &manifest, &status, state.to_owned(), stamp_secs(stamp)).map(Some).ok_or(())
 }
 
-/// Whether a ring row is settled (`romacs-agent-settled-p`).
-fn row_is_settled(row: &SessionRow) -> bool {
-    row.settled_seq.is_some_and(|s| s == -1 || s >= row.input_seq.unwrap_or(0).max(row.done_seq))
-}
-
-/// Whether a ring row needs user/board attention (approval, failed, working, plan offer).
-fn row_needs_attention(row: &SessionRow) -> bool {
-    if row.settled_seq == Some(-1) {
-        return false;
-    }
-    matches!(row.state.as_str(), "starting" | "running" | "waiting-approval")
-        || row.failed
-        || row.plan_offer.is_some()
-}
-
-/// Sort rows newest-first by `last_time`, breaking ties by `id` descending.
 fn sort_rows_desc(rows: &mut [SessionRow]) {
-    rows.sort_by(|a, b| {
-        b.last_time
-            .unwrap_or(0.0)
-            .total_cmp(&a.last_time.unwrap_or(0.0))
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    rows.sort_by(|a, b| b.last_time.unwrap_or(0.0).total_cmp(&a.last_time.unwrap_or(0.0)).then_with(|| b.id.cmp(&a.id)));
 }
 
-/// Read a single validated ring session row by `id`, or `None` if absent or legacy.
+/// Read a single validated ring session row by `id`, or `None` if absent or invalid.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened.
@@ -477,171 +424,38 @@ pub fn read_one(root: &Path, id: &str) -> io::Result<Option<SessionRow>> {
         return Ok(None);
     };
     let mut rel = String::with_capacity(id.len() + 16);
-    rel.push_str(id);
-    rel.push_str("/status.json");
-    let Some(stamp) = statx_mtime(&root_fd, &rel) else {
+    let Some(stamp) = statx_mtime(&root_fd, rel_path(&mut rel, id, "/status.json")) else {
         return Ok(None);
     };
     let mut buf = Vec::with_capacity(4096);
-    match read_ring_dir_row(root, &root_fd, id, stamp, None, &mut rel, &mut buf) {
-        DirRow::Ring(row) => Ok(Some(*row)),
-        DirRow::FilteredOut | DirRow::Legacy => Ok(None),
-    }
+    Ok(read_ring_dir_row(root, &root_fd, id, stamp, None, &mut rel, &mut buf).ok().flatten())
 }
 
-#[derive(Clone, Copy)]
-struct WindowQuery {
-    limit: usize,
-    include_children: bool,
-    include_settled: bool,
-}
-
-struct WindowState {
-    rows: Vec<SessionRow>,
-    seen: HashSet<String>,
-    missing_parents: Vec<String>,
-    rel: String,
-    buf: Vec<u8>,
-    scanned_files: usize,
-    legacy_count: usize,
-}
-
-impl WindowState {
-    fn load_ancestors<S: BuildHasher>(
-        &mut self,
-        root: &Path,
-        root_fd: &OwnedFd,
-        mut next: Option<String>,
-        exclude: &HashSet<String, S>,
-    ) {
-        while let Some(pid) = next.take() {
-            if exclude.contains(&pid) || self.seen.contains(&pid) || !is_candidate_name(&pid) || pid.contains('/') {
-                break;
-            }
-            self.rel.clear();
-            self.rel.push_str(&pid);
-            self.rel.push_str("/status.json");
-            let Some(stamp) = statx_mtime(root_fd, &self.rel) else {
-                self.missing_parents.push(pid);
-                break;
-            };
-            let DirRow::Ring(ancestor) =
-                read_ring_dir_row(root, root_fd, &pid, stamp, None, &mut self.rel, &mut self.buf)
-            else {
-                self.missing_parents.push(pid);
-                break;
-            };
-            next.clone_from(&ancestor.parent);
-            self.seen.insert(ancestor.id.clone());
-            self.rows.push(*ancestor);
-        }
-    }
-
-    fn collect_attention<S: BuildHasher>(
-        &mut self,
-        root: &Path,
-        root_fd: &OwnedFd,
-        entries: &[RingEntry],
-        exclude: &HashSet<String, S>,
-    ) {
-        for entry in entries {
-            if !entry.maybe_attention || exclude.contains(&entry.id) || self.seen.contains(&entry.id) {
-                continue;
-            }
-            self.scanned_files += 1;
-            let DirRow::Ring(row) =
-                read_ring_dir_row(root, root_fd, &entry.id, entry.stamp, None, &mut self.rel, &mut self.buf)
-            else {
-                self.legacy_count += 1;
-                self.seen.insert(entry.id.clone());
-                continue;
-            };
-            if row_needs_attention(&row) {
-                let parent = row.parent.clone();
-                self.seen.insert(row.id.clone());
-                self.rows.push(*row);
-                self.load_ancestors(root, root_fd, parent, exclude);
-            }
-        }
-    }
-
-    fn collect_recent<S: BuildHasher>(
-        &mut self,
-        root: &Path,
-        root_fd: &OwnedFd,
-        entries: &[RingEntry],
-        query: WindowQuery,
-        exclude: &HashSet<String, S>,
-    ) -> usize {
-        let max_reads = query.limit.saturating_mul(3).max(query.limit);
-        let mut recent = 0usize;
-        let mut reads = 0usize;
-        for (idx, entry) in entries.iter().enumerate() {
-            if exclude.contains(&entry.id) || self.seen.contains(&entry.id) {
-                continue;
-            }
-            if recent >= query.limit || (max_reads > 0 && reads >= max_reads) {
-                return entries[idx..].iter().filter(|e| !exclude.contains(&e.id) && !self.seen.contains(&e.id)).count();
-            }
-            reads += 1;
-            self.scanned_files += 1;
-            let DirRow::Ring(row) =
-                read_ring_dir_row(root, root_fd, &entry.id, entry.stamp, None, &mut self.rel, &mut self.buf)
-            else {
-                self.legacy_count += 1;
-                self.seen.insert(entry.id.clone());
-                continue;
-            };
-            if (!query.include_children && row.parent.is_some()) || (!query.include_settled && row_is_settled(&row)) {
-                continue;
-            }
-            self.seen.insert(row.id.clone());
-            self.rows.push(*row);
-            recent += 1;
-        }
-        0
-    }
-}
-
-/// Read attention ring rows (plus their ancestors) followed by the newest
-/// `limit` non-settled root ring rows ordered by `statx` mtime.
+/// Select ring candidate IDs only (no `manifest.json` reads): attention IDs
+/// (on `offset == 0`) plus page `[offset, offset + limit)` of non-excluded ring
+/// `(id, mtime_secs)` pairs ordered newest-first.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_window<S: BuildHasher>(
+pub fn read_candidates<S: BuildHasher>(
     root: &Path,
-    limit: usize,
     exclude: &HashSet<String, S>,
-    include_children: bool,
-    include_settled: bool,
-) -> io::Result<WindowResult> {
-    let Some(root_fd) = open_root(root)? else {
-        return Ok(WindowResult { rows: Vec::new(), more: 0, total: 0, scanned_files: 0, legacy_count: 0, missing_parents: Vec::new() });
-    };
-    let (mut entries, legacy_count) = scan_ring_candidates(root, &root_fd, true)?;
+    offset: usize,
+    limit: usize,
+) -> io::Result<CandidatesResult> {
+    let Some(root_fd) = open_root(root)? else { return Ok(CandidatesResult::default()) };
+    let has_sqlite = statx_exists(&root_fd, "sessions.sqlite");
+    let sniff = offset == 0;
+    let (mut entries, legacy_count) = scan_ring_candidates(root, &root_fd, sniff, has_sqlite)?;
     let total = entries.len() + legacy_count;
-    let mut st = WindowState {
-        rows: Vec::with_capacity(limit.min(entries.len())),
-        seen: HashSet::new(),
-        missing_parents: Vec::new(),
-        rel: String::with_capacity(64),
-        buf: Vec::with_capacity(4096),
-        scanned_files: 0,
-        legacy_count,
-    };
-    st.collect_attention(root, &root_fd, &entries, exclude);
+    let has_non_ring = has_sqlite && (legacy_count > 0 || entries.is_empty());
+    entries.retain(|e| !exclude.contains(&e.id));
+    let attention = if sniff { entries.iter().filter(|e| e.maybe_attention).map(|e| e.id.clone()).collect() } else { Vec::new() };
     entries.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.id.cmp(&a.id)));
-    let query = WindowQuery { limit, include_children, include_settled };
-    let more = st.collect_recent(root, &root_fd, &entries, query, exclude);
-    sort_rows_desc(&mut st.rows);
-    Ok(WindowResult {
-        rows: st.rows,
-        more,
-        total,
-        scanned_files: st.scanned_files,
-        legacy_count: st.legacy_count,
-        missing_parents: st.missing_parents,
-    })
+    let start = offset.min(entries.len());
+    let end = start.saturating_add(limit).min(entries.len());
+    let recent = entries[start..end].iter().map(|e| (e.id.clone(), stamp_secs(e.stamp))).collect();
+    Ok(CandidatesResult { attention, recent, more: entries.len() - end, total, has_non_ring })
 }
 
 /// Read every validated non-excluded ring row in `root` (optionally filtered to
@@ -649,44 +463,27 @@ pub fn read_window<S: BuildHasher>(
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_all<S: BuildHasher>(
-    root: &Path,
-    parent: Option<&str>,
-    exclude: &HashSet<String, S>,
-) -> io::Result<AllResult> {
-    let Some(root_fd) = open_root(root)? else {
-        return Ok(AllResult { rows: Vec::new(), legacy_count: 0 });
-    };
-    let (entries, mut legacy_count) = scan_ring_candidates(root, &root_fd, false)?;
-    let mut rows = Vec::with_capacity(if parent.is_some() { 16 } else { entries.len() });
-    let mut rel = String::with_capacity(64);
-    let mut buf = Vec::with_capacity(4096);
+pub fn read_all<S: BuildHasher>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<AllResult> {
+    let Some(root_fd) = open_root(root)? else { return Ok(AllResult::default()) };
+    let (entries, mut legacy_count) = scan_ring_candidates(root, &root_fd, false, false)?;
+    let (mut rows, mut rel, mut buf) = (Vec::with_capacity(if parent.is_some() { 16 } else { entries.len() }), String::with_capacity(64), Vec::with_capacity(4096));
     for entry in &entries {
-        if exclude.contains(&entry.id) {
-            continue;
-        }
+        if exclude.contains(&entry.id) { continue; }
         match read_ring_dir_row(root, &root_fd, &entry.id, entry.stamp, parent, &mut rel, &mut buf) {
-            DirRow::Ring(row) if parent.is_none_or(|p| row.parent.as_deref() == Some(p)) => rows.push(*row),
-            DirRow::Legacy => legacy_count += 1,
-            DirRow::Ring(_) | DirRow::FilteredOut => {}
+            Ok(Some(row)) if parent.is_none_or(|p| row.parent.as_deref() == Some(p)) => rows.push(row),
+            Err(()) => legacy_count += 1,
+            Ok(_) => {}
         }
     }
     sort_rows_desc(&mut rows);
     Ok(AllResult { rows, legacy_count })
 }
 
-/// Maximum `statx` mtime across `status.json`, `manifest.json`, `stopped`, and `cancelled`.
 fn max_session_mtime(root_fd: &OwnedFd, id: &str, rel: &mut String) -> Option<Stamp> {
-    let mut best: Option<Stamp> = None;
-    for suffix in ["/status.json", "/manifest.json", "/stopped", "/cancelled"] {
-        rel.clear();
-        rel.push_str(id);
-        rel.push_str(suffix);
-        if let Some(st) = statx_mtime(root_fd, rel) {
-            best = Some(best.map_or(st, |cur| cur.max(st)));
-        }
-    }
-    best
+    ["/status.json", "/manifest.json", "/stopped", "/cancelled"]
+        .into_iter()
+        .filter_map(|suffix| statx_mtime(root_fd, rel_path(rel, id, suffix)))
+        .max()
 }
 
 /// Return `(changed_ids, max_stamp)` for sessions whose `status.json`,
@@ -854,6 +651,27 @@ mod tests {
         );
         std::fs::write(tmp.path().join("s-stale-run/host.json"), json!({"ring": true, "hostRun": "new-run"}).to_string()).unwrap();
 
+        // Missing host.json or notesOnly host -> rejected (None).
+        write_session(
+            tmp.path(),
+            "s-no-host",
+            "claude",
+            None,
+            None,
+            Some(json!({"harness": "claude", "hostRun": "r2", "state": "ask", "seq": 4, "doneSeq": 4})),
+            1_700_000_080,
+        );
+        write_session(
+            tmp.path(),
+            "s-notes",
+            "claude",
+            None,
+            None,
+            Some(json!({"harness": "claude", "hostRun": "r3", "state": "ask", "seq": 4, "doneSeq": 4})),
+            1_700_000_090,
+        );
+        std::fs::write(tmp.path().join("s-notes/host.json"), json!({"notesOnly": true}).to_string()).unwrap();
+
         let claude = read_one(tmp.path(), "s-claude").unwrap().unwrap();
         assert_eq!(claude.input_seq, Some(5));
         assert_eq!(claude.done_seq, 6);
@@ -861,47 +679,49 @@ mod tests {
         assert!(read_one(tmp.path(), "s-codex").unwrap().is_none());
         assert!(read_one(tmp.path(), "s-switch").unwrap().is_none());
         assert!(read_one(tmp.path(), "s-stale-run").unwrap().is_none());
+        assert!(read_one(tmp.path(), "s-no-host").unwrap().is_none());
+        assert!(read_one(tmp.path(), "s-notes").unwrap().is_none());
     }
 
     #[test]
-    fn window_ranks_attention_and_keeps_settled_parent_ancestor() {
+    fn candidates_sniffs_attention_pages_recent_and_flags_non_ring() {
         let tmp = TempDir::new().unwrap();
-        write_session(
-            tmp.path(),
-            "p-settled",
-            "claude",
-            None,
-            Some(-1),
-            Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "failed": null, "updated": 1_700_000_001.0})),
-            1_700_000_001,
-        );
-        write_session(
-            tmp.path(),
-            "c-waiting",
-            "claude",
-            Some("p-settled"),
-            None,
-            Some(json!({"state": "ask", "seq": 3, "doneSeq": 2, "attention": 1, "failed": null, "updated": 1_700_000_002.0})),
-            1_700_000_002,
-        );
-        for i in 0..10_i64 {
-            let id = format!("{i:08x}-0000-4000-8000-{i:012x}");
+        std::fs::write(tmp.path().join("sessions.sqlite"), "").unwrap();
+        for i in 0..5_i64 {
+            let id = format!("s{i:07x}");
+            let st = if i == 0 { "ask" } else { "idle" };
             write_session(
                 tmp.path(),
                 &id,
                 "claude",
                 None,
                 None,
-                Some(json!({"state": "idle", "seq": 2, "doneSeq": 2, "failed": null, "updated": stamp_secs((1_700_000_100 + i, 0))})),
+                Some(json!({"harness": "claude", "hostRun": "r1", "state": st, "seq": 2, "doneSeq": 2, "failed": null})),
                 1_700_000_100 + i,
             );
+            std::fs::write(tmp.path().join(format!("{id}/host.json")), json!({"ring": true, "hostRun": "r1"}).to_string()).unwrap();
         }
-        let win = read_window(tmp.path(), 3, &HashSet::new(), false, false).unwrap();
-        let ids: Vec<&str> = win.rows.iter().map(|r| r.id.as_str()).collect();
-        assert!(ids.contains(&"c-waiting"), "missing waiting child: {ids:?}");
-        assert!(ids.contains(&"p-settled"), "missing settled ancestor: {ids:?}");
-        assert_eq!(win.legacy_count, 0);
-        assert!(win.more > 0);
+        let page1 = read_candidates(tmp.path(), &HashSet::new(), 0, 2).unwrap();
+        assert_eq!(page1.attention, vec!["s0000000"]);
+        assert_eq!(page1.recent.len(), 2);
+        assert_eq!(page1.more, 3);
+        assert!(!page1.has_non_ring);
+        let page2 = read_candidates(tmp.path(), &HashSet::new(), 2, 10).unwrap();
+        assert_eq!(page2.recent.len(), 3);
+        assert_eq!(page2.more, 0);
+        // Switched host (ring: false) flags has_non_ring.
+        write_session(
+            tmp.path(),
+            "switched",
+            "codex",
+            None,
+            None,
+            Some(json!({"harness": "claude", "hostRun": "r9", "state": "exited"})),
+            1_700_000_001,
+        );
+        std::fs::write(tmp.path().join("switched/host.json"), json!({"ring": false, "hostRun": "r9"}).to_string()).unwrap();
+        let with_switch = read_candidates(tmp.path(), &HashSet::new(), 0, 2).unwrap();
+        assert!(with_switch.has_non_ring);
     }
 
     #[test]

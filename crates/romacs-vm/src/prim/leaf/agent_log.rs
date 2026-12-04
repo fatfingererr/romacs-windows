@@ -205,31 +205,36 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&out))
     }
 
-    /// Read the visible window of session rows under ROOT.
-    pub(crate) fn agent_rows_window(
+    /// Select ring candidate IDs under ROOT (`offset`..`offset + limit`).
+    pub(crate) fn agent_rows_candidates(
         &mut self,
         root: Value,
-        limit: i64,
         exclude: Value,
-        include_children: bool,
-        include_settled: bool,
+        offset: i64,
+        limit: i64,
     ) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
         let exclude = self.agent_rows_exclude(exclude)?;
+        let offset = usize::try_from(offset.max(0)).unwrap_or(0);
         let limit = usize::try_from(limit.max(0)).unwrap_or(0);
-        let win = rows::read_window(&root, limit, &exclude, include_children, include_settled)
+        let res = rows::read_candidates(&root, &exclude, offset, limit)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
-        let rows_val = self.agent_rows_list(&win.rows)?;
-        let missing_vals: Vec<Value> = win.missing_parents.iter().map(|s| self.string(s)).collect();
-        let missing = self.vm.list_value(&missing_vals);
+        let attn_vals: Vec<Value> = res.attention.iter().map(|s| self.string(s)).collect();
+        let attn = self.vm.list_value(&attn_vals);
+        let mut recent_vals = Vec::with_capacity(res.recent.len());
+        for (id, mtime) in &res.recent {
+            let id_v = self.string(id);
+            let mt_v = self.float(*mtime);
+            recent_vals.push(self.cons(id_v, mt_v));
+        }
+        let recent = self.vm.list_value(&recent_vals);
         let fields = [
-            (":rows", rows_val),
-            (":more", number(win.more as u64)?),
-            (":total", number(win.total as u64)?),
-            (":scanned-files", number(win.scanned_files as u64)?),
-            (":legacy-count", number(win.legacy_count as u64)?),
-            (":missing-parents", missing),
+            (":attention", attn),
+            (":recent", recent),
+            (":more", number(res.more as u64)?),
+            (":total", number(res.total as u64)?),
+            (":has-non-ring", flag(res.has_non_ring)),
         ];
         let mut plist = Vec::with_capacity(fields.len() * 2);
         for (key, value) in fields {
