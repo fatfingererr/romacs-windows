@@ -1,6 +1,6 @@
 //! The calls the evaluator makes out of the VM, counted by name and by
 //! side (`romacs--host-calls`): each method of the five host traits, each
-//! host.rs result the flight recorder's funnels see, and each call the
+//! host.rs result counted through `counted`, and each call the
 //! evaluator's thread makes on the paint sender (romacs-display-runtime
 //! counts those, in romacs-display-protocol's `call_count`).
 //!
@@ -116,9 +116,9 @@ const SIDES: &[(&str, Side)] = &[
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
-/// identity, entropy and environment.
+/// identity and environment.
 const OWN: &[&str] = &["monotonic", "clock", "boot-clock", "run-time", "instructions", "display-instructions", "display-trigger-instructions", "tid", "pid", "ppid", "processors",
-                       "entropy", "getenv", "environment", "cwd", "umask"];
+                       "getenv", "environment", "cwd", "umask"];
 
 /// NAME's side.
 #[must_use]
@@ -131,6 +131,12 @@ pub fn side(name: &str) -> Side {
 }
 
 pub(crate) use romacs_display_protocol::call_count::count;
+
+/// LIVE's result, counted as NAME.
+pub(crate) fn counted<T>(name: &'static str, live: impl FnOnce() -> T) -> T {
+    count(name);
+    live()
+}
 
 /// This thread's counts so far, by name.
 #[must_use]

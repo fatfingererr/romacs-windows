@@ -250,7 +250,6 @@ fn run_body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: 
         Ok(())
     })?;
     mark_tail(m, gc.by_ref(), state, tick)?;
-    m.leaf((), |vm, ()| { let command = get(vm, Known::ThisCommand); Leaf::new(vm).flight_step(command).map_err(|fault| super::signal(vm, fault)) })?;
     if m.leaf((), |vm, ()| get(vm, Known::DefiningKbdMacro) != Value::NIL && get(vm, Known::PrefixArg) == Value::NIL) {
         call_named(m, gc, Known::RomacsFinalizeKbdMacroChars, (), |_, ()| Args::none())?;
     }

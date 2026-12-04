@@ -393,8 +393,8 @@ fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 }
 
 /// gnulib gen_tempname's six random filename characters, from the
-/// kernel's entropy as gnulib draws them (getrandom): read through the host
-/// boundary, so a flight replay names the same files (`crate::flight`).
+/// kernel's entropy as gnulib draws them (getrandom), read through the host
+/// boundary.
 fn temp_name_letters() -> std::io::Result<String> {
     const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut bytes = [0u8; 8];
