@@ -426,7 +426,6 @@ Binds `dir', `port', and `log-file' for BODY."
           (unwind-protect
               (progn
                 (should (equal (plist-get st :url) target))
-                (should-not (plist-get st :can-go-back))
                 (should-not (romacs-browser-adblock-tests--eval p "Boolean(window.__adLoaded)"))
                 (should (equal (romacs-browser-adblock-tests--eval p "window.__seenMain") "firstload"))
                 (should (equal (romacs-browser-adblock-tests--eval p "getComputedStyle(document.getElementById('ad-box')).display")

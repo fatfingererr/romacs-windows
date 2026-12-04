@@ -68,6 +68,34 @@ CEF scales pages by 1.2^level, so 0.5 is roughly 10% per step."
   :type 'number
   :group 'romacs-browser)
 
+(defcustom romacs-browser-buffer-name-format "*web: %s*"
+  "Format string for naming a browser buffer from its page's title.
+Must contain one `%s' placeholder for the page title."
+  :type 'string
+  :group 'romacs-browser)
+
+(defconst romacs-browser--header-line-format
+  '(:eval (plist-get romacs-browser-state :url))
+  "Header-line format showing the current page URL when enabled.")
+
+(defun romacs-browser--set-show-header-line (symbol value)
+  "Set SYMBOL to VALUE and update `header-line-format' in live browser buffers."
+  (set-default symbol value)
+  (let ((fmt (and value romacs-browser--header-line-format)))
+    (dolist (buf (buffer-list))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (when (derived-mode-p 'romacs-browser-mode)
+            (setq-local header-line-format fmt))))))
+  (force-mode-line-update t))
+
+(defcustom romacs-browser-show-header-line nil
+  "When non-nil, show the page URL in the browser buffer's header line.
+Defaults to nil so the web page fills the entire viewport."
+  :type 'boolean
+  :set #'romacs-browser--set-show-header-line
+  :group 'romacs-browser)
+
 (defvar-local romacs-browser-key-state 'normal
   "Where this browser buffer's keys go: `normal', `insert' or `passthrough'.")
 
@@ -81,6 +109,24 @@ CEF scales pages by 1.2^level, so 0.5 is roughly 10% per step."
   "Current zoom percentage of this browser buffer's page.")
 
 ;;;; Keymaps
+
+;;;###autoload
+(defvar romacs-browser-prefix-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "o" #'romacs-browser)
+    (define-key map "w" #'romacs-browser)
+    (define-key map "O" #'romacs-browser-other-window)
+    (define-key map "b" #'romacs-browser-switch-buffer)
+    (define-key map "s" #'romacs-browser-search-words)
+    (define-key map "l" #'romacs-browser-log)
+    (define-key map "u" #'romacs-browser-adblock-update)
+    (define-key map "a" #'romacs-browser-adblock-status)
+    map)
+  "Global prefix map for opening, switching, and inspecting browser pages.
+\\{romacs-browser-prefix-map}")
+
+;;;###autoload
+(define-key ctl-x-map "w" romacs-browser-prefix-map)
 
 (defvar romacs-browser-mode-map
   (let ((map (make-sparse-keymap)))
@@ -285,10 +331,12 @@ TIMEOUT seconds (10 by default); return its value."
    (romacs-browser-adblock--badge)))
 
 (defun romacs-browser--retitle (title)
-  "Name this buffer after the page's TITLE, when it has one."
-  (unless (or (null title) (string-empty-p title)
-              (equal (buffer-name) (format "*%s*" title)))
-    (rename-buffer (format "*%s*" title) t)))
+  "Name this buffer after TITLE using `romacs-browser-buffer-name-format'.
+Does nothing when TITLE is nil or empty, or the buffer already has that name."
+  (unless (or (null title) (string-empty-p title))
+    (let ((name (format romacs-browser-buffer-name-format title)))
+      (unless (equal (buffer-name) name)
+        (rename-buffer name t)))))
 
 (defun romacs-browser--focus-edge (editable)
   "Follow the page's focus into a text field (EDITABLE) or out of one:
@@ -360,7 +408,8 @@ the mode line names the state.
 
 \\{romacs-browser-mode-map}"
   (setq-local mode-line-process '(:eval (romacs-browser--badge))
-              header-line-format '(:eval (plist-get romacs-browser-state :url))
+              header-line-format (and romacs-browser-show-header-line
+                                      romacs-browser--header-line-format)
               bookmark-make-record-function #'romacs-browser-bookmark-make-record
               revert-buffer-function (lambda (&rest _) (romacs-browser-reload))
               cursor-type nil
@@ -374,7 +423,7 @@ the mode line names the state.
 (defun romacs-browser-make-buffer (url)
   "A new browser buffer opening URL, its page sized to the selected
 window and shown in the buffer (`romacs-browser-view-open')."
-  (let ((buffer (generate-new-buffer "*browser*")))
+  (let ((buffer (generate-new-buffer "*web*")))
     (with-current-buffer buffer
       (romacs-browser-mode)
       (romacs-browser-view-open url))
@@ -396,6 +445,43 @@ bookmarks and history: a URL, a host, `KEYWORD TERMS' for a search
 engine, or text for the default engine."
   (interactive (list (romacs-browser-read-url "Open: ")))
   (romacs-browser-open-url url t))
+
+;;;###autoload
+(defun romacs-browser-other-window (url)
+  "Open URL in a new browser buffer in another window.
+Reads URL with completion over bookmarks and history, switches to the
+target window first so the page is sized to it, and returns the buffer."
+  (interactive (list (romacs-browser-read-url "Open in other window: ")))
+  (let ((buffer (generate-new-buffer "*web*")))
+    (switch-to-buffer-other-window buffer)
+    (with-current-buffer buffer
+      (romacs-browser-mode)
+      (romacs-browser-view-open url))
+    buffer))
+
+(defun romacs-browser--live-buffers ()
+  "Return live `romacs-browser-mode' buffers in `buffer-list' order."
+  (let (result)
+    (dolist (buf (buffer-list))
+      (when (with-current-buffer buf (derived-mode-p 'romacs-browser-mode))
+        (push buf result)))
+    (nreverse result)))
+
+;;;###autoload
+(defun romacs-browser-switch-buffer (&optional other-window)
+  "Switch to an open browser buffer chosen with completion.
+With prefix argument OTHER-WINDOW, display it in another window.
+When no browser buffers are open, prompt to open a URL via `romacs-browser'."
+  (interactive "P")
+  (let ((buffers (romacs-browser--live-buffers)))
+    (if (null buffers)
+        (call-interactively #'romacs-browser)
+      (let* ((names (mapcar #'buffer-name buffers))
+             (choice (completing-read "Browser buffer: " names nil t))
+             (target (get-buffer choice)))
+        (if other-window
+            (switch-to-buffer-other-window target)
+          (switch-to-buffer target))))))
 
 (defface romacs-browser-fallback '((t :inherit warning))
   "The echo area's word that a URL went to the secondary browser.")
