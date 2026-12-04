@@ -39,6 +39,7 @@ members = [
     "crates/romacs-browser",
     "crates/romacs-dmabuf",
     "crates/romacs-store",
+    "crates/romacs-core",
 ]
 default-members = [
     "crates/romacs-vm",
