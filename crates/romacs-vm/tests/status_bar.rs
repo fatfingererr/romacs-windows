@@ -868,3 +868,171 @@ fn v21r_bar_contracts_and_zero_eval_on_motion() {
     let shown = bar(&mut vm).text.utf8;
     assert!(shown.contains("main") && !shown.contains("Git-") && shown.contains(":run") && shown.contains(" Min"), "{shown:?}");
 }
+
+/// S1: Ediff wraps `mode-line-format' around `romacs-mode-line-format';
+/// expanding the marker must format the active window without re-entering
+/// `status_bar_snapshot' or clobbering outer root slots (also under GC).
+#[test]
+fn s1_ediff_wrapped_marker_does_not_reenter_or_clobber_selection() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"ediff-a\")) (insert \"alpha\\n\")
+                     (let ((w2 (split-window-right))) (with-selected-window w2 (switch-to-buffer (get-buffer-create \"ediff-b\")) (insert \"beta\\n\")))
+                     (setq-local mode-line-format (list \"Ediff \" romacs-mode-line-format)))");
+    vm.set_gc_stress(1);
+    let shown = bar(&mut vm).text.utf8;
+    vm.set_gc_stress(0);
+    assert!(shown.starts_with("Ediff ") && shown.contains("ediff-a"), "{shown:?}");
+    assert_eq!(eval(&mut vm, "(buffer-name (window-buffer (selected-window)))"), "\"ediff-a\"");
+    // Direct format-mode-line on another window formats that window's buffer.
+    let other = eval(&mut vm, "(let ((noninteractive nil)) (format-mode-line romacs-mode-line-format nil (next-window)))");
+    assert!(other.contains("ediff-b") && !other.contains("ediff-a"), "{other:?}");
+}
+
+/// S2: Compatibility cache keys on window identity (which-func across two
+/// splits of the same buffer) and custom-format key includes owner geometry
+/// so a height-only resize refreshes `%p'.
+#[test]
+fn s2_compat_cache_tracks_window_and_custom_format_tracks_height() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"wf\"))
+                     (dotimes (i 30) (insert (format \"line %d\\n\" i))) (goto-char 1)
+                     (defvar wf-w1 (selected-window))
+                     (defvar wf-w2 (split-window-right))
+                     (setq mode-line-misc-info '((:eval (if (eq (selected-window) wf-w1) \" FN-A\" \" FN-B\")))))");
+    assert!(bar(&mut vm).text.utf8.contains("FN-A"));
+    eval(&mut vm, "(select-window wf-w2)");
+    assert!(bar(&mut vm).text.utf8.contains("FN-B"), "split switch must not reuse other window's compat band");
+    eval(&mut vm, "(progn (delete-other-windows) (setq-local mode-line-format \"POS:%p\"))");
+    let tall = vm.frame_snapshot(1216, 1200).unwrap().status_bar.unwrap().text.utf8;
+    let short = vm.frame_snapshot(1216, 300).unwrap().status_bar.unwrap().text.utf8;
+    assert_ne!(tall, short, "height-only resize must refresh custom %p: tall={tall:?} short={short:?}");
+}
+
+/// S3: Process status transitions invalidate both `LineKey' and the cached
+/// `mode-line-process' band (Comint `:%s'), and native fallback matches `process-status'.
+#[test]
+fn s3_process_status_transitions_invalidate_bar() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (setq delete-exited-processes nil)
+                     (switch-to-buffer (get-buffer-create \"comint-b\"))
+                     (setq-local mode-line-process (list (propertize \":%s\" 'help-echo \"Process status\")))
+                     (defvar s3-p (start-process \"s3\" (current-buffer) \"sh\" \"-c\" \"sleep 0.15\"))
+                     (set-process-sentinel s3-p #'ignore))");
+    let running = bar(&mut vm).text.utf8;
+    assert!(running.contains(":run"), "expected :run while live, got {running:?}");
+    eval(&mut vm, "(while (eq (process-status s3-p) 'run) (accept-process-output s3-p 0.05))");
+    let exited = bar(&mut vm).text.utf8;
+    assert!(exited.contains(":exit"), "expected :exit after process exits without force-mode-line-update, got {exited:?}");
+    // Native fallback (mode-line-process nil) also uses process-status semantics.
+    eval(&mut vm, "(setq-local mode-line-process nil)");
+    let fallback = bar(&mut vm).text.utf8;
+    assert!(fallback.contains(":exit"), "native fallback should show :exit, got {fallback:?}");
+    eval(&mut vm, "(delete-process s3-p)");
+    let gone = bar(&mut vm).text.utf8;
+    assert!(!gone.contains(":exit"), "deleted process should disappear from native fallback: {gone:?}");
+}
+
+/// S4: Flymake foreign diagnostics published into another open buffer (header)
+/// refresh that buffer's status bar on publish and clear.
+#[test]
+fn s4_flymake_foreign_diagnostics_refresh_header_buffer() {
+    let mut vm = romacs_lines();
+    let dir = std::env::temp_dir().join(format!("romacs-s4-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c_file, h_file) = (dir.join("a.c"), dir.join("a.h"));
+    std::fs::write(&c_file, "#include \"a.h\"\nint x;\n").unwrap();
+    std::fs::write(&h_file, "int bad;\n").unwrap();
+    eval(&mut vm, &format!("(progn (require 'flymake) (setq trusted-content :all)
+        (defvar s4-h (find-file-noselect {:?}))
+        (defvar s4-c (find-file-noselect {:?}))
+        (defvar s4-emit t)
+        (defun s4-backend (report &rest _)
+          (funcall report (when s4-emit (list (flymake-make-diagnostic s4-h 1 4 :error \"hdr err\")))))
+        (with-current-buffer s4-h (flymake-mode 1))
+        (switch-to-buffer s4-c)
+        (setq-local flymake-diagnostic-functions '(s4-backend))
+        (flymake-mode 1) (flymake-start))",
+        h_file.to_str().unwrap(), c_file.to_str().unwrap()));
+    eval(&mut vm, "(switch-to-buffer s4-h)");
+    let with_err = bar(&mut vm).text.utf8;
+    assert!(with_err.contains("1") && with_err.contains("a.h"), "header should show foreign error count: {with_err:?}");
+    eval(&mut vm, "(with-current-buffer s4-c (setq s4-emit nil) (flymake-start))");
+    let cleared = bar(&mut vm).text.utf8;
+    assert!(!cleared.contains("100") && cleared.matches('0').count() >= 3, "header should clear foreign error count: {cleared:?}");
+    eval(&mut vm, "(progn (with-current-buffer s4-c (flymake-mode -1) (kill-buffer)) (with-current-buffer s4-h (flymake-mode -1) (kill-buffer)))");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// S5: `jabber-mode-line-presence-update' requests a global mode-line update
+/// so `global-mode-string' refreshes when presence changes.
+#[test]
+fn s5_jabber_presence_update_invalidates_bar() {
+    let mut vm = romacs_lines();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    eval(&mut vm, &format!("(add-to-list 'load-path {:?})", root.join("lisp/packages/jabber").to_str().unwrap()));
+    eval(&mut vm, "(progn
+        (defvar jabber-connections '(conn))
+        (defvar jabber-disconnecting nil)
+        (defvar jabber-current-show \"\")
+        (defvar jabber-presence-strings '((\"\" . \"Online\") (\"away\" . \"Away\")))
+        (defvar jabber-activity-mode-string \"\")
+        (defvar jabber-modeline-mode t)
+        (require 'jabber-modeline)
+        (setq jabber-modeline-sections '(presence))
+        (setq global-mode-string (list jabber-modeline--eval-form))
+        (jabber-mode-line-presence-update))");
+    assert!(bar(&mut vm).text.utf8.contains("Online"));
+    eval(&mut vm, "(progn (setq jabber-current-show \"away\") (jabber-mode-line-presence-update))");
+    let after = bar(&mut vm).text.utf8;
+    assert!(after.contains("Away"), "presence change must invalidate global-mode cache: {after:?}");
+}
+
+/// S6: Plural `-hooks' trigger names wire as hooks, and `:local nil` segments
+/// invalidate globally when fired from a hidden buffer.
+#[test]
+fn s6_plural_hooks_and_global_segment_invalidation() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (defvar s6-hooks nil) (defvar s6-state \"init\")
+        (switch-to-buffer (get-buffer-create \"s6-vis\"))
+        (setopt romacs-status-bar-segments
+                (append romacs-status-bar-segments
+                        '((s6g :function (lambda () (concat \" G:\" s6-state)) :on (s6-hooks) :local nil)))))");
+    assert!(bar(&mut vm).text.utf8.contains("G:init"));
+    eval(&mut vm, "(with-current-buffer (get-buffer-create \" *s6-hidden*\") (setq s6-state \"done\") (run-hooks 's6-hooks))");
+    let after = bar(&mut vm).text.utf8;
+    assert!(after.contains("G:done"), "global segment fired in hidden buffer must refresh visible bar: {after:?}");
+}
+
+/// S7 & GC-safe click: non-ASCII/tab column uses owner's `tab-width' while
+/// minibuffer is active, `find-file-literally' (unibyte) shows modified pill,
+/// and clicking after compacting GC uses the live window buffer.
+#[test]
+fn s7_owner_width_rule_unibyte_modified_and_gc_safe_click() {
+    let mut vm = romacs_lines();
+    let dir = std::env::temp_dir().join(format!("romacs-s7-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lit = dir.join("lit.bin");
+    std::fs::write(&lit, "hello\n").unwrap();
+    // 1. Owner buffer tab-width 4 while minibuffer (tab-width 8) is current.
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"tw4\"))
+                     (setq-local tab-width 4) (insert \"\\tx\") (goto-char 2)
+                     (defvar s7-owner (selected-window))
+                     (setq romacs--minibuf-level 1 romacs--minibuf-selected-window s7-owner)
+                     (select-window (minibuffer-window)) (setq-local tab-width 8))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("1:4 "), "expected owner tab-width 4 column, got {shown:?}");
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 0) (select-window s7-owner))");
+    // 2. find-file-literally (ByteBuffer) shows modified pill on edit.
+    eval(&mut vm, &format!("(switch-to-buffer (find-file-literally {:?}))", lit.to_str().unwrap()));
+    let clean_pill = bar(&mut vm).marks.segments.into_iter().find(|s| s.name == "buffer").and_then(|s| s.pill).unwrap();
+    eval(&mut vm, "(insert \"!\")");
+    let mod_pill = bar(&mut vm).marks.segments.into_iter().find(|s| s.name == "buffer").and_then(|s| s.pill).unwrap();
+    assert_ne!(clean_pill.foreground, mod_pill.foreground, "find-file-literally edit must mark buffer pill modified");
+    // 3. Click after compacting GC resolves live buffer safely.
+    eval(&mut vm, "(garbage-collect)");
+    let click = eval(&mut vm, "(let* ((t0 (romacs--status-bar-target 1)) (s (cadr t0)) (pos (string-search \"lit.bin\" s)))
+                                 (and (consp t0) (window-live-p (car t0)) pos (not (null (get-text-property pos 'local-map s)))))");
+    assert_eq!(click, "t");
+    eval(&mut vm, "(progn (set-buffer-modified-p nil) (kill-buffer))");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -11,7 +11,6 @@ use romacs_layout_input::{Face, StatusBarSnapshot};
 mod render;
 pub(crate) use render::BarState;
 
-/// FNV-1a 64-bit hash of an optional buffer name (zero heap allocation in `LineKey').
 fn name_hash(name: Option<&str>) -> u64 {
     let Some(s) = name else { return 0 };
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
@@ -30,7 +29,7 @@ pub(crate) struct BarKey {
 pub(crate) struct LineKey {
     id: u64, buffer: u64, name_hash: u64, format: u64, modiff: u64, modified: bool, mark_active: bool,
     point: i64, start: i64, size: (u32, u32), accessible: (usize, usize),
-    vc_mode: u64, mode_name: u64,
+    vc_mode: u64, mode_name: u64, proc: (u64, u64, u64),
 }
 
 impl BarKey {
@@ -41,26 +40,19 @@ impl BarKey {
             && self.focused == other.focused && self.minibuffer == other.minibuffer
             && a.id == b.id && a.buffer == b.buffer && a.name_hash == b.name_hash
             && a.format == b.format && a.modiff == b.modiff && a.modified == b.modified
-            && a.mark_active == b.mark_active && a.size == b.size
-            && a.accessible == b.accessible && a.vc_mode == b.vc_mode && a.mode_name == b.mode_name
+            && a.mark_active == b.mark_active && a.size == b.size && a.accessible == b.accessible
+            && a.vc_mode == b.vc_mode && a.mode_name == b.mode_name && a.proc == b.proc
     }
 }
 
 /// Where a frame's status bar goes and what it shows (`Vm::status_bar_plan').
 pub(crate) struct BarPlan {
-    owner: Value,
-    focused: bool,
-    window: u64,
-    columns: usize,
-    format: Value,
-    table: super::TableRef,
+    owner: Value, focused: bool, window: u64, columns: usize, format: Value, table: super::TableRef,
     pub(crate) place: (u32, u32, u32, u32),
     pub(crate) key: BarKey,
 }
 
 impl Vm {
-    /// The window GNU's mode-line face rule treats as selected: the selected
-    /// window, or while it is an active mini-window, `minibuffer-selected-window'.
     pub(crate) fn real_selected_window(&mut self) -> Result<Value> {
         let selected = self.selected_window_value()?;
         if !self.window(selected)?.mini { return Ok(selected); }
@@ -74,7 +66,6 @@ impl Vm {
         })
     }
 
-    /// The window top-level frame ROOT's status bar shows and whether it holds focus.
     pub(crate) fn status_bar_owner(&mut self, root: Value) -> Result<(Value, bool)> {
         let real = self.real_selected_window()?;
         let w = self.window(real)?;
@@ -87,7 +78,6 @@ impl Vm {
         Ok((last.unwrap_or(selected), false))
     }
 
-    /// The status bar snapshot top-level frame FRAME wants, or None when hidden.
     pub(crate) fn status_bar_snapshot(&mut self, frame: u64) -> Result<Option<StatusBarSnapshot>> {
         let Some(BarPlan { owner, focused, window, columns, format, table, place: (x, y, width, height), key }) = self.status_bar_plan(frame)? else {
             self.display_state.bar_line = None;
@@ -102,18 +92,17 @@ impl Vm {
         let own = format != Value::NIL && self.var(own_slot) == format;
         if own && !key.line.mark_active
             && self.display_state.bar_cache.as_ref().is_some_and(|(k, _)| k.same_except_motion(&key))
-            && let Some((_, mut bar)) = self.display_state.bar_cache.take()
-            && self.patch_bar_position(buffer, &mut bar, key.line.point.max(1) as usize, key.line.start.max(1) as usize)?
+            && let Some(bar) = self.render_motion_bar(buffer, window, focused, columns, key.line.point.max(1) as usize, key.line.start.max(1) as usize)?
         {
             self.display_state.bar_line = Some((bar.text.utf8.chars().count(), window));
             self.display_state.bar_cache = Some((key, bar.clone()));
             return Ok(Some(place(bar)));
         }
         let bar = if own {
-            self.render_native_bar(owner, buffer, window, focused, columns, &table, key.faces)?
+            self.render_native_bar(owner, buffer, window, focused, columns, &table, key.faces, key.line.proc)?
         } else {
             let l = &key.line;
-            let ck: render::CustomKey = (l.id, l.buffer, l.name_hash, l.format, l.modiff, l.modified, l.accessible, key.epoch, key.collections, columns);
+            let ck: render::CustomKey = (l.id, l.buffer, l.name_hash, l.format, l.modiff, l.modified, l.size, l.start, l.accessible, l.proc, (key.epoch, key.collections, columns));
             self.render_custom_bar(owner, format, window, focused, columns, &table, key.faces, ck)?
         };
         self.display_state.bar_line = Some((bar.text.utf8.chars().count(), window));
@@ -121,8 +110,6 @@ impl Vm {
         Ok(Some(place(bar)))
     }
 
-    /// Where top-level frame FRAME's status bar goes and what it depends on;
-    /// None when the frame wants none or the owner buffer hides it (`mode-line-format' nil).
     pub(crate) fn status_bar_plan(&mut self, frame: u64) -> Result<Option<BarPlan>> {
         let top = self.frame_of_id(frame)?;
         let native = self.top_geometry(top)?;
@@ -177,6 +164,22 @@ impl Vm {
         Ok((key, table))
     }
 
+    fn buffer_process_key(&mut self, buf: Value) -> (u64, u64, u64) {
+        let slot = self.known_slot(Known::ProcessAlist);
+        let mut tail = match self.var(slot) { Value::UNBOUND => Value::NIL, v => v };
+        while let Ok((pair, rest)) = self.cons_pair(tail) {
+            if let Ok((_, p)) = self.cons_pair(pair)
+                && let Some(Object::Process(proc)) = self.object_if(p)
+                && proc.get(crate::subprocess::Slot::Buffer) == buf
+            {
+                let st = proc.raw_status.map_or(proc.get(crate::subprocess::Slot::Status).0, |r| (r as u64) ^ (1u64 << 63));
+                return (p.0, proc.tick, st);
+            }
+            tail = rest;
+        }
+        (0, 0, 0)
+    }
+
     fn line_key(&mut self, window: Value, format: Value) -> Result<LineKey> {
         let w = self.window(window)?;
         let (id, buffer, size, start) = (w.id, w.buffer, (w.width, w.height), w.start);
@@ -185,6 +188,7 @@ impl Vm {
         let vc_mode = self.bar_known(Known::VcMode, buffer)?.0;
         let mode_name = self.bar_known(Known::ModeName, buffer)?.0;
         let mark_active = self.bar_known_on(Known::MarkActive, buffer)?;
+        let proc = self.buffer_process_key(buffer);
         let (state, accessible) = match self.object(buffer)? {
             Object::Buffer(b) => (&b.state, b.accessible()),
             Object::ByteBuffer(b) => (&b.state, b.restriction.clone()),
@@ -192,11 +196,20 @@ impl Vm {
         };
         Ok(LineKey { id, buffer: buffer.0, name_hash: name_hash(state.name.as_deref()), format: format.0,
                      modiff: state.modiff, modified: state.modified(), mark_active, point, start, size,
-                     accessible: (accessible.start.0, accessible.end.0), vc_mode, mode_name })
+                     accessible: (accessible.start.0, accessible.end.0), vc_mode, mode_name, proc })
     }
 
     /// What the bar shows now, as `romacs-status-bar-string' gives it.
+    /// Inside an active band expansion (e.g. Ediff wrapping `romacs-mode-line-format'
+    /// or `format-mode-line'), renders for the window/buffer being formatted without
+    /// re-entering `status_bar_snapshot'.
     fn status_bar_shown_text(&mut self) -> Result<Option<String>> {
+        if self.display_state.formatting_band > 0 {
+            let win = self.selected_window_value()?;
+            let buf = self.buffer_cell();
+            let cols = (self.window(win)?.width / self.window_state.column.max(1)).max(1) as usize;
+            return self.render_native_bar_text(win, buf, cols).map(Some);
+        }
         let top = self.selected_top_frame();
         if self.top_geometry(top).map_or(0, |g| g.status_reserved) == 0 { return Ok(None); }
         let Some(bar) = self.status_bar_snapshot(self.frame(top)?.id)? else { return Ok(None) };
@@ -220,35 +233,41 @@ impl Vm {
         Ok(Some(bar.shown_text(&places, column)))
     }
 
-    /// Run F with WINDOW selected and its buffer current (used only for custom
-    /// formats and slow compatibility segments, never per key on the default bar).
-    pub(super) fn window_line<T>(&mut self, window: Value, columns: usize, f: impl FnOnce(&mut Vm, &mode_line::SpecState) -> Result<T>) -> Result<T> {
-        let [root, buffer_slot, saved, selection] = ["#:vm2-status-bar-window", "#:vm2-status-bar-buffer", "#:vm2-status-bar-current", "#:vm2-status-bar-selected"].map(|name| self.slot(name));
-        self.set_var(root, window);
-        self.set_var(buffer_slot, self.window(window)?.buffer);
-        self.set_var(saved, self.buffer_cell());
-        self.set_buffer_cell(self.var(buffer_slot));
+    /// Run F with WINDOW selected and BUFFER current, keeping roots on a GC-traced
+    /// stack so nested expansions (Ediff wrapping the marker) never clobber outer state.
+    pub(super) fn window_line<T>(&mut self, window: Value, buffer: Value, columns: usize,
+                                 f: impl FnOnce(&mut Vm, &mode_line::SpecState) -> Result<T>) -> Result<T> {
+        let stack = self.slot("#:vm2-status-bar-stack");
+        let saved_buf = self.buffer_cell();
+        let frame = self.frame_value_peek();
+        let saved_sel = self.frame(frame)?.selected;
+        let entry = self.list_value(&[window, buffer, saved_buf, saved_sel]);
+        let prev = match self.var(stack) { Value::UNBOUND => Value::NIL, v => v };
+        let pushed = self.alloc_cons(entry, prev);
+        self.set_var(stack, pushed);
+        let prev_building = self.display_state.building_band;
         self.display_state.building_band = true;
+        self.display_state.formatting_band += 1;
         let outcome = (|| {
-            let window = self.var(root);
             let [_, below] = self.window_dividers(window)?;
             let text_height = self.window(window)?.height.saturating_sub(below);
-            let mut state = self.mode_line_state(root, buffer_slot, text_height)?;
+            self.set_buffer_cell(buffer);
+            self.frame_mut(self.frame_value_peek())?.selected = window;
+            let mut state = self.mode_line_state_values(window, buffer, text_height)?;
             state.clip = Some(columns);
-            let frame = self.frame_value_peek();
-            let selected = self.frame(frame)?.selected;
-            self.set_var(selection, selected);
-            self.frame_mut(frame)?.selected = window;
-            let outcome = f(self, &state);
-            let frame = self.frame_value_peek();
-            self.frame_mut(frame)?.selected = self.var(selection);
-            outcome
+            f(self, &state)
         })();
-        self.display_state.building_band = false;
-        if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
-            self.set_buffer_cell(self.var(saved));
+        self.display_state.formatting_band -= 1;
+        self.display_state.building_band = prev_building;
+        if let Ok((top, rest)) = self.cons_pair(self.var(stack)) {
+            self.set_var(stack, if rest == Value::NIL { Value::UNBOUND } else { rest });
+            if let Ok((_, r1)) = self.cons_pair(top) && let Ok((_, r2)) = self.cons_pair(r1)
+                && let Ok((old_buf, r3)) = self.cons_pair(r2) && let Ok((old_sel, _)) = self.cons_pair(r3)
+            {
+                if self.window(old_sel).is_ok_and(|w| w.live()) { self.frame_mut(self.frame_value_peek())?.selected = old_sel; }
+                if self.buffer_state(old_buf).is_ok_and(|b| b.live) { self.set_buffer_cell(old_buf); }
+            }
         }
-        for slot in [root, buffer_slot, saved, selection] { self.set_var(slot, Value::UNBOUND); }
         outcome
     }
 
@@ -256,8 +275,6 @@ impl Vm {
         bar.filter(|_| self.top_geometry(root).is_ok_and(|g| g.status_reserved > 0))
     }
 
-    /// Whether BAR's row height changed for top-level frame ROOT. Keyed by
-    /// `(face_revision, table_id, used_mask)' so per-key updates allocate nothing.
     pub(crate) fn refit_status_bar(&mut self, root: Value, bar: Option<&StatusBarSnapshot>) -> Result<bool> {
         let Some(bar) = bar else { return Ok(false) };
         if !self.display_state.hosted || !self.has_layout_host() { return Ok(false); }
@@ -302,12 +319,15 @@ impl crate::window::Windows<'_> {
     pub(crate) fn status_bar_target(&mut self, column: Value) -> std::result::Result<Value, crate::prim::Fault> {
         let at = column.integer_value().and_then(|c| usize::try_from(c).ok()).unwrap_or(0);
         let Some(id) = self.vm.display_state.bar_target(at) else { return Ok(Value::NIL) };
-        let Some(string) = self.vm.bar_click_string().map_err(crate::prim::Fault::Error)? else { return Ok(Value::NIL) };
-        let slot = self.vm.slot("#:vm2-status-bar-string");
-        self.vm.set_var(slot, string);
         let window = self.window_of_id(Value::integer(id as i64).map_err(crate::prim::Fault::Error)?)?;
-        let string = self.vm.replace_var(slot, Value::UNBOUND);
-        if window == Value::NIL || string == Value::NIL { return Ok(Value::NIL); }
+        if window == Value::NIL { return Ok(Value::NIL); }
+        let wslot = self.vm.slot("#:vm2-status-bar-click-win");
+        self.vm.set_var(wslot, window);
+        let buf = self.vm.window(window).map_err(crate::prim::Fault::Error)?.buffer;
+        let string = self.vm.bar_click_string(buf).map_err(crate::prim::Fault::Error)?;
+        let window = self.vm.replace_var(wslot, Value::UNBOUND);
+        let Some(string) = string else { return Ok(Value::NIL) };
+        if string == Value::NIL || !self.vm.window(window).is_ok_and(|w| w.live()) { return Ok(Value::NIL); }
         Ok(self.vm.list_value(&[window, string, column]))
     }
 

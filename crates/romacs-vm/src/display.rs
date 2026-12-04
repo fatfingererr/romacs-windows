@@ -377,6 +377,7 @@ pub(super) struct DisplayState {
     pub(super) width: u32,
     pub(super) height: u32,
     building_band: bool,
+    pub(super) formatting_band: u32,
     // CELL(Plain)
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
@@ -638,6 +639,7 @@ impl DisplayState {
             width: 0,
             height: 0,
             building_band: false,
+            formatting_band: 0,
             diagnostics: Default::default(),
             mode_line_evals: 0,
             string_writes: 0,
@@ -3138,10 +3140,12 @@ impl Vm {
         self.set_var(saved, real_selected);
         self.frame_mut(self.frame_value_peek())?.selected = self.var(root);
         // display_mode_lines builds the header line before the mode line.
+        self.display_state.formatting_band += 1;
         let outcome = (|| Ok([
             forms[0].map(|form| self.mode_line_band(form, state)).transpose()?,
             forms[1].map(|form| self.mode_line_band(form, state)).transpose()?,
         ]))();
+        self.display_state.formatting_band -= 1;
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
@@ -3634,6 +3638,7 @@ impl Vm {
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
             self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
+        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
@@ -3643,6 +3648,7 @@ impl Vm {
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
+        self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then
         // the old current buffer.
         let old = self.var(saved_window);
@@ -3795,11 +3801,13 @@ impl Vm {
     }
     /// The window and buffer facts `decode_mode_spec` reads, after scrolling.
     fn mode_line_state(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<mode_line::SpecState> {
-        let buffer = self.var(buffer_slot);
+        let (window, buffer) = (self.var(root), self.var(buffer_slot));
+        self.mode_line_state_values(window, buffer, text_height)
+    }
+    fn mode_line_state_values(&mut self, window: Value, buffer: Value, text_height: u32) -> Result<mode_line::SpecState> {
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let window = self.var(root);
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.

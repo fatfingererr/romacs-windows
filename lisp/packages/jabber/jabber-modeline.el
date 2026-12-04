@@ -84,10 +84,12 @@ Available sections: `presence', `contacts', `activity'."
 
 (defun jabber-mode-line-presence-update (&rest _)
   "Update `jabber-mode-line-presence' from current connection state."
-  (setq jabber-mode-line-presence
-        (if (and jabber-connections (not jabber-disconnecting))
-            (cdr (assoc jabber-current-show jabber-presence-strings))
-          "Offline")))
+  (let ((new (if (and jabber-connections (not jabber-disconnecting))
+                 (cdr (assoc jabber-current-show jabber-presence-strings))
+               "Offline")))
+    (unless (equal new jabber-mode-line-presence)
+      (setq jabber-mode-line-presence new)
+      (force-mode-line-update t))))
 
 (defun jabber-modeline--connection-list-changed ()
   "Refresh presence display after a live connection list update."

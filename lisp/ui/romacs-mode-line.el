@@ -7,13 +7,15 @@
 ;; (crates/romacs-vm/src/status_bar_render.rs).
 
 ;;; Code:
-
 (require 'cl-lib)
 (declare-function romacs--status-bar-text "crates/romacs-vm/src/prims/frame.rs" ())
 (declare-function romacs-icon "romacs-icons" (name &optional face))
+(declare-function romacs-icons-for-mode "romacs-icons" (mode))
 (declare-function flymake-diagnostics "flymake" (&optional beg end))
 (declare-function flymake-diagnostic-type "flymake" (diag))
 (declare-function flymake--severity "flymake" (type))
+(declare-function flymake--state-foreign-diags "flymake" (state))
+(declare-function flymake--diag-overlay "flymake" (diag))
 (defvar isearch-lazy-count-current)
 (defvar isearch-lazy-count-total)
 
@@ -33,8 +35,8 @@
   "Update pill and state faces from the active theme."
   (let* ((bar (face-background 'mode-line-active nil t)) (frame (face-background 'default nil t))
          (accent (or (and (facep 'romacs-pane-focus) (face-foreground 'romacs-pane-focus nil t)) (face-foreground 'default nil t)))
-         (mix (let ((a (color-values bar)) (b (color-values frame)))
-                (and a b (apply #'format "#%02x%02x%02x" (cl-mapcar (lambda (x y) (round (/ (+ (* 0.6 x) (* 0.4 y)) 257.0))) a b))))))
+         (a (color-values bar)) (b (color-values frame))
+         (mix (and a b (apply #'format "#%02x%02x%02x" (cl-mapcar (lambda (x y) (round (/ (+ (* 0.6 x) (* 0.4 y)) 257.0))) a b)))))
     (dolist (e (list (list 'romacs-mode-line-pill :background mix :foreground (face-foreground 'mode-line-active nil t))
                      (list 'romacs-mode-line-state :inherit 'bold :foreground accent)
                      (list 'romacs-mode-line-state-pill :background accent :foreground frame)))
@@ -42,53 +44,50 @@
         (unless (or (get (car e) 'face-modified) (equal spec (get (car e) 'face-defface-spec)))
           (face-spec-set (car e) spec 'face-defface-spec))))))
 
-(defconst romacs-status-bar--mode-icons
-  '((emacs-lisp-mode . lisp) (lisp-mode . lisp) (lisp-data-mode . lisp) (rust-mode . rust) (rust-ts-mode . rust)
-    (c-mode . c) (c-ts-mode . c) (c++-mode . c) (c++-ts-mode . c) (python-mode . python) (python-ts-mode . python)
-    (js-mode . javascript) (js-ts-mode . javascript) (typescript-ts-mode . typescript) (tsx-ts-mode . typescript)
-    (go-mode . go) (go-ts-mode . go) (nix-mode . nix) (json-mode . json) (sh-mode . shell) (bash-ts-mode . shell)
-    (org-mode . org) (markdown-mode . markdown) (romacs-markdown-mode . markdown) (dired-mode . dired)
-    (eshell-mode . shell) (shell-mode . shell) (romacs-term-mode . term) (help-mode . help) (Info-mode . info)
-    (message-mode . mail) (notmuch-show-mode . mail) (jabber-chat-mode . chat) (erc-mode . chat)
-    (lisp-interaction-mode . scratch) (text-mode . text)))
-
 (defvar romacs-status-bar--icons ["" "" "" "" "" "" ""])
 (defvar romacs-status-bar--icon-epoch 0)
 (defvar-local romacs-status-bar--mode-icon "")
 (defvar romacs-status-bar--spec-epoch 0)
-(defvar romacs-status-bar--hooks nil)
-(defvar romacs-status-bar--watchers nil)
-(defvar romacs-status-bar--hook-map (make-hash-table :test 'eq))
-(defvar romacs-status-bar--var-map (make-hash-table :test 'eq))
+(defvar romacs-status-bar--triggers (make-hash-table :test 'eq))
 
 (defun romacs-status-bar--glyph (name &optional face)
   "Return icon NAME in FACE from `romacs-icon', or empty string."
   (or (and (fboundp 'romacs-icon) (romacs-icon name face)) ""))
-
+(defun romacs-status-bar--fire (trig &optional arg)
+  "Invoke every refresher registered for TRIG with optional ARG."
+  (dolist (f (cddr (gethash trig romacs-status-bar--triggers))) (if arg (funcall f arg) (funcall f))))
 (defun romacs-status-bar--refresh-mode-icon ()
   "Refresh `romacs-status-bar--mode-icon' in the current buffer."
-  (let* ((m major-mode) icon
-         (_ (while (and m (not (setq icon (alist-get m romacs-status-bar--mode-icons))))
-              (setq m (get m 'derived-mode-parent))))
-         (g (romacs-status-bar--glyph (or icon 'romacs) (and (null icon) 'romacs-mode-line-mark))))
-    (setq romacs-status-bar--mode-icon (if (string-empty-p g) "" (concat g " ")))))
-
+  (let ((g (or (and (fboundp 'romacs-icons-for-mode) (romacs-icons-for-mode major-mode))
+               (romacs-status-bar--glyph 'romacs 'romacs-mode-line-mark))))
+    (setq romacs-status-bar--mode-icon (if (or (null g) (string-empty-p g)) "" (concat g " ")))))
 (defun romacs-status-bar--refresh-icons (&rest _)
   "Refresh cached icon glyphs and every buffer's mode icon via `romacs-icon'."
-  (setq romacs-status-bar--icons
-        (apply #'vector (mapcar #'romacs-status-bar--glyph '(narrow modified read-only region record overwrite branch)))
+  (setq romacs-status-bar--icons (apply #'vector (mapcar #'romacs-status-bar--glyph '(narrow modified read-only region record overwrite branch)))
         romacs-status-bar--icon-epoch (1+ romacs-status-bar--icon-epoch))
   (dolist (b (buffer-list)) (with-current-buffer b (romacs-status-bar--refresh-mode-icon)))
   (force-mode-line-update t))
-
-(defun romacs-status-bar--on-var (_sym _val _op where)
+(defun romacs-status-bar--on-var (_s _v _o w)
   "Mark the status bar stale when a watched variable changes."
-  (if (buffer-live-p where) (with-current-buffer where (force-mode-line-update)) (force-mode-line-update t)))
+  (if (buffer-live-p w) (with-current-buffer w (force-mode-line-update)) (force-mode-line-update t)))
+(defun romacs-status-bar--on-icon-var (s v o _w)
+  "Refresh cached icons with S bound to V on O."
+  (when (memq o '(set makunbound)) (cl-progv (list s) (list (and (eq o 'set) v)) (romacs-status-bar--refresh-icons))))
 
-(defun romacs-status-bar--on-icon-var (sym val op _where)
-  "Refresh cached icons with SYM bound to VAL on OP."
-  (when (memq op '(set makunbound))
-    (cl-progv (list sym) (list (and (eq op 'set) val)) (romacs-status-bar--refresh-icons))))
+(defun romacs-status-bar--register (trig kind run)
+  "Register refresher RUN under TRIG of KIND (`hook' or `var')."
+  (let ((rec (gethash trig romacs-status-bar--triggers)))
+    (unless rec
+      (let ((cb (cond ((eq trig 'window-buffer-change-functions)
+                       (lambda (wf) (dolist (w (if (framep wf) (window-list wf 'never) (list wf)))
+                                      (with-current-buffer (window-buffer w) (romacs-status-bar--fire trig)))))
+                      ((eq kind 'hook) (lambda (&rest _) (romacs-status-bar--fire trig)))
+                      (t (lambda (s v o w) (when (memq o '(set makunbound))
+                                             (with-current-buffer (if (buffer-live-p w) w (current-buffer))
+                                               (cl-progv (list s) (list (and (eq o 'set) v)) (romacs-status-bar--fire trig (null w))))))))))
+        (if (eq kind 'hook) (add-hook trig cb 90) (add-variable-watcher trig cb))
+        (setq rec (puthash trig (list kind cb) romacs-status-bar--triggers))))
+    (push run (cddr rec))))
 
 (defun romacs-status-bar--wire-fn (name fn triggers local)
   "Wire `:function' segment NAME calling FN on TRIGGERS, local when LOCAL."
@@ -96,41 +95,22 @@
          (run (lambda (&rest _)
                 (let ((v (condition-case err (funcall fn) (error (message "Status-bar `%s': %S" name err) nil))))
                   (unless (equal-including-properties v (and (boundp var) (symbol-value var)))
-                    (set var v) (force-mode-line-update))))))
+                    (set var v) (force-mode-line-update (not local)))))))
     (unless (boundp var) (set-default var nil))
     (when local (make-variable-buffer-local var))
     (dolist (trig (if local (cons 'after-change-major-mode-hook triggers) triggers))
-      (if (string-match-p "-\\(?:hook\\|functions\\)\\'" (symbol-name trig))
-          (progn
-            (unless (gethash trig romacs-status-bar--hook-map)
-              (let ((cb (if (eq trig 'window-buffer-change-functions)
-                            (lambda (wf) (dolist (w (if (framep wf) (window-list wf 'never) (list wf)))
-                                           (with-current-buffer (window-buffer w)
-                                             (dolist (f (gethash trig romacs-status-bar--hook-map)) (funcall f)))))
-                          (lambda (&rest _) (dolist (f (gethash trig romacs-status-bar--hook-map)) (funcall f))))))
-                (add-hook trig cb 90) (push (cons trig cb) romacs-status-bar--hooks)))
-            (push run (gethash trig romacs-status-bar--hook-map)))
-        (unless (gethash trig romacs-status-bar--var-map)
-          (let ((cb (lambda (s v op w)
-                      (when (memq op '(set makunbound))
-                        (with-current-buffer (if (buffer-live-p w) w (current-buffer))
-                          (cl-progv (list s) (list (and (eq op 'set) v))
-                            (dolist (f (gethash trig romacs-status-bar--var-map)) (funcall f))))))))
-            (add-variable-watcher trig cb) (push (cons trig cb) romacs-status-bar--watchers)))
-        (push run (gethash trig romacs-status-bar--var-map))))
+      (romacs-status-bar--register trig (if (string-match-p "-\\(?:hooks?\\|functions\\)\\'" (symbol-name trig)) 'hook 'var) run))
     (if local (dolist (b (buffer-list)) (with-current-buffer b (funcall run))) (funcall run))))
 
 (defun romacs-status-bar--sync-segments ()
   "Re-wire hooks and watchers for `romacs-status-bar-segments' and bump its epoch."
-  (dolist (h romacs-status-bar--hooks) (remove-hook (car h) (cdr h)))
-  (dolist (w romacs-status-bar--watchers) (remove-variable-watcher (car w) (cdr w)))
-  (clrhash romacs-status-bar--hook-map) (clrhash romacs-status-bar--var-map)
-  (setq romacs-status-bar--hooks nil romacs-status-bar--watchers nil)
+  (maphash (lambda (k v) (funcall (if (eq (car v) 'hook) #'remove-hook #'remove-variable-watcher) k (cadr v))) romacs-status-bar--triggers)
+  (clrhash romacs-status-bar--triggers)
   (when (bound-and-true-p romacs-mode-line-mode)
     (dolist (item romacs-status-bar-segments)
       (when (consp item)
         (let* ((spec (cdr item)) (var (plist-get spec :var)) (fn (plist-get spec :function)))
-          (when var (add-variable-watcher var #'romacs-status-bar--on-var) (push (cons var #'romacs-status-bar--on-var) romacs-status-bar--watchers))
+          (when var (romacs-status-bar--register var 'var (lambda (&optional all) (force-mode-line-update all))))
           (when fn (romacs-status-bar--wire-fn (car item) fn (plist-get spec :on) (if (plist-member spec :local) (plist-get spec :local) t)))))))
   (setq romacs-status-bar--spec-epoch (1+ romacs-status-bar--spec-epoch))
   (force-mode-line-update t))
@@ -155,16 +135,31 @@
       (dolist (d (flymake-diagnostics))
         (let ((lvl (flymake--severity (flymake-diagnostic-type d))))
           (cl-incf (nth (cond ((>= lvl (flymake--severity :error)) 0) ((>= lvl (flymake--severity :warning)) 1) (t 2)) c))))
-      (concat "  " (mapconcat (lambda (e) (concat (romacs-status-bar--glyph (nth 0 e) (nth 1 e))
-                                                  (propertize (number-to-string (nth 2 e)) 'face (nth 1 e))))
+      (concat "  " (mapconcat (lambda (e) (concat (romacs-status-bar--glyph (nth 0 e) (nth 1 e)) (propertize (number-to-string (nth 2 e)) 'face (nth 1 e))))
                               (cl-mapcar #'list '(error warning note) '(romacs-mode-line-error romacs-mode-line-warning romacs-mode-line-info) c) "")))))
 
+(defun romacs-status-bar--around-flymake (fn &rest args)
+  "Run Flymake FN with ARGS and refresh segments for all affected buffers."
+  (let* ((st (or (plist-get (cdr args) :state) (and (= (length args) 1) (car args))))
+         (bufs (lambda ()
+                 (let ((out (list (current-buffer))))
+                   (when st (maphash (lambda (f ds)
+                                       (when-let* ((b (or (and (stringp f) (find-buffer-visiting f))
+                                                          (cl-some (lambda (d) (and (flymake--diag-overlay d) (overlay-buffer (flymake--diag-overlay d)))) ds))))
+                                         (when (buffer-live-p b) (cl-pushnew b out :test #'eq))))
+                                     (flymake--state-foreign-diags st)))
+                   out)))
+         (before (funcall bufs)))
+    (unwind-protect (apply fn args)
+      (dolist (b (cl-union before (funcall bufs) :test #'eq))
+        (when (buffer-live-p b) (with-current-buffer b (romacs-status-bar--fire 'flymake-mode-hook)))))))
+
 (with-eval-after-load 'flymake
-  (advice-add 'flymake--handle-report :after (lambda (&rest _) (dolist (f (gethash 'flymake-mode-hook romacs-status-bar--hook-map)) (funcall f)))))
+  (advice-add 'flymake--publish-diagnostics :around #'romacs-status-bar--around-flymake)
+  (advice-add 'flymake--clear-state :around #'romacs-status-bar--around-flymake))
 
 (defcustom romacs-status-bar-name-width 48 "Maximum columns for the status bar's buffer name."
   :type 'natnum :set (lambda (s v) (set-default-toplevel-value s v) (force-mode-line-update t)))
-
 (defcustom romacs-status-bar-segments
   '(state position selection
     (search :function romacs-status-bar--search :on (lazy-count-update-hook isearch-mode-end-hook) :priority 90)
@@ -172,17 +167,14 @@
     centre-align buffer right-align global-mode
     (diagnostics :function romacs-status-bar--diagnostics :on (flymake-mode-hook) :priority 70)
     vc major-mode process)
-  "Ordered list of segments shown in Romacs's Rust status bar.
-Elements are built-in symbols (`state', `position', `selection', `buffer',
-`mode-icon', `buffer-name', `narrow', `modified', `vc', `major-mode',
-`process', `minor-modes', `global-mode', `centre-align', `right-align'),
-literal strings, `(NAME :var SYMBOL ...)', or
-`(NAME :function FN :on (VARS-OR-HOOKS) ...)'."
+  "Ordered list of segments shown in Romacs's Rust status bar."
   :type '(repeat sexp)
   :set (lambda (s v) (set-default-toplevel-value s v) (when (fboundp 'romacs-status-bar--sync-segments) (romacs-status-bar--sync-segments))))
 
 (defconst romacs-status-bar--compat-vars '(global-mode-string mode-line-misc-info mode-line-modes mode-line-process minor-mode-alist))
 (defconst romacs-status-bar--icon-vars '(romacs-icons-source romacs-icons-ascii romacs-icons--font))
+(defvar romacs-status-bar--gnu-modes (and (boundp 'mode-line-modes) (remq (assq 'compilation-in-progress mode-line-modes) (copy-sequence mode-line-modes))))
+(defvar romacs-status-bar--gnu-misc (and (default-boundp 'mode-line-misc-info) (default-value 'mode-line-misc-info)))
 (defvar romacs-mode-line-format '((:eval (or (romacs--status-bar-text) ""))) "Marker installed in `mode-line-format' by `romacs-mode-line-mode'.")
 (put 'romacs-mode-line-format 'risky-local-variable t)
 (defvar romacs-mode-line--gnu-default (default-value 'mode-line-format))
@@ -190,16 +182,14 @@ literal strings, `(NAME :var SYMBOL ...)', or
 (define-minor-mode romacs-mode-line-mode
   "Enable Romacs's Rust status bar (`romacs-status-bar-segments')."
   :global t :group 'romacs-mode-line
-  (let ((watch (if romacs-mode-line-mode #'add-variable-watcher #'remove-variable-watcher)))
-    (dolist (v romacs-status-bar--compat-vars) (funcall watch v #'romacs-status-bar--on-var))
-    (dolist (v romacs-status-bar--icon-vars) (funcall watch v #'romacs-status-bar--on-icon-var)))
+  (let ((w (if romacs-mode-line-mode #'add-variable-watcher #'remove-variable-watcher)))
+    (dolist (v romacs-status-bar--compat-vars) (funcall w v #'romacs-status-bar--on-var))
+    (dolist (v romacs-status-bar--icon-vars) (funcall w v #'romacs-status-bar--on-icon-var)))
   (if romacs-mode-line-mode
       (progn (romacs-mode-line-pill-faces) (romacs-status-bar--refresh-icons)
-             (add-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon 90)
-             (romacs-status-bar--sync-segments)
+             (add-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon 90) (romacs-status-bar--sync-segments)
              (when (eq (default-value 'mode-line-format) romacs-mode-line--gnu-default) (setq-default mode-line-format romacs-mode-line-format)))
-    (romacs-status-bar--sync-segments)
-    (remove-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon)
+    (romacs-status-bar--sync-segments) (remove-hook 'after-change-major-mode-hook #'romacs-status-bar--refresh-mode-icon)
     (when (eq (default-value 'mode-line-format) romacs-mode-line-format) (setq-default mode-line-format romacs-mode-line--gnu-default))))
 
 (add-hook 'enable-theme-functions #'romacs-mode-line-pill-faces)
