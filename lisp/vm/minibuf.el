@@ -242,6 +242,8 @@ INHERIT is INHERIT-INPUT-METHOD."
             (old-deactivate-mark deactivate-mark))
         (erase-buffer)
         (setq deactivate-mark old-deactivate-mark))
+      ;; This read is done with its buffer, which the next one reuses.
+      (romacs--release-claim buffer)
       (set-window-buffer mini mini-buffer)
       ;; minibuf.c:1197: leaving the outermost minibuffer resizes the
       ;; mini-window back to its display now, so a prompt the command

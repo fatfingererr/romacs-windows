@@ -1,11 +1,12 @@
 //! Buffer write claims of the turns a host parks (`romacs_core::Claims`,
 //! `Vm::set_host_parking`): a turn's first write of a buffer's text or
-//! point claims it until the turn ends, so a turn parked at a wait keeps
-//! its buffers as it left them. Another turn's write there parks it on the
-//! buffer, queued in the order the turns asked, before anything of the
-//! write has run; the host resumes it when the claim is handed on, and the
-//! write's primitive runs again. A write that cannot park (no host turn, a
-//! nested engine, a continuation) goes through, counted by its site.
+//! point claims it until the turn ends (a minibuffer's, until its read
+//! exits), so a turn parked at a wait keeps its buffers as it left them.
+//! Another turn's write there parks it on the buffer, queued in the order
+//! the turns asked, before anything of the write has run; the host resumes
+//! it when the claim is handed on, and the write's primitive runs again. A
+//! write that cannot park (no host turn, a nested engine, a continuation, a
+//! turn inside a minibuffer) goes through, counted by its site.
 use std::collections::BTreeMap;
 
 use romacs_core::claims::Claims;
@@ -66,7 +67,7 @@ impl Vm {
             claims.parks = false;
             return Ok(());
         }
-        if claims.parks && self.may_park() {
+        if claims.parks && self.may_park() && !self.turn_in_minibuffer() {
             let _ = self.turn_claims.claims.claim(buffer, turn);
             return Err(Fault::Claim(buffer.0));
         }
@@ -143,6 +144,16 @@ impl Vm {
         self.turn_claims.handed.extend(handed.into_iter().map(|(buffer, turn)| (turn, buffer)));
         self.turn_claims.running = None;
         self.turn_claims.granted = None;
+    }
+
+    /// The running turn's claim on the buffer at INDEX ends now, before the
+    /// turn does, handed to the turn queued first for it.
+    pub(crate) fn claims_release_buffer(&mut self, index: usize) {
+        let (Some(turn), Some(buffer)) = (self.turn_claims.running, self.claim_id(index)) else { return };
+        if let Some(next) = self.turn_claims.claims.release_buffer(buffer, turn) {
+            self.turn_claims.handed.push((next, buffer));
+        }
+        if self.turn_claims.granted == Some(buffer) { self.turn_claims.granted = None; }
     }
 
     /// The turn writing the buffer at INDEX, if any.

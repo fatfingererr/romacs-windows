@@ -194,6 +194,19 @@ impl Vm {
         if self.owner_turns.host_parks { *self.owner_turns.blocks.entry(site).or_default() += 1; }
     }
 
+    /// The turns parked now, each with the live buffer whose claim it waits
+    /// for, if that is its wait.
+    pub(crate) fn turn_waits(&self) -> Vec<(u64, Option<Value>)> {
+        let buffers: Vec<Value> = self.buffer_order().into_iter()
+            .filter(|&buffer| self.buffer_state(buffer).is_ok_and(|state| state.live)).collect();
+        self.owner_turns.waiting.iter().map(|(id, turn)| {
+            let buffer = turn.wait_buffer().and_then(|wanted| {
+                buffers.iter().copied().find(|&buffer| self.busy_buffer_id(buffer) == Some(wanted.0))
+            });
+            (id.0, buffer)
+        }).collect()
+    }
+
     /// The fallback blocks so far, by site.
     pub(crate) fn turn_blocks(&self) -> Vec<(&'static str, u64)> {
         self.owner_turns.blocks.iter().map(|(&site, &n)| (site, n)).collect()

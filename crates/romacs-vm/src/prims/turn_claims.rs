@@ -43,3 +43,30 @@ fn turn_claim_throughs(cx) {
     let counts = cx.vm_mut().claim_throughs();
     site_counts(cx, counts)
 }}
+
+// (romacs--release-claim BUFFER): the running turn's claim on BUFFER ends
+// here, handed to the turn queued first for it. A minibuffer's, as its read
+// exits (lisp/vm/minibuf.el): the next read reuses that buffer, and a turn
+// parked after its prompt would otherwise hold every later prompt.
+defsubr! { name = "romacs--release-claim", gnu = "romacs:turns", effect = Global,
+fn release_claim(cx, buffer: Value) {
+    if let Some(index) = buffer.index(0).ok().and_then(|index| index.checked_sub(1)) {
+        cx.vm_mut().claims_release_buffer(index);
+    }
+    Ok(Value::NIL)
+}}
+
+// (romacs-turn-waits): the turns the host has parked, as an alist of
+// (ID . WAIT), WAIT the buffer whose claim the turn waits for, else `poll'.
+defsubr! { name = "romacs-turn-waits", gnu = "romacs:turns", effect = Reads,
+fn turn_waits(cx) {
+    let waits = cx.vm_mut().turn_waits();
+    let mut list = Value::NIL;
+    for (id, buffer) in waits.into_iter().rev() {
+        let id = Value::integer(i64::try_from(id).unwrap_or(i64::MAX)).map_err(crate::prim::Fault::Error)?;
+        let wait = match buffer { Some(buffer) => buffer, None => cx.intern("poll") };
+        let pair = cx.cons(id, wait);
+        list = cx.cons(pair, list);
+    }
+    Ok(list)
+}}

@@ -29,7 +29,7 @@ impl Vm {
     /// # Errors
     /// The form's read, compile or uncaught signal; or ID already waits.
     pub fn run_turn(&mut self, id: TurnId, source: &str) -> Result<Step> {
-        self.between_turns(id)?;
+        self.begin_turn(id)?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
         let outcome = self.run_parkable(source);
@@ -47,7 +47,7 @@ impl Vm {
     /// # Errors
     /// As `run_turn`'s.
     pub fn run_timer_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
-        self.between_turns(id)?;
+        self.begin_turn(id)?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
         let outcome = self.run_parkable("(romacs--timer-run-ripe)");
@@ -70,7 +70,7 @@ impl Vm {
         self.run_pre_redisplay()?;
         self.owner_turns.redisplay_hosted = true;
         if self.window_change_unchanged()? { return Ok(None); }
-        self.between_turns(id)?;
+        self.begin_turn(id)?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
         let outcome = self.run_parkable("(and (fboundp 'romacs--run-window-change-functions)
@@ -100,7 +100,7 @@ impl Vm {
     /// # Errors
     /// As `host_command`'s; or ID already waits.
     pub fn run_command_turn(&mut self, id: TurnId) -> Result<CommandStep> {
-        self.between_turns(id)?;
+        self.begin_turn(id)?;
         let outer = self.mutator.quit.busy_state();
         // As `host_command`'s run, its engine outermost so that it may park.
         self.claims_run(id);
@@ -169,7 +169,7 @@ impl Vm {
     /// Turn ID back in place and run on from its wait with WOKE: the host's
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
-        self.between_turns(id)?;
+        self.begin_turn(id)?;
         let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_buffer();
         match (&woke, buffer) {
             (Woke::Claimed(claimed), Some(buffer)) if *claimed == buffer => {}
@@ -185,6 +185,9 @@ impl Vm {
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
+        // Its window is the one selected now: another turn's selection
+        // since it parked is the user's, not one this turn left.
+        self.mutator.turn_window = self.selected_window_id_peek();
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
         let events = match woke {
@@ -202,7 +205,9 @@ impl Vm {
     }
 
     /// Turn IDs run and resume from the top level only, between turns.
-    fn between_turns(&self, id: TurnId) -> Result<()> {
+    /// Turn ID begins or resumes, between turns: it notes the window
+    /// selected now (`turn_in_minibuffer`).
+    fn begin_turn(&mut self, id: TurnId) -> Result<()> {
         if self.mutator.entries != 0 || !self.mutator.dynamic.is_empty() || !self.mutator.stack.is_empty() {
             return Err("a turn runs between turns".into());
         }
@@ -210,7 +215,19 @@ impl Vm {
             return Err("a parked turn is in place".into());
         }
         let _ = id;
+        self.mutator.turn_window = self.selected_window_id_peek();
         Ok(())
+    }
+
+    /// Whether the running turn is inside a minibuffer: one is active, or
+    /// the selection has left the window the turn began or resumed in. Neither is a
+    /// parked turn's to keep (the frame shows them, and the next turn
+    /// would run in them), so a wait there blocks in place, counted at
+    /// `minibuffer', and a refused claim writes through.
+    pub(crate) fn turn_in_minibuffer(&self) -> bool {
+        let level = self.known_slot_peek(Known::RomacsMinibufLevel).map(|slot| self.var(slot));
+        level.and_then(Value::integer_value).is_some_and(|level| level > 0)
+            || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek())
     }
 
     fn parkable<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {

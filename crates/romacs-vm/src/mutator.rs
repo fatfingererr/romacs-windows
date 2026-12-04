@@ -195,6 +195,10 @@ pub(crate) struct Mutator {
     /// its turn to wait off the native stack (`Vm::may_park`).
     // GC_CLASS(Free)
     pub(crate) parkable: bool,
+    /// The id of the window selected when this turn began or last resumed,
+    /// if any was (`Vm::turn_in_minibuffer`).
+    // GC_CLASS(Free)
+    pub(crate) turn_window: Option<u64>,
     /// A native call's writes its watchers will hear (`watchers.rs`), each with
     /// the buffer current then, until the engine that called it completes it.
     /// Never traced: no collection runs while it holds any (`may_collect`).
@@ -286,6 +290,7 @@ impl Mutator {
             quit_unwinding: Default::default(),
             rooted_write: Default::default(),
             parkable: false,
+            turn_window: None,
             deferred_writes: Default::default(),
             step_bound: 0,
             unwinding: Default::default(),

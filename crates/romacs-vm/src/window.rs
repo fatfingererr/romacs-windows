@@ -254,6 +254,11 @@ impl Vm {
         Ok(false)
     }
 
+    /// The selected window's id, read without interning; None before the
+    /// windows exist.
+    pub(crate) fn selected_window_id_peek(&self) -> Option<u64> {
+        self.window(self.window_root_peek(SELECTED)).ok().map(|w| w.id)
+    }
     /// The buffer the minibuffer window shows (every frame shares it).
     pub(crate) fn minibuffer_window_buffer(&self) -> Option<Value> {
         self.window(self.window_root_peek(MINI)).ok().map(|w| w.buffer)

@@ -4452,9 +4452,10 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
 /// its continuation runs on what woke it.
 #[cold]
 #[inline(never)]
-fn park_or_block(e: Eng<'_, '_>) -> Value {
+fn park_or_block(mut e: Eng<'_, '_>) -> Value {
     if e.vm.may_park() {
-        return Value::UNBOUND;
+        if !e.vm.turn_in_minibuffer() { return Value::UNBOUND; }
+        e.park = e.park.take().map(|wait| wait.at("minibuffer"));
     }
     orchestrate(e, (), block_parked, continue_at)
 }

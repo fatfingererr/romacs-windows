@@ -70,14 +70,33 @@ impl Claims {
             if claim.holder != turn {
                 return true;
             }
-            let Some(next) = claim.queued.pop_front() else {
+            let Some(next) = claim.hand_on() else {
                 return false;
             };
-            claim.holder = next;
             handed.push((buffer, next));
             true
         });
         handed
+    }
+
+    /// Release BUFFER alone when TURN holds it, before the turn ends: the
+    /// turn it is handed to, if one was queued.
+    pub fn release_buffer(&mut self, buffer: BufferId, turn: TurnId) -> Option<TurnId> {
+        let claim = self.held.get_mut(&buffer).filter(|claim| claim.holder == turn)?;
+        let next = claim.hand_on();
+        if next.is_none() {
+            self.held.remove(&buffer);
+        }
+        next
+    }
+}
+
+impl Claim {
+    /// The first queued turn made the holder, if any.
+    fn hand_on(&mut self) -> Option<TurnId> {
+        let next = self.queued.pop_front()?;
+        self.holder = next;
+        Some(next)
     }
 }
 
@@ -102,6 +121,18 @@ mod tests {
         assert_eq!(claims.release(TurnId(3)), [(A, TurnId(2))]);
         assert_eq!(claims.release(TurnId(2)), []);
         assert_eq!((claims.holder(A), claims.holder(B)), (None, None));
+    }
+
+    #[test]
+    fn one_buffer_released_early_goes_on_and_the_rest_stay() {
+        let mut claims = Claims::default();
+        assert_eq!(claims.claim(A, TurnId(1)), Ok(()));
+        assert_eq!(claims.claim(B, TurnId(1)), Ok(()));
+        assert!(claims.claim(A, TurnId(2)).is_err());
+        assert_eq!(claims.release_buffer(A, TurnId(2)), None, "only the holder releases");
+        assert_eq!(claims.release_buffer(A, TurnId(1)), Some(TurnId(2)));
+        assert_eq!(claims.release_buffer(B, TurnId(1)), None);
+        assert_eq!((claims.holder(A), claims.holder(B)), (Some(TurnId(2)), None));
     }
 
     #[test]

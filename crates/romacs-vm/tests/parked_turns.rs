@@ -307,6 +307,105 @@ fn keys_in_a_waiting_command_s_buffer_wait_for_its_claim_in_order() {
     assert_eq!(text(&mut vm, "(romacs-turn-claim-throughs)"), "nil", "every write waited");
 }
 
+/// KEYS as the characters a host reads.
+fn typed(keys: &str) -> Vec<romacs_vm::CommandEvent> {
+    keys.bytes().map(|b| romacs_vm::CommandEvent::Character(i64::from(b))).collect()
+}
+
+/// Run the queued EVENTS as turn ID: whether it ended (else it parked).
+fn events_turn(vm: &mut Vm, keys: &Keys, id: u64, events: Vec<romacs_vm::CommandEvent>) -> bool {
+    for event in events { keys.press(event); }
+    matches!(vm.run_command_turn(TurnId(id)).unwrap(), romacs_vm::CommandStep::Ended(_))
+}
+
+/// In A (left as `waiting_in_a' leaves it, its wait over): M-! RET of a
+/// child's wait parks after its read exited, the caller's window selected
+/// again and the minibuffer no longer its claim.
+fn shell_command_parked_in_a() -> (Vm, Keys, String) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.01)");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    let window = text(&mut vm, "(selected-window)");
+    let mut m_bang = vec![CommandEvent::Character((1 << 27) | i64::from(b'!'))];
+    m_bang.extend(typed("sleep 2\r"));
+    assert!(!events_turn(&mut vm, &keys, 10, m_bang), "the shell command parks at its child's wait");
+    (vm, keys, window)
+}
+
+/// M-! parks after its prompt as the user left the frame: the caller's
+/// window selected, no minibuffer active, and the minibuffer buffer its read
+/// used not held (a write there goes through uncounted).
+#[test]
+fn a_shell_command_parks_after_its_read_with_the_caller_s_window_selected() {
+    let (mut vm, _keys, window) = shell_command_parked_in_a();
+    assert_eq!(text(&mut vm, "(list (selected-window) (minibuffer-depth) (buffer-name))"), format!("({window} 0 \"t-A\")"));
+    text(&mut vm, "(with-current-buffer \" *Minibuf-1*\" (insert \"q\"))");
+    assert_eq!(text(&mut vm, "(romacs-turn-claim-throughs)"), "nil", "the minibuffer is free again");
+}
+
+/// Prompts beside a parked shell command run to their end: M-: and C-x b
+/// read in the minibuffer its read left, and the frame keeps the window
+/// selected that the user sees.
+#[test]
+fn prompts_beside_a_parked_shell_command_run_and_leave_the_window_selected() {
+    use romacs_vm::CommandEvent;
+    let (mut vm, keys, window) = shell_command_parked_in_a();
+    let mut m_colon = vec![CommandEvent::Character((1 << 27) | i64::from(b':'))];
+    m_colon.extend(typed("(setq t-other 'evaluated)\r"));
+    assert!(events_turn(&mut vm, &keys, 11, m_colon), "M-: ends");
+    let mut c_x_b = vec![CommandEvent::Character(24)];
+    c_x_b.extend(typed("bt-B\r"));
+    assert!(events_turn(&mut vm, &keys, 12, c_x_b), "C-x b ends");
+    assert_eq!(text(&mut vm, "(list t-other (buffer-name) (minibuffer-depth) (selected-window))"),
+        format!("(evaluated \"t-B\" 0 {window})"));
+    assert_eq!(text(&mut vm, "(assq 'minibuffer (romacs-turn-blocks))"), "nil", "nothing waited in a minibuffer");
+}
+
+/// A wait inside an active minibuffer does not park its turn: it blocks in
+/// place, counted at `minibuffer', and the prompt still reads its answer.
+#[test]
+fn a_wait_inside_an_active_minibuffer_blocks_in_place() {
+    use romacs_vm::CommandEvent;
+    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.01)");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), romacs_vm::CommandStep::Ended(_)));
+    let window = text(&mut vm, "(selected-window)");
+    text(&mut vm, "(add-hook 'minibuffer-setup-hook (lambda () (sleep-for 0.05)))");
+    let mut m_colon = vec![CommandEvent::Character((1 << 27) | i64::from(b':'))];
+    m_colon.extend(typed("(setq t-other 'read)\r"));
+    assert!(events_turn(&mut vm, &keys, 2, m_colon), "the prompt's turn ends without parking");
+    assert_eq!(text(&mut vm, "(list t-other (selected-window) (assq 'minibuffer (romacs-turn-blocks)))"),
+        format!("(read {window} (minibuffer . 1))"));
+}
+
+/// The selection another turn makes while one is parked is the user's: the
+/// parked turn resumes under it and parks again at its next wait.
+#[test]
+fn a_turn_resumed_under_another_turn_s_selection_parks_again() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.05) (sleep-for 0.05)");
+    text(&mut vm, "(progn (split-window) (global-set-key [f10] 'other-window))");
+    assert!(events_turn(&mut vm, &keys, 2, vec![CommandEvent::Named("f10".into())]), "C-x o's turn ends");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Waiting(Wait::Poll { .. })),
+        "the second sleep parks");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(assq 'minibuffer (romacs-turn-blocks))"), "nil");
+}
+
+/// A work buffer a parked turn handed back to the pool is the next user's:
+/// another turn's `with-work-buffer' runs at once.
+#[test]
+fn a_work_buffer_a_parked_turn_released_is_free() {
+    use romacs_vm::CommandEvent;
+    let (mut vm, keys, _) = waiting_in_a("(require 'subr-x) (with-work-buffer (insert \"x\")) (sleep-for 0.3)");
+    text(&mut vm, "(global-set-key [f9] (lambda () (interactive) (with-work-buffer (insert \"y\")) (setq t-other 'worked)))");
+    assert!(events_turn(&mut vm, &keys, 2, vec![CommandEvent::Named("f9".into())]), "the second user does not wait");
+    assert_eq!(text(&mut vm, "t-other"), "worked");
+}
+
 /// C-g in the buffer quits the command holding it, not the keys queued
 /// behind it, which then run (GNU's `cmd_error' keeps type-ahead); a
 /// queued key quit leaves the queue.
