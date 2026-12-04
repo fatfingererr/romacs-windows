@@ -92,26 +92,209 @@ fn log_line_uuid(line: &[u8]) -> Option<String> {
     doc.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned)
 }
 
-pub struct RingStore {
+/// Tracks host lifecycle state and writes atomic `status.json` for every
+/// harness host (Claude, Codex, agy), with or without `--ring`.
+pub struct StatusTracker {
     dir: PathBuf,
-    log_path: Option<PathBuf>,
     harness: String,
     host_run: String,
-    verified_log_offset: u64,
-    seen_uuids: HashMap<String, u64>,
     state: HostState,
     seq: u64,
     seq_reserved: u64,
     last_turn_seq: Option<u64>,
     done_seq: u64,
+    in_turn: bool,
+    asks: Vec<String>,
     failed: Option<String>,
     exit_code: Option<i32>,
+    model: Option<String>,
+}
+
+impl StatusTracker {
+    pub fn open(dir: &Path, base_seq: u64, harness: String, host_run: String) -> Result<Self, String> {
+        let tracker = Self {
+            dir: dir.to_path_buf(),
+            harness,
+            host_run,
+            state: HostState::Starting,
+            seq: base_seq,
+            seq_reserved: base_seq.saturating_add(SEQ_RESERVE),
+            last_turn_seq: None,
+            done_seq: 0,
+            in_turn: false,
+            asks: Vec::new(),
+            failed: None,
+            exit_code: None,
+            model: None,
+        };
+        tracker.write_status(0)?;
+        Ok(tracker)
+    }
+
+    pub fn keep(&mut self, records: &[RingRecord<'_>]) -> Result<(), String> {
+        let mut dirty = false;
+        for rec in records {
+            self.seq = self.seq.max(rec.seq);
+            dirty |= self.apply(rec);
+        }
+        if self.seq >= self.seq_reserved {
+            self.seq_reserved = self.seq.saturating_add(SEQ_RESERVE);
+            dirty = true;
+        }
+        if dirty {
+            self.write_status(0)?;
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, rec: &RingRecord<'_>) -> bool {
+        match rec.kind {
+            "in" => parse_field(rec.text, "in").is_some_and(|p| self.apply_in(rec.seq, &p)),
+            "out" if out_needs_parse(rec.text, !self.in_turn) => {
+                parse_field(rec.text, "out").is_some_and(|p| self.apply_out(rec.seq, &p))
+            }
+            "exit" => self.apply_exit(rec),
+            _ => false,
+        }
+    }
+
+    fn apply_in(&mut self, seq: u64, payload: &Json) -> bool {
+        let mut dirty = false;
+        if let Some(id) = answer_id(payload) {
+            dirty |= self.resolve_ask(&id);
+        }
+        if !self.in_turn && is_input_turn_start(payload) {
+            self.begin_turn(seq);
+            dirty = true;
+        }
+        dirty
+    }
+
+    fn apply_out(&mut self, seq: u64, payload: &Json) -> bool {
+        let mut dirty = false;
+        let kind = payload.get("type").and_then(Json::as_str);
+        let method = payload.get("method").and_then(Json::as_str);
+        if is_turn_end(kind, method, payload, self.in_turn) {
+            self.finish_turn(seq, payload);
+            return true;
+        }
+        if method == Some("turn/started") && !self.in_turn {
+            self.begin_turn(seq);
+            dirty = true;
+        }
+        if let Some(id) = resolved_ask_id(method, payload) {
+            dirty |= self.resolve_ask(&id);
+        }
+        if let Some(id) = ask_id(kind, payload) {
+            self.record_ask(id);
+            dirty = true;
+        }
+        if is_handshake_out(kind, method, payload, !self.in_turn) {
+            if let Some(m) = handshake_model(payload) {
+                self.model = Some(m);
+            }
+            if self.state == HostState::Starting {
+                self.state = HostState::Idle;
+                dirty = true;
+            }
+        } else if !self.in_turn
+            && is_handshake_error(payload)
+            && let Some(msg) = payload.get("error").and_then(rpc_error_message)
+        {
+            self.failed = Some(msg);
+            dirty = true;
+        }
+        dirty
+    }
+
+    fn apply_exit(&mut self, rec: &RingRecord<'_>) -> bool {
+        let code = parse_field(rec.text, "exit")
+            .and_then(|v| v.as_i64())
+            .and_then(|c| i32::try_from(c).ok());
+        self.exit_code = code;
+        self.state = HostState::Exited;
+        self.in_turn = false;
+        self.asks.clear();
+        if let Some(c) = code
+            && c != 0
+            && self.failed.is_none()
+        {
+            self.failed = Some(format!("exited {c}"));
+        }
+        true
+    }
+
+    fn begin_turn(&mut self, seq: u64) {
+        self.last_turn_seq = Some(seq);
+        self.in_turn = true;
+        self.failed = None;
+        self.state = if self.asks.is_empty() { HostState::Running } else { HostState::Ask };
+    }
+
+    fn finish_turn(&mut self, seq: u64, payload: &Json) {
+        self.done_seq = seq;
+        if let Some(reason) = result_error(payload) {
+            self.failed = Some(reason);
+        }
+        self.in_turn = false;
+        self.state = if self.asks.is_empty() { HostState::Idle } else { HostState::Ask };
+    }
+
+    fn record_ask(&mut self, id: String) {
+        self.asks.retain(|existing| existing != &id);
+        self.asks.push(id);
+        self.state = HostState::Ask;
+    }
+
+    fn resolve_ask(&mut self, id: &str) -> bool {
+        let before = self.asks.len();
+        self.asks.retain(|existing| existing != id);
+        if self.asks.len() == before {
+            return false;
+        }
+        if self.asks.is_empty() && self.state == HostState::Ask {
+            self.state = if self.in_turn { HostState::Running } else { HostState::Idle };
+        }
+        true
+    }
+
+    fn write_status(&self, asks_bytes: usize) -> Result<(), String> {
+        let mut status = json!({
+            "harness": self.harness,
+            "hostRun": self.host_run,
+            "state": self.state.as_str(),
+            "seq": self.seq,
+            "seqReserved": self.seq_reserved,
+            "turnSeq": self.last_turn_seq,
+            "doneSeq": self.done_seq,
+            "attention": self.asks.len(),
+            "asksBytes": asks_bytes,
+            "failed": self.failed,
+            "exitCode": self.exit_code,
+            "updated": now_secs(),
+        });
+        if let Some(model) = &self.model {
+            status["model"] = json!(model);
+        }
+        let path = self.dir.join("status.json");
+        let tmp = self.dir.join("status.tmp");
+        std::fs::write(&tmp, status.to_string())
+            .and_then(|()| std::fs::rename(&tmp, &path))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+pub struct RingStore {
+    status: StatusTracker,
+    log_path: Option<PathBuf>,
+    verified_log_offset: u64,
+    seen_uuids: HashMap<String, u64>,
     handshake: Vec<RingEntry>,
     turns: VecDeque<RingTurn>,
     asks: Vec<(String, RingEntry)>,
 }
 
-/// Pure view of a record passed into `RingStore::keep`.
+/// Pure view of a record passed into `RingStore::keep` or `StatusTracker::keep`.
 pub struct RingRecord<'a> {
     pub seq: u64,
     pub kind: &'a str,
@@ -128,44 +311,34 @@ impl RingStore {
     ) -> Result<Self, String> {
         let base = initial_seq(dir, seq_floor);
         let verified_log_offset = log_size(log_path.as_deref());
-        let store = Self {
-            dir: dir.to_path_buf(),
+        let status = StatusTracker::open(dir, base, harness, host_run)?;
+        Ok(Self {
+            status,
             log_path,
-            harness,
-            host_run,
             verified_log_offset,
             seen_uuids: HashMap::new(),
-            state: HostState::Starting,
-            seq: base,
-            seq_reserved: base.saturating_add(SEQ_RESERVE),
-            last_turn_seq: None,
-            done_seq: 0,
-            failed: None,
-            exit_code: None,
             handshake: Vec::new(),
             turns: VecDeque::new(),
             asks: Vec::new(),
-        };
-        store.write_status()?;
-        Ok(store)
+        })
     }
 
     pub const fn last_numbered(&self) -> u64 {
-        self.seq
+        self.status.seq
     }
 
     pub fn keep(&mut self, records: &[RingRecord<'_>]) -> Result<(), String> {
         let mut dirty = false;
         for rec in records {
-            self.seq = self.seq.max(rec.seq);
+            self.status.seq = self.status.seq.max(rec.seq);
             dirty |= self.apply(rec);
         }
-        if self.seq >= self.seq_reserved {
-            self.seq_reserved = self.seq.saturating_add(SEQ_RESERVE);
+        if self.status.seq >= self.status.seq_reserved {
+            self.status.seq_reserved = self.status.seq.saturating_add(SEQ_RESERVE);
             dirty = true;
         }
         if dirty {
-            self.write_status()?;
+            self.status.write_status(self.asks_bytes())?;
         }
         Ok(())
     }
@@ -186,10 +359,10 @@ impl RingStore {
         let mut ack = json!({
             "attached": id,
             "ring": true,
-            "state": self.state.as_str(),
-            "seq": self.seq,
+            "state": self.status.state.as_str(),
+            "seq": self.status.seq,
             "turnSeq": self.active_turn_seq(),
-            "doneSeq": self.done_seq,
+            "doneSeq": self.status.done_seq,
         });
         if !harness {
             ack["notesOnly"] = json!(true);
@@ -217,13 +390,13 @@ impl RingStore {
         }
         let meta = json!({
             "ring": true,
-            "state": self.state.as_str(),
-            "seq": self.seq,
+            "state": self.status.state.as_str(),
+            "seq": self.status.seq,
             "turnSeq": self.active_turn_seq(),
             "logEnd": log_end,
             "logPath": self.log_path.as_deref().and_then(Path::to_str),
             "boundaryUuid": boundary_uuid,
-            "doneSeq": self.done_seq,
+            "doneSeq": self.status.done_seq,
         });
         (merged.into_values().collect(), meta)
     }
@@ -364,14 +537,20 @@ impl RingStore {
             self.begin_turn(rec.seq, None);
             dirty = true;
         }
+        if let Some(id) = resolved_ask_id(method, payload) {
+            dirty |= self.resolve_ask(&id);
+        }
         if let Some(id) = ask_id(kind, payload) {
             self.record_ask(id, rec);
             dirty = true;
         }
         if is_handshake_out(kind, method, payload, self.active_turn().is_none()) {
             self.push_handshake(rec);
-            if self.state == HostState::Starting {
-                self.state = HostState::Idle;
+            if let Some(m) = handshake_model(payload) {
+                self.status.model = Some(m);
+            }
+            if self.status.state == HostState::Starting {
+                self.status.state = HostState::Idle;
                 dirty = true;
             }
             return dirty;
@@ -392,44 +571,27 @@ impl RingStore {
     }
 
     fn apply_exit(&mut self, rec: &RingRecord<'_>) -> bool {
-        let code = parse_field(rec.text, "exit")
-            .and_then(|v| v.as_i64())
-            .and_then(|c| i32::try_from(c).ok());
-        self.exit_code = code;
-        self.state = HostState::Exited;
         self.turns.clear();
         self.seen_uuids.clear();
         self.asks.clear();
-        if let Some(c) = code
-            && c != 0
-            && self.failed.is_none()
-        {
-            self.failed = Some(format!("exited {c}"));
-        }
-        true
+        self.status.apply_exit(rec)
     }
 
     fn begin_turn(&mut self, seq: u64, start_uuid: Option<String>) {
-        self.last_turn_seq = Some(seq);
         self.turns.push_back(RingTurn::new(start_uuid));
         self.sync_log_evidence();
         self.prune_evidenced_turns();
-        self.failed = None;
-        self.state = if self.asks.is_empty() { HostState::Running } else { HostState::Ask };
+        self.status.begin_turn(seq);
     }
 
     fn finish_turn(&mut self, rec: &RingRecord<'_>, payload: &Json) {
-        self.done_seq = rec.seq;
-        if let Some(reason) = result_error(payload) {
-            self.failed = Some(reason);
-        }
         self.push_turn(rec);
         if let Some(active) = self.active_turn_mut() {
             active.finished = true;
         }
         self.sync_log_evidence();
         self.prune_evidenced_turns();
-        self.state = if self.asks.is_empty() { HostState::Idle } else { HostState::Ask };
+        self.status.finish_turn(rec.seq, payload);
     }
 
     fn push_handshake(&mut self, rec: &RingRecord<'_>) {
@@ -509,46 +671,19 @@ impl RingStore {
 
     fn record_ask(&mut self, id: String, rec: &RingRecord<'_>) {
         self.asks.retain(|(existing, _)| existing != &id);
-        self.asks.push((id, RingEntry { seq: rec.seq, text: rec.text.to_owned() }));
-        self.state = HostState::Ask;
+        self.asks.push((id.clone(), RingEntry { seq: rec.seq, text: rec.text.to_owned() }));
+        self.status.record_ask(id);
     }
 
     fn resolve_ask(&mut self, id: &str) -> bool {
         let before = self.asks.len();
         self.asks.retain(|(existing, _)| existing != id);
-        if self.asks.len() == before {
-            return false;
-        }
-        if self.asks.is_empty() && self.state == HostState::Ask {
-            self.state = if self.active_turn().is_some() { HostState::Running } else { HostState::Idle };
-        }
-        true
+        let status_changed = self.status.resolve_ask(id);
+        self.asks.len() != before || status_changed
     }
 
     fn asks_bytes(&self) -> usize {
         self.asks.iter().map(|(_, entry)| entry.text.len()).sum()
-    }
-
-    fn write_status(&self) -> Result<(), String> {
-        let status = json!({
-            "harness": self.harness,
-            "hostRun": self.host_run,
-            "state": self.state.as_str(),
-            "seq": self.seq,
-            "seqReserved": self.seq_reserved,
-            "turnSeq": self.last_turn_seq,
-            "doneSeq": self.done_seq,
-            "attention": self.asks.len(),
-            "asksBytes": self.asks_bytes(),
-            "failed": self.failed,
-            "exitCode": self.exit_code,
-            "updated": now_secs(),
-        });
-        let path = self.dir.join("status.json");
-        let tmp = self.dir.join("status.tmp");
-        std::fs::write(&tmp, status.to_string())
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -600,12 +735,16 @@ fn out_needs_parse(text: &str, idle: bool) -> bool {
         return true;
     }
     text.contains("\"result\"")
+        || text.contains("\"error\"")
         || text.contains("\"control_request\"")
-        || text.contains("\"requestApproval\"")
-        || text.contains("\"requestUserInput\"")
-        || text.contains("\"request_permission\"")
+        || text.contains("requestApproval\"")
+        || text.contains("requestUserInput\"")
+        || text.contains("request_permission\"")
+        || text.contains("\"serverRequest/resolved\"")
         || text.contains("\"turn/completed\"")
         || text.contains("\"turn/started\"")
+        || text.contains("\"turn.completed\"")
+        || text.contains("\"turn.failed\"")
         || text.contains("\"stopReason\"")
         || text.contains("\"system\"")
         || text.contains("\"assistant\"")
@@ -616,26 +755,63 @@ fn out_needs_parse(text: &str, idle: bool) -> bool {
 fn is_input_turn_start(payload: &Json) -> bool {
     let kind = payload.get("type").and_then(Json::as_str);
     let method = payload.get("method").and_then(Json::as_str);
-    kind == Some("user") || method == Some("session/prompt") || payload.get("prompt").is_some()
+    kind == Some("user")
+        || matches!(method, Some("turn/start" | "session/prompt"))
+        || payload.get("prompt").is_some()
+}
+
+fn rpc_id_prefix(payload: &Json, prefix: &str) -> bool {
+    payload.get("id").and_then(Json::as_str).is_some_and(|s| s.starts_with(prefix))
 }
 
 fn is_turn_end(kind: Option<&str>, method: Option<&str>, payload: &Json, in_turn: bool) -> bool {
     kind == Some("result")
+        || matches!(kind, Some("turn.completed" | "turn.failed"))
         || method == Some("turn/completed")
-        || (in_turn && payload.get("result").and_then(|r| r.get("stopReason")).is_some())
+        || (in_turn && payload.pointer("/result/stopReason").is_some())
+        || (in_turn
+            && payload.get("error").is_some()
+            && (rpc_id_prefix(payload, "turn/start:") || rpc_id_prefix(payload, "session/prompt:")))
 }
 
 fn is_handshake_out(kind: Option<&str>, method: Option<&str>, payload: &Json, idle: bool) -> bool {
     if kind == Some("system") && payload.get("subtype").and_then(Json::as_str) == Some("init") {
         return true;
     }
-    if kind == Some("control_response") && idle {
+    if matches!(kind, Some("control_response" | "thread.started")) && idle {
         return true;
     }
-    if idle && payload.get("id").is_some() && payload.get("result").is_some() && method.is_none() {
+    if idle
+        && method.is_none()
+        && payload.get("result").is_some()
+        && let Some(id) = payload.get("id")
+        && !id.as_str().is_some_and(|s| s.starts_with("initialize:"))
+    {
         return true;
     }
     false
+}
+
+fn is_handshake_error(payload: &Json) -> bool {
+    payload.get("error").is_some()
+        && ["initialize:", "thread/start:", "thread/resume:", "thread/fork:", "session/new:", "session/resume:"]
+            .iter()
+            .any(|p| rpc_id_prefix(payload, p))
+}
+
+fn handshake_model(payload: &Json) -> Option<String> {
+    payload
+        .get("model")
+        .or_else(|| payload.pointer("/result/model"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn resolved_ask_id(method: Option<&str>, payload: &Json) -> Option<String> {
+    (method == Some("serverRequest/resolved"))
+        .then(|| payload.pointer("/params/requestId").and_then(json_id_str))
+        .flatten()
 }
 
 fn ask_id(kind: Option<&str>, payload: &Json) -> Option<String> {
@@ -670,20 +846,46 @@ fn json_id_str(val: &Json) -> Option<String> {
     }
 }
 
+fn rpc_error_message(val: &Json) -> Option<String> {
+    if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
+        return Some(s.to_owned());
+    }
+    val.get("message").and_then(Json::as_str).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
+}
+
 fn result_error(payload: &Json) -> Option<String> {
-    if payload.get("is_error").and_then(Json::as_bool) != Some(true) {
-        return None;
-    }
-    if let Some(arr) = payload.get("errors").and_then(Json::as_array) {
-        let joined: Vec<String> = arr
-            .iter()
-            .map(|v| v.as_str().map_or_else(|| v.to_string(), ToOwned::to_owned))
-            .collect();
-        if !joined.is_empty() {
-            return Some(joined.join("; "));
+    if payload.get("is_error").and_then(Json::as_bool) == Some(true) {
+        if let Some(arr) = payload.get("errors").and_then(Json::as_array) {
+            let joined: Vec<String> = arr
+                .iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), ToOwned::to_owned))
+                .collect();
+            if !joined.is_empty() {
+                return Some(joined.join("; "));
+            }
         }
+        return payload
+            .get("result")
+            .and_then(Json::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| Some("error".to_owned()));
     }
-    payload.get("result").and_then(Json::as_str).map(ToOwned::to_owned)
+    if payload.get("method").and_then(Json::as_str) == Some("turn/completed")
+        && let Some(turn) = payload.pointer("/params/turn")
+        && let Some(st) = turn.get("status").and_then(Json::as_str)
+        && st != "completed"
+    {
+        return turn.get("error").and_then(rpc_error_message).or_else(|| Some(st.to_owned()));
+    }
+    if payload.get("type").and_then(Json::as_str) == Some("turn.failed") {
+        return payload.get("error").and_then(rpc_error_message).or_else(|| Some("turn failed".to_owned()));
+    }
+    if let Some(stop) = payload.pointer("/result/stopReason").and_then(Json::as_str)
+        && matches!(stop, "error" | "refused" | "cancelled")
+    {
+        return Some(if stop == "cancelled" { "Interrupted".to_owned() } else { stop.to_owned() });
+    }
+    payload.get("error").and_then(rpc_error_message)
 }
 
 #[cfg(test)]
@@ -731,7 +933,7 @@ mod tests {
 
         keep_one(&mut store, 1, "note", &json!({"type": "run", "harness": "claude"}));
         keep_one(&mut store, 2, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1"}));
-        assert_eq!(store.state, HostState::Idle);
+        assert_eq!(store.status.state, HostState::Idle);
 
         // Turn 1: thinking + text blocks with distinct uuids, plus an ask.
         keep_one(&mut store, 3, "in", &json!({"type": "user", "uuid": "u-1", "message": {"role": "user", "content": "hi"}}));
@@ -744,7 +946,7 @@ mod tests {
         keep_one(&mut store, 6, "in", &json!({"type": "control_response", "response": {"request_id": "r1"}}));
         keep_one(&mut store, 7, "out", &json!({"type": "assistant", "uuid": "a-1-text", "message": {"id": "m1"}}));
         keep_one(&mut store, 8, "out", &json!({"type": "result", "subtype": "success"}));
-        assert_eq!(store.state, HostState::Idle);
+        assert_eq!(store.status.state, HostState::Idle);
         assert_eq!(store.turns.len(), 1);
 
         // Log has not flushed Turn 1 yet: snapshot keeps Turn 1 and bounds log at initial_end.
@@ -896,16 +1098,71 @@ mod tests {
         let dir = temp_dir("multi-harness");
         let mut store = RingStore::open(&dir, None, 0, "claude".into(), "run-1".into()).unwrap();
         keep_one(&mut store, 1, "out", &json!({"method": "turn/started"}));
-        assert_eq!(store.state, HostState::Running);
+        assert_eq!(store.status.state, HostState::Running);
         keep_one(&mut store, 2, "out", &json!({"method": "turn/completed"}));
-        assert_eq!(store.state, HostState::Idle);
-        assert_eq!(store.done_seq, 2);
+        assert_eq!(store.status.state, HostState::Idle);
+        assert_eq!(store.status.done_seq, 2);
 
         keep_one(&mut store, 3, "in", &json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt"}));
-        assert_eq!(store.state, HostState::Running);
+        assert_eq!(store.status.state, HostState::Running);
         keep_one(&mut store, 4, "out", &json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}));
-        assert_eq!(store.state, HostState::Idle);
-        assert_eq!(store.done_seq, 4);
+        assert_eq!(store.status.state, HostState::Idle);
+        assert_eq!(store.status.done_seq, 4);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn keep_status(tracker: &mut StatusTracker, seq: u64, kind: &str, payload: &Json) {
+        let text = json!({"seq": seq, "t": 1.0, kind: payload}).to_string();
+        tracker.keep(&[RingRecord { seq, kind, text: &text }]).unwrap();
+    }
+
+    fn read_status(dir: &Path) -> Json {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("status.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn codex_and_agy_status_tracker_writes_status_json() {
+        let dir = temp_dir("codex-status");
+        let mut codex = StatusTracker::open(&dir, 0, "codex".into(), "run-c".into()).unwrap();
+        assert_eq!(read_status(&dir)["state"], "starting");
+        keep_status(&mut codex, 1, "out", &json!({"id": "initialize:1", "result": {}}));
+        assert_eq!(read_status(&dir)["state"], "starting");
+        keep_status(&mut codex, 2, "out", &json!({"id": "thread/start:2", "result": {"thread": {"id": "t1"}, "model": "gpt-5.4"}}));
+        let st = read_status(&dir);
+        assert_eq!(st["state"], "idle");
+        assert_eq!(st["harness"], "codex");
+        assert_eq!(st["hostRun"], "run-c");
+        assert_eq!(st["model"], "gpt-5.4");
+        keep_status(&mut codex, 3, "in", &json!({"method": "turn/start", "id": "turn/start:3", "params": {"input": []}}));
+        assert_eq!(read_status(&dir)["state"], "running");
+        assert_eq!(read_status(&dir)["turnSeq"], 3);
+        keep_status(&mut codex, 4, "out", &json!({"method": "item/commandExecution/requestApproval", "id": 9, "params": {}}));
+        assert_eq!(read_status(&dir)["state"], "ask");
+        assert_eq!(read_status(&dir)["attention"], 1);
+        keep_status(&mut codex, 5, "out", &json!({"method": "serverRequest/resolved", "params": {"requestId": 9}}));
+        assert_eq!(read_status(&dir)["state"], "running");
+        keep_status(&mut codex, 6, "out", &json!({"method": "turn/completed", "params": {"turn": {"status": "failed", "error": {"message": "boom"}}}}));
+        let st = read_status(&dir);
+        assert_eq!(st["state"], "idle");
+        assert_eq!(st["doneSeq"], 6);
+        assert_eq!(st["failed"], "boom");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let adir = temp_dir("agy-status");
+        let mut agy = StatusTracker::open(&adir, 0, "agy".into(), "run-a".into()).unwrap();
+        keep_status(&mut agy, 1, "out", &json!({"jsonrpc": "2.0", "id": "session/new:2", "result": {"sessionId": "s1"}}));
+        assert_eq!(read_status(&adir)["state"], "idle");
+        keep_status(&mut agy, 2, "in", &json!({"jsonrpc": "2.0", "id": "session/prompt:3", "method": "session/prompt"}));
+        assert_eq!(read_status(&adir)["state"], "running");
+        keep_status(&mut agy, 3, "out", &json!({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission"}));
+        assert_eq!(read_status(&adir)["state"], "ask");
+        keep_status(&mut agy, 4, "in", &json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"optionId": "allow_once"}}}));
+        assert_eq!(read_status(&adir)["state"], "running");
+        keep_status(&mut agy, 5, "out", &json!({"jsonrpc": "2.0", "id": "session/prompt:3", "error": {"message": "limit"}}));
+        let st = read_status(&adir);
+        assert_eq!(st["state"], "idle");
+        assert_eq!(st["doneSeq"], 5);
+        assert_eq!(st["failed"], "limit");
+        std::fs::remove_dir_all(adir).unwrap();
     }
 }
