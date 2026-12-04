@@ -40,11 +40,14 @@
      try { return typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number'; }
      catch (_) { return false; }
    };
-   const inEditable = (el, sel) => {
-     if (el && el.isContentEditable) return true;
-     const node = sel && sel.anchorNode;
+   const nodeEditable = (node) => {
      const elem = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
      return !!(elem && elem.isContentEditable);
+   };
+   const rangeEditable = (sel) => {
+     if (!sel || sel.rangeCount === 0) return false;
+     const r = sel.getRangeAt(0);
+     return nodeEditable(r.startContainer) && nodeEditable(r.endContainer);
    };"
   "Shared DOM helpers for browser selection, cut, and kill-line scripts.")
 
@@ -76,14 +79,8 @@
    "  const sel = window.getSelection();\n"
    "  const text = sel ? sel.toString() : '';\n"
    "  if (!text) return {status: 'empty', text: ''};\n"
-   "  if (inEditable(el, sel)) {\n"
-   "    if (typeof document.execCommand === 'function' && document.execCommand('delete'))\n"
-   "      return {status: 'killed', text};\n"
-   "    if (sel.rangeCount > 0) {\n"
-   "      sel.getRangeAt(0).deleteContents();\n"
-   "      return {status: 'killed', text};\n"
-   "    }\n"
-   "  }\n"
+   "  if (rangeEditable(sel) && typeof document.execCommand === 'function' && document.execCommand('delete'))\n"
+   "    return {status: 'killed', text};\n"
    "  return {status: 'copied', text};\n"
    "})()")
   "JavaScript cutting an editable selection or copying a read-only selection.")
@@ -103,7 +100,9 @@
    "    el.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'deleteContentForward'}));\n"
    "    return {status: 'killed', text};\n"
    "  }\n"
-   "  if (inEditable(el, window.getSelection())) return {status: 'fallback', text: ''};\n"
+   "  const sel = window.getSelection();\n"
+   "  if (sel && sel.rangeCount > 0 ? rangeEditable(sel) : nodeEditable(el))\n"
+   "    return {status: 'fallback', text: ''};\n"
    "  return {status: 'empty', text: ''};\n"
    "})()")
   "JavaScript killing from caret to end of line in an input or textarea.")

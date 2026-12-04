@@ -353,6 +353,10 @@ pub fn prepare_cosmetics(page: u64, host: &str, page_url: &str, inject_live: boo
         if let Some(js) = live_css {
             inject_live_css(page, &host_handle, plan.seq, js);
         }
+    } else if inject_live && !plan.bootstrap && !plan.bootstrap_blank
+        && let Some(clear_js) = cosmetic::build_clear_css_js(&normalized)
+    {
+        inject_live_css(page, &host_handle, plan.seq, clear_js);
     }
     if let Some(scriptlet_js) = plan.scripts.scriptlet_js {
         send_adblock_script(

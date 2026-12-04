@@ -156,7 +156,8 @@
 <input id=txt type=text value='hello world'>
 <input id=pw type=password value='s3cr3t-val'>
 <textarea id=ta>first line\nsecond line</textarea>
-<div id=ce contenteditable=true>alpha beta</div>"
+<div id=ce contenteditable=true>alpha beta</div>
+<div id=mixed contenteditable=true>edit <span id=locked contenteditable=false>locked</span></div>"
     (let ((kill-ring nil)
           (kill-ring-yank-pointer nil)
           (interprogram-paste-function nil)
@@ -207,7 +208,12 @@
         (romacs-browser--eval "(() => { ce.focus(); const r=document.createRange(); r.setStart(ce.firstChild, 2); r.collapse(true); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true; })()")
         (romacs-browser-kill-line)
         (should (romacs-browser-kill-tests--wait-until
-                 (lambda () (equal (romacs-browser--eval "ce.textContent") "al"))))))))
+                 (lambda () (equal (romacs-browser--eval "ce.textContent") "al"))))
+        ;; Cut inside contenteditable=false child preserves DOM.
+        (romacs-browser--eval "(() => { mixed.focus(); const r=document.createRange(); r.selectNodeContents(locked); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return true; })()")
+        (romacs-browser-kill-region)
+        (should (equal (car kill-ring) "locked"))
+        (should (equal (romacs-browser--eval "locked.textContent") "locked"))))))
 
 (provide 'romacs-browser-kill-tests)
 ;;; romacs-browser-kill-tests.el ends here

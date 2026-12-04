@@ -59,20 +59,22 @@ pub struct Page {
     pub blocked_count: Arc<AtomicU64>,
     /// Per-page cosmetic & scriptlet registration state.
     pub cosmetics: PageCosmetics,
-    /// True while the two-step `"about:blank"` bootstrap is active before the
+    /// True while the two-step blank bootstrap is active before the
     /// real target URL begins loading.
     pub bootstrap_blank: bool,
     /// Target URL waiting for bootstrap document-start scripts to be acked.
     pub bootstrap_url: Option<String>,
     /// Number of bootstrap CDP script registrations awaiting their reply.
     pub bootstrap_pending: u32,
+    /// True once `Close` or `Shutdown` asked CEF to close this page.
+    pub closing: bool,
 }
 
 impl Page {
-    /// Whether `url` is the temporary `"about:blank"` bootstrap document.
+    /// Whether `url` is the temporary blank bootstrap document.
     #[must_use]
     pub fn is_bootstrap_blank(&self, url: &str) -> bool {
-        self.bootstrap_blank && url == "about:blank"
+        self.bootstrap_blank && (url.is_empty() || url == "about:blank")
     }
 }
 
@@ -260,6 +262,16 @@ impl Helper {
         self.event(page, PageEvent::LoadFinished, 0);
     }
 
+    /// Mark PAGE as closing and cancel any pending bootstrap navigation so
+    /// teardown callbacks never navigate a closing browser.
+    pub fn begin_close(&mut self, page: u64) {
+        if let Some(entry) = self.pages.get_mut(&page) {
+            entry.closing = true;
+            entry.bootstrap_url = None;
+            entry.bootstrap_pending = 0;
+        }
+    }
+
     /// Record a session `Navigate` request; returns `true` when the page is
     /// still awaiting bootstrap CDP acks so the new URL supersedes the
     /// unstarted initial URL and will be launched once bootstrap finishes.
@@ -281,11 +293,53 @@ impl Helper {
         false
     }
 
+    /// Record a session `Go` request; returns `true` when handled against a
+    /// pending bootstrap (so CEF must not act on the temporary blank page).
+    pub fn go_requested(&mut self, page: u64, go: romacs_browser_proto::Go, load: u32) -> bool {
+        let Some(entry) = self.pages.get_mut(&page) else { return false };
+        if entry.bootstrap_url.is_none() {
+            self.load_requested(page, load, None);
+            return false;
+        }
+        match go {
+            romacs_browser_proto::Go::Reload => {
+                if entry.latest != load {
+                    entry.requested.clear();
+                    entry.latest = load;
+                    entry.failed = None;
+                    entry.requested.push((load, entry.bootstrap_url.clone()));
+                }
+                true
+            }
+            romacs_browser_proto::Go::Stop => {
+                let stopped = entry.requested.last().map_or(entry.latest, |&(serial, _)| serial);
+                entry.bootstrap_url = None;
+                entry.bootstrap_pending = 0;
+                entry.requested.clear();
+                entry.dirty |= std::mem::replace(&mut entry.state.loading, false);
+                self.event_of(
+                    page,
+                    PageEvent::LoadFailed,
+                    i64::from(cef::sys::cef_errorcode_t::ERR_ABORTED as i32),
+                    stopped,
+                );
+                true
+            }
+            romacs_browser_proto::Go::Back | romacs_browser_proto::Go::Forward => {
+                self.load_requested(page, load, None);
+                false
+            }
+        }
+    }
+
     /// The session asked PAGE for a load with serial LOAD, of URL when it
     /// named one; the last failure is behind it. A request that keeps the
     /// serial (a stop) starts none.
     pub fn load_requested(&mut self, page: u64, load: u32, url: Option<&str>) {
         let Some(entry) = self.pages.get_mut(&page).filter(|entry| entry.latest != load) else { return };
+        if url == Some("about:blank") {
+            entry.bootstrap_blank = false;
+        }
         entry.latest = load;
         entry.failed = None;
         entry.requested.push((load, url.map(str::to_owned)));

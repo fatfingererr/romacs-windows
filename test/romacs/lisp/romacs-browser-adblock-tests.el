@@ -426,6 +426,10 @@ Binds `dir', `port', and `log-file' for BODY."
           (unwind-protect
               (progn
                 (should (equal (plist-get st :url) target))
+                (should-not (plist-get st :can-go-back))
+                (let ((hist (romacs-browser-call p "Page.getNavigationHistory" nil 5)))
+                  (should (= (plist-get hist :currentIndex) 0))
+                  (should (= (length (plist-get hist :entries)) 1)))
                 (should-not (romacs-browser-adblock-tests--eval p "Boolean(window.__adLoaded)"))
                 (should (equal (romacs-browser-adblock-tests--eval p "window.__seenMain") "firstload"))
                 (should (equal (romacs-browser-adblock-tests--eval p "getComputedStyle(document.getElementById('ad-box')).display")
@@ -466,7 +470,15 @@ Binds `dir', `port', and `log-file' for BODY."
                      (lambda ()
                        (and (equal (romacs-browser-adblock-tests--eval page "getComputedStyle(document.getElementById('ad-box')).display")
                                    "none")
-                            (= (romacs-browser-adblock-tests--eval page "document.adoptedStyleSheets.length") 1))))))
+                            (= (romacs-browser-adblock-tests--eval page "document.adoptedStyleSheets.length") 1)))))
+            ;; Removing the last cosmetic rule clears the live sheet immediately without reload.
+            (write-region "" nil list-file nil 'silent)
+            (romacs-browser-call page "Romacs.adblock.refresh" '(:wait t) 30)
+            (should (romacs-browser-adblock-tests--wait-until
+                     (lambda ()
+                       (and (equal (romacs-browser-adblock-tests--eval page "getComputedStyle(document.getElementById('ad-box')).display")
+                                   "block")
+                            (= (romacs-browser-adblock-tests--eval page "document.adoptedStyleSheets.length") 0))))))
         (romacs-browser-close-page page)))))
 
 (provide 'romacs-browser-adblock-tests)

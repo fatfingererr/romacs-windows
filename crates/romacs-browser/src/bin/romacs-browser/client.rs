@@ -316,8 +316,17 @@ wrap_dev_tools_message_observer! {
         /// The page's agent is gone (its renderer died, say): no answer
         /// to a call in flight will come.
         fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
-            state::with(|helper| helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page)));
-            crate::requests::launch_bootstrap(self.page);
+            let should_post = state::with(|helper| {
+                helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page));
+                !helper.ending
+                    && helper
+                        .pages
+                        .get(&self.page)
+                        .is_some_and(|e| !e.closing && e.bootstrap_url.is_some())
+            });
+            if should_post == Some(true) {
+                crate::requests::post_launch_bootstrap(self.page);
+            }
         }
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
                                       success: ::std::os::raw::c_int, result: Option<&[u8]>) {

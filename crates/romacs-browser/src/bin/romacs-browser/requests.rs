@@ -59,7 +59,7 @@ wrap_task! {
 }
 
 wrap_task! {
-    struct BootstrapTimeout { page: u64 }
+    struct LaunchBootstrap { page: u64 }
     impl Task {
         fn execute(&self) { launch_bootstrap(self.page); }
     }
@@ -107,8 +107,10 @@ fn perform(request: Request) {
         Request::Open { page, url, viewport, hidden, load } => open(page, &url, viewport, hidden, load),
         Request::Navigate { page, url, load } => navigate(page, &url, load),
         Request::Go { page, go, load } => {
-            state::with(|helper| helper.load_requested(page, load, None));
-            go_to(page, go);
+            let handled = state::with(|helper| helper.go_requested(page, go, load)).unwrap_or(false);
+            if !handled {
+                go_to(page, go);
+            }
         }
         Request::Resize { page, viewport } => resize(page, viewport),
         Request::Focus { page, focused } => {
@@ -118,6 +120,7 @@ fn perform(request: Request) {
         }
         Request::Call { page, request, method, params } => call(page, request, &method, &params),
         Request::Close { page } => {
+            state::with(|helper| helper.begin_close(page));
             if let Some(host) = host(page) {
                 host.close_browser(1);
             }
@@ -177,11 +180,24 @@ pub fn painted(page: u64) {
     }
 }
 
+/// Schedule [`launch_bootstrap`] on CEF's UI thread outside callbacks.
+pub fn post_launch_bootstrap(page: u64) {
+    cef::post_task(ThreadId::UI, Some(&mut LaunchBootstrap::new(page)));
+}
+
 /// Start loading PAGE's bootstrapped target URL once its document-start
 /// scripts have been acknowledged (or the fallback timer fires).
+/// Web URLs replace the temporary `"about:blank"` entry via `location.replace`
+/// so session history contains only the target URL at index 0.
 pub fn launch_bootstrap(page: u64) {
     let target = state::with(|helper| {
+        if helper.ending {
+            return None;
+        }
         let entry = helper.pages.get_mut(&page)?;
+        if entry.closing {
+            return None;
+        }
         entry.bootstrap_pending = 0;
         let url = entry.bootstrap_url.take()?;
         if url == "about:blank" {
@@ -190,9 +206,22 @@ pub fn launch_bootstrap(page: u64) {
         Some((entry.browser.clone()?, url))
     })
     .flatten();
-    if let Some((browser, url)) = target
-        && let Some(frame) = browser.main_frame()
+    let Some((browser, url)) = target else { return };
+    if adblock_cef::is_web_url(&url)
+        && let Ok(url_json) = serde_json::to_string(&url)
+        && let Some(host) = browser.host()
     {
+        let expr = format!("window.location.replace({url_json})");
+        if adblock_cef::send_internal(
+            &host,
+            "Runtime.evaluate",
+            &serde_json::json!({ "expression": expr }),
+            adblock_cef::InternalCall::Ignore(page),
+        ) {
+            return;
+        }
+    }
+    if let Some(frame) = browser.main_frame() {
         frame.load_url(Some(&CefString::from(url.as_str())));
     }
 }
@@ -226,7 +255,7 @@ const NO_WEBSTORE: &str = "if ((location.origin === 'https://chromewebstore.goog
                            Object.defineProperty(chrome, 'webstorePrivate', { value: undefined, writable: false, configurable: false });";
 
 fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
-    let bootstrap = url != "about:blank";
+    let bootstrap = adblock_cef::is_web_url(url);
     let initial_host = host_of_url(url).unwrap_or_default();
     let page_host = Arc::new(ArcSwap::from_pointee(initial_host.clone()));
     let blocked_count = Arc::new(AtomicU64::new(0));
@@ -243,6 +272,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
                 bootstrap_blank: bootstrap,
                 bootstrap_url: bootstrap.then(|| url.to_owned()),
                 bootstrap_pending: 0,
+                closing: false,
             });
         }
         fresh.then(|| (helper.frames.is_some(), helper.blocker.state()))
@@ -301,7 +331,7 @@ fn init_page_scripts(page: u64, url: &str, initial_host: &str, bootstrap: bool, 
         if pending == Some(0) {
             launch_bootstrap(page);
         } else {
-            cef::post_delayed_task(ThreadId::UI, Some(&mut BootstrapTimeout::new(page)), BOOTSTRAP_TIMEOUT_MS);
+            cef::post_delayed_task(ThreadId::UI, Some(&mut LaunchBootstrap::new(page)), BOOTSTRAP_TIMEOUT_MS);
         }
     } else {
         let _ = adblock_cef::send_internal(
@@ -441,6 +471,11 @@ fn call(page: u64, request: u64, method: &str, params: &str) {
 fn end() {
     let browsers: Vec<Option<Browser>> = state::with(|helper| {
         helper.ending = true;
+        for entry in helper.pages.values_mut() {
+            entry.closing = true;
+            entry.bootstrap_url = None;
+            entry.bootstrap_pending = 0;
+        }
         helper.pages.values().map(|entry| entry.browser.clone()).collect()
     }).unwrap_or_default();
     if browsers.is_empty() {

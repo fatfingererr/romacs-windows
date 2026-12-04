@@ -75,6 +75,27 @@ o.observe(document,{{childList:true,subtree:true}});}}}})();"
     ))
 }
 
+/// Build an isolated-world script that clears any previously injected
+/// cosmetic stylesheet on `host` without reloading the document.
+#[must_use]
+pub fn build_clear_css_js(host: &str) -> Option<String> {
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return None;
+    }
+    let host_json = serde_json::to_string(&normalized).ok()?;
+    Some(format!(
+        "(()=>{{if(self!==top)return;\
+const h=location.hostname.toLowerCase().replace(/\\.$/,'');\
+if(h!=={host_json})return;\
+const sheet=globalThis.__romacsAdblockSheet;\
+if(sheet){{try{{sheet.replaceSync('');}}catch(_){{}}\
+document.adoptedStyleSheets=document.adoptedStyleSheets.filter(s=>s!==sheet);}}\
+const s=globalThis.__romacsAdblockStyle;\
+if(s&&s.isConnected)s.remove();}})();"
+    ))
+}
+
 /// Build the main-world scriptlet runner for `host`.
 #[must_use]
 pub fn build_scriptlet_js(host: &str, injected_script: &str) -> Option<String> {
@@ -120,5 +141,9 @@ mod tests {
         assert!(js.contains(r#"if(h!=="example.com")return;"#));
         assert!(js.contains("const scriptletGlobals={};"));
         assert!(js.contains("setConstant"));
+        let clear = build_clear_css_js("EXAMPLE.COM").expect("clear");
+        assert!(clear.contains(r#"if(h!=="example.com")return;"#));
+        assert!(clear.contains("sheet.replaceSync('')"));
+        assert_eq!(build_clear_css_js(""), None);
     }
 }
