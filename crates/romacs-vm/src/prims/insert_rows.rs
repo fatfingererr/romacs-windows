@@ -80,7 +80,7 @@ fn hooked(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
 fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRows) -> Next {
     cx.change_deactivates_mark(saved[OPOINT + 1] != Value::NIL)?;
     let count = fixnum(rows.rows as i64);
-    cx.insert_prepared(&rows.text, rows.layers, saved[BEFORE] != Value::NIL)?;
+    cx.insert_prepared(&rows.text, rows.runs, saved[BEFORE] != Value::NIL)?;
     let overlays = saved[OPOINT + 2];
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(count)); }
     let (buffer, point) = (cx.current_buffer()?, cx.point_char()?);

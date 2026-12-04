@@ -5,8 +5,84 @@
 
 #[cfg(test)]
 use crate::live::Seen;
-use crate::tree::{Item, Summarized, Tree};
+use crate::tree::{Item, MonoidSummary, SubtreeDecision, Summarized, Summary, Tree};
 use std::ops::Range;
+
+/// Direction for range and single-key property searches on [`Runs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Forward,
+    Backward,
+}
+
+/// 64-bit presence mask and fast representation-identity checks for [`Runs`].
+pub trait Masked {
+    fn mask(&self) -> u64 {
+        0
+    }
+
+    /// True only when two values share the exact same underlying representation
+    /// (O(1) pointer check), allowing `map_changed` / `fix_summary` to skip writes.
+    fn same_repr(&self, other: &Self) -> bool
+    where
+        Self: PartialEq,
+    {
+        self == other
+    }
+
+    /// True when two equal values have identical enumeration order (e.g. plist
+    /// key order), allowing right-edge run extension without altering order.
+    fn same_order(&self, other: &Self) -> bool
+    where
+        Self: PartialEq,
+    {
+        self == other
+    }
+}
+
+/// Monoidal seam-difference mask between two values of [`Runs`].
+///
+/// Any key bit where `self` and `other` differ must be set in `diff_mask`.
+pub trait DiffMasked: Masked + Clone {
+    fn diff_mask(&self, other: &Self) -> u64;
+
+    /// Same as `diff_mask`, skipping any bits already set in `already`.
+    #[inline]
+    fn diff_mask_excluding(&self, other: &Self, already: u64) -> u64 {
+        self.diff_mask(other) & !already
+    }
+}
+
+impl Masked for char {}
+
+impl DiffMasked for char {
+    fn diff_mask(&self, other: &Self) -> u64 {
+        u64::from(self != other)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunSummary<V> {
+    pub(crate) len: usize,
+    pub(crate) mask: u64,
+    pub(crate) changed_mask: u64,
+    pub(crate) first: V,
+    pub(crate) last: V,
+}
+
+impl<V> Summary for RunSummary<V> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
+impl<V: DiffMasked + Default> MonoidSummary for RunSummary<V> {
+    #[inline(always)]
+    fn add_len(&mut self, delta: isize) {
+        self.len = self.len.wrapping_add_signed(delta);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Run<V> {
@@ -15,13 +91,64 @@ struct Run<V> {
 }
 
 impl<V> Summarized for Run<V> {
-    type Summary = usize;
-    fn summary(&self) -> usize {
+    type Summary = RunSummary<V>;
+    #[inline(always)]
+    fn item_len(&self) -> usize {
         self.len
     }
 }
 
-impl<V: Clone> Item for Run<V> {
+impl<V: DiffMasked + PartialEq + Default> Item for Run<V> {
+    #[inline]
+    fn summary(&self) -> RunSummary<V> {
+        RunSummary {
+            len: self.len,
+            mask: self.value.mask(),
+            changed_mask: 0,
+            first: self.value.clone(),
+            last: self.value.clone(),
+        }
+    }
+
+    #[inline]
+    fn fix_summary(
+        &self,
+        dst: &mut RunSummary<V>,
+        left: Option<&RunSummary<V>>,
+        right: Option<&RunSummary<V>>,
+    ) {
+        let mut len = self.len;
+        let mut mask = self.value.mask();
+        let mut changed = left.map_or(0, |l| l.changed_mask) | right.map_or(0, |r| r.changed_mask);
+        let first = match left {
+            Some(l) => {
+                len += l.len;
+                mask |= l.mask;
+                changed |= l.last.diff_mask_excluding(&self.value, changed);
+                &l.first
+            }
+            None => &self.value,
+        };
+        let last = match right {
+            Some(r) => {
+                len += r.len;
+                mask |= r.mask;
+                changed |= self.value.diff_mask_excluding(&r.first, changed);
+                &r.last
+            }
+            None => &self.value,
+        };
+        dst.len = len;
+        dst.mask = mask;
+        dst.changed_mask = changed;
+        if !dst.first.same_repr(first) {
+            dst.first = first.clone();
+        }
+        if !dst.last.same_repr(last) {
+            dst.last = last.clone();
+        }
+    }
+
     fn split(&self, at: usize) -> (Self, Self) {
         (
             Run {
@@ -42,7 +169,13 @@ pub struct Runs<V> {
     tree: Tree<Run<V>>,
 }
 
-impl<V: Clone + PartialEq> Runs<V> {
+impl<V> Default for Runs<V> {
+    fn default() -> Self {
+        Self { tree: Tree::default() }
+    }
+}
+
+impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     /// LEN bytes of VALUE (none when LEN is 0).
     pub fn new(len: usize, value: V) -> Self {
         let mut tree = Tree::default();
@@ -52,31 +185,47 @@ impl<V: Clone + PartialEq> Runs<V> {
         Self { tree }
     }
 
-    /// Runs from (length, value) pairs, merging equal neighbours.
+    /// Runs from (length, value) pairs, merging equal neighbours in O(k).
     pub fn from_runs(runs: impl IntoIterator<Item = (usize, V)>) -> Self {
-        let mut out = Self {
-            tree: Tree::default(),
-        };
+        let mut merged: Vec<Run<V>> = Vec::new();
         for (len, value) in runs {
-            out.push(len, value);
+            if len == 0 {
+                continue;
+            }
+            if let Some(last) = merged.last_mut()
+                && last.value == value
+            {
+                last.len += len;
+            } else {
+                merged.push(Run { len, value });
+            }
         }
-        out
+        Self { tree: Tree::from_items(merged) }
     }
 
-    fn push(&mut self, len: usize, value: V) {
-        if len == 0 {
-            return;
-        }
-        let end = self.len();
-        if end > 0 && self.at(end - 1).is_some_and(|(v, _)| *v == value) {
-            self.tree.update_at(end - 1, |r| r.len += len);
-        } else {
-            self.tree.push(Run { len, value });
-        }
+    /// Union of every run's mask in O(1).
+    #[must_use]
+    #[inline]
+    pub fn summary_mask(&self) -> u64 {
+        self.tree.summary_ref().map_or(0, |s| s.mask)
+    }
+
+    /// Union of every internal seam's difference mask in O(1).
+    #[must_use]
+    #[inline]
+    pub fn summary_changed_mask(&self) -> u64 {
+        self.tree.summary_ref().map_or(0, |s| s.changed_mask)
+    }
+
+    /// Borrow the root summary without cloning.
+    #[inline]
+    pub(crate) fn root_summary(&self) -> Option<&RunSummary<V>> {
+        self.tree.summary_ref()
     }
 
     /// The length covered.
     #[must_use]
+    #[inline]
     pub fn len(&self) -> usize {
         self.tree.len()
     }
@@ -99,6 +248,18 @@ impl<V: Clone + PartialEq> Runs<V> {
         self.tree.count()
     }
 
+    /// The value at byte AT, its run, and the next run if any — in one descent.
+    #[must_use]
+    #[inline]
+    pub fn at_with_next(&self, at: usize) -> Option<((&V, Range<usize>), Option<(&V, Range<usize>)>)> {
+        let ((r0, s0), next) = self.tree.seek_pair(at)?;
+        if at >= s0 + r0.len {
+            return None;
+        }
+        let next = next.map(|(r1, s1)| (&r1.value, s1..s1 + r1.len));
+        Some(((&r0.value, s0..s0 + r0.len), next))
+    }
+
     /// The value at byte AT and its run, or None past the end.
     #[must_use]
     pub fn at(&self, at: usize) -> Option<(&V, Range<usize>)> {
@@ -113,12 +274,40 @@ impl<V: Clone + PartialEq> Runs<V> {
             return;
         }
         if at > 0 && self.at(at - 1).is_some_and(|(v, _)| *v == value) {
-            self.tree.update_at(at - 1, |r| r.len += len);
-        } else if self.at(at).is_some_and(|(v, _)| *v == value) {
-            self.tree.update_at(at, |r| r.len += len);
+            self.adjust_len(at - 1, len as isize);
+        } else if self.at(at).is_some_and(|(v, _)| *v == value && v.same_order(&value)) {
+            self.adjust_len(at, len as isize);
         } else {
             self.splice(at..at, Runs::new(len, value));
         }
+    }
+
+    fn adjust_len(&mut self, at: usize, delta: isize) {
+        let apply = |r: &mut Run<V>| r.len = r.len.wrapping_add_signed(delta);
+        if self.tree.path_unique(at) {
+            self.tree.update_len_unique(at, delta, apply);
+        } else {
+            self.tree.update_at(at, apply);
+        }
+    }
+
+    /// Slice RANGE into a new `Runs`. Single-run and short slices build fresh
+    /// nodes (sharing `V` only) so extracting substrings never pins the
+    /// buffer's treap nodes onto COW paths.
+    #[must_use]
+    pub fn slice(&self, range: Range<usize>) -> Self {
+        if range.is_empty() { return Self::default(); }
+        if self.summary_mask() == 0 { return Self::new(range.len(), V::default()); }
+        if let Some((val, run)) = self.at(range.start) && run.end >= range.end {
+            return Self::new(range.len(), val.clone());
+        }
+        if range.len() <= 4096 {
+            return Self::from_runs(self.iter(range).map(|(r, v)| (r.len(), v.clone())));
+        }
+        let mut copy = self.tree.clone();
+        let mut mid = copy.split_off(range.start);
+        let _ = mid.split_off(range.len());
+        Self { tree: mid }
     }
 
     /// Insert RUNS at AT.
@@ -144,33 +333,156 @@ impl<V: Clone + PartialEq> Runs<V> {
     }
 
     /// Map the values over RANGE through F, given each run's range clipped
-    /// to RANGE, merging runs that become equal.
-    pub fn map(&mut self, range: Range<usize>, mut f: impl FnMut(Range<usize>, &V) -> V) {
+    /// to RANGE, merging runs that become equal. Returns whether any run changed.
+    pub fn map_changed(&mut self, range: Range<usize>, mut f: impl FnMut(Range<usize>, &V) -> V) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        if let Some((cur, run)) = self.at(range.start)
+            && run.end >= range.end
+        {
+            let now = f(range.clone(), cur);
+            if now.same_repr(cur) {
+                return false;
+            }
+            let changed = now != *cur;
+            let diff_bits = if changed && range.start > run.start && range.end < run.end {
+                cur.diff_mask(&now)
+            } else {
+                0
+            };
+            return self.edit_single_run(range, run, now, changed, diff_bits);
+        }
         let mut mid = self.tree.split_off(range.start);
         let rest = mid.split_off(range.end - range.start);
         let mut at = range.start;
+        let mut changed = false;
         let mapped = Runs::from_runs(mid.items().map(|run| {
+            let start = at;
             at += run.len;
-            (run.len, f(at - run.len..at, &run.value))
+            let now = f(start..at, &run.value);
+            if now != run.value {
+                changed = true;
+            }
+            (run.len, now)
         }));
         self.join(mapped);
         self.join(Runs { tree: rest });
+        changed
+    }
+
+    /// One bounded single-run edit with shared splice fallback and uniform
+    /// left-precedence plist-order seam rules at both edges (S3B-04 / S3B-06).
+    fn edit_single_run(
+        &mut self,
+        range: Range<usize>,
+        run: Range<usize>,
+        now: V,
+        changed: bool,
+        diff_bits: u64,
+    ) -> bool {
+        let (len, delta) = (range.len(), range.len() as isize);
+        let (at_start, at_end) = (range.start == run.start, range.end == run.end);
+        let left_eq = at_start && run.start > 0 && self.at(run.start - 1).is_some_and(|(v, _)| *v == now);
+        let right = at_end.then(|| self.at(run.end)).flatten().map(|(v, _)| (*v == now, v.same_order(&now)));
+        let (right_eq, right_same_order) = right.unwrap_or((false, false));
+
+        if !left_eq && !right_eq {
+            if at_start && at_end {
+                let mut slot = Some(now);
+                if self.tree.try_update_unique(range.start, |r| slot.take().is_some_and(|v| { r.value = v; true })) {
+                    return changed;
+                }
+                if let Some(val) = slot {
+                    self.splice(range, Runs::new(len, val));
+                }
+                return changed;
+            }
+            if changed && !at_start && !at_end {
+                let add_mask = now.mask();
+                self.tree.insert_interior(range.start, len, Run { len, value: now }, |r| r.len -= len, |s| {
+                    s.mask |= add_mask;
+                    s.changed_mask |= diff_bits;
+                });
+                return true;
+            }
+            if changed && self.tree.path_unique(run.start) {
+                self.tree.update_len_unique(run.start, -delta, |r| r.len -= len);
+                let mut rest = self.tree.split_off(range.start);
+                rest.push_front(Run { len, value: now });
+                self.tree.append(rest);
+                return true;
+            }
+        } else if at_start && !at_end && left_eq
+            && self.tree.path_unique(run.start - 1)
+            && self.tree.path_unique(run.start)
+        {
+            self.tree.update_len_unique(run.start - 1, delta, |r| r.len += len);
+            self.tree.update_len_unique(range.end, -delta, |r| r.len -= len);
+            return changed;
+        } else if !at_start && at_end && right_eq && right_same_order
+            && self.tree.path_unique(run.start)
+            && self.tree.path_unique(run.end)
+        {
+            self.tree.update_len_unique(run.start, -delta, |r| r.len -= len);
+            self.tree.update_len_unique(range.start, delta, |r| r.len += len);
+            return changed;
+        }
+        self.splice(range, Runs::new(len, now));
+        changed
+    }
+
+    /// Directional monoid byte search over RANGE, returning `(edge_byte, node_visits)`.
+    pub(crate) fn find_byte_counted(
+        &self,
+        dir: Dir,
+        range: Range<usize>,
+        classify: impl Fn(&RunSummary<V>) -> SubtreeDecision,
+        item_ok: impl Fn(&V) -> bool,
+    ) -> (Option<usize>, usize) {
+        let (hit, visits) = self.tree.find_in(dir == Dir::Forward, range.start, range.end, classify, |r| item_ok(&r.value));
+        (hit.map(|(b, _)| b), visits)
+    }
+
+    /// The first run overlapping RANGE whose mask intersects MASK and satisfies PRED,
+    /// clipped to RANGE. Skips entire subtrees whose summary mask misses MASK.
+    pub fn find_first_in(
+        &self,
+        range: Range<usize>,
+        mask: u64,
+        pred: impl Fn(&V) -> bool,
+    ) -> Option<(Range<usize>, &V)> {
+        let (hit, _) = self.tree.find_in(
+            true,
+            range.start,
+            range.end,
+            |s| if (s.mask & mask) != 0 { SubtreeDecision::Descend } else { SubtreeDecision::Skip },
+            |r| (r.value.mask() & mask) != 0 && pred(&r.value),
+        );
+        let (run, start) = hit?.1?;
+        Some((start.max(range.start)..(start + run.len).min(range.end), &run.value))
+    }
+
+    /// Map the values over RANGE through F, given each run's range clipped
+    /// to RANGE, merging runs that become equal.
+    pub fn map(&mut self, range: Range<usize>, f: impl FnMut(Range<usize>, &V) -> V) {
+        let _ = self.map_changed(range, f);
     }
 
     /// Append OTHER, merging the runs that meet when they are equal.
     pub fn join(&mut self, mut other: Runs<V>) {
-        let (end, first) = (self.len(), other.at(0).map(|(v, r)| (v.clone(), r.end)));
-        let last = end
-            .checked_sub(1)
-            .and_then(|at| self.at(at))
-            .map(|(v, r)| (v.clone(), r.start));
-        if let (Some((a, start)), Some((b, first_end))) = (last, first)
-            && a == b
-        {
+        let merge_info = self
+            .tree
+            .last()
+            .zip(other.tree.first())
+            .and_then(|((a, a_start), (b, b_len))| {
+                (a.value == b.value).then(|| (a_start, a.len + b_len, b_len, a.value.clone()))
+            });
+        if let Some((start, merged_len, first_end, a)) = merge_info {
             let _ = self.tree.split_off(start);
             let tail = other.tree.split_off(first_end);
             self.tree.push(Run {
-                len: end - start + first_end,
+                len: merged_len,
                 value: a,
             });
             self.tree.append(tail);

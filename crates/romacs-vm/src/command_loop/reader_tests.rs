@@ -225,6 +225,7 @@ fn reading_ordinary_key_preserves_quit_flag() {
 /// `discard-input` drains queued host input in addition to unread events.
 #[test]
 fn discard_input_drains_host_input() {
+    // CELL(Plain): test host-input queue holding CommandEvent, no Lisp values.
     struct Queue(std::sync::Arc<std::sync::Mutex<Vec<crate::CommandEvent>>>);
     impl crate::HostInput for Queue {
         fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }

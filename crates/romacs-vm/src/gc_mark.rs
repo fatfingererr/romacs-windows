@@ -189,7 +189,7 @@ impl<'a> Seen<'a> {
             String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
             HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
-            SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) => Seen::Inert,
+            SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | FileChunks(_) => Seen::Inert,
             Finalizer(function) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.

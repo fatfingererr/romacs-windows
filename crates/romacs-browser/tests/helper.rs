@@ -3,8 +3,9 @@
 //!
 //! What needs a real CEF runs when `/usr/lib/cef/libcef.so` exists and says
 //! `skipped:` otherwise; a framed helper needs a GPU Vulkan samples
-//! DMA-BUFs on as well, and its X11 run an `Xvfb` (`ROMACS_TEST_XVFB` or on
-//! `PATH`). The ABI and loader refusals run everywhere: their libcef is the
+//! DMA-BUFs on as well, and its X11 run the private Xvfb of
+//! `romacs_infra::display` (its tools from `ROMACS_DISPLAY_TOOLS` or `PATH`).
+//! The ABI and loader refusals run everywhere: their libcef is the
 //! build's stub, or none.
 
 #[path = "support/formats.rs"]
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use romacs_browser_proto::stage::{self, Runtime};
 use romacs_browser_proto::{FRAME_CLASS, PageEvent, PageState, Push, Request, Viewport, exit, frame};
+use romacs_infra::display::DisplaySession;
 use romacs_record::{Decoder, Hello};
 
 const CEF: &str = "/usr/lib/cef";
@@ -64,11 +66,11 @@ fn staged(runtime: &Runtime, root: &Path) -> PathBuf {
 
 /// How a test starts the helper: headless by default.
 #[derive(Default)]
-struct Launch {
+struct Launch<'a> {
     /// Framed, with a frame socket the test plays the display on.
     frames: bool,
-    /// An X display to leave it, as an X11 session would.
-    x_display: Option<String>,
+    /// An X server to leave it beside, as an X11 session would.
+    x: Option<&'a DisplaySession>,
 }
 
 /// The helper staged in DIR, run on PROFILE with a control socket, headless,
@@ -88,7 +90,7 @@ fn inheritable_pair() -> (UnixStream, UnixStream, String) {
 }
 
 /// As [`spawn`], as LAUNCH says; and the test's end of the frame socket.
-fn spawn_with(dir: &Path, profile: &Path, launch: &Launch) -> (Child, Session, Option<UnixStream>) {
+fn spawn_with(dir: &Path, profile: &Path, launch: &Launch<'_>) -> (Child, Session, Option<UnixStream>) {
     let guard = SPAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (ours, theirs, fd) = inheritable_pair();
     let mut command = Command::new(dir.join(stage::HELPER));
@@ -96,8 +98,15 @@ fn spawn_with(dir: &Path, profile: &Path, launch: &Launch) -> (Child, Session, O
     for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"] {
         command.env_remove(name);
     }
-    if let Some(display) = &launch.x_display {
-        command.env("DISPLAY", display).env("XDG_SESSION_TYPE", "x11");
+    if let Some(x) = launch.x {
+        for (name, value) in x.env() {
+            if value.is_empty() {
+                command.env_remove(name);
+            } else {
+                command.env(name, value);
+            }
+        }
+        command.env("XDG_SESSION_TYPE", "x11");
     }
     let frames = launch.frames.then(inheritable_pair);
     match &frames {
@@ -430,9 +439,9 @@ fn animation(dir: &Path) -> String {
 
 /// A framed helper staged in DIR, its display told of NODE and FORMATS, and
 /// ready; LAUNCH says which display it is left beside.
-fn framed(dir: &Path, runtime: &Runtime, (node, formats): &(u64, Vec<(u32, u64)>), x_display: Option<String>) -> (Child, Session, Display) {
+fn framed(dir: &Path, runtime: &Runtime, (node, formats): &(u64, Vec<(u32, u64)>), x: Option<&DisplaySession>) -> (Child, Session, Display) {
     let staged = staged(runtime, &dir.join("staged"));
-    let (child, mut session, frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x_display });
+    let (child, mut session, frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x });
     let display = Display::play(frames.expect("a frame socket"));
     session.send(&Request::Display { render_node: *node, formats: formats.clone() });
     session.until("Ready", |push| matches!(push, Push::Ready { .. }));
@@ -490,20 +499,23 @@ fn a_framed_page_paints_at_its_rate_only_while_it_changes_and_shows() {
 #[test]
 fn a_framed_page_paints_beside_an_x_display() {
     let (Some(runtime), Some(gpu)) = (cef(), gpu()) else { return };
-    let Some(mut xvfb) = Xvfb::start() else { return };
     let dir = scratch("framed-x11");
-    let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, Some(xvfb.display.clone()));
+    let x = match romacs_infra::display::start_xvfb(&dir.join("xvfb")) {
+        Ok(x) => x,
+        Err(error) => return drop(writeln!(std::io::stderr(), "skipped: no private Xvfb: {error}")),
+    };
+    let (mut child, mut session, display) = framed(&dir, &runtime, &gpu, Some(&x));
     session.send(&Request::Open { page: 1, url: animation(&dir), viewport: viewport(), hidden: false, load: 1 });
     display.after(0);
     let rate = f64::from(display.over(Duration::from_secs(2))) / 2.0;
-    println!("beside X display {}: {rate:.2} paints/s", xvfb.display);
+    let on = x.env().iter().find(|(name, _)| name == "DISPLAY").map_or("?", |(_, value)| value.as_str());
+    println!("beside X display {on}: {rate:.2} paints/s");
     display.check(&gpu.1);
     session.send(&Request::Shutdown);
     let (code, stderr) = wait(&mut child);
     println!("exit {code:?}: {stderr}");
     assert_eq!(code, Some(0), "{stderr}");
     assert!(rate >= 30.0, "{rate:.2} paints a second");
-    xvfb.stop();
 }
 
 #[test]
@@ -511,48 +523,10 @@ fn a_framed_helper_needs_its_display_first() {
     let Some(runtime) = cef() else { return };
     let dir = scratch("framed-display-first");
     let staged = staged(&runtime, &dir.join("staged"));
-    let (mut child, mut session, _frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x_display: None });
+    let (mut child, mut session, _frames) = spawn_with(&staged, &dir.join("profile"), &Launch { frames: true, x: None });
     session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
     let (code, stderr) = wait(&mut child);
     println!("exit {code:?}: {stderr}");
     assert_eq!(code, Some(exit::INIT), "{stderr}");
     assert!(stderr.contains("display-missing:"), "{stderr}");
-}
-
-/// A private X server, no TCP, its display number from `-displayfd`.
-struct Xvfb {
-    child: Child,
-    display: String,
-}
-
-impl Xvfb {
-    fn start() -> Option<Self> {
-        let program = std::env::var_os("ROMACS_TEST_XVFB").map(PathBuf::from)
-            .or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join("Xvfb")).find(|path| path.exists()));
-        let Some(program) = program else {
-            let _ = writeln!(std::io::stderr(), "skipped: no Xvfb (ROMACS_TEST_XVFB or PATH)");
-            return None;
-        };
-        let guard = SPAWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut ours, theirs, fd) = inheritable_pair();
-        let child = Command::new(program).args(["-displayfd", &fd, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
-            .process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn Xvfb");
-        drop((theirs, guard));
-        let mut number = String::new();
-        ours.set_read_timeout(Some(BOUND)).expect("timeout");
-        let mut byte = [0u8];
-        while ours.read(&mut byte).expect("Xvfb's display number") == 1 && byte[0] != b'\n' {
-            number.push(char::from(byte[0]));
-        }
-        Some(Self { child, display: format!(":{}", number.trim()) })
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for Xvfb {
-    fn drop(&mut self) { self.stop(); }
 }

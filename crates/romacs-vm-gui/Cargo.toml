@@ -35,6 +35,7 @@ tracing-subscriber.workspace = true
 alacritty_terminal = { path = "../vendor/alacritty-terminal", default-features = false }
 
 [dev-dependencies]
+romacs-display-runtime = { path = "../romacs-display-runtime", features = ["browser-testing"] }
 rustix = { workspace = true, features = ["process"] }
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-test-fonts.workspace = true

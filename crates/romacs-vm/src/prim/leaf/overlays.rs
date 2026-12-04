@@ -29,10 +29,9 @@ impl Leaf<'_> {
     pub fn current_overlays(&mut self) -> std::result::Result<Vec<Value>, Fault> {
         let buffer = self.current_buffer()?;
         let Some(b) = self.vm.overlay_store(buffer) else { return Ok(Vec::new()) };
-        let mut overlays = b.intervals.query_with_end(0, b.anchors.extent(), false, true, &b.anchors).0;
-        let mut keyed = Vec::with_capacity(overlays.len());
-        for overlay in overlays.drain(..) {
-            let (start, _) = self.vm.overlay_range(overlay).map_err(Fault::Error)?.unwrap_or((0, 0));
+        let mut keyed = Vec::with_capacity(b.overlay_values.len());
+        for (&id, &overlay) in &b.overlay_values {
+            let start = b.store().overlays().range(id).map_or(0, |r| r.start);
             keyed.push((start, std::cmp::Reverse(overlay.0), overlay));
         }
         keyed.sort_unstable_by_key(|&(start, newest, _)| (start, newest));
@@ -77,23 +76,19 @@ impl Leaf<'_> {
         let cutoff = if position <= 1 {
             0
         } else if position > b.len_chars() as i64 + 1 {
-            b.anchors.extent() as u64 + 1
+            b.len_bytes().saturating_add(1)
         } else {
             b.byte_of_char(crate::coordinates::CharOffset((position - 1) as usize))
                 .map_err(|e| Fault::Error(e.to_string()))?
-                .0 as u64
+                .0
         };
-        let mut previous = b.accessible().start.0 as u32;
-        b.intervals
-            .visit(0, b.anchors.extent(), false, &b.anchors, |_, start, end| {
-                for endpoint in [start, end] {
-                    if (endpoint as u64) < cutoff {
-                        previous = previous.max(endpoint);
-                    }
-                }
-            });
+        let previous = b.store().overlays().previous_change(
+            b.overlay_owner,
+            cutoff,
+            b.accessible().start.0,
+        );
         let previous = b
-            .char_of_byte(ByteOffset(previous as usize))
+            .char_of_byte(ByteOffset(previous))
             .map_err(|e| Fault::Error(e.to_string()))?
             .0 as i64
             + 1;

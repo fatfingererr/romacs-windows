@@ -142,16 +142,6 @@ with MS `open', COMMAND only starts."
     (should (member "init-done" (mapcar (lambda (line) (plist-get line :event))
                                                (usage-log-test--kind "session" lines))))))
 
-(ert-deftest usage-log-counts-layout-refusals-by-class-and-mode ()
-  (let* ((taken nil)
-         (lines (cl-letf (((symbol-function 'romacs--layout-refusals)
-                           (lambda () (prog1 (unless taken '(("VM2 window-text-pixel-size of composed text is unsupported" "emacs-lisp-mode" 3)))
-                                        (setq taken t)))))
-                  (usage-log-test--logging file nil))))
-    (should (equal (usage-log-test--kind "refusal" lines)
-                   '((:kind "refusal" :class "VM2 window-text-pixel-size of composed text is unsupported"
-                      :mode "emacs-lisp-mode" :n 3))))))
-
 (ert-deftest usage-log-scrubs-file-names-and-long-messages ()
   (dolist (text '("Cannot open ~/notes/a.org: denied" "No such file, /home/me/Private Notes/secret.txt"
                   "Cannot read /home/Bob's file.txt" "notes/secret.txt is missing"

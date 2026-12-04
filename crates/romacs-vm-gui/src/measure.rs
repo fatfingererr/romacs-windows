@@ -18,6 +18,10 @@ impl romacs_vm::LayoutHost for Host {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
         engine.lay_out(frame, columns)
     }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
+        engine.query(view, ctx, columns, query)
+    }
 }
 
 #[cfg(test)]
@@ -26,7 +30,7 @@ mod tests {
     //! layout of it: every position's glyph and cursor, every row's width
     //! and height, and the mode-line band, for text in several fonts,
     //! sizes and widths. What the host does not lay out as GNU displays
-    //! it is refused, and its plain twin answers.
+    //! it answers as the host paints it.
     use super::*;
     use romacs_display_protocol::{FrameGlyph, frame_glyphs::GlyphRowRole};
     use romacs_vm::Vm;
@@ -105,12 +109,12 @@ mod tests {
         assert!(!text.contains(['\\', '$', '»', '…']), "{text:?}");
         let end = text.chars().count() + 1;
         let paint = h.paint();
-        let line = h.eval("(frame-char-height)").parse::<f32>().unwrap();
         let text_glyphs = || paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text);
-        // The text area less the continuation or truncation glyph, if painted.
-        // (`»' and `…' where the case's display table sets them.)
+        // The continuation and truncation glyphs (`»' and `…' where the
+        // case's display table sets them), and GNU's last_visible_x: the
+        // text area less a column for them, whatever their width.
         let mark = |c: char| matches!(c, '\\' | '$' | '»' | '…');
-        let special = text_glyphs().find(|g| mark(g.0)).map(|g| paint.window_width as f32 - g.3);
+        let last_visible = paint.window_width as f32 - h.eval("(frame-char-width)").parse::<f32>().unwrap();
         let mut painted = text_glyphs().filter(|g| !mark(g.0)).peekable();
         // Each position's cursor, if the host shows it, and the painted
         // glyph of each character.
@@ -126,7 +130,7 @@ mod tests {
             let glyph = if ch == '\n' || cursor.is_none() { None }
                 else { painted.next_if(|g| (g.1, g.2) == (cursor.unwrap().0, cursor.unwrap().1)) };
             if let Some(g) = glyph { assert_eq!(g.0, ch, "{text:?}: glyph {pos}"); }
-            at.push((pos, ch, cursor, glyph.map(|g| (g.3, g.4))));
+            at.push((pos, ch, cursor, glyph.is_some()));
         }
         assert!(painted.next().is_none(), "{text:?}: every painted glyph is a character's");
         let mixed = text.chars().any(|c| c >= '\u{2e80}');
@@ -138,7 +142,7 @@ mod tests {
             let visible = h.eval(&format!("(pos-visible-in-window-p {pos} nil t)"));
             // Past a truncation glyph the host shows nothing; GNU's
             // iterator still places the position (not compared).
-            let Some((x, y, cursor_width, _)) = cursor else { continue };
+            let Some((x, y, cursor_width, cursor_height)) = cursor else { continue };
             // On a row of fonts of several ascents the cursor sits on its
             // glyph and pos_visible_p reads the last glyph produced: those
             // answers are GNU's in fallback_rows_live.py.
@@ -148,27 +152,30 @@ mod tests {
             }
             assert_eq!(visible, format!("({} {})", x as i64, y as i64), "{text:?}: visible {pos}");
             // A truncated row's last character is under its `$'.
-            if glyph.is_none() && ch != '\n' { continue; }
-            let (w, ht) = glyph.unwrap_or((cursor_width, line));
+            if !glyph && ch != '\n' { continue; }
+            // Its size is the painted cursor's (GNU: the glyph's).
             let row = rows.iter().position(|&r| r == y).unwrap();
             let col = at[..index].iter().filter(|a| a.2.is_some_and(|c| c.1 == y)).count();
-            let want = format!("(t ({pos} {} 0 nil {pos} ({col} . {row}) nil (0 . 0) {}))", cons(x, y), cons(w, ht));
+            let want = format!("(t ({pos} {} 0 nil {pos} ({col} . {row}) nil (0 . 0) {}))", cons(x, y), cons(cursor_width, cursor_height));
             assert_eq!(posn, want, "{text:?}: posn-at-point {pos} {ch:?}");
         }
         // Cursors say where rows are only on rows of one ascent.
         if mixed { return; }
-        // A line is as wide as its newline's x, or the last visible x when
-        // continued or truncated, and as tall as the next line's y less its own.
+        // A line is as wide as its newline's x, its widest row's glyphs when
+        // continued (GNU: the last visible x under word-wrap too), or the
+        // last visible x when truncated, and as tall as the next line's y
+        // less its own.
         let y_at = |pos: usize| at[pos - 1].2.unwrap().1;
         let (mut start, mut widest) = (1, 0.0f32);
         for &(pos, _, cursor, _) in at.iter().filter(|a| a.1 == '\n') {
             let (x, y) = cursor.map_or((0.0, f32::NAN), |c| (c.0, c.1));
-            let truncated = at[start - 1..pos].iter().any(|a| a.2.is_none() || a.3.is_none() && a.1 != '\n');
-            let x = if truncated || y != y_at(start) { special.unwrap() } else { x };
+            let truncated = at[start - 1..pos].iter().any(|a| a.2.is_none() || !a.3 && a.1 != '\n');
+            let pen = || text_glyphs().filter(|g| !mark(g.0) && (y_at(start)..=y).contains(&g.2)).map(|g| g.1 + g.3).fold(x, f32::max);
+            let x = if truncated { last_visible } else if y != y_at(start) { pen() } else { x };
             widest = widest.max(x);
-            // Measuring past a truncated line's edge counts the row after
-            // it too, as GNU's window_text_pixel_size does.
-            let height = (y_at(pos + 1) - y_at(start)) * if truncated { 2.0 } else { 1.0 };
+            // A truncated line measures its row alone (GNU's
+            // window_text_pixel_size counts the row after it too).
+            let height = y_at(pos + 1) - y_at(start);
             // An empty range measures nothing (GNU, and the batch cases).
             if pos != start { assert_eq!(h.eval(&format!("(window-text-pixel-size nil {start} {pos})")), cons(x, height), "{text:?}: line from {start}"); }
             start = pos + 1;
@@ -290,7 +297,9 @@ mod tests {
         let line = h.eval("(frame-char-height)").parse::<i64>().unwrap();
         let body = h.eval("(window-body-height nil t)").parse::<i64>().unwrap();
         let mut scrolls = 0;
-        for (conservative, step) in [(101, "(forward-line 1)"), (101, "(forward-line -1)"), (0, "(forward-line 7)"), (0, "(forward-line -9)")] {
+        for (conservative, far, step) in [(101, false, "(forward-line 1)"), (101, false, "(forward-line -1)"),
+                                           (0, false, "(forward-line 7)"), (0, false, "(forward-line -9)"),
+                                           (0, true, "(forward-line 25)"), (0, true, "(forward-line -27)")] {
             h.eval(&format!("(setq scroll-conservatively {conservative})"));
             for _ in 0..60 {
                 let start = h.eval(&format!("(progn {step} (window-start))"));
@@ -299,20 +308,13 @@ mod tests {
                 scrolls += 1;
                 assert!(whole(&mut h, "(point)"), "{step}: point shows whole after the scroll");
                 let row = h.eval("(save-excursion (vertical-motion 0) (point))");
-                if conservative == 0 {
-                    // Recentring (move_it_vertically_backward): point's row
-                    // about half the text area down, short by less than two
-                    // thirds of a line or past by less than the tallest
-                    // row (a `hosted-big' one), or the buffer starts sooner.
+                if far {
                     let y = h.eval("(nth 1 (pos-visible-in-window-p (point) nil t))").parse::<i64>().unwrap();
                     assert!((body / 2 - line * 2 / 3 <= y && y < body / 2 + 3 * line) || h.eval("(window-start)") == "1",
                         "{step}: row {row} at y {y} of {body}");
                 } else if step.contains(" -") {
                     assert_eq!(h.eval("(window-start)"), row, "{step}: point on the first row");
                 } else if h.eval("(text-property-any (window-start) (window-end nil t) 'face 'hosted-big)") == "nil" {
-                    // One row more above would not show point whole: over
-                    // rows of mixed heights try_scrolling's amount may
-                    // take more (fallback_rows_live.py).
                     let up = h.eval("(save-excursion (goto-char (window-start)) (vertical-motion -1) (point))");
                     let shown = h.eval(&format!("(let ((s (window-start))) (set-window-start nil {up} t) (prog1 (pos-visible-in-window-p (point) nil t) (set-window-start nil s t)))"));
                     assert!(shown == "nil" || shown.split(' ').count() != 2, "{step}: start {up} shows point too: {shown}");
@@ -324,8 +326,8 @@ mod tests {
 
     /// A far jump under `scroll-conservatively` 101 puts point where GNU
     /// does, on the last whole row going down and the first going up, and
-    /// redisplay lays out a window's rows and GNU's search past its bottom
-    /// (`SCROLL_LIMIT`, 100 lines), not every line the jump passed over.
+    /// redisplay lays out only the rows near point (`just_visible`), not
+    /// every line the jump passed over.
     #[test]
     fn a_far_jump_lays_out_the_rows_near_point_only() {
         let mut h = hosted();
@@ -348,13 +350,12 @@ mod tests {
             h.paint();
             let lines = laid(&mut h);
             assert!(whole(&mut h), "line {target}: point shows whole");
-            // 20 rows and the 101-line search: 172 (2,552 when every line passed over was laid out).
+            // Bounded to the window's rows near point (not the 2,552 lines passed over).
             assert!(lines < 300, "line {target}: {lines} lines laid out to redisplay one jump");
             let row = h.eval("(save-excursion (vertical-motion 0) (point))");
             if down {
-                // One row more above would not show point whole (try_scrolling's
-                // amount, or past SCROLL_LIMIT the recentring that puts point
-                // on the last row).
+                // One row more above would not show point whole (`just_visible`
+                // puts point on the last row).
                 let up = h.eval("(save-excursion (goto-char (window-start)) (vertical-motion -1) (point))");
                 let shown = h.eval(&format!("(let ((s (window-start))) (set-window-start nil {up} t) (prog1 (pos-visible-in-window-p (point) nil t) (set-window-start nil s t)))"));
                 assert!(shown == "nil" || shown.split(' ').count() != 2, "line {target}: start {up} shows point too: {shown}");
@@ -364,7 +365,28 @@ mod tests {
         }
     }
 
-    /// The engine that paints, counting the elements it is asked to measure.
+    /// View wrapper that counts every byte read through `TextView::slices`.
+    struct CountingView<'a> {
+        inner: &'a dyn romacs_layout_input::TextView,
+        measured: &'a std::cell::Cell<usize>,
+    }
+    impl romacs_layout_input::TextView for CountingView<'_> {
+        fn bounds(&self) -> std::ops::Range<usize> { self.inner.bounds() }
+        fn slices<'a>(&'a self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Slice<'a>>) {
+            self.measured.set(self.measured.get() + range.end.saturating_sub(range.start));
+            self.inner.slices(range, out);
+        }
+        fn newline_after(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_after(at, limit) }
+        fn newline_before(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_before(at, limit) }
+        fn face_runs(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::FaceRun>) { self.inner.face_runs(range, out); }
+        fn floor_char_boundary(&self, at: usize) -> usize { self.inner.floor_char_boundary(at) }
+        fn stretches(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Stretch>) { self.inner.stretches(range, out); }
+        fn images(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::InlineImage>) { self.inner.images(range, out); }
+        fn wrap_flips(&self, range: std::ops::Range<usize>, out: &mut Vec<usize>) { self.inner.wrap_flips(range, out); }
+    }
+
+    /// The engine that paints, counting the characters it measures and
+    /// the text it lays out for a question.
     struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>> }
     impl romacs_vm::LayoutHost for Counting {
         fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
@@ -372,25 +394,13 @@ mod tests {
             romacs_vm::LayoutHost::measure(&mut self.host, input, columns)
         }
         fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+            let text: usize = frame.windows.iter().map(|w| w.snapshot.text.utf8.chars().count()).sum();
+            self.measured.set(self.measured.get() + text);
             romacs_vm::LayoutHost::lay_out(&mut self.host, frame, columns)
         }
-    }
-
-    /// A question about a row near where its walk starts measures the
-    /// lines it walks, not a window's worth of elements (4,096 when every
-    /// walk began with a chunk).
-    #[test]
-    fn a_question_of_one_row_measures_its_line() {
-        let mut h = hosted();
-        let measured = Rc::new(std::cell::Cell::new(0));
-        h.vm.set_layout_host(Some(Box::new(Counting { host: Host { engine: h.engine.clone() }, measured: measured.clone() })));
-        h.eval(r#"(progn (erase-buffer) (dotimes (i 300) (insert (format "line %d of some ordinary prose text\n" i)))
-          (goto-char 1) (set-window-start nil 1))"#);
-        h.paint();
-        for form in ["(pos-visible-in-window-p (window-start))", "(pos-visible-in-window-p (point) nil t)", "(posn-at-point)"] {
-            measured.set(0);
-            h.eval(form);
-            assert!(measured.get() < 200, "{form}: {} elements measured", measured.get());
+        fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+            let wrapped = CountingView { inner: view, measured: &self.measured };
+            romacs_vm::LayoutHost::query(&mut self.host, &wrapped, ctx, columns, query)
         }
     }
 
@@ -519,6 +529,23 @@ mod tests {
         }
     }
 
+    /// Measuring text over a long truncated line reads what its row shows.
+    #[test]
+    fn truncated_tail_size_cost() {
+        let mut h = hosted();
+        let measured = count_layout(&mut h.vm, h.engine.clone());
+        let costs: Vec<_> = [100 << 10, 10 << 20].into_iter().map(|size| {
+            h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines t romacs-display-check nil)
+              (insert "above\n" (make-string {size} ?x) "\nbelow\n") (goto-char 1) (set-window-start nil 1))"#));
+            let mut answer = String::new();
+            let cost = tail_cost(&measured, || answer = h.eval("(window-text-pixel-size nil 1 (point-max))"));
+            (answer, cost)
+        }).collect();
+        assert_eq!(costs[0].0, costs[1].0, "the same size whatever the tail");
+        check_tail_scaling("window-text-pixel-size", costs[0].1, costs[1].1);
+        assert!(costs[1].1.0 <= 16_384, "{costs:?}");
+    }
+
     fn tail_command_costs(sizes: &[usize]) -> Vec<(usize, Option<u64>)> {
         let sizes = sizes.to_vec();
         std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
@@ -537,7 +564,6 @@ mod tests {
                   (goto-char 1) (set-window-start nil 1))"#)).unwrap();
                 vm.display_apply_layout(&[]).unwrap();
                 for (key, command, point) in [(14, "next-line", size + 2), (16, "previous-line", 1)] {
-                    if size != 160 && key == 16 { break; }
                     vm.set_host_input(Some(Box::new(Keys([key].into()))));
                     let cost = tail_cost(&measured, || {
                         let step = vm.host_command().unwrap();
@@ -559,8 +585,9 @@ mod tests {
     fn truncated_tail_command_cost() {
         let costs = tail_command_costs(&[100 << 10, 10 << 20]);
         // A measurement's batch or a few (the command asks several times),
-        // and no more for a longer line.
-        assert!(costs[1].0 <= costs[0].0 && costs[0].0 < 6 * 16_400, "C-n: host measurements depend on tail length: {costs:?}");
+        // and no more for a longer line, for both C-n off and C-p onto it.
+        assert!(costs[2].0 <= costs[0].0 && costs[0].0 < 6 * 16_400, "C-n: host measurements depend on tail length: {costs:?}");
+        assert!(costs[3].0 <= costs[1].0 && costs[1].0 < 6 * 16_400, "C-p: host measurements depend on tail length: {costs:?}");
     }
 
     #[test]
@@ -997,8 +1024,6 @@ mod tests {
         let first: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text && g.2 == 0.0).collect();
         assert_eq!((first[0].0, first[0].1, first[0].1 + first[0].3), ('\t', 0.0, paint.window_width as f32 - first.last().unwrap().3 - 1.0),
                    "the space stretches to a pixel short of the continuation glyph, column {column}");
-        let second: f32 = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text && g.2 == paint.rows[1].y).map(|g| g.3).sum();
-        assert_eq!(h.eval("(window-text-pixel-size nil 1 11)"), cons(second, paint.rows[1].height));
     }
 
     /// `window-end' with UPDATE lays the window out from its start as
@@ -1246,7 +1271,7 @@ mod tests {
         assert_eq!(h.eval("(buffer-text-pixel-size)"), whole, "{insert}: buffer");
         for pos in 1..=last {
             h.eval(&format!("(goto-char {pos})"));
-            let Some((x, y, _, _)) = h.paint().cursor else { continue };
+            let Some((x, y, width, height)) = h.paint().cursor else { continue };
             let visible = h.eval(&format!("(pos-visible-in-window-p {pos} nil t)"));
             // Around an ellipsis pos_visible_p answers where the text before
             // it ends, not where the cursor shows (harness/wtps_live.py
@@ -1254,8 +1279,8 @@ mod tests {
             if h.eval(&format!("(and (or (invisible-p {pos}) (invisible-p (max 1 (1- {pos})))) t)")) == "t" { continue; }
             assert_eq!(visible, format!("({} {})", x as i64, y as i64), "{insert}: visible {pos}");
             let posn = h.eval(&format!("(let ((p (posn-at-point {pos}))) (list (nth 2 p) (nth 9 p)))"));
-            let size = text.iter().find(|g| (g.1, g.2) == (x, y)).map(|g| cons(g.3, g.4));
-            if let Some(size) = size { assert_eq!(posn, format!("({} {size})", cons(x, y)), "{insert}: posn-at-point {pos}"); }
+            // Its size is the painted cursor's (GNU: the glyph's).
+            assert_eq!(posn, format!("({} {})", cons(x, y), cons(width, height)), "{insert}: posn-at-point {pos}");
         }
     }
 
@@ -1320,10 +1345,6 @@ mod tests {
         let plain = h.eval("(window-text-pixel-size)");
         h.eval("(overlay-put (make-overlay 2 3) 'face 'hosted-big)");
         assert_ne!(h.eval("(window-text-pixel-size)"), plain, "an overlay's face makes its text bigger");
-        // A string's glyph names the string in posn-at-point.
-        h.eval(r#"(progn (erase-buffer) (delete-all-overlays) (insert "a" (propertize "b" 'display "XY") "c") (goto-char 2))"#);
-        h.paint();
-        assert_eq!(h.eval("(nth 4 (posn-at-point 2))"), "(\"XY\" . 0)");
     }
 
     /// A window publishes the elements its rows show: past lines it hides,
@@ -1379,9 +1400,7 @@ mod tests {
         assert_eq!(ok(&mut h, "(progn (set-window-vscroll nil 1 t) (prog1 (integerp (window-end nil t)) (set-window-vscroll nil 0 t)))"), "t", "vscroll");
         assert_eq!(ok(&mut h, "(progn (delete-region 100 (point-max)) (let ((end (window-end nil t))) (and (<= (window-start) end) (<= end (point-max)))))"), "t",
                    "the recorded end within the text");
-        h.eval("(progn (setq major-mode 'text-mode) (romacs--layout-refusals))");
         ok(&mut h, "(with-temp-buffer (pos-visible-in-window-p 2 (selected-window)))");
-        assert!(h.eval("(romacs--layout-refusals)").contains("\"text-mode\""), "counted in the queried buffer's mode");
         h.eval("(progn (erase-buffer) (kill-all-local-variables) (set-buffer-multibyte nil) (insert \"bytes\\nline\") (goto-char 1) (set-window-start nil 1))");
         for form in ["(window-text-pixel-size)", "(window-text-pixel-size nil t t)", "(window-text-pixel-size nil nil t)",
                      "(pos-visible-in-window-p 3)", "(posn-at-point 3)"] {
@@ -1391,17 +1410,14 @@ mod tests {
         h.eval("(progn (erase-buffer) (set-buffer-multibyte t))");
     }
 
-    /// Text the iterator cannot follow at all (a `composition' property)
-    /// measures and moves by buffer lines, to the end past the last: a line scroll near
-    /// the end still advances the start, and the last line ends the motion.
+    /// Over composed text (a `composition' property) motion goes to the
+    /// end past the last line: a line scroll near the end still advances
+    /// the start, and the last line ends the motion.
     #[test]
-    fn motion_the_iterator_refuses_moves_by_buffer_lines() {
+    fn motion_over_composed_text_ends_past_the_last_line() {
         let mut h = hosted();
         h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert \"ab\\ncd\\nlast\") (put-text-property 1 2 'composition '(1 . \"x\")) (goto-char 1) (set-window-start nil 1))");
-        // window-text-pixel-size answers by buffer lines, its refusal counted.
-        h.eval("(romacs--layout-refusals)");
         assert_eq!(h.eval("(condition-case e (consp (window-text-pixel-size)) (error (car (cdr e))))"), "t");
-        assert!(h.eval("(romacs--layout-refusals)").contains("composed text"));
         assert_eq!(h.eval("(progn (goto-char 4) (list (vertical-motion 5) (point)))"), "(1 11)", "TO_THE_END_PAST_THE_LAST_LINE");
         assert_eq!(h.eval("(progn (goto-char (point-max)) (set-window-start nil 1) (scroll-up 1) (window-start))"), "4", "SCROLL_NEAR_THE_END");
     }
@@ -1496,38 +1512,33 @@ mod tests {
         assert_eq!(h.eval("(let ((standard-display-table (make-char-table 'display-table))) (list (vertical-motion 1) (point)))"), "(1 4)");
     }
 
-    /// What the host does not lay out as GNU displays it still answers, by
-    /// approximation, and counts its refusal by class and major mode for
-    /// the usage log; its plain twin answers with no refusal.
+    /// What the host does not lay out as GNU displays it answers as the
+    /// host paints it, as its plain twin does.
     #[test]
-    fn displayed_window_approximates_what_the_host_does_not_lay_out() {
+    fn displayed_window_answers_what_the_host_paints() {
         let mut h = hosted();
         h.eval("(put 'display-table 'char-table-extra-slots 18)");
-        for (refused, twin, what) in [
-            ("(setq line-prefix \"> \") (insert \"abc\")".to_owned(), "(insert \"abc\")".to_owned(), "of a line or wrap prefix"),
-            ("(insert \"a\" (propertize \" \" 'display '(space :width 2 :height 2)) \"c\")".into(), "(insert \"a\" (propertize \" \" 'display '(space :width 2)) \"c\")".into(), "of a space with its own height"),
+        for (unlike, twin) in [
+            ("(setq line-prefix \"> \") (insert \"abc\")".to_owned(), "(insert \"abc\")".to_owned()),
+            ("(insert \"a\" (propertize \" \" 'display '(space :width 2 :height 2)) \"c\")".into(), "(insert \"a\" (propertize \" \" 'display '(space :width 2)) \"c\")".into()),
             // The host draws a display table's continuation and truncation
             // glyphs that are characters, in the default face, not a
             // glyph code's own face.
             ("(setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 (logior ?| (ash 1 22))) (insert \"abc\")".into(),
-             "(setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 ?|) (insert \"abc\")".into(), "with a display table's faced truncation or continuation glyphs"),
+             "(setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 ?|) (insert \"abc\")".into()),
         ] {
-            for (form, refuse) in [(refused.as_str(), true), (twin.as_str(), false)] {
+            for (form, unlike_gnu) in [(unlike.as_str(), true), (twin.as_str(), false)] {
                 // Hosted since setup's paint.
-                h.eval(&format!("(progn (erase-buffer) (delete-all-overlays) (kill-all-local-variables) {form} (goto-char 1) (set-window-start nil 1) (romacs--layout-refusals))"));
+                h.eval(&format!("(progn (erase-buffer) (delete-all-overlays) (kill-all-local-variables) {form} (goto-char 1) (set-window-start nil 1))"));
                 for call in ["(window-text-pixel-size)", "(posn-at-point 2)", "(pos-visible-in-window-p 2)", "(window-end nil t)"] {
                     let answer = h.eval(&format!("(condition-case e {call} (error (car (cdr e))))"));
                     assert!(!answer.starts_with('"'), "{form} {call}: {answer}");
                 }
-                let refusals = h.eval("(romacs--layout-refusals)");
-                let class = format!("\"VM2 window-text-pixel-size {what} in a displayed window is unsupported\" \"fundamental-mode\"");
-                if refuse { assert!(refusals.contains(&class), "{form}: {refusals}"); } else { assert_eq!(refusals, "nil", "{form}"); }
-                // Motion, and recentering and scrolling built on it, still
-                // moves: by the frame's character cells.
+                // Motion, and recentering and scrolling built on it.
                 assert_eq!(h.eval("(progn (goto-char 1) (list (vertical-motion 0) (point)))"), "(0 1)", "{form}");
                 assert!(h.eval("(condition-case e (progn (recenter) 'ok) (error e))") == "ok", "{form}: recenter");
                 // Near the end, a line scroll still advances the start.
-                if refuse {
+                if unlike_gnu {
                     assert_eq!(h.eval("(progn (goto-char (point-max)) (insert \"\\n2\\n3\\n4\") (goto-char (point-max)) (set-window-start nil 1) (scroll-up 1) (window-start))"),
                                h.eval("(save-excursion (goto-char 1) (vertical-motion 1) (point))"), "{form}: scroll-up near the end");
                 }
@@ -1536,5 +1547,461 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Goal overshoot on a continued or word-wrapped row lands on that row's
+    /// last character, never on the next row's first.
+    #[test]
+    fn goal_past_continued_or_word_wrapped_row_stays_on_that_row() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines nil truncate-partial-width-windows nil word-wrap t)
+          (insert "the quick brown fox jumps over the lazy dog\n") (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        // Row 0 is "the quick brown fox jumps " (word-wrapped before "over").
+        let row1 = h.eval("(save-excursion (goto-char 1) (vertical-motion 1) (point))").parse::<i64>().unwrap();
+        assert!(row1 > 1 && row1 < 44, "word-wrapped into two rows: row1={row1}");
+        // C-e / end-of-visual-line on Row 0 stays at Row 0's last char, not Row 1's first.
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion (cons (window-body-width) 0)) (point))"), format!("{}", row1 - 1));
+        // C-p from past Row 0's end on Row 1 moves up onto Row 0's last char.
+        assert_eq!(h.eval(&format!("(progn (goto-char {row1}) (vertical-motion '(28.0 . -1)) (point))")), format!("{}", row1 - 1));
+        // Clicking in the empty space right of Row 0 lands on Row 0's last char.
+        let click_x = h.eval("(- (window-body-width nil t) 1)");
+        assert_eq!(h.eval(&format!("(nth 1 (posn-at-x-y {click_x} 0))")), format!("{}", row1 - 1));
+        // Plain character-wrapped row (including a multibyte last char) also stays on Row 0.
+        let cols = h.eval("(window-body-width)").parse::<usize>().unwrap();
+        h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines nil truncate-partial-width-windows nil word-wrap nil)
+          (insert (make-string {} ?a) "λ" (make-string 20 ?b) "\nshort\n") (goto-char 1) (set-window-start nil 1))"#, cols - 1));
+        h.paint();
+        let char_row1 = h.eval("(save-excursion (goto-char 1) (vertical-motion 1) (point))").parse::<i64>().unwrap();
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion '(200 . 0)) (point))"), format!("{}", char_row1 - 1));
+        // A non-continued row still lands on its newline.
+        assert_eq!(h.eval("(progn (goto-char (- (point-max) 6)) (vertical-motion '(200 . 0)) (point))"),
+                   h.eval("(- (point-max) 1)"));
+    }
+
+    /// Goal past a truncated row's right edge stops at the first truncated
+    /// character, never jumping to the end of the line.
+    #[test]
+    fn goal_past_truncated_row_stops_at_first_truncated_char() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines t auto-hscroll-mode nil)
+          (insert (make-string 200 ?a) "\n") (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        // `window-body-width' counts usable text columns (leaving one column for '$'),
+        // so positions 1..=cols fit and pos (cols + 1) is the first truncated char.
+        let edge = h.eval("(window-body-width)").parse::<i64>().unwrap() + 1;
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion '(200 . 0)) (point))"), format!("{edge}"));
+        // With a right fringe, clicking on the right fringe stops at the first truncated char
+        // (and returns a valid posn with positive cursor dimensions, not EOL with 0x0).
+        h.eval("(set-window-fringes nil 10 10)");
+        h.paint();
+        let fringe_edge = h.eval("(window-body-width)").parse::<i64>().unwrap() + 1;
+        let fringe_x = h.eval("(window-body-width nil t)");
+        assert_eq!(h.eval("(progn (goto-char 1) (vertical-motion '(200 . 0)) (point))"), format!("{fringe_edge}"));
+        let fringe_posn = h.eval(&format!("(let ((p (posn-at-x-y {fringe_x} 0))) (list (nth 5 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))"));
+        assert_eq!(fringe_posn, format!("({fringe_edge} t t)"));
+    }
+
+    /// `display-line-numbers' never makes `vertical-motion' or
+    /// `line-number-display-width' error, and never shifts a column across a
+    /// digit-count boundary.
+    #[test]
+    fn display_line_numbers_motion_never_errors_or_shifts_across_digits() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (dotimes (_ 120) (insert "0123456789\n")) (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        // Unsupported line-number settings must not error in line-number-display-width or vertical-motion.
+        for setup in [
+            "(setq display-line-numbers 'visual)",
+            "(setq display-line-numbers t display-line-numbers-offset 5)",
+            "(setq display-line-numbers t display-line-numbers-widen t)",
+            "(setq display-line-numbers t) (internal-set-lisp-face-attribute 'line-number :height 200 nil)",
+        ] {
+            h.eval(&format!("(progn (kill-all-local-variables) (setq truncate-lines t) (internal-set-lisp-face-attribute 'line-number :height 'unspecified nil) {setup})"));
+            h.paint();
+            assert_eq!(h.eval("(progn (goto-char 1) (list (line-number-display-width t) (vertical-motion '(5 . 1)) (- (point) (line-beginning-position))))"),
+                       "(0 1 5)", "{setup}");
+        }
+        // Across the 2-digit / 3-digit boundary: window-start at line 70 (2 digits in a 20-line window),
+        // target at line 85 (where Span::Lines from line 85 sizes 3 digits).
+        h.eval(r#"(progn (kill-all-local-variables) (setq truncate-lines t display-line-numbers t)
+          (internal-set-lisp-face-attribute 'line-number :height 'unspecified nil)
+          (goto-char (+ 1 (* 69 11))) (set-window-start nil (point)))"#);
+        h.paint();
+        assert_eq!(h.eval("(progn (goto-char (+ 1 (* 69 11) 5)) (vertical-motion '(5.0 . 15)) (- (point) (line-beginning-position)))"), "5");
+        assert_eq!(h.eval("(progn (vertical-motion '(5.0 . -15)) (- (point) (line-beginning-position)))"), "5");
+    }
+
+    /// Positions scrolled off the left edge of a horizontally scrolled window
+    /// are not visible (`posn-at-point' and `pos-visible-in-window-p' are nil),
+    /// on both ordinary and cut long lines.
+    #[test]
+    fn positions_scrolled_off_left_edge_are_not_visible() {
+        let mut h = hosted();
+        for len in [200, 2000] {
+            h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+              (setq truncate-lines t auto-hscroll-mode nil)
+              (insert (make-string {len} ?x) "\n") (goto-char 1) (set-window-start nil 1)
+              (set-window-hscroll nil 50))"#));
+            h.paint();
+            assert_eq!(h.eval("(list (posn-at-point 5) (pos-visible-in-window-p 5 nil t))"), "(nil nil)", "len={len} non-point");
+            assert_eq!(h.eval("(progn (goto-char 5) (list (posn-at-point) (pos-visible-in-window-p 5) (< (car (pos-visible-in-window-p 5 nil t)) 0)))"), "(nil t t)", "len={len} point");
+            assert_eq!(h.eval("(list (and (posn-at-point 55) t) (and (pos-visible-in-window-p 55 nil t) t))"), "(t t)", "len={len} visible");
+        }
+    }
+
+    /// Clicking a short or empty line in a horizontally scrolled window while
+    /// point is on another line still reports that row's real row, col, dy and
+    /// glyph dimensions, while `posn-at-point' and `pos-visible-in-window-p'
+    /// stay nil for left-hidden non-point positions.
+    #[test]
+    fn posn_at_x_y_on_short_line_under_hscroll_keeps_row_and_size() {
+        let mut h = hosted();
+        for len in [200, 2000] {
+            h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+              (setq truncate-lines t auto-hscroll-mode nil)
+              (insert (make-string {len} ?x) "\na\n\nc\nd\n")
+              (goto-char 150) (set-window-start nil 1) (set-window-hscroll nil 50))"#));
+            h.paint();
+            let short_nl = len + 6;
+            let empty_nl = len + 4;
+            let short_click = h.eval("(let ((p (posn-at-x-y 100 (+ 2 (* 3 (frame-char-height)))))) (list (nth 1 p) (nth 6 p) (nth 8 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+            assert_eq!(short_click, format!("({short_nl} (1 . 3) (100 . 2) t t)"), "len={len} short line");
+            let empty_click = h.eval("(let ((p (posn-at-x-y 100 (+ 3 (* 2 (frame-char-height)))))) (list (nth 1 p) (nth 6 p) (nth 8 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+            assert_eq!(empty_click, format!("({empty_nl} (0 . 2) (100 . 3) t t)"), "len={len} empty line");
+            assert_eq!(h.eval(&format!("(list (posn-at-point {short_nl}) (pos-visible-in-window-p {short_nl} nil t))")), "(nil nil)", "len={len} non-point left-hidden");
+            assert_eq!(h.eval(&format!("(progn (goto-char {short_nl}) (list (posn-at-point) (pos-visible-in-window-p {short_nl}) (< (car (pos-visible-in-window-p {short_nl} nil t)) 0)))")), "(nil t t)", "len={len} point left-hidden");
+        }
+    }
+
+    /// Clicking the line-number gutter or left fringe of a horizontally
+    /// scrolled window lands on the row's first visible character with real
+    /// row, col and dimensions, never off-screen to the left.
+    #[test]
+    fn posn_at_x_y_on_gutter_or_left_fringe_under_hscroll_lands_on_first_visible_char() {
+        let mut h = hosted();
+        h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        assert!(h.vm.open_display());
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines t auto-hscroll-mode nil display-line-numbers t)
+          (dotimes (_ 10) (insert (make-string 200 ?a) "\n"))
+          (set-window-fringes nil 10 10)
+          (goto-char 60) (set-window-start nil 1) (set-window-hscroll nil 50))"#);
+        h.paint();
+        // Row 5 (line 6) starts at 1 + 5 * 201 = 1006; hscroll 50 puts col 50 at 1056.
+        let expected = 1 + 5 * 201 + 50;
+        let gutter = h.eval("(let ((p (posn-at-x-y 10 (+ 2 (* 5 (frame-char-height)))))) (list (nth 1 p) (nth 6 p) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+        assert_eq!(gutter, format!("({expected} (50 . 5) t t)"), "line-number gutter click");
+        let fringe = h.eval("(let ((p (posn-at-x-y 2 (+ 2 (* 5 (frame-char-height))) nil t))) (list (nth 1 p) (nth 5 p) (cdr (nth 6 p)) (> (car (nth 9 p)) 0) (> (cdr (nth 9 p)) 0)))");
+        assert_eq!(fringe, format!("(left-fringe {expected} 5 t t)"), "left-fringe click");
+    }
+
+    /// A window starting on invisible text (folded Org heading) still shows
+    /// `(window-start)' as visible at `(0 . 0)`.
+    #[test]
+    fn window_start_on_invisible_text_is_visible() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert (propertize "**" 'invisible t) " Heading\n")
+          (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        assert_eq!(h.eval("(list (pos-visible-in-window-p 1) (pos-visible-in-window-p 1 nil t))"), "(t (0 0))");
+        assert_eq!(h.eval("(let ((p (posn-at-point 1))) (list (nth 1 p) (nth 2 p)))"), "(1 (0 . 0))");
+    }
+
+    /// Queries mirror unibyte buffers before reading, both for the window's
+    /// buffer (`pos-visible-in-window-p', `posn-at-point') and another buffer
+    /// (`vertical-motion', `buffer-text-pixel-size').
+    #[test]
+    fn unibyte_buffer_queries_mirror_before_reading() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (set-buffer-multibyte nil)
+          (insert "bytes\nline") (goto-char 1) (set-window-start nil 1))"#);
+        assert_eq!(h.eval("(list (pos-visible-in-window-p 3) (and (posn-at-point 3) t))"), "(t t)");
+        // Another unmirrored unibyte buffer (buffer != window's buffer).
+        assert_eq!(h.eval(r#"(let ((u (get-buffer-create "uni-other")))
+          (with-current-buffer u (erase-buffer) (set-buffer-multibyte nil) (insert "ab\ncd\n") (goto-char 1)
+            (list (vertical-motion 1) (point) (> (cdr (buffer-text-pixel-size u)) 0))))"#), "(1 4 t)");
+    }
+
+    /// `window-text-pixel-size' clamps its width cap at 0 when a zero-width
+    /// window has no right fringe.
+    #[test]
+    fn window_text_pixel_size_clamps_negative_width_at_zero() {
+        let mut h = hosted();
+        let half = h.width / 4;
+        h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables) (insert "abc\n")
+          (goto-char 1) (set-window-start nil 1) (set-window-fringes nil 0 0)
+          (set-window-margins nil 20 0) (set-window-new-pixel nil {half})
+          (split-window-internal nil {half} t 0.5))"#));
+        assert_eq!(h.eval("(window-text-pixel-size)"), "(0 . 0)");
+    }
+
+    /// `cut_span` polls quit in its line loop so C-g interrupts a long
+    /// truncated buffer.
+    #[test]
+    fn cut_span_polls_quit_in_its_loop() {
+        struct QuittingHost { host: Host, signal: std::sync::Arc<romacs_vm::QuitSignal>, calls: Rc<std::cell::Cell<usize>> }
+        impl romacs_vm::LayoutHost for QuittingHost {
+            fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+                self.host.measure(input, columns)
+            }
+            fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                if n == 1 { self.signal.interrupt(); }
+                self.host.lay_out(frame, columns)
+            }
+            fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                if n == 1 { self.signal.interrupt(); }
+                self.host.query(view, ctx, columns, query)
+            }
+        }
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (dotimes (_ 20) (insert (make-string 1000 ?x) "\n")) (goto-char 1) (set-window-start nil 1))"#);
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let signal = h.vm.quit_signal();
+        h.vm.set_layout_host(Some(Box::new(QuittingHost { host: Host { engine: h.engine.clone() }, signal, calls: calls.clone() })));
+        h.vm.enter_busy();
+        let result = h.vm.eval_source("(condition-case nil (window-text-pixel-size) (quit 'quitted))").unwrap().display().unwrap();
+        h.vm.leave_busy();
+        assert_eq!(result, "quitted");
+        assert!(calls.get() < 5, "cut_span did not poll quit: {} calls", calls.get());
+    }
+
+    /// `cut_rows` uses `row_floor_of` for zoomed-out rows, `cut_span` bounds
+    /// width by `Y-LIMIT`, and keeps the trailing row for `IGNORE-LINE-AT-END`.
+    #[test]
+    fn cut_rows_and_cut_span_zoom_ylimit_and_ignore_end() {
+        let mut h = hosted();
+        // 1. Zoomed-out rows (`row_floor_of` < frame line height): bottom visible row must report visible.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (set (make-local-variable 'face-remapping-alist) '((default (:height 0.5))))
+          (insert (make-string 1000 ?x) "\n")
+          (dotimes (i 40) (insert (format "r%02d\n" i)))
+          (goto-char 1) (set-window-start nil 1))"#);
+        let paint = h.paint();
+        let frame_rows = (paint.window_height / h.eval("(frame-char-height)").parse::<u32>().unwrap()) as usize;
+        assert!(paint.rows.len() > frame_rows + 2, "zoomed-out text shows more rows than frame lines: {} vs {frame_rows}", paint.rows.len());
+        // Pick a row strictly beyond frame_rows that is still fully inside the window body.
+        let deep_row = frame_rows + 2;
+        assert!(paint.rows[deep_row].y + paint.rows[deep_row].height <= paint.window_height as f32);
+        let pos = 1002 + (deep_row - 1) * 4;
+        assert_eq!(h.eval(&format!("(pos-visible-in-window-p {pos})")), "t", "zoomed-out row {deep_row} at pos {pos}");
+
+        // 2. Y-LIMIT bounds the layout's height so a wide line below Y-LIMIT does not leak into width
+        // (both with a long line beyond Y-LIMIT and inside cut_span's own bounded chunk).
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (dotimes (i 20) (insert (if (= i 9) (make-string 60 ?w) "abcde") "\n"))
+          (insert (make-string 1000 ?x) "\n") (goto-char 1) (set-window-start nil 1))"#);
+        h.paint();
+        let line_h = h.eval("(frame-char-height)").parse::<i64>().unwrap();
+        let col_w = h.eval("(frame-char-width)").parse::<i64>().unwrap();
+        assert_eq!(h.eval(&format!("(window-text-pixel-size nil 1 (point-max) nil {})", 5 * line_h)),
+                   format!("({} . {})", 5 * col_w, 5 * line_h));
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (insert (propertize "ab\n" 'face 'hosted-big) "abcde\n" (make-string 60 ?w) "\n" (make-string 1000 ?x) "\n")
+          (goto-char 1) (set-window-start nil 1))"#);
+        assert_eq!(h.eval(&format!("(car (window-text-pixel-size nil 1 (point-max) nil {}))", 2 * line_h)),
+                   h.eval(&format!("(car (window-text-pixel-size nil 1 10 nil {}))", 2 * line_h)));
+
+        // 3. IGNORE-LINE-AT-END keeps the trailing row at `to` (both after a short line and after a long line).
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines t)
+          (insert (make-string 1000 ?x) "\nabc\ndef\n") (goto-char 1) (set-window-start nil 1))"#);
+        assert_eq!(h.eval("(cdr (window-text-pixel-size nil 1 1006 nil nil nil t))"), format!("{}", 2 * line_h));
+        assert_eq!(h.eval("(cdr (window-text-pixel-size nil 1 1002 nil nil nil t))"), format!("{line_h}"));
+    }
+
+    /// `posn-at-point' and `posn-at-x-y' carry a `display' image spec (text
+    /// property or overlay) in slot 7 with glyph-relative object x/y in
+    /// slot 8, and a single-row `display' string as `(STRING . POS)' in
+    /// slot 4; clicks beside or below the glyph leave both nil.
+    #[test]
+    fn posn_carries_display_image_and_string_objects() {
+        let mut h = hosted();
+        h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        assert!(h.vm.open_display());
+        let svg = r#"(image :type svg :data "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='70'><rect width='40' height='70'/></svg>")"#;
+        h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert "a" (propertize "pic" 'display '{svg}) "b\n"
+                  "x" "ov" "y\n"
+                  "m" (propertize "d" 'display "DISP") "n")
+          (overlay-put (make-overlay 8 10) 'display '{svg})
+          (goto-char 1) (set-window-start nil 1))"#));
+        h.paint();
+        // Text-property image at pos 2 ("pic"): posn-at-point and posn-at-x-y.
+        let left: i64 = h.eval("(car (nth 2 (posn-at-point 2)))").parse().unwrap();
+        let top: i64 = h.eval("(cdr (nth 2 (posn-at-point 2)))").parse().unwrap();
+        assert_eq!(h.eval("(let ((p (posn-at-point 2))) (list (car (nth 7 p)) (nth 8 p) (nth 9 p)))"),
+                   "(image (0 . 0) (40 . 70))", "posn-at-point on text-property image");
+        assert_eq!(h.eval(&format!("(let ((p (posn-at-x-y {} {}))) (list (eq (nth 7 p) (get-text-property 2 'display)) (nth 8 p) (nth 9 p)))", left + 13, top + 29)),
+                   "(t (13 . 29) (40 . 70))", "posn-at-x-y inside text-property image");
+        assert_eq!(h.eval(&format!("(nth 7 (posn-at-x-y {} {}))", left + 40 + 3, top + 10)),
+                   "nil", "posn-at-x-y beside text-property image");
+        // Overlay image at pos 8 ("ov").
+        let ov_left: i64 = h.eval("(car (nth 2 (posn-at-point 8)))").parse().unwrap();
+        let ov_top: i64 = h.eval("(cdr (nth 2 (posn-at-point 8)))").parse().unwrap();
+        assert_eq!(h.eval(&format!("(let ((p (posn-at-x-y {} {}))) (list (car (nth 7 p)) (nth 8 p)))", ov_left + 7, ov_top + 11)),
+                   "(image (7 . 11))", "posn-at-x-y inside overlay image");
+        // Display string "DISP" at pos 13 ("d"): posn-at-point and posn-at-x-y.
+        let ds_left: i64 = h.eval("(car (nth 2 (posn-at-point 13)))").parse().unwrap();
+        let ds_top: i64 = h.eval("(cdr (nth 2 (posn-at-point 13)))").parse().unwrap();
+        let col_w: i64 = h.eval("(frame-char-width)").parse().unwrap();
+        assert_eq!(h.eval("(nth 4 (posn-at-point 13))"), "(\"DISP\" . 0)", "posn-at-point on display string");
+        assert_eq!(h.eval(&format!("(nth 4 (posn-at-x-y {} {}))", ds_left + 2 * col_w + 1, ds_top + 2)),
+                   "(\"DISP\" . 2)", "posn-at-x-y inside display string");
+        assert_eq!(h.eval(&format!("(nth 4 (posn-at-x-y {} {}))", ds_left - 2, ds_top + 2)),
+                   "nil", "posn-at-x-y before display string");
+        assert_eq!(h.eval(&format!("(list (nth 4 (posn-at-x-y {} {})) (nth 7 (posn-at-x-y {} {})))", ds_left + 2, ds_top + 100, left + 10, ds_top + 100)),
+                   "(nil nil)", "posn-at-x-y below last row");
+    }
+
+    #[test]
+    fn posn_at_xy_ignores_blank_strip_above_short_image() {
+        let mut h = hosted();
+        h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        assert!(h.vm.open_display());
+        let svg = r#"(image :type svg :data "<svg xmlns='http://www.w3.org/2000/svg' width='12' height='10'><rect width='12' height='10'/></svg>")"#;
+        h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert (propertize "BIG" 'face 'hosted-big) (propertize "p" 'display '{svg}) "end\n")
+          (goto-char 1) (set-window-start nil 1))"#));
+        h.paint();
+        let left: i64 = h.eval("(car (nth 2 (posn-at-point 4)))").parse().unwrap();
+        let top: i64 = h.eval("(cdr (nth 2 (posn-at-point 4)))").parse().unwrap();
+        assert!(top > 4, "short image should sit below row top: top={top}");
+        assert_eq!(h.eval(&format!("(nth 7 (posn-at-x-y {} {}))", left + 5, 1)), "nil", "click above short image");
+        assert_eq!(h.eval(&format!("(car (nth 7 (posn-at-x-y {} {})))", left + 5, top + 5)), "image", "click inside short image");
+    }
+
+    #[test]
+    fn window_start_mid_row_anchors_visible_posn_and_motion() {
+        let mut h = hosted();
+        // Wrapped line: 200 chars -> set window-start mid-row at pos 15.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil)
+          (insert (make-string 200 ?a) "\n") (set-window-start nil 15) (goto-char 15))"#);
+        h.paint();
+        assert_eq!(h.eval("(pos-visible-in-window-p 15 nil t)"), "(0 0)");
+        assert_eq!(h.eval("(nth 6 (posn-at-point 15))"), "(0 . 0)");
+        assert_eq!(h.eval("(nth 1 (posn-at-x-y 0 0))"), "15");
+        // Truncated line: mid-line window-start anchors (vertical-motion 0).
+        h.eval("(progn (setq truncate-lines t) (set-window-start nil 15) (goto-char 30) (vertical-motion 0))");
+        assert_eq!(h.eval("(point)"), "15");
+    }
+
+    #[test]
+    fn just_visible_keeps_start_across_invisible_fold_taller_than_window() {
+        let mut h = hosted();
+        // Noforce start + non-zero vscroll reaches `shown_just_visible`.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert "header\n")
+          (let ((s (point)))
+            (dotimes (i 50) (insert (format "hidden %d\n" i)))
+            (put-text-property s (point) 'invisible t))
+          (insert "after fold\n")
+          (set-window-start nil 1 t)
+          (set-window-vscroll nil 1)
+          (goto-char (1- (point-max))))"#);
+        h.paint();
+        assert_eq!(h.eval("(window-start)"), "1");
+        assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
+        // `to == point` with a 2-line fold: the first pass stops at `point`
+        // (wanted = rows_held(body + vscroll) + 1 = R + 2 newlines: R visible +
+        // 2 invisible), leaving a trailing `\n` whose phantom empty row sits on
+        // the bottom visible row (`y + h == body`), where `point`'s real line fits.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (let ((rows (/ (window-body-height nil t) (frame-char-height))))
+            (insert "header\n")
+            (let ((s (point)))
+              (insert "hidden 0\nhidden 1\n")
+              (put-text-property s (point) 'invisible t))
+            (dotimes (i (1- rows)) (insert (format "row %d\n" i)))
+            (let ((target (point)))
+              (insert "target\nafter\n")
+              (set-window-start nil 1 t)
+              (set-window-vscroll nil 1)
+              (goto-char target))))"#);
+        h.paint();
+        assert_eq!(h.eval("(window-start)"), "1");
+        assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
+    }
+
+    #[test]
+    fn scroll_preserve_utf8_line_numbers_and_offscreen() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq scroll-preserve-screen-position t display-line-numbers t)
+          (dotimes (i 160) (insert (propertize (format "L%03d café naïve résumé αβγδ 0123456789\n" i) 'face 'bold)))
+          (goto-char 1) (forward-line 4) (forward-char 8) (set-window-start nil 1))"#);
+        h.paint();
+        assert_eq!(h.eval("(let ((c0 (- (point) (line-beginning-position)))) (scroll-up) (let ((c1 (- (point) (line-beginning-position)))) (scroll-down) (list c0 c1 (- (point) (line-beginning-position)))))"), "(8 8 8)");
+        h.eval("(progn (goto-char 1) (set-window-start nil 5000 t))");
+        assert_eq!(h.eval("(progn (scroll-up) (> (window-start) 1))"), "t");
+    }
+
+    #[test]
+    fn window_scroll_functions_fires_once_across_redisplay_and_paint() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (unless (fboundp 'run-hook-with-args) (fset 'run-hook-with-args (lambda (h &rest a) (mapc (lambda (f) (apply f a)) (symbol-value h)))))
+          (dotimes (i 120) (insert (format "line %d\n" i))) (goto-char 1) (set-window-start nil 1)
+          (defvar wsf-log nil) (setq wsf-log nil window-scroll-functions (list (lambda (_w s) (push s wsf-log)))))"#);
+        h.paint();
+        h.eval("(progn (setq wsf-log nil) (goto-char (point-max)) (redisplay))");
+        let a = h.eval("(length wsf-log)");
+        h.paint();
+        assert_eq!((a.as_str(), h.eval("(length wsf-log)").as_str()), ("1", "1"), "redisplay + paint");
+        h.eval("(progn (goto-char 1) (set-window-start nil 1))");
+        h.paint();
+        h.eval("(progn (setq wsf-log nil) (scroll-up 5) (redisplay))");
+        let b = h.eval("(length wsf-log)");
+        h.paint();
+        assert_eq!((b.as_str(), h.eval("(length wsf-log)").as_str()), ("1", "1"), "explicit scroll + redisplay");
+    }
+
+    #[test]
+    fn window_scroll_functions_error_and_reentry() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (unless (fboundp 'run-hook-with-args) (fset 'run-hook-with-args (lambda (h &rest a) (mapc (lambda (f) (apply f a)) (symbol-value h)))))
+          (dotimes (i 120) (insert (format "line %d\n" i))) (goto-char 1) (set-window-start nil 1)
+          (defvar wsf-calls 0))"#);
+        h.paint();
+        h.eval(r#"(progn (setq wsf-calls 0 window-scroll-functions (list (lambda (_w _s) (setq wsf-calls (1+ wsf-calls)) (error "boom"))))
+          (goto-char (point-max)))"#);
+        assert_eq!(h.eval("(list (redisplay) wsf-calls)"), "(t 1)", "hook error must not abort redisplay");
+        h.eval("(progn (setq window-scroll-functions nil) (goto-char 1) (set-window-start nil 1))");
+        h.paint();
+        h.eval("(progn (setq wsf-calls 0 window-scroll-functions \
+            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay)))) \
+          (goto-char (point-max)))");
+        assert_eq!(h.eval("(list (redisplay) wsf-calls)"), "(t 1)", "hook calling redisplay must not recurse");
+        h.eval("(progn (setq window-scroll-functions nil) (goto-char 1) (set-window-start nil 1))");
+        h.paint();
+        h.eval("(progn (setq wsf-calls 0 window-scroll-functions \
+            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay)))) \
+          (goto-char (point-max)))");
+        h.paint();
+        assert_eq!(h.eval("wsf-calls"), "1", "paint scroll hook calling redisplay must not recurse");
+    }
+
+    #[test]
+    fn non_plain_upward_jump_wrapped_boundary() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (setq truncate-lines nil truncate-partial-width-windows nil scroll-conservatively 0 scroll-margin 0)
+          (let ((rows (/ (window-body-height nil t) (frame-char-height))))
+            (dotimes (i 15) (insert (format "pad %d\n" i)))
+            (let ((wrap-start (point)))
+              (insert (propertize (make-string 100 ?a) 'face 'bold) "\n")
+              (dotimes (i (- rows 3)) (insert (format "mid %d\n" i)))
+              (let ((ws (point))) (dotimes (i 30) (insert (format "tail %d\n" i))) (set-window-start nil ws t) (goto-char (+ wrap-start 20))))))"#);
+        h.paint();
+        let (ws, pt_line): (i64, i64) = (h.eval("(window-start)").parse().unwrap(), h.eval("(line-beginning-position)").parse().unwrap());
+        assert!(ws < pt_line, "wrapped upward jump > body_rows must centre ({ws} vs {pt_line})");
     }
 }

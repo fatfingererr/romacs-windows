@@ -23,5 +23,29 @@
 mod claude;
 mod lines;
 mod page;
+pub mod rows;
+pub mod transcripts;
 
 pub use page::{Budget, Direction, Error, Item, Large, Line, Log, Page, Seam, SeamKind, Transcript};
+
+/// Run `f` across bounded data-parallel chunks when `items.len() >= threshold`.
+pub(crate) fn par_map_chunks<T: Sync, R: Send>(
+    items: &[T],
+    threshold: usize,
+    f: impl Fn(&[T]) -> R + Sync,
+) -> Vec<R> {
+    if items.len() < threshold {
+        return vec![f(items)];
+    }
+    // HOST(available_parallelism, pure): query CPU parallelism for bounded read-only scans
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
+    let chunk_size = items.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            // HOST(pure): spawn pure data-parallel read-only worker over independent chunks
+            .map(|chunk| scope.spawn(|| f(chunk)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
+}

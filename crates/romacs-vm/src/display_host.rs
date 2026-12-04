@@ -193,6 +193,14 @@ pub trait DisplayHost {
     fn create_document(&mut self, _id: u32, _document: DocumentCreate) -> Result<(), String> {
         Err(NO_MODELS.into())
     }
+    /// Draw browser PAGE's paints as surface ID, from its next paint on.
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was bound.
+    fn bind_browser_surface(&mut self, _page: u64, _id: u32) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+    /// Drop browser PAGE's paints and free its surface.
+    fn unbind_browser_surface(&mut self, _page: u64) {}
     /// Lisp's request for document view ID.
     /// # Errors
     /// The display's refusal (no renderer, or busy); nothing was sent.
@@ -259,7 +267,7 @@ impl Vm {
         let objects = self.slot(crate::prim::FONT_OBJECTS);
         self.set_var(objects, crate::Value::NIL);
         // Nor is the bar it painted: its band, click map and expansion.
-        self.status_bar_line = None;
+        self.status_bar_parts = None;
         self.display_state.forget_status_bar();
         let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default() });
         self.ui_set(display, |ui| &mut ui.display);

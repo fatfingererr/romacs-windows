@@ -105,7 +105,7 @@ conversation anew under a new id."
                         (let ((native (romacs-agent--uuid)))
                           ;; Its manifest first: a write that fails leaves
                           ;; the session, and what its views say, as they were.
-                          (romacs-agent--manifest-put session "harnessSession" native)
+                          (romacs-agent--put-harness-session session native)
                           (setf (romacs-agent-harness-session session) native)
                           (romacs-agent--changed session))))))
   '(relaunch))
@@ -173,21 +173,26 @@ RESUME is non-nil."
 
 (defun romacs-agent--claude-user (_session text _id)
   "The harness's message of TEXT, with the images attached to it as content,
-each after a line naming where it is saved: the model can refer to it."
-  (let ((images (seq-filter #'romacs-agent-image-file-p romacs-agent--message-images)))
-    (romacs-mcp--object
-     "type" "user"
-     "message" (romacs-mcp--object
-                "role" "user"
-                "content" (if images
-                              (vconcat (list (romacs-mcp--object "type" "text" "text" text))
-                                       (mapcan (lambda (file)
-                                                 (list (romacs-mcp--object
-                                                        "type" "text"
-                                                        "text" (romacs-agent--image-caption file))
-                                                       (romacs-agent--claude-image file)))
-                                               images))
-                            text)))))
+each after a line naming where it is saved: the model can refer to it.
+When `romacs-agent--message-uuid' is non-nil, attaches it as `uuid' so
+Claude's log preserves the exact turn id."
+  (let* ((images (seq-filter #'romacs-agent-image-file-p romacs-agent--message-images))
+         (msg (romacs-mcp--object
+               "type" "user"
+               "message" (romacs-mcp--object
+                          "role" "user"
+                          "content" (if images
+                                        (vconcat (list (romacs-mcp--object "type" "text" "text" text))
+                                                 (mapcan (lambda (file)
+                                                           (list (romacs-mcp--object
+                                                                  "type" "text"
+                                                                  "text" (romacs-agent--image-caption file))
+                                                                 (romacs-agent--claude-image file)))
+                                                         images))
+                                      text)))))
+    (when (bound-and-true-p romacs-agent--message-uuid)
+      (puthash "uuid" romacs-agent--message-uuid msg))
+    msg))
 
 (defun romacs-agent--claude-reason (result)
   "Why RESULT, a turn's end, failed, in the harness's words, or nil."
@@ -1196,6 +1201,16 @@ name is longer than Claude Code keeps."
                when (file-exists-p source)
                collect (cons source (expand-file-name name (expand-file-name new projects)))))))
 
+(defun romacs-agent--claude-log-path (session)
+  "Path to SESSION's active Claude Code harness log, or nil."
+  (when-let* ((home (romacs-agent--home 'claude (romacs-agent-config-dir session)))
+              (id (romacs-agent--native-id session)))
+    (or (romacs-agent-claude-history--find home id)
+        (when-let* ((cwd (romacs-agent-cwd session))
+                    (proj (romacs-agent--claude-project cwd))
+                    ((<= (length proj) romacs-agent--claude-project-max)))
+          (expand-file-name (format "projects/%s/%s.jsonl" proj id) home)))))
+
 (defun romacs-agent--claude-mode-kind (mode)
   "Claude Code's permission MODE among every harness's (`romacs-agent-mode-kind')."
   (romacs-agent-driver-mode-kind romacs-agent--claude-modes mode))
@@ -1240,9 +1255,10 @@ name is longer than Claude Code keeps."
   ;; A turn the harness's end cut short goes on (Claude Code's own switch).
   :resume-environment '("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1")
   :native-id-p #'romacs-agent--uuid-p
-  :history '(:files romacs-agent-claude-history--files :find romacs-agent-claude-history--find
+  :log-path #'romacs-agent--claude-log-path
+  :history '(:find romacs-agent-claude-history--find
              :keep romacs-agent-claude-history--keep
-             :describe romacs-agent-claude-history--describe :events romacs-agent-claude-history--events
+             :events romacs-agent-claude-history--events
              :page-events romacs-agent-claude-history--page-events))
 
 (provide 'romacs-agent-claude)

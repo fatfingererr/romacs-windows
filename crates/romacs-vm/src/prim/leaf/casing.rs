@@ -348,7 +348,7 @@ impl Leaf<'_> {
         let (multibyte, codes) = match &self.vm.objects[index] {
             data::Object::Buffer(b) => (true, range.map(|at| b.character_of_char(crate::coordinates::CharOffset(at))
                 .map(|c| c.unwrap_or(0))).collect::<crate::Result<Vec<_>>>().map_err(Fault::Error)?),
-            data::Object::ByteBuffer(b) => (false, b.bytes[range].iter().map(|&b| u32::from(b)).collect()),
+            data::Object::ByteBuffer(b) => (false, b.slice_bytes(range).map_err(Fault::Error)?.iter().map(|&b| u32::from(b)).collect()),
             _ => return Err(Fault::Error("buffer required".into())),
         };
         let cased = match case {
@@ -377,14 +377,15 @@ impl Leaf<'_> {
         let data::Object::Buffer(b) = &self.vm.objects[index] else { return Ok(None) };
         let char_at = |at: i64| b.byte_of_char(crate::coordinates::CharOffset((at - 1) as usize)).map_err(Fault::Error);
         let (from, to) = (char_at(start)?.0, char_at(end)?.0);
-        if !b.raw_in(from..to).is_empty() { return Ok(None); }
+        if b.has_non_utf8_in(from..to) { return Ok(None); }
         let table = table.reader(self.vm);
         let mut span = CaseSpan::new(to - from);
         // Whether a character cases to several, asked of ICU once each.
         let mut several: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
         let mut nth = 0usize;
-        for chunk in b.body().chunks_in(from..to) {
-            let Ok(text) = std::str::from_utf8(chunk) else { return Ok(None) };
+        let Ok(chunks) = b.store_text().chunks(from..to) else { return Ok(None) };
+        for (slice, _) in chunks {
+            let romacs_store::Slice::Utf8(text) = slice else { return Ok(None) };
             for c in text.chars() {
                 let code = u32::from(c);
                 if code >= 128 && *several.entry(code).or_insert_with(|| special(code, down).is_some()) { return Ok(None); }
@@ -435,10 +436,10 @@ impl Leaf<'_> {
         if let Some(CaseSpan { out, span }) = span {
             let edited = match span {
                 Some((chars, bytes)) => {
-                    let data::Object::Buffer(b) = self.vm.objects.entry_mut(index) else { unreachable!("multibyte is a text buffer") };
-                    let at = |c: usize| b.byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + c)).map_err(Fault::Error);
-                    let range = at(chars.start)?..at(chars.end)?;
-                    b.overwrite(range, &out[bytes]).map_err(Fault::Error)?;
+                    let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+                    let from = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.start)).map_err(Fault::Error)?;
+                    let to = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.end)).map_err(Fault::Error)?;
+                    target.overwrite(from..to, &out[bytes]).map_err(Fault::Error)?;
                     Some((start + chars.start as i64, start + chars.end as i64, 0))
                 }
                 None => None,
@@ -460,24 +461,24 @@ impl Leaf<'_> {
     fn casify_characters(&mut self, index: usize, start: i64, codes: &[u32], cased: &[CaseMapping], case: RegionCase)
         -> std::result::Result<(Option<i64>, i64, i64), Fault> {
         let (mut first, mut last, mut added) = (None, 0, 0);
+        let multibyte = self.vm.text_at(index).map_err(Fault::Error)?.multibyte();
         // NOPOLL: these edits are inside modify_text's bracket and between
         // its two undo records, which a quit would leave unpaired.
         for (i, (&code, out)) in codes.iter().zip(cased).enumerate() {
             let out = out.as_slice();
             let at = start - 1 + i as i64 + added;
-            match self.vm.objects.entry_mut(index) {
-                data::Object::Buffer(_) => {
-                    if out == [code] { continue; }
-                    last = at + 1 + out.len() as i64;
-                    added += self.rewrite_cased_character(index, at as usize, out)?;
-                }
-                data::Object::ByteBuffer(b) => {
-                    let byte = Self::byte_case_result(out[0], code, matches!(case, RegionCase::Down));
-                    if u32::from(byte) == code { continue; }
-                    b.set_byte(at as usize, byte).map_err(Fault::Error)?;
-                    last = at + 2;
-                }
-                _ => unreachable!("buffer_index validates"),
+            if multibyte {
+                if out == [code] { continue; }
+                last = at + 1 + out.len() as i64;
+                added += self.rewrite_cased_character(index, at as usize, out)?;
+            } else {
+                let byte = Self::byte_case_result(out[0], code, matches!(case, RegionCase::Down));
+                if u32::from(byte) == code { continue; }
+                let pos = crate::coordinates::ByteOffset(at as usize);
+                self.vm.text_at_mut(index)
+                    .and_then(|mut t| t.overwrite(pos..crate::coordinates::ByteOffset(pos.0 + 1), &[byte]))
+                    .map_err(Fault::Error)?;
+                last = at + 2;
             }
             first.get_or_insert(at + 1);
         }
@@ -495,21 +496,19 @@ impl Leaf<'_> {
             expanded = internal_bytes(out);
             &expanded
         };
-        let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("text buffer") };
-        let from = buffer.byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
-        let to = buffer.byte_of_char(CharOffset(at + 1)).map_err(Fault::Error)?;
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let from = target.read().byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
+        let to = target.read().byte_of_char(CharOffset(at + 1)).map_err(Fault::Error)?;
         if out.len() == 1 && text.len() == to.0 - from.0 {
-            buffer.overwrite(from..to, text).map_err(Fault::Error)?;
+            target.overwrite(from..to, text).map_err(Fault::Error)?;
             return Ok(0);
         }
         // replace_range_2: one character for others, keeping its text properties.
         let marks = self.vm.family_record(index);
-        let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("text buffer") };
-        let edited = buffer.rewrite_character(from..to, text);
+        let edited = self.vm.text_at_mut(index).and_then(|mut t| t.rewrite_character(from..to, text));
         self.vm.family_fetch(marks);
         edited.map_err(Fault::Error)?;
-        let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("text buffer") };
-        buffer.state.record_text_change(out.len() + 1);
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.state_mut().record_text_change(out.len() + 1);
         Ok(out.len() as i64 - 1)
     }
 }

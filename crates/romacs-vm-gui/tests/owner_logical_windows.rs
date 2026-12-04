@@ -245,8 +245,9 @@ fn assert_same_paint(mut picture: PanePicture, mut master: FrameGlyphBuffer, sel
         "the pane painted the fixture text"
     );
     normalize_glyphs(&mut picture.glyphs);
-    normalize_glyphs(&mut master.glyphs);
-    assert_eq!(picture.glyphs, master.glyphs, "glyphs, selected={selected}");
+    let mut glyphs = master.glyphs.to_vec();
+    normalize_glyphs(&mut glyphs);
+    assert_eq!(picture.glyphs, glyphs, "glyphs, selected={selected}");
     let mut cursor = picture.cursor.expect("both states paint a cursor");
     let [expected] = master.window_cursors.as_mut_slice() else {
         panic!("the master painted {} cursors", master.window_cursors.len());

@@ -3,15 +3,21 @@
 //! text and faces, and the host answers with the geometry its own layout
 //! gives that input, presenting nothing. No Lisp runs in the host.
 use crate::{Value, Vm};
-use romacs_layout_input::{Columns, FrameSnapshot, MeasureInput, Measured, WindowEnd};
+use romacs_layout_input::{Columns, FrameSnapshot, MeasureInput, Measured, Query, Reply, TextView, WindowCtx, WindowEnd};
 
 /// The embedder's layout, asked synchronously. A host that lays out in
 /// character cells (a batch session's) counts a character's COLUMNS by
 /// the VM's width rule, given with each question.
 pub trait LayoutHost {
     fn measure(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Measured, String>;
-    /// The journal painting FRAME would report, presenting nothing.
+    /// What painting FRAME would report, presenting nothing.
     fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn Columns) -> Result<Vec<WindowEnd>, String>;
+    /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
+    fn query(&mut self, view: &dyn TextView, ctx: &WindowCtx<'_>, columns: &dyn Columns, query: Query) -> Result<Reply, String>;
 }
 
 impl Vm {
@@ -38,11 +44,10 @@ impl Vm {
         }
         Ok(measured)
     }
-    /// What painting FRAME, which shows BUFFER, would report for its windows.
-    pub(crate) fn host_lay_out(&mut self, frame: &FrameSnapshot, buffer: Value) -> crate::Result<Vec<WindowEnd>> {
+    /// What painting FRAME, one window showing BUFFER, would report for it.
+    pub(crate) fn host_lay_out(&mut self, frame: &FrameSnapshot, buffer: Value) -> crate::Result<WindowEnd> {
         let columns = self.buffer_width_rule(buffer)?;
         let ends = self.ui(|ui| ui.layout_host.as_mut().map(|host| host.lay_out(frame, &columns))).flatten().ok_or("no layout host")??;
-        if ends.len() != frame.windows.len() { return Err("layout host answered for other windows".into()); }
-        Ok(ends)
+        ends.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
     }
 }

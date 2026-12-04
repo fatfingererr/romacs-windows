@@ -7,7 +7,8 @@
 use crate::faces::{Faces, Realized, Shows, Table};
 use crate::faces::Fonts;
 use romacs_layout_input::cluster::{cluster_end, is_composition_joiner};
-use romacs_layout_input::{InlineImage, StretchWidth, WindowSnapshot};
+use romacs_layout_input::{FaceRun, InlineImage, LineNumbers, Slice, Stretch, StretchWidth, TextView, WindowSnapshot};
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -126,7 +127,98 @@ pub(crate) struct LineView {
     pub(crate) newline: Option<u16>,
 }
 
+/// Reusable scratch buffers for reading lines off a `TextView`.
+#[derive(Default)]
+pub(crate) struct ViewScratch {
+    pub(crate) runs: Vec<FaceRun>,
+    pub(crate) stretches: Vec<Stretch>,
+    pub(crate) images: Vec<InlineImage>,
+    pub(crate) flips: Vec<usize>,
+}
+
+/// Inputs for reading one line range off a `TextView`.
+#[derive(Clone, Copy)]
+pub(crate) struct ViewSpan<'a> {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) has_newline: bool,
+    pub(crate) line_numbers: Option<&'a LineNumbers>,
+}
+
 impl LineView {
+    /// Reset per-line lists while keeping allocated capacities, and seed slot 0.
+    fn reset(&mut self, start: usize, end: usize, has_newline: bool, table: &mut Table, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Result<(), String> {
+        self.start = start;
+        self.end = end;
+        self.raw.clear();
+        self.flips.clear();
+        self.labels.clear();
+        self.runs.clear();
+        self.faces.clear();
+        for &index in &self.indexes { self.slot_of[index as usize] = 0; }
+        self.indexes.clear();
+        self.stretches.clear();
+        self.images.clear();
+        self.extend = None;
+        self.slot(0, table, faces, fonts)?;
+        self.newline = has_newline.then_some(0);
+        Ok(())
+    }
+
+    /// Clip RUN to `self.start..reach` and append or merge it into `self.runs`.
+    fn push_run(&mut self, run: &FaceRun, reach: usize, has_newline: bool, table: &mut Table, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Result<(), String> {
+        let (from, to) = (run.bytes.start.max(self.start), run.bytes.end.min(reach));
+        if from >= to { return Ok(()); }
+        let slot = self.slot(run.face.0, table, faces, fonts)?;
+        if has_newline && to > self.end { self.newline = Some(slot); }
+        let (from, to) = (from - self.start, to.min(self.end) - self.start);
+        match self.runs.last_mut() {
+            _ if from == to => {}
+            Some(last) if last.slot == slot && last.end == from => last.end = to,
+            _ if slot == 0 => {}
+            _ => self.runs.push(Run { start: from, end: to, slot }),
+        }
+        Ok(())
+    }
+
+    /// Fill this view from `text_view` over `span`. Returns the decoded text.
+    pub(crate) fn read_from_view<'a>(
+        &mut self,
+        text_view: &'a dyn TextView,
+        span: ViewSpan<'_>,
+        scratch: &mut ViewScratch,
+        slices: &mut Vec<Slice<'a>>,
+        table: &mut Table,
+        kept: &mut crate::window::Kept<'_, '_>,
+    ) -> Result<Cow<'a, str>, String> {
+        let ViewSpan { start, end, has_newline, line_numbers } = span;
+        self.reset(start, end, has_newline, table, kept.faces, kept.fonts)?;
+        slices.clear();
+        text_view.slices(start..end, slices);
+        let text = crate::query::slices_to_text(slices, &mut self.raw);
+        let reach = if has_newline { end + 1 } else { end };
+        scratch.runs.clear();
+        text_view.face_runs(start..reach, &mut scratch.runs);
+        for run in &scratch.runs { self.push_run(run, reach, has_newline, table, kept.faces, kept.fonts)?; }
+        scratch.stretches.clear();
+        text_view.stretches(start..end, &mut scratch.stretches);
+        self.stretches.extend(scratch.stretches.iter().map(|s| (s.byte - start, s.width)));
+        scratch.images.clear();
+        text_view.images(start..end, &mut scratch.images);
+        self.images.extend(scratch.images.iter().map(|i| InlineImage { byte: i.byte - start, ..*i }));
+        scratch.flips.clear();
+        text_view.wrap_flips(start..end, &mut scratch.flips);
+        self.flips.extend(scratch.flips.iter().map(|&b| b - start));
+        if let Some(numbers) = line_numbers {
+            let first = numbers.labels.partition_point(|label| label.0 <= start);
+            for label in &numbers.labels[first..] {
+                if label.0 > end { break; }
+                self.labels.push((label.0 - start, u16::try_from(label.1.len()).unwrap_or(u16::MAX)));
+            }
+        }
+        Ok(text)
+    }
+
     /// The slot table index INDEX has in this line, given one if new.
     fn slot(&mut self, index: u32, table: &mut Table, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Result<u16, String> {
         let at = index as usize;
@@ -290,37 +382,15 @@ impl<'a> Lines<'a> {
         let end = newline.unwrap_or(bytes.len());
         // The newline is the line's: its face draws its escape.
         let reach = newline.map_or(end, |at| at + 1);
-        view.start = start;
-        view.end = end;
-        for list in [&mut view.raw, &mut view.flips] { list.clear(); }
-        view.labels.clear();
+        view.reset(start, end, newline.is_some(), table, faces, fonts)?;
         if let Some(numbers) = &snapshot.line_numbers {
             while let Some(label) = numbers.labels.get(self.label).filter(|label| label.0 <= end) {
                 if label.0 > start { view.labels.push((label.0 - start, u16::try_from(label.1.len()).unwrap_or(u16::MAX))); }
                 self.label += 1;
             }
         }
-        view.runs.clear();
-        view.faces.clear();
-        for &index in &view.indexes { view.slot_of[index as usize] = 0; }
-        view.indexes.clear();
-        view.stretches.clear();
-        view.images.clear();
-        view.slot(0, table, faces, fonts)?;
-        view.newline = newline.map(|_| 0);
         while let Some(run) = text.face_runs.get(self.run).filter(|run| run.bytes.start < reach) {
-            let (from, to) = (run.bytes.start.max(start), run.bytes.end.min(reach));
-            if from < to {
-                let slot = view.slot(run.face.0, table, faces, fonts)?;
-                if newline.is_some_and(|at| to > at) { view.newline = Some(slot); }
-                let (from, to) = (from - start, to.min(end) - start);
-                match view.runs.last_mut() {
-                    _ if from == to => {}
-                    Some(last) if last.slot == slot && last.end == from => last.end = to,
-                    _ if slot == 0 => {}
-                    _ => view.runs.push(Run { start: from, end: to, slot }),
-                }
-            }
+            view.push_run(run, reach, newline.is_some(), table, faces, fonts)?;
             if run.bytes.end > reach { break; }
             self.run += 1;
         }

@@ -1,7 +1,10 @@
 //! Starting the browser helper (`romacs-browser`): for each CEF runtime the
 //! session's `romacs-browser-cef-path` names, stage the helper beside it
-//! (`romacs_browser_proto::stage`), start it headless, exchange hellos and
-//! wait for its `Ready`. A runtime whose helper exits before it is ready
+//! (`romacs_browser_proto::stage`), start it, exchange hellos and wait for
+//! its `Ready`. A start with a display starts it framed: a second socket's
+//! end is its `--frames-fd`, it is told the display (`Request::Display`)
+//! before it starts CEF, and once ready the other end goes to the display,
+//! which reads its paints; without one it starts headless. A runtime whose helper exits before it is ready
 //! is noted with the reason the helper gave, and the next is tried; when
 //! none starts, the error names each directory with its reason and says
 //! what to do. A profile another session holds is replaced once by a
@@ -18,6 +21,8 @@ use romacs_browser_proto::{self as proto, Push, stage};
 use romacs_keeper::spawn::{self, End, Spec, Status};
 use romacs_record::{Decoder, Hello, Record, channel};
 
+use crate::browser_log::{self, BrowserLog};
+
 /// How long a helper has to say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(20);
 /// What the user does when no runtime starts.
@@ -26,6 +31,8 @@ const ADVICE: &str = "Install your distribution's cef package (Arch: pacman -S c
 const LOCKED: &str = "profile-locked: ";
 /// The most of the helper's stderr kept.
 const TAIL: usize = 4096;
+/// Maximum bytes buffered for one incomplete stderr line before flushing.
+const STDERR_LINE_CAP: usize = 8192;
 
 /// A running helper, ready.
 pub(crate) struct Helper {
@@ -38,8 +45,14 @@ pub(crate) struct Helper {
     /// A note for `romacs-browser-status`: a temporary profile in place of
     /// a locked one.
     pub(crate) note: Option<String>,
+    /// Why a window's helper runs headless, for `romacs-browser-status`.
+    pub(crate) headless: Option<String>,
     /// The profile it runs on.
     pub(crate) profile: PathBuf,
+    /// Signals once the helper's stderr reader thread has reached EOF.
+    pub(crate) stderr_done: crossbeam_channel::Receiver<()>,
+    /// Diagnostic log sink shared across launch, stderr and exit.
+    pub(crate) log: BrowserLog,
 }
 
 /// Why one runtime's helper did not start.
@@ -50,19 +63,32 @@ pub(crate) enum Failure {
     Other(String),
 }
 
+/// The display a framed helper paints for: the renderer's DRM render node
+/// and the (fourcc, modifier) pairs it imports, and what takes the frame
+/// socket's display end once the helper is ready.
+pub(crate) struct Framed<'a> {
+    pub(crate) render_node: u64,
+    pub(crate) formats: Vec<(u32, u64)>,
+    pub(crate) attach: &'a dyn Fn(UnixStream) -> Result<(), String>,
+}
+
 /// What a start asks for: the runtimes' directories, the helper program,
 /// the profile, the staging root, where a temporary profile goes, who is
 /// told of each helper while it is not ready yet (Some), and once it no
-/// longer waits on it (None), so that a shutdown can end it, and whether
-/// the session still wants the start, asked before each runtime.
+/// longer waits on it (None), so that a shutdown can end it, whether
+/// the session still wants the start, asked before each runtime, and the
+/// display it paints for, None for a headless helper.
 pub(crate) struct Start<'a> {
     pub(crate) cef_path: &'a [PathBuf],
     pub(crate) helper: &'a Path,
     pub(crate) profile: &'a Path,
+    pub(crate) temporary_profile: bool,
     pub(crate) stage_root: &'a Path,
     pub(crate) temporary: &'a dyn Fn() -> std::io::Result<PathBuf>,
     pub(crate) waiting: &'a dyn Fn(Option<&spawn::Child>),
     pub(crate) wanted: &'a dyn Fn() -> bool,
+    pub(crate) framed: Option<Framed<'a>>,
+    pub(crate) log: &'a BrowserLog,
 }
 
 /// A ready helper, from the first runtime in START's path that gives one.
@@ -73,6 +99,10 @@ pub(crate) struct Start<'a> {
 pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
     if !start.helper.is_file() {
         return Err(format!("The browser helper {} is not installed.", start.helper.display()));
+    }
+    let uid = rustix::process::getuid().as_raw();
+    for root in endpoint_roots(&helper_env(romacs_vm::host::inherited_env()), uid) {
+        proto::endpoint::remove_stale(&root, uid);
     }
     let runtimes = stage::find(start.cef_path);
     let mut tried = Vec::new();
@@ -92,11 +122,11 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
 fn try_runtime(start: &Start<'_>, runtime: &stage::Runtime) -> Result<Helper, String> {
     let staged = stage::stage(runtime, start.helper, start.stage_root).map_err(|e| format!("cannot stage the helper: {e}"))?;
     let program = staged.join(stage::HELPER);
-    match attempt(start, &program, start.profile, runtime.library_dir()) {
+    match attempt(start, &program, start.profile, start.temporary_profile, runtime.library_dir()) {
         Ok(helper) => Ok(helper),
         Err(Failure::Locked(why)) => {
             let profile = (start.temporary)().map_err(|e| format!("{why}; no temporary profile: {e}"))?;
-            let mut helper = attempt(start, &program, &profile, runtime.library_dir()).map_err(|f| match f { Failure::Locked(w) | Failure::Other(w) => w })?;
+            let mut helper = attempt(start, &program, &profile, true, runtime.library_dir()).map_err(|f| match f { Failure::Locked(w) | Failure::Other(w) => w })?;
             helper.note = Some(format!("The profile {} is in use by another session: this one uses a temporary profile.", start.profile.display()));
             Ok(helper)
         }
@@ -133,23 +163,47 @@ pub(crate) fn classify(status: Option<Status>, stderr: &str) -> Failure {
     }
 }
 
-/// The helper PROGRAM started headless with PROFILE, ready.
-fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) -> Result<Helper, Failure> {
-    let mut child = spawn_helper(program, profile).map_err(|e| Failure::Other(format!("cannot start {}: {e}", program.display())))?;
-    let stream = UnixStream::from(child.fds.remove(1));
-    let stderr = drain(std::fs::File::from(child.fds.remove(0)));
+/// The helper PROGRAM started with PROFILE, framed when START has a
+/// display, ready; a framed one's frame socket is the display's.
+fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool, cef_dir: &Path) -> Result<Helper, Failure> {
+    let framed = start.framed.as_ref();
+    let mut child = spawn_helper(program, profile, framed.is_some()).map_err(|e| {
+        start.log.write("start", &format!("spawn-failed helper={} cef={} error={e}", start.helper.display(), cef_dir.display()));
+        Failure::Other(format!("cannot start {}: {e}", program.display()))
+    })?;
     (start.waiting)(Some(&child));
-    let ready = handshake(&stream);
-    (start.waiting)(None);
+    // Kept ends in the spec's order: stderr, control, frames.
+    let frame_end = framed.map(|_| UnixStream::from(child.fds.remove(2)));
+    let stream = UnixStream::from(child.fds.remove(1));
+    let (stderr_kept, stderr_done) = drain(std::fs::File::from(child.fds.remove(0)), child.pid, start.log.clone());
+    let mode = if framed.is_some() { "framed" } else { "headless" };
+    let temp_tag = if is_temporary { " (temporary)" } else { "" };
+    start.log.write(
+        "start",
+        &format!("launch pid={} mode={mode} helper={} cef={} profile={}{temp_tag}",
+                 child.pid, start.helper.display(), cef_dir.display(), profile.display()),
+    );
+    let display = framed.map(|framed| proto::Request::Display { render_node: framed.render_node, formats: framed.formats.clone() });
+    let ready = handshake(&stream, display.as_ref()).and_then(|ready| match (framed, frame_end) {
+        (Some(framed), Some(end)) => (framed.attach)(end).map(|()| ready),
+        _ => Ok(ready),
+    });
     match ready {
-        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, profile: profile.to_path_buf() }),
+        // Keep `waiting` populated across the handoff until `connect` moves
+        // the child into `Link::Running` (or `ending`) under `lock(owned)`.
+        Ok((decoder, cef_version)) => Ok(Helper {
+            child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None,
+            headless: None, profile: profile.to_path_buf(), stderr_done, log: start.log.clone(),
+        }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));
             let status = end(&child, Duration::ZERO).filter(|_| on_its_own);
+            (start.waiting)(None);
             // Its last words are in the pipe once it has exited.
-            let _ = stderr.1.recv_timeout(Duration::from_millis(500));
-            Err(match classify(status, &tail(&stderr.0)) {
+            let _ = stderr_done.recv_timeout(Duration::from_millis(500));
+            start.log.write("start", &format!("start-failed pid={} {} error={why}", child.pid, browser_log::format_status(status)));
+            Err(match classify(status, &tail(&stderr_kept)) {
                 Failure::Other(text) if status.is_none() => Failure::Other(format!("{text} ({why})")),
                 failure => failure,
             })
@@ -157,13 +211,14 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
     }
 }
 
-fn spawn_helper(program: &Path, profile: &Path) -> std::io::Result<spawn::Child> {
+/// PROGRAM spawned on PROFILE with its control socket at 3, and framed
+/// with its frame socket at 4, else headless.
+fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result<spawn::Child> {
     use std::os::unix::ffi::OsStringExt;
-    let env = romacs_vm::host::inherited_env().into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
+    let env = helper_env(romacs_vm::host::inherited_env()).into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
     let cwd = program.parent().unwrap_or(Path::new("/")).as_os_str().as_bytes().to_vec();
-    let argv = [program.as_os_str().as_bytes(), b"--control-fd", b"3", b"--profile", profile.as_os_str().as_bytes(), b"--headless"];
-    let spec = Spec { argv: argv.iter().map(|a| a.to_vec()).collect(), env, cwd, umask: 0o022, setsid: true,
-                      fds: vec![(0, End::Null), (1, End::Null), (2, End::Writes), (3, End::Socket)], ..Spec::default() };
+    let (argv, fds) = helper_argv(program, profile, framed);
+    let spec = Spec { argv, env, cwd, umask: 0o022, setsid: true, fds, ..Spec::default() };
     // A child another thread forked while the staged copy was open for
     // writing holds it until it execs: the first exec of a fresh stage can
     // find the file busy for a moment.
@@ -179,19 +234,85 @@ fn spawn_helper(program: &Path, profile: &Path) -> std::io::Result<spawn::Child>
     }
 }
 
-/// Read the helper's stderr into a bounded tail until it closes, which
-/// the channel then says.
-fn drain(mut pipe: std::fs::File) -> (Arc<Mutex<Vec<u8>>>, crossbeam_channel::Receiver<()>) {
+/// The most bytes of a `TMPDIR` the helper can use: Chromium binds its
+/// singleton socket at `TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`
+/// (45 bytes more), which a socket address holds only below 108.
+const TMPDIR_MAX: usize = 62;
+
+/// The session's environment ENV as the helper gets it: a `TMPDIR` too
+/// long for Chromium's singleton socket, which would end it at start, is
+/// `/tmp`.
+pub(crate) fn helper_env(env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    env.into_iter().map(|(name, value)| {
+        if name == "TMPDIR" && value.len() > TMPDIR_MAX { (name, "/tmp".into()) } else { (name, value) }
+    }).collect()
+}
+
+/// The dedicated endpoint roots a helper given ENV for UID could use: under
+/// its runtime directory and under its temporary directory.
+fn endpoint_roots(env: &[(std::ffi::OsString, std::ffi::OsString)], uid: u32) -> Vec<PathBuf> {
+    let get = |key: &str| env.iter().find(|(name, _)| name == key).map(|(_, value)| PathBuf::from(value));
+    let runtime = get("XDG_RUNTIME_DIR");
+    let tmp = get("TMPDIR").unwrap_or_else(|| PathBuf::from("/tmp"));
+    proto::endpoint::roots(runtime.as_deref(), &tmp, uid)
+}
+
+/// The helper's arguments and descriptors: its control socket at 3, and
+/// framed its frame socket at 4, else `--headless`.
+pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<Vec<u8>>, Vec<(u32, End)>) {
+    let mut argv: Vec<Vec<u8>> = [program.as_os_str().as_bytes(), b"--control-fd", b"3", b"--profile", profile.as_os_str().as_bytes()].iter().map(|a| a.to_vec()).collect();
+    let mut fds = vec![(0, End::Null), (1, End::Null), (2, End::Writes), (3, End::Socket)];
+    if framed {
+        argv.extend([b"--frames-fd".to_vec(), b"4".to_vec()]);
+        fds.push((4, End::Socket));
+    } else {
+        argv.push(b"--headless".to_vec());
+    }
+    (argv, fds)
+}
+
+/// Append CHUNK to PENDING, logging every complete non-empty line to LOG.
+fn log_stderr_chunk(pending: &mut Vec<u8>, chunk: &[u8], component: &str, log: &BrowserLog) {
+    for &byte in chunk {
+        if byte == b'\n' {
+            flush_stderr_line(pending, component, log);
+        } else {
+            pending.push(byte);
+            if pending.len() >= STDERR_LINE_CAP {
+                flush_stderr_line(pending, component, log);
+            }
+        }
+    }
+}
+
+fn flush_stderr_line(pending: &mut Vec<u8>, component: &str, log: &BrowserLog) {
+    let text = String::from_utf8_lossy(pending);
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        log.write(component, trimmed);
+    }
+    pending.clear();
+}
+
+/// Read the helper's stderr into a bounded tail and append each non-empty line
+/// to LOG until the pipe closes, which the channel then says.
+fn drain(mut pipe: std::fs::File, pid: i32, log: BrowserLog) -> (Arc<Mutex<Vec<u8>>>, crossbeam_channel::Receiver<()>) {
     let (kept, (done, closed)) = (Arc::new(Mutex::new(Vec::new())), crossbeam_channel::bounded(1));
     let writer = kept.clone();
+    let component = format!("helper:{pid}");
     let _ = std::thread::Builder::new().name("browser-stderr".into()).spawn(move || {
         let mut buffer = [0_u8; 4096];
+        let mut pending = Vec::new();
         while let Ok(n @ 1..) = pipe.read(&mut buffer) {
-            let mut kept = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            kept.extend_from_slice(&buffer[..n]);
-            let excess = kept.len().saturating_sub(TAIL);
-            kept.drain(..excess);
+            {
+                let mut kept = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                kept.extend_from_slice(&buffer[..n]);
+                let excess = kept.len().saturating_sub(TAIL);
+                kept.drain(..excess);
+            }
+            log_stderr_chunk(&mut pending, &buffer[..n], &component, &log);
         }
+        flush_stderr_line(&mut pending, &component, &log);
         let _ = done.send(());
     });
     (kept, closed)
@@ -201,9 +322,10 @@ fn tail(kept: &Mutex<Vec<u8>>) -> String {
     String::from_utf8_lossy(&kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_owned()
 }
 
-/// Hellos exchanged on STREAM, then the helper's `Ready`: what it sent
-/// after, and its CEF version.
-fn handshake(stream: &UnixStream) -> Result<(Decoder, String), String> {
+/// Hellos exchanged on STREAM, then DISPLAY sent, for a framed helper,
+/// which reads it before it starts CEF, then the helper's `Ready`: what it
+/// sent after, and its CEF version.
+fn handshake(stream: &UnixStream, display: Option<&proto::Request>) -> Result<(Decoder, String), String> {
     let mut wire = Vec::new();
     Hello { epoch: 0, pid: std::process::id(), classes: vec![proto::class()] }.record().encode_into(&mut wire);
     (&*stream).write_all(&wire).map_err(|e| format!("cannot greet the helper: {e}"))?;
@@ -212,6 +334,10 @@ fn handshake(stream: &UnixStream) -> Result<(Decoder, String), String> {
     let hello = next_record(stream, &mut decoder, until)?;
     let theirs = Hello::read(&hello).map_err(|e| format!("the helper's hello: {e}"))?;
     romacs_record::hello::agree(&proto::class(), &theirs.classes).version().map_err(|why| format!("the helper speaks another version: {why}"))?;
+    if let Some(display) = display {
+        let wire = crate::browser_link::wire(display)?;
+        (&*stream).write_all(&wire).map_err(|e| format!("cannot tell the helper its display: {e}"))?;
+    }
     loop {
         let record = next_record(stream, &mut decoder, until)?;
         if let Ok(Some(Push::Ready { cef, chromium, .. })) = Push::decode(record.kind, &record.payload) {
@@ -269,6 +395,41 @@ pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A TMPDIR too long for Chromium's singleton socket is /tmp for the
+    /// helper; a short one, and the rest of the environment, stay.
+    #[test]
+    fn the_helper_gets_a_tmpdir_its_socket_fits_in() {
+        let long = format!("/{}", "d".repeat(TMPDIR_MAX));
+        let env = |tmp: &str| vec![("HOME".into(), "/h".into()), ("TMPDIR".into(), tmp.into())];
+        assert_eq!(helper_env(env(&long)), env("/tmp"));
+        assert_eq!(helper_env(env("/run/user/1000/t")), env("/run/user/1000/t"));
+        assert_eq!(helper_env(env(&long[..TMPDIR_MAX])), env(&long[..TMPDIR_MAX]));
+    }
+
+    /// A dead helper's unlocked endpoint directory goes; a live locked one, a
+    /// foreign directory without a lock, and matching names outside the
+    /// dedicated root all stay.
+    #[test]
+    fn a_dead_helpers_endpoint_directory_goes() {
+        let uid = rustix::process::getuid().as_raw();
+        let base = std::env::temp_dir().join(format!("romacs-endpoints-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join(format!("romacs-browser-ep-{uid}"));
+        let foreign_outside = base.join("romacs-browser-999999");
+        let foreign_inside = root.join("romacs-browser-999999");
+        std::fs::create_dir_all(&foreign_outside).expect("outside");
+        std::fs::create_dir_all(&foreign_inside).expect("inside");
+        let (live, _live_lock) = proto::endpoint::create(&root, uid, std::process::id()).expect("live");
+        let (stale, stale_lock) = proto::endpoint::create(&root, uid, std::process::id()).expect("stale");
+        drop(stale_lock);
+        proto::endpoint::remove_stale(&root, uid);
+        assert!(foreign_outside.exists(), "outside dir untouched");
+        assert!(foreign_inside.exists(), "foreign dir without lock untouched");
+        assert!(live.exists(), "live locked endpoint untouched");
+        assert!(!stale.exists(), "stale unlocked endpoint removed");
+        let _ = std::fs::remove_dir_all(base);
+    }
 
     #[test]
     fn the_start_error_names_each_directory_and_what_to_do() {

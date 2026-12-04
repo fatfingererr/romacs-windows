@@ -33,23 +33,6 @@
        ((or "user_message" "task_complete" "token_count") t)
        ("item_completed" (equal (romacs-agent-codex-history--field object "payload" "item" "type") "UserMessage"))))))
 
-(defun romacs-agent-codex-history--files (dir limit)
-  "Codex's rollouts under DIR, newest days first, until LIMIT are found:
-\(PATH SIZE MTIME)."
-  (let ((files nil) (count 0))
-    (cl-flet ((under (parent) (and (file-directory-p parent) (reverse (directory-files parent t "\\`[0-9]+\\'")))))
-      (catch 'enough
-        (dolist (year (under (expand-file-name "sessions" dir)))
-          (dolist (month (under year))
-            (dolist (day (under month))
-              (dolist (entry (directory-files-and-attributes day t "\\`rollout-.*\\.jsonl\\'" t))
-                (cl-incf count)
-                (push (list (car entry) (file-attribute-size (cdr entry))
-                            (float-time (file-attribute-modification-time (cdr entry))))
-                      files))
-              (when (>= count limit) (throw 'enough nil)))))))
-    files))
-
 (defun romacs-agent-codex-history--find (dir id)
   "Codex's rollout of thread ID under DIR, whatever day it began, or nil."
   (car (file-expand-wildcards (expand-file-name (format "sessions/*/*/*/rollout-*-%s.jsonl" id) dir))))
@@ -59,22 +42,6 @@
   (pcase (gethash "type" payload)
     ("user_message" (romacs-agent--value (gethash "message" payload)))
     ("item_completed" (romacs-agent--text-of (gethash "content" (gethash "item" payload))))))
-
-(defun romacs-agent-codex-history--describe (objects path)
-  "Describe a Codex rollout at PATH from its head OBJECTS."
-  (let ((thread nil) (cwd nil) (title nil))
-    (cl-loop for line in objects
-             for payload = (gethash "payload" line)
-             when (hash-table-p payload) do
-             (pcase (gethash "type" line)
-               ("session_meta" (setq thread (romacs-agent--value (gethash "id" payload))
-                                     cwd (romacs-agent--value (gethash "cwd" payload))))
-               ("event_msg" (setq title (or title (romacs-agent-transcript-title (romacs-agent-codex-history--prompt payload))))))
-             until title)
-    (setq thread (or thread (and (string-match "\\([0-9a-f]\\{8\\}-[0-9a-f-]\\{27\\}\\)\\.jsonl\\'" path)
-                                 (match-string 1 path))))
-    (when (and (romacs-agent--uuid-p thread) cwd)
-      (list :harness 'codex :id thread :cwd cwd :title title))))
 
 (defun romacs-agent-codex-history--input (payload)
   (let ((arguments (gethash "arguments" payload)) (input (gethash "input" payload)))

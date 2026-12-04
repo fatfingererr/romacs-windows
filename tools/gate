@@ -779,7 +779,8 @@ def build_nonincremental_companions(src, run_dir, flags, environment):
     # The batch scaling test starts an editor that looks for these next to itself.
     command = ['cargo', 'build', '--profile', 'gate', *flags,
                '-p', 'romacs-mcp', '--bin', 'romacs-mcp', '--bin', 'romacs-agent-host',
-               '-p', 'romacs-keeper', '--bin', 'romacs-keeper']
+               '-p', 'romacs-keeper', '--bin', 'romacs-keeper',
+               '-p', 'romacs-browser', '--bin', 'romacs-browser']
     with (run_dir / 'nonincremental-build.log').open('w') as log:
         rc = subprocess.call(command, cwd=src, env=environment, stdout=log, stderr=subprocess.STDOUT)
     if rc:

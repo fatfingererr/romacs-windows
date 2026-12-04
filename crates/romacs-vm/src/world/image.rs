@@ -86,7 +86,7 @@ impl Vm {
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
-            ("status_bar_line", self.status_bar_line.is_none()),
+            ("status_bar_parts", self.status_bar_parts.is_none()),
             ("idle_since", self.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.

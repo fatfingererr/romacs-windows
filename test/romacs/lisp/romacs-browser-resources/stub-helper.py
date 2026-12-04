@@ -4,18 +4,31 @@
 It speaks the control records of crates/romacs-browser-proto/src/lib.rs on
 the socket --control-fd names, with no CEF: a page's load reads a file://
 URL's <title>, `Runtime.evaluate' answers "1+1" with 2 and never answers a
-promise it is told to await, `Stub.exit' ends it at once, as a crash would,
+promise it is told to await, a reload loads the page's URL again, a move
+to a new fragment ends at once with no load, `Stub.crash' says the
+page's renderer crashed, `Stub.exit' ends it at once, as a crash would,
 and `Stub.hang-up' closes its socket and lingers three seconds before it
 exits, as a helper slow to die does.  Its hello is the session's own, echoed, so it
-needs no copy of the framing hash.
+needs no copy of the framing hash.  Started with --frames-fd it wants the
+display (`Display') first, as the helper does, and writes on the frame socket
+the line "display NODE FOURCC:MODIFIER ..." it was told, and its CEF version
+says so ("0.0.0+stub-framed"); started with neither that nor --headless, it
+exits.
 
 What it finds in the directory it runs from (the staged runtime, whose files
 are links to the runtime's) changes how it starts: STUB-ABI exits as a
 mismatched libcef does, STUB-LOCKED as a locked profile does unless the
 profile is temporary, and STUB-SLOW takes two seconds to be ready.
+
+With STUB-LOG there, holding a file's name, it appends to that file a
+line for each open, resize, hidden, focus and mouse request: `open PAGE
+WIDTH HEIGHT SCALE', `resize PAGE WIDTH HEIGHT SCALE', `hidden PAGE 0|1',
+`focus PAGE 0|1', `mouse PAGE ACTION X Y' (ACTION move, down, up, wheel
+or leave).
 """
 import os
 import re
+import signal
 import struct
 import sys
 import time
@@ -23,8 +36,12 @@ import urllib.parse
 
 CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
+DISPLAY = 10
+MOUSE = 13
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
-LOAD_FINISHED, LOAD_FAILED = 0, 1
+LOAD_FINISHED, LOAD_FAILED, CRASHED = 0, 1, 2
+RELOAD = 2
+MOUSE_ACTIONS = {0: 'move', 1: 'down', 2: 'up', 3: 'wheel', 4: 'leave'}
 
 
 def u8(v): return struct.pack('<B', v)
@@ -44,7 +61,9 @@ class Reader:
         return chunk
     def u8(self): return self.take(1)[0]
     def u32(self): return struct.unpack('<I', self.take(4))[0]
+    def i32(self): return struct.unpack('<i', self.take(4))[0]
     def u64(self): return struct.unpack('<Q', self.take(8))[0]
+    def f32(self): return struct.unpack('<f', self.take(4))[0]
     def str(self):
         n = struct.unpack('<I', self.take(4))[0]
         return self.take(n).decode()
@@ -73,7 +92,7 @@ def records(sock):
 def title_of(url):
     if url.startswith('file://'):
         try:
-            with open(urllib.parse.unquote(url[7:]), encoding='utf-8') as f:
+            with open(urllib.parse.unquote(document(url)[7:]), encoding='utf-8') as f:
                 found = re.search(r'<title>(.*?)</title>', f.read(), re.S)
             return found.group(1) if found else ''
         except OSError:
@@ -98,9 +117,18 @@ def failure(url):
     return None
 
 
-def load(sock, page, url, serial):
+def document(url):
+    return url.split('#', 1)[0]
+
+
+def load(sock, page, url, serial, before=None):
     """Load URL in PAGE as the helper does: its states, the final one,
-    then the end event echoing the load's SERIAL."""
+    then the end event echoing the load's SERIAL.  A move within the
+    document BEFORE was at (a new fragment) loads nothing: it ends at once."""
+    if before is not None and '#' in url and document(url) == document(before):
+        state(sock, page, url, title_of(document(url)), False)
+        record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(0) + u32(serial))
+        return
     code = failure(url)
     if code is not None:
         state(sock, page, url, '', True)
@@ -113,9 +141,20 @@ def load(sock, page, url, serial):
     record(sock, CLASS, EVENT, u64(page) + u8(LOAD_FINISHED) + i64(200) + u32(serial))
 
 
-def call(sock, request, method, params):
+def call(sock, page, request, method, params):
     if method == 'Stub.exit':
         os._exit(1)
+    if method == 'Stub.stderr':
+        print(params, file=sys.stderr, flush=True)
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+        return
+    if method == 'Stub.sigterm':
+        os.kill(os.getpid(), signal.SIGTERM)
+        return
+    if method == 'Stub.crash':
+        record(sock, CLASS, EVENT, u64(page) + u8(CRASHED) + i64(9) + u32(0))
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+        return
     if method == 'Stub.hang-up':
         os.close(sock)
         time.sleep(3)
@@ -128,28 +167,68 @@ def call(sock, request, method, params):
     record(sock, CLASS, REPLY, u64(request) + u8(0) + text(f"'{method}' wasn't found"))
 
 
+LOG = []
+
+
+def log(line):
+    path = LOG[0] if LOG else None
+    if path:
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+
+
 def serve(sock):
     pages = {}
     for cls, kind, payload in records(sock):
         r = Reader(payload)
         if kind == OPEN:
             page, url = r.u64(), r.str()
-            r.take(12 + 1)  # viewport, hidden
+            log(f'open {page} {r.u32()} {r.u32()} {r.f32():g}')
+            r.take(1)  # hidden
             pages[page] = url
             load(sock, page, url, r.u32())
         elif kind == NAVIGATE:
             page, url = r.u64(), r.str()
-            pages[page] = url
-            load(sock, page, url, r.u32())
+            before, pages[page] = pages.get(page), url
+            load(sock, page, url, r.u32(), before)
+        elif kind == GO:
+            page, how, serial = r.u64(), r.u8(), r.u32()
+            if how == RELOAD and page in pages:
+                load(sock, page, pages[page], serial)
         elif kind == CALL:
             page, request, method, params = r.u64(), r.u64(), r.str(), r.str()
-            call(sock, request, method, params)
+            call(sock, page, request, method, params)
+        elif kind == RESIZE:
+            log(f'resize {r.u64()} {r.u32()} {r.u32()} {r.f32():g}')
+        elif kind == HIDDEN:
+            log(f'hidden {r.u64()} {r.u8()}')
+        elif kind == FOCUS:
+            log(f'focus {r.u64()} {r.u8()}')
+        elif kind == MOUSE:
+            page, action = r.u64(), MOUSE_ACTIONS.get(r.u8(), '?')
+            if action in ('down', 'up'):
+                r.take(2)
+            elif action == 'wheel':
+                r.take(8)
+            log(f'mouse {page} {action} {r.i32()} {r.i32()}')
         elif kind == CLOSE:
             page = r.u64()
             pages.pop(page, None)
             record(sock, CLASS, CLOSED, u64(page))
         elif kind == SHUTDOWN:
             return
+
+
+def show_display(sock, frames):
+    """Read the session's `Display', which comes first, and write it on FRAMES."""
+    _, kind, payload = next(records(sock))
+    if kind != DISPLAY:
+        print(f'display-missing: request {kind} before the display', file=sys.stderr)
+        sys.exit(2)
+    r = Reader(payload)
+    node, count = r.u64(), r.u32()
+    formats = ' '.join(f'{r.u32():#x}:{r.u64():#x}' for _ in range(count))
+    os.write(frames, f'display {node} {formats}\n'.encode())
 
 
 def main():
@@ -160,6 +239,9 @@ def main():
     if os.path.exists(os.path.join(here, 'STUB-ABI')):
         print('cef_api_hash(15100) is NULL: libcef 0.0 does not serve API 15100', file=sys.stderr)
         sys.exit(3)
+    if os.path.exists(os.path.join(here, 'STUB-LOG')):
+        with open(os.path.join(here, 'STUB-LOG'), encoding='utf-8') as f:
+            LOG.append(f.read().strip())
     hello = next(records(sock))
     record(sock, hello[0], hello[1], hello[2])
     if os.path.exists(os.path.join(here, 'STUB-LOCKED')) and 'romacs-browser-' not in os.path.basename(profile.rstrip('/')):
@@ -167,7 +249,13 @@ def main():
         sys.exit(4)
     if os.path.exists(os.path.join(here, 'STUB-SLOW')):
         time.sleep(2)
-    record(sock, CLASS, READY, text('0.0.0+stub') + text('0.0.0.0') + u32(15100))
+    if '--frames-fd' in args:
+        show_display(sock, int(args[args.index('--frames-fd') + 1]))
+    elif '--headless' not in args:
+        print('neither --headless nor --frames-fd', file=sys.stderr)
+        sys.exit(2)
+    version = '0.0.0+stub-framed' if '--frames-fd' in args else '0.0.0+stub'
+    record(sock, CLASS, READY, text(version) + text('0.0.0.0') + u32(15100))
     serve(sock)
 
 

@@ -142,10 +142,10 @@ fn midpoint_overwrite_then_looking_at_copies_linearly() {
 }
 
 #[test]
-fn warm_flat_search_copies_only_after_edit_budget_expires() {
+fn warm_search_view_keeps_gap_across_edits() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.eval_source(r#"(insert (make-string 4096 ?a)) (buffer-hash)"#).unwrap();
+    vm.eval_source(r#"(insert (make-string 4096 ?a)) (goto-char (point-min)) (looking-at "a")"#).unwrap();
     vm.eval_source("(delete-region 1 2)").unwrap();
     let before = crate::text::copied_bytes();
     vm.eval_source(r#"(goto-char (point-min)) (looking-at "a")"#).unwrap();
@@ -154,7 +154,7 @@ fn warm_flat_search_copies_only_after_edit_budget_expires() {
     vm.eval_source("(delete-region 1 2)").unwrap();
     let before = crate::text::copied_bytes();
     vm.eval_source(r#"(goto-char (point-min)) (looking-at "a")"#).unwrap();
-    assert_eq!(crate::text::copied_bytes() - before, 4094);
+    assert_eq!(crate::text::copied_bytes() - before, 0);
 }
 
 /// Typing after a whole-text read: keys at the top of the buffer, each

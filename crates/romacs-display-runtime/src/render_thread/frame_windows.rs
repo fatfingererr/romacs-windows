@@ -708,10 +708,10 @@ impl GuiFrameRenderState {
         target_frame_id: u64,
         x: f32,
         y: f32,
-    ) -> Option<(&[FrameGlyph], PresentationFramePoint)> {
+    ) -> Option<(&romacs_display_protocol::Glyphs, PresentationFramePoint)> {
         let frame = self.frame_for_target(target_frame_id)?;
         let point = self.inverse_map(frame, x, y)?;
-        Some((frame.glyphs.as_slice(), point))
+        Some((&frame.glyphs, point))
     }
 
     /// Hit-tests pointer semantics from the immutable buffer currently shown

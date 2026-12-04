@@ -2507,7 +2507,7 @@ def unicode(args, base):
             encoding='utf-8')
         a.providers([('claude', claude_dir)])
         # Listed once its scan has found it: the scan runs off the editor.
-        listed_now = lambda: parity_live.read_sexp(a.eval('(progn (require (quote romacs-agent-history)) (romacs-agent-history-list t) '
+        listed_now = lambda: parity_live.read_sexp(a.eval('(progn (require (quote romacs-agent-history)) (romacs-agent-history-list) '
                                                           '(mapcar (lambda (i) (plist-get i :title)) (romacs-agent-history-items)))')) or []
         try:
             listed = until(lambda: (lambda titles: titles if any(UNICODE in t for t in titles) else None)(listed_now()),
@@ -2910,7 +2910,7 @@ def rpc(args, base):
 
         # Its history: listed, viewed, imported; one id in two homes.
         items = parity_live.read_sexp(a.eval(
-            "(progn (require (quote romacs-agent-history)) (romacs-agent-history-list t) (mapcar (lambda (i) (mapconcat (function identity) (list (plist-get i :id) (plist-get i :provider) "
+            "(progn (require (quote romacs-agent-history)) (romacs-agent-history-list) (mapcar (lambda (i) (mapconcat (function identity) (list (plist-get i :id) (plist-get i :provider) "
             "(plist-get i :title)) \"|\")) (seq-filter (lambda (i) (eq (plist-get i :harness) 'fakerpc)) (romacs-agent-history-items))))")) or []
         items = [i.split('|') for i in items]
         item = lambda ident, provider: (f"(seq-find (lambda (i) (and (equal (plist-get i :id) {lisp_text(ident)}) "
@@ -3591,12 +3591,12 @@ def history(args, base):
         claude_run = [e for e in a.logged() if e.get('started') == cid]
         codex_run = [e for e in a.codex_runs() if e.get('codex') == tid]
         chats = {ident: a.chat(sid) for ident, sid in resumed.items()}
-        listed = text('(progn (romacs-agent-history-list t) (mapcar (lambda (i) (plist-get i :id)) (romacs-agent-history-items)))') or []
+        listed = text('(progn (romacs-agent-history-list) (mapcar (lambda (i) (plist-get i :id)) (romacs-agent-history-items)))') or []
         a.client('--stop=none')
         until(lambda: not Path(f'/proc/{a.pid}').exists(), 15, 'server gone')
         a.restart()
         a.providers(setting)
-        again = text(f'(progn (require \'romacs-agent-history) (romacs-agent-history-list t) '
+        again = text(f'(progn (require \'romacs-agent-history) (romacs-agent-history-list) '
                      f'(list (mapcar (lambda (i) (plist-get i :id)) (romacs-agent-history-items)) '
                      f'(plist-get (romacs-agent-imported {a.s(resumed[cid])}) :path) '
                      f'(romacs-agent-harness-session {a.s(resumed[tid])})))')
@@ -4224,14 +4224,10 @@ def board_keys(args, base):
         # its row before the key reaches it.
         section(False)
         enter('work')
-        hooks = "'(romacs-agent-ui-changed-hook romacs-agent-store-filled-hook romacs-agent-history-indexed-hook)"
+        hooks = "'(romacs-agent-ui-changed-hook)"
         a.eval(f'(progn (dolist (hook {hooks}) (remove-hook hook (function romacs-agent-board--refresh))) t)')
         a.eval(f'(let ((id {lisp_text(sids[1])})) (delete-directory (romacs-agent-dir (romacs-agent-get id)) t) '
                '(remhash id romacs-agent--sessions) t)')
-        store = a.home / '.local/state/romacs/agents/sessions.sqlite'
-        if store.exists():
-            with sqlite3.connect(store, timeout=30) as db:
-                db.execute('delete from sessions where id = ?', (sids[1],))
         ret_on('say two')
         steps['gone'] = settled(lambda: [shown(), parity_live.read_sexp(a.eval('(current-message)'))],
                                 ['t', 'That thread is gone: the board is drawn again'])

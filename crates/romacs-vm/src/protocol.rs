@@ -150,6 +150,7 @@ impl Vm {
                 data::Object::Finalizer(_) => Ok(json!({"type":"finalizer"})),
                 data::Object::Thread => Ok(json!({"type":"thread"})),
                 data::Object::Backing(_) => Ok(json!({"type":"frozen-backing"})),
+                data::Object::FileChunks(_) => Ok(json!({"type":"file-chunks"})),
                 data::Object::Process(_) => Ok(json!({"type":"process"})),
                 data::Object::Marker(_) => Ok(json!({"type":"marker"})),
                 data::Object::Overlay(_) => Ok(json!({"type":"overlay"})),

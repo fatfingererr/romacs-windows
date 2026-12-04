@@ -103,7 +103,7 @@ period), `stopped' each session stopped and `asleep' each reaped to sleep;
                       (cons "new" (romacs-agent--make :id "new" :options '(:parent "lead") :last-time (float-time)))
                       (cons "mine" (romacs-agent--make :id "mine" :last-time 0)))))
       (dolist (row rows) (puthash (car row) 1 romacs-agent--quiet))
-      (cl-letf (((symbol-function 'romacs-agent-store-row-session) (lambda (id) (cdr (assoc id rows))))
+      (cl-letf (((symbol-function 'romacs-agent-index-session) (lambda (id) (cdr (assoc id rows))))
                 ((symbol-function 'romacs-agent-load-session) (lambda (id) (push id loaded) t)))
         (romacs-agent-tools--reap-watch)
         (romacs-agent-tools--reap-sweep)

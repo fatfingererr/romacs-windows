@@ -36,3 +36,83 @@ fn agent_log_close(cx, handle: Integer) {
     cx.agent_log_close(handle.0);
     Ok(Value::NIL)
 }}
+
+// (romacs--agent-rows-candidates ROOT EXCLUDE OFFSET LIMIT INCLUDE-CHILDREN
+// INCLUDE-SETTLED): select filtered candidate IDs under ROOT in one scan.
+// Return (:attention IDS :recent PAIRS :more N :total TOTAL), PAIRS a page
+// [OFFSET, OFFSET + LIMIT) of (ID . DISPLAY-TIME) newest first.
+defsubr! { name = "romacs--agent-rows-candidates", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_candidates(cx, root: Value, exclude: Value, offset: Integer, limit: Integer,
+                         include_children: Value, include_settled: Value) {
+    cx.agent_rows_candidates(
+        root,
+        exclude,
+        offset.0,
+        limit.0,
+        include_children != Value::NIL,
+        include_settled != Value::NIL,
+    )
+}}
+
+// (romacs--agent-rows-all ROOT PARENT EXCLUDE): read every non-excluded row
+// under ROOT (optionally filtered to PARENT's direct children), newest first.
+defsubr! { name = "romacs--agent-rows-all", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_all(cx, root: Value, parent: Value, exclude: Value) {
+    cx.agent_rows_all(root, parent, exclude)
+}}
+
+// (romacs--agent-rows-one ROOT ID): read session ID's row under ROOT from disk,
+// or nil when absent.
+defsubr! { name = "romacs--agent-rows-one", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_one(cx, root: Value, id: Value) {
+    cx.agent_rows_one(root, id)
+}}
+
+// (romacs--agent-rows-ids ROOT PREFIX): list session IDs under ROOT matching
+// PREFIX (nil for all), using statx only (no file reads).
+defsubr! { name = "romacs--agent-rows-ids", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_ids(cx, root: Value, prefix: Value) {
+    cx.agent_rows_ids(root, prefix)
+}}
+
+// (romacs--agent-rows-since ROOT PLACE): return (IDS . NEXT-PLACE) for
+// sessions under ROOT whose status.json, host.json, journal.jsonl,
+// manifest.json, stopped, or cancelled mtime advanced past PLACE, a (SEC . NSEC)
+// cons or nil; zero file reads.
+defsubr! { name = "romacs--agent-rows-since", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_since(cx, root: Value, place: Value) {
+    cx.agent_rows_since(root, place)
+}}
+
+// (romacs--agent-rows-requested ROOT PARENT REQUEST EXCLUDE): return the id of
+// the newest non-excluded session under ROOT matching PARENT and REQUEST, or nil.
+defsubr! { name = "romacs--agent-rows-requested", gnu = "romacs:agent-log", effect = Global,
+fn agent_rows_requested(cx, root: Value, parent: Value, request: Value, exclude: Value) {
+    cx.agent_rows_requested(root, parent, request, exclude)
+}}
+
+// (romacs--agent-owner-lock ROOT ACTION): manage exclusive ownership of
+// ROOT/owner.lock: ACTION is `acquire' (returns t if owned or newly locked,
+// nil if another process holds it), `held' (t if held by this VM), or
+// `release' (drops this VM's lock and returns t).
+defsubr! { name = "romacs--agent-owner-lock", gnu = "romacs:agent-log", effect = Global,
+fn agent_owner_lock(cx, root: Value, action: Value) {
+    cx.agent_owner_lock(root, action)
+}}
+
+// (romacs--agent-transcript-describe PATH SIZE HARNESS): incrementally read up
+// to 1 MiB of Claude/Codex transcript PATH and return (:unreadable BOOL :id ID
+// :cwd CWD :prompt PROMPT).
+defsubr! { name = "romacs--agent-transcript-describe", gnu = "romacs:agent-log", effect = Global,
+fn agent_transcript_describe(cx, path: Value, size: Integer, harness: Value) {
+    cx.agent_transcript_describe(path, size.0, harness)
+}}
+
+// (romacs--agent-transcripts-scan PLACES LIMIT CACHE): scan PLACES (list of
+// (DIR HARNESS PROVIDER CONFIG-DIR) for `claude' and `codex'), up to LIMIT
+// newest transcripts per place. CACHE is a list of (PATH SIZE MTIME) entries
+// already described so unchanged files are not opened.
+defsubr! { name = "romacs--agent-transcripts-scan", gnu = "romacs:agent-log", effect = Global,
+fn agent_transcripts_scan(cx, places: Value, limit: Integer, cache: Value) {
+    cx.agent_transcripts_scan(places, limit.0, cache)
+}}

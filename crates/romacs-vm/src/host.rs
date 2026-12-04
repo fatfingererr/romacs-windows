@@ -1237,6 +1237,44 @@ impl Input {
         Ok(bytes)
     }
 
+    /// At most LIMIT bytes from OFFSET, read directly into CHUNK_BYTES-sized
+    /// buffers so the buffer store can take them without copying.
+    // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
+    pub fn read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
+        let read = blocking("read-range", "block", || self.live_read_range_chunks(offset, limit, chunk_bytes));
+        crate::flight::checked("read-range", || self.3.what(), || (), |()| {
+            crate::flight::outcome(&read, |chunks| crate::flight::chunks_digest(chunks.iter().map(Vec::as_slice)))
+        });
+        read
+    }
+
+    fn live_read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let step = chunk_bytes.max(1);
+        if let Some(captured) = &mut self.2 {
+            captured.at = usize::try_from(offset).unwrap_or(usize::MAX);
+            let slice = captured.take(usize::try_from(limit).unwrap_or(usize::MAX))?;
+            return Ok(slice.chunks(step).map(<[u8]>::to_vec).collect());
+        }
+        self.0.seek(SeekFrom::Start(offset))?;
+        let size = self.0.metadata().map_or(0, |m| m.len()).saturating_sub(offset).min(limit);
+        let mut remaining = limit;
+        let mut chunks = Vec::with_capacity(usize::try_from(size).unwrap_or(0).div_ceil(step));
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(step as u64)).unwrap_or(step);
+            // Extra byte of spare capacity lets `read_to_end` read into
+            // uninitialized memory without zeroing or reallocating before
+            // `take(want)` returns EOF.
+            let mut buf = Vec::with_capacity(want + 1);
+            let filled = (&mut self.0).take(want as u64).read_to_end(&mut buf)?;
+            if filled == 0 { break; }
+            remaining -= filled as u64;
+            chunks.push(buf);
+            if filled < want { break; }
+        }
+        Ok(chunks)
+    }
+
     /// One read into BUFFER: the count, 0 at the end.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -4006,7 +4044,20 @@ const INSPECT_STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(
 struct InspectSnapshot {
     generation: u64,
     at: Instant,
+    span: u64,
+    cpu: Option<std::time::Duration>,
     json: std::sync::Arc<str>,
+}
+
+/// One cooperative inspection reply captured by the evaluator: its JSON, the
+/// span stamp active when captured (`0` between spans), the monotonic capture
+/// instant, and the evaluator's thread CPU time when watched.
+#[derive(Debug, Clone)]
+pub struct InspectAnswer {
+    pub json: String,
+    pub span: u64,
+    pub at: Instant,
+    pub cpu: Option<std::time::Duration>,
 }
 
 /// One listener's store queue, so a stopped writer never takes a later
@@ -4114,6 +4165,12 @@ pub fn inspect_request() {
     inspect_target_here();
     INSPECT_REQUESTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
+/// Make the calling thread the one that answers inspections, for a request
+/// another thread raises (`inspect_raise').
+#[cfg(test)]
+pub fn inspect_target() {
+    inspect_target_here();
+}
 /// Whether native loops poll for requests, as a listener makes them.
 #[cfg(test)]
 pub fn inspect_enable(on: bool) {
@@ -4143,6 +4200,69 @@ fn inspect_forget_inherited() {
     INSPECT_SERVED.store(INSPECT_REQUESTED.load(SeqCst), SeqCst);
     INSPECT_ENABLED.store(false, SeqCst);
     INSPECT_WATCHED.store(false, SeqCst);
+    STALL_SAMPLE_THREAD.store(0, SeqCst);
+    STALL_SAMPLE_CLOCK.store(i64::MIN, SeqCst);
+    crate::stall_sample::clear();
+}
+
+/// The evaluator's thread id, whose `/proc` state the stall watchdog reads
+/// (`stall_sample_watch`); 0 for none.
+static STALL_SAMPLE_THREAD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The evaluator's CPU-time clock (`clockid_t` widened to `i64`, `i64::MIN`
+/// when unwatched), read lock-free from the watchdog's thread.
+static STALL_SAMPLE_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// Let the stall watchdog read the calling evaluator thread's `/proc` state
+/// and CPU clock (no signal is installed or sent).
+///
+/// # Errors
+/// Returns an error in world-build capture mode or if reading this thread's
+/// CPU clock id fails.
+// HOST(acquisition): keeps the evaluator thread's id and CPU clock for /proc stall sampling
+pub fn stall_sample_watch() -> io::Result<()> {
+    gate(|| "stall sampler".into())?;
+    let clock = sys::ThreadCpuClock::of_this_thread()?;
+    STALL_SAMPLE_CLOCK.store(i64::from(clock.0), std::sync::atomic::Ordering::SeqCst);
+    STALL_SAMPLE_THREAD.store(rustix::thread::gettid().as_raw_nonzero().get(), std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Stop watching the evaluator thread at session teardown and clear the
+/// active native marker.
+// HOST(pure): clears in-process thread-watch and active-native atomics
+pub fn stall_sample_unwatch() {
+    STALL_SAMPLE_THREAD.store(0, std::sync::atomic::Ordering::SeqCst);
+    STALL_SAMPLE_CLOCK.store(i64::MIN, std::sync::atomic::Ordering::SeqCst);
+    crate::stall_sample::clear();
+}
+
+/// The watched evaluator thread's Linux scheduler state (`R`, `S`, `D`, ...)
+/// and, when not running (`!= 'R'`), the kernel function it waits in (`wchan`).
+// HOST(pure): reads this process's own /proc/self/task/TID state and wchan
+#[must_use]
+pub fn stall_sample_state() -> Option<(char, String)> {
+    let tid = STALL_SAMPLE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
+    if tid == 0 { return None; }
+    let stat = std::fs::read(format!("/proc/self/task/{tid}/stat")).ok()?;
+    // stat's third field, after the parenthesized command name.
+    let state = stat.iter().rposition(|&b| b == b')').and_then(|close| stat.get(close + 2)).map_or('?', |&b| b as char);
+    let wchan = if state == 'R' {
+        String::new()
+    } else {
+        std::fs::read_to_string(format!("/proc/self/task/{tid}/wchan")).unwrap_or_default().trim().to_owned()
+    };
+    Some((state, wchan))
+}
+
+/// The evaluator thread's CPU time, read from any thread, once watched.
+// HOST(acquisition): reads the evaluator thread's CPU-time clock
+#[must_use]
+pub fn stall_sample_cpu() -> Option<std::time::Duration> {
+    if STALL_SAMPLE_THREAD.load(std::sync::atomic::Ordering::Acquire) == 0 { return None; }
+    let raw = STALL_SAMPLE_CLOCK.load(std::sync::atomic::Ordering::Acquire);
+    let clock = libc::clockid_t::try_from(raw).ok()?;
+    let (seconds, nanos) = sys::ThreadCpuClock(clock).now()?;
+    Some(std::time::Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?))
 }
 /// Raise a request, as the stall watchdog does from its own thread, for
 /// the target's evaluator to answer at its next safe point: its generation.
@@ -4150,10 +4270,12 @@ fn inspect_forget_inherited() {
 pub fn inspect_raise() -> u64 {
     INSPECT_REQUESTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
-/// The newest answer's JSON, once it answers GENERATION or a later request.
+/// The newest answer, once it answers GENERATION or a later request.
 // HOST(pure): reads the inspection state between this process's threads
-pub fn inspect_answer_since(generation: u64) -> Option<String> {
-    inspect_lock(&INSPECT_SLOT).as_ref().filter(|s| s.generation >= generation).map(|s| s.json.to_string())
+#[must_use]
+pub fn inspect_answer_since(generation: u64) -> Option<InspectAnswer> {
+    inspect_lock(&INSPECT_SLOT).as_ref().filter(|s| s.generation >= generation)
+        .map(|s| InspectAnswer { json: s.json.to_string(), span: s.span, at: s.at, cpu: s.cpu })
 }
 
 /// The main VM's stalls the watchdog recorded, as JSON lines, until the
@@ -4207,7 +4329,9 @@ pub fn inspect_generation() -> u64 {
 // HOST(pure): in-process: hands a snapshot to this process's own inspect listener, which a client
 // reads off the mutator, as a debugger reads memory: an observation of the turn, never its effect
 pub fn inspect_publish(generation: u64, json: String) {
-    let snapshot = InspectSnapshot { generation, at: Instant::now(), json: json.into() };
+    let snapshot = InspectSnapshot {
+        generation, at: Instant::now(), span: blocking::current_span(), cpu: stall_sample_cpu(), json: json.into(),
+    };
     *inspect_lock(&INSPECT_SLOT) = Some(snapshot.clone());
     INSPECT_SERVED.store(generation, std::sync::atomic::Ordering::SeqCst);
     if let Some(store) = inspect_lock(&INSPECT_LISTENER).as_ref().and_then(|listener| listener.store.as_ref()) {

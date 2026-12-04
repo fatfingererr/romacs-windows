@@ -346,7 +346,7 @@ mod leaf {
         // False for an octet vector whose bytes have no stored ASCII flag.
         pub(crate) ascii: bool,
         pub(crate) utf8: bool,
-        pub(crate) properties: Option<&'a crate::properties::Properties>,
+        pub(crate) properties: Option<&'a data::StringProperties>,
     }
 
     impl<'a> Leaf<'a> {
@@ -586,18 +586,14 @@ mod leaf {
                     None => return Err(Fault::Wrong("integerp", count)),
                 }
             };
-            let index = self.vm.buffer_index().map_err(Fault::Error)?;
-            // Byte scans: a newline byte is never part of another character.
-            let (text, point, low, high): (&dyn crate::text::Newlines, usize, usize, usize) = match &self.vm.objects[index] {
-                data::Object::Buffer(b) => { let range = b.accessible(); (b.body(), b.point.0, range.start.0, range.end.0) }
-                data::Object::ByteBuffer(b) => (&b.bytes, b.point.0, b.restriction.start.0, b.restriction.end.0),
-                _ => unreachable!(),
-            };
+            let text = self.vm.current_text().map_err(Fault::Error)?;
+            let (point, range) = (text.point().0, text.accessible());
+            let (low, high) = (range.start.0, range.end.0);
             // editfns.c eol: find_before_next_newline (PT, 0, N - (N <= 0)):
             // the COUNTth newline from point, or the accessible end when
             // there are fewer; bol: the start of the line COUNT - 1 lines on.
-            Ok(if end { crate::prim::line_end_after(text, low, high, point, count - i64::from(count <= 0)) }
-                else { crate::prim::line_beginning(text, low, high, point, count.saturating_sub(1)) })
+            Ok(if end { crate::prim::line_end_after(&text, low, high, point, count - i64::from(count <= 0)) }
+                else { crate::prim::line_beginning(&text, low, high, point, count.saturating_sub(1)) })
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {
@@ -733,7 +729,8 @@ mod leaf {
             };
             if let Some(properties) = properties.filter(|p| !p.is_empty()) {
                 let mut string = data::LispString::from_bytes(bytes, multibyte);
-                string.properties = properties;
+                let len = string.bytes().len();
+                string.properties = properties.into_for_len(len);
                 let string = Box::new(string);
                 let object = if string.is_utf8() { data::Object::String(string) }
                     else { data::Object::RawString(string) };
@@ -970,8 +967,6 @@ mod leaf {
         pub fn concat_ascii_joined<const POLL: bool>(&mut self, args: &[Value], separator: Option<Value>)
             -> std::result::Result<Option<Value>, Fault> {
             use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
-            use crate::coordinates::ByteOffset;
-            use crate::properties::Properties;
             let part = |value| self.concat_part(value).filter(|part| part.ascii)
                 .map(|part| (part.bytes, part.properties));
             let separator = match separator {
@@ -991,9 +986,9 @@ mod leaf {
                 size = size.saturating_add(text.len());
             }
             let mut bytes = data::StrBytes::with_capacity(size);
-            let mut properties = Properties::new();
-            let mut append = |(text, props): (&[u8], Option<&Properties>)| {
-                if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_string(ByteOffset(bytes.len()), props); }
+            let mut properties = data::StringProperties::default();
+            let mut append = |(text, props): (&[u8], Option<&data::StringProperties>)| {
+                if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_at(bytes.len(), props); }
                 if POLL && text.len() > KERNEL_CHUNK {
                     for (index, chunk) in text.chunks(KERNEL_CHUNK).enumerate() {
                         if index != 0 && self.vm.own_stop_due() { return false; }
@@ -1014,7 +1009,8 @@ mod leaf {
                 }
             }
             let mut string = data::LispString::from_ascii(bytes, false);
-            string.properties.set(properties);
+            let len = string.bytes().len();
+            string.properties = properties.into_for_len(len);
             Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
@@ -1106,7 +1102,7 @@ mod leaf {
                             crate::lstring::char_string(code, &mut encoded)
                         } else { 1 };
                         if old_width != new_width {
-                            properties.resize_character(crate::coordinates::ByteOffset(byte)..crate::coordinates::ByteOffset(byte + old_width), new_width);
+                            properties.resize_character(byte..byte + old_width, new_width);
                         }
                         byte += new_width;
                     }
@@ -1153,9 +1149,11 @@ mod leaf {
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
                 copy.properties = s.properties.clone();
             }
-            let all = coordinates::ByteOffset(0)..coordinates::ByteOffset(copy.bytes().len());
-            for (key, value) in properties {
-                copy.properties.put(all.clone(), *key, *value);
+            let len = copy.bytes().len();
+            if len > 0 && !properties.is_empty() {
+                let uninterned = properties.iter().any(|(k, _)| self.vm.is_uninterned_key(*k));
+                let pairs: Vec<_> = properties.iter().map(|&(k, v)| (crate::store_val::store_key(k), self.vm.intern_store_val(v), romacs_store::Typed::None)).collect();
+                copy.properties.put_pairs(len, 0..len, &pairs, uninterned);
             }
             let object = self.vm.string_object(copy);
             Ok(self.vm.allocate_object(object))
@@ -1165,8 +1163,9 @@ mod leaf {
         pub fn faced_text(&mut self, text: String, runs: &[(std::ops::Range<usize>, Value)]) -> Value {
             let multibyte = !text.is_ascii();
             let mut string = data::LispString::from_bytes(text.into_bytes(), multibyte);
+            let len = string.bytes().len();
             for (range, face) in runs {
-                string.properties.put(coordinates::ByteOffset(range.start)..coordinates::ByteOffset(range.end), crate::properties::Key::FACE, *face);
+                string.properties.put_value(len, range.clone(), crate::properties::Key::FACE, *face, false, &mut self.vm.store_pool);
             }
             let object = self.vm.string_object(string);
             self.vm.allocate_object(object)
@@ -1983,6 +1982,7 @@ mod leaf {
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
                 Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
+                Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
                     crate::treesit::Object::Parser(_) => Kind::TreesitParser,
                     crate::treesit::Object::Node(_) => Kind::TreesitNode,
@@ -2333,14 +2333,11 @@ mod leaf {
     pub(crate) mod graphics;
     mod coding_safe;
     mod coding_mule;
-    mod display_motion;
     mod display_elements;
     mod display_hosted;
     pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
     #[cfg(test)]
     pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
-    #[cfg(test)]
-    pub(crate) use display_elements::{NO_TAILS, TAILS_PASSED};
     mod text_pixel_size;
     mod quit_poll;
     mod bidi;
@@ -2362,7 +2359,7 @@ pub(crate) fn name_lookups() -> usize {
 }
 pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
-pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
+pub(crate) use leaf::{NO_RUNS, RUN_CHARS};
 
 /// The stretches SPECS, a list, make in WINDOW's header or mode line
 /// (Leaf::band_stretches).
@@ -3356,11 +3353,11 @@ mod line_scan_tests {
                 }
             }
         }
-        // A rope of many chunks scans as its flat text does.
-        let long = text.repeat(400);
+        // A store of many chunks scans as its flat text does.
+        let long = text.repeat(6000);
         let rope = crate::text::Text::new(long.as_bytes()).unwrap();
         let body: &crate::text::TextBody = &rope;
-        assert!(body.chunks().count() > 4);
+        assert!(body.store_text().chunks(0..long.len()).unwrap().count() > 4);
         for point in (0..long.len()).step_by(97).filter(|&b| long.is_char_boundary(b)) {
             for count in [-30, -2, -1, 0, 1, 2, 30] {
                 for (low, high) in [(0, long.len()), (1200, long.len() - 900)] {

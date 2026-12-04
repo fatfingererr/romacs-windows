@@ -9,6 +9,12 @@
   (require 'romacs-agent)
   (require 'romacs-agent-claude)
   (require 'romacs-agent-codex)
+  (require 'romacs-agent-kept)
+  (require 'romacs-agent-events)
+  (require 'romacs-agent-turns)
+  (require 'romacs-agent-renew)
+  (require 'romacs-agent-board)
+  (require 'romacs-agent-menu)
   (require 'romacs-agent-history))
 
 (defvar romacs-agent-t3-settings)
@@ -33,74 +39,57 @@
                    '((:type delta :text "Hello" :parent nil :message "m")
                      (:type message-end :message "m" :parent nil))))))
 
-(ert-deftest romacs-agent-history-listed-from-rows-the-scan-aside ()
-  ;; The scan writes a row a transcript; a listing reads the rows, as the
-  ;; scan listed them, and starts the next scan aside; a transcript gone
-  ;; loses its row.  In a batch process the listing is scanned there.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+(ert-deftest romacs-agent-history-lists-directly-without-sqlite ()
+  ;; Direct Rust scan lists Claude transcripts without touching SQLite,
+  ;; caches unchanged heads, filters unloaded manifests via known-native,
+  ;; and drops deleted transcripts on the next scan.
   (let* ((root (make-temp-file "romacs-history-" t))
          (config (expand-file-name "claude" root))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")) process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-history--made nil)
-         (romacs-agent-history--listing nil) (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-history--places) (lambda () (list (list config 'claude "claude" config)))))
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list config 'claude "claude" config))))
+                  ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened")))
+                  ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be queried"))))
           (make-directory (romacs-agent--state-root) t)
           (let ((path (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "hello there")))
-            (should (= (romacs-agent-history-index) 1))
-            (let ((scanned (romacs-agent-history--scan)))
-              (romacs-agent-history--from-rows)
-              (let ((item (car romacs-agent-history--listing)))
-                (should (= (length romacs-agent-history--listing) 1))
-                (should (equal (plist-get item :id) romacs-agent-history-tests--id))
-                (should (equal (plist-get item :title) "hello there"))
-                (should (equal (plist-get item :cwd) "/p/one"))
-                (should (eq (plist-get item :harness) 'claude))
-                (should (equal (plist-get item :path) path))
-                (should (equal (plist-get item :id) (plist-get (car scanned) :id)))))
-            ;; In an editor: the rows, the next scan aside.
-            (let ((noninteractive nil) (romacs-agent-writer-queued nil) (asked 0))
-              (cl-letf (((symbol-function 'romacs-agent-history-index-soon) (lambda () (cl-incf asked)))
-                        ((symbol-function 'romacs-agent-history--scan) (lambda () (error "Scanned here"))))
-                (romacs-agent-history-list))
-              (should (= asked 1))
-              (should (= (length romacs-agent-history--listing) 1)))
-            ;; A session that goes on with it, kept as its row alone (quiet,
-            ;; or ended): not listed.
-            (let ((romacs-agent--sessions (make-hash-table :test #'equal)))
-              (should (romacs-agent-history-items))
-              (sqlite-execute (romacs-agent-store--open) "insert into sessions (id, dir, transcript) values ('row', '/r', ?)" (list path))
+            (romacs-agent-history-list)
+            (let ((item (car romacs-agent-history--listing)))
+              (should (= (length romacs-agent-history--listing) 1))
+              (should (equal (plist-get item :id) romacs-agent-history-tests--id))
+              (should (equal (plist-get item :title) "hello there"))
+              (should (equal (plist-get item :cwd) "/p/one"))
+              (should (eq (plist-get item :harness) 'claude))
+              (should (equal (plist-get item :path) path)))
+            ;; Warm relist reuses cached description without re-parsing.
+            (romacs-agent-history-list)
+            (should (= (length romacs-agent-history--listing) 1))
+            ;; An unloaded session continuing it (by imported.path or harnessSession) hides it.
+            (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+                   (rdir (expand-file-name "00000001-1111-4111-8111-000000000001" (romacs-agent--state-root))))
+              (should (= (length (romacs-agent-history-items)) 1))
+              (make-directory rdir t)
+              (romacs-agent--write-json (expand-file-name "manifest.json" rdir)
+                                        (romacs-mcp--object "id" "00000001-1111-4111-8111-000000000001"
+                                                            "harness" "claude" "imported" (romacs-mcp--object "path" path)))
               (should-not (romacs-agent-history-items))
-              (sqlite-execute (romacs-agent-store--open) "delete from sessions where id = 'row'"))
-            ;; Gone: its row too.
+              (romacs-agent--write-json (expand-file-name "manifest.json" rdir)
+                                        (romacs-mcp--object "id" "00000001-1111-4111-8111-000000000001"
+                                                            "harness" "claude" "configDir" config
+                                                            "harnessSession" romacs-agent-history-tests--id))
+              (should-not (romacs-agent-history-items))
+              (delete-directory rdir t))
+            ;; Deleted transcript disappears on the next listing.
             (delete-file path)
-            (should (= (romacs-agent-history-index) 0))
-            (romacs-agent-history--from-rows)
+            (romacs-agent-history-list)
             (should-not romacs-agent-history--listing)
-            ;; In a batch process: scanned there.
+            ;; Newly created transcript appears immediately.
             (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "again")
             (romacs-agent-history-list)
             (should (equal (plist-get (car romacs-agent-history--listing) :title) "again"))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
       (delete-directory root t))))
-
-(ert-deftest romacs-agent-history-a-scan-gets-the-editors-settings ()
-  ;; A batch process reads no init: it is given the providers, T3's
-  ;; settings file and the listing's size, readable as they are.
-  (let ((romacs-agent-providers '(t3 (:name "x" :harness claude)))
-        (romacs-agent-history-limit 7))
-    (let ((form (car (read-from-string (romacs-agent-history--settings)))))
-      (let ((romacs-agent-providers nil) (romacs-agent-history-limit nil))
-        (eval form t)
-        (should (equal romacs-agent-providers '(t3 (:name "x" :harness claude))))
-        (should (= romacs-agent-history-limit 7)))))
-  ;; T3's settings file unset here: not given, the process keeps its default.
-  (when (boundp 'romacs-agent-t3-settings)
-    (let ((form (let ((romacs-agent-t3-settings "/x.json")) (romacs-agent-history--settings))))
-      (should (string-search "\"/x.json\"" form))))
-  (let ((form (cl-letf (((symbol-function 'boundp) (lambda (s) (not (eq s 'romacs-agent-t3-settings)))))
-                (romacs-agent-history--settings))))
-    (should-not (string-search "romacs-agent-t3-settings" form))))
 
 (ert-deftest romacs-agent-history-scans-each-harness-at-a-shared-root ()
   (let* ((root (make-temp-file "romacs-history-" t))
@@ -627,6 +616,695 @@ replacement prompt branching from the first."
           (kill-buffer b)))
       (delete-file file))))
 
+(ert-deftest romacs-agent-history-segments-write-append-and-derive ()
+  ;; Launches write `segments' oldest first into manifest.json, updates append
+  ;; without duplicates, and existing manifests without `segments' derive one
+  ;; from `harnessSession' unless the harness switched.
+  (let* ((root (make-temp-file "romacs-segments-" t))
+         (dir (expand-file-name "s1" root))
+         (claude-dir (expand-file-name "claude-cfg" root))
+         (proj (expand-file-name "projects/-tmp-p" claude-dir))
+         (id1 "11111111-1111-4111-8111-111111111111")
+         (id2 "22222222-2222-4222-8222-222222222222")
+         (log1 (expand-file-name (concat id1 ".jsonl") proj))
+         (log2 (expand-file-name (concat id2 ".jsonl") proj)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (make-directory proj t)
+          (with-temp-file log1 (insert "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n"))
+          (with-temp-file log2 (insert "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"next\"}}\n"))
+          ;; Launch writes segments into manifest.json.
+          (let ((session (romacs-agent--make :id "s1" :harness 'claude :provider "claude"
+                                             :config-dir claude-dir :cwd "/tmp/p" :dir dir
+                                             :title "seg" :harness-session id1)))
+            (romacs-agent--manifest session '("claude"))
+            (let* ((raw (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
+                   (loaded (romacs-agent--of-manifest dir raw)))
+              (should (equal (romacs-agent-segments loaded)
+                             (list (list :harness 'claude :config-dir claude-dir :id id1))))
+              ;; Re-recording the same id is a no-op; a new id appends oldest first.
+              (romacs-agent--put-harness-session loaded id1)
+              (romacs-agent--put-harness-session loaded id2)
+              (let ((reloaded (romacs-agent--of-manifest dir (romacs-agent--read-json (expand-file-name "manifest.json" dir)))))
+                (should (equal (romacs-agent-segments reloaded)
+                               (list (list :harness 'claude :config-dir claude-dir :id id1)
+                                     (list :harness 'claude :config-dir claude-dir :id id2))))
+                (should (equal (romacs-agent-history-segment-logs reloaded)
+                               (cons 'claude (list log1 log2)))))))
+          ;; Existing manifest without `segments' derives from `renew' notes
+          ;; and persists `segments' on first open.
+          (let* ((leg-dir (expand-file-name "s2" root))
+                 (_ (make-directory leg-dir t))
+                 (legacy (romacs-agent--make :id "s2" :harness 'claude :config-dir claude-dir
+                                             :dir leg-dir :harness-session id1)))
+            (romacs-agent--write-json (expand-file-name "manifest.json" leg-dir)
+                                      (romacs-mcp--object "id" "s2" "harness" "claude" "configDir" claude-dir "harnessSession" id1))
+            (should (equal (romacs-agent--session-segments legacy)
+                           (list (list :harness 'claude :config-dir claude-dir :id id1))))
+            (should (equal (romacs-agent-history-segment-logs legacy)
+                           (cons 'claude (list log1))))
+            (should (= (length (gethash "segments" (romacs-agent--read-json (expand-file-name "manifest.json" leg-dir)))) 1)))
+          ;; Legacy manifest with `renew' notes derives full chain; null id falls back.
+          (let* ((ren-dir (expand-file-name "s2r" root))
+                 (_ (make-directory ren-dir t))
+                 (ren-j (expand-file-name "journal.jsonl" ren-dir))
+                 (renewed (romacs-agent--make :id "s2r" :harness 'claude :config-dir claude-dir
+                                              :dir ren-dir :harness-session id2)))
+            (romacs-agent--write-json (expand-file-name "manifest.json" ren-dir)
+                                      (romacs-mcp--object "id" "s2r" "harness" "claude" "configDir" claude-dir "harnessSession" id2))
+            (romacs-agent-history-tests--append-journal
+             ren-j 1 "note" (romacs-mcp--object "type" "renew" "from" id1 "to" id2))
+            (should (equal (romacs-agent--session-segments renewed)
+                           (list (list :harness 'claude :config-dir claude-dir :id id1)
+                                 (list :harness 'claude :config-dir claude-dir :id id2))))
+            (should (equal (romacs-agent-history-segment-logs renewed)
+                           (cons 'claude (list log1 log2))))
+            ;; A null `to' in a renew note rejects derivation (journal fallback).
+            (let* ((null-dir (expand-file-name "s2n" root))
+                   (_ (make-directory null-dir t))
+                   (null-s (romacs-agent--make :id "s2n" :harness 'claude :config-dir claude-dir
+                                               :dir null-dir :harness-session id2)))
+              (romacs-agent--write-json (expand-file-name "manifest.json" null-dir)
+                                        (romacs-mcp--object "id" "s2n" "harness" "claude" "configDir" claude-dir "harnessSession" id2))
+              (romacs-agent-history-tests--append-journal
+               (expand-file-name "journal.jsonl" null-dir) 1 "note"
+               (romacs-mcp--object "type" "renew" "from" id1 "to" :null))
+              (should-not (romacs-agent--session-segments null-s))))
+          ;; Switched harness without recorded segments cannot be derived.
+          (let* ((sw-dir (expand-file-name "s3" root))
+                 (_ (make-directory sw-dir t))
+                 (switched (romacs-agent--make :id "s3" :harness 'claude :config-dir claude-dir
+                                               :dir sw-dir :harness-session id1)))
+            (romacs-agent--write-json (expand-file-name "manifest.json" sw-dir)
+                                      (romacs-mcp--object "id" "s3" "harness" "claude"
+                                                          "startHarness" "codex" "harnessSession" id1))
+            (should-not (romacs-agent--session-segments switched))
+            (should-not (romacs-agent-history-segment-logs switched)))
+          ;; Missing log file falls back (nil).
+          (let* ((miss-dir (expand-file-name "s4" root))
+                 (_ (make-directory miss-dir t))
+                 (missing (romacs-agent--make :id "s4" :harness 'claude :config-dir claude-dir
+                                              :dir miss-dir :harness-session "33333333-3333-4333-8333-333333333333")))
+            (should-not (romacs-agent-history-segment-logs missing))))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-history-stored-chat-opens-from-harness-log-pages ()
+  ;; A stored Claude chat with no live host fills from its harness log pages
+  ;; (single or multi-segment) without reading its journal, and pages up to
+  ;; the first prompt; a live host or missing log keeps the journal path.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let* ((root (make-temp-file "romacs-stored-chat-" t))
+         (dir (expand-file-name "s1" root))
+         (claude-dir (expand-file-name "claude-cfg" root))
+         (proj (expand-file-name "projects/-tmp-p" claude-dir))
+         (id1 "aaaaaaaa-1111-4111-8111-111111111111")
+         (id2 "bbbbbbbb-2222-4222-8222-222222222222")
+         (log1 (expand-file-name (concat id1 ".jsonl") proj))
+         (log2 (expand-file-name (concat id2 ".jsonl") proj)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (make-directory proj t)
+          (romacs-agent-history-tests--delegated-calls log1 15)
+          (romacs-agent-history-tests--delegated log2)
+          (let ((session (romacs-agent--make :id "s1" :harness 'claude :provider "claude"
+                                             :config-dir claude-dir :cwd "/tmp/p" :dir dir
+                                             :title "stored" :state 'idle
+                                             :tools (make-hash-table :test #'equal)
+                                             :streamed (make-hash-table :test #'equal))))
+            (romacs-agent--set-segments session (list (list :harness 'claude :config-dir claude-dir :id id1)
+                                                      (list :harness 'claude :config-dir claude-dir :id id2)))
+            (with-temp-buffer
+              (romacs-agent-log-mode)
+              (setq romacs-agent-log--session session
+                    romacs-agent-log--end (point-min-marker)
+                    romacs-agent-log--input (point-min-marker))
+              (set-marker-insertion-type romacs-agent-log--end t)
+              (cl-letf (((symbol-function 'romacs-agent-tail-start)
+                         (lambda (&rest _) (error "stored chat should not query journal tail")))
+                        ((symbol-function 'romacs-agent-log--replay)
+                         (lambda (&rest _) (error "stored chat should not replay journal")))
+                        ((symbol-function 'romacs-agent-log--sync-asks) #'ignore))
+                (romacs-agent-log-source-fill romacs-agent-log-local session))
+              (should (eq romacs-agent-log--from 'transcript))
+              (should (string-search "the delegated tail" (buffer-string)))
+              (should-not (string-search "the delegated brief" (buffer-string)))
+              (let ((pages 0))
+                (while (and romacs-agent-log--from (< (cl-incf pages) 100))
+                  (romacs-agent-log-earlier)))
+              (should-not romacs-agent-log--transcript)
+              (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+                (should (< (string-search "the delegated brief" text)
+                           (string-search "filler 0015" text)
+                           (string-search "the delegated tail" text)))))
+            ;; Live host keeps the journal path.
+            (let ((replayed nil))
+              (with-temp-buffer
+                (romacs-agent-log-mode)
+                (setq romacs-agent-log--session session
+                      romacs-agent-log--end (point-min-marker)
+                      romacs-agent-log--input (point-min-marker))
+                (set-marker-insertion-type romacs-agent-log--end t)
+                (cl-letf (((symbol-function 'romacs-agent--live-host-p) (lambda (_) t))
+                          ((symbol-function 'romacs-agent-tail-start) (lambda (&rest _) nil))
+                          ((symbol-function 'romacs-agent-log--replay) (lambda (&rest _) (setq replayed t)))
+                          ((symbol-function 'romacs-agent-log--sync-asks) #'ignore))
+                  (romacs-agent-log-source-fill romacs-agent-log-local session))
+                (should replayed)))))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-history-stored-chat-matches-history-view-properties ()
+  ;; Golden chat properties: opening a fixture Claude log as a stored chat
+  ;; yields the same text, faces, entry kinds and tool payloads as the
+  ;; read-only history view.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let* ((root (make-temp-file "romacs-golden-stored-" t))
+         (dir (expand-file-name "s1" root))
+         (claude-dir (expand-file-name "claude-cfg" root))
+         (proj (expand-file-name "projects/-tmp-p" claude-dir))
+         (id "cccccccc-3333-4333-8333-333333333333")
+         (log (expand-file-name (concat id ".jsonl") proj))
+         (view nil))
+    (cl-flet ((props-of (buf end)
+                (with-current-buffer buf
+                  (let ((text (buffer-substring-no-properties (point-min) end))
+                        (spans nil) (pos (point-min)))
+                    (while (< pos end)
+                      (let* ((next (min end
+                                        (next-single-property-change pos 'face nil end)
+                                        (next-single-property-change pos 'romacs-agent-log-entry nil end)
+                                        (next-single-property-change pos 'romacs-agent-log-full nil end))))
+                        (let ((full (get-text-property pos 'romacs-agent-log-full)))
+                          (push (list (- pos (point-min)) (- next (point-min))
+                                      (get-text-property pos 'face)
+                                      (get-text-property pos 'romacs-agent-log-entry)
+                                      (and full (cons (if (hash-table-p (car full)) (json-serialize (car full)) (car full))
+                                                      (cdr full))))
+                                spans))
+                        (setq pos next)))
+                    (cons text (nreverse spans))))))
+      (unwind-protect
+          (progn
+            (make-directory dir t)
+            (make-directory proj t)
+            (romacs-agent-history-tests--delegated-calls log 5)
+            (save-window-excursion
+              (setq view (romacs-agent-history-open
+                          (list :path log :title "g" :harness 'claude :provider "claude" :id id :cwd "/tmp/p"))))
+            (let* ((expected (props-of view (buffer-local-value 'romacs-agent-log--end view)))
+                   (session (romacs-agent--make :id "s1" :harness 'claude :provider "claude"
+                                                :config-dir claude-dir :cwd "/tmp/p" :dir dir
+                                                :title "g" :state 'idle :harness-session id
+                                                :tools (make-hash-table :test #'equal)
+                                                :streamed (make-hash-table :test #'equal)))
+                   (actual nil))
+              (romacs-agent--set-segments session (list (list :harness 'claude :config-dir claude-dir :id id)))
+              (with-temp-buffer
+                (romacs-agent-log-mode)
+                (setq romacs-agent-log--session session
+                      romacs-agent-log--end (point-min-marker)
+                      romacs-agent-log--input (point-min-marker))
+                (set-marker-insertion-type romacs-agent-log--end t)
+                (cl-letf (((symbol-function 'romacs-agent-log--sync-asks) #'ignore))
+                  (romacs-agent-log-source-fill romacs-agent-log-local session))
+                (setq actual (props-of (current-buffer) romacs-agent-log--end)))
+              (should (equal (car actual) (car expected)))
+              (should (equal (cdr actual) (cdr expected)))))
+        (when (buffer-live-p view) (kill-buffer view))
+        (delete-directory root t)))))
+
+(defun romacs-agent-history-tests--json-line (file object)
+  "Append JSON OBJECT as one line to FILE."
+  (write-region (concat (json-serialize object) "\n") nil file t 'silent))
+
+(defun romacs-agent-history-tests--user-obj (text &optional request)
+  "Claude user message hash table with TEXT and optional REQUEST id."
+  (let ((msg (romacs-mcp--object "type" "user" "message"
+                                 (romacs-mcp--object "role" "user" "content" text))))
+    (when request (puthash "romacsRequest" request msg))
+    msg))
+
+(defun romacs-agent-history-tests--assistant-obj (text id parent)
+  "Claude assistant message hash table with TEXT, ID and PARENT."
+  (romacs-mcp--object "type" "assistant" "uuid" id "parentUuid" parent "message"
+                       (romacs-mcp--object "id" id "role" "assistant" "content"
+                                            (vector (romacs-mcp--object "type" "text" "text" text)))))
+
+(defun romacs-agent-history-tests--write-log (proj id prompts)
+  "Write Claude log ID.jsonl under PROJ with user PROMPTS; return its path."
+  (let ((file (expand-file-name (concat id ".jsonl") proj)) (n 0) (prev :null))
+    (dolist (prompt prompts file)
+      (let ((row (romacs-agent-history-tests--user-obj prompt)) (key (format "u%d" (cl-incf n))))
+        (puthash "uuid" key row)
+        (puthash "parentUuid" prev row)
+        (romacs-agent-history-tests--json-line file row)
+        (setq prev key)))))
+
+(defun romacs-agent-history-tests--append-journal (journal seq key payload)
+  "Append one journal record (SEQ KEY PAYLOAD) to JOURNAL."
+  (romacs-agent-history-tests--json-line
+   journal (romacs-mcp--object "seq" seq "t" (+ 100.0 seq) key payload)))
+
+(defun romacs-agent-history-tests--page-all (buffer)
+  "Page BUFFER up to its start and verify handle closes."
+  (with-current-buffer buffer
+    (let ((count 0))
+      (while (and romacs-agent-log--from (< (cl-incf count) 40))
+        (romacs-agent-log-earlier)))
+    (should-not romacs-agent-log--from)
+    (should-not romacs-agent-log--transcript)
+    (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+
+(defmacro romacs-agent-history-tests--with-stored (id seg-a &rest body)
+  "Run BODY in an isolated stored-chat fixture with session ID and Claude id SEG-A."
+  (declare (indent 2))
+  `(let* ((root (make-temp-file "romacs-stored-repro-" t))
+          (cfg (expand-file-name "claude-cfg" root))
+          (proj (expand-file-name "projects/-test" cfg))
+          (dir (expand-file-name ,id root))
+          (manifest (expand-file-name "manifest.json" dir))
+          (journal (expand-file-name "journal.jsonl" dir))
+          (process-environment (copy-sequence process-environment))
+          (romacs-agent--sessions (make-hash-table :test #'equal))
+          (romacs-agent-log--chats (make-hash-table :test #'equal))
+          (romacs-agent-events-store nil)
+          (romacs-agent-writer-queued nil)
+          (romacs-agent-store--db nil)
+          (romacs-agent-board-source romacs-agent-log-local)
+          (romacs-agent-approval-policy 'ask))
+     (unwind-protect
+         (progn
+           (setenv "XDG_RUNTIME_DIR" (expand-file-name "run" root))
+           (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
+             (make-directory dir t)
+             (make-directory proj t)
+             (romacs-agent--write-json manifest
+                                       (romacs-mcp--object "id" ,id "harness" "claude" "provider" "claude"
+                                                           "cwd" root "title" "stored repro" "configDir" cfg
+                                                           "harnessSession" ,seg-a "options" (romacs-mcp--object)))
+             (ignore journal)
+             ,@body))
+       (maphash (lambda (_ buf) (when (buffer-live-p buf) (kill-buffer buf))) romacs-agent-log--chats)
+       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+       (delete-directory root t))))
+
+(defun romacs-agent-history-tests--board-open (id)
+  "Open stored session ID through the board row path."
+  (save-window-excursion
+    (romacs-agent-board--open-row
+     (list :kind 'thread :summary (romacs-agent-summary--make :id id)))))
+
+(ert-deftest romacs-agent-history-renewing-legacy-chat-seeds-old-segment ()
+  ;; SP-02a: renewing a legacy chat without explicit `segments' seeds the old
+  ;; conversation before appending the new one so old turns stay reachable.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-2222-4111-8111-111111111111")
+        (seg-a "aa123456-2222-4111-8111-111111111111")
+        (seg-b "bb123456-2222-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (romacs-agent-history-tests--append-journal journal 1 "in" (romacs-agent-history-tests--user-obj "old-conversation-prompt"))
+      (romacs-agent-history-tests--append-journal journal 2 "in" (romacs-agent-history-tests--user-obj "new-conversation-prompt"))
+      (romacs-agent-history-tests--write-log proj seg-a '("old-conversation-prompt"))
+      (let* ((session (romacs-agent-get sid))
+             (romacs-agent-history-page '(1 500 1)))
+        (should-not (romacs-agent-segments session))
+        (setf (romacs-agent-harness-session session) seg-b)
+        (romacs-agent-renew--commit session seg-b)
+        (romacs-agent-history-tests--write-log proj seg-b '("new-conversation-prompt"))
+        (remhash sid romacs-agent--sessions)
+        (let* ((chat (romacs-agent-history-tests--board-open sid))
+               (text (romacs-agent-history-tests--page-all chat)))
+          (should (string-search "new-conversation-prompt" text))
+          (should (string-search "old-conversation-prompt" text)))))))
+
+(ert-deftest romacs-agent-history-legacy-first-record-check-and-persist ()
+  ;; SP-02b: a legacy manifest with a round-trip switch (or mismatched first
+  ;; prompt) falls back to the journal; a matching legacy manifest persists
+  ;; `segments' into manifest.json on first open so subsequent opens skip it.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-3333-4111-8111-111111111111")
+        (seg-a "aa123456-3333-4111-8111-111111111111"))
+    ;; Round-trip Claude -> Codex -> Claude: first prompt differs -> journal.
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let ((m (romacs-agent--read-json manifest)))
+        (puthash "startHarness" "claude" m)
+        (romacs-agent--write-json manifest m))
+      (romacs-agent-history-tests--append-journal journal 1 "note" (romacs-mcp--object "type" "run" "harness" "claude" "provider" "claude"))
+      (romacs-agent-history-tests--append-journal journal 2 "in" (romacs-agent-history-tests--user-obj "historical turn before switching"))
+      (romacs-agent-history-tests--append-journal journal 3 "note" (romacs-mcp--object "type" "run" "harness" "codex" "provider" "codex"))
+      (romacs-agent-history-tests--append-journal journal 4 "in" (romacs-mcp--object "prompt" "codex middle turn"))
+      (romacs-agent-history-tests--append-journal journal 5 "note" (romacs-mcp--object "type" "run" "harness" "claude" "provider" "claude"))
+      (romacs-agent-history-tests--append-journal journal 6 "in" (romacs-agent-history-tests--user-obj "harness final turn"))
+      (romacs-agent-history-tests--write-log proj seg-a '("harness final turn"))
+      (let* ((chat (romacs-agent-history-tests--board-open sid))
+             (text (romacs-agent-history-tests--page-all chat)))
+        (should (string-search "historical turn before switching" text))
+        (should-not (gethash "segments" (romacs-agent--read-json manifest)))))
+    ;; Matching legacy manifest: verified once and persisted into manifest.json.
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (romacs-agent-history-tests--append-journal journal 1 "in" (romacs-agent-history-tests--user-obj "matching first prompt"))
+      (romacs-agent-history-tests--write-log proj seg-a '("matching first prompt"))
+      (let ((chat (romacs-agent-history-tests--board-open sid)))
+        (should (string-search "matching first prompt" (romacs-agent-history-tests--page-all chat)))
+        (should (= (length (gethash "segments" (romacs-agent--read-json manifest))) 1))))))
+
+(ert-deftest romacs-agent-history-account-move-updates-segment-in-place ()
+  ;; SP-03: moving a Claude conversation to another account updates the
+  ;; existing (harness, id) segment's configDir instead of duplicating it.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-4444-4111-8111-111111111111")
+        (seg-a "aa123456-4444-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((other (expand-file-name "second-claude" root))
+             (log (romacs-agent-history-tests--write-log proj seg-a '("before-account-move")))
+             (session (romacs-agent-get sid)))
+        (make-directory other)
+        (romacs-agent--manifest session '("claude"))
+        (cl-letf (((symbol-function 'romacs-agent--configured)
+                   (lambda (_) (list :harness 'claude :config-dir other :enabled t)))
+                  ((symbol-function 'romacs-agent--check-move) #'ignore))
+          (romacs-agent--move-conversation session "second"))
+        (should (file-exists-p (expand-file-name (file-relative-name log cfg) other)))
+        (romacs-agent--manifest session '("claude" "--resume"))
+        (remhash sid romacs-agent--sessions)
+        (let ((chat (romacs-agent-history-tests--board-open sid)))
+          (romacs-agent-history-tests--page-all chat)
+          (should (= (length (romacs-agent-segments (romacs-agent-get sid))) 1))
+          (should (= 1 (with-current-buffer chat
+                         (how-many "before-account-move" (point-min) romacs-agent-log--end)))))))))
+
+(ert-deftest romacs-agent-history-stored-chat-keeps-turn-actions-and-denials ()
+  ;; SP-04: stored paged chats preserve turn request ids (for rollback at point
+  ;; and turn diff) and user denial reasons across pages via exact romacs.jsonl
+  ;; uuid pairing, with no SQLite scan.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-5555-4111-8111-111111111111")
+        (seg-a "aa123456-5555-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((log (romacs-agent-history-tests--write-log proj seg-a '("approval prompt")))
+             (rlog (expand-file-name "romacs.jsonl" dir))
+             (call (romacs-mcp--object "type" "control_request" "request_id" "perm-1" "request"
+                                       (romacs-mcp--object "subtype" "can_use_tool" "tool_name" "Bash" "input"
+                                                           (romacs-mcp--object "command" "echo fixture"))))
+             (denied (romacs-mcp--object "type" "answer" "turnUuid" "u1" "request" "perm-1" "by" "user"
+                                         "decision" "deny" "scope" "once" "reason" "distinct denial reason"))
+             (answer (romacs-agent-history-tests--assistant-obj "assistant-finished" "assistant-1" "u1")))
+        (romacs-agent-history-tests--json-line log answer)
+        (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" "req-1" "uuid" "u1"))
+        (romacs-agent-history-tests--json-line rlog denied)
+        (romacs-agent-history-tests--append-journal journal 1 "in" (romacs-agent-history-tests--user-obj "approval prompt" "req-1"))
+        (romacs-agent-history-tests--append-journal journal 2 "out" call)
+        (romacs-agent-history-tests--append-journal journal 3 "note" denied)
+        (romacs-agent-history-tests--append-journal journal 4 "out" answer)
+        (romacs-agent-history-tests--append-journal journal 5 "exit" 0)
+        (let ((page (romacs-agent-history-tests--board-open sid)))
+          (with-current-buffer page
+            (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+              (should (string-search "assistant-finished" text))
+              (should (string-search "distinct denial reason" text)))
+            (goto-char (point-min))
+            (search-forward "approval prompt")
+            (should (equal (romacs-agent-log-turns-here) "req-1"))
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+              (should (equal (condition-case err (progn (romacs-agent-chat-rollback) nil)
+                               (user-error (error-message-string err)))
+                             "Not rolled back")))
+            ;; Turn diff reads the same turn request id at point.
+            (let ((diff-turn nil))
+              (cl-letf (((symbol-function 'romacs-agent-diff-turn)
+                         (lambda (_s turn) (setq diff-turn turn))))
+                (romacs-agent-chat-diff))
+              (should (equal diff-turn "req-1"))))))))
+  ;; Multi-page chat: both tail page and paged-up earlier page keep integer
+  ;; turn request ids and user denial reasons from exact romacs.jsonl uuids.
+  (let ((sid "ac123456-5556-4111-8111-111111111111")
+        (seg-a "aa123456-5556-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((romacs-agent-history-page '(1 500 1))
+             (rlog (expand-file-name "romacs.jsonl" dir))
+             (log (romacs-agent-history-tests--write-log proj seg-a '("earlier turn" "later turn")))
+             (denied1 (romacs-mcp--object "type" "answer" "turnUuid" "u1" "request" "p1" "by" "user"
+                                          "decision" "deny" "scope" "once" "reason" "earlier page denial"))
+             (denied2 (romacs-mcp--object "type" "answer" "turnUuid" "u2" "request" "p2" "by" "user"
+                                          "decision" "deny" "scope" "once" "reason" "later page denial")))
+        (ignore log)
+        (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" 1 "uuid" "u1"))
+        (romacs-agent-history-tests--json-line rlog denied1)
+        (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" 2 "uuid" "u2"))
+        (romacs-agent-history-tests--json-line rlog denied2)
+        (let ((chat (romacs-agent-history-tests--board-open sid)))
+          (with-current-buffer chat
+            (should (eq romacs-agent-log--from 'transcript))
+            (should (string-search "later page denial" (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+            (goto-char (point-min)) (search-forward "later turn")
+            (should (equal (romacs-agent-log-turns-here) 2))
+            (let ((text (romacs-agent-history-tests--page-all chat)))
+              (should (string-search "earlier page denial" text)))
+            (goto-char (point-min)) (search-forward "earlier turn")
+            (should (equal (romacs-agent-log-turns-here) 1))))))))
+
+(ert-deftest romacs-agent-history-vanished-log-mid-open-falls-back-and-retries ()
+  ;; SP-05: an I/O error from native open falls back to the journal on first
+  ;; open, and an error during draw leaves `romacs-agent-log--filled' nil.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-6666-4111-8111-111111111111")
+        (seg-a "aa123456-6666-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((log (romacs-agent-history-tests--write-log proj seg-a '("journal backup")))
+             (original (symbol-function 'romacs-agent-history-open-logs)))
+        (romacs-agent-history-tests--append-journal journal 1 "in" (romacs-agent-history-tests--user-obj "journal backup"))
+        (cl-letf (((symbol-function 'romacs-agent-history-open-logs)
+                   (lambda (&rest args)
+                     (delete-file log)
+                     (apply original args))))
+          (let ((chat (romacs-agent-history-tests--board-open sid)))
+            (should (bufferp chat))
+            (should (string-search "journal backup" (romacs-agent-history-tests--page-all chat)))
+            (kill-buffer chat)))
+        ;; A non-local exit during fill leaves --filled nil so a retry succeeds.
+        (let ((failed nil))
+          (cl-letf (((symbol-function 'romacs-agent-log-source-fill)
+                     (lambda (&rest _) (setq failed t) (error "boom"))))
+            (should-error (romacs-agent-history-tests--board-open sid)))
+          (should failed)
+          (let ((retry (romacs-agent-history-tests--board-open sid)))
+            (should (string-search "journal backup" (romacs-agent-history-tests--page-all retry)))))))))
+
+(ert-deftest romacs-agent-history-round-trip-switch-same-prompt-uses-journal ()
+  ;; SP-02: a legacy round-trip Claude -> Codex -> Claude session whose first
+  ;; prompt repeats in both Claude conversations must stay on the journal path
+  ;; and never certify an incomplete segment list.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-7701-4111-8111-111111111111")
+        (seg-a "aa123456-7701-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let ((m (romacs-agent--read-json manifest)))
+        (puthash "startHarness" "claude" m)
+        (romacs-agent--write-json manifest m))
+      (romacs-agent-history-tests--append-journal journal 1 "note" (romacs-mcp--object "type" "run" "harness" "claude" "provider" "claude"))
+      (romacs-agent-history-tests--append-journal journal 2 "in" (romacs-agent-history-tests--user-obj "Look at the current diff" "old-req"))
+      (romacs-agent-history-tests--append-journal journal 3 "note" (romacs-mcp--object "type" "run" "harness" "codex" "provider" "codex"))
+      (romacs-agent-history-tests--append-journal journal 4 "in" (romacs-mcp--object "prompt" "codex-only middle turn"))
+      (romacs-agent-history-tests--append-journal journal 5 "note" (romacs-mcp--object "type" "run" "harness" "claude" "provider" "claude"))
+      (romacs-agent-history-tests--append-journal journal 6 "in" (romacs-agent-history-tests--user-obj "Look at the current diff" "new-req"))
+      (romacs-agent-history-tests--write-log proj seg-a '("Look at the current diff"))
+      (let* ((chat (romacs-agent-history-tests--board-open sid))
+             (text (romacs-agent-history-tests--page-all chat)))
+        (should (string-search "codex-only middle turn" text))
+        (should-not (gethash "segments" (romacs-agent--read-json manifest)))))))
+
+(ert-deftest romacs-agent-history-repeated-prompt-uses-exact-uuid-never-text ()
+  ;; SP-04a-1: turn-at-point request id comes only from exact uuid pairing in
+  ;; romacs.jsonl, never text matching; an unwritten repeat cannot steal a
+  ;; visible turn's target, and an unpaired turn has no target.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-7702-4111-8111-111111111111")
+        (seg-a "aa123456-7702-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((m (romacs-agent--read-json manifest))
+             (log (romacs-agent-history-tests--write-log proj seg-a '("Continue")))
+             (reply (romacs-agent-history-tests--assistant-obj "first turn reply" "assistant-1" "u1")))
+        (puthash "segments" (romacs-agent--segments-object (list (list :harness 'claude :config-dir cfg :id seg-a))) m)
+        (romacs-agent--write-json manifest m)
+        (romacs-agent-history-tests--json-line log reply)
+        (romacs-agent-history-tests--append-journal journal 1 "in" (romacs-agent-history-tests--user-obj "Continue" "request-visible"))
+        (romacs-agent-history-tests--append-journal journal 2 "out" reply)
+        (romacs-agent-history-tests--append-journal journal 3 "in" (romacs-agent-history-tests--user-obj "Continue" "request-never-logged"))
+        ;; Without romacs.jsonl: no exact pair -> nil target, never guesses request-never-logged.
+        (let ((unpaired (romacs-agent-history-tests--board-open sid)))
+          (with-current-buffer unpaired
+            (goto-char (point-min)) (search-forward "Continue")
+            (should-not (romacs-agent-log-turns-here)))
+          (kill-buffer unpaired))
+        ;; With exact romacs.jsonl pairing: u1 maps to request-visible, never u2.
+        (let ((rlog (expand-file-name "romacs.jsonl" dir)))
+          (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" "request-visible" "uuid" "u1"))
+          (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" "request-never-logged" "uuid" "u2")))
+        (let ((paired (romacs-agent-history-tests--board-open sid)))
+          (with-current-buffer paired
+            (goto-char (point-min)) (search-forward "Continue")
+            (should (equal (romacs-agent-log-turns-here) "request-visible"))))))))
+
+(ert-deftest romacs-agent-history-long-reply-keeps-exact-request-and-log-denial ()
+  ;; SP-04a-2: a 600 KiB assistant reply does not orphan a turn's request id
+  ;; (paired via romacs.jsonl) or a denial reason recorded in Claude's log
+  ;; tool_result (is_error: true).
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-7703-4111-8111-111111111111")
+        (seg-a "aa123456-7703-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((m (romacs-agent--read-json manifest))
+             (log (romacs-agent-history-tests--write-log proj seg-a '("long output prompt")))
+             (rlog (expand-file-name "romacs.jsonl" dir))
+             (tool-call (romacs-mcp--object "type" "assistant" "uuid" "a1" "parentUuid" "u1" "message"
+                                            (romacs-mcp--object "id" "a1" "role" "assistant" "content"
+                                                                (vector (romacs-mcp--object "type" "tool_use" "id" "tu-1"
+                                                                                            "name" "Bash"
+                                                                                            "input" (romacs-mcp--object "command" "echo x"))))))
+             (denied-result (romacs-mcp--object "type" "user" "uuid" "tr-1" "parentUuid" "a1" "message"
+                                                (romacs-mcp--object "role" "user" "content"
+                                                                    (vector (romacs-mcp--object "type" "tool_result"
+                                                                                                "tool_use_id" "tu-1"
+                                                                                                "is_error" t
+                                                                                                "content" "distinct pre-output denial")))))
+             (big (romacs-agent-history-tests--assistant-obj (concat "visible large reply " (make-string (* 600 1024) ?x)) "big" "tr-1")))
+        (puthash "segments" (romacs-agent--segments-object (list (list :harness 'claude :config-dir cfg :id seg-a))) m)
+        (romacs-agent--write-json manifest m)
+        (romacs-agent-history-tests--json-line log tool-call)
+        (romacs-agent-history-tests--json-line log denied-result)
+        (romacs-agent-history-tests--json-line log big)
+        (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" "request-big" "uuid" "u1"))
+        (romacs-agent-history-tests--append-journal journal 1 "in" (romacs-agent-history-tests--user-obj "long output prompt" "request-big"))
+        (romacs-agent-history-tests--append-journal journal 2 "out" big)
+        (let* ((chat (romacs-agent-history-tests--board-open sid))
+               (text (romacs-agent-history-tests--page-all chat)))
+          (should (string-search "distinct pre-output denial" text))
+          (with-current-buffer chat
+            (goto-char (point-min)) (search-forward "long output prompt")
+            (should (equal (romacs-agent-log-turns-here) "request-big"))))))))
+
+(ert-deftest romacs-agent-history-page-caps-answers-and-avoids-sqlite-scan ()
+  ;; SP-04b: a turn with 400 approval answers caps injected answer notes at 20
+  ;; per page with a "more in the journal view" note and performs zero SQLite
+  ;; queries on the events table during paging.
+  (skip-unless (and (fboundp 'romacs--harness-log-open)
+                    (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let ((sid "ac123456-7704-4111-8111-111111111111")
+        (seg-a "aa123456-7704-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((m (romacs-agent--read-json manifest))
+             (romacs-agent-events-store t)
+             (romacs-agent-events--imported (make-hash-table :test #'equal))
+             (romacs-agent-history-page '(1 500 1))
+             (db (romacs-agent-events--db))
+             (log (romacs-agent-history-tests--write-log proj seg-a '("long-running turn prompt")))
+             (rlog (expand-file-name "romacs.jsonl" dir))
+             (sqlite-queries 0))
+        (puthash "segments" (romacs-agent--segments-object (list (list :harness 'claude :config-dir cfg :id seg-a))) m)
+        (romacs-agent--write-json manifest m)
+        (dotimes (i 17)
+          (romacs-agent-history-tests--json-line
+           log (romacs-agent-history-tests--assistant-obj (format "native row %d" i)
+                                                          (format "tool-%d" i)
+                                                          (if (= i 0) "u1" (format "tool-%d" (1- i))))))
+        (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" "req-1" "uuid" "u1"))
+        (sqlite-execute db "insert into imported values (?, 1.0)" (list sid))
+        (sqlite-execute db "insert into events (session,seq,kind,record) values (?,1,'in',?)"
+                        (list sid (json-serialize (romacs-mcp--object "seq" 1 "in" (romacs-agent-history-tests--user-obj "long-running turn prompt" "req-1")))))
+        (sqlite-execute db "begin immediate")
+        (dotimes (i 400)
+          (let* ((seq (+ i 2))
+                 (note (romacs-mcp--object "type" "answer" "turnUuid" "u1" "by" "user"
+                                           "request" (format "perm-%d" seq) "decision" "deny"
+                                           "reason" (format "audit answer %d" seq))))
+            (romacs-agent-history-tests--json-line rlog note)
+            (sqlite-execute db "insert into events (session,seq,kind,record) values (?,?,'note',?)"
+                            (list sid seq (json-serialize (romacs-mcp--object "seq" seq "note" note))))))
+        (sqlite-execute db "commit")
+        ;; Load the session first so the query count isolates paging (open + page-up).
+        (romacs-agent-get sid)
+        (let ((orig-select (symbol-function 'sqlite-select)))
+          (cl-letf (((symbol-function 'sqlite-select)
+                     (lambda (conn sql &rest rest)
+                       (when (string-search "from events" sql) (cl-incf sqlite-queries))
+                       (apply orig-select conn sql rest))))
+            (let* ((chat (romacs-agent-history-tests--board-open sid))
+                   (text (romacs-agent-history-tests--page-all chat)))
+              (should (= sqlite-queries 0))
+              (should (string-search "more in the journal view" text))
+              (with-current-buffer chat
+                (should (<= (how-many "audit answer " (point-min) romacs-agent-log--end) 20))
+                (goto-char (point-min))
+                (should (search-forward "more in the journal view" nil t))
+                (backward-char 4)
+                (let ((jbuf (save-window-excursion (romacs-agent-log-open))))
+                  (should (buffer-live-p jbuf))
+                  (unwind-protect
+                      (with-current-buffer jbuf
+                        (should (string-search "audit answer 25" (buffer-string))))
+                    (kill-buffer jbuf)))))))))))
+
+(ert-deftest romacs-agent-history-quit-during-enrichment-closes-handle ()
+  ;; SP-05a: a quit raised during enrichment after native open must not leak
+  ;; the native transcript handle.
+  (skip-unless (fboundp 'romacs--harness-log-open))
+  (let ((sid "ac123456-7705-4111-8111-111111111111")
+        (seg-a "aa123456-7705-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let* ((m (romacs-agent--read-json manifest))
+             (romacs-agent-history-page '(1 500 1))
+             (handle nil)
+             (native-open (symbol-function 'romacs--harness-log-open)))
+        (puthash "segments" (romacs-agent--segments-object (list (list :harness 'claude :config-dir cfg :id seg-a))) m)
+        (romacs-agent--write-json manifest m)
+        (romacs-agent-history-tests--write-log proj seg-a '("first" "second" "third" "fourth"))
+        (unwind-protect
+            (progn
+              (cl-letf (((symbol-function 'romacs--harness-log-open)
+                         (lambda (&rest args) (setq handle (apply native-open args))))
+                        ((symbol-function 'romacs-agent-history-enrich-page)
+                         (lambda (&rest _)
+                           (setq quit-flag t)
+                           (romacs--maybe-quit))))
+                (should (eq (condition-case nil (romacs-agent-history-tests--board-open sid) (quit 'quit)) 'quit)))
+              (when-let* ((chat (gethash sid romacs-agent-log--chats)))
+                (kill-buffer chat))
+              (should (integerp handle))
+              (should-not (condition-case nil (progn (romacs--harness-log-fill handle 'up 1 500 1) t)
+                            (error nil))))
+          (when handle (ignore-errors (romacs--harness-log-close handle))))))))
+
+(ert-deftest romacs-agent-history-new-chat-writes-exact-uuids-to-romacs-jsonl ()
+  ;; Sending a prompt and answering an approval on a new Claude chat records
+  ;; the shared turn uuid and romacsRequest in romacs.jsonl for exact pairing.
+  (let ((sid "ac123456-7706-4111-8111-111111111111")
+        (seg-a "aa123456-7706-4111-8111-111111111111"))
+    (romacs-agent-history-tests--with-stored sid seg-a
+      (let ((session (romacs-agent-get sid))
+            (wire-uuid nil)
+            (rec-uuid nil))
+        (cl-letf (((symbol-function 'romacs-agent--fold-now) #'ignore)
+                  ((symbol-function 'romacs-agent--line)
+                   (lambda (_s wire &optional record)
+                     (when record
+                       (setq wire-uuid (gethash "uuid" wire)
+                             rec-uuid (gethash "uuid" record)))))
+                  ((symbol-function 'romacs-agent--input-sent) #'ignore)
+                  ((symbol-function 'romacs-agent--note) #'ignore))
+          (romacs-agent--input session "hello exact uuid")
+          (should (stringp wire-uuid))
+          (should (equal wire-uuid rec-uuid))
+          (puthash "perm-9" (romacs-mcp--object "tool_name" "Bash" "input" (romacs-mcp--object))
+                   (romacs-agent-approvals session))
+          (romacs-agent--answer session "perm-9" nil "user denied reason" 'user))
+        (let ((index (romacs-agent-history-romacs-index session)))
+          (should index)
+          (should (equal (gethash wire-uuid (car index)) 1))
+          (let ((ans (gethash wire-uuid (cdr index))))
+            (should (= (car ans) 1))
+            (should (equal (plist-get (cadr ans) :reason) "user denied reason"))))))))
+
 (ert-deftest romacs-agent-history-reads-a-transcript-however-spaced ()
   ;; A transcript written again by another JSON writer, spaced: read as one
   ;; the harness wrote compactly.
@@ -745,40 +1423,52 @@ replacement prompt branching from the first."
             (should (string-search "(t t)" (buffer-string)))))
       (delete-directory root t))))
 
-(ert-deftest romacs-agent-history-a-waited-listing-reads-what-the-scan-wrote ()
-  ;; A listing that waits for the scan aside reads the rows the scan wrote,
-  ;; its process ended whether or not its sentinel has run yet.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+(ert-deftest romacs-agent-history-codex-head-escalates-without-sqlite ()
+  ;; Direct Rust scan escalates past 128 KiB to find a Codex prompt without SQLite.
   (let* ((root (make-temp-file "romacs-history-" t))
-         (config (expand-file-name "claude" root))
-         (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")) process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-history--made nil)
-         (romacs-agent-history--listing nil) (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+         (day (expand-file-name "sessions/2026/11/03" root))
+         (id "01234567-89ab-4cde-8012-3456789abcde")
+         (path (expand-file-name (format "rollout-2026-11-03-%s.jsonl" id) day))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-history--places) (lambda () (list (list config 'claude "claude" config)))))
-          (make-directory (romacs-agent--state-root) t)
-          (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "hello there")
-          (let ((noninteractive nil) (romacs-agent-writer-queued nil))
-            ;; The scan aside: it writes the rows and has ended, its
-            ;; sentinel, which would read them, not run.
-            (cl-letf (((symbol-function 'romacs-agent-history-index-soon) (lambda () (romacs-agent-history-index)))
-                      ((symbol-function 'romacs-agent-history-indexing-p) #'ignore))
-              (romacs-agent-history-list t)))
-          (should (equal (mapcar (lambda (item) (plist-get item :title)) romacs-agent-history--listing) '("hello there"))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list root 'codex "codex" root))))
+                  ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened"))))
+          (make-directory day t)
+          (with-temp-file path
+            (insert (format "{\"type\":\"session_meta\",\"payload\":{\"id\":\"%s\",\"cwd\":\"/late\"}}\n" id)
+                    (format "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"content\":\"%s\"}}\n" (make-string 140000 ?a))
+                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"found late\"}}\n"))
+          (romacs-agent-history-list)
+          (should (= (length romacs-agent-history--listing) 1))
+          (should (equal (plist-get (car romacs-agent-history--listing) :title) "found late"))
+          (should (equal (plist-get (car romacs-agent-history--listing) :cwd) "/late")))
       (delete-directory root t))))
 
-(ert-deftest romacs-agent-history-the-scan-aside-waits-out-the-lock ()
-  ;; The batch scan writes its rows past another's lock on the store: one
-  ;; refused for it is done again until written, with the long wait.
-  (let ((tries 0) (patience nil))
-    (cl-letf (((symbol-function 'romacs-agent-history-index)
-               (lambda ()
-                 (setq patience romacs-agent-store-patience)
-                 (if (< (cl-incf tries) 3) (signal 'sqlite-locked-error '("database is locked")) 4))))
-      (should (string-search "4 transcripts" (with-output-to-string (romacs-agent-history-index-batch)))))
-    (should (= tries 3))
-    (should (= patience romacs-agent-store-patient))))
+(ert-deftest romacs-agent-history-unreadable-transcript-is-not-cached-as-untitled ()
+  ;; S5B-05: a temporary read failure on a transcript is never cached as
+  ;; untitled; once readable again with the same mtime/size, relisting finds
+  ;; its real title.
+  (skip-unless (and (fboundp 'set-file-modes) (not (eql (user-uid) 0))))
+  (let* ((config (make-temp-file "romacs-history-s5b05-" t))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list config 'claude "claude" config)))))
+          (let ((path (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "real title")))
+            (set-file-modes path #o000)
+            (unwind-protect
+                (progn
+                  (romacs-agent-history-list)
+                  (should-not (gethash path romacs-agent-history--descriptions))
+                  (set-file-modes path #o600)
+                  (romacs-agent-history-list)
+                  (should (= (length romacs-agent-history--listing) 1))
+                  (should (equal (plist-get (car romacs-agent-history--listing) :title) "real title")))
+              (ignore-errors (set-file-modes path #o600)))))
+      (delete-directory config t))))
 
 (ert-deftest romacs-agent-history-arrivals-are-rounds-of-their-own ()
   ;; A notification Claude Code wrote into a transcript: an arrival, a

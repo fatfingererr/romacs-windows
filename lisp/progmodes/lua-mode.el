@@ -190,7 +190,6 @@ Should be a list of strings."
 (defcustom lua-documentation-function 'browse-url
   "Function used to fetch the Lua reference manual."
   :type `(radio (function-item browse-url)
-                ,@(when (fboundp 'eww) '((function-item eww)))
                 ,@(when (fboundp 'w3m-browse-url)
                     '((function-item w3m-browse-url)))
                 (function :tag "Other function"))

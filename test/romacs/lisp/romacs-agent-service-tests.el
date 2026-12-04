@@ -33,8 +33,8 @@ and `wait' waiting until its form holds (5 s at most)."
           (romacs-agent-event-functions nil)
           (romacs-agent-client-rows-functions nil)
           (now (float-time)))
-     (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore)
-               ((symbol-function 'romacs-agent-store-row) #'ignore))
+     (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore)
+               ((symbol-function 'romacs-agent-index-one) #'ignore))
        (cl-flet ((mk (id state &rest fields)
                    (apply #'romacs-agent-service-tests--make id state now fields)))
          (unwind-protect
@@ -47,7 +47,7 @@ and `wait' waiting until its form holds (5 s at most)."
            (delete-directory root t))))))
 
 (defun romacs-agent-service-tests--row (id &optional parent done)
-  "A store row (`romacs-agent-store--row-columns') of an idle Claude
+  "A 23-element disk row (`romacs-agent-store--row-of') of an idle Claude
 session ID in /p/, delegated by PARENT, its turns done through DONE."
   (list id nil "claude" nil nil nil "/p/" parent "idle" nil nil nil (or done 0)
         nil nil nil 0 nil nil nil nil 0 nil))
@@ -342,7 +342,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (romacs-agent-service-start socket)
     (let ((stored (list (cons "p" (romacs-agent-service-tests--row "p"))
                         (cons "c" (romacs-agent-service-tests--row "c" "p" 4)))))
-      (cl-letf (((symbol-function 'romacs-agent-store-row) (lambda (id) (cdr (assoc id stored)))))
+      (cl-letf (((symbol-function 'romacs-agent-index-one) (lambda (id) (cdr (assoc id stored)))))
         (let ((romacs-agent-service--dirty '("c" "p"))
               (rows (romacs-agent-service--list-rows romacs-agent-service--list)))
           (romacs-agent-service--refresh)
@@ -354,8 +354,8 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   ;; board.
   (romacs-agent-service-tests--with
     (let ((stored (list (romacs-agent-service-tests--row "p") (romacs-agent-service-tests--row "c" "p" 4))))
-      (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) (lambda (&rest _) stored))
-                ((symbol-function 'romacs-agent-store-row) (lambda (id) (assoc id stored))))
+      (cl-letf (((symbol-function 'romacs-agent-index-unloaded) (lambda (&rest _) stored))
+                ((symbol-function 'romacs-agent-index-one) (lambda (id) (assoc id stored))))
         (romacs-agent-service-start socket)
         (romacs-agent-service--refresh t))
       (should (equal (gethash "key" (gethash "c" (romacs-agent-service--list-rows romacs-agent-service--list)))
@@ -367,8 +367,8 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   (romacs-agent-service-tests--with
     (mk "c-late" 'idle :done-seq 4 :options '(:parent "p-late"))
     (let ((stored nil))
-      (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) (lambda (&rest _) stored))
-                ((symbol-function 'romacs-agent-store-row) (lambda (id) (assoc id stored))))
+      (cl-letf (((symbol-function 'romacs-agent-index-unloaded) (lambda (&rest _) stored))
+                ((symbol-function 'romacs-agent-index-one) (lambda (id) (assoc id stored))))
         (romacs-agent-service-start socket)
         (romacs-agent-service--refresh t)
         (should (equal (gethash "key" (gethash "c-late" (romacs-agent-service--list-rows romacs-agent-service--list)))
@@ -385,8 +385,8 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   (romacs-agent-service-tests--with
     (mk "c-first" 'idle :done-seq 4 :options '(:parent "p-first"))
     (let ((stored nil))
-      (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) (lambda (&rest _) stored))
-                ((symbol-function 'romacs-agent-store-row) (lambda (id) (assoc id stored))))
+      (cl-letf (((symbol-function 'romacs-agent-index-unloaded) (lambda (&rest _) stored))
+                ((symbol-function 'romacs-agent-index-one) (lambda (id) (assoc id stored))))
         (romacs-agent-service-start socket)
         (romacs-agent-service--refresh t)
         (should (equal (gethash "key" (gethash "c-first" (romacs-agent-service--list-rows romacs-agent-service--list)))
@@ -535,32 +535,43 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   "Return an RPC ready for a watch request."
   (romacs-agent-rpc-make nil (romacs-agent-service--peer-make :hello t)))
 
+(defun romacs-agent-service-tests--write-manifest (id &optional parent)
+  "Write minimal ring manifest, host, and status for session ID under state root."
+  (let* ((dir (expand-file-name id (romacs-agent--state-root)))
+         (obj (romacs-mcp--object "id" id "harness" "claude" "seenSeq" 1))
+         (host (romacs-mcp--object "ring" t "hostRun" "test-run"))
+         (status (romacs-mcp--object "state" "idle" "harness" "claude" "hostRun" "test-run" "seq" 1 "doneSeq" 1)))
+    (when parent
+      (puthash "options" (romacs-mcp--object "parent" parent) obj))
+    (make-directory dir t)
+    (romacs-agent--write-json (expand-file-name "manifest.json" dir) obj)
+    (romacs-agent--write-json (expand-file-name "host.json" dir) host)
+    (romacs-agent--write-json (expand-file-name "status.json" dir) status)))
+
 (ert-deftest romacs-agent-service-lock-first-watch ()
-  (dolist (cold '(t nil))
-    (romacs-agent-service-tests--with-lock-store
-      (romacs-agent-service-tests--put-lock-row)
-      (when cold
-        (sqlite-close (cdr romacs-agent-store--db))
-        (setq romacs-agent-store--db nil))
-      (romacs-agent-service-start socket)
-      (let* ((peer (romacs-agent-service-tests--lock-peer))
-             (locker (romacs-agent-service-tests--lock (romacs-agent-store--file))))
-        (setq romacs-agent-service--peers (list peer))
-        (unwind-protect
-            (let ((reply (romacs-agent-service--answer peer 1 "agents/sessions.watch"
-                                                       (romacs-agent-rpc-object))))
-              (should (gethash "error" reply))
-              (should-not (gethash "result" reply))
-              (should-not (romacs-agent-service--peer-watching (romacs-agent-rpc-data peer)))
-              (should (= 0 romacs-agent-service--whole-at)))
-          (romacs-agent-service-tests--unlock locker))
-        (let ((next (romacs-agent-service-tests--lock-peer)))
-          (setq romacs-agent-service--peers (list next))
-          (should (= 1 (length (gethash "rows" (romacs-agent-service--watch next (romacs-agent-rpc-object)))))))))))
+  ;; An error reading rows on first watch refuses the watch without marking
+  ;; the peer watching; once readable, the next watch succeeds.  A locked
+  ;; SQLite store does not block reading rows from disk.
+  (romacs-agent-service-tests--with-lock-store
+    (romacs-agent-service-tests--write-manifest "kept")
+    (romacs-agent-service-start socket)
+    (let ((peer (romacs-agent-service-tests--lock-peer)))
+      (setq romacs-agent-service--peers (list peer))
+      (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
+                 (lambda (&rest _) (error "Transient disk read error"))))
+        (let ((reply (romacs-agent-service--answer peer 1 "agents/sessions.watch"
+                                                   (romacs-agent-rpc-object))))
+          (should (gethash "error" reply))
+          (should-not (gethash "result" reply))
+          (should-not (romacs-agent-service--peer-watching (romacs-agent-rpc-data peer)))
+          (should (= 0 romacs-agent-service--whole-at))))
+      (let ((next (romacs-agent-service-tests--lock-peer)))
+        (setq romacs-agent-service--peers (list next))
+        (should (= 1 (length (gethash "rows" (romacs-agent-service--watch next (romacs-agent-rpc-object))))))))))
 
 (ert-deftest romacs-agent-service-lock-minute-retries-at-next-poll ()
   (romacs-agent-service-tests--with-lock-store
-    (romacs-agent-service-tests--put-lock-row)
+    (romacs-agent-service-tests--write-manifest "kept")
     (romacs-agent-service-start socket)
     (let ((peer (romacs-agent-service-tests--lock-peer))
           (romacs-agent-rows-since nil))
@@ -568,18 +579,15 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
       (romacs-agent-service--watch peer (romacs-agent-rpc-object))
       (let* ((list romacs-agent-service--list)
              (revision (romacs-agent-service--list-revision list))
-
-             (due (- (float-time) 61))
-             (locker (romacs-agent-service-tests--lock (romacs-agent-store--file))))
+             (due (- (float-time) 61)))
         (setq romacs-agent-service--whole-at due
               romacs-agent-service--dirty '("kept"))
-        (unwind-protect
-            (progn
-              (should-error (romacs-agent-service--refresh t))
-              (should (= revision (romacs-agent-service--list-revision list)))
-              (should (equal romacs-agent-service--dirty '("kept")))
-              (should (= due romacs-agent-service--whole-at)))
-          (romacs-agent-service-tests--unlock locker))
+        (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
+                   (lambda (&rest _) (error "Transient disk read error"))))
+          (should-error (romacs-agent-service--refresh t))
+          (should (= revision (romacs-agent-service--list-revision list)))
+          (should (equal romacs-agent-service--dirty '("kept")))
+          (should (= due romacs-agent-service--whole-at)))
         (romacs-agent-service--poll)
         (should (timerp romacs-agent-service--idle-timer))
         (romacs-agent-service--refresh t)
@@ -600,22 +608,20 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
 
 (ert-deftest romacs-agent-service-idle-checks-membership-and-stale-summaries ()
   (romacs-agent-service-tests--with-lock-store
-    (romacs-agent-service-tests--put-lock-row)
+    (romacs-agent-service-tests--write-manifest "kept")
+    (romacs-agent-service-tests--write-manifest "child" "kept")
     (romacs-agent-service-start socket)
     (let ((peer (romacs-agent-service-tests--lock-peer))
-          (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal))
-          (romacs-agent-store--settlements (make-hash-table :test #'equal))
-          (db (romacs-agent-store--open)))
-      (sqlite-execute db "insert into sessions (id,dir,harness,state,parent) values ('child','/child','claude','idle','kept')")
+          (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal)))
       (setq romacs-agent-service--peers (list peer))
       (romacs-agent-service--watch peer (romacs-agent-rpc-object))
-      (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows)
+      (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
                  (lambda (&rest _) (ert-fail "Idle pass must read ids only")))
                 ((symbol-function 'romacs-agent-rpc-send) #'ignore))
         (romacs-agent-service--reconcile-ids)
         (should-not romacs-agent-service--dirty)
-        (sqlite-execute db "delete from sessions where id = 'kept'")
-        (sqlite-execute db "insert into sessions (id,dir,harness,state) values ('new','/new','claude','idle')")
+        (delete-directory (expand-file-name "kept" (romacs-agent--state-root)) t)
+        (romacs-agent-service-tests--write-manifest "new")
         (romacs-agent-ui--put-unloaded-waiting "child" t)
         (romacs-agent-service--reconcile-ids)
         (should (equal (sort (copy-sequence romacs-agent-service--dirty) #'string<)
@@ -624,13 +630,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
         (let ((rows (romacs-agent-service--list-rows romacs-agent-service--list)))
           (should-not (gethash "kept" rows))
           (should (gethash "new" rows))
-          (should (equal (gethash "key" (gethash "child" rows)) "waiting"))
-          (puthash "new" (list 4 romacs-agent--inactive-settlement nil) romacs-agent-store--settlements)
-          (romacs-agent-service--reconcile-ids)
-          (should (equal romacs-agent-service--dirty '("new")))
-          (romacs-agent-service--refresh)
-          (should (equal (gethash "key" (gethash "new" rows)) "settled"))
-          (should (= (gethash "seen_seq" (gethash "new" rows)) 4)))))))
+          (should (equal (gethash "key" (gethash "child" rows)) "waiting")))))))
 
 
 
@@ -674,7 +674,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
          (process-environment (cons (concat "XDG_RUNTIME_DIR=" root) process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore))
+        (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore))
           (make-directory (romacs-agent--runtime-root) t)
           (set-file-modes (romacs-agent--runtime-root) #o755)
           (should (equal (romacs-agent-service-start) (romacs-agent-service-socket)))
@@ -811,7 +811,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
 (ert-deftest romacs-agent-service-refuses-an-unknown-session ()
   (romacs-agent-service-tests--with
     (romacs-agent-service-start socket)
-    (cl-letf (((symbol-function 'romacs-agent-store-row-session) #'ignore))
+    (cl-letf (((symbol-function 'romacs-agent-index-session) #'ignore))
       (let ((client (romacs-agent-client-connect socket)) (answer nil))
         (should (wait (romacs-agent-client-revision client)))
         (romacs-agent-client-request client "agents/session.open" (romacs-agent-rpc-object "id" "nope")
@@ -1593,11 +1593,10 @@ a state root of its own, and a service of its own on `socket'."
           ;; Kept in the store: a service started again names the same one.
           (clrhash romacs-agent-service--commands)
           (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first)))
-          ;; Found by the writer as it is admitted, the reader seeing none:
-          ;; a repeat all the same.
+          ;; Found on disk after restart (in-memory table cleared): a repeat all the same.
           (clrhash romacs-agent-service--commands)
-          (cl-letf (((symbol-function 'romacs-agent-store-command) #'ignore))
-            (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first))))
+          (setq romacs-agent-service--commands-root nil)
+          (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first)))
           (should (= (length launched) 1))
           (should (plist-get (car launched) :tracked))
           (should (equal (romacs-agent-title (romacs-agent-loaded (gethash "id" first))) "far start")))
@@ -1744,7 +1743,7 @@ a state root of its own, and a service of its own on `socket'."
       (should (equal (gethash "state" (funcall settle "c2" id :false)) "applied"))
       (should-not (romacs-agent-settled-seq (romacs-agent-get id)))
       (should-not (equal (funcall key) "settled"))
-      (cl-letf (((symbol-function 'romacs-agent-store-row-session) #'ignore))
+      (cl-letf (((symbol-function 'romacs-agent-index-session) #'ignore))
         (should (equal (gethash "state" (funcall settle "c3" "nope" t)) "unknown"))))))
 
 (ert-deftest romacs-agent-service-select-reads-what-is-named ()
@@ -1760,3 +1759,172 @@ a state root of its own, and a service of its own on `socket'."
       (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex")) '("codex" nil nil)))
       (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex" "model" "c"))
                      '("codex" "c" nil))))))
+
+(ert-deftest romacs-agent-service-commands-survive-restart-without-sqlite ()
+  ;; Service command idempotency persists in `service-commands.json' with zero
+  ;; SQLite, survives restarts, prunes expired/excess entries, and refuses on
+  ;; write failure.
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--command-most 2)
+         (calls 0))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
+              ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened")))
+              ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be queried"))))
+      (unwind-protect
+          (let* ((run (lambda (key digests effect)
+                        (let ((reply nil))
+                          (romacs-agent-service--command-admit key digests effect (lambda (r) (setq reply r)))
+                          reply)))
+                 (r1 (funcall run "u c1" '("d1") (lambda () (cl-incf calls) (romacs-agent-rpc-object "state" "written")))))
+            (should (equal (gethash "state" r1) "written"))
+            (should (= calls 1))
+            (should (file-exists-p (romacs-agent-service--commands-file)))
+            ;; Simulate service restart: clear in-memory table; repeat returns kept outcome.
+            (clrhash romacs-agent-service--commands)
+            (let ((kept (romacs-agent-service--kept "u c1")))
+              (should kept)
+              (should (equal (car kept) "d1"))
+              (should (equal (gethash "state" (romacs-agent-service--kept-result (cddr kept))) "written")))
+            ;; Even if fast lookup misses, admit discovers the disk entry and does not re-run.
+            (clrhash romacs-agent-service--commands)
+            (let ((r2 (funcall run "u c1" '("d1") (lambda () (cl-incf calls) (romacs-agent-rpc-object "state" "dup")))))
+              (should (equal (gethash "state" r2) "written"))
+              (should (= calls 1)))
+            ;; Different digest on same cid -> cid-conflict.
+            (clrhash romacs-agent-service--commands)
+            (let ((conflict (funcall run "u c1" '("d-other") (lambda () (cl-incf calls) nil))))
+              (should (equal (nth 2 conflict) "cid-conflict"))
+              (should (= calls 1)))
+            ;; Cap at `romacs-agent-service--command-most' keeps only the newest 2 on disk.
+            (let ((now (float-time)))
+              (romacs-agent-service--command-put "u old" "do" "{\"state\":\"ok\"}" (+ now 10))
+              (romacs-agent-service--command-put "u mid" "dm" "{\"state\":\"ok\"}" (+ now 20))
+              (romacs-agent-service--command-put "u new" "dn" "{\"state\":\"ok\"}" (+ now 30))
+              (let ((disk (romacs-agent--read-json (romacs-agent-service--commands-file))))
+                (should (= (hash-table-count disk) 2))
+                (should-not (gethash "u c1" disk))
+                (should-not (gethash "u old" disk))
+                (should (gethash "u mid" disk))
+                (should (gethash "u new" disk))))
+            ;; Write failure on admit refuses before running effect.
+            (cl-letf (((symbol-function 'romacs-agent--write-json) (lambda (&rest _) (error "disk full"))))
+              (let ((failed (funcall run "u c-fail" '("df") (lambda () (cl-incf calls) nil))))
+                (should (eq (car failed) 'error))
+                (should (= (nth 1 failed) -32603))
+                (should (= calls 1)))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-commands-migrate-legacy-sqlite-once ()
+  ;; S5B-03: when `service-commands.json' is missing and legacy SQLite
+  ;; `commands' exists, unexpired rows move once into `service-commands.json'
+  ;; while leaving SQLite untouched.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-mig-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-json (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-root nil)
+         (romacs-agent-service--commands-empty nil)
+         (romacs-agent-store--db nil))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
+      (unwind-protect
+          (let* ((db-file (romacs-agent-store--file))
+                 (now (float-time))
+                 (old (- now (* 48 60 60)))
+                 (db (sqlite-open db-file)))
+            (unwind-protect
+                (progn
+                  (sqlite-execute db "create table commands (key text primary key, digest text not null, outcome text not null, at real not null)")
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)" (list "u live" "d1" "{\"state\":\"applied\"}" now))
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)" (list "u stale" "d0" "{\"state\":\"old\"}" old)))
+              (sqlite-close db))
+            (should-not (file-exists-p (romacs-agent-service--commands-file)))
+            ;; First load moves unexpired row and persists `service-commands.json'.
+            (let ((kept (romacs-agent-service--kept "u live")))
+              (should kept)
+              (should (equal (car kept) "d1"))
+              (should (equal (gethash "state" (romacs-agent-service--kept-result (cddr kept))) "applied"))
+              (should-not (romacs-agent-service--kept "u stale"))
+              (should (file-exists-p (romacs-agent-service--commands-file))))
+            ;; Reloading never touches SQLite again.
+            (clrhash romacs-agent-service--commands)
+            (setq romacs-agent-service--commands-root nil)
+            (cl-letf (((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be re-opened"))))
+              (should (equal (car (romacs-agent-service--kept "u live")) "d1")))
+            ;; Legacy SQLite `commands' table was left untouched.
+            (let ((db (sqlite-open db-file t)))
+              (unwind-protect
+                  (should (= (caar (sqlite-select db "select count(*) from commands")) 2))
+                (sqlite-close db))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-unreadable-legacy-commands-refuse-and-retry ()
+  ;; S5B-03: if legacy `sessions.sqlite' cannot be read, commands stay unloaded,
+  ;; admission refuses without running the effect, and migration retries once readable.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)
+                    (fboundp 'set-file-modes) (not (eql (user-uid) 0))))
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-unr-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-json (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-root nil)
+         (romacs-agent-service--commands-empty nil)
+         (romacs-agent-store--db nil)
+         (rpc (romacs-agent-rpc-make nil (romacs-agent-service--peer-make
+                                          :instance "r" :identity (romacs-agent-rpc-object "login" "u"))))
+         (params (romacs-agent-rpc-object "cid" "c1" "cwd" "/x"))
+         (key (concat (romacs-agent-service--peer-key (romacs-agent-rpc-data rpc)) " c1"))
+         (digest (car (romacs-agent-service--command-digests "agents/start" params)))
+         (runs 0))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
+      (unwind-protect
+          (let* ((db-file (romacs-agent-store--file))
+                 (db (sqlite-open db-file))
+                 (call (lambda ()
+                         (let* ((reply (romacs-agent-service--command
+                                        rpc "agents/start" params
+                                        (lambda () (cl-incf runs) (romacs-agent-rpc-object "state" "new"))))
+                                (out nil))
+                           (if (functionp reply) (progn (funcall reply (lambda (v) (setq out v))) out) reply)))))
+            (unwind-protect
+                (progn
+                  (sqlite-execute db "create table commands (key text primary key, digest text not null, outcome text not null, at real not null)")
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)"
+                                  (list key digest "{\"state\":\"running\",\"id\":\"old-host\"}" (float-time))))
+              (sqlite-close db))
+            (set-file-modes db-file #o000)
+            (unwind-protect
+                (let ((refused (funcall call)))
+                  (should (eq (car refused) 'error))
+                  (should (= (nth 1 refused) -32603))
+                  (should (= runs 0))
+                  (should-not romacs-agent-service--commands-root)
+                  (should-not (file-exists-p (romacs-agent-service--commands-file))))
+              (set-file-modes db-file #o600))
+            ;; Once readable again, legacy migration retries and replays the old outcome.
+            (let ((replayed (funcall call)))
+              (should (equal (gethash "id" replayed) "old-host"))
+              (should (= runs 0))
+              (should (file-exists-p (romacs-agent-service--commands-file)))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-stop-keeps-owner-lock-until-exit ()
+  ;; S5B-08: once acquired, `STATE-ROOT/owner.lock' stays held across
+  ;; `romacs-agent-service-stop' until process exit.
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-stop-lock-" t)))
+         (socket (expand-file-name "service/s.sock" root))
+         (romacs-agent-service--listeners nil)
+         (romacs-agent-service--commands-root nil))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
+              ((symbol-function 'romacs-agent--runtime-root) (lambda () root)))
+      (unwind-protect
+          (progn
+            (romacs-agent-service-start socket)
+            (should (romacs--agent-owner-lock root 'held))
+            (romacs-agent-service-stop)
+            (should (romacs--agent-owner-lock root 'held)))
+        (romacs-agent-service-stop)
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
