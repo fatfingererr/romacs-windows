@@ -28,6 +28,9 @@
 ;;; Code:
 
 (require 'romacs-browser)
+(require 'romacs-browser-adblock)
+(require 'romacs-browser-dark)
+(require 'romacs-browser-log)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-view)
@@ -54,6 +57,17 @@
   "Face of the mode line's Passthrough badge in a browser buffer."
   :group 'romacs-browser)
 
+(defface romacs-browser-zoom-badge
+  '((t :inherit mode-line-emphasis))
+  "Face of the mode line's zoom percentage badge in a browser buffer."
+  :group 'romacs-browser)
+
+(defcustom romacs-browser-zoom-step 0.5
+  "CEF zoom level step for `romacs-browser-zoom-in' and `romacs-browser-zoom-out'.
+CEF scales pages by 1.2^level, so 0.5 is roughly 10% per step."
+  :type 'number
+  :group 'romacs-browser)
+
 (defvar-local romacs-browser-key-state 'normal
   "Where this browser buffer's keys go: `normal', `insert' or `passthrough'.")
 
@@ -63,6 +77,9 @@
 (defvar-local romacs-browser--find-text nil
   "The text the last find in this page looked for.")
 
+(defvar-local romacs-browser--zoom-percent 100
+  "Current zoom percentage of this browser buffer's page.")
+
 ;;;; Keymaps
 
 (defvar romacs-browser-mode-map
@@ -70,16 +87,29 @@
     (dolist (binding
              '(("f" . romacs-browser-follow-hint) ("F" . romacs-browser-follow-hint-new-buffer)
                ("y" . romacs-browser-copy-hint-url) ("o" . romacs-browser-open)
-               ("O" . romacs-browser-open-new-buffer) ("l" . romacs-browser-back)
-               ("r" . romacs-browser-forward) ("g" . romacs-browser-reload)
-               ("w" . romacs-browser-copy-url) ("i" . romacs-browser-insert)
-               ("n" . romacs-browser-scroll-line-down) ("p" . romacs-browser-scroll-line-up)
+               ("O" . romacs-browser-open-new-buffer)
+               ("C-l" . romacs-browser-open) ("M-l" . romacs-browser-open-new-buffer)
+               ("l" . romacs-browser-back) ("r" . romacs-browser-forward)
+               ("g" . romacs-browser-reload) ("C-c C-r" . romacs-browser-reload)
+               ("w" . romacs-browser-copy-url) ("C-c C-u" . romacs-browser-copy-url)
+               ("C-c C-l" . romacs-browser-copy-hint-url)
+               ("i" . romacs-browser-insert) ("C-c C-i" . romacs-browser-insert)
+               ("n" . romacs-browser-scroll-line-down) ("C-n" . romacs-browser-scroll-line-down)
+               ("p" . romacs-browser-scroll-line-up) ("C-p" . romacs-browser-scroll-line-up)
+               ("C-b" . romacs-browser-scroll-left) ("C-f" . romacs-browser-scroll-right)
                ("SPC" . romacs-browser-scroll-page-down) ("DEL" . romacs-browser-scroll-page-up)
                ("<backspace>" . romacs-browser-scroll-page-up)
                ("M-<" . romacs-browser-scroll-top) ("M->" . romacs-browser-scroll-bottom)
                ("/" . romacs-browser-find) ("C-s" . romacs-browser-find)
+               ("C-r" . romacs-browser-find-backward)
                ("C-q" . romacs-browser-send-next-key)
                ("C-c C-j" . romacs-browser-passthrough)
+               ("C-c C-a" . romacs-browser-toggle-adblock)
+               ("C-c C-d" . romacs-browser-toggle-dark-mode)
+               ("C-+" . romacs-browser-zoom-in)
+               ("C-=" . romacs-browser-zoom-in)
+               ("C--" . romacs-browser-zoom-out)
+               ("C-0" . romacs-browser-zoom-reset)
                ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
@@ -217,12 +247,22 @@ TIMEOUT seconds (10 by default); return its value."
                         :result)
              :value))
 
+(defun romacs-browser--zoom-badge ()
+  "Return the mode line's zoom percentage badge when zoomed away from 100%."
+  (if (= romacs-browser--zoom-percent 100)
+      ""
+    (propertize (format " %d%%" romacs-browser--zoom-percent)
+                'face 'romacs-browser-zoom-badge)))
+
 (defun romacs-browser--badge ()
-  "The mode line's key-state badge, in its state's face."
-  (pcase romacs-browser-key-state
-    ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
-    ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
-    (_ (propertize " Normal" 'face 'romacs-browser-normal-state))))
+  "The mode line's key-state badge, in its state's face, plus zoom and adblock."
+  (concat
+   (pcase romacs-browser-key-state
+     ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
+     ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
+     (_ (propertize " Normal" 'face 'romacs-browser-normal-state)))
+   (romacs-browser--zoom-badge)
+   (romacs-browser-adblock--badge)))
 
 (defun romacs-browser--retitle (title)
   "Name this buffer after the page's TITLE, when it has one."
@@ -272,8 +312,13 @@ in place of the page."
 (defun romacs-browser--on-own-event (type plist)
   "React to the event TYPE with PLIST of the page this buffer shows, as
 `romacs-browser--on-event' says."
+  (romacs-browser-adblock--on-event romacs-browser-page type plist)
+  (romacs-browser-dark--on-event romacs-browser-page type plist)
+  (romacs-browser-log--on-event romacs-browser-page type plist)
   (pcase type
-    ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
+    ((or 'crashed 'dead 'start-failed)
+     (setq romacs-browser--zoom-percent 100)
+     (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
             (romacs-browser-view-headless (plist-get (romacs-browser-status) :headless)))
@@ -426,7 +471,33 @@ start dies in turn, and the same key tries again."
     (setq romacs-browser--hint-context nil)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
-    (setq romacs-browser--editable-focus nil)))
+    (setq romacs-browser--editable-focus nil
+          romacs-browser--zoom-percent 100)))
+
+(defun romacs-browser--zoom (params)
+  "Apply zoom PARAMS via `Romacs.page.zoom' and update the mode-line badge.
+Returns the resulting zoom percentage reported by CEF."
+  (let* ((res (romacs-browser-call (romacs-browser--page) "Romacs.page.zoom" params 5))
+         (pct (or (plist-get res :percent) 100)))
+    (setq romacs-browser--zoom-percent pct)
+    (force-mode-line-update)
+    (message "%s" (propertize (format "Zoom: %d%%" pct) 'face 'romacs-browser-zoom-badge))
+    pct))
+
+(defun romacs-browser-zoom-in ()
+  "Zoom this browser page in by `romacs-browser-zoom-step' from CEF's live level."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--zoom (list :delta (float romacs-browser-zoom-step))))
+
+(defun romacs-browser-zoom-out ()
+  "Zoom this browser page out by `romacs-browser-zoom-step' from CEF's live level."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--zoom (list :delta (- (float romacs-browser-zoom-step)))))
+
+(defun romacs-browser-zoom-reset ()
+  "Reset this browser page's zoom level to 100%."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--zoom (list :level 0.0)))
 
 (defun romacs-browser-copy-url ()
   "Copy this page's URL to the kill ring, and say it."
@@ -435,16 +506,30 @@ start dies in turn, and the same key tries again."
     (kill-new url)
     (message "Copied %s" url)))
 
+(defun romacs-browser--find (text backward)
+  "Find TEXT in this page; search backwards when BACKWARD is non-nil.
+Empty TEXT repeats `romacs-browser--find-text'."
+  (let ((text (if (string-empty-p text) romacs-browser--find-text text)))
+    (unless text (user-error "Nothing to find"))
+    (setq romacs-browser--find-text text)
+    (unless (romacs-browser--eval
+             (format "window.find(%s, false, %s, true)"
+                     (json-serialize text) (if backward "true" "false")))
+      (message "Not found: %s" text))))
+
 (defun romacs-browser-find (text)
   "Find TEXT in this page, after the last match; empty TEXT repeats the
 last find."
   (interactive (list (read-string (format-prompt "Find" romacs-browser--find-text)))
                romacs-browser-mode)
-  (let ((text (if (string-empty-p text) romacs-browser--find-text text)))
-    (unless text (user-error "Nothing to find"))
-    (setq romacs-browser--find-text text)
-    (unless (romacs-browser--eval (format "window.find(%s, false, false, true)" (json-serialize text)))
-      (message "Not found: %s" text))))
+  (romacs-browser--find text nil))
+
+(defun romacs-browser-find-backward (text)
+  "Find TEXT in this page, before the last match; empty TEXT repeats the
+last find."
+  (interactive (list (read-string (format-prompt "Find backward" romacs-browser--find-text)))
+               romacs-browser-mode)
+  (romacs-browser--find text t))
 
 ;;;; Commands: keys
 
@@ -483,6 +568,16 @@ to; as in `quoted-insert', C-g is read, not a quit."
   "Scroll the page up a line, as its Up key does."
   (interactive nil romacs-browser-mode)
   (romacs-browser--scroll 'up))
+
+(defun romacs-browser-scroll-left ()
+  "Scroll the page left, as its Left key does."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--scroll 'left))
+
+(defun romacs-browser-scroll-right ()
+  "Scroll the page right, as its Right key does."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--scroll 'right))
 
 (defun romacs-browser-scroll-page-down ()
   "Scroll the page down a screen, as its PageDown key does."

@@ -35,45 +35,20 @@ result, an injected context)."
   "Whether Claude Code's transcript line OBJECT is a message's."
   (member (gethash "type" object) '("user" "message" "assistant")))
 
-(defun romacs-agent-claude-history--files (dir _limit)
-  "Claude Code's transcripts under DIR: (PATH SIZE MTIME)."
-  (let ((projects (expand-file-name "projects" dir)) (files nil))
-    (when (file-directory-p projects)
-      (dolist (project (directory-files projects t "\\`[^.]"))
-        (when (file-directory-p project)
-          (dolist (entry (directory-files-and-attributes project t "\\`[0-9a-f-]\\{36\\}\\.jsonl\\'" t))
-            (push (list (car entry) (file-attribute-size (cdr entry))
-                        (float-time (file-attribute-modification-time (cdr entry))))
-                  files)))))
-    files))
-
 (defun romacs-agent-claude-history--find (dir id)
   "Claude Code's transcript of session ID under DIR, in whichever
 project it was run, or nil."
   (car (file-expand-wildcards (expand-file-name (format "projects/*/%s.jsonl" id) dir))))
 
-(defun romacs-agent-claude-history--describe (objects path)
-  "A Claude Code transcript's description from its head's OBJECTS, its
-:title nil while they name no prompt; nil while they name no directory."
-  (let ((cwd nil) (title nil))
-    (cl-loop for line in objects
-             when (and (equal (gethash "type" line) "user") (not (eq (gethash "isSidechain" line) t))) do
-             (setq cwd (or cwd (romacs-agent--value (gethash "cwd" line))))
-             (unless (or title (eq (gethash "isMeta" line) t))
-               (setq title (romacs-agent-transcript-title
-                            (romacs-agent-claude-history--prompt (gethash "content" (gethash "message" line))))))
-             until title)
-    (when cwd
-      (list :harness 'claude :id (file-name-base path) :cwd cwd :title title))))
-
-(defun romacs-agent-claude-history--turn-start (content mode)
-  "Events beginning a turn from CONTENT in MODE, or nil."
+(defun romacs-agent-claude-history--turn-start (content mode &optional uuid)
+  "Events beginning a turn from CONTENT in MODE, tagged with UUID, or nil."
   (unless (romacs-agent-claude-history--tool-result-p content)
-    (if-let* ((incoming (romacs-agent--claude-incoming (romacs-agent--text-of content))))
-        (mapcar (lambda (note) (append (list :type 'arrival) note)) incoming)
-      (when-let* ((prompt (romacs-agent-claude-history--prompt content)))
-        (list (list :type 'meta :permission-mode mode)
-              (list :type 'input :text prompt))))))
+    (let ((extra (and (stringp uuid) (list :uuid uuid))))
+      (if-let* ((incoming (romacs-agent--claude-incoming (romacs-agent--text-of content))))
+          (mapcar (lambda (note) (append (list :type 'arrival) note extra)) incoming)
+        (when-let* ((prompt (romacs-agent-claude-history--prompt content)))
+          (list (list :type 'meta :permission-mode mode)
+                (append (list :type 'input :text prompt) extra)))))))
 
 (defun romacs-agent-claude-history--events (objects &optional above below)
   "A Claude Code transcript's OBJECTS as chat events: each a line's hash
@@ -102,7 +77,8 @@ when it goes on after them, so their last turn has not ended."
                (emit (list :type 'compacted :text (romacs-agent--text-of (gethash "content" (gethash "message" line)))) at))
               ("user"
                (let* ((content (gethash "content" (gethash "message" line)))
-                      (begun (romacs-agent-claude-history--turn-start content (gethash "permissionMode" line))))
+                      (begun (romacs-agent-claude-history--turn-start
+                              content (gethash "permissionMode" line) (romacs-agent--value (gethash "uuid" line)))))
                  (cond (begun (close) (setq turn (gethash "timestamp" line)) (dolist (event begun) (emit event at)))
                        ((vectorp content)
                         (dolist (event (romacs-agent--claude-user-events line (romacs-agent--value (gethash "parent_tool_use_id" line)) nil))

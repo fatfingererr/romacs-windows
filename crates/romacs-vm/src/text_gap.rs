@@ -18,6 +18,8 @@ pub(crate) struct GapText {
     /// Bytes edits moved since the last window: past the text's length,
     /// keeping the view up to date costs more than building it again.
     moved: usize,
+    /// Whether the underlying text is multibyte (align gap moves to char starts).
+    multibyte: bool,
 }
 
 /// A body's search view, while it pays: absent until a search after an
@@ -37,6 +39,16 @@ impl SearchView {
             self.0 = None;
         }
     }
+    /// R overwritten in place with INSERTED of the same byte length, without moving the gap.
+    pub(crate) fn overwrite<'a>(&mut self, r: Range<usize>, inserted: impl FnOnce() -> std::borrow::Cow<'a, [u8]>) {
+        if let Some(view) = &mut self.0 && !view.overwrite(r, &inserted()) {
+            self.0 = None;
+        }
+    }
+    /// A window covering NEED within BOUNDS without moving the gap, if built and uncrossed.
+    pub(crate) fn clean_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
+        self.0.as_ref()?.clean_window(need, bounds)
+    }
     pub(crate) fn storage_bytes(&self, capacity: bool) -> usize {
         self.0.as_ref().map_or(0, |v| if capacity { v.buf.capacity() } else { v.len() })
     }
@@ -52,18 +64,26 @@ fn continues_character(byte: u8) -> bool {
 }
 
 impl GapText {
-    /// The text CHUNKS hold, LEN bytes in all, its gap at the end; RAW
-    /// lists the raw-byte placeholders to lower to GNU's internal form.
-    pub(crate) fn new<'a>(chunks: impl Iterator<Item = &'a [u8]>, len: usize, raw: &[u32]) -> Self {
+    /// Build a search view from a `romacs_store::Text` in GNU's internal form,
+    /// its gap at the end.
+    pub(crate) fn from_store(text: &romacs_store::Text) -> Self {
+        let len = text.len_bytes();
         super::count_copied(len);
         let mut buf = Vec::with_capacity(len + GAP_SLACK);
-        chunks.for_each(|c| buf.extend_from_slice(c));
-        debug_assert_eq!(buf.len(), len);
-        for &p in raw {
-            buf[p as usize] = super::internal_lead(buf[p as usize]);
+        let multibyte = text.is_multibyte();
+        if let Ok(chunks) = text.chunks(0..len) {
+            for (slice, _) in chunks {
+                match slice {
+                    romacs_store::Slice::Utf8(s) => buf.extend_from_slice(s.as_bytes()),
+                    romacs_store::Slice::Verbatim(b) => buf.extend_from_slice(b),
+                    romacs_store::Slice::Raw(b) if !multibyte => buf.extend_from_slice(b),
+                    romacs_store::Slice::Raw(b) => super::append_multibyte_octets(&mut buf, b),
+                }
+            }
         }
+        debug_assert_eq!(buf.len(), len);
         buf.resize(len + GAP_SLACK, 0);
-        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0 }
+        GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0, multibyte }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -106,6 +126,31 @@ impl GapText {
         self.moved <= self.len() + GAP_SLACK
     }
 
+    /// Overwrite R in place when INSERTED has the same length and R does not
+    /// cross the gap; otherwise fall back to `replace`.
+    pub(crate) fn overwrite(&mut self, r: Range<usize>, inserted: &[u8]) -> bool {
+        debug_assert!(r.start <= r.end && r.end <= self.len());
+        if r.len() == inserted.len() && (r.end <= self.gap || r.start >= self.gap) {
+            let shift = if r.start >= self.gap { self.gap_len } else { 0 };
+            self.buf[r.start + shift..r.end + shift].copy_from_slice(inserted);
+            return true;
+        }
+        self.replace(r, inserted)
+    }
+
+    /// A window covering NEED within BOUNDS without moving the gap, if the
+    /// gap does not lie inside NEED.
+    pub(crate) fn clean_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
+        if self.gap > need.start && self.gap < need.end {
+            return None;
+        }
+        Some(if self.gap <= need.start {
+            self.gap.max(bounds.start)..bounds.end
+        } else {
+            bounds.start..self.gap.min(bounds.end)
+        })
+    }
+
     /// A gap of at least NEED bytes, and slack beyond them.
     fn grow(&mut self, need: usize) {
         let extra = need + GAP_SLACK + self.len() / 8 - self.gap_len;
@@ -127,11 +172,15 @@ impl GapText {
         if self.gap > need.start && self.gap < need.end {
             let to = if self.gap - need.start <= need.end - self.gap {
                 let mut at = need.start;
-                while at > 0 && continues_character(self.byte(at)) { at -= 1; }
+                if self.multibyte {
+                    while at > 0 && continues_character(self.byte(at)) { at -= 1; }
+                }
                 at
             } else {
                 let mut at = need.end;
-                while at < self.len() && continues_character(self.byte(at)) { at += 1; }
+                if self.multibyte {
+                    while at < self.len() && continues_character(self.byte(at)) { at += 1; }
+                }
                 at
             };
             self.move_gap(to);
@@ -167,10 +216,15 @@ mod tests {
         (*seed >> 33) as usize
     }
 
+    fn gap_of(bytes: &[u8]) -> GapText {
+        let piece = romacs_store::Piece::internal(bytes).unwrap();
+        GapText::from_store(&romacs_store::Text::new(&piece, true))
+    }
+
     #[test]
     fn edits_and_windows_match_a_flat_oracle() {
         let mut oracle = b"hello world, \xc3\xa9t\xc3\xa9 and more text\n".repeat(50);
-        let mut g = GapText::new(oracle.chunks(7), oracle.len(), &[]);
+        let mut g = gap_of(&oracle);
         let mut seed = 7;
         for _ in 0..2000 {
             let len = oracle.len();
@@ -194,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_window_beside_the_gap_moves_nothing() {
-        let mut g = GapText::new([b"abcdefghij".as_slice()].into_iter(), 10, &[]);
+        let mut g = gap_of(b"abcdefghij");
         g.replace(4..5, b"E");
         assert_eq!(g.gap, 5);
         let before = g.buf.clone();
@@ -207,7 +261,7 @@ mod tests {
 
     #[test]
     fn moving_more_than_the_text_asks_for_a_rebuild() {
-        let mut g = GapText::new([vec![b'a'; 100].as_slice()].into_iter(), 100, &[]);
+        let mut g = gap_of(&vec![b'a'; 100]);
         let mut kept = true;
         for i in 0..200 {
             kept &= g.replace(if i % 2 == 0 { 0..0 } else { 99..99 }, b"");

@@ -5,11 +5,71 @@
 //! then the characters, each classified as get_next_display_element and
 //! term.c produce_glyphs do. The window's buffer is current throughout.
 use super::*;
-use super::display_motion::{Elem, Elements, Glyphless, Method, Shape, Slot, R};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 use romacs_regex::emacs_char::{cat_eq, UnicodeCategory as Category};
 use crate::overlay_order::{display_order, OverlayEntry};
+
+pub(super) type R<T> = std::result::Result<T, Fault>;
+
+/// How the iterator delivers the element (`it->method`, and whether
+/// `it->object` is the buffer).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Method { Buffer, Vector { last: bool, buffer: bool }, String, Stretch }
+
+/// How a glyphless character shows (`glyphless-char-display'): a thin
+/// space, an empty box, or a box holding its code or an ACRONYM string.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Glyphless { ThinSpace, EmptyBox, HexCode, Acronym(crate::Value) }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Shape {
+    /// A character glyph WIDTH columns wide; a newline is zero wide.
+    Glyph { c: u32, width: i64 },
+    Tab,
+    Stretch { width: i64, zero_ok: bool },
+    /// `:align-to', TARGET columns from the text area's left edge.
+    Align { target: i64 },
+    /// A glyphless character shown as WIDTH columns (term.c
+    /// produce_glyphless_glyph).
+    Glyphless { width: i64, c: u32, how: Glyphless },
+    /// `:relative-width' FACTOR of the glyph C would make, in pixels once
+    /// a host measures it (a host's elements only).
+    RelativeStretch { factor: f64, c: u32 },
+    /// An image's glyph (produce_image_glyph): its slot's width, ascent
+    /// and descent; what the host paints in it and its spec are the
+    /// source's image AT (Source::image), so elements stay small.
+    Image { width: i64, ascent: i64, descent: i64, at: u32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Elem {
+    pub shape: Shape,
+    pub method: Method,
+    /// IT_CHARPOS while the element is loaded.
+    pub charpos: i64,
+    /// IT_DISPLAYING_WHITESPACE.
+    pub whitespace: bool,
+    pub text_area: bool,
+    /// IT_STRING_CHARPOS, inside a string.
+    pub strpos: Option<usize>,
+    pub from_display: bool,
+    /// The string delivering the element, else nil.
+    pub object: crate::Value,
+    /// A glyph of the ellipsis that stands for invisible text, not of the
+    /// character at CHARPOS (or STRPOS), with its glyph code's face, else nil.
+    pub ellipsis: Option<crate::Value>,
+    /// A display vector glyph's own face, merged over the text's: the
+    /// `escape-glyph' of an escape or control sequence, `nobreak-space' or
+    /// `nobreak-hyphen', or a display table glyph code's face; else nil.
+    pub face: Option<crate::Value>,
+}
+
+/// One delivery: the element (None at the end), and the buffer position
+/// the iterator reads from before loading it, when that is the buffer
+/// (`GET_FROM_BUFFER` at a character or at a stop position).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Slot { pub pre: Option<i64>, pub elem: Option<Elem> }
 
 /// What a window shows of its buffer, fixed for one measurement.
 pub(super) struct View {
@@ -19,15 +79,11 @@ pub(super) struct View {
     pub zv: i64,
     /// The column width in pixels, for `(N)' pixel display specs.
     pub column: i64,
-    /// window_box_width (TEXT_AREA) and the margins, in columns, or in
-    /// pixels when PIXELS.
+    /// window_box_width (TEXT_AREA) and the margins, in pixels.
     pub box_width: i64,
     pub left_margin: i64,
     pub right_margin: i64,
-    /// Display widths are a window-system frame's pixels, as a host lays
-    /// the window out, not a terminal's columns.
-    pub pixels: bool,
-    /// The x a row's line number takes (lnum_pixel_width), in those units.
+    /// The x a row's line number takes (lnum_pixel_width), in pixels.
     pub lnum: i64,
 }
 
@@ -44,8 +100,6 @@ struct Look {
 
 /// Steps of generating elements between the iterator's polls.
 const POLL_STEPS: u32 = 1024;
-/// The shortest tail of a truncated line, in bytes, worth passing over.
-const MIN_TAIL: usize = 256;
 /// A display string's bytes decoded between polls.
 const DECODE_BYTES: usize = 1 << 20;
 
@@ -64,7 +118,6 @@ pub(super) struct Source<'l, 'a> {
     /// The buffer position the iterator read from before the next element.
     pre: Option<i64>,
     ended: bool,
-    prefixes: Vec<Vec<Elem>>,
     /// An `:align-to' being computed has counted the line number
     /// (calc_pixel_width_or_height's LNUM_ONCE).
     lnum_added: bool,
@@ -76,14 +129,12 @@ pub(super) struct Source<'l, 'a> {
     polls: u32,
     /// Which ASCII characters show as themselves (`plain_run'), once asked.
     plain: Option<[bool; 128]>,
-    /// Every character of a truncated line's tail is walked (`walk_tails').
-    walks_tails: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Syms {
     display: Value, invisible: Value, composition: Value, before: Value, after: Value, priority: Value,
-    line_prefix: Value, wrap_prefix: Value, space: Value, when: Value, disable_eval: Value, margin: Value,
+    space: Value, when: Value, disable_eval: Value, margin: Value,
     left_margin: Value, right_margin: Value, left_fringe: Value, right_fringe: Value, image: Value, surface: Value,
     slice: Value, space_width: Value, height: Value, raise: Value, min_width: Value, width: Value,
     relative_width: Value, align_to: Value, text: Value, left: Value, right: Value, center: Value,
@@ -113,7 +164,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let byte = leaf.buffer_byte(view.buffer, start)?;
         let rule = leaf.vm.width_rule().map_err(Fault::Error)?;
         Ok(Source { leaf, view, look, syms, slots: vec![], next: start, byte, run_end: start, stop_due: true,
-            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0, plain: None, walks_tails: false })
+            pre: None, ended: false, lnum_added: false, rule, images: vec![], polls: 0, plain: None })
     }
 
     /// Between steps of generating elements, which can walk far inside one
@@ -154,46 +205,6 @@ impl<'l, 'a> Source<'l, 'a> {
         if before / POLL_STEPS != self.polls / POLL_STEPS { self.leaf.vm.native_poll()?; }
         Ok(Some((start, byte, len)))
     }
-    /// The newline that ends the next character's line, or ZV before it, as
-    /// the next element's place, found in the text's line index, and the
-    /// iterator there: whether the characters between can be passed over.
-    /// They can't where one of them, or the newline, has a property or an
-    /// overlay that shows, hides or composes other text (a face alone is
-    /// none), or a display table maps it. The elements generated keep their
-    /// indices: a saved iterator's stay good, but for the characters
-    /// generated ahead of the DELIVERED ones, which are dropped and made
-    /// again if the iterator comes to them.
-    pub(super) fn pass_tail(&mut self, delivered: usize) -> R<()> {
-        if self.ended || self.walks_tails || self.look.display_table.is_some() || !tails_allowed() { return Ok(()); }
-        let Some(ahead) = self.slots.get(delivered..) else { return Ok(()) };
-        if !ahead.iter().all(|s| s.elem.is_some_and(|e| e.method == Method::Buffer && e.object == Value::NIL && e.ellipsis.is_none() && !e.from_display)) {
-            return Ok(());
-        }
-        let from = match ahead.first().and_then(|s| s.elem) {
-            Some(e) => self.leaf.buffer_byte(self.view.buffer, e.charpos)?,
-            None => self.byte,
-        };
-        let zv = self.leaf.buffer_byte(self.view.buffer, self.view.zv)?;
-        let text = self.text();
-        let line = text.line_of_byte(ByteOffset(from)).map_err(Fault::Error)?;
-        let end = text.byte_of_line(line + 1).map_or(zv, |next| (next.0 - 1).min(zv));
-        if end < from + MIN_TAIL { return Ok(()); }
-        // An overlay that ends at the first character or starts at the
-        // newline can show its strings there.
-        let bytes = from.saturating_sub(1)..(end + 1).min(zv);
-        let keys = [self.syms.display, self.syms.invisible, self.syms.composition, self.syms.before, self.syms.after];
-        for key in keys {
-            // Each looks at every overlay there.
-            self.leaf.vm.native_poll()?;
-            if !self.leaf.vm.char_property_absent(self.view.buffer, key, bytes.clone()) { return Ok(()); }
-        }
-        let next = self.text().char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.0 as i64 + 1;
-        self.slots.truncate(delivered);
-        (self.next, self.byte, self.run_end, self.stop_due, self.pre) = (next, end, next, true, None);
-        #[cfg(test)]
-        TAILS_PASSED.set(TAILS_PASSED.get() + 1);
-        Ok(())
-    }
     /// Which ASCII characters show as themselves: printable ones, TAB and
     /// newline, but those `glyphless-char-display' gives a method.
     fn plain_ascii(&mut self) -> R<[bool; 128]> {
@@ -204,107 +215,15 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(plain)
     }
 
-    /// Walk every character of a truncated line's tail, for a caller that
-    /// comes back to a row with a wider window's limit.
-    pub(super) fn walk_tails(&mut self) { self.walks_tails = true; }
-    pub(super) fn begv(&self) -> i64 { self.view.begv }
     pub(super) fn window(&self) -> Value { self.view.window }
     /// The leaf the elements come from, for a host layout to measure them.
     pub(super) fn leaf(&mut self) -> &mut Leaf<'a> { self.leaf }
     /// C's columns (CHARACTER_WIDTH).
     pub(super) fn width(&self, c: u32) -> i64 { self.rule.width(c) as i64 }
 
-    /// Deliver from START again, a line start.
     /// The image a `Shape::Image' shows, and its spec.
     pub(super) fn image(&self, at: u32) -> (romacs_layout_input::InlineImage, Value) {
         self.images[at as usize]
-    }
-
-    pub(super) fn reset(&mut self, start: i64) -> R<()> {
-        self.slots.clear();
-        self.prefixes.clear();
-        self.images.clear();
-        self.move_to(start)?;
-        (self.run_end, self.stop_due, self.pre, self.ended) = (start, true, None, false);
-        Ok(())
-    }
-
-    /// FETCH_BYTE's character at POS, which may lie past a narrowing.
-    pub(super) fn char_after(&self, pos: i64) -> R<Option<u32>> {
-        let byte = self.leaf.buffer_byte(self.view.buffer, pos)?;
-        Ok((byte < self.text().len_bytes()).then(|| self.char_at(byte)))
-    }
-    /// The character before POS is a newline.
-    pub(super) fn after_newline(&self, pos: i64) -> R<bool> {
-        let byte = self.leaf.buffer_byte(self.view.buffer, pos)?;
-        Ok(byte > 0 && self.text().byte_at(byte - 1) == Some(b'\n'))
-    }
-
-    /// back_to_previous_visible_line_start: the start of the line holding
-    /// POS - 1, passing back over invisible newlines and newlines a
-    /// display property replaces.
-    pub(super) fn visible_line_start(&mut self, pos: i64) -> R<i64> {
-        let begv = self.view.begv;
-        let mut p = pos;
-        while p > begv {
-            self.step()?;
-            p = self.line_start_before(p)?;
-            if p <= begv { break; }
-            let invisible = self.property(p - 1, self.syms.invisible)?.0;
-            if self.leaf.invisible_kind(invisible)? != 0 { continue; }
-            let (spec, overlay) = self.property(p - 1, self.syms.display)?;
-            if spec != Value::NIL && self.display_spec(spec, false, false)?.is_some() {
-                let start = match self.overlay_span(overlay)? {
-                    Some((start, _)) => start,
-                    None => {
-                        let (at, display) = (Value::integer(p).map_err(Fault::Error)?, self.syms.display);
-                        self.leaf.vm.previous_property_change_values(at, Some(display), self.view.buffer, Value::NIL)?
-                            .integer_value().unwrap_or(begv)
-                    }
-                };
-                p = start.max(begv);
-                continue;
-            }
-            break;
-        }
-        Ok(p)
-    }
-    /// The display POS shows, if it replaces the text there: where the
-    /// text it replaces starts, and its string (nil for a space or an
-    /// empty replacement), as pos_visible_p finds them.
-    pub(super) fn replacing_display(&mut self, pos: i64) -> R<Option<(i64, Value)>> {
-        if pos >= self.view.zv { return Ok(None); }
-        let (spec, overlay) = self.property(pos, self.syms.display)?;
-        if spec == Value::NIL { return Ok(None); }
-        let string = match self.display_spec(spec, false, false)? {
-            None => return Ok(None),
-            Some(Replacement::String(string, _)) => string,
-            Some(_) => Value::NIL,
-        };
-        let start = match self.overlay_span(overlay)? {
-            Some((start, _)) => start,
-            None => {
-                let (at, display) = (Value::integer(pos + 1).map_err(Fault::Error)?, self.syms.display);
-                self.leaf.vm.previous_property_change_values(at, Some(display), self.view.buffer, Value::NIL)?
-                    .integer_value().unwrap_or(self.view.begv)
-            }
-        };
-        Ok(Some((start.max(self.view.begv), string)))
-    }
-    /// Whether a row starts at POS: the character before it is a newline
-    /// that is visible and not replaced, so no text before POS can reach
-    /// POS's row.
-    pub(super) fn starts_row(&mut self, pos: i64) -> R<bool> {
-        if pos <= self.view.begv { return Ok(true); }
-        if self.char_after(pos - 1)? != Some(0x0a) { return Ok(false); }
-        let invisible = self.property(pos - 1, self.syms.invisible)?.0;
-        Ok(self.leaf.invisible_kind(invisible)? == 0 && self.property(pos - 1, self.syms.display)?.0 == Value::NIL)
-    }
-    /// find_newline_no_quit backward from POS - 1: the line start before it.
-    fn line_start_before(&self, pos: i64) -> R<i64> {
-        let (low, at) = (self.leaf.buffer_byte(self.view.buffer, self.view.begv)?, self.leaf.buffer_byte(self.view.buffer, pos - 1)?);
-        let start = crate::text::Newlines::previous_newline(self.text().body(), at, low).map_or(low, |newline| newline + 1);
-        Ok(self.text().char_of_byte(ByteOffset(start)).map_err(Fault::Error)?.0 as i64 + 1)
     }
 
     fn text(&self) -> &crate::annotations::AnnotatedBuffer {
@@ -637,7 +556,7 @@ impl<'l, 'a> Source<'l, 'a> {
             let method = Method::Vector { last: k + 1 == glyphs.len(), buffer };
             self.emit(Elem { shape, method, charpos: origin.charpos, whitespace: matches!(g, 0x20 | 0x09) || origin.whitespace_under,
                 text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: ellipsis.then_some(Value::NIL),
-                face, unnumbered: None });
+                face });
         }
         Ok(())
     }
@@ -678,13 +597,13 @@ impl<'l, 'a> Source<'l, 'a> {
             && self.previous_char(origin.string).is_some_and(|prev| romacs_layout_input::cluster::joins(prev, joiner))
             && self.joins_next(joiner, origin)? {
             self.emit(Elem { shape: Shape::Glyph { c, width: 0 }, method: plain, charpos: origin.charpos, whitespace: origin.whitespace_under,
-                text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None, unnumbered: None });
+                text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None });
             return Ok(());
         }
         if let Some((width, how)) = self.glyphless(c)? {
             if let Some(how) = how.filter(|_| width > 0) {
                 self.emit(Elem { shape: Shape::Glyphless { width, c, how }, method: plain, charpos: origin.charpos,
-                    whitespace: origin.whitespace_under, text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None, unnumbered: None });
+                    whitespace: origin.whitespace_under, text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None });
             }
             return Ok(());
         }
@@ -727,7 +646,7 @@ impl<'l, 'a> Source<'l, 'a> {
             _ => self.glyph_shape(c)?,
         };
         self.emit(Elem { shape, method: plain, charpos: origin.charpos, whitespace: matches!(c, 0x20 | 0x09) || origin.whitespace_under,
-            text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None, unnumbered: None });
+            text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None });
         Ok(())
     }
 
@@ -756,8 +675,8 @@ impl<'l, 'a> Source<'l, 'a> {
         let has_extra = matches!(self.leaf.vm.object_if(table), Some(Object::CharTable(t)) if !t.extras().is_empty());
         if !has_extra { return Ok(None); }
         let mut method = self.leaf.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-        // (GRAPHICAL . TEXT): a window-system frame's, else a terminal's.
-        if let Some((graphical, text)) = self.leaf.pair(method) { method = if self.view.pixels { graphical } else { text }; }
+        // (GRAPHICAL . TEXT): a window-system frame's.
+        if let Some((graphical, _)) = self.leaf.pair(method) { method = graphical; }
         let s = self.syms;
         Ok(if method == Value::NIL { None }
             else if method == s.zero_width { Some((0, None)) }
@@ -884,19 +803,14 @@ impl<'l, 'a> Source<'l, 'a> {
                 self.images.push((image, spec));
                 let shape = Shape::Image { width: image.width, ascent: image.ascent, descent: image.descent, at };
                 self.emit(Elem { shape, method: Method::Stretch, charpos: origin.charpos, whitespace: origin.whitespace_under,
-                    text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None, unnumbered: None });
+                    text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None });
                 Ok(())
             }
             Replacement::Space(spec, text_area) => {
                 let origin = Origin { text_area, ..origin };
                 let shape = self.stretch_shape(spec, origin)?;
-                // As computed before the row's line number is produced.
-                let lnum = std::mem::replace(&mut self.view.lnum, 0);
-                let unnumbered = if lnum == 0 { Ok(shape) } else { self.stretch_shape(spec, origin) };
-                self.view.lnum = lnum;
-                let unnumbered = Some(unnumbered?).filter(|&s| s != shape);
                 self.emit(Elem { shape, method: Method::Stretch, charpos: origin.charpos, whitespace: origin.whitespace_under,
-                    text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None, unnumbered });
+                    text_area: origin.text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None });
                 Ok(())
             }
         }
@@ -932,11 +846,9 @@ impl<'l, 'a> Source<'l, 'a> {
     fn stretch_shape(&mut self, spec: Value, origin: Origin) -> R<Shape> {
         let s = self.syms;
         let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
-        if self.view.pixels {
-            for key in [":height", ":relative-height", ":ascent"] {
-                let key = self.leaf.intern(key);
-                if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
-            }
+        for key in [":height", ":relative-height", ":ascent"] {
+            let key = self.leaf.intern(key);
+            if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
         }
         let width = self.plist_get(plist, s.width);
         if width != Value::NIL && let Some(tem) = self.pixels(width, None)? {
@@ -946,17 +858,9 @@ impl<'l, 'a> Source<'l, 'a> {
         if let Some(factor) = self.leaf.number_value(relative).filter(|&f| f > 0.0) {
             let c = if origin.string == Value::NIL { self.char_at(self.leaf.buffer_byte(self.view.buffer, origin.charpos)?) }
                 else { self.leaf.vm.str_view_from(origin.string, origin.strpos.unwrap_or(0)).and_then(|v| v.chars().next()).unwrap_or(0x20) };
-            // In pixels, FACTOR times the host's glyph of C (Org's table
-            // separators); a TAB's would depend on x.
-            if self.view.pixels {
-                if c == 0x09 || c == 0x0a { return Err(unsupported("of a space of relative width in a displayed window")); }
-                return Ok(Shape::RelativeStretch { factor, c });
-            }
-            return Ok(match self.glyph_shape(c)? {
-                Shape::Tab => Shape::TabStretch { factor },
-                Shape::Glyph { width, .. } => Shape::Stretch { width: (factor * width as f64) as i64, zero_ok: false },
-                _ => Shape::Stretch { width: factor as i64, zero_ok: false },
-            });
+            // FACTOR times the host's glyph of C (Org's table separators); a TAB's would depend on x.
+            if c == 0x09 || c == 0x0a { return Err(unsupported("of a space of relative width in a displayed window")); }
+            return Ok(Shape::RelativeStretch { factor, c });
         }
         let align = self.plist_get(plist, s.align_to);
         if align != Value::NIL {
@@ -967,8 +871,8 @@ impl<'l, 'a> Source<'l, 'a> {
                 return Ok(Shape::Align { target: tem as i64 + base });
             }
         }
-        // FRAME_COLUMN_WIDTH: a column, a terminal's one.
-        Ok(Shape::Stretch { width: if self.view.pixels { self.view.column } else { 1 }, zero_ok: false })
+        // FRAME_COLUMN_WIDTH: one column.
+        Ok(Shape::Stretch { width: self.view.column, zero_ok: false })
     }
 
     fn plist_get(&self, mut plist: Value, key: Value) -> Value {
@@ -981,22 +885,20 @@ impl<'l, 'a> Source<'l, 'a> {
         Value::NIL
     }
 
-    /// calc_pixel_width_or_height for a width on a terminal frame, in
-    /// columns, or with the view's PIXELS on a window-system frame, in
+    /// calc_pixel_width_or_height for a width on a window-system frame, in
     /// pixels. ANCHOR receives an `:align-to' window element's offset.
     fn pixels(&mut self, prop: Value, mut anchor: Option<&mut i64>) -> R<Option<f64>> {
         let s = self.syms;
         let v = &self.view;
         // A number counts columns; `(N)', pixels.
-        let (column, pixel) = if v.pixels { (v.column as f64, 1.0) } else { (1.0, v.column as f64) };
+        let column = v.column as f64;
         if prop == Value::NIL { return Ok(Some(0.0)); }
         let mut prop = prop;
         if self.leaf.kind(prop) == super::Kind::Symbol {
             let name = self.leaf.symbol_name(prop)?;
             if ["in", "mm", "cm"].contains(&name.as_str()) { return Err(unsupported("of a display width in physical units")); }
             // On a window-system frame, the face's font's measures.
-            if (prop == s.height || prop == s.width) && v.pixels { return Err(unsupported("of a font-relative display width in a displayed window")); }
-            if prop == s.height || prop == s.width { return Ok(Some(1.0)); }
+            if prop == s.height || prop == s.width { return Err(unsupported("of a font-relative display width in a displayed window")); }
             if prop == s.text { return Ok(Some((v.box_width - v.lnum) as f64)); }
             // An alignment counts the line number once, from the left.
             let once = if anchor.is_some() && !self.lnum_added && (prop == s.left || prop == s.center) { v.lnum } else { 0 };
@@ -1023,7 +925,7 @@ impl<'l, 'a> Source<'l, 'a> {
         if let Some(n) = self.leaf.number_value(prop) { return Ok(Some(n * column + once(self, &anchor))); }
         let Some((mut car, cdr)) = self.leaf.pair(prop) else { return Ok(None) };
         // An image spec: its own width, margins aside (img->width).
-        if car == s.image && self.view.pixels && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
+        if car == s.image && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
             self.leaf.vm.note_unknown();
             let env = self.leaf.image_env(Value::NIL)?;
             let (_, entry, _) = self.leaf.image_lookup_display(&spec, &env)?;
@@ -1042,32 +944,11 @@ impl<'l, 'a> Source<'l, 'a> {
             self.leaf.vm.note_unknown();
             car = self.leaf.variable_value(car)?.unwrap_or(Value::NIL);
         }
-        let Some(pixels) = self.leaf.number_value(car) else { return Ok(None) };
-        let units = pixels / pixel;
+        let Some(units) = self.leaf.number_value(car) else { return Ok(None) };
         // (NUM . UNIT): the line number counted before UNIT's measure.
         let offset = once(self, &anchor);
         if cdr == Value::NIL { return Ok(Some(units + offset)); }
         Ok(self.pixels(cdr, anchor)?.map(|factor| units * factor + offset))
-    }
-
-    /// handle_line_prefix's property: the element's string, else the
-    /// buffer at its position, else the buffer's `line-prefix' or
-    /// `wrap-prefix'.
-    fn prefix_value(&mut self, slot: Slot, loaded: bool, wrap: bool) -> R<Value> {
-        let key = if wrap { self.syms.wrap_prefix } else { self.syms.line_prefix };
-        let elem = slot.elem;
-        let at = match (loaded, slot.pre) { (false, Some(pre)) => pre, _ => elem.map_or(self.view.zv, |e| e.charpos) };
-        let mut value = Value::NIL;
-        let in_string = loaded || slot.pre.is_none();
-        let stretch = in_string && elem.is_some_and(|e| e.method == Method::Stretch);
-        if !stretch {
-            if in_string && let Some(e) = elem && let Some(k) = e.strpos && e.object != Value::NIL {
-                value = self.leaf.vm.property_textget(e.object, k as i64, key)?;
-            }
-            if value == Value::NIL && at < self.view.zv { value = self.property(at, key)?.0; }
-        }
-        if value == Value::NIL { value = self.leaf.variable_value(key)?.unwrap_or(Value::NIL); }
-        Ok(value)
     }
 }
 
@@ -1104,66 +985,19 @@ impl Source<'_, '_> {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Deliver every character of a truncated line's tail, for comparing
-    /// the two; and the tails passed over.
-    pub(crate) static NO_TAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(crate) static TAILS_PASSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-/// Whether a truncated line's hidden tail may be passed over.
-fn tails_allowed() -> bool {
-    #[cfg(test)]
-    return !NO_TAILS.get();
-    #[cfg(not(test))]
-    true
-}
-
-impl Elements for Source<'_, '_> {
-    fn poll(&mut self) -> R<()> { self.leaf.vm.native_poll() }
-    fn skip_hidden_tail(&mut self, delivered: usize) -> R<bool> {
-        if delivered != self.slots.len() || self.pre.is_some() { return Ok(self.ended); }
-        self.pass_tail(delivered)?;
-        Ok(true)
-    }
-    fn line_at(&mut self, index: usize) -> R<i64> {
+impl Source<'_, '_> {
+    /// The index of the buffer line element INDEX shows, among the
+    /// accessible text's (display_count_lines_logically).
+    pub(super) fn line_at(&mut self, index: usize) -> R<i64> {
         let slot = self.slot(index)?;
         // Where the element shows, past text the row start skips.
         let pos = slot.elem.map(|e| e.charpos).or(slot.pre).unwrap_or(self.view.zv);
         self.line_of(pos)
     }
-    fn slot(&mut self, index: usize) -> R<Slot> {
+    /// Element INDEX, generating up to it (None past the end).
+    pub(super) fn slot(&mut self, index: usize) -> R<Slot> {
         while self.slots.len() <= index && !self.ended { self.generate()?; }
         Ok(self.slots.get(index).copied().unwrap_or(Slot { pre: Some(self.next), elem: None }))
-    }
-    fn prefix(&mut self, index: usize, loaded: bool, wrap: bool) -> R<Option<(usize, bool)>> {
-        let slot = self.slot(index)?;
-        let value = self.prefix_value(slot, loaded, wrap)?;
-        self.leaf.vm.note_read(value);
-        let charpos = match (loaded, slot.pre) { (false, Some(pre)) => pre, _ => slot.elem.map_or(self.next, |e| e.charpos) };
-        let origin = Origin { charpos, string: value, strpos: None, from_display: false, text_area: true,
-            whitespace_under: self.buffer_whitespace(charpos)? };
-        let saved = (std::mem::take(&mut self.slots), self.pre.take());
-        let outcome = if self.leaf.vm.str_view(value).is_some_and(|v| v.chars > 0) {
-            self.string(value, origin).map(|()| false)
-        } else if self.leaf.pair(value).is_some_and(|(h, _)| h == self.syms.space) {
-            self.replacement(Replacement::Space(value, true), Origin { string: Value::NIL, ..origin }).map(|()| wrap)
-        } else if self.leaf.pair(value).is_some_and(|(h, _)| h == self.syms.image) {
-            Err(unsupported("of an image line prefix"))
-        } else {
-            Ok(false)
-        };
-        let produced = std::mem::replace(&mut self.slots, saved.0);
-        self.pre = saved.1;
-        let align = outcome?;
-        let elems: Vec<Elem> = produced.into_iter().filter_map(|s| s.elem)
-            .map(|e| if e.method == Method::Buffer { Elem { method: Method::String, ..e } } else { e }).collect();
-        if elems.is_empty() { return Ok(None); }
-        self.prefixes.push(elems);
-        Ok(Some((self.prefixes.len() - 1, align)))
-    }
-    fn prefix_elem(&self, id: usize, k: usize) -> Option<Elem> {
-        self.prefixes.get(id).and_then(|p| p.get(k)).copied()
     }
 }
 
@@ -1225,7 +1059,7 @@ impl Syms {
         let mut i = |name: &str| leaf.intern(name);
         Syms {
             display: i("display"), invisible: i("invisible"), composition: i("composition"), before: i("before-string"),
-            after: i("after-string"), priority: i("priority"), line_prefix: i("line-prefix"), wrap_prefix: i("wrap-prefix"),
+            after: i("after-string"), priority: i("priority"),
             space: i("space"), when: i("when"), disable_eval: i("disable-eval"), margin: i("margin"), left_margin: i("left-margin"),
             right_margin: i("right-margin"), left_fringe: i("left-fringe"), right_fringe: i("right-fringe"), image: i("image"), surface: i("surface"),
             slice: i("slice"), space_width: i("space-width"), height: i("height"), raise: i("raise"), min_width: i("min-width"),
@@ -1245,13 +1079,4 @@ impl Leaf<'_> {
     pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
         v.integer_value().map(|n| n as f64).or_else(|| self.float_value(v).ok())
     }
-}
-
-impl super::display_motion::Lines for Source<'_, '_> {
-    fn delivered(&mut self, index: usize) -> R<super::display_motion::Slot> {
-        super::display_motion::Elements::slot(self, index)
-    }
-    fn reseat(&mut self, start: i64) -> R<()> { self.reset(start) }
-    fn line_start_before(&mut self, pos: i64) -> R<i64> { self.visible_line_start(pos) }
-    fn begv(&self) -> i64 { self.view.begv }
 }

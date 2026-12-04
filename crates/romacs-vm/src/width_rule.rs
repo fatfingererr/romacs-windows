@@ -70,8 +70,9 @@ impl Vm {
     }
     /// BUFFER's width rule, its own `tab-width' and `ctl-arrow'.
     pub(crate) fn buffer_width_rule(&mut self, buffer: Value) -> Result<WidthRule> {
-        let (tab, ctl_arrow) = (self.buffer_variable(buffer, "tab-width")?, self.buffer_variable(buffer, "ctl-arrow")?);
-        let table = self.buffer_variable(buffer, "char-width-table")?;
+        use crate::known::Known;
+        let (tab, ctl_arrow) = (self.buffer_known(buffer, Known::TabWidth)?, self.buffer_known(buffer, Known::CtlArrow)?);
+        let table = self.buffer_known(buffer, Known::CharWidthTable)?;
         Ok(self.rule_of(tab, ctl_arrow, table))
     }
     fn rule_of(&self, tab: Value, ctl_arrow: Value, mut table: Value) -> WidthRule {

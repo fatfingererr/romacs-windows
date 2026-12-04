@@ -469,6 +469,31 @@ pub fn runtime_load_path(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf
     Ok(path)
 }
 
+/// Recipe line naming the Lisp tree's subdirectory set, so deleting or
+/// restoring a directory (e.g. `lisp/obsolete`) changes the world key
+/// instead of reusing a world built with a stale `load-path`.
+pub fn lisp_subdirs_recipe(dir: &std::path::Path) -> String {
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    for path in crate::loadup::installed_load_path(&root).unwrap_or_default().into_iter()
+        .chain(bundled_load_path(&root).unwrap_or_default())
+    {
+        if let Ok(rel) = path.strip_prefix(&root) && !rel.as_os_str().is_empty() {
+            names.push(rel.to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names.dedup();
+    format!("lisp-subdirs {}", serde_json::to_string(&names).unwrap_or_default())
+}
+
 const GUI_SUPPORT: &str = "(setq romacs-gui-quit-requested nil)
 (fset 'romacs-gui--window-child (symbol-function 'window-child))
 (defun romacs-gui-root ()

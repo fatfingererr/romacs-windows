@@ -36,7 +36,7 @@ use Side::{Cross, Own, Through};
 /// romacs-vm-gui's implementation touches.
 const SIDES: &[(&str, Side)] = &[
     // measure.rs: the layout engine, an Rc the evaluator's thread owns.
-    ("layout.measure", Own), ("layout.lay_out", Own),
+    ("layout.measure", Own), ("layout.lay_out", Own), ("layout.query", Own),
     // fonts.rs: a constant, the process environment, and the display's own
     // font resolver and tables.
     ("display.window_system", Own), ("display.display_name", Own), ("display.list_fonts", Own),
@@ -173,6 +173,7 @@ impl LayoutHost for Counted<Box<dyn LayoutHost>> {
     counted! { "layout";
         fn measure(&mut self, input: &MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<Measured, String>;
         fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<WindowEnd>, String>;
+        fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String>;
     }
 }
 
@@ -324,7 +325,7 @@ mod tests {
         let mut host = Counted(Box::new(Terminals) as Box<dyn TerminalHost>);
         assert_eq!((host.changed_sessions(), host.changed_sessions()), (vec![7], vec![7]));
         assert_eq!(counted("terminal.changed_sessions"), was + 2);
-        assert_eq!((side("layout.lay_out"), side("clock"), side("read-file"), side("input.redisplay"), side("sender.wait_for_render")), (Own, Own, Cross, Through, Cross));
+        assert_eq!((side("layout.query"), side("clock"), side("read-file"), side("input.redisplay"), side("sender.wait_for_render")), (Own, Own, Cross, Through, Cross));
         assert_eq!((side("sender.browser_display"), side("sender.bind_browser_surface")), (Own, Cross));
     }
 }

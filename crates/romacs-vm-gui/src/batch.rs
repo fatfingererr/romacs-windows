@@ -66,7 +66,7 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
 /// Lay VM's windows out as paint does, in its frame's character cells
 /// (`LayoutEngine::cells`): a batch session's rows, columns and motion
 /// are the layout's, and it opens no font.
-fn attach_cells(vm: &mut Vm) {
+pub(super) fn attach_cells(vm: &mut Vm) {
     let (line, column) = vm.canonical_cell();
     let engine = romacs_layout::LayoutEngine::cells(line, column);
     vm.set_layout_host(Some(Box::new(super::measure::Host { engine: std::rc::Rc::new(std::cell::RefCell::new(engine)) })));
@@ -541,7 +541,7 @@ const GEOMETRY: &str = "geometry 80 25 1 1";
 pub(crate) fn recipe(dir: &Path) -> Vec<String> {
     let exe = std::env::current_exe().map_or_else(|e| e.to_string(), |p| p.display().to_string());
     vec!["consumer romacs-vm-gui".into(), "launch batch".into(), format!("exe {exe}"), GEOMETRY.into(),
-         format!("lisp {}", dir.display()), crate::loadup::lisp_subdirs_recipe(dir)]
+         format!("lisp {}", dir.display()), crate::startup::lisp_subdirs_recipe(dir)]
 }
 
 /// A builder's arguments for WORLD: its store, absolute, then `--batch'.

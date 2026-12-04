@@ -6229,12 +6229,15 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     let (target, source) = vm.objects.entry_mut_with(b, a);
     // An edit of shared text moves the other buffers' positions: the
     // general path does that.
-    let (data::Object::String(chars), data::Object::Buffer(text)) = (source, target) else {
+    let data::Object::String(chars) = source else {
         return None;
     };
-    if text.base != Value::NIL || !text.indirect.is_empty() {
+    if let data::Object::Buffer(text) = &*target
+        && (text.base != Value::NIL || !text.indirect.is_empty())
+    {
         return None;
     }
+    let mut text = crate::text_access::TextMut::of(target).ok()?;
     let length = chars.len();
     if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str(), false) {
         return None;

@@ -206,7 +206,7 @@ impl Vm {
     /// text never had a keymap property so asks nothing per key.
     fn property_nowhere(&self, buffer: Value, property: Value) -> bool {
         match self.object(buffer) {
-            Ok(Object::Buffer(b)) if b.intervals.is_empty() => self.char_property_absent(buffer, property, 0..b.len_bytes()),
+            Ok(Object::Buffer(b)) if b.overlay_values.is_empty() => self.char_property_absent(buffer, property, 0..b.len_bytes()),
             _ => false,
         }
     }

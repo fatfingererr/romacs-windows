@@ -197,11 +197,13 @@ over (`romacs-agent--read-journal'): with it they are all held at once."
     1))
 
 (defun romacs-agent-events-notes (session type &optional end)
-  "SESSION's notes of TYPE (a string) before place END, oldest first."
+  "SESSION's notes of TYPE (a string) before place END, oldest first.
+Uses the `events_kind' index, bounded by SESSION's note count."
   (when-let* ((db (romacs-agent-events--db)))
     (delq nil (mapcar (lambda (row) (let ((record (romacs-agent-events--parse (car row))))
                                       (and (hash-table-p record) (gethash "note" record))))
-                      (sqlite-select db (concat "select record from events where session = ? and kind = 'note' and seq < ?"
+                      (sqlite-select db (concat "select record from events indexed by events_kind"
+                                                " where session = ? and kind = 'note' and seq < ?"
                                                 " and json_extract(record, '$.note.type') = ? order by seq, rowid")
                                      (list (romacs-agent-id session) (or end most-positive-fixnum) type))))))
 
@@ -796,7 +798,7 @@ It moves no session's records to SQLite: the editor alone does."
   "Make what the installer staged the sessions' own once the editor is
 idle (`romacs-agent-events--migrate-start'), with the store on."
   (when (and romacs-agent-events-store (not noninteractive) (fboundp 'isolate-spawn) (isolate-main-p)
-             (romacs-agent-events--db))
+             (sqlite-available-p))
     (run-with-idle-timer 5 nil #'romacs-agent-events--migrate-start)))
 
 (defun romacs-agent-events-migrate-batch ()
@@ -807,7 +809,6 @@ and `failed ID: WHY' as it goes, then `migrated N' and `rows filled N';
 exits 1 when one failed."
   (let ((report (romacs-agent-events-migrate (lambda (line) (princ (concat line "\n"))))))
     (princ (format "migrated %d\n" (plist-get report :migrated)))
-    (princ (format "rows filled %d\n" (romacs-agent-store-fill)))
     (kill-emacs (if (plist-get report :failed) 1 0))))
 
 (defun romacs-agent-events-migrate (&optional say)

@@ -5,6 +5,8 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'json)
+(let ((load-path (cons (file-name-directory load-file-name) load-path)))
+  (require 'romacs-agent-test-stored))
 
 (defconst romacs-agent-refusals-tests--sha256
   "6bd5469ea9359dc75b45fd7852800bf7e70cb84cfd44b14ca899ab9a124808f1"
@@ -126,16 +128,16 @@
            (first (concat prefix "-0000-4000-8000-000000000001"))
            (second (concat prefix "-0000-4000-8000-000000000002"))
            (task (romacs-agent-refusals-tests--session first root (romacs-agent-id caller))))
-      (romacs-agent-store-put task)
-      (should (equal (romacs-agent-store-prefixed-ids prefix) (list first)))
+      (romacs-agent-test-write-row task)
+      (should (equal (romacs-agent-index-prefixed-ids prefix) (list first)))
       (let* ((unique (romacs-agent-refusals-tests--call record))
              (text (romacs-agent-refusals-tests--text unique))
              (resolved (if (eq (gethash "isError" unique) :false)
                            (gethash "taskId" (json-parse-string text))
                          text)))
-        (romacs-agent-store-put
-         (romacs-agent-refusals-tests--session second root (romacs-agent-id caller)))
-        (should (equal (romacs-agent-store-prefixed-ids prefix) (list first second)))
+        (let ((second-task (romacs-agent-refusals-tests--session second root (romacs-agent-id caller))))
+          (romacs-agent-test-write-row second-task))
+        (should (equal (romacs-agent-index-prefixed-ids prefix) (list first second)))
         (let* ((ambiguous (romacs-agent-refusals-tests--refusal record))
                (named (cl-remove-if-not (lambda (id) (romacs-agent-refusals-tests--names-p ambiguous id))
                                         (list first second))))

@@ -3,14 +3,26 @@
 //! UI thread's state ([`crate::state`]); a changed page is pushed once per
 //! turn of the loop, by one posted flush.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use arc_swap::ArcSwap;
 // cef-rs's wrap macros name its traits and types unqualified.
 use cef::*;
+use romacs_browser::adblock::{BlockerState, host_of_url};
 use romacs_browser_proto::{PageEvent, PageState, Push};
 
-use crate::state;
+use crate::{adblock_cef, state};
 
 /// The client of the page the session calls PAGE.
-pub fn client(page: u64) -> Client { PageClient::new(page) }
+pub fn client(
+    page: u64,
+    blocker: Arc<ArcSwap<BlockerState>>,
+    page_host: Arc<ArcSwap<String>>,
+    blocked_count: Arc<AtomicU64>,
+) -> Client {
+    PageClient::new(page, blocker, page_host, blocked_count)
+}
 
 /// A `DevTools` observer for PAGE's calls.
 pub fn observer(page: u64) -> DevToolsMessageObserver { Observer::new(page) }
@@ -45,13 +57,25 @@ wrap_task! {
 }
 
 wrap_client! {
-    struct PageClient { page: u64 }
+    struct PageClient {
+        page: u64,
+        blocker: Arc<ArcSwap<BlockerState>>,
+        page_host: Arc<ArcSwap<String>>,
+        blocked_count: Arc<AtomicU64>,
+    }
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Display::new(self.page)) }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifespan::new(self.page)) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.page)) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.page)) }
-        fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.page)) }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(Requests::new(
+                self.page,
+                Arc::clone(&self.blocker),
+                Arc::clone(&self.page_host),
+                Arc::clone(&self.blocked_count),
+            ))
+        }
         /// The render process's word of where the page's focus went.
         fn on_process_message_received(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
                                        _source_process: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
@@ -98,9 +122,12 @@ wrap_load_handler! {
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
             let url = CefString::from(&frame.url()).to_string();
+            let host = host_of_url(&url).unwrap_or_default();
             state::with(|helper| {
                 helper.load_started(self.page, &url);
                 if let Some(entry) = helper.pages.get_mut(&self.page) {
+                    entry.blocked_count.store(0, Ordering::Relaxed);
+                    entry.host.store(Arc::new(host));
                     entry.hold.document_started();
                     // The new document has focused nothing yet.
                     entry.dirty |= std::mem::take(&mut entry.state.editable_focus);
@@ -166,8 +193,52 @@ wrap_render_handler! {
 }
 
 wrap_request_handler! {
-    struct Requests { page: u64 }
+    struct Requests {
+        page: u64,
+        blocker: Arc<ArcSwap<BlockerState>>,
+        page_host: Arc<ArcSwap<String>>,
+        blocked_count: Arc<AtomicU64>,
+    }
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: ::std::os::raw::c_int,
+            _is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            if is_main(frame) && let Some(request) = request {
+                let url = CefString::from(&request.url()).to_string();
+                let host = host_of_url(&url).unwrap_or_default();
+                self.page_host.store(Arc::new(host.clone()));
+                adblock_cef::prepare_cosmetics(self.page, &host, &url);
+            }
+            0
+        }
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let url = CefString::from(&request?.url()).to_string();
+            if !adblock_cef::is_web_url(&url) {
+                return None;
+            }
+            let initiator = request_initiator.map(ToString::to_string).unwrap_or_default();
+            Some(adblock_cef::resource_handler(
+                self.page,
+                Arc::clone(&self.blocker),
+                Arc::clone(&self.page_host),
+                Arc::clone(&self.blocked_count),
+                initiator,
+            ))
+        }
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
                                         _error_code: ::std::os::raw::c_int, _error_string: Option<&CefString>) {
             let status = i64::from(*status.as_ref() as i32);
@@ -219,6 +290,9 @@ wrap_dev_tools_message_observer! {
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
                                       success: ::std::os::raw::c_int, result: Option<&[u8]>) {
             let (ok, result) = romacs_browser::cdp::reply(success != 0, result.unwrap_or_default());
+            if adblock_cef::on_internal_result(message_id, ok, &result) {
+                return;
+            }
             state::with(|helper| {
                 if let Some((_, request)) = helper.calls.remove(&message_id) {
                     helper.push(&Push::Reply { request, ok, result });

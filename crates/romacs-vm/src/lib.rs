@@ -57,6 +57,7 @@ pub use hash::declaration_stores;
 pub use treesit::query_memo::SharedGraphsCheck;
 mod bidi;
 mod layout_host;
+mod layout_view;
 mod display_host;
 mod session_host;
 mod ui;
@@ -205,7 +206,6 @@ mod request_code;
 mod macro_record;
 pub use gc::HeapStats;
 pub use image::{ImageBuilder, ImageRegion};
-pub mod anchors;
 mod active_keymaps;
 mod annotation_primitives;
 mod annotations;
@@ -235,9 +235,9 @@ mod fontsets;
 mod frame;
 mod hash;
 mod local_vars;
-mod intervals;
 mod properties;
 pub mod text;
+mod store_val;
 mod text_access;
 mod backtrace;
 mod binding_exchange;
@@ -1576,23 +1576,16 @@ pub struct Vm {
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's last fitted line, kept for a click to read
-    /// (`Vm::status_bar_target'); its object constants are traced handles.
+    /// The status bar's plan and its parts as last drawn (`Vm::bar_drawn'),
+    /// which a click reads (`Vm::status_bar_target').
     #[snapshot(at_rest)]
-    // A `Band`: its object constants are `Rooted` handles, and its `rule` keeps
-    // a `CharTableView` no root list reads. Inert: those Values reach only
-    // `== NIL` and `integer_value()` (width_rule.rs), so a stale one changes
-    // nothing.
+    // Its plan's forms and its parts' bands hold object constants as
+    // `Rooted` handles, and their `rule`s keep a `CharTableView` no root list
+    // reads. Inert: those Values reach only `== NIL` and `integer_value()`
+    // (width_rule.rs). Read sets and the plan's source hold value bits only
+    // to compare, under keys that every collection changes.
     // GC_CLASS(Cache)
-    status_bar_line: Option<display::BarLine>,
-    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
-    /// the bands of its format's elements, as `status_bar_line' is one.
-    #[snapshot(at_rest)]
-    // Bands, as `status_bar_line' holds: their object constants are
-    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
-    // bits only to compare, under a key that every collection changes.
-    // GC_CLASS(Cache)
-    status_bar_pieces: Option<display::BarPieces>,
+    status_bar_parts: Option<display::BarParts>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
@@ -1888,6 +1881,12 @@ pub struct Vm {
     // a full reading the map; emptied at every collection.
     // GC_CLASS(Root)
     names_added: Vec<Value>,
+    /// Counted-handle pool for Lisp values stored inside `romacs-store`.
+    // GC_CLASS(Root)
+    pub(crate) store_pool: store_val::StorePool,
+    /// Monotonic serial counter for `romacs_store::AnchorId` handles.
+    // GC_CLASS(Free)
+    pub(crate) next_anchor_serial: u32,
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -2094,12 +2093,13 @@ impl Vm {
             string_pool: Default::default(),
             caches_filled: Vec::new(),
             names_added: Vec::new(),
+            store_pool: store_val::StorePool::default(),
+            next_anchor_serial: 1,
             payload_settled: 0,
             mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
-            status_bar_line: None,
-            status_bar_pieces: None,
+            status_bar_parts: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
@@ -3837,6 +3837,7 @@ impl Vm {
                             | data::Object::Finalizer(_)
                             | data::Object::Thread
                             | data::Object::Backing(_)
+                            | data::Object::FileChunks(_)
                             | data::Object::Process(_)
                             | data::Object::HashTable(_) => {
                                 return Err("sequence required".into());
@@ -3886,6 +3887,7 @@ impl Vm {
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
                 data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
+                data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
                 data::Object::Marker(_) => Ok(self.marker_text(v, false).unwrap_or_else(|| "#<marker>".into())),
                 data::Object::Overlay(_) => Ok("#<overlay>".into()),

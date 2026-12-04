@@ -408,7 +408,7 @@ impl<'a> Walk<'a> {
             Object::HashTable(t) => t.weakness == hash::Weakness::None && !t.local_bindings
                 && !matches!(t.test, hash::Test::User(..)),
             Object::SyntaxTable(_) | Object::Window(_) | Object::Frame(_) | Object::Terminal(_) | Object::WindowConfiguration(_)
-            | Object::Sqlite(_) | Object::Treesit(_) | Object::Process(_) | Object::Finalizer(_) | Object::Thread | Object::Backing(_) | Object::SubCharTable(_) | Object::MapKeymapCursor(_)
+            | Object::Sqlite(_) | Object::Treesit(_) | Object::Process(_) | Object::Finalizer(_) | Object::Thread | Object::Backing(_) | Object::FileChunks(_) | Object::SubCharTable(_) | Object::MapKeymapCursor(_)
             | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::ByteBuffer(_) | Object::Obarray(_)
             | Object::Free => false,
         }
@@ -498,11 +498,12 @@ impl<'a> Walk<'a> {
         self.object_nodes.push(node);
         match object {
             Object::String(s) | Object::RawString(s) => {
-                for (i, (_, values)) in s.properties.runs(coordinates::ByteOffset(0)..coordinates::ByteOffset(s.bytes().len())).into_iter().enumerate() {
-                    for (key, v) in values {
+                for (i, (_, set)) in s.properties.runs().iter(0..s.bytes().len()).enumerate() {
+                    for p in set.props() {
+                        let key = crate::store_val::key_from_store(p.key);
                         // Keys are frozen by name, which only an interned symbol's gives back.
                         if self.vm.property_key_name(key).is_none() { return Err(self.refusal(node)); }
-                        pending.push((v, Some(node), Label::Property(i)));
+                        pending.push((self.vm.store_pool.resolve(&p.value), Some(node), Label::Property(i)));
                     }
                 }
             }
@@ -587,15 +588,15 @@ impl<'a> Walk<'a> {
                 w.u8(KIND_STRING);
                 w.u8(u8::from(s.is_multibyte()) | STRING_OBJECT);
                 w.bytes(s.bytes());
-                let runs = s.properties.runs(coordinates::ByteOffset(0)..coordinates::ByteOffset(s.bytes().len()));
+                let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len()).collect();
                 w.u32(runs.len() as u32);
-                for (range, values) in runs {
-                    w.u64(range.start.0 as u64);
-                    w.u64(range.end.0 as u64);
-                    w.u32(values.len() as u32);
-                    for (key, value) in values {
-                        w.bytes(self.vm.property_key_name(key).expect("the walk refused other keys").as_bytes());
-                        w.u64(self.edge(value).word());
+                for (range, set) in runs {
+                    w.u64(range.start as u64);
+                    w.u64(range.end as u64);
+                    w.u32(set.props().len() as u32);
+                    for p in set.props() {
+                        w.bytes(self.vm.property_key_name(crate::store_val::key_from_store(p.key)).expect("the walk refused other keys").as_bytes());
+                        w.u64(self.edge(self.vm.store_pool.resolve(&p.value)).word());
                     }
                 }
             }
@@ -644,11 +645,11 @@ impl<'a> Walk<'a> {
 
 /// How many property values the runs of text END bytes long hold,
 /// counted no further than past MAX.
-fn property_values(properties: &crate::properties::Properties, end: usize, max: usize) -> usize {
-    let (end, mut at, mut values) = (coordinates::ByteOffset(end), coordinates::ByteOffset(0), 0);
-    while at < end && values <= max {
-        values += properties.properties_at(at).len();
-        at = properties.next_change(at, end);
+fn property_values(properties: &crate::data::StringProperties, end: usize, max: usize) -> usize {
+    let mut values = 0;
+    for (_, set) in properties.runs().iter(0..end) {
+        values += set.props().len();
+        if values > max { break; }
     }
     values
 }
@@ -1073,9 +1074,11 @@ impl Vm {
                         Object::Bytes(bytes.clone())
                     } else {
                         let mut string = data::LispString::from_bytes(bytes.clone(), *multibyte);
+                        let str_len = string.bytes().len();
                         for (from, to, values) in runs {
                             for (key, edge) in values {
-                                string.properties.put(coordinates::ByteOffset(*from)..coordinates::ByteOffset(*to), self.intern_property_key(key), value(*edge));
+                                let k = self.intern_property_key(key);
+                                string.properties.put_value(str_len, *from..*to, k, value(*edge), false, &mut self.store_pool);
                             }
                         }
                         if string.is_utf8() { Object::String(Box::new(string)) } else { Object::RawString(Box::new(string)) }

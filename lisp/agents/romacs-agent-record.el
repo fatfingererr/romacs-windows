@@ -89,15 +89,17 @@ event carries them: plists of :path :kind (image, file or capture) :alt
             (and incoming (list :messages (plist-get incoming :messages))))))
 
 (defun romacs-agent--record-input-context (input steer)
-  "The decoded context for INPUT's request or messages, when present.
+  "The decoded context for INPUT's request, messages, or uuid, when present.
 STEER is non-nil when the journal already records a turn under way."
   (let ((request (gethash "romacsRequest" input))
         (messages (romacs-agent--messages-of (gethash "romacsMessages" input)))
         (own (romacs-agent--value (gethash "romacsOwn" input)))
-        (queued (romacs-agent--value (gethash "romacsQueued" input))))
-    (when (or request messages)
+        (queued (romacs-agent--value (gethash "romacsQueued" input)))
+        (uuid (romacs-agent--value (gethash "uuid" input))))
+    (when (or request messages (stringp uuid))
       (append (and request (list :request request))
               (and (stringp queued) (list :queued queued))
+              (and (stringp uuid) (list :uuid uuid))
               (and messages (list :messages messages))
               (and own (list :own own))
               (and steer (list :steer t))))))

@@ -28,6 +28,7 @@ or leave).
 """
 import os
 import re
+import signal
 import struct
 import sys
 import time
@@ -143,6 +144,13 @@ def load(sock, page, url, serial, before=None):
 def call(sock, page, request, method, params):
     if method == 'Stub.exit':
         os._exit(1)
+    if method == 'Stub.stderr':
+        print(params, file=sys.stderr, flush=True)
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+        return
+    if method == 'Stub.sigterm':
+        os.kill(os.getpid(), signal.SIGTERM)
+        return
     if method == 'Stub.crash':
         record(sock, CLASS, EVENT, u64(page) + u8(CRASHED) + i64(9) + u32(0))
         record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))

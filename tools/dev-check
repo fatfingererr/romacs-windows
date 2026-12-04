@@ -398,10 +398,14 @@ def test_environment(scratch, environ=os.environ):
 
 
 # The editor runs these programs from beside its own binary (romacs-keeper.el,
-# romacs-agent.el). Cargo builds a package's own binaries for its tests, never
+# romacs-agent.el, browser_service.rs). Cargo builds a package's own binaries for its tests, never
 # another package's, so a run of the editor's tests builds them first.
 HOST = 'romacs-vm-gui'
-COMPANIONS = {'romacs-mcp': ('romacs-mcp', 'romacs-agent-host'), 'romacs-keeper': ('romacs-keeper',)}
+COMPANIONS = {
+    'romacs-mcp': ('romacs-mcp', 'romacs-agent-host'),
+    'romacs-keeper': ('romacs-keeper',),
+    'romacs-browser': ('romacs-browser',),
+}
 
 
 def companion_build(runs):

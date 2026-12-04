@@ -9,6 +9,7 @@ description = "Agent harnesses' own logs read as transcript pages, tail first, w
 
 [dependencies]
 memchr.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

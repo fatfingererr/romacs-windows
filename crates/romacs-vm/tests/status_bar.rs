@@ -268,25 +268,13 @@ fn another_windows_own_line_stays_out_of_the_bar() {
 /// recolours it.
 #[test]
 fn the_owners_pill_reads_its_modified_state() {
-    let mut vm = session();
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(set-face-attribute 'romacs-mode-line-modified nil :foreground \"#ff0000\")");
     vm.set_gc_stress(1);
-    eval(&mut vm, "(set-face-attribute 'error nil :foreground \"#ff0000\")");
-    let pill = "(:propertize \"ID\" romacs-segment id romacs-pill mode-line-highlight romacs-pill-modified error)";
-    eval(&mut vm, &format!("(progn (setq-local mode-line-format '((:eval (progn (garbage-collect) \"\")) {pill})) (insert \"x\"))"));
+    eval(&mut vm, "(insert \"x\")");
     let shown = bar(&mut vm);
-    let id = shown.marks.segments.iter().find(|s| s.name == "id").expect("the owner's pill");
-    assert_eq!(id.pill.and_then(|p| p.foreground), Some([0xff, 0, 0]));
-}
-
-/// A `romacs-icon' alist's first entry for a character decides, as
-/// `assq' and the painter do: `none' drops it only when it comes first.
-#[test]
-fn the_first_icon_entry_decides_a_drop() {
-    let mut vm = session();
-    eval(&mut vm, "(setq-default mode-line-format '((:propertize \"a-b\" romacs-icon ((?- . saved) (?- . none)))))");
-    assert_eq!(bar(&mut vm).text.utf8, "a-b");
-    eval(&mut vm, "(setq-default mode-line-format '((:propertize \"a-b\" romacs-icon ((?- . none) (?- . saved)))))");
-    assert_eq!(bar(&mut vm).text.utf8, "ab");
+    let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").expect("the owner's pill");
+    assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xff, 0, 0]));
 }
 
 /// A projected property's value is the data its format spells, as
@@ -348,6 +336,32 @@ fn a_click_after_dashes_reaches_the_shown_element() {
     assert_eq!(eval(&mut vm, "clicked"), "x");
 }
 
+/// Romacs's own bar draws its native parts from the window and its
+/// buffer: the position (a percentage only between the buffer's ends),
+/// the region's lines and characters, narrowing and the modified state;
+/// the selected window's of a split.
+#[test]
+fn the_native_parts_read_the_window_and_its_buffer() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"natives\")) (dotimes (n 200) (insert (format \"line %d\\n\" n)))
+                     (set-buffer-modified-p nil) (goto-char 1) (forward-line 2) (forward-char 3))");
+    let text = |vm: &mut Vm| bar(vm).text.utf8;
+    let shown = text(&mut vm);
+    assert!(shown.contains("3:3 ") && !shown.contains('%') && !shown.contains("Top"), "{shown:?}");
+    assert!(!shown.contains(['\u{F0CFB}', '\u{F054E}']), "{shown:?}");
+    eval(&mut vm, "(progn (transient-mark-mode 1) (push-mark (point) t t) (forward-line 2))");
+    assert!(text(&mut vm).contains(" 2×11"), "{:?}", text(&mut vm));
+    eval(&mut vm, "(progn (deactivate-mark) (narrow-to-region 1 50) (insert \"x\"))");
+    let shown = text(&mut vm);
+    assert!(shown.contains(" \u{F054E}") && shown.contains(" \u{F0CFB}") && !shown.contains('×'), "{shown:?}");
+    eval(&mut vm, "(progn (widen) (goto-char (point-min)) (forward-line 100) (set-window-start nil (point)))");
+    let shown = text(&mut vm);
+    assert!(shown.contains("101:0 ") && shown.contains('%'), "{shown:?}");
+    eval(&mut vm, "(progn (split-window-below) (other-window 1) (switch-to-buffer \"*scratch*\"))");
+    let shown = text(&mut vm);
+    assert!(shown.contains("*scratch*") && !shown.contains("101:0"), "{shown:?}");
+}
+
 /// A bar wider than the frame drops segments by priority, the lowest
 /// first, until it fits; the buffer stays. A click's column, counted in
 /// what shows, reaches the expanded text's.
@@ -355,7 +369,7 @@ fn a_click_after_dashes_reaches_the_shown_element() {
 fn a_full_bar_drops_segments_by_priority() {
     let mut vm = romacs_lines();
     // A name the bar does not cut in its middle.
-    eval(&mut vm, "(setq romacs-mode-line-buffer-name-width 200)");
+    eval(&mut vm, "(setq romacs-status-bar-name-width 200)");
     eval(&mut vm, &format!("(rename-buffer \"{}\")", "n".repeat(100)));
     let shown = bar(&mut vm);
     let names: Vec<&str> = shown.marks.segments.iter().map(|s| s.name.as_str()).collect();
@@ -376,10 +390,12 @@ impl romacs_vm::LayoutHost for Rows {
         Ok(romacs_layout_input::Measured { glyphs: input.text.utf8.chars().map(|_| (10, heights[0])).collect(), ascents: input.text.utf8.chars().map(|_| heights[0] * 4 / 5).collect(), face_ascents: heights.iter().map(|h| h * 4 / 5).collect(), face_heights: heights, fallback: input.text.utf8.chars().map(|_| false).collect() })
     }
     fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        Ok(frame.windows.iter().map(|w| {
-            let len = w.snapshot.text.utf8.len();
-            romacs_vm::WindowEnd { id: w.snapshot.id, end: len, visible_end: len, body_height: w.snapshot.height as f32, rows: vec![], origin_y: 0.0, point: None }
-        }).collect())
+        let w = &frame.windows[0].snapshot;
+        let len = w.text.utf8.len();
+        Ok(vec![romacs_vm::WindowEnd { id: w.id, end: len, visible_end: len, body_height: w.height as f32, rows: vec![], origin_y: 0.0, point: None }])
+    }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        romacs_layout::LayoutEngine::cells(25, 10).query(view, ctx, columns, query)
     }
 }
 
@@ -502,7 +518,7 @@ fn the_buffer_pill_names_its_text_and_leaves_the_mark_its_face() {
     eval(&mut vm, "(progn (setq romacs-icons--font t) (romacs-mode-line-mode 1)
                      (set-face-attribute 'romacs-mode-line-pill nil :background \"#5a1414\" :foreground \"#d4c5a0\")
                      (set-face-attribute 'romacs-mode-line-mark nil :foreground \"#e06c75\")
-                     (fundamental-mode) (romacs-mode-line-refresh-mode-icon))");
+                     (fundamental-mode))");
     let shown = bar(&mut vm);
     let foreground = |byte: usize| {
         let run = shown.text.face_runs.iter().find(|run| run.bytes.contains(&byte)).expect("a face");
@@ -535,15 +551,13 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.map(|p| (p.background, p.foreground)), Some(([0x5a, 0x14, 0x14], Some([0xd4, 0xc5, 0xa0]))));
     assert!(shown.text.utf8[buffer.bytes.clone()].contains("*scratch*"));
-    // `%*' of the unmodified *scratch*: nothing, its `-' dropped.
-    assert!(shown.marks.icons.is_empty(), "{:?}", shown.marks.icons);
-    assert!(!shown.text.utf8[buffer.bytes.clone()].contains('-'), "{:?}", shown.text.utf8);
+    // The unmodified *scratch* shows no modified icon.
+    assert!(!shown.text.utf8[buffer.bytes.clone()].contains(['-', '\u{F0CFB}']), "{:?}", shown.text.utf8);
     eval(&mut vm, "(insert \"x\")");
     let shown = bar(&mut vm);
     let buffer = shown.marks.segments.iter().find(|s| s.name == "buffer").unwrap();
     assert_eq!(buffer.pill.and_then(|p| p.foreground), Some([0xe0, 0xa0, 0x30]), "modified");
-    let (byte, icon) = shown.marks.icons[0];
-    assert_eq!((&shown.text.utf8[byte..byte + 1], icon), ("*", '\u{F0CFB}'));
+    assert!(shown.text.utf8[buffer.bytes.clone()].ends_with(" \u{F0CFB}"), "{:?}", shown.text.utf8);
     // The drawn text: the bar's 119 columns, each marker's room in whole
     // cells, the right side at the end.
     let drawn = eval(&mut vm, "(romacs-status-bar-string)");
@@ -557,8 +571,7 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     eval(&mut vm, "(progn (setq noninteractive nil clicked nil)
                      (defvar right-map (let ((m (make-sparse-keymap))) (define-key m [mode-line mouse-1] (lambda () (interactive) (setq clicked 'right))) m))
                      (defvar right-probe (propertize \"RIGHT\" 'local-map right-map))
-                     (put 'right-probe 'risky-local-variable t)
-                     (setopt romacs-mode-line-right (append romacs-mode-line-right '(right-probe))))");
+                     (setopt romacs-status-bar-segments (append romacs-status-bar-segments '((right-probe :var right-probe)))))");
     // The column the GUI maps the pointer to counts what the bar shows.
     let shown = bar(&mut vm);
     let at = shown.text.utf8.find("RIGHT").expect("shown");
@@ -567,17 +580,16 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     eval(&mut vm, &format!("(romacs--status-bar-click {column} 'mouse-1)"));
     assert_eq!(eval(&mut vm, "clicked"), "right");
     eval(&mut vm, "(setq noninteractive t)");
-    // format-mode-line carries the segments and the icon alist.
-    assert_eq!(eval(&mut vm, "(let ((noninteractive nil)) (seq-uniq (delq nil (mapcar (lambda (i) (get-text-property i 'romacs-segment (format-mode-line mode-line-format))) (number-sequence 0 20)))))").contains("buffer"), true);
     // Icons only while wanted: not with `romacs-icons-ascii' or the `text'
-    // source, though the font is there.
+    // source, though the font is there, where the modified state shows `*'.
     // An option's change shows when the mode line is updated, as GNU's.
-    eval(&mut vm, "(setq romacs-icons-ascii t) (force-mode-line-update)");
-    assert!(bar(&mut vm).marks.icons.is_empty());
-    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text) (force-mode-line-update)");
-    assert!(bar(&mut vm).marks.icons.is_empty());
-    eval(&mut vm, "(setq romacs-icons-source 'romacs) (force-mode-line-update)");
-    assert_eq!(bar(&mut vm).marks.icons.len(), 1);
+    let modified = |vm: &mut Vm| bar(vm).text.utf8.contains('\u{F0CFB}');
+    eval(&mut vm, "(setq romacs-icons-ascii t)");
+    assert!(!modified(&mut vm) && bar(&mut vm).text.utf8.contains(" *"));
+    eval(&mut vm, "(setq romacs-icons-ascii nil romacs-icons-source 'text)");
+    assert!(!modified(&mut vm));
+    eval(&mut vm, "(setq romacs-icons-source 'romacs)");
+    assert!(modified(&mut vm));
     // Flymake's counts, each after its glyph (error 1, warning 1, note 0),
     // refreshed when flymake reports.
     eval(&mut vm, "(progn (require 'flymake) (setq trusted-content :all)
@@ -600,29 +612,6 @@ fn the_bar_marks_its_segments_pills_and_icons() {
     assert!(state.pill.is_some_and(|p| p.foreground.is_some()), "{state:?}");
 }
 
-/// A string's own marks reach the bar as a `:propertize''s do: a raw
-/// string element's `romacs-icon' and `romacs-segment', and a string's
-/// inside an outer face, which only sets the face (VM2-STATUS-BAR).
-#[test]
-fn a_strings_own_marks_reach_the_bar() {
-    let mut vm = session();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/ui");
-    for file in ["romacs-layer.el", "romacs-chrome.el", "romacs-icons.el"] {
-        vm.load_file(&root.join(file)).unwrap();
-    }
-    eval(&mut vm, "(progn (setq romacs-icons--font t)
-        (defvar mle-raw (propertize \"*\" 'romacs-icon '((?* . modified)) 'romacs-segment 'raw))
-        (defvar mle-under (propertize \"ab\" 'romacs-segment 'under 'romacs-pill 'mode-line-highlight))
-        (put 'mle-raw 'risky-local-variable t) (put 'mle-under 'risky-local-variable t)
-        (setq-default mode-line-format '(\"x\" mle-raw \" \" (:propertize mle-under face bold))))");
-    let shown = bar(&mut vm);
-    assert!(shown.text.utf8.starts_with("x* ab"), "{:?}", shown.text.utf8);
-    assert_eq!(shown.marks.icons, vec![(1, '\u{F0CFB}')]);
-    let segments: Vec<(&str, std::ops::Range<usize>, bool)> = shown.marks.segments.iter()
-        .map(|s| (s.name.as_str(), s.bytes.clone(), s.pill.is_some())).collect();
-    assert_eq!(segments, vec![("raw", 1..2, false), ("under", 3..5, true)]);
-}
-
 /// `romacs-status-bar-string' is what the painter places: the host's
 /// advances inside the bar's padding, a long text clipped where the bar
 /// ends, a right side wider than the bar from its start; a centred zone
@@ -640,17 +629,23 @@ fn the_bar_string_follows_the_painter() {
     // 120 pixels less 12 of padding at either end: 9 cells of 10.
     eval(&mut vm, "(setq mode-line-format (make-string 300 ?x))");
     assert_eq!(shows(&mut vm), format!("{:?}", "x".repeat(9)));
-    eval(&mut vm, "(setq mode-line-format (list \"L\" '(:propertize \" \" romacs-segment right-align) (make-string 30 ?R)))");
+    // The zones of Romacs's own line: each list's elements, a marker's
+    // space before the centre and the right.
+    for file in ["romacs-layer.el", "romacs-icons.el", "romacs-mode-line.el"] {
+        vm.load_file(&root.with_file_name(file)).unwrap();
+    }
+    eval(&mut vm, "(progn (kill-local-variable 'mode-line-format) (romacs-mode-line-mode 1))");
+    let zoned = |l: &str, c: &str, r: &str| format!("(setopt romacs-status-bar-segments (list {l:?} 'centre-align {c:?} 'right-align {r:?}))");
+    eval(&mut vm, &zoned("L", "", &"R".repeat(30)));
     assert_eq!(shows(&mut vm), format!("{:?}", "R".repeat(9)));
-    eval(&mut vm, "(setq mode-line-format (list \"LL\" '(:propertize \" \" romacs-segment right-align) \"RRR\"))");
+    eval(&mut vm, &zoned("LL", "", "RRR"));
     assert_eq!(shows(&mut vm), format!("{:?}", format!("LL{}RRR", " ".repeat(4))));
     // A left side longer than the expansion keeps of it leaves the right
     // side whole.
-    eval(&mut vm, "(setq mode-line-format (list (make-string 60 ?L) '(:propertize \" \" romacs-segment right-align) \"RRR\"))");
+    eval(&mut vm, &zoned(&"L".repeat(60), "", "RRR"));
     assert_eq!(shows(&mut vm), format!("{:?}", format!("{}RRR", "L".repeat(6))));
     // The centre on the bar's middle; with no room for the gaps either
     // side of it, after the left.
-    let zoned = |l: &str, c: &str, r: &str| format!("(setq mode-line-format (list {l:?} '(:propertize \" \" romacs-segment centre-align) {c:?} '(:propertize \" \" romacs-segment right-align) {r:?}))");
     eval(&mut vm, &zoned("L", "C", "R"));
     assert_eq!(shows(&mut vm), format!("{:?}", "L   C   R"));
     eval(&mut vm, &zoned("LLL", "CC", "RRR"));
@@ -817,40 +812,349 @@ fn a_mode_line_update_for_a_hidden_buffer_leaves_the_frame_current() {
     assert!(stale(&mut vm, "(setq header-line-format \"head\") (force-mode-line-update)", &shown, &accepted).is_stale());
 }
 
-/// The bar's line is spliced from pieces, each top-level element of its
-/// format kept with what it read (`Vm::mode_line_spliced`): across a
-/// scripted session on Romacs's own line, every spliced line is the one a
-/// full expansion makes (`romacs-display-check` compares them), and the
-/// splices reuse pieces. The steps move point, edit, change the modified
-/// flag, read-only state, name, narrowing and `global-mode-string`, run an
-/// `:eval` element, collect, cut the line at its columns and switch buffers.
+/// V21R Rust status bar contracts: zero Lisp evaluation per cursor move,
+/// buffer-local `mode-line-format' nil hides the bar, custom buffer-local
+/// format caches across cursor moves, `:var' and `:function :on' segments
+/// invalidate only on their triggers, and `global-mode-string' `:eval'
+/// (jabber-modeline pattern) updates on `force-mode-line-update' only.
 #[test]
-fn a_spliced_bar_is_its_full_expansion() {
+fn v21r_bar_contracts_and_zero_eval_on_motion() {
     let mut vm = romacs_lines();
-    eval(&mut vm, "(progn (setq romacs-display-check t) (switch-to-buffer (get-buffer-create \"splice\")) (insert \"one two\\nthree four\\nfive\\n\") (goto-char 1))");
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"v21r\")) (insert \"one two\\nthree four\\nfive\\n\") (goto-char 1))");
     bar(&mut vm);
-    let read = |vm: &mut Vm, name: &str| -> i64 {
-        eval(vm, &format!("(cdr (assq '{name} (romacs--display-stats)))")).parse().unwrap()
-    };
-    eval(&mut vm, "(romacs--display-stats t)");
-    let steps = [
-        "(forward-char 1)", "(forward-char 1)", "(forward-line 1)", "(end-of-line)", "(insert \"x\")", "(insert \"y\")",
-        "(set-buffer-modified-p nil)", "(forward-char -1)", "(insert \"z\")", "(setq buffer-read-only t)", "(forward-char -1)",
-        "(setq buffer-read-only nil)", "(narrow-to-region 1 5)", "(goto-char 2)", "(widen)", "(forward-line 1)",
-        "(setq global-mode-string \"GMS\")", "(forward-char 1)", "(setq global-mode-string nil)",
-        "(progn (transient-mark-mode 1) (set-mark 1))", "(forward-char 1)", "(forward-char 1)", "(deactivate-mark)",
-        "(setq-local mode-name \"Other\")", "(forward-char -1)", "(rename-buffer \"spliced\")", "(forward-char 1)",
-        "(garbage-collect)", "(forward-char 1)",
-        "(setq-local mode-line-format (append (default-value 'mode-line-format) '((:eval (number-to-string (point))))))",
-        "(forward-char -1)", "(forward-char -1)", "(kill-local-variable 'mode-line-format)",
-        "(setq global-mode-string (make-string 600 ?w))", "(forward-char 1)", "(setq global-mode-string nil)",
-        "(forward-char 1)", "(switch-to-buffer \"*scratch*\")", "(insert \";; x\")", "(forward-char -1)",
-        "(switch-to-buffer \"spliced\")", "(goto-char (point-max))", "(forward-line -1)",
-    ];
-    for step in steps {
-        eval(&mut vm, step);
+    // 1. Zero mode-line evals across C-f motion with full bar + jabber-style global-mode-string.
+    eval(&mut vm, "(progn (defvar j-status \"Online\") (defvar j-runs 0)
+                     (setq global-mode-string '(\"\" (:eval (progn (setq j-runs (1+ j-runs)) (concat \" [\" j-status \"]\"))))))");
+    assert!(bar(&mut vm).text.utf8.contains("[Online]"));
+    let runs_before: i64 = eval(&mut vm, "j-runs").parse().unwrap();
+    let evals_before = vm.mode_line_evals();
+    for _ in 0..5 {
+        eval(&mut vm, "(forward-char 1)");
         bar(&mut vm);
-        assert_eq!(read(&mut vm, "check-mismatches"), 0, "after {step}: {:?}", vm.take_display_diagnostics());
     }
-    assert!(read(&mut vm, "band-pieces-reused") > 0, "the session spliced no piece in");
+    assert_eq!(eval(&mut vm, "j-runs").parse::<i64>().unwrap(), runs_before, "jabber :eval must not run on C-f");
+    assert_eq!(vm.mode_line_evals(), evals_before, "zero mode_line_evals on C-f");
+    eval(&mut vm, "(progn (setq j-status \"Away\") (force-mode-line-update t))");
+    assert!(bar(&mut vm).text.utf8.contains("[Away]"));
+    eval(&mut vm, "(setq global-mode-string nil)");
+    // 2. Buffer-local mode-line-format nil hides the bar.
+    eval(&mut vm, "(setq-local mode-line-format nil)");
+    assert!(snapshot(&mut vm).status_bar.is_none(), "nil hides the bar");
+    // 3. Buffer-local custom mode-line-format formats fresh on each redisplay (tracks point/%l/%c/:eval).
+    eval(&mut vm, "(progn (defvar c-runs 0) (setq-local mode-line-format '(\"CUST:%l:%c \" (:eval (progn (setq c-runs (1+ c-runs)) (format \"p%d\" (point)))))))");
+    assert_eq!(bar(&mut vm).text.utf8, "CUST:1:5 p6");
+    let c0: i64 = eval(&mut vm, "c-runs").parse().unwrap();
+    eval(&mut vm, "(forward-char 2)");
+    assert_eq!(bar(&mut vm).text.utf8, "CUST:1:7 p8", "custom format updates %l:%c and :eval on motion");
+    assert!(eval(&mut vm, "c-runs").parse::<i64>().unwrap() > c0);
+    eval(&mut vm, "(kill-local-variable 'mode-line-format)");
+    // 4. User :var and :function :on segments invalidate on their variable/hook only.
+    eval(&mut vm, "(progn (defvar u-var \"V1\") (defvar u-src \"S1\") (defvar u-calls 0)
+                     (defun u-fn () (setq u-calls (1+ u-calls)) (concat \" F:\" u-src))
+                     (setopt romacs-status-bar-segments (append romacs-status-bar-segments '((uv :var u-var) (uf :function u-fn :on (u-src))))))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("V1") && shown.contains(" F:S1"), "{shown:?}");
+    let u0: i64 = eval(&mut vm, "u-calls").parse().unwrap();
+    eval(&mut vm, "(forward-char 1)");
+    bar(&mut vm);
+    assert_eq!(eval(&mut vm, "u-calls").parse::<i64>().unwrap(), u0, ":function does not run on C-f");
+    eval(&mut vm, "(setq u-var \"V2\" u-src \"S2\")");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("V2") && shown.contains(" F:S2"), "{shown:?}");
+    // 5. VC, mode-line-process, and minor-modes segment.
+    eval(&mut vm, "(progn (setq vc-mode \" Git-main\" mode-line-process \":run\" minor-mode-alist '((t \" Min\")))
+                     (setopt romacs-status-bar-segments (append romacs-status-bar-segments '(minor-modes))))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("main") && !shown.contains("Git-") && shown.contains(":run") && shown.contains(" Min"), "{shown:?}");
+}
+
+/// S1: Ediff wraps `mode-line-format' around `romacs-mode-line-format';
+/// expanding the marker must format the active window without re-entering
+/// `status_bar_snapshot' or clobbering outer root slots (also under GC).
+#[test]
+fn s1_ediff_wrapped_marker_does_not_reenter_or_clobber_selection() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"ediff-a\")) (insert \"alpha\\n\")
+                     (let ((w2 (split-window-right))) (with-selected-window w2 (switch-to-buffer (get-buffer-create \"ediff-b\")) (insert \"beta\\n\")))
+                     (setq-local mode-line-format (list \"Ediff \" romacs-mode-line-format)))");
+    vm.set_gc_stress(1);
+    let shown = bar(&mut vm).text.utf8;
+    vm.set_gc_stress(0);
+    assert!(shown.starts_with("Ediff ") && shown.contains("ediff-a"), "{shown:?}");
+    assert_eq!(eval(&mut vm, "(buffer-name (window-buffer (selected-window)))"), "\"ediff-a\"");
+    // Direct format-mode-line on another window formats that window's buffer.
+    let other = eval(&mut vm, "(let ((noninteractive nil)) (format-mode-line romacs-mode-line-format nil (next-window)))");
+    assert!(other.contains("ediff-b") && !other.contains("ediff-a"), "{other:?}");
+}
+
+/// S2: Compatibility cache keys on window identity (which-func across two
+/// splits of the same buffer) and custom-format key includes owner geometry
+/// so a height-only resize refreshes `%p'.
+#[test]
+fn s2_compat_cache_tracks_window_and_custom_format_tracks_height() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"wf\"))
+                     (dotimes (i 30) (insert (format \"line %d\\n\" i))) (goto-char 1)
+                     (defvar wf-w1 (selected-window))
+                     (defvar wf-w2 (split-window-right))
+                     (setq mode-line-misc-info '((:eval (if (eq (selected-window) wf-w1) \" FN-A\" \" FN-B\")))))");
+    assert!(bar(&mut vm).text.utf8.contains("FN-A"));
+    eval(&mut vm, "(select-window wf-w2)");
+    assert!(bar(&mut vm).text.utf8.contains("FN-B"), "split switch must not reuse other window's compat band");
+    eval(&mut vm, "(progn (delete-other-windows) (setq-local mode-line-format \"POS:%p\"))");
+    let tall = vm.frame_snapshot(1216, 1200).unwrap().status_bar.unwrap().text.utf8;
+    let short = vm.frame_snapshot(1216, 300).unwrap().status_bar.unwrap().text.utf8;
+    assert_ne!(tall, short, "height-only resize must refresh custom %p: tall={tall:?} short={short:?}");
+}
+
+/// S3: Process status transitions invalidate both `LineKey' and the cached
+/// `mode-line-process' band (Comint `:%s'), and native fallback matches `process-status'.
+#[test]
+fn s3_process_status_transitions_invalidate_bar() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (setq delete-exited-processes nil)
+                     (switch-to-buffer (get-buffer-create \"comint-b\"))
+                     (setq-local mode-line-process (list (propertize \":%s\" 'help-echo \"Process status\")))
+                     (defvar s3-p (start-process \"s3\" (current-buffer) \"sh\" \"-c\" \"sleep 0.15\"))
+                     (set-process-sentinel s3-p #'ignore))");
+    let running = bar(&mut vm).text.utf8;
+    assert!(running.contains(":run"), "expected :run while live, got {running:?}");
+    eval(&mut vm, "(while (eq (process-status s3-p) 'run) (accept-process-output s3-p 0.05))");
+    let exited = bar(&mut vm).text.utf8;
+    assert!(exited.contains(":exit"), "expected :exit after process exits without force-mode-line-update, got {exited:?}");
+    // Native fallback (mode-line-process nil) also uses process-status semantics.
+    eval(&mut vm, "(setq-local mode-line-process nil)");
+    let fallback = bar(&mut vm).text.utf8;
+    assert!(fallback.contains(":exit"), "native fallback should show :exit, got {fallback:?}");
+    eval(&mut vm, "(delete-process s3-p)");
+    let gone = bar(&mut vm).text.utf8;
+    assert!(!gone.contains(":exit"), "deleted process should disappear from native fallback: {gone:?}");
+}
+
+/// S4: Flymake foreign diagnostics published into another open buffer (header)
+/// refresh that buffer's status bar on publish and clear.
+#[test]
+fn s4_flymake_foreign_diagnostics_refresh_header_buffer() {
+    let mut vm = romacs_lines();
+    let dir = std::env::temp_dir().join(format!("romacs-s4-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c_file, h_file) = (dir.join("a.c"), dir.join("a.h"));
+    std::fs::write(&c_file, "#include \"a.h\"\nint x;\n").unwrap();
+    std::fs::write(&h_file, "int bad;\n").unwrap();
+    eval(&mut vm, &format!("(progn (require 'flymake) (setq trusted-content :all)
+        (defvar s4-h (find-file-noselect {:?}))
+        (defvar s4-c (find-file-noselect {:?}))
+        (defvar s4-emit t)
+        (defun s4-backend (report &rest _)
+          (funcall report (when s4-emit (list (flymake-make-diagnostic s4-h 1 4 :error \"hdr err\")))))
+        (with-current-buffer s4-h (flymake-mode 1))
+        (switch-to-buffer s4-c)
+        (setq-local flymake-diagnostic-functions '(s4-backend))
+        (flymake-mode 1) (flymake-start))",
+        h_file.to_str().unwrap(), c_file.to_str().unwrap()));
+    eval(&mut vm, "(switch-to-buffer s4-h)");
+    let with_err = bar(&mut vm).text.utf8;
+    assert!(with_err.contains("1") && with_err.contains("a.h"), "header should show foreign error count: {with_err:?}");
+    eval(&mut vm, "(with-current-buffer s4-c (setq s4-emit nil) (flymake-start))");
+    let cleared = bar(&mut vm).text.utf8;
+    assert!(!cleared.contains("100") && cleared.matches('0').count() >= 3, "header should clear foreign error count: {cleared:?}");
+    eval(&mut vm, "(progn (with-current-buffer s4-c (flymake-mode -1) (kill-buffer)) (with-current-buffer s4-h (flymake-mode -1) (kill-buffer)))");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// S5: `jabber-mode-line-presence-update' requests a global mode-line update
+/// so `global-mode-string' refreshes when presence changes.
+#[test]
+fn s5_jabber_presence_update_invalidates_bar() {
+    let mut vm = romacs_lines();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    eval(&mut vm, &format!("(add-to-list 'load-path {:?})", root.join("lisp/packages/jabber").to_str().unwrap()));
+    eval(&mut vm, "(progn
+        (defvar jabber-connections '(conn))
+        (defvar jabber-disconnecting nil)
+        (defvar jabber-current-show \"\")
+        (defvar jabber-presence-strings '((\"\" . \"Online\") (\"away\" . \"Away\")))
+        (defvar jabber-activity-mode-string \"\")
+        (defvar jabber-modeline-mode t)
+        (require 'jabber-modeline)
+        (setq jabber-modeline-sections '(presence))
+        (setq global-mode-string (list jabber-modeline--eval-form))
+        (jabber-mode-line-presence-update))");
+    assert!(bar(&mut vm).text.utf8.contains("Online"));
+    eval(&mut vm, "(progn (setq jabber-current-show \"away\") (jabber-mode-line-presence-update))");
+    let after = bar(&mut vm).text.utf8;
+    assert!(after.contains("Away"), "presence change must invalidate global-mode cache: {after:?}");
+}
+
+/// S6: Plural `-hooks' trigger names wire as hooks, and `:local nil` segments
+/// invalidate globally when fired from a hidden buffer.
+#[test]
+fn s6_plural_hooks_and_global_segment_invalidation() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (defvar s6-hooks nil) (defvar s6-state \"init\")
+        (switch-to-buffer (get-buffer-create \"s6-vis\"))
+        (setopt romacs-status-bar-segments
+                (append romacs-status-bar-segments
+                        '((s6g :function (lambda () (concat \" G:\" s6-state)) :on (s6-hooks) :local nil)))))");
+    assert!(bar(&mut vm).text.utf8.contains("G:init"));
+    eval(&mut vm, "(with-current-buffer (get-buffer-create \" *s6-hidden*\") (setq s6-state \"done\") (run-hooks 's6-hooks))");
+    let after = bar(&mut vm).text.utf8;
+    assert!(after.contains("G:done"), "global segment fired in hidden buffer must refresh visible bar: {after:?}");
+}
+
+/// S7 & GC-safe click: non-ASCII/tab column uses owner's `tab-width' while
+/// minibuffer is active, `find-file-literally' (unibyte) shows modified pill,
+/// and clicking after compacting GC uses the live window buffer.
+#[test]
+fn s7_owner_width_rule_unibyte_modified_and_gc_safe_click() {
+    let mut vm = romacs_lines();
+    let dir = std::env::temp_dir().join(format!("romacs-s7-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lit = dir.join("lit.bin");
+    std::fs::write(&lit, "hello\n").unwrap();
+    // 1. Owner buffer tab-width 4 while minibuffer (tab-width 8) is current.
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"tw4\"))
+                     (setq-local tab-width 4) (insert \"\\tx\") (goto-char 2)
+                     (defvar s7-owner (selected-window))
+                     (setq romacs--minibuf-level 1 romacs--minibuf-selected-window s7-owner)
+                     (select-window (minibuffer-window)) (setq-local tab-width 8))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.contains("1:4 "), "expected owner tab-width 4 column, got {shown:?}");
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 0) (select-window s7-owner))");
+    // 2. find-file-literally (ByteBuffer) shows modified pill on edit.
+    eval(&mut vm, &format!("(switch-to-buffer (find-file-literally {:?}))", lit.to_str().unwrap()));
+    let clean_pill = bar(&mut vm).marks.segments.into_iter().find(|s| s.name == "buffer").and_then(|s| s.pill).unwrap();
+    eval(&mut vm, "(insert \"!\")");
+    let mod_pill = bar(&mut vm).marks.segments.into_iter().find(|s| s.name == "buffer").and_then(|s| s.pill).unwrap();
+    assert_ne!(clean_pill.foreground, mod_pill.foreground, "find-file-literally edit must mark buffer pill modified");
+    // 3. Click after compacting GC resolves live buffer safely.
+    eval(&mut vm, "(garbage-collect)");
+    let click = eval(&mut vm, "(let* ((t0 (romacs--status-bar-target 1)) (s (cadr t0)) (pos (string-search \"lit.bin\" s)))
+                                 (and (consp t0) (window-live-p (car t0)) pos (not (null (get-text-property pos 'local-map s)))))");
+    assert_eq!(click, "t");
+    eval(&mut vm, "(progn (set-buffer-modified-p nil) (kill-buffer))");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// R2-1: Ediff wrapping `romacs-mode-line-format' splices rendered pieces directly
+/// without reparsing `%` (so `NN%` is preserved) and keeps click properties
+/// (such as `which-func''s `local-map' and `help-echo').
+#[test]
+fn r2_1_ediff_marker_splices_without_reparse_and_keeps_clicks() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"ed-pct\"))
+        (dotimes (i 120) (insert (format \"line %d\\n\" i)))
+        (goto-char (point-min)) (forward-line 40) (set-window-start (selected-window) (point))
+        (defvar ed-wf-map (let ((m (make-sparse-keymap))) (define-key m [mode-line mouse-1] #'ignore) m))
+        (setq mode-line-misc-info (list (propertize \"[my-fn]\" 'face 'bold 'local-map ed-wf-map 'help-echo \"fn tip\")))
+        (setq-local mode-line-format (list \" A: \" romacs-mode-line-format)))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.starts_with(" A: "), "{shown:?}");
+    assert!(shown.contains('%') && shown.contains("[my-fn]"), "percent and which-func must survive splice: {shown:?}");
+    let click = eval(&mut vm, "(let* ((t0 (romacs--status-bar-target 1)) (s (cadr t0)) (pos (string-search \"[my-fn]\" s)))
+        (list (not (null (string-search \"%\" s))) (and pos (eq (get-text-property pos 'local-map s) ed-wf-map))
+              (and pos (equal (get-text-property pos 'help-echo s) \"fn tip\"))))");
+    assert_eq!(click, "(t t t)");
+    let fml = eval(&mut vm, "(let* ((noninteractive nil) (s (format-mode-line mode-line-format)) (pos (string-search \"[my-fn]\" s)))
+        (list (not (null (string-search \"%\" s))) (and pos (eq (get-text-property pos 'local-map s) ed-wf-map))))");
+    assert_eq!(fml, "(t t)");
+}
+
+/// R2-2: `window_line' captures the non-selected owner window's point BEFORE
+/// switching `frame.selected', uses it for the entire nested expansion, and
+/// restores the selected window's buffer point afterwards.
+#[test]
+fn r2_2_temporary_selection_preserves_owner_window_point() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (switch-to-buffer (get-buffer-create \"same-buf\"))
+        (dotimes (i 40) (insert (format \"row %d\\n\" i)))
+        (defvar r2-w1 (selected-window))
+        (defvar r2-w2 (split-window-right))
+        (set-window-buffer r2-w2 (current-buffer))
+        (goto-char (point-min)) (forward-line 24)
+        (set-window-point r2-w1 (point))
+        (select-window r2-w2) (goto-char (point-min))
+        (setq-local mode-line-format (list \"L%l:\" '(:eval (format \"P%d \" (line-number-at-pos))) romacs-mode-line-format))
+        ;; Minibuffer active with owner = r2-w1 (line 25) while buffer point is at r2-w2 (line 1).
+        (setq romacs--minibuf-level 1 romacs--minibuf-selected-window r2-w1)
+        (select-window (minibuffer-window)))");
+    let shown = bar(&mut vm).text.utf8;
+    assert!(shown.starts_with("L25:P25 "), "owner window point (line 25) must govern %l and :eval: {shown:?}");
+    assert!(shown.contains("25:0 "), "nested native bar must also see line 25: {shown:?}");
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 0) (select-window r2-w2))");
+    assert_eq!(eval(&mut vm, "(line-number-at-pos)"), "1", "selected window's buffer point must be restored");
+}
+
+/// R2-3: Disabling `flymake-mode' in a C buffer clears foreign diagnostics in an
+/// open header via `flymake--clear-foreign-diags' and updates the exact count to 0.
+#[test]
+fn r2_3_flymake_teardown_clears_foreign_header_count() {
+    let mut vm = romacs_lines();
+    let dir = std::env::temp_dir().join(format!("romacs-r2-3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c_file, h_file) = (dir.join("m.c"), dir.join("m.h"));
+    std::fs::write(&c_file, "#include \"m.h\"\nint x;\n").unwrap();
+    std::fs::write(&h_file, "int err_here;\n").unwrap();
+    eval(&mut vm, &format!("(progn (require 'flymake) (setq trusted-content :all)
+        (defvar r23-h (find-file-noselect {:?}))
+        (defvar r23-c (find-file-noselect {:?}))
+        (defun r23-backend (report &rest _)
+          (funcall report (list (flymake-make-diagnostic r23-h 1 4 :error \"hdr\"))))
+        (with-current-buffer r23-h (flymake-mode 1))
+        (switch-to-buffer r23-c)
+        (setq-local flymake-diagnostic-functions '(r23-backend))
+        (flymake-mode 1) (flymake-start))",
+        h_file.to_str().unwrap(), c_file.to_str().unwrap()));
+    eval(&mut vm, "(switch-to-buffer r23-h)");
+    let diag_text = |vm: &mut Vm| {
+        let shown = bar(vm);
+        let seg = shown.marks.segments.iter().find(|s| s.name == "diagnostics").expect("diagnostics segment");
+        shown.text.utf8[seg.bytes.clone()].chars().filter(|c| c.is_ascii_digit()).collect::<String>()
+    };
+    assert_eq!(diag_text(&mut vm), "100", "header must show 1 error, 0 warnings, 0 notes");
+    eval(&mut vm, "(with-current-buffer r23-c (flymake-mode -1))");
+    assert_eq!(diag_text(&mut vm), "000", "disabling flymake in C buffer must clear foreign count in header to 000");
+    eval(&mut vm, "(progn (with-current-buffer r23-c (kill-buffer)) (with-current-buffer r23-h (flymake-mode -1) (kill-buffer)))");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// R2-4: Global write to a watched variable refreshes buffer-local `:function'
+/// segments in every buffer that has one, and refreshes `:local nil' once.
+#[test]
+fn r2_4_global_variable_trigger_refreshes_all_locals_and_global_once() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (defvar r24-v \"A\") (defvar r24-gcalls 0)
+        (defvar r24-b1 (get-buffer-create \"r24-1\"))
+        (defvar r24-b2 (get-buffer-create \"r24-2\"))
+        (setopt romacs-status-bar-segments
+                (append romacs-status-bar-segments
+                        '((r24l :function (lambda () (concat \" L:\" (buffer-name) \"=\" r24-v)) :on (r24-v) :local t)
+                          (r24g :function (lambda () (setq r24-gcalls (1+ r24-gcalls)) (concat \" G:\" r24-v)) :on (r24-v) :local nil)))))");
+    eval(&mut vm, "(switch-to-buffer r24-b1)");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-1=A"));
+    eval(&mut vm, "(switch-to-buffer r24-b2)");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-2=A"));
+    let g0: i64 = eval(&mut vm, "r24-gcalls").parse().unwrap();
+    eval(&mut vm, "(setq-default r24-v \"B\")");
+    assert_eq!(eval(&mut vm, "r24-gcalls").parse::<i64>().unwrap(), g0 + 1, "global segment must refresh exactly once");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-2=B") && bar(&mut vm).text.utf8.contains("G:B"));
+    eval(&mut vm, "(switch-to-buffer r24-b1)");
+    assert!(bar(&mut vm).text.utf8.contains("L:r24-1=B"), "other buffer's local segment must also refresh on global write");
+}
+
+/// R2-5: `ielm-change-working-buffer' (`C-c C-b`) calls `force-mode-line-update'
+/// so IELM's cached `mode-line-process' immediately reflects the new working buffer.
+#[test]
+fn r2_5_ielm_change_working_buffer_updates_status_bar() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (require 'ielm)
+        (defvar r25-b1 (get-buffer-create \"ielm-w1\"))
+        (defvar r25-b2 (get-buffer-create \"ielm-w2\"))
+        (switch-to-buffer (get-buffer-create \"*ielm-test*\"))
+        (setq-local ielm-working-buffer r25-b1)
+        (setq-local mode-line-process '(\":%s on \" (:eval (buffer-name ielm-working-buffer)))))");
+    assert!(bar(&mut vm).text.utf8.contains("on ielm-w1"));
+    eval(&mut vm, "(ielm-change-working-buffer r25-b2)");
+    let after = bar(&mut vm).text.utf8;
+    assert!(after.contains("on ielm-w2"), "ielm-change-working-buffer must invalidate cached mode-line-process: {after:?}");
 }

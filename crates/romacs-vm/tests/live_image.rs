@@ -60,7 +60,10 @@ fn session(marks: &Path) -> Vm {
                    (puthash \"key\" live-list live-table)
                    (fset 'live-function (let ((n 41)) (lambda () (setq n (1+ n)))))
                    (dotimes (i 2000) (list i i))
-                   (set-buffer (get-buffer-create \"live\")) (insert \"some text in a buffer\") t)");
+                   (set-buffer (get-buffer-create \"live\")) (insert \"some text in a buffer\")
+                   (put-text-property 1 5 'face (list 'bold 'live))
+                   (setq live-str-key (make-symbol \"live-str-k\")
+                         live-str (propertize \"prop-str\" 'face (cons 'str 'live) live-str-key '(7 8))) t)");
     vm.collect_garbage_until_key();
     eval(&mut vm, "(dotimes (i 500) (setq live-garbage (list i)))");
     vm
@@ -124,7 +127,11 @@ fn adopt(image: &Json) {
                                (list (process-list) (process-status live-sleeper) kill-emacs-hook
                                      (with-current-buffer \"live\" buffer-auto-save-file-name)))");
     let held = eval(&mut vm, "(list live-list (gethash \"key\" live-table) live-vector (funcall 'live-function)
-                              (with-current-buffer \"live\" (buffer-string)) (romacs--written-p 'live-list))");
+                              (with-current-buffer \"live\" (buffer-substring-no-properties (point-min) (point-max)))
+                              (with-current-buffer \"live\" (get-text-property 2 'face))
+                              (get-text-property 0 'face live-str)
+                              (get-text-property 0 live-str-key live-str)
+                              (romacs--written-p 'live-list))");
     // And it runs: what it makes now is its own.
     let fresh = eval(&mut vm, "(progn (setq live-new (make-list 3 'y)) (garbage-collect) (list live-new (funcall 'live-function)))");
     println!("LIVE-IMAGE {}", json!({"counts": counts, "held": held, "fresh": fresh, "ended": ended}));
@@ -185,7 +192,7 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     let outcome = text.lines().find_map(|l| l.split_once("LIVE-IMAGE ").map(|(_, outcome)| outcome)).unwrap_or_else(|| panic!("no outcome: {text}{}", String::from_utf8_lossy(&output.stderr)));
     let adopted: Json = serde_json::from_str(outcome).unwrap();
     assert_eq!(adopted["counts"], json!(before), "the image holds every kind as the VM did");
-    assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" t)");
+    assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" (bold live) (str . live) (7 8) t)");
     assert_eq!(adopted["fresh"], "((y y y) 43)");
     assert_eq!(adopted["ended"], "(nil signal nil nil)", "no process, exit hook or auto-save file of the session's in its worker");
     assert!(!dir.join("sentinel").exists() && !dir.join("exit").exists(), "no sentinel or exit hook ran");

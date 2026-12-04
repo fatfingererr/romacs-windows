@@ -1,8 +1,7 @@
 //! The function a command error names (`command-error-function's SIGNAL,
 //! the "scroll-up-command: " of "scroll-up-command: End of buffer")
-//! against pinned GNU, in batch command loops: a Lisp half of a C
-//! primitive (lisp/vm/window-scroll.el) is C in GNU, so the error names
-//! the primitive's caller, not the half.
+//! against pinned GNU, in batch command loops: a C primitive's error names
+//! the primitive's caller, not an internal helper.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

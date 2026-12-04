@@ -254,14 +254,14 @@ impl Leaf<'_> {
             }
             if let Some(data::Object::String(s) | data::Object::RawString(s)) = vm.object_if(value)
                 && !s.properties.is_empty() {
-                let range = coordinates::ByteOffset(range.start)..coordinates::ByteOffset(range.end);
-                output.properties.copy_into(coordinates::ByteOffset(assembled.len()), &s.properties.slice(range));
+                output.properties.append_at(assembled.len(), &s.properties.slice(range.clone()));
             }
             assembled.extend_from_slice(bytes);
         }
         let properties = output.properties;
         let mut output = data::LispString::from_bytes(assembled, multibyte);
-        output.properties = properties;
+        let len = output.bytes().len();
+        output.properties = properties.into_for_len(len);
         let object = self.vm.string_object(output);
         Ok(self.vm.allocate_object(object))
     }

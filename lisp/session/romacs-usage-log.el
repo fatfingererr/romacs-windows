@@ -19,10 +19,6 @@
 ;;       M the current buffer's major mode; "user":true besides when it is
 ;;       the user's own (`romacs-usage-log-user-error-p': a C-g, the
 ;;       buffer's end, a refusing command);
-;;   {"kind":"refusal","class":MESSAGE,"mode":M,"n":N}
-;;       how often a displayed window's layout question in major mode M
-;;       was answered by approximation where the host's measurement refused
-;;       (MESSAGE, `romacs--layout-refusals'), written with the counts;
 ;;   {"kind":"session","event":"start"|"init-done"|"kill","seconds":S}
 ;;       S seconds after `before-init-time';
 ;;   {"kind":"slow","command":C,"mode":M,"n":N,"ms":TOTAL,"redisplay_ms":R,"max":MAX}
@@ -393,11 +389,6 @@ or repeated, or there is no display."
                           table))
                romacs-usage-log--counts)
       (clrhash romacs-usage-log--counts)
-      (when (fboundp 'romacs--layout-refusals)
-        (dolist (refusal (romacs--layout-refusals))
-          (push (json-serialize (list :kind "refusal" :class (romacs-usage-log--scrub (nth 0 refusal))
-                                      :mode (nth 1 refusal) :n (nth 2 refusal)))
-                counts)))
       (maphash (lambda (key slot)
                  (let ((space (string-search " " key)))
                    (push (json-serialize (list :kind "slow" :command (substring key 0 space)

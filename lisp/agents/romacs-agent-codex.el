@@ -1002,9 +1002,9 @@ thread: its rollout, wherever its day put it."
   :decode-context #'romacs-agent--codex-decode-context
   :index-skip #'romacs-agent--codex-index-skip
   :native-id-p #'romacs-agent--uuid-p
-  :history '(:files romacs-agent-codex-history--files :find romacs-agent-codex-history--find
+  :history '(:find romacs-agent-codex-history--find
              :keep romacs-agent-codex-history--keep
-             :describe romacs-agent-codex-history--describe :events romacs-agent-codex-history--events))
+             :events romacs-agent-codex-history--events))
 
 (provide 'romacs-agent-codex)
 ;;; romacs-agent-codex.el ends here

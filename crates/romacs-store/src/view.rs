@@ -65,6 +65,10 @@ impl<V: Value> Buffer<V> {
                 edit: OverlayEdit::Make { range, .. } | OverlayEdit::Move { range },
                 ..
             } => meets(range),
+            Op::Overlay {
+                edit: OverlayEdit::ClearOwner(_),
+                ..
+            } => true,
             Op::Overlay { id, .. } => self.overlays().range(*id).is_none_or(|o| meets(&o)),
             _ => false,
         }
@@ -77,8 +81,9 @@ fn forward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
         Change::Ins { at, len, .. } if at <= r.start => Some(r.start + len..r.end + len),
         Change::Del { at, len } if at < r.end && at + len > r.start => None,
         Change::Del { at, len } if at + len <= r.start => Some(r.start - len..r.end - len),
+        Change::Overwrite { at, len } if at < r.end && at + len > r.start => None,
         Change::Recode => None,
-        Change::Ins { .. } | Change::Del { .. } => Some(r),
+        Change::Ins { .. } | Change::Del { .. } | Change::Overwrite { .. } => Some(r),
     }
 }
 
@@ -88,8 +93,9 @@ fn backward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
         Change::Ins { at, len, .. } if at + len <= r.start => Some(r.start - len..r.end - len),
         Change::Del { at, .. } if at >= r.start && at <= r.end => None,
         Change::Del { at, len } if at < r.start => Some(r.start + len..r.end + len),
+        Change::Overwrite { at, len } if at < r.end && at + len > r.start => None,
         Change::Recode => None,
-        Change::Ins { .. } | Change::Del { .. } => Some(r),
+        Change::Ins { .. } | Change::Del { .. } | Change::Overwrite { .. } => Some(r),
     }
 }
 
@@ -139,6 +145,36 @@ impl<V: Value> Shown<'_, V> {
             .filter_map(|(r, set)| set.display().map(|d| (r, d)))
     }
 
+    /// Overlays of this owner meeting RANGE that carry a lowered `face`,
+    /// ordered by start then creation.
+    #[must_use]
+    pub fn overlay_faces(&self, range: Range<usize>) -> Vec<(Range<usize>, FaceKey)> {
+        let z = self.text.text().len_bytes();
+        let mut hits = Vec::new();
+        self.text.overlays().visit_range_typed(self.owner, range, z, &mut |_, r, ov| {
+            if let Some(face) = ov.face {
+                hits.push((r.start, ov.inserted, r, face));
+            }
+        });
+        hits.sort_unstable_by_key(|&(start, inserted, ..)| (start, inserted));
+        hits.into_iter().map(|(.., r, face)| (r, face)).collect()
+    }
+
+    /// Overlays of this owner meeting RANGE that carry a lowered `display`,
+    /// ordered by start then creation.
+    #[must_use]
+    pub fn overlay_displays(&self, range: Range<usize>) -> Vec<(Range<usize>, DisplayKey)> {
+        let z = self.text.text().len_bytes();
+        let mut hits = Vec::new();
+        self.text.overlays().visit_range_typed(self.owner, range, z, &mut |_, r, ov| {
+            if let Some(display) = ov.display {
+                hits.push((r.start, ov.inserted, r, display));
+            }
+        });
+        hits.sort_unstable_by_key(|&(start, inserted, ..)| (start, inserted));
+        hits.into_iter().map(|(.., r, display)| (r, display)).collect()
+    }
+
     /// The invisible spans of RANGE under SPEC, text properties and overlays merged.
     #[must_use]
     pub fn invisible_spans(
@@ -173,7 +209,8 @@ impl<V: Value> Shown<'_, V> {
         while start > 0 && self.text.hidden_at(self.owner, start - 1, spec) == Some(ellipsis) {
             start = self
                 .text
-                .previous_prop_change(start, 0)
+                .props()
+                .previous_change(start, 0)
                 .max(self.text.overlays().previous_change(self.owner, start, 0));
         }
         let len = self.text.text().len_bytes();
@@ -181,7 +218,8 @@ impl<V: Value> Shown<'_, V> {
         while end < len && self.text.hidden_at(self.owner, end, spec) == Some(ellipsis) {
             end = self
                 .text
-                .next_prop_change(end, len)
+                .props()
+                .next_change(end, len)
                 .min(self.text.overlays().next_change(self.owner, end, len));
         }
         Some((start..end, ellipsis))

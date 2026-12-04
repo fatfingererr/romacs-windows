@@ -132,9 +132,9 @@ impl Leaf<'_> {
     pub(crate) fn takes_prepared(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.takes_prepared()
     }
-    pub(crate) fn insert_prepared(&mut self, text: &[u8], layers: Vec<(crate::properties::Key, crate::properties::Runs)>, before: bool)
+    pub(crate) fn insert_prepared(&mut self, text: &[u8], runs: Vec<(usize, Vec<(crate::properties::Key, Value)>)>, before: bool)
         -> std::result::Result<i64, Fault> {
-        self.vm.insert_prepared(text, layers, before)
+        self.vm.insert_prepared(text, runs, before)
     }
     pub(crate) fn delete_change(&mut self, from: i64, to: i64, extract: bool) -> std::result::Result<Value, Fault> {
         self.vm.delete_change(from, to, extract)

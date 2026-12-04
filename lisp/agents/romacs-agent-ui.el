@@ -54,7 +54,7 @@
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-tools" (session &optional why))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
 (declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
-(declare-function romacs-agent-store-unloaded "romacs-agent-store" (&optional parent))
+(declare-function romacs-agent-index-unloaded-sessions "romacs-agent-index" (&optional parent))
 
 ;;; Faces
 
@@ -229,23 +229,6 @@ The agent board and chat headers follow.")
   "Make SESSION's rows again at the end of this batch of events."
   (puthash session t romacs-agent-ui--children-changed)
   (romacs-agent-ui--batch))
-
-(defun romacs-agent-ui--store-filled ()
-  "Refresh retained worker snapshots that may depend on a repaired row."
-  (maphash
-   (lambda (_ session)
-     (when (seq-some (lambda (row)
-                       (when-let* (((memq (plist-get row :key) romacs-agent-ui--live-keys))
-                                   (child (plist-get row :session)))
-                         (not (eq child (gethash (romacs-agent-id child) romacs-agent--sessions)))))
-                     (romacs-agent-children-rows session))
-       (romacs-agent-ui--children-changed session)))
-   romacs-agent--sessions)
-  (dolist (id (hash-table-keys romacs-agent-ui--unloaded-waiting))
-    (when-let* ((parent (romacs-agent-get id t)))
-      (romacs-agent-ui--children-changed parent))))
-
-(add-hook 'romacs-agent-store-filled-hook #'romacs-agent-ui--store-filled)
 
 (defun romacs-agent-ui--children-flush ()
   (setq romacs-agent-ui--children-timer nil)
@@ -507,7 +490,7 @@ turn of its session starts, a completion never (its session's turn tells it)."
   (let ((rows (append (mapcar #'romacs-agent-ui--child-row
                               (append (romacs-agent-children session)
                                       (when-let* ((id (romacs-agent-id session)))
-                                        (romacs-agent-store-unloaded id))))
+                                        (romacs-agent-index-unloaded-sessions id))))
                       (and (romacs-agent-subagents session)
                            (mapcar (lambda (row) (append (list :key (romacs-agent-ui--row-key row)) row))
                                    (cl-remove-if (lambda (row) (plist-get row :hidden))

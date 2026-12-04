@@ -54,7 +54,7 @@
                                                 :dir (expand-file-name id (romacs-agent--state-root)))))))
       (make-directory (romacs-agent-dir session))
       (if (eq name 'stored)
-          (should (romacs-agent-store--put session nil))
+          (romacs-agent-test-write-row session)
         (puthash id session romacs-agent--sessions)
         (romacs-agent--index session))
       (when-let* ((request (car (romacs-agent-asks session))))
