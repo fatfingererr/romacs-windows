@@ -218,7 +218,7 @@ impl TextBody {
         if key == crate::properties::Key::SYNTAX_TABLE {
             self.note_syntax_runs(range.clone(), |had| had != Some(&value));
         }
-        self.store.put_prop(range, store_key(key), &value, &Typed::None)
+        self.store.put_props(range, &[(store_key(key), value, Typed::None)])
     }
     /// Put multiple `(key, value)` pairs over RANGE in one pass.
     pub(crate) fn prop_put_many(

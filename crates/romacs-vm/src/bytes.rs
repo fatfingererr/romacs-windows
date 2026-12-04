@@ -256,7 +256,7 @@ impl ByteBuffer {
         }
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        self.store.put_prop(range, crate::store_val::store_key(key), &val, &romacs_store::Typed::None);
+        self.store.put_props(range, &[(crate::store_val::store_key(key), val, romacs_store::Typed::None)]);
     }
     /// Put multiple `(key, value)` pairs over RANGE.
     pub(crate) fn prop_put_many(

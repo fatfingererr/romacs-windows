@@ -1718,7 +1718,7 @@ mod tests {
         b.point = ByteOffset(1);
         let x_key = crate::store_val::store_key(vm.intern_property_key("x"));
         let leaf_sv = vm.intern_store_val(leaf);
-        b.store_mut().put_prop(1..2, x_key, &leaf_sv, &romacs_store::Typed::None);
+        b.store_mut().put_props(1..2, &[(x_key, leaf_sv, romacs_store::Typed::None)]);
         drop(leaf_sv);
         let buffer = vm.allocate_object(Object::ByteBuffer(Box::new(b)));
         vm.set_buffer_cell(buffer);
