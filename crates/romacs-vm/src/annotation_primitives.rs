@@ -1396,6 +1396,9 @@ impl Vm {
             return Ok(if (value == Value::NIL) != equal { Value::NIL } else { Value::integer(from).map_err(Fault::Error)? });
         }
         if let Some(bytes) = self.property_run_bytes(object, from, to) {
+            if let Some(found) = self.store_text_property_scan(object, bytes.clone(), property, value, equal)? {
+                return Ok(found);
+            }
             let found = self.property_value_runs(object, property, bytes, |run, here| ((here == value) == equal).then_some(run.start))?;
             if let RunWalk::Walked(found) = found {
                 let Some(byte) = found else { return Ok(Value::NIL) };
@@ -1412,14 +1415,137 @@ impl Vm {
     }
 
     /// The bytes of OBJECT's characters FROM to TO, validated positions of
-    /// a string or a multibyte buffer; None for another object.
+    /// a string or buffer; None for another object.
     fn property_run_bytes(&self, object: Value, from: i64, to: i64) -> Option<std::ops::Range<ByteOffset>> {
         let byte = |at: i64| match self.object_if(object)? {
             Object::String(s) | Object::RawString(s) => s.byte_offset(CharOffset(usize::try_from(at).ok()?)).map(ByteOffset),
             Object::Buffer(b) => b.byte_of_char(CharOffset(usize::try_from(at - 1).ok()?)).ok(),
+            Object::ByteBuffer(_) => Some(ByteOffset(usize::try_from(at - 1).ok()?)),
             _ => None,
         };
         Some(byte(from)?..byte(to)?)
+    }
+
+    fn store_of(&self, object: Value) -> Option<&crate::text::StoreBuf> {
+        match self.object_if(object) {
+            Some(Object::Buffer(b)) => Some(b.store()),
+            Some(Object::ByteBuffer(b)) => Some(b.store()),
+            _ => None,
+        }
+    }
+
+    /// When PROP's textget in STORE depends only on PROP itself (no `category`
+    /// in STORE, no active alias of PROP in STORE, and no non-nil default),
+    /// return its store key for O(1)/O(log n) monoid queries.
+    fn direct_store_prop_key(
+        &self,
+        store: &crate::text::StoreBuf,
+        prop: Value,
+    ) -> std::result::Result<Option<romacs_store::props::Key>, crate::prim::Fault> {
+        use crate::prim::Fault;
+        let Some(name) = crate::properties::Key::of(prop) else {
+            return Ok(None);
+        };
+        if store.has_prop_key(crate::store_val::store_key(crate::properties::Key::CATEGORY)) {
+            return Ok(None);
+        }
+        let (alist, defaults) = self.textget_variables();
+        if defaults != Value::NIL
+            && self.annotation_plist(defaults, prop).map_err(Fault::Error)?.is_some_and(|v| v != Value::NIL)
+        {
+            return Ok(None);
+        }
+        if alist != Value::NIL {
+            let mut tail = self.annotation_alias_tail(alist, prop).map_err(Fault::Error)?;
+            for _ in 0..self.annotation_list_length(tail).map_err(Fault::Error)? {
+                let (alias, rest) = self.cons_pair(tail).map_err(Fault::Error)?;
+                if crate::properties::Key::of(alias)
+                    .is_none_or(|k| store.has_prop_key(crate::store_val::store_key(k)))
+                {
+                    return Ok(None);
+                }
+                tail = rest;
+            }
+        }
+        Ok(Some(crate::store_val::store_key(name)))
+    }
+
+    fn store_text_property_scan(
+        &self,
+        object: Value,
+        bytes: std::ops::Range<ByteOffset>,
+        property: Value,
+        value: Value,
+        equal: bool,
+    ) -> std::result::Result<Option<Value>, crate::prim::Fault> {
+        use crate::prim::Fault;
+        let Some(store) = self.store_of(object) else { return Ok(None) };
+        let Some(sk) = self.direct_store_prop_key(store, property)? else { return Ok(None) };
+        let pool = &self.store_pool;
+        let hit = store.first_prop_unlike_by(bytes.start.0..bytes.end.0, sk, |p| {
+            (p.map_or(Value::NIL, |x| pool.resolve(&x.value)) == value) != equal
+        });
+        match hit {
+            Some(byte) => Ok(Some(Value::integer(self.property_query_scalar(object, ByteOffset(byte))?).map_err(Fault::Error)?)),
+            None => Ok(Some(Value::NIL)),
+        }
+    }
+
+    fn store_next_single_change(
+        &self,
+        store: &crate::text::StoreBuf,
+        bytes: std::ops::Range<ByteOffset>,
+        sk: romacs_store::props::Key,
+    ) -> Option<usize> {
+        let bit = romacs_store::props::key_bit(sk);
+        if (store.props().summary_mask() & bit) == 0
+            || (store.props().summary_changed_mask() & bit) == 0
+        {
+            return None;
+        }
+        let mut iter = store.props().iter(bytes.start.0..bytes.end.0);
+        let (r0, s0) = iter.next()?;
+        if r0.end >= bytes.end.0 {
+            return None;
+        }
+        let pool = &self.store_pool;
+        let want = s0.get(sk).map_or(Value::NIL, |p| pool.resolve(&p.value));
+        let (r1, s1) = iter.next()?;
+        if s1.get(sk).map_or(Value::NIL, |p| pool.resolve(&p.value)) != want {
+            return Some(r1.start);
+        }
+        if r1.end >= bytes.end.0 {
+            return None;
+        }
+        store.first_prop_unlike_by(r1.end..bytes.end.0, sk, |p| {
+            p.map_or(Value::NIL, |x| pool.resolve(&x.value)) == want
+        })
+    }
+
+    fn store_previous_single_change(
+        &self,
+        store: &crate::text::StoreBuf,
+        bytes: std::ops::Range<ByteOffset>,
+        sk: romacs_store::props::Key,
+    ) -> Option<usize> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let bit = romacs_store::props::key_bit(sk);
+        if (store.props().summary_mask() & bit) == 0
+            || (store.props().summary_changed_mask() & bit) == 0
+        {
+            return None;
+        }
+        let (s0, r0) = store.props_ref_at(bytes.end.0 - 1)?;
+        if r0.start <= bytes.start.0 {
+            return None;
+        }
+        let pool = &self.store_pool;
+        let want = s0.get(sk).map_or(Value::NIL, |p| pool.resolve(&p.value));
+        store.last_prop_unlike_by(bytes.start.0..r0.start, sk, |p| {
+            p.map_or(Value::NIL, |x| pool.resolve(&x.value)) == want
+        })
     }
 
     /// OBJECT's text in BYTES as stretches over which textget of PROP is
@@ -1840,6 +1966,14 @@ impl Vm {
         // LIMIT: the first whose value is not POSITION's starts the change.
         let stop = limit.map_or(end, |l| l.clamp(pos, end));
         if let Some(run_bytes) = self.property_run_bytes(object, pos, stop) {
+            if let Some(store) = self.store_of(object)
+                && let Some(sk) = self.direct_store_prop_key(store, prop)?
+            {
+                let Some(byte) = self.store_next_single_change(store, run_bytes, sk) else {
+                    return none();
+                };
+                return Value::integer(self.property_query_scalar(object, ByteOffset(byte))?).map_err(Fault::Error);
+            }
             let mut here = None;
             let found = self.property_value_runs(object, prop, run_bytes, |run, value| {
                 (*here.get_or_insert(value) != value).then_some(run.start)
@@ -1876,6 +2010,21 @@ impl Vm {
         let (low, start) = self.property_text_start(object)?;
         let lower = limit.unwrap_or(start);
         if pos <= start { return none(); }
+        if let Some(prop) = prop
+            && let Some(store) = self.store_of(object)
+            && let Some(sk) = self.direct_store_prop_key(store, prop)?
+        {
+            if limit.is_some_and(|l| l >= pos) {
+                return none();
+            }
+            let lower_pos = limit.map_or(start, |l| l.max(start));
+            if let Some(run_bytes) = self.property_run_bytes(object, lower_pos, pos) {
+                let Some(byte) = self.store_previous_single_change(store, run_bytes, sk) else {
+                    return none();
+                };
+                return Value::integer(self.property_query_scalar(object, ByteOffset(byte))?).map_err(Fault::Error);
+            }
+        }
         // The run holding the character before POSITION, walked back over
         // runs with the same value of PROP, one run at a time.
         let run = |vm: &Self, at: ByteOffset| -> std::result::Result<(ByteOffset, i64), Fault> {

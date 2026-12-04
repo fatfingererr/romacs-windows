@@ -982,7 +982,7 @@ impl Vm {
     }
     /// KEY's aliases in ALIST, `char-property-alias-alist`: the rest of its
     /// `assq` entry, found without copying anything of the others.
-    fn annotation_alias_tail(&self, alist: Value, key: Value) -> Result<Value> {
+    pub(super) fn annotation_alias_tail(&self, alist: Value, key: Value) -> Result<Value> {
         let mut tail = alist;
         for _ in 0..=self.list_limit() {
             if tail == Value::NIL {
@@ -1002,7 +1002,7 @@ impl Vm {
     }
     /// LIST's length, refused as `list_values` refuses a list that is
     /// improper or circular.
-    fn annotation_list_length(&self, list: Value) -> Result<usize> {
+    pub(super) fn annotation_list_length(&self, list: Value) -> Result<usize> {
         let (mut tail, mut length, limit) = (list, 0, self.list_limit());
         while tail != Value::NIL {
             tail = self.cons_pair(tail)?.1;

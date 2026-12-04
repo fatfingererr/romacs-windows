@@ -2128,13 +2128,31 @@ impl<'a> ObjectProps<'a> {
     fn first_unlike(&self, range: std::ops::Range<ByteOffset>, key: Key, value: Option<Value>) -> Option<ByteOffset> {
         match self {
             Self::Store(s, pool) => {
+                if range.is_empty() {
+                    return None;
+                }
                 let sk = crate::store_val::store_key(key);
+                let bytes = range.start.0..range.end.0;
                 let byte = match value {
-                    None => s.first_prop_unlike(range.start.0..range.end.0, sk, None),
-                    Some(v) => s
-                        .prop_runs(range.start.0..range.end.0)
-                        .find(|(_, set)| set.get(sk).map(|p| pool.resolve(&p.value)) != Some(v))
-                        .map(|(r, _)| r.start),
+                    None => s.first_prop_unlike(bytes, sk, None),
+                    Some(v) => {
+                        if !s.has_prop_key(sk) {
+                            return Some(range.start);
+                        }
+                        if let Some((set, run)) = s.props_ref_at(bytes.start) {
+                            if set.get(sk).map(|p| pool.resolve(&p.value)) != Some(v) {
+                                return Some(range.start);
+                            }
+                            if run.end >= bytes.end {
+                                return None;
+                            }
+                            s.first_prop_unlike_by(run.end..bytes.end, sk, |p| {
+                                p.map(|x| pool.resolve(&x.value)) == Some(v)
+                            })
+                        } else {
+                            None
+                        }
+                    }
                 };
                 byte.map(ByteOffset)
             }
@@ -2439,6 +2457,14 @@ impl Vm {
                 Object::ByteBuffer(b) => b.store_mut().reset_props(),
                 _ => unreachable!(),
             },
+            Change::Add(Pairs::One([(key, val)])) => {
+                let (uninterned, sv) = (self.is_uninterned_key(key), self.intern_store_val(val));
+                match self.objects.entry_mut(index) {
+                    Object::Buffer(b) => { b.prop_put(bytes, key, sv, uninterned); }
+                    Object::ByteBuffer(b) => b.prop_put(bytes, key, sv, uninterned),
+                    _ => unreachable!(),
+                }
+            }
             Change::Add(pairs) => {
                 let uninterned = pairs.iter().any(|&(k, _)| self.is_uninterned_key(k));
                 let sv: Vec<(Key, StoreVal)> = pairs.iter().map(|&(k, v)| (k, self.intern_store_val(v))).collect();
@@ -2453,18 +2479,7 @@ impl Vm {
                 Object::ByteBuffer(b) => b.prop_remove(bytes, &keys),
                 _ => unreachable!(),
             },
-            Change::Face { .. } => {
-                let sv_faces: Vec<_> = faces.into_iter().map(|(r, f)| (r.start.0..r.end.0, self.intern_store_val(f))).collect();
-                match self.objects.entry_mut(index) {
-                    Object::Buffer(b) => for (r, f) in sv_faces { b.prop_put(r, Key::FACE, f, false); },
-                    Object::ByteBuffer(b) => {
-                        b.had_intervals = true;
-                        let fk = store_key(Key::FACE);
-                        for (r, f) in sv_faces { b.store_mut().put_prop(r, fk, &f, &Typed::None); }
-                    }
-                    _ => unreachable!(),
-                }
-            }
+            Change::Face { .. } => self.install_buffer_faces(index, faces),
             Change::Set(pairs) => {
                 let uninterned = pairs.iter().any(|&(k, _)| self.is_uninterned_key(k));
                 let store_pairs: Vec<_> = pairs.iter().map(|&(k, v)| (store_key(k), self.intern_store_val(v), Typed::None)).collect();
@@ -2475,6 +2490,15 @@ impl Vm {
                     _ => unreachable!(),
                 }
             }
+        }
+    }
+
+    fn install_buffer_faces(&mut self, index: usize, faces: Vec<(std::ops::Range<ByteOffset>, Value)>) {
+        let sv_faces: Vec<_> = faces.into_iter().map(|(r, f)| (r.start.0..r.end.0, self.intern_store_val(f))).collect();
+        match self.objects.entry_mut(index) {
+            Object::Buffer(b) => for (r, f) in sv_faces { b.prop_put(r, Key::FACE, f, false); },
+            Object::ByteBuffer(b) => for (r, f) in sv_faces { b.prop_put(r, Key::FACE, f, false); },
+            _ => unreachable!(),
         }
     }
 

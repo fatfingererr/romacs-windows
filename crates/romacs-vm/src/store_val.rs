@@ -617,6 +617,37 @@ pub(crate) fn layers_to_store_runs(
     Runs::from_runs(out)
 }
 
+/// Merge inherited sticky pairs under any own properties on RANGE in STORE
+/// (GNU `merge_properties`: inherited wins where own lacks the key; own's
+/// remaining keys stay on top in own's order).
+pub(crate) fn merge_sticky_props(
+    store: &mut romacs_store::Buffer<StoreVal>,
+    range: Range<usize>,
+    inherited: &[(crate::properties::Key, StoreVal)],
+) {
+    let base_pairs: Vec<_> = inherited
+        .iter()
+        .map(|(k, v)| (store_key(*k), v.clone(), Typed::None))
+        .collect();
+    let base_set = PropSet::from_pairs(&base_pairs);
+    store.map_props_direct(range, |_, own| {
+        if own.is_empty() {
+            return base_set.clone();
+        }
+        let extra: Vec<_> = own
+            .props()
+            .iter()
+            .filter(|p| base_set.get(p.key).is_none())
+            .map(|p| (p.key, p.value.clone(), p.typed.clone()))
+            .collect();
+        if extra.is_empty() {
+            base_set.clone()
+        } else {
+            base_set.put_many(&extra)
+        }
+    });
+}
+
 impl Vm {
     /// Whether KEY is a collectible (uninterned or private-obarray) symbol.
     #[inline]

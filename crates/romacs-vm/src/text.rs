@@ -246,6 +246,9 @@ impl TextBody {
         if keys.contains(&crate::properties::Key::SYNTAX_TABLE) {
             self.note_syntax_runs(range.clone(), |had| had.is_some());
         }
+        if let [single] = keys {
+            return self.store.remove_props(range, &[store_key(*single)]);
+        }
         let store_keys: Vec<_> = keys.iter().map(|&k| store_key(k)).collect();
         self.store.remove_props(range, &store_keys)
     }
@@ -303,28 +306,11 @@ impl TextBody {
         }
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
         if inherited.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
             self.bump_syntax_gen();
             crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
         }
-        let base_pairs: Vec<_> = inherited.iter().map(|(k, v)| (store_key(*k), v.clone(), Typed::None)).collect();
-        let base_set = PropSet::from_pairs(&base_pairs);
-        self.store.map_props_direct(range, |_, own| {
-            if own.is_empty() {
-                return base_set.clone();
-            }
-            // GNU merge_properties: inherited wins where own lacks the key;
-            // own's keys not in inherited are consed on in own's order.
-            let extra: Vec<_> = own
-                .props()
-                .iter()
-                .filter(|p| base_set.get(p.key).is_none())
-                .map(|p| (p.key, p.value.clone(), p.typed.clone()))
-                .collect();
-            if extra.is_empty() { base_set.clone() } else { base_set.put_many(&extra) }
-        });
-        let _ = syn_k;
+        crate::store_val::merge_sticky_props(&mut self.store, range, inherited);
     }
     /// Apply category default pairs on RANGE without overriding own keys already present.
     pub(crate) fn prop_merge_defaults(

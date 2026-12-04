@@ -241,23 +241,22 @@ impl ByteBuffer {
         }
         self.had_intervals = true;
         self.has_uninterned_key |= uninterned;
-        let base_pairs: Vec<_> = inherited
-            .iter()
-            .map(|(k, v)| (crate::store_val::store_key(*k), v.clone(), romacs_store::Typed::None))
-            .collect();
-        let base_set = romacs_store::PropSet::from_pairs(&base_pairs);
-        self.store.map_props_direct(range, |_, own| {
-            if own.is_empty() {
-                return base_set.clone();
-            }
-            let extra: Vec<_> = own
-                .props()
-                .iter()
-                .filter(|p| base_set.get(p.key).is_none())
-                .map(|p| (p.key, p.value.clone(), p.typed.clone()))
-                .collect();
-            if extra.is_empty() { base_set.clone() } else { base_set.put_many(&extra) }
-        });
+        crate::store_val::merge_sticky_props(&mut self.store, range, inherited);
+    }
+    /// Put one `(key, value)` pair over RANGE without allocating a temporary `Vec`.
+    pub(crate) fn prop_put(
+        &mut self,
+        range: Range<usize>,
+        key: crate::properties::Key,
+        val: crate::store_val::StoreVal,
+        uninterned: bool,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        self.store.put_prop(range, crate::store_val::store_key(key), &val, &romacs_store::Typed::None);
     }
     /// Put multiple `(key, value)` pairs over RANGE.
     pub(crate) fn prop_put_many(
@@ -278,6 +277,10 @@ impl ByteBuffer {
     /// Remove KEYS over RANGE.
     pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[crate::properties::Key]) {
         if range.is_empty() || keys.is_empty() { return; }
+        if let [single] = keys {
+            self.store.remove_props(range, &[crate::store_val::store_key(*single)]);
+            return;
+        }
         let sk: Vec<_> = keys.iter().map(|&k| crate::store_val::store_key(k)).collect();
         self.store.remove_props(range, &sk);
     }
