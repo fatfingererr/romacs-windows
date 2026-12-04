@@ -10,7 +10,7 @@ the browser helper uses one that is already on the machine.
 |---|---|
 | `build-cef.sh` | Builds a minimal distribution with CEF's `automate-git.py` |
 | `package-cef.sh` | Packs a built tree into a deterministic `.tar.xz` and writes `SHA256SUMS` |
-| `fetch-widevine.sh` | Optional, run by the user: fetches the CDM from Google into `$XDG_DATA_HOME/romacs/cef/WidevineCdm` |
+| `fetch-widevine.sh` | Optional, run by the user: fetches the CDM from Google into `$XDG_DATA_HOME/romacs/widevine` |
 | `widevine.py` | The fetcher's update request, the parsing of Google's answer, and CRX3 unpacking |
 
 The tests are in `tools/tests/test_cef_packaging.py` and run offline:
@@ -24,6 +24,11 @@ or more is better). The build takes hours. Run Chromium's
 
     tools/cef/build-cef.sh --dry-run              # check the host, print the plan
     tools/cef/build-cef.sh --work-dir /big/disk/cef-build
+
+The work directory may not contain whitespace, because `automate-git.py` splits
+on it. Every run passes `--force-build`, so a retry, or a change to
+`ROMACS_CEF_GN_EXTRA`, regenerates the GN arguments and runs Ninja
+incrementally instead of being skipped.
 
 The pin is the CEF that `tools/install.sh` installs: branch `8127`, commit
 `8900448` (CEF 158.0.7, Chromium 158.0.8127.108). To move it, pass
@@ -63,9 +68,12 @@ complains about PGO, add `ROMACS_CEF_GN_EXTRA='chrome_pgo_phase=0'`.
       --name cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_romacs \
       WORK/code/chromium/src/cef/binary_distrib/cef_binary_*_linux64_minimal out/
 
-- **What it keeps.** Only `Release/`, `Resources/` and `LICENSE.txt` go into the
-  archive, under one top-level directory. A flat runtime such as
-  `/usr/lib/cef` is kept whole. Links are resolved and setuid bits are dropped.
+- **What it keeps.** It takes only an upstream binary distribution, and only its
+  `Release/`, `Resources/` and `LICENSE.txt` go into the archive, under one
+  top-level directory. A flat runtime such as `/usr/lib/cef`, or a tree without
+  `LICENSE.txt`, is refused. Links are resolved and setuid bits are dropped.
+- **No CDM, ever.** A tree holding a `WidevineCdm` directory or a
+  `libwidevinecdm` file is refused: Google's CDM is never redistributed.
 - **What it checks.** The script checks the archive with the same rule
   `tools/install.sh`'s `cef_dir_valid` uses. The tests also run install.sh's
   own `place_cef` on archives built this way.
@@ -113,31 +121,41 @@ in no process.
   `WidevineCdm/4.10.3112.0` plus the hint. It was not checked on the CDN builds.
 - **A CDM already on the machine.** On a profile with no usable hint, the helper
   writes one before CEF starts (`crates/romacs-browser/src/widevine.rs`).
-  - **Where it looks.** First the fetched CDM in
-    `$XDG_DATA_HOME/romacs/cef/WidevineCdm`, then Chrome's, Chromium's,
-    Brave's and Vivaldi's install directories.
+  - **Where it looks.** First the fetched CDM in `$XDG_DATA_HOME/romacs/widevine`,
+    then Chrome's, Chromium's, Brave's and Vivaldi's install directories.
+  - **What counts.** A `manifest.json` that is a JSON object naming a `version`
+    and the `x-cdm-module-versions`, `x-cdm-interface-versions` and
+    `x-cdm-host-versions` Chromium checks. A hint naming anything else is
+    replaced.
   - **Which one it takes.** The newest version wins.
   - **A flat copy** (the library beside its manifest) is linked into Chromium's
-    layout inside the profile.
+    layout inside the profile, as `WidevineCdm/romacs-linked-VERSION`.
+  - **Two helpers at once.** Each builds its files under a name of its own and
+    renames them into place, so two helpers starting on one profile cannot
+    collide.
   - **A usable hint** is never changed, so the updater's own download stays in
     charge.
 - **`fetch-widevine.sh`.** It asks Google's component update service
   (`update.googleapis.com/service/update2/json`, app
   `oimompecagnajdejgnnjijobebaeigek`) for the Linux x64 package, as Chromium
   and other Chromium-based browsers do.
-  - **The download.** It fetches the CRX3 over HTTPS from a Google host and
-    checks it against the SHA-256 the service names. The CRX signature itself is
-    not verified.
-  - **Install.** It unpacks the CDM in Chromium's layout and puts it in place
-    with a rename.
+  - **The download.** It takes only plain HTTPS URLs whose host is one of
+    Google's download hosts, matched whole. It fetches the CRX3 and checks it
+    against the SHA-256 the service names. The CRX signature itself is not
+    verified.
+  - **What it accepts.** The manifest must be the object described above, and the
+    library an x86-64 ELF shared object.
+  - **Install.** It unpacks the CDM in Chromium's layout, with the marker
+    `.romacs-widevine-managed`. It replaces only a directory that is empty or
+    holds that marker. The old CDM waits beside the new one until the new one
+    is renamed into place, and comes back if the run fails.
   - **Old sources.** The old `dl.google.com/widevine-cdm/*.zip` downloads are
     gone. A DRM vendor (Axinom) reports that CDMs older than the 2025-11 release
     were revoked in 2026-01.
 
-**`tools/install.sh` deletes the fetched CDM.** It replaces
-`$XDG_DATA_HOME/romacs/cef` whole when it installs or upgrades CEF, and
-`--uninstall` removes it. A CDM fetched there never stops a CEF install, but it
-is lost then. Run `fetch-widevine.sh` again afterwards.
+**The fetched CDM lives beside CEF, not inside it.** `tools/install.sh` replaces
+`$XDG_DATA_HOME/romacs/cef` whole when it installs or upgrades CEF, and removes
+it on `--uninstall`, so the CDM lives in `$XDG_DATA_HOME/romacs/widevine`.
 
 **What Widevine gives on Linux.** Linux has only software Widevine (L3), and no
 Verified Media Path. VMP signing and CDM host verification exist only on

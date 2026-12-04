@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# package-cef.sh -- pack a built CEF runtime into a release archive for
-# romacs-org/cef-builds, in the layout tools/install.sh unpacks.
+# package-cef.sh -- pack a built CEF binary distribution into a release
+# archive for romacs-org/cef-builds, in the layout tools/install.sh unpacks.
 #
 #   tools/cef/package-cef.sh [--name NAME] SRC OUT_DIR
 #
-# SRC is a CEF binary distribution (Release/ and Resources/, with
-# LICENSE.txt), whose Release/, Resources/ and LICENSE.txt alone are kept,
-# or a flat runtime (libcef.so beside icudtl.dat), kept whole. NAME, the
-# archive's one top-level directory, defaults to SRC's name. Writes
-# OUT_DIR/NAME.tar.xz and OUT_DIR/SHA256SUMS (every .tar.xz there), then
-# checks the archive's layout.
+# SRC is an upstream CEF binary distribution: Release/, Resources/ and
+# LICENSE.txt, which alone are kept. NAME, the archive's one top-level
+# directory, defaults to SRC's name. Writes OUT_DIR/NAME.tar.xz and
+# OUT_DIR/SHA256SUMS (every .tar.xz there), then checks the archive's
+# layout. A tree holding a Widevine CDM is refused: Google's CDM is never
+# redistributed.
 #
 # The archive is the same bytes for the same files: sorted names, owner 0,
 # modes normalised, every mtime $SOURCE_DATE_EPOCH (default 0), and
@@ -19,28 +19,15 @@ set -euo pipefail
 die() { printf 'package-cef: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n 's/^#   tools/tools/p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 
-# The layout of DIR: split, flat, or nothing when it holds no runtime.
-# The same test as tools/install.sh's cef_dir_valid.
-layout() {
-    if [ -f "$1/libcef.so" ] && [ -f "$1/icudtl.dat" ]; then
-        echo flat
-    elif [ -f "$1/Release/libcef.so" ] && [ -f "$1/Resources/icudtl.dat" ]; then
-        echo split
-    fi
-}
-
-# Copy the runtime of SRC, of layout KIND, to the new directory TREE,
-# links resolved and no setuid bit (chrome-sandbox is made setuid, if at
-# all, by whoever installs it as root).
+# Copy SRC's Release/, Resources/ and LICENSE.txt to the new directory
+# TREE, links resolved and no setuid bit (chrome-sandbox is made setuid,
+# if at all, by whoever installs it as root).
 copy_runtime() {
-    local src=$1 kind=$2 tree=$3
+    local src=$1 tree=$2 cdm
     mkdir -- "$tree"
-    if [ "$kind" = flat ]; then
-        cp -RL -- "$src/." "$tree/"
-    else
-        [ -f "$src/LICENSE.txt" ] || die "$src has no LICENSE.txt, which CEF's license asks to ship"
-        cp -RL -- "$src/Release" "$src/Resources" "$src/LICENSE.txt" "$tree/"
-    fi
+    cp -RL -- "$src/Release" "$src/Resources" "$src/LICENSE.txt" "$tree/"
+    cdm=$(find "$tree" \( -iname 'WidevineCdm' -o -iname '*widevinecdm*' \) -print -quit)
+    [ -z "$cdm" ] || die "$src holds a Widevine CDM (${cdm#"$tree/"}), which is never redistributed"
     chmod -R u+rwX,go+rX,go-w,-s "$tree"
 }
 
@@ -52,30 +39,22 @@ pack() {
         xz -T1 -6 -c >"$archive"
 }
 
-# Fail unless ARCHIVE unpacks to NAME/ alone, holding the runtime of
-# layout KIND, and a split one holds nothing beside Release/, Resources/
-# and LICENSE.txt.
+# Fail unless ARCHIVE unpacks to NAME/ alone, holding Release/libcef.so
+# and Resources/icudtl.dat, and nothing beside Release/, Resources/ and
+# LICENSE.txt: what tools/install.sh's cef_dir_valid accepts.
 verify() {
-    local archive=$1 name=$2 kind=$3 listing entry rel
+    local archive=$1 name=$2 listing entry
     listing=$(tar -tJf "$archive") || die "$archive does not unpack"
     while IFS= read -r entry; do
         case $entry in
-            "$name"|"$name/") continue ;;
-            "$name/"*) rel=${entry#"$name/"} ;;
-            *) die "$archive holds $entry, outside $name/" ;;
-        esac
-        [ "$kind" = flat ] && continue
-        case $rel in
-            Release|Release/*|Resources|Resources/*|LICENSE.txt) ;;
-            *) die "$archive holds $entry, beside Release/, Resources/ and LICENSE.txt" ;;
+            "$name"|"$name/") ;;
+            "$name/Release"|"$name/Release/"*|"$name/Resources"|"$name/Resources/"*|"$name/LICENSE.txt") ;;
+            *) die "$archive holds $entry, beside $name/Release/, Resources/ and LICENSE.txt" ;;
         esac
     done <<<"$listing"
-    local library=$name/libcef.so data=$name/icudtl.dat
-    if [ "$kind" = split ]; then
-        library=$name/Release/libcef.so data=$name/Resources/icudtl.dat
-    fi
-    if ! grep -qxF -e "$library" <<<"$listing" || ! grep -qxF -e "$data" <<<"$listing"; then
-        die "$archive lacks $library or $data"
+    if ! grep -qxF -e "$name/Release/libcef.so" <<<"$listing" ||
+            ! grep -qxF -e "$name/Resources/icudtl.dat" <<<"$listing"; then
+        die "$archive lacks Release/libcef.so or Resources/icudtl.dat"
     fi
 }
 
@@ -91,19 +70,21 @@ while (($#)); do
 done
 (($# == 2)) || usage
 src=${1%/}
-out=$2
-kind=$(layout "$src")
-[ -n "$kind" ] || die "$src holds no CEF runtime (libcef.so and icudtl.dat, flat or in Release/ and Resources/)"
+if [ ! -f "$src/Release/libcef.so" ] || [ ! -f "$src/Resources/icudtl.dat" ]; then
+    die "$src is no CEF binary distribution (Release/libcef.so and Resources/icudtl.dat)"
+fi
+[ -f "$src/LICENSE.txt" ] || die "$src has no LICENSE.txt, which CEF's license asks to ship"
 name=${name:-${src##*/}}
 case $name in ''|*/*|.|..) die "bad archive name: $name" ;; esac
 command -v xz >/dev/null || die "xz is required"
 
-mkdir -p -- "$out"
+mkdir -p -- "$2"
+out=$(cd -- "$2" && pwd)
 work=$(mktemp -d "$out/.package-cef.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-copy_runtime "$src" "$kind" "$work/$name"
+copy_runtime "$src" "$work/$name"
 pack "$work" "$name" "$work/$name.tar.xz"
-verify "$work/$name.tar.xz" "$name" "$kind"
+verify "$work/$name.tar.xz" "$name"
 mv -f -- "$work/$name.tar.xz" "$out/$name.tar.xz"
 (cd "$out" && sha256sum -- *.tar.xz >"$work/SHA256SUMS" && mv -f -- "$work/SHA256SUMS" SHA256SUMS)
-echo "$out/$name.tar.xz ($kind)"
+echo "$out/$name.tar.xz"

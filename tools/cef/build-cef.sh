@@ -16,9 +16,11 @@
 #
 # The defaults are the CEF tools/install.sh pins, CEF 158.0.7+g8900448,
 # Chromium 158.0.8127.108. ROMACS_CEF_GN_EXTRA adds GN arguments after
-# ours. The minimal distribution lands in
-# DIR/code/chromium/src/cef/binary_distrib/; tools/cef/package-cef.sh
-# packs it for release.
+# ours. Every run regenerates the GN arguments and runs Ninja
+# (--force-build), so a retry or changed arguments build incrementally
+# rather than being skipped. DIR may hold no whitespace. The minimal
+# distribution lands in DIR/code/chromium/src/cef/binary_distrib/;
+# tools/cef/package-cef.sh packs it for release.
 set -euo pipefail
 
 branch=8127
@@ -63,6 +65,8 @@ while (($#)); do
     shift
 done
 case $work in /*) ;; *) work=$PWD/$work ;; esac
+# automate-git.py splits its directories on whitespace.
+[[ $work != *[[:space:]]* ]] || die "--work-dir must hold no whitespace: $work"
 [[ $branch =~ ^[0-9]+$ ]] || die "--branch takes a number, not $branch"
 [[ $checkout =~ ^[0-9a-f]{7,40}$ ]] || die "--checkout takes a commit hash, not $checkout"
 read -r -a extra <<<"${ROMACS_CEF_GN_EXTRA:-}"
@@ -94,7 +98,7 @@ automate=(python3 "$work/automate-git.py"
           --download-dir="$work/code" --depot-tools-dir="$work/depot_tools"
           --branch="$branch" --checkout="$checkout"
           --x64-build --no-debug-build --minimal-distrib --no-distrib-docs
-          --with-pgo-profiles --build-target=cefsimple)
+          --with-pgo-profiles --build-target=cefsimple --force-build)
 [ -z "$clean" ] || automate+=(--force-clean)
 script_url=https://raw.githubusercontent.com/chromiumembedded/cef/$branch/tools/automate/automate-git.py
 

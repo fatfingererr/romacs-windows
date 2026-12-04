@@ -14,10 +14,11 @@ Linux x64 CDM, 2 on bad usage.
 """
 import io
 import json
-import os
 from pathlib import Path
+import re
 import struct
 import sys
+from urllib.parse import urlsplit
 import uuid
 import zipfile
 
@@ -26,7 +27,14 @@ LIBRARY = '_platform_specific/linux_x64/libwidevinecdm.so'
 # What is taken from the package; nothing else, so no member names a path
 # outside DIR.
 MEMBERS = ('manifest.json', 'LICENSE', 'LICENSE.txt', LIBRARY)
-HOSTS = ('.google.com', '.googleapis.com', '.gvt1.com')
+# The hosts Google serves component packages from; matched whole.
+HOSTS = frozenset({'dl.google.com', 'www.google.com', 'edgedl.me.gvt1.com', 'redirector.gvt1.com'})
+# The fields, besides `version', Chromium needs in a CDM's manifest
+# (components/cdm/common/cdm_manifest.cc).
+REQUIRED = ('x-cdm-module-versions', 'x-cdm-interface-versions', 'x-cdm-host-versions')
+PACKAGE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]*\.crx3?')
+DIGEST = re.compile(r'[0-9a-f]{64}')
+VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){0,3}')
 
 
 class Refused(Exception):
@@ -46,11 +54,18 @@ def request(prodversion):
 
 
 def trusted(url):
-    """True when URL is HTTPS on one of Google's download hosts."""
-    if not url.startswith('https://'):
+    """True when URL is a plain HTTPS URL on one of Google's download
+    hosts: no credentials, port, query, fragment or control characters."""
+    if not isinstance(url, str) or any(ord(char) < 0x21 or ord(char) == 0x7f for char in url):
         return False
-    host = url[len('https://'):].split('/', 1)[0]
-    return any(host.endswith(suffix) for suffix in HOSTS)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (parts.scheme == 'https' and parts.username is None and parts.password is None
+            and port is None and not parts.query and not parts.fragment
+            and parts.hostname in HOSTS and parts.netloc == parts.hostname)
 
 
 def parse(text):
@@ -65,11 +80,18 @@ def parse(text):
         raise Refused(f'the update service offers no CDM (status {check.get("status")!r})')
     manifest = check.get('manifest', {})
     package = (manifest.get('packages', {}).get('package') or [{}])[0]
-    digest, name, version = package.get('hash_sha256', ''), package.get('name', ''), manifest.get('version', '')
-    urls = [url['codebase'] + name for url in check.get('urls', {}).get('url', []) if trusted(url.get('codebase', ''))]
-    if len(digest) != 64 or not name or '/' in name or not version or not urls:
-        raise Refused('the update answer names no HTTPS package from Google with a SHA-256')
-    return version, urls[0], digest
+    digest, name, version = package.get('hash_sha256'), package.get('name'), manifest.get('version')
+    if not (isinstance(digest, str) and DIGEST.fullmatch(digest.lower())):
+        raise Refused('the update answer names no SHA-256 for the package')
+    if not (isinstance(name, str) and PACKAGE.fullmatch(name) and '..' not in name):
+        raise Refused(f'the update answer names a bad package file {name!r}')
+    if not (isinstance(version, str) and VERSION.fullmatch(version)):
+        raise Refused(f'the update answer names a bad version {version!r}')
+    codebases = [url.get('codebase') for url in check.get('urls', {}).get('url', []) if isinstance(url, dict)]
+    urls = [base + name for base in codebases if isinstance(base, str) and base.endswith('/') and trusted(base + name)]
+    if not urls:
+        raise Refused('the update answer names no HTTPS download from Google')
+    return version, urls[0], digest.lower()
 
 
 def archive(data):
@@ -85,6 +107,21 @@ def archive(data):
     return zipfile.ZipFile(io.BytesIO(body))
 
 
+def manifest_of(data):
+    """The manifest DATA, refused unless it is a JSON object with a
+    non-empty string version and the string fields Chromium needs."""
+    manifest = json.loads(data)
+    if not isinstance(manifest, dict):
+        raise Refused('the manifest is not a JSON object')
+    version = manifest.get('version')
+    if not isinstance(version, str) or not version:
+        raise Refused('the manifest names no version')
+    missing = [field for field in REQUIRED if not isinstance(manifest.get(field), str)]
+    if missing:
+        raise Refused(f'the manifest lacks {", ".join(missing)}')
+    return manifest
+
+
 def check_library(data):
     """Refuse DATA unless it is a 64-bit x86-64 ELF shared object."""
     if data[:4] != b'\x7fELF' or data[4] != 2 or struct.unpack_from('<HH', data, 16) != (3, 62):
@@ -97,7 +134,7 @@ def unpack(crx, dest, version=None):
     names = set(zipped.namelist())
     if 'manifest.json' not in names or LIBRARY not in names:
         raise Refused('the package lacks manifest.json or ' + LIBRARY)
-    manifest = json.loads(zipped.read('manifest.json'))
+    manifest = manifest_of(zipped.read('manifest.json'))
     if version and manifest.get('version') != version:
         raise Refused(f'the manifest says {manifest.get("version")!r}, the update service {version!r}')
     check_library(zipped.read(LIBRARY))
@@ -122,7 +159,7 @@ def main(argv):
         else:
             print(__doc__.strip(), file=sys.stderr)
             return 2
-    except (Refused, ValueError, KeyError, OSError, zipfile.BadZipFile) as error:
+    except (Refused, ValueError, KeyError, TypeError, AttributeError, OSError, zipfile.BadZipFile) as error:
         print(f'widevine: {error}', file=sys.stderr)
         return 1
     return 0

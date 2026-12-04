@@ -8,13 +8,16 @@
 #
 #   --dry-run       say what would be done; touch nothing, no network
 #   --dest DIR      where the CDM goes
-#                   (default $XDG_DATA_HOME/romacs/cef/WidevineCdm)
+#                   (default $XDG_DATA_HOME/romacs/widevine)
 #   --prodversion V the Chromium version the update check names
 #                   (default the CEF tools/install.sh pins)
 #   --crx FILE      install this CRX3 package instead of downloading one
 #
 # DIR then holds manifest.json, LICENSE and
-# _platform_specific/linux_x64/libwidevinecdm.so, replaced whole. The
+# _platform_specific/linux_x64/libwidevinecdm.so, replaced whole, and the
+# marker .romacs-widevine-managed. An existing DIR is replaced only when
+# it is empty or holds the marker; until the new one is in place the old
+# one waits beside it, and comes back if the run fails or is killed. The
 # package is checked against the SHA-256 the update service names over
 # HTTPS; its CRX signature is not checked. A CEF build with Widevine also
 # fetches the CDM into its profile by itself; this makes it there at once.
@@ -24,14 +27,34 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 update_url=https://update.googleapis.com/service/update2/json
 prodversion=158.0.8127.108
 case ${XDG_DATA_HOME:-} in
-    /*) dest=$XDG_DATA_HOME/romacs/cef/WidevineCdm ;;
-    *)  dest=$HOME/.local/share/romacs/cef/WidevineCdm ;;
+    /*) dest=$XDG_DATA_HOME/romacs/widevine ;;
+    *)  dest=$HOME/.local/share/romacs/widevine ;;
 esac
-dry_run='' crx='' work=''
+marker=.romacs-widevine-managed
+dry_run='' crx='' work='' staging=''
 
 die() { printf 'fetch-widevine: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '/^#   tools/,/^#   --crx/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 helper() { python3 -I "$here/widevine.py" "$@"; }
+
+# True when DIR may be replaced: absent, an empty directory, or ours.
+replaceable() {
+    [ ! -e "$1" ] && [ ! -L "$1" ] && return 0
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    [ -f "$1/$marker" ] || [ -z "$(ls -A -- "$1")" ]
+}
+
+# Put back the CDM moved aside if no new one took its place, then remove
+# the run's files; keep the staging directory when the old CDM is in it.
+cleanup() {
+    if [ -n "$staging" ] && [ -e "$staging/old" ] && [ ! -e "$dest" ]; then
+        mv -T -- "$staging/old" "$dest" || {
+            printf 'fetch-widevine: the previous CDM is in %s/old\n' "$staging" >&2
+            staging=''
+        }
+    fi
+    rm -rf -- ${work:+"$work"} ${staging:+"$staging"}
+}
 
 while (($#)); do
     case $1 in
@@ -44,8 +67,10 @@ while (($#)); do
     esac
     shift
 done
-case $dest in /*) ;; *) die "--dest must be absolute: $dest" ;; esac
+case $dest in /?*) ;; *) die "--dest must be an absolute directory: $dest" ;; esac
+while [[ $dest == */ ]]; do dest=${dest%/}; done
 [ "$(uname -m)" = x86_64 ] || die "Google publishes this CDM for x86_64 only, not $(uname -m)"
+replaceable "$dest" || die "$dest exists and is not one this script made ($marker missing); give another --dest"
 
 if [ -n "$dry_run" ]; then
     if [ -n "$crx" ]; then
@@ -57,8 +82,11 @@ if [ -n "$dry_run" ]; then
     exit 0
 fi
 
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
 version=''
 if [ -z "$crx" ]; then
     helper request "$prodversion" >"$work/request.json"
@@ -77,11 +105,11 @@ fi
 
 parent=${dest%/*}
 mkdir -p -- "$parent"
-staging=$(mktemp -d "$parent/.WidevineCdm-new.XXXXXX")
-trap 'rm -rf -- "$work" "$staging"' EXIT
+staging=$(mktemp -d "$parent/.widevine-new.XXXXXX")
 helper unpack "$crx" "$staging/cdm" ${version:+"$version"} || die "the package holds no usable CDM"
+: >"$staging/cdm/$marker"
 if [ -e "$dest" ]; then
     mv -T -- "$dest" "$staging/old"
 fi
-mv -T -- "$staging/cdm" "$dest" || { [ ! -e "$staging/old" ] || mv -T -- "$staging/old" "$dest"; die "could not place $dest"; }
+mv -T -- "$staging/cdm" "$dest" || die "could not place $dest"
 echo "Widevine CDM installed in $dest"
