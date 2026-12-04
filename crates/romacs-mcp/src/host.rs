@@ -361,6 +361,24 @@ impl Store {
         }
     }
 
+    fn has_gap_turn(&self) -> bool {
+        matches!(self, Store::Ring(ring) if ring.has_gap_turn())
+    }
+
+    fn take_refill(&mut self) -> Option<u64> {
+        match self {
+            Store::Ring(ring) => ring.take_refill(),
+            _ => None,
+        }
+    }
+
+    fn poll_gap_evidence(&mut self) -> Option<u64> {
+        match self {
+            Store::Ring(ring) => ring.poll_gap_evidence(),
+            _ => None,
+        }
+    }
+
     /// The seq after which this run numbers: its last record's, or a turn
     /// row's first seq when one is later (a fork's borrowed turns, numbered
     /// when it was made).
@@ -441,7 +459,25 @@ impl Shared {
                 }
             }
         }
-        if self.attached.is_some() { self.send_lines(&record_lines(records)); }
+        if self.attached.is_some() {
+            self.send_lines(&record_lines(records));
+            if let Some(epoch) = self.store.take_refill() {
+                self.send(&json!({"refill": epoch}).to_string());
+            }
+        } else {
+            let _ = self.store.take_refill();
+        }
+    }
+
+    /// Check whether a pending gap turn's evidence landed in the log, and tell
+    /// the attached server to refill when it did.
+    fn poll_gap_evidence(&mut self) -> bool {
+        if let Some(epoch) = self.store.poll_gap_evidence()
+            && self.attached.is_some()
+        {
+            self.send(&json!({"refill": epoch}).to_string());
+        }
+        self.store.has_gap_turn()
     }
 
     /// Send TEXT, a line, to the attached server.
@@ -791,7 +827,7 @@ fn run(config: Config) -> Result<i32, String> {
         if !batch.is_empty() { reading.lock().unwrap_or_else(|e| e.into_inner()).output(&batch); }
         let _ = drained_tx.send(());
     });
-    let status = wait_while_kept(&mut child, &config.dir)?;
+    let status = wait_while_kept(&mut child, &config.dir, Some(&shared))?;
     // What the harness wrote before it ended, unless a descendant holds
     // its stdout open.
     let _ = drained.recv_timeout(std::time::Duration::from_secs(1));
@@ -834,7 +870,16 @@ const WATCH: std::time::Duration = std::time::Duration::from_millis(250);
 /// editor removed): nothing reads what its harness does, so it is ended,
 /// and the host with it, rather than kept forever by a harness waiting on
 /// its stdin.
-fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::process::ExitStatus, String> {
+/// How often the host checks for gap-turn log evidence while a gap turn waits.
+const GAP_WATCH: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait for CHILD until it exits, killing it if its session DIR disappears
+/// and checking SHARED for pending gap-turn log evidence along the way.
+fn wait_while_kept(
+    child: &mut std::process::Child,
+    dir: &Path,
+    shared: Option<&Arc<Mutex<Shared>>>,
+) -> Result<std::process::ExitStatus, String> {
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return Ok(status);
@@ -844,7 +889,10 @@ fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::p
         if std::fs::metadata(dir).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
             let _ = child.kill();
         }
-        std::thread::sleep(WATCH);
+        let awaiting_gap = shared.is_some_and(|s| {
+            s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).poll_gap_evidence()
+        });
+        std::thread::sleep(if awaiting_gap { GAP_WATCH } else { WATCH });
     }
 }
 
@@ -1376,7 +1424,7 @@ mod tests {
         let removed = dir.clone();
         std::thread::spawn(move || { std::thread::sleep(WATCH * 2); std::fs::remove_dir_all(&removed).unwrap(); });
         let started = std::time::Instant::now();
-        let status = wait_while_kept(&mut child, &dir).unwrap();
+        let status = wait_while_kept(&mut child, &dir, None).unwrap();
         assert!(!status.success(), "ended by the host, not by itself: {status:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "ended within a few looks");
     }

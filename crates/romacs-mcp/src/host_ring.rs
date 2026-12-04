@@ -6,10 +6,11 @@
 //! markers (`uuid` on its `user` and final `assistant`/`user` records) appear
 //! in the harness log, scanned incrementally from the last verified byte offset.
 //!
-//! `chat_snapshot` returns one atomic cut: `logEnd` (the exact byte offset of
-//! the oldest ring turn's `user` line, or the last verified offset before it,
-//! or `null` for EOF when no non-gapped turn is held), all held ring records,
-//! and the host's current `seq`. Nothing of the ring is written to disk.
+//! `chat_snapshot` returns one atomic cut: `logEnd` (always an exact byte
+//! offset in `logPath`, never `null`/EOF — strictly before the oldest turn
+//! when any non-gapped turn is held, else the host's last verified complete
+//! line offset), all held non-gap turn records + unanswered asks, `gap`,
+//! `refillEpoch`, and the host's current `seq`. Nothing of the ring goes to disk.
 
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -59,6 +60,7 @@ struct RingTurn {
     start_seq: u64,
     start_uuid: Option<String>,
     end_uuid: Option<String>,
+    end_msg_id: Option<String>,
     finished: bool,
     gap: bool,
     bytes: usize,
@@ -71,6 +73,7 @@ impl RingTurn {
             start_seq,
             start_uuid,
             end_uuid: None,
+            end_msg_id: None,
             finished: false,
             gap: false,
             bytes: 0,
@@ -78,17 +81,35 @@ impl RingTurn {
         }
     }
 
-    fn is_evidenced(&self, seen: &HashMap<String, u64>) -> bool {
-        match (self.start_uuid.as_deref(), self.end_uuid.as_deref()) {
-            (Some(s), Some(e)) => seen.get(s).zip(seen.get(e)).is_some_and(|(&so, &eo)| eo >= so),
-            (Some(s), None) => seen.contains_key(s),
-            (None, Some(e)) => seen.contains_key(e),
-            (None, None) => false,
+    fn is_evidenced(
+        &self,
+        seen_uuids: &HashMap<String, u64>,
+        seen_msg_ids: &HashMap<String, u64>,
+        last_assistant_offset: Option<u64>,
+    ) -> bool {
+        let Some(start) = self.start_uuid.as_deref() else {
+            return false;
+        };
+        let Some(&start_off) = seen_uuids.get(start) else {
+            return false;
+        };
+        if let Some(end) = self.end_uuid.as_deref() {
+            return seen_uuids.get(end).is_some_and(|&end_off| end_off >= start_off);
         }
+        if let Some(mid) = self.end_msg_id.as_deref() {
+            return seen_msg_ids.get(mid).is_some_and(|&end_off| end_off >= start_off);
+        }
+        last_assistant_offset.is_some_and(|end_off| end_off > start_off)
     }
 }
 
-fn log_line_uuid(line: &[u8]) -> Option<String> {
+struct LogLineInfo {
+    uuid: String,
+    is_assistant: bool,
+    msg_id: Option<String>,
+}
+
+fn log_line_info(line: &[u8]) -> Option<LogLineInfo> {
     if !line.windows(6).any(|w| w == b"\"uuid\"") {
         return None;
     }
@@ -97,7 +118,14 @@ fn log_line_uuid(line: &[u8]) -> Option<String> {
     if !matches!(kind, "user" | "assistant") {
         return None;
     }
-    doc.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned)
+    let uuid = doc.get("uuid").and_then(Json::as_str)?.to_owned();
+    let is_assistant = kind == "assistant";
+    let msg_id = if is_assistant {
+        doc.pointer("/message/id").and_then(Json::as_str).map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    Some(LogLineInfo { uuid, is_assistant, msg_id })
 }
 
 pub struct RingStore {
@@ -105,11 +133,15 @@ pub struct RingStore {
     log_path: Option<PathBuf>,
     verified_log_offset: u64,
     seen_uuids: HashMap<String, u64>,
+    seen_msg_ids: HashMap<String, u64>,
+    last_assistant_offset: Option<u64>,
     cap: usize,
     state: HostState,
     seq: u64,
     seq_reserved: u64,
     done_seq: u64,
+    refill_epoch: u64,
+    pending_refill: bool,
     failed: Option<String>,
     exit_code: Option<i32>,
     handshake: Vec<RingEntry>,
@@ -134,11 +166,15 @@ impl RingStore {
             log_path,
             verified_log_offset,
             seen_uuids: HashMap::new(),
+            seen_msg_ids: HashMap::new(),
+            last_assistant_offset: None,
             cap: cap.max(1),
             state: HostState::Starting,
             seq: base,
             seq_reserved: base.saturating_add(SEQ_RESERVE),
             done_seq: 0,
+            refill_epoch: 0,
+            pending_refill: false,
             failed: None,
             exit_code: None,
             handshake: Vec::new(),
@@ -154,11 +190,39 @@ impl RingStore {
         self.seq
     }
 
+    pub fn has_gap_turn(&self) -> bool {
+        self.turns.iter().any(|t| t.gap)
+    }
+
+    pub fn take_refill(&mut self) -> Option<u64> {
+        if self.pending_refill {
+            self.pending_refill = false;
+            Some(self.refill_epoch)
+        } else {
+            None
+        }
+    }
+
+    pub fn poll_gap_evidence(&mut self) -> Option<u64> {
+        if !self.has_gap_turn() {
+            return None;
+        }
+        self.sync_log_evidence();
+        if self.prune_evidenced_turns() {
+            let _ = self.write_status();
+        }
+        self.take_refill()
+    }
+
     pub fn keep(&mut self, records: &[RingRecord<'_>]) -> Result<(), String> {
         let mut dirty = false;
         for rec in records {
             self.seq = self.seq.max(rec.seq);
             dirty |= self.apply(rec);
+        }
+        if self.has_gap_turn() {
+            self.sync_log_evidence();
+            dirty |= self.prune_evidenced_turns();
         }
         if self.seq >= self.seq_reserved {
             self.seq_reserved = self.seq.saturating_add(SEQ_RESERVE);
@@ -182,10 +246,6 @@ impl RingStore {
         self.active_turn().map(|t| t.start_seq)
     }
 
-    fn active_gap(&self) -> bool {
-        self.active_turn().is_some_and(|t| t.gap)
-    }
-
     pub fn ack_json(&self, id: u64, harness: bool) -> Json {
         let mut ack = json!({
             "attached": id,
@@ -194,7 +254,8 @@ impl RingStore {
             "seq": self.seq,
             "turnSeq": self.active_turn_seq(),
             "doneSeq": self.done_seq,
-            "gap": self.active_gap(),
+            "gap": self.has_gap_turn(),
+            "refillEpoch": self.refill_epoch,
         });
         if !harness {
             ack["notesOnly"] = json!(true);
@@ -204,8 +265,9 @@ impl RingStore {
 
     /// Return one atomic chat snapshot: `(RECORDS, META)`.
     ///
-    /// `META.logEnd` is the exact byte boundary strictly before the oldest
-    /// retained ring turn (`null` for EOF when no non-gapped turn is held).
+    /// `META.logEnd` is always an exact byte offset in `META.logPath` (never
+    /// `null`/EOF): strictly before the oldest turn when any non-gapped turn
+    /// is held, else the host's last verified complete line offset.
     pub fn chat_snapshot(&mut self) -> (Vec<String>, Json) {
         self.sync_log_evidence();
         self.prune_evidenced_turns();
@@ -227,24 +289,30 @@ impl RingStore {
             "seq": self.seq,
             "turnSeq": self.active_turn_seq(),
             "logEnd": log_end,
+            "logPath": self.log_path.as_deref().and_then(Path::to_str),
             "boundaryUuid": boundary_uuid,
             "doneSeq": self.done_seq,
             "gap": gap,
+            "refillEpoch": self.refill_epoch,
         });
         (merged.into_values().collect(), meta)
     }
 
-    fn snapshot_boundary(&self) -> (Option<u64>, Option<String>, bool) {
-        let gap = self.active_gap();
-        let Some(oldest) = self.turns.iter().find(|t| !t.gap) else {
-            return (None, None, gap);
+    fn snapshot_boundary(&self) -> (u64, Option<String>, bool) {
+        let gap = self.has_gap_turn();
+        let Some(front) = self.turns.front() else {
+            return (self.verified_log_offset, None, false);
         };
-        let offset = oldest
-            .start_uuid
-            .as_deref()
-            .and_then(|u| self.seen_uuids.get(u).copied())
+        if !self.turns.iter().any(|t| !t.gap) {
+            return (self.verified_log_offset, front.start_uuid.clone(), true);
+        }
+        let offset = self
+            .turns
+            .iter()
+            .filter_map(|t| t.start_uuid.as_deref().and_then(|u| self.seen_uuids.get(u).copied()))
+            .min()
             .unwrap_or(self.verified_log_offset);
-        (Some(offset), oldest.start_uuid.clone(), gap)
+        (offset, front.start_uuid.clone(), gap)
     }
 
     pub fn replay(&mut self, from: u64, mut each: impl FnMut(&str) -> bool) -> bool {
@@ -294,14 +362,11 @@ impl RingStore {
     }
 
     fn needs_gap(&self, from: u64) -> bool {
-        if from == 0 {
-            return self.active_gap();
-        }
-        if from >= self.seq {
-            return false;
-        }
-        if self.active_gap() {
+        if self.has_gap_turn() {
             return true;
+        }
+        if from == 0 || from >= self.seq {
+            return false;
         }
         let oldest_retained = self.turns.iter().filter(|t| !t.gap).map(|t| t.start_seq).min();
         match oldest_retained {
@@ -344,7 +409,7 @@ impl RingStore {
                     } else {
                         0
                     };
-                    self.seen_uuids.clear();
+                    self.clear_evidence_index();
                     self.log_path = Some(next);
                 }
                 return false;
@@ -421,6 +486,12 @@ impl RingStore {
             && let Some(active) = self.active_turn_mut()
         {
             active.end_uuid = Some(uuid.to_owned());
+        } else if kind == Some("stream_event")
+            && payload.pointer("/event/type").and_then(Json::as_str) == Some("message_start")
+            && let Some(mid) = payload.pointer("/event/message/id").and_then(Json::as_str)
+            && let Some(active) = self.active_turn_mut()
+        {
+            active.end_msg_id = Some(mid.to_owned());
         }
         if self.active_turn().is_some() {
             dirty |= self.push_turn(rec);
@@ -436,7 +507,8 @@ impl RingStore {
         self.state = HostState::Exited;
         self.turns.clear();
         self.total_turn_bytes = 0;
-        self.seen_uuids.clear();
+        self.clear_evidence_index();
+        self.pending_refill = false;
         self.asks.clear();
         if let Some(c) = code
             && c != 0
@@ -480,14 +552,11 @@ impl RingStore {
             return false;
         }
         let len = rec.text.len();
+        let mut dirty = false;
         if self.total_turn_bytes.saturating_add(len) > self.cap {
             self.sync_log_evidence();
-            self.prune_evidenced_turns();
-            while self.total_turn_bytes.saturating_add(len) > self.cap && self.turns.len() > 1 {
-                if let Some(old) = self.turns.pop_front() {
-                    self.total_turn_bytes = self.total_turn_bytes.saturating_sub(old.bytes);
-                }
-            }
+            dirty |= self.prune_evidenced_turns();
+            dirty |= self.evict_older_to_gap(len);
         }
         if self.total_turn_bytes.saturating_add(len) > self.cap {
             if let Some(active) = self.turns.back_mut().filter(|t| !t.finished) {
@@ -498,33 +567,63 @@ impl RingStore {
                 self.total_turn_bytes = self.total_turn_bytes.saturating_sub(dropped);
                 return true;
             }
-            return false;
+            return dirty;
         }
         if let Some(active) = self.turns.back_mut().filter(|t| !t.finished) {
             active.bytes += len;
             active.records.push(RingEntry { seq: rec.seq, text: rec.text.to_owned() });
             self.total_turn_bytes += len;
         }
-        false
+        dirty
+    }
+
+    /// Under cap pressure, turn oldest unevidenced non-active turns into gap
+    /// turns (dropping their records while keeping their boundary markers).
+    fn evict_older_to_gap(&mut self, incoming: usize) -> bool {
+        let mut dirty = false;
+        let older_count = self.turns.len().saturating_sub(1);
+        for idx in 0..older_count {
+            if self.total_turn_bytes.saturating_add(incoming) <= self.cap {
+                break;
+            }
+            if let Some(turn) = self.turns.get_mut(idx)
+                && !turn.gap
+            {
+                let dropped = turn.bytes;
+                turn.records.clear();
+                turn.bytes = 0;
+                turn.gap = true;
+                self.total_turn_bytes = self.total_turn_bytes.saturating_sub(dropped);
+                dirty = true;
+            }
+        }
+        dirty
+    }
+
+    fn clear_evidence_index(&mut self) {
+        self.seen_uuids.clear();
+        self.seen_msg_ids.clear();
+        self.last_assistant_offset = None;
     }
 
     fn sync_log_evidence(&mut self) {
+        if self.log_path.is_none() {
+            return;
+        }
+        let size = log_size(self.log_path.as_deref());
+        if size < self.verified_log_offset {
+            self.verified_log_offset = 0;
+            self.clear_evidence_index();
+        }
+        if size == self.verified_log_offset {
+            if self.turns.is_empty() {
+                self.clear_evidence_index();
+            }
+            return;
+        }
         let Some(path) = self.log_path.as_deref() else {
             return;
         };
-        let size = log_size(Some(path));
-        if self.turns.is_empty() {
-            self.verified_log_offset = size;
-            self.seen_uuids.clear();
-            return;
-        }
-        if size < self.verified_log_offset {
-            self.verified_log_offset = 0;
-            self.seen_uuids.clear();
-        }
-        if size == self.verified_log_offset {
-            return;
-        }
         let Ok(mut file) = File::open(path) else {
             return;
         };
@@ -535,33 +634,62 @@ impl RingStore {
         if file.read_to_end(&mut buf).is_err() {
             return;
         }
+        if self.turns.is_empty() {
+            if let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') {
+                self.verified_log_offset += (last_nl + 1) as u64;
+            }
+            self.clear_evidence_index();
+            return;
+        }
+        self.scan_evidence_lines(&buf);
+    }
+
+    fn scan_evidence_lines(&mut self, buf: &[u8]) {
         let mut cursor = 0usize;
         while let Some(nl) = buf[cursor..].iter().position(|&b| b == b'\n') {
             let line = &buf[cursor..cursor + nl];
             let line_offset = self.verified_log_offset + cursor as u64;
-            if let Some(uuid) = log_line_uuid(line) {
-                self.seen_uuids.entry(uuid).or_insert(line_offset);
+            if let Some(info) = log_line_info(line) {
+                self.seen_uuids.entry(info.uuid).or_insert(line_offset);
+                if info.is_assistant {
+                    if let Some(mid) = info.msg_id {
+                        self.seen_msg_ids.insert(mid, line_offset);
+                    }
+                    self.last_assistant_offset = Some(line_offset);
+                }
             }
             cursor += nl + 1;
         }
         self.verified_log_offset += cursor as u64;
     }
 
-    fn prune_evidenced_turns(&mut self) {
+    fn prune_evidenced_turns(&mut self) -> bool {
+        let mut pruned_gap = false;
         while let Some(front) = self.turns.front() {
-            if !front.finished {
-                break;
-            }
-            if !front.gap && !front.is_evidenced(&self.seen_uuids) {
+            if !front.finished
+                || !front.is_evidenced(
+                    &self.seen_uuids,
+                    &self.seen_msg_ids,
+                    self.last_assistant_offset,
+                )
+            {
                 break;
             }
             if let Some(popped) = self.turns.pop_front() {
                 self.total_turn_bytes = self.total_turn_bytes.saturating_sub(popped.bytes);
+                if popped.gap {
+                    pruned_gap = true;
+                }
             }
         }
-        if self.turns.is_empty() {
-            self.seen_uuids.clear();
+        if pruned_gap {
+            self.refill_epoch = self.refill_epoch.saturating_add(1);
+            self.pending_refill = true;
         }
+        if self.turns.is_empty() {
+            self.clear_evidence_index();
+        }
+        pruned_gap
     }
 
     fn record_ask(&mut self, id: String, rec: &RingRecord<'_>) {
@@ -663,8 +791,9 @@ fn out_needs_parse(text: &str, idle: bool) -> bool {
         || text.contains("\"turn/started\"")
         || text.contains("\"stopReason\"")
         || text.contains("\"system\"")
-        || text.contains("\"type\":\"assistant\"")
-        || text.contains("\"type\":\"user\"")
+        || text.contains("\"assistant\"")
+        || text.contains("\"user\"")
+        || text.contains("\"message_start\"")
 }
 
 fn is_input_turn_start(payload: &Json) -> bool {
@@ -830,14 +959,16 @@ mod tests {
         assert_eq!(meta4["logEnd"], after_turn1);
         assert_eq!(meta4["boundaryUuid"], "u-2");
 
-        // Once Turn 2 finishes and flushes completely, ring is empty and logEnd is null (EOF).
+        // Once Turn 2 finishes and flushes completely, ring is empty and logEnd is the exact verified offset (never null).
         keep_one(&mut store, 10, "out", &json!({"type": "assistant", "uuid": "a-2"}));
         keep_one(&mut store, 11, "out", &json!({"type": "result", "subtype": "success"}));
         append_log(&log, &json!({"type": "user", "uuid": "u-2"}));
         append_log(&log, &json!({"type": "assistant", "uuid": "a-2"}));
+        let after_turn2 = log_size(Some(&log));
         let (snap5, meta5) = store.chat_snapshot();
         assert!(snap5.is_empty());
-        assert_eq!(meta5["logEnd"], Json::Null);
+        assert_eq!(meta5["logEnd"], after_turn2);
+        assert_eq!(meta5["logPath"], log.to_str().unwrap());
 
         let status: Json = serde_json::from_str(&std::fs::read_to_string(dir.join("status.json")).unwrap()).unwrap();
         assert_eq!(status["state"], "idle");
@@ -851,6 +982,7 @@ mod tests {
         let dir = temp_dir("overflow");
         let log = dir.join("claude.jsonl");
         append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
+        let log_end = log_size(Some(&log));
         let mut store = RingStore::open(&dir, Some(log), 256, 0).unwrap();
 
         keep_one(&mut store, 1, "note", &json!({"type": "run"}));
@@ -859,13 +991,13 @@ mod tests {
         keep_one(&mut store, 4, "out", &json!({"type": "control_request", "request_id": "ask-1"}));
         keep_one(&mut store, 5, "out", &json!({"type": "assistant", "uuid": "a-over", "text": "x".repeat(400)}));
 
-        assert!(store.active_gap());
+        assert!(store.has_gap_turn());
         assert_eq!(store.handshake.len(), 2);
         assert_eq!(store.asks.len(), 1);
 
         let (snap, meta) = store.chat_snapshot();
         assert_eq!(meta["gap"], true);
-        assert_eq!(meta["logEnd"], Json::Null);
+        assert_eq!(meta["logEnd"], log_end);
         assert_eq!(snap.len(), 1);
         assert_eq!(serde_json::from_str::<Json>(&snap[0]).unwrap()["seq"], 4);
 
@@ -873,6 +1005,87 @@ mod tests {
         assert_eq!(replayed[0]["gap"], 3);
         let seqs: Vec<u64> = replayed[1..].iter().filter_map(|v| v["seq"].as_u64()).collect();
         assert_eq!(seqs, vec![1, 2, 4]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pressure_turns_unevidenced_finished_turn_into_gap_and_refills_on_evidence() {
+        let dir = temp_dir("pressure-gap");
+        let log = dir.join("claude.jsonl");
+        append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
+        let prior_end = log_size(Some(&log));
+        let mut store = RingStore::open(&dir, Some(log.clone()), 600, 0).unwrap();
+
+        // Turn 1 finishes without disk flush (~380 bytes).
+        keep_one(&mut store, 1, "in", &json!({"type": "user", "uuid": "u-1"}));
+        keep_one(&mut store, 2, "out", &json!({"type": "assistant", "uuid": "a-1", "text": "a".repeat(220)}));
+        keep_one(&mut store, 3, "out", &json!({"type": "result", "subtype": "success"}));
+
+        // Turn 2 crosses cap: Turn 1 becomes a gap turn (never dropped silently), Turn 2 stays in ring.
+        keep_one(&mut store, 4, "in", &json!({"type": "user", "uuid": "u-2"}));
+        keep_one(&mut store, 5, "out", &json!({"type": "assistant", "uuid": "a-2", "text": "b".repeat(220)}));
+
+        let (snap1, meta1) = store.chat_snapshot();
+        assert_eq!(meta1["gap"], true);
+        assert_eq!(meta1["boundaryUuid"], "u-1");
+        assert_eq!(meta1["logEnd"], prior_end);
+        assert_eq!(snap1.len(), 2);
+
+        // Partial flush (user only, or mid-line split): Turn 1 must remain a gap turn.
+        append_log(&log, &json!({"type": "user", "uuid": "u-1"}));
+        let full_a1 = format!("{}\n", json!({"type": "assistant", "uuid": "a-1"}));
+        let mid = full_a1.len() / 2;
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(&full_a1.as_bytes()[..mid]).unwrap();
+        assert_eq!(store.poll_gap_evidence(), None);
+        assert!(store.has_gap_turn());
+
+        // Complete the split line: Turn 1 becomes evidenced, prunes, and triggers refillEpoch 1.
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(&full_a1.as_bytes()[mid..]).unwrap();
+        assert_eq!(store.poll_gap_evidence(), Some(1));
+        assert!(!store.has_gap_turn());
+        let after_t1 = log_size(Some(&log));
+        let (snap2, meta2) = store.chat_snapshot();
+        assert_eq!(meta2["gap"], false);
+        assert_eq!(meta2["boundaryUuid"], "u-2");
+        assert_eq!(meta2["logEnd"], after_t1);
+        assert_eq!(meta2["refillEpoch"], 1);
+        assert_eq!(snap2.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gap_turn_without_wire_assistant_uuid_waits_for_both_endpoints_and_refills() {
+        let dir = temp_dir("stream-gap");
+        let log = dir.join("claude.jsonl");
+        append_log(&log, &json!({"type": "user", "uuid": "u-0"}));
+        let prior_end = log_size(Some(&log));
+        let mut store = RingStore::open(&dir, Some(log.clone()), 256, 0).unwrap();
+
+        keep_one(&mut store, 1, "in", &json!({"type": "user", "uuid": "u-gap"}));
+        keep_one(&mut store, 2, "out", &json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m-gap"}}}));
+        keep_one(&mut store, 3, "out", &json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"text": "x".repeat(400)}}}));
+        keep_one(&mut store, 4, "out", &json!({"type": "result", "subtype": "success"}));
+
+        // Finished gap turn without disk evidence MUST NOT be pruned on result.
+        assert!(store.has_gap_turn());
+        let (_, meta1) = store.chat_snapshot();
+        assert_eq!(meta1["gap"], true);
+        assert_eq!(meta1["logEnd"], prior_end);
+
+        // User line alone is NOT enough evidence (requires both endpoints).
+        append_log(&log, &json!({"type": "user", "uuid": "u-gap"}));
+        assert_eq!(store.poll_gap_evidence(), None);
+        assert!(store.has_gap_turn());
+
+        // Assistant line with matching message.id completes evidence and triggers refill.
+        append_log(&log, &json!({"type": "assistant", "uuid": "a-gap", "message": {"id": "m-gap"}}));
+        assert_eq!(store.poll_gap_evidence(), Some(1));
+        assert!(!store.has_gap_turn());
+        let after = log_size(Some(&log));
+        let (_, meta2) = store.chat_snapshot();
+        assert_eq!(meta2["gap"], false);
+        assert_eq!(meta2["logEnd"], after);
+        assert_eq!(meta2["refillEpoch"], 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
