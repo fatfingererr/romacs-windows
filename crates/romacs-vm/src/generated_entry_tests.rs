@@ -19,7 +19,7 @@ fn a_t2_primitive_at_a_direct_site_skips_the_generic_path() {
          (let ((i 0) (v t)) (while (< i 1000) (setq v (generated-run i)) (setq i (1+ i))) v)",
     );
     assert_eq!(result, "nil");
-    assert!(vm.generated_hits >= 999, "only {} calls skipped the generic path", vm.generated_hits);
+    assert!(vm.test_stats.generated_hits >= 999, "only {} calls skipped the generic path", vm.test_stats.generated_hits);
 }
 
 #[test]
@@ -36,14 +36,14 @@ fn a_t2_primitive_at_a_funcall_site_skips_the_generic_path() {
          generated-n",
     );
     assert_eq!(result, "1000");
-    assert!(vm.generated_hits >= 999, "only {} calls skipped the generic path", vm.generated_hits);
+    assert!(vm.test_stats.generated_hits >= 999, "only {} calls skipped the generic path", vm.test_stats.generated_hits);
 }
 
 #[test]
 fn a_generated_entry_sees_a_redefinition_on_the_next_call() {
     let mut vm = Vm::new();
     text(&mut vm, "(defvar generated-h nil) (defun generated-run () (run-hook-with-args 'generated-h 1)) (generated-run) (generated-run)");
-    assert!(vm.generated_hits > 0, "fixture never entered a generated entry");
+    assert!(vm.test_stats.generated_hits > 0, "fixture never entered a generated entry");
     let result = text(
         &mut vm,
         "(let ((original (symbol-function 'run-hook-with-args)))

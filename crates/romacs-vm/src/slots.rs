@@ -98,18 +98,18 @@ impl crate::Vm {
     /// first one.
     #[inline(always)]
     pub(crate) fn buffer_cell(&self) -> Value {
-        self.slots[self.buffer_slot].value
+        self.slots[self.known_captured(crate::known::Known::CurrentBuffer)].value
     }
     /// Make VALUE the current buffer's cell's value.
     #[inline(always)]
     pub(crate) fn set_buffer_cell(&mut self, value: Value) {
-        let slot = self.buffer_slot;
+        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
         self.slots[slot].value = value;
     }
     /// As `set_buffer_cell`; the value it held.
     #[inline(always)]
     pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
-        let slot = self.buffer_slot;
+        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
         std::mem::replace(&mut self.slots[slot].value, value)
     }
     /// Whether SLOT's function cell holds a macro expander, while user macros

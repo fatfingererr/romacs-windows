@@ -859,11 +859,9 @@ mod leaf {
         /// syntax properties as GNU's string case conversion does.
         pub(crate) fn casing_word_flags(&mut self, codes: &[u32], defaults: &[u8]) -> std::result::Result<Vec<bool>, Fault> {
             use romacs_regex::SyntaxClass;
-            let slot = self.vm.case_symbols_slot;
-            let symbols = if slot != usize::MAX {
-                let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
-                value != Value::NIL && value != Value::UNBOUND
-            } else { false };
+            let slot = self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords);
+            let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
+            let symbols = value != Value::NIL && value != Value::UNBOUND;
             let i = self.vm.buffer_index().map_err(Fault::Error)?;
             let table = match &self.vm.objects[i] {
                 data::Object::Buffer(b) => b.syntax_table,
@@ -2241,12 +2239,10 @@ mod leaf {
             let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
-        /// The current buffer's text from character position START to END as
-        /// one run of bytes in GNU's internal form, and whether the buffer is
-        /// multibyte, for a scan (prims/scanner.rs). None when the positions
-        /// are not in order within the accessible text.
-        pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&[u8], bool) -> R) -> std::result::Result<Option<R>, Fault> {
-            self.vm.with_region_bytes(start, end, scan).map_err(Fault::Error)
+        /// Stream the current buffer's text from character position START to
+        /// END as store chunks, without materializing a contiguous copy.
+        pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, std::ops::Range<usize>, bool) -> R) -> std::result::Result<Option<R>, Fault> {
+            self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
         }
     }
     // Buffer text for prims/fileio.rs (src/prim/leaf/fileio.rs). A child

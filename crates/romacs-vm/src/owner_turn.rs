@@ -108,7 +108,7 @@ impl Vm {
         let parked = self.take_turn(bindings, current, command_variables, wait);
         self.owner_turns.parked.push(parked);
         self.owner_turns.switches += 1;
-        self.set_var(self.buffer_slot, owner);
+        self.set_buffer_cell(owner);
         self.sync_owner_quit_target();
         self.fresh_turn_context();
     }
@@ -216,7 +216,7 @@ impl Vm {
     pub fn run_owner_form(&mut self, owner: &str, form: &str) -> Result<String> {
         let owner = self.named_buffer(owner).ok_or("no live buffer with that name")?;
         self.owner_turns.owner = Some(owner);
-        self.set_var(self.buffer_slot, owner);
+        self.set_buffer_cell(owner);
         // REENTRY(eval_source_raw, clean): OWNER is in the turn state, and the result is consumed as text
         let result = self.eval_source_raw(form).and_then(|value| self.display(value));
         self.clear_command_owner();
@@ -754,7 +754,7 @@ mod tests {
         let feed = vm.quit_signal();
         vm.share_quit_signal(feed.clone());
         vm.enter_busy();
-        vm.set_var(vm.buffer_slot, temporary);
+        vm.set_buffer_cell(temporary);
 
         vm.with_nested_turn(command, None, |_| {}).unwrap();
         assert!(feed.busy_owners().is_empty());

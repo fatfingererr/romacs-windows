@@ -97,7 +97,7 @@ impl Leaf<'_> {
     }
 
     fn with_buffer<T>(&mut self, buffer: Value, body: impl FnOnce(&mut Self) -> std::result::Result<T, Fault>) -> std::result::Result<T, Fault> {
-        let slot = self.vm.buffer_slot;
+        let slot = self.vm.known_captured(crate::known::Known::CurrentBuffer);
         let saved = self.vm.var(slot);
         self.vm.set_var(slot, buffer);
         let outcome = body(self);

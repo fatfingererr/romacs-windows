@@ -215,25 +215,33 @@ struct Bars {
     fills: usize,
     faces: u32,
     fonts: Vec<romacs_display_protocol::font::ResolvedFontId>,
+    status_pills: Option<Vec<(usize, [u8; 3], FaceId)>>,
 }
 
 impl Bars {
     fn of(frame: &FrameGlyphBuffer) -> Self {
         Bars { fills: frame.rounded_fills.len(),
-            faces: frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0), fonts: frame.fonts.keys().copied().collect() }
+            faces: frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0),
+            fonts: frame.fonts.keys().copied().collect(), status_pills: None }
     }
 
-    /// FRAME as it was before its bars were painted.
-    fn undo(&self, frame: &mut FrameGlyphBuffer) {
+    fn undo_glyphs(&self, frame: &mut FrameGlyphBuffer) {
         frame.glyphs.drop_bars();
         frame.rounded_fills.truncate(self.fills);
+        (frame.status_bar, frame.status_bar_places) = (None, vec![]);
+    }
+
+    fn undo_faces(&mut self, frame: &mut FrameGlyphBuffer) {
         let first = self.faces;
         frame.faces.retain(|id, _| id.get() < first);
         frame.char_fonts.retain(|id, _| id.get() < first);
         frame.shaped_clusters.retain(|id, _| id.get() < first);
         frame.fonts.retain(|id, _| self.fonts.contains(id));
-        (frame.status_bar, frame.status_bar_places) = (None, vec![]);
+        self.status_pills = None;
     }
+
+    /// FRAME as it was before its bars were painted.
+    fn undo(&mut self, frame: &mut FrameGlyphBuffer) { self.undo_glyphs(frame); self.undo_faces(frame); }
 }
 impl LayoutEngine {
     pub fn new() -> Result<Self, String> {
@@ -274,9 +282,11 @@ impl LayoutEngine {
             && last.snapshot.windows.iter().zip(&snapshot.windows).all(|(a, b)| a.snapshot.faces.len() == b.snapshot.faces.len()));
         if moved && let Some(last) = self.last.as_mut() {
             let bars = last.snapshot.tab_bar != snapshot.tab_bar || last.snapshot.status_bar != snapshot.status_bar;
+            let same_bar_faces = snapshot.tab_bar.is_none()
+                && matches!((&last.snapshot.status_bar, &snapshot.status_bar), (Some(a), Some(b)) if a.face == b.face && a.faces == b.faces);
             // Bars alone changed: the windows' cursors and ends stay.
             let points = !last.snapshot.windows_lay_out_like(snapshot, true);
-            cursors_moved(snapshot, &mut last.frame, bars.then_some(&last.bars), cursor, points.then_some(&mut last.ends), &mut self.store)?;
+            cursors_moved(snapshot, &mut last.frame, bars.then_some((&mut last.bars, same_bar_faces)), cursor, points.then_some(&mut last.ends), &mut self.store)?;
             // Only cursors moved: the same layout. Bars painted again: another.
             if bars { last.frame.layout_identity = next_layout_identity(); }
             if self.store.check {
@@ -442,9 +452,12 @@ pub fn layout_frame_with_cursors(snapshot: &FrameSnapshot, presentation: u64, se
 /// before BARS), their cursors placed anew where a point moved (into
 /// ENDS; none walks its window where none did), and its bars painted again
 /// only when BARS is Some.
-fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: Option<&Bars>, cursor: Option<(u64, Color)>, ends: Option<&mut Vec<WindowEnd>>, store: &mut Store) -> Result<(), String> {
+fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, mut bars: Option<(&mut Bars, bool)>, cursor: Option<(u64, Color)>, ends: Option<&mut Vec<WindowEnd>>, store: &mut Store) -> Result<(), String> {
     store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
-    if let Some(bars) = bars { bars.undo(frame); }
+    if let Some((bars, same_bar_faces)) = bars.as_mut() {
+        if *same_bar_faces && bars.status_pills.is_some() { bars.undo_glyphs(frame); }
+        else { bars.undo(frame); }
+    }
     if let Some(ends) = ends {
         frame.window_cursors.clear();
         ends.clear();
@@ -456,7 +469,7 @@ fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, bars: O
         }
         store.cache.finish();
     }
-    if bars.is_some() { paint_bars(frame, snapshot, store.resolver()?)?; }
+    if let Some((bars, _)) = bars { paint_bars(frame, snapshot, bars, store)?; }
     Ok(())
 }
 
@@ -496,8 +509,8 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
         }
     }
     store.cache.finish();
-    let bars = Bars::of(&frame);
-    paint_bars(&mut frame, snapshot, store.resolver()?)?;
+    let mut bars = Bars::of(&frame);
+    paint_bars(&mut frame, snapshot, &mut bars, store)?;
     place_busy_logo(&mut frame, snapshot, &ends);
     Ok(((frame, bars), ends))
 }
@@ -517,11 +530,12 @@ fn place_busy_logo(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, ends:
 }
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.
-fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, resolver: &mut FontResolver) -> Result<(), String> {
+fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, bars: &mut Bars, store: &mut Store) -> Result<(), String> {
     if snapshot.tab_bar.is_some() || snapshot.status_bar.is_some() {
         frame.glyphs.begin_bars();
-        if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, resolver, &snapshot.no_font)?; }
-        if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, resolver, &snapshot.no_font)?; }
+        if let Some(tab_bar) = &snapshot.tab_bar { paint_tab_bar(frame, tab_bar, snapshot.width as f32, store.resolver()?, &snapshot.no_font)?; }
+        if let Some(bar) = &snapshot.status_bar { paint_status_bar(frame, bar, snapshot.chrome.focus, bars, store)?; }
+        if snapshot.tab_bar.is_some() { bars.status_pills = None; }
     }
     frame.panes = panes(snapshot);
     Ok(())
@@ -670,7 +684,7 @@ fn resolve_icon<'r>(resolver: &'r mut FontResolver, request: &FontRequest, ch: c
 /// Paint the status bar BAR (VM2-STATUS-BAR), a marked band whose
 /// accent block is FOCUS where its window holds the input focus, else its
 /// face's foreground dimmed.
-fn paint_status_bar(frame: &mut FrameGlyphBuffer, bar: &StatusBarSnapshot, focus: Option<[u8; 3]>, resolver: &mut FontResolver, no_font: &NoFont) -> Result<(), String> {
+fn paint_status_bar(frame: &mut FrameGlyphBuffer, bar: &StatusBarSnapshot, focus: Option<[u8; 3]>, bars: &mut Bars, store: &mut Store) -> Result<(), String> {
     let face = bar.face.0 as usize;
     if face >= bar.faces.len() { return Err("invalid status bar".into()); }
     let (foreground, background) = (bar.faces[face].foreground, bar.faces[face].background);
@@ -678,7 +692,7 @@ fn paint_status_bar(frame: &mut FrameGlyphBuffer, bar: &StatusBarSnapshot, focus
     let accent = if bar.focused { focus.unwrap_or(foreground) } else { dimmed };
     let bounds = Rect::new(bar.x as f32, bar.y as f32, bar.width as f32, bar.height as f32);
     let band = Marked { text: &bar.text, faces: &bar.faces, face, marks: &bar.marks, bounds, accent: Some(accent) };
-    let places = paint_marked(frame, &band, (DisplayWindowId::new(0), GlyphRowRole::StatusBar), resolver, no_font)?;
+    let places = paint_marked(frame, &band, (DisplayWindowId::new(0), GlyphRowRole::StatusBar), bars, store)?;
     frame.status_bar = Some(bounds);
     frame.status_bar_places = places.into_iter().map(|place| place.map(|(x, w)| (bounds.x + x, w))).collect();
     Ok(())
@@ -696,136 +710,165 @@ struct Marked<'a> {
     accent: Option<[u8; 3]>,
 }
 
-/// Paint BAND for the window and row role OWNER: its face's background,
-/// the accent block, each segment's pill, its characters in its faces on
-/// that background (an icon in place of the character it marks, a pill's
-/// text in the pill's foreground), the part after its `right-align`
-/// marker flush with the right edge (`BandMarks::places`). Where each
-/// character went, from the band's left edge.
-fn paint_marked(frame: &mut FrameGlyphBuffer, band: &Marked, owner: (DisplayWindowId, GlyphRowRole), resolver: &mut FontResolver, no_font: &NoFont) -> Result<Vec<Option<(f32, f32)>>, String> {
-    let (text, face, bounds) = (band.text, band.face, band.bounds);
-    validate_runs(text, band.faces.len())?;
-    if face >= band.faces.len() || text.utf8.chars().any(char::is_control) { return Err("invalid marked band".into()); }
-    let background = band.faces[face].background;
-    let faces: Vec<Face> = band.faces.iter().map(|f| Face { background, ..f.clone() }).collect();
-    let face_base = frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0);
-    let mut face_text = whole::face_text(faces.len(), &[(text, face)]);
-    for &(byte, icon) in &band.marks.icons { face_text[face_at(text, byte, face)].push(icon); }
-    let (metrics, glyphless) = whole::realize_faces(&faces, &face_text, |index| index == face, frame, resolver, face_base, Default::default(), no_font)?;
-    // Each character once, in order: its byte, what is drawn (an icon in
-    // place of the character it marks), its face and advance.
-    let mut icons = band.marks.icons.iter().peekable();
-    let chars: Vec<(usize, char, usize, f32)> = text.utf8.char_indices().map(|(byte, ch)| {
+/// Collect BAND's characters `(byte, shown, face_index)` and advances; true
+/// when any character has no font.
+fn band_chars(band: &Marked, realized: &[std::rc::Rc<faces::Realized>], chars: &mut Vec<(usize, char, usize)>,
+              advances: &mut Vec<f32>, faces: &mut faces::Faces, fonts: &mut faces::Fonts<'_>) -> bool {
+    let (text, face) = (band.text, band.face);
+    let (mut icons, mut run, mut has_glyphless) = (band.marks.icons.iter().peekable(), 0usize, false);
+    for (byte, ch) in text.utf8.char_indices() {
         while icons.peek().is_some_and(|(at, _)| *at < byte) { icons.next(); }
         let shown = icons.peek().filter(|(at, _)| *at == byte).map_or(ch, |&&(_, icon)| icon);
-        let index = face_at(text, byte, face);
-        (byte, shown, index, advance(frame, FaceId::new(face_base + index as u32), shown, metrics[index].2))
-    }).collect();
-    let advances: Vec<f32> = chars.iter().map(|c| c.3).collect();
-    let places = band.marks.places(text, bounds.width, STATUS_BAR_PAD, &advances);
-    frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, color(background));
-    // The band's own overline runs across it, as GNU's does across a mode line.
-    if let Some(line) = band.faces[face].decor.overline {
-        frame.add_background(bounds.x, bounds.y, bounds.width, 1.0, color(line.color.unwrap_or(band.faces[face].foreground)));
+        while text.face_runs.get(run).is_some_and(|r| r.bytes.end <= byte) { run += 1; }
+        let index = text.face_runs.get(run).filter(|r| r.bytes.contains(&byte)).map_or(face, |r| r.face.0 as usize);
+        let real = &realized[index];
+        let adv = if shown.is_ascii() && !real.binds_ascii() { real.metrics.2 } else {
+            match real.bound(shown, faces, fonts) {
+                faces::Bound::Cell => real.metrics.2,
+                faces::Bound::Font(g, _) => if is_icon(shown) { real.metrics.2 } else { g.advance_px },
+                faces::Bound::Glyphless(g, ..) => { has_glyphless = true; if is_icon(shown) { real.metrics.2 } else { g.advance_px } }
+            }
+        };
+        chars.push((byte, shown, index));
+        advances.push(adv);
     }
-    if let Some(accent) = band.accent { frame.add_background(bounds.x, bounds.y, STATUS_BAR_ACCENT, bounds.height, color(accent)); }
-    // Each pill over what its segment shows, a little inside the band; its
-    // text in the pill's own foreground where it has one.
-    let mut pill_text: Vec<(std::ops::Range<usize>, [u8; 3], [u8; 3])> = vec![];
+    has_glyphless
+}
+
+/// Paint pill fills, fill `char_pill` slots, and return distinct `(face_index, pill_foreground)` keys.
+fn band_pills(frame: &mut FrameGlyphBuffer, band: &Marked, chars: &[(usize, char, usize)],
+              places: &[Option<(f32, f32)>], char_pill: &mut [Option<usize>]) -> Vec<(usize, [u8; 3])> {
+    let (mut pill_keys, bounds) = (vec![], band.bounds);
     for segment in &band.marks.segments {
         let Some(pill) = segment.pill else { continue };
         let first = chars.partition_point(|c| c.0 < segment.bytes.start);
         let end = chars.partition_point(|c| c.0 < segment.bytes.end);
-        let shown: Vec<(f32, f32)> = places[first..end].iter().filter_map(|place| *place).collect();
-        let (Some(&(start, _)), Some(&(last, width))) = (shown.first(), shown.last()) else { continue };
+        let mut visible = places[first..end].iter().copied().flatten();
+        let Some((start, first_w)) = visible.next() else { continue };
+        let (last, width) = visible.last().unwrap_or((start, first_w));
         let inset = (bounds.height * 0.1).round();
         frame.rounded_fills.push(romacs_display_protocol::RoundedFill {
             bounds: Rect::new(bounds.x + start, bounds.y + inset, last + width - start, bounds.height - 2.0 * inset),
             radius: pill.radius as f32, color: color(pill.background),
         });
-        if let Some(text) = pill.foreground { pill_text.push((first..end, text, pill.background)); }
-    }
-    // A pill's text colour: copies of the faces it uses, in that foreground.
-    // Above every face realized for the band, its glyphless ones too.
-    let mut next = frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(face_base).max(glyphless.end);
-    let mut recoloured: std::collections::HashMap<(usize, [u8; 3]), FaceId> = std::collections::HashMap::new();
-    let mut ids: Vec<FaceId> = chars.iter().map(|c| FaceId::new(face_base + c.2 as u32)).collect();
-    for (range, foreground, background) in &pill_text {
-        for i in range.clone() {
-            // An icon in a colour of its own keeps it, where it reads.
-            let own = band.faces[chars[i].2].foreground;
-            if is_icon(chars[i].1) && own != band.faces[face].foreground && contrast(own, *background) >= 3.0 { continue; }
-            let key = (chars[i].2, *foreground);
-            let id = match recoloured.get(&key) {
-                Some(&id) => id,
-                None => {
-                    let Some(mut copied) = frame.faces.get(&ids[i]).cloned() else { continue };
-                    let id = FaceId::new(next);
-                    next += 1;
-                    copied.id = id;
-                    copied.foreground = color(*foreground);
-                    frame.faces.insert(id, copied);
-                    recoloured.insert(key, id);
-                    id
-                }
-            };
-            // The recoloured face draws this character as its source does:
-            // only the characters it draws are bound.
-            let shown = chars[i].1;
-            if let Some(glyph) = frame.char_fonts.get(&ids[i]).and_then(|fonts| fonts.get(&shown)).cloned() {
-                frame.char_fonts.entry(id).or_default().insert(shown, glyph);
-            }
-            ids[i] = id;
+        let Some(foreground) = pill.foreground else { continue };
+        for (i, &(_, ch, index)) in chars[first..end].iter().enumerate() {
+            let own = band.faces[index].foreground;
+            if is_icon(ch) && own != band.faces[band.face].foreground && contrast(own, pill.background) >= 3.0 { continue; }
+            let key = (index, foreground);
+            let slot = pill_keys.iter().position(|k| *k == key).unwrap_or_else(|| { pill_keys.push(key); pill_keys.len() - 1 });
+            char_pill[first + i] = Some(slot);
         }
     }
-    frame.set_draw_context(owner.0, owner.1, Some(bounds));
+    pill_keys
+}
+
+/// Publish a band's base faces, any glyphless faces, and pill-recoloured copies.
+fn publish_band_faces(frame: &mut FrameGlyphBuffer, realized: &[std::rc::Rc<faces::Realized>], chars: &[(usize, char, usize)],
+                      pill_keys: &[(usize, [u8; 3])], pills: &mut Vec<(usize, [u8; 3], FaceId)>, has_glyphless: bool,
+                      (faces, fonts): (&mut faces::Faces, &mut faces::Fonts<'_>)) -> Result<(u32, Glyphless), String> {
+    let face_base = frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0);
+    let len = u32::try_from(realized.len()).map_err(|e| e.to_string())?;
+    let id_of = |i: usize| FaceId::new(face_base + u32::try_from(i).unwrap_or(0));
+    for (index, real) in realized.iter().enumerate() { real.publish(frame, id_of(index), Default::default()); }
+    let mut glyphless = Glyphless::default();
+    if has_glyphless {
+        let derived = len.checked_mul(3).and_then(|n| n.checked_add(face_base)).ok_or("too many faces")?;
+        glyphless.end = len.checked_mul(4).and_then(|n| n.checked_add(derived)).ok_or("too many faces")?;
+        for (index, real) in realized.iter().enumerate() {
+            let mut unresolved: Vec<char> = chars.iter().filter(|&&(_, ch, idx)| idx == index && (!ch.is_ascii() || real.binds_ascii()))
+                .map(|&(_, ch, _)| ch).filter(|&ch| matches!(real.bound(ch, faces, fonts), faces::Bound::Glyphless(..))).collect();
+            unresolved.sort_unstable();
+            unresolved.dedup();
+            if !unresolved.is_empty() {
+                faces::bind_glyphless(real, (index, id_of(index)), (derived, realized.len()), &unresolved, (frame, &mut glyphless), faces, fonts)?;
+            }
+        }
+    }
+    let mut next = frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(face_base).max(glyphless.end);
+    pills.reserve(pill_keys.len());
+    for &(index, foreground) in pill_keys {
+        let Some(mut copied) = frame.faces.get(&id_of(index)).cloned() else { continue };
+        let id = FaceId::new(next);
+        next += 1;
+        (copied.id, copied.foreground) = (id, color(foreground));
+        frame.faces.insert(id, copied);
+        pills.push((index, foreground, id));
+    }
+    Ok((face_base, glyphless))
+}
+
+/// Bind non-ASCII, icon and per-glyph chars into their final faces, pruning
+/// stale bar entries from `char_fonts` and `fonts` on face reuse.
+fn bind_band_chars(frame: &mut FrameGlyphBuffer, base: u32, pills: &[(usize, [u8; 3], FaceId)], realized: &[std::rc::Rc<faces::Realized>],
+                   chars: &[(usize, char, usize)], char_pill: &[Option<usize>],
+                   reuse: (Option<&[romacs_display_protocol::font::ResolvedFontId]>, &mut faces::Faces, &mut faces::Fonts<'_>)) {
+    let (reuse, faces, fonts) = reuse;
+    let id_of = |i: usize| FaceId::new(base + u32::try_from(i).unwrap_or(0));
+    let bar_ids = (0..realized.len()).map(id_of).chain(pills.iter().map(|&(_, _, id)| id));
+    if reuse.is_some() {
+        for id in bar_ids.clone() { if let Some(m) = frame.char_fonts.get_mut(&id) { m.clear(); } }
+    }
+    for (i, &(_, shown, index)) in chars.iter().enumerate() {
+        let real = &realized[index];
+        if shown.is_ascii() && !real.binds_ascii() { continue; }
+        let id = char_pill[i].map_or_else(|| id_of(index), |s| pills[s].2);
+        real.bind(frame, id, shown, faces, fonts);
+    }
+    let Some(window_fonts) = reuse else { return };
+    for id in bar_ids {
+        if frame.char_fonts.get(&id).is_some_and(std::collections::HashMap::is_empty) { frame.char_fonts.remove(&id); }
+    }
+    frame.fonts.retain(|fid, _| {
+        window_fonts.contains(fid)
+            || (0..realized.len()).any(|i| frame.faces.get(&id_of(i)).and_then(|f| f.default_resolved_font_id) == Some(*fid))
+            || frame.char_fonts.iter().any(|(id, chars)| id.get() >= base && chars.values().any(|g| g.resolved_font_id == *fid))
+    });
+}
+
+/// Emit BAND's glyphs and box-run edges into FRAME.
+fn paint_band_glyphs(frame: &mut FrameGlyphBuffer, band: &Marked, chars: &[(usize, char, usize)], places: &[Option<(f32, f32)>],
+                     char_pill: &[Option<usize>], pills: &[(usize, [u8; 3], FaceId)],
+                     (base, realized, glyphless): (u32, &[std::rc::Rc<faces::Realized>], &Glyphless)) -> Result<(), String> {
+    let (text, face, bounds, background) = (band.text, band.face, band.bounds, band.faces[band.face].background);
     let [_, centre_marker, _, right_marker, _] = band.marks.zones(text);
-    // A boxed band is one box run, as a mode line is: stretches of its face
-    // fill the room between the characters and lie under those whose faces
-    // have no box (a mode line's faces merge over its own, so they inherit
-    // it), and every cell of a row with a box is the band's height on one
-    // baseline (the tallest ascent, a box's top included), so the box's
-    // lines run straight.
-    let band_box = faces[face].decor.boxed;
-    let boxes = band_box.is_some() || chars.iter().any(|c| faces[c.2].decor.boxed.is_some());
-    let row_ascent = chars.iter().map(|c| metrics[c.2].0).fold(metrics[face].0, f32::max);
-    let band_id = FaceId::new(face_base + face as u32);
+    let band_box = band.faces[face].decor.boxed;
+    let boxes = band_box.is_some() || chars.iter().any(|c| band.faces[c.2].decor.boxed.is_some());
+    let row_ascent = if boxes { chars.iter().map(|c| realized[c.2].metrics.0).fold(realized[face].metrics.0, f32::max) } else { 0.0 };
+    let id_of = |i: usize| FaceId::new(base + u32::try_from(i).unwrap_or(0));
+    let (band_id, row) = (id_of(face), frame.slot_row(bounds.y));
     let mut run: Vec<(usize, f32, f32, Option<romacs_layout_input::BoxLine>)> = vec![];
-    let fill = |frame: &mut FrameGlyphBuffer, run: &mut Vec<_>, from: f32, to: f32, under: [u8; 3]| {
+    let fill = |frame: &mut FrameGlyphBuffer, run: &mut Vec<_>, from: f32, to: f32| {
         if band_box.is_some() && to > from {
-            frame.add_stretch(from, bounds.y, to - from, bounds.height, color(under), band_id, false);
+            frame.add_stretch(from, bounds.y, to - from, bounds.height, color(background), band_id, false);
             run.push((frame.glyphs.len() - 1, from, to - from, band_box));
         }
     };
     let mut filled = bounds.x + band.accent.map_or(0.0, |_| STATUS_BAR_ACCENT);
-    for (i, (&(_, shown, index, _), place)) in chars.iter().zip(&places).enumerate() {
+    for (i, (&(_, shown, index), place)) in chars.iter().zip(places).enumerate() {
         let Some((x, width)) = *place else { continue };
         if centre_marker.contains(&i) || right_marker.contains(&i) { continue; }
-        let (ascent, height) = if boxes { (row_ascent, bounds.height) } else { (metrics[index].0, metrics[index].1) };
-        let left = bounds.x + x;
-        fill(frame, &mut run, filled, left, background);
-        let own = faces[index].decor.boxed;
-        if own.is_none() && band_box.is_some() {
-            fill(frame, &mut run, left, left + width, background);
-        }
+        let (ascent, height) = if boxes { (row_ascent, bounds.height) } else { (realized[index].metrics.0, realized[index].metrics.1) };
+        let (left, id) = (bounds.x + x, char_pill[i].map_or_else(|| id_of(index), |s| pills[s].2));
+        fill(frame, &mut run, filled, left);
+        let own = band.faces[index].decor.boxed;
+        if own.is_none() && band_box.is_some() { fill(frame, &mut run, left, left + width); }
         let at = match glyphless.get(index, shown) {
             Some(glyph) => {
-                let at = glyphless.paint(frame, index, glyph, left, bounds.y, (ascent, height), ids[i], true, 0.0)?;
-                // Its blank character is no cell of the run.
+                let at = glyphless.paint(frame, index, glyph, left, bounds.y, (ascent, height), id, true, 0.0)?;
                 if boxes && matches!(frame.glyphs.get(at + 1), Some(romacs_display_protocol::FrameGlyph::Char { .. })) { frame.glyphs.remove(at + 1); }
                 at
             }
             None => {
-                frame.add_char(shown, left, bounds.y, width, height, ascent, false);
-                *frame.glyphs.last_mut().and_then(|g| g.face_id_mut()).ok_or("missing marked band face")? = ids[i];
+                frame.add_char_on_row(shown, (left, bounds.y, row), (width, height, ascent), id, romacs_display_protocol::BoxVerticalEdges::Both);
                 frame.glyphs.len() - 1
             }
         };
-        if own.is_some() || band_box.is_none() { run.push((at, left, width, own)); }
+        if boxes && (own.is_some() || band_box.is_none()) { run.push((at, left, width, own)); }
         filled = filled.max(left + width);
     }
-    fill(frame, &mut run, filled, bounds.x + bounds.width, background);
-    // Ends of a run: a neighbour painted against it that shares its box goes on.
+    fill(frame, &mut run, filled, bounds.x + bounds.width);
+    if !boxes { return Ok(()); }
     let joins = |a: Option<&(usize, f32, f32, Option<romacs_layout_input::BoxLine>)>, b: &(usize, f32, f32, Option<romacs_layout_input::BoxLine>)|
         a.is_some_and(|a| a.3 == b.3 && (a.1 + a.2 - b.1).abs() < 0.01);
     for k in 0..run.len() {
@@ -834,6 +877,45 @@ fn paint_marked(frame: &mut FrameGlyphBuffer, band: &Marked, owner: (DisplayWind
         let open_right = run.get(k + 1).is_some_and(|next| joins(Some(&run[k]), next));
         set_glyph_box_edges(frame, run[k].0, edges(!open_left, !open_right));
     }
+    Ok(())
+}
+
+/// Paint BAND for OWNER, reusing already-published status-bar and pill faces
+/// when the bar's faces and pill colours are unchanged.
+fn paint_marked(frame: &mut FrameGlyphBuffer, band: &Marked, owner: (DisplayWindowId, GlyphRowRole), bars: &mut Bars, store: &mut Store) -> Result<Vec<Option<(f32, f32)>>, String> {
+    let (text, face, bounds) = (band.text, band.face, band.bounds);
+    validate_runs(text, band.faces.len())?;
+    if face >= band.faces.len() || text.utf8.chars().any(char::is_control) { return Err("invalid marked band".into()); }
+    let Store { backend: Backend::Fonts(resolver), faces, .. } = store else { return Err("a layout in character cells has no fonts".into()); };
+    let (mut fonts, background) = (faces::Fonts::Resolver(resolver), band.faces[face].background);
+    let realized: Vec<_> = band.faces.iter().map(|f| {
+        if f.background == background { faces.realize(f, band.faces.first(), &mut fonts) }
+        else { faces.realize(&Face { background, ..f.clone() }, band.faces.first(), &mut fonts) }
+    }).collect::<Result<_, _>>()?;
+    let (mut chars, mut advances) = (vec![], vec![]);
+    let has_glyphless = band_chars(band, &realized, &mut chars, &mut advances, faces, &mut fonts);
+    let places = band.marks.places(text, bounds.width, STATUS_BAR_PAD, &advances);
+    frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, color(background));
+    if let Some(line) = band.faces[face].decor.overline {
+        frame.add_background(bounds.x, bounds.y, bounds.width, 1.0, color(line.color.unwrap_or(band.faces[face].foreground)));
+    }
+    if let Some(accent) = band.accent { frame.add_background(bounds.x, bounds.y, STATUS_BAR_ACCENT, bounds.height, color(accent)); }
+    let mut char_pill = vec![None; chars.len()];
+    let pill_keys = band_pills(frame, band, &chars, &places, &mut char_pill);
+    let (reused, base, pills, glyphless) = match bars.status_pills.take() {
+        Some(pills) if !has_glyphless && pills.len() == pill_keys.len()
+            && pills.iter().zip(&pill_keys).all(|(&(i, fg, _), p)| (i, fg) == *p) => (true, bars.faces, pills, Glyphless::default()),
+        other => {
+            if other.is_some() { bars.undo_faces(frame); }
+            let mut pills = vec![];
+            let (base, glyphless) = publish_band_faces(frame, &realized, &chars, &pill_keys, &mut pills, has_glyphless, (faces, &mut fonts))?;
+            (false, base, pills, glyphless)
+        }
+    };
+    bind_band_chars(frame, base, &pills, &realized, &chars, &char_pill, (reused.then_some(&bars.fonts), faces, &mut fonts));
+    frame.set_draw_context(owner.0, owner.1, Some(bounds));
+    paint_band_glyphs(frame, band, &chars, &places, &char_pill, &pills, (base, &realized, &glyphless))?;
+    if !has_glyphless { bars.status_pills = Some(pills); }
     Ok(places)
 }
 

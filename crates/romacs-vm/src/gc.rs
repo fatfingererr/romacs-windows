@@ -296,6 +296,9 @@ pub(crate) struct Allocation {
     pub(crate) consed: Consed,
     /// The next collection compacts (`Vm::collect_compacting').
     pub(crate) compact: bool,
+    /// A full collection was explicitly requested (e.g. frozen regions under
+    /// id pressure, `Vm::request_full_collection`).
+    pub(crate) collect_full: bool,
     /// ALLOCATED when the last collection ended: what was handed out since
     /// is the young, and makes a minor due (`Vm::minor_due`).
     pub(crate) collected_at: u64,
@@ -807,6 +810,12 @@ impl Vm {
     pub(crate) fn request_poll(&mut self) {
         self.allocation.poll_at = 0;
     }
+    /// Ask for a full collection at the next ordinary safepoint (e.g. when
+    /// frozen region ids cross `frozen::COLLECT_AT`).
+    pub(crate) fn request_full_collection(&mut self) {
+        self.allocation.collect_full = true;
+        self.request_poll();
+    }
     /// A poll or a collection settled the request: the next is `POLL_STEP`
     /// of allocation away.
     pub(crate) fn settle_poll(&mut self) {
@@ -855,8 +864,8 @@ impl Vm {
     }
     /// Whether a full collection is due, by GNU's rule above.
     pub(crate) fn full_due(&self) -> bool {
-        // Frozen region ids are scarce: at 75% in use, collect now.
-        if self.attention & crate::ATTEND_REGION_COLLECT != 0 {
+        // Frozen region ids are scarce (or a test requested a full collection).
+        if self.allocation.collect_full {
             return true;
         }
         if self.under_threshold(1.0) { return false; }

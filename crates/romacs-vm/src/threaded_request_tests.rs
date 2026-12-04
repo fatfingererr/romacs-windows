@@ -30,7 +30,7 @@ fn per_iteration(vm: &mut Vm, bindings: &str, body: &str) -> f64 {
 fn vm_with(source: &str) -> Vm {
     let mut vm = Vm::new();
     // A direct call of a body this small would be evaluated in place.
-    vm.disable_inline = true;
+    vm.test_stats.disable_inline = true;
     vm.eval_source_raw(source).unwrap();
     vm
 }

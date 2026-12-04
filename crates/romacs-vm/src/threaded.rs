@@ -2335,7 +2335,7 @@ fn lower(vm: &Vm, op: Op) -> Inst {
         }
         Op::Global(a, b) => {
             // The buffer representation and the first read of truncate-lines need the cold lookup.
-            i.handler = if b == vm.multibyte_slot || b == vm.truncate_lines_slot { cold } else { global };
+            i.handler = if b == vm.known_captured(crate::known::Known::EnableMultibyteCharacters) || b == vm.known_captured(crate::known::Known::TruncateLines) { cold } else { global };
             i.a = a;
             i.b = b;
         }
@@ -3316,14 +3316,14 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             if entry.simple_arity == GENERATED_ENTRY {
                 #[cfg(test)]
                 {
-                    e.vm.generated_hits += 1;
+                    e.vm.test_stats.generated_hits += 1;
                 }
                 return enter_generated(e, r, pc, entry.target, i.d, argc);
             }
             if entry.simple_arity == GENERAL_ENTRY {
                 #[cfg(test)]
                 {
-                    e.vm.general_hits += 1;
+                    e.vm.test_stats.general_hits += 1;
                 }
                 // The live cell, traced, never a Value kept in the entry.
                 let target = e.vm.slots.get_unchecked(i.b).function;
@@ -3333,14 +3333,14 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
         #[cfg(test)]
         if entry.world_version != 0 && entry.world_version != e.vm.world_version {
-            e.vm.speculative_misses += 1;
+            e.vm.test_stats.speculative_misses += 1;
         }
         // `apply' has no entry of its own: its site's entry caches the
         // spread's callee. Its symbol's live cell says it is still `apply'.
         if e.vm.slots.get_unchecked(i.b).function == Value::reference(Primitive::Apply as usize, 6) {
             #[cfg(test)]
             {
-                e.vm.apply_hits += 1;
+                e.vm.test_stats.apply_hits += 1;
             }
             // The entry holds the spread's callee: a leaf may run with no
             // activation.
@@ -3368,7 +3368,7 @@ unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, e
         let i = &*pc;
         #[cfg(test)]
         {
-            e.vm.speculative_hits += 1;
+            e.vm.test_stats.speculative_hits += 1;
         }
         if let Some(body) = e.inline_bodies.get_unchecked(i.site)
             && let Some(value) = body.evaluate(std::slice::from_raw_parts(r.add(i.d), i.e as usize))
@@ -3382,7 +3382,7 @@ unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, e
             }
             #[cfg(test)]
             {
-                e.vm.inline_hits += 1;
+                e.vm.test_stats.inline_hits += 1;
             }
             *r.add(i.a) = value;
             return advance(e, r, pc);
@@ -3471,7 +3471,7 @@ unsafe fn invoke(
                     if entry.simple_arity == GENERATED_ENTRY {
                         #[cfg(test)]
                         {
-                            en.vm.generated_hits += 1;
+                            en.vm.test_stats.generated_hits += 1;
                         }
                         return enter_generated(e, r, pc, target, start, argc);
                     }
@@ -3747,7 +3747,7 @@ unsafe fn resolve_entry(
             }
             en.inline_bodies[(*pc).site] = if world_version != 0 && simple_arity != GENERAL_ENTRY {
                 #[cfg(test)]
-                if en.vm.disable_inline {
+                if en.vm.test_stats.disable_inline {
                     None
                 } else {
                     inline_body(en.vm, function)
@@ -4215,7 +4215,7 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
             apply_leaf_fault(en, pc, apply_start, apply_argc, target);
             return leaf_failed(e, r, pc, target, offset - base, count);
         }
-        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+        if en.vm.poll_requested() && en.vm.may_collect(1) {
             en.budget = 0;
         }
         *r.add((*pc).a) = value;
@@ -4419,7 +4419,6 @@ fn block_parked<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Cont
     });
     let woke = lend::block_engine(&mut m, gc.by_ref());
     m.leaf((woke, saved_depth), |e, (woke, saved_depth)| {
-        if e.vm.attention != 0 { attend(e); }
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
         e.code.resize_with(e.vm.functions.len(), Code::none);
@@ -4540,12 +4539,9 @@ unsafe fn generated_step(
             let _native = crate::stall_sample::NativeGuard::enter(target.0);
             e.vm.call_generated(target, base + start, argc)
         };
-        // The step path's one test (`Vm::attention`): a region attached
-        // under id pressure (`frozen.rs`), poll and collect soon. A poll the call
-        // asked for (`Vm::poll_requested') is `leave_native''s, which every
-        // way out of the step reaches: its value, a collection, an escape
-        // (`route_escape'), or a call step's last continuation.
-        if e.vm.attention != 0 { attend(e); }
+        // A poll the call asked for (`Vm::poll_requested`) is `leave_native`'s,
+        // which every way out of the step reaches: its value, a collection, an
+        // escape (`route_escape`), or a call step's last continuation.
         take_step(e, r, pc, target, step)
     }
 }
@@ -4563,8 +4559,6 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         e.swap_eval_depth()
     });
     lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, target, saved_depth), |e, (pc, target, saved_depth), step| {
-        // As at a generated call's return: a requested poll is `take_step''s.
-        if e.vm.attention != 0 { attend(e); }
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
         e.code.resize_with(e.vm.functions.len(), Code::none);
@@ -4582,13 +4576,6 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
             take_step(e, r, pc.get(), target.get(), step)
         }
     })
-}
-/// What `Vm::attention` asks of a generated call's return: a region
-/// collection soon (its bit stays until the collection).
-#[cold]
-#[inline(never)]
-fn attend(e: &mut Engine<'_>) {
-    if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
 }
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
 /// continuation ran in its own activation (which a further Call then reuses).
@@ -4896,7 +4883,7 @@ fn unwound_outcome(e: &mut Engine<'_>) -> Value {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-#[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.k_entry_hits"))]
+#[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.test_stats.k_entry_hits"))]
 unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
@@ -4912,7 +4899,7 @@ unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
                 if entry.simple_arity < SYMBOL_LEAF_ENTRY || entry.simple_arity == GENERAL_ENTRY {
                     #[cfg(test)]
                     {
-                        e.vm.k_entry_hits += 1;
+                        e.vm.test_stats.k_entry_hits += 1;
                     }
                     let closure = e.vm.slots.get_unchecked(slot).function;
                     let width = K_SAVED + saved + argc;
@@ -4975,7 +4962,7 @@ fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     };
     #[cfg(test)]
     {
-        e.vm.symbol_entry_hits += 1;
+        e.vm.test_stats.symbol_entry_hits += 1;
     }
     e.vm.slots.get(slot).map(|cell| cell.function)
 }
@@ -5535,7 +5522,7 @@ unsafe fn leaf_call(
             let target = leaf_target(en.vm, &en.entries, site, k_f);
             return leaf_failed(e, r, pc, target, start, argc);
         }
-        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+        if en.vm.poll_requested() && en.vm.may_collect(1) {
             en.budget = 0;
         }
         *r.add((*pc).a) = value;
@@ -5622,7 +5609,7 @@ unsafe fn cached_primitive(
                 enter_native::<false>(&mut e, r, pc, target, start, argc);
                 return Value::UNBOUND;
             };
-            if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (e.vm.poll_requested() && e.vm.may_collect(1)) {
+            if e.vm.poll_requested() && e.vm.may_collect(1) {
                 e.budget = 0;
             }
             *r.add((*pc).a) = value;

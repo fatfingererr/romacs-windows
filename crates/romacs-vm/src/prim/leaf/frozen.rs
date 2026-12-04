@@ -7,7 +7,7 @@ impl Leaf<'_> {
     /// (`romacs--test-request-collection`).
     #[cfg(feature = "test-hooks")]
     pub(crate) fn request_region_collect(&mut self) {
-        self.vm.attention |= crate::ATTEND_REGION_COLLECT;
+        self.vm.request_full_collection();
     }
     pub(crate) fn freeze(&mut self, object: Value) -> std::result::Result<Value, Fault> {
         self.vm.freeze(object).map_err(|e| self.vm.freeze_fault(e))

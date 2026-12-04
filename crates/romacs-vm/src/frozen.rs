@@ -1044,7 +1044,7 @@ impl Vm {
             let table = self.table_from_entries(*test, &entries);
             self.regions.set_object(id, i, Object::HashTable(Box::new(table)));
         }
-        if self.region_count() >= COLLECT_AT { self.attention |= crate::ATTEND_REGION_COLLECT; }
+        if self.region_count() >= COLLECT_AT { self.request_full_collection(); }
         Ok(root)
     }
 
@@ -1113,7 +1113,7 @@ impl Vm {
             }
         }
         self.region_young.clear();
-        self.attention &= !crate::ATTEND_REGION_COLLECT;
+        self.allocation.collect_full = false;
     }
 
     /// A minor's: the regions attached since the last collection that LIVE

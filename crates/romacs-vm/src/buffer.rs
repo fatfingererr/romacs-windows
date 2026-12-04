@@ -320,9 +320,9 @@ mod model_tests {
     /// The current buffer's fresh resolutions and the character
     /// conversions SOURCE costs, run in a multibyte buffer already current.
     fn resolutions_and_conversions(vm: &mut Vm, source: &str) -> (usize, usize) {
-        let (resolved, converted) = (vm.buffer_resolutions, crate::text::char_conversions());
+        let (resolved, converted) = (vm.test_stats.buffer_resolutions, crate::text::char_conversions());
         vm.eval_source_raw(source).unwrap();
-        (vm.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
+        (vm.test_stats.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
     }
 
     /// `eobp` and `bobp` compare point with the accessible bounds, and a
@@ -861,7 +861,7 @@ impl Vm {
     /// and a sort for each of the K it holds.
     pub(crate) fn held_local_slots(&self, index: usize) -> Vec<usize> {
         let mut slots = Vec::with_capacity(8);
-        slots.push(self.multibyte_slot);
+        slots.push(self.known_captured(Known::EnableMultibyteCharacters));
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
             slots.extend(b.set_indices().filter(|&i| !self.per_buffer_always_local(i as u16)).filter_map(|i| self.per_buffer_slot(i)));
@@ -1018,7 +1018,7 @@ impl Vm {
     #[inline(never)]
     fn resolve_buffer(&mut self) -> Result<usize> {
         #[cfg(test)]
-        { self.buffer_resolutions += 1; }
+        { self.test_stats.buffer_resolutions += 1; }
         if self.buffer_cell() == Value::NIL {
             let cell_value = self.create_named_buffer("*scratch*", false)?;
             self.set_buffer_cell(cell_value);

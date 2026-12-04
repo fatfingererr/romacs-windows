@@ -309,6 +309,19 @@ fn a_freeze_and_discard_loop_is_bounded() {
 }
 
 #[test]
+fn crossing_region_threshold_collects_before_exhaustion() {
+    let mut vm = vm();
+    // Keep heap pacing out of the way so only region id pressure triggers GC.
+    eval(&mut vm, "(setq gc-cons-threshold 1000000000)");
+    let collections = vm.gc_stats.collections;
+    let total = MAX_REGIONS + 256;
+    assert_eq!(eval(&mut vm, &format!("(dotimes (i {total}) (freeze (list i)))")), "nil");
+    assert!(vm.gc_stats.collections > collections, "crossing COLLECT_AT triggered a full collection");
+    assert!(!vm.allocation.collect_full, "collection cleared the region-pressure request");
+    assert!(vm.region_count() < COLLECT_AT, "{} regions live after crossing COLLECT_AT", vm.region_count());
+}
+
+#[test]
 fn no_world_is_captured_while_a_region_is_attached() {
     let mut vm = Vm::new();
     assert_eq!(vm.world_quiescent(), Ok(()));
