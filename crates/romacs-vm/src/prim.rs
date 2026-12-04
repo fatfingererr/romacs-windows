@@ -2271,7 +2271,6 @@ mod leaf {
     mod isolate;
     mod owner_window;
     mod keeper;
-    mod flight;
     mod host_calls;
     mod display_stats;
     mod fontify_stops;

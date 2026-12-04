@@ -481,53 +481,12 @@ fn wrote(path: &Path) {
     }
 }
 
-/// An effect on PATH succeeded: while a flight runs, PATH's times are the
-/// kernel's clock's, and so are its directory's when ENTRIES says the
-/// effect added, removed or renamed an entry there (`crate::flight::stat`).
-/// A failed effect changes nothing and marks nothing.
-fn changed<T>(result: &io::Result<T>, path: &Path, entries: bool) {
-    if result.is_err() {
-        return;
-    }
-    if let Some(path) = flight_path(path) {
-        if entries && let Some(parent) = path.parent() { crate::flight::wrote(parent.to_owned()); }
-        crate::flight::wrote(path);
-    }
-}
-
-/// Whether PATH names nothing yet, asked only while a flight runs: an
-/// effect that creates it changes its directory's entries.
-fn absent(path: &Path) -> bool {
-    crate::flight::active() && std::fs::symlink_metadata(path).is_err()
-}
-
-/// PATH made absolute against the working directory, while a flight runs:
-/// the form `wrote` keeps, for `crate::flight::stat`.
-fn flight_path(path: &Path) -> Option<PathBuf> {
-    crate::flight::active().then(|| if path.is_relative() { std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() })
-}
-
-/// PATH's modification and access times set to SECONDS and NANOS, a
-/// symlink's own when not FOLLOW: a flight replay's retime of a file it
-/// wrote (`crate::flight::stat`).
-fn retime(path: &Path, seconds: i64, nanos: i64, follow: bool) -> io::Result<()> {
-    let name = path_c_string(path)?;
-    utimensat(&name, rustix::fs::Timespec { tv_sec: seconds, tv_nsec: nanos }, !follow)
-}
-
 /// utimensat: both of PATH's times set to STAMP, a symlink's own under
 /// NOFOLLOW.
 fn utimensat(path: &CStr, stamp: rustix::fs::Timespec, nofollow: bool) -> io::Result<()> {
     let flags = if nofollow { rustix::fs::AtFlags::SYMLINK_NOFOLLOW } else { rustix::fs::AtFlags::empty() };
     let times = rustix::fs::Timestamps { last_access: stamp, last_modification: stamp };
     rustix::fs::utimensat(rustix::fs::CWD, path, &times, flags).map_err(os)
-}
-
-/// FILE's modification time set to SECONDS and NANOS, as `retime` does.
-fn retime_file(file: &File, seconds: i64, nanos: i64) -> io::Result<()> {
-    let at = SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::new(seconds.max(0) as u64, nanos.clamp(0, 999_999_999) as u32))
-        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    file.set_modified(at)
 }
 
 /// An effect WHAT: not performed in a build, where it fails with EPERM and
@@ -610,7 +569,7 @@ fn stat_json(meta: &io::Result<Metadata>) -> Json {
 
 // HOST(pure): reads the environment, the arguments or a path: a query
 pub fn getenv(name: &str) -> Option<OsString> {
-    let value = crate::flight::checked("getenv", || name.to_owned(), || env_var(OsStr::new(name)), |v| v.as_ref().map_or(u64::MAX, |v| crate::flight::digest(v.as_bytes())));
+    let value = crate::host_calls::counted("getenv", || env_var(OsStr::new(name)));
     if building() {
         env_read("host", name.as_bytes(), value.as_ref());
     }
@@ -821,10 +780,10 @@ fn runtime_tree(root: &Path) -> Result<(), String> {
     }
     let wanted = RUNTIME_EPOCH;
     let directory = root.join(runtime_epoch::DIRECTORY);
-    let generation = crate::flight::checked("runtime-epoch", || bytes(&directory), || {
+    let generation = crate::host_calls::counted("runtime-epoch", || {
         std::fs::read_dir(&directory)
             .and_then(|entries| runtime_epoch::digest(entries.map(|entry| entry.map(|entry| entry.file_name()))))
-    }, |result| crate::flight::outcome(result, |digest| crate::flight::digest(digest.as_bytes())));
+    });
     match generation {
         Ok(found) if found == wanted => Ok(()),
         Ok(found) => Err(format!("is a runtime tree of generation {found}, and this executable was built for generation {wanted}")),
@@ -901,14 +860,14 @@ fn env_read(form: &str, name: &[u8], value: Option<&OsString>) {
 
 /// The launch protocol's variables: each tells this process what to be (a
 /// world builder, and the lock it is handed; a compile's parent, and where it
-/// records; a flight to record or replay). They are this process's alone:
+/// records). They are this process's alone:
 /// it acts on each once (`take_marker`), its Lisp's environment lists leave
 /// them out (`env_snapshot`), and no child inherits them (`command`,
 /// `inherited_env`); a child that is to have one is given it. The
 /// environment itself is never changed to hide them: a change while another
 /// thread reads it is undefined behaviour in the C library.
-pub const LAUNCH_MARKERS: [&str; 5] =
-    ["ROMACS_FLIGHT", "ROMACS_WORLD_BUILD", "ROMACS_WORLD_LOCK_FD", "ROMACS_COMPILE_RECORD", "ROMACS_COMPILE_PARENT"];
+pub const LAUNCH_MARKERS: [&str; 4] =
+    ["ROMACS_WORLD_BUILD", "ROMACS_WORLD_LOCK_FD", "ROMACS_COMPILE_RECORD", "ROMACS_COMPILE_PARENT"];
 
 fn is_marker(name: &OsStr) -> bool {
     LAUNCH_MARKERS.iter().any(|marker| name == *marker)
@@ -962,9 +921,7 @@ pub fn env_snapshot() -> Vec<(OsString, OsString)> {
     if building() {
         p_read(Fact::Environment, "environment".into());
     }
-    crate::flight::checked("environment", String::new, inherited_env, |vars: &Vec<(OsString, OsString)>| {
-        vars.iter().fold(0, |h, (k, v)| h.rotate_left(7) ^ crate::flight::digest(k.as_bytes()) ^ crate::flight::digest(v.as_bytes()).rotate_left(1))
-    })
+    crate::host_calls::counted("environment", inherited_env)
 }
 
 /// Which Lisp list a Rust environment lookup walks.
@@ -999,7 +956,7 @@ pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 /// `read_file` past its count: for a host function that counts its own.
 fn read_path(path: &Path) -> io::Result<Vec<u8>> {
     credential_in_build(path)?;
-    let result = crate::flight::checked("read-file", || bytes(path), || blocking("read-file", "block", || std::fs::read(path)), |r| crate::flight::outcome(r, |b| crate::flight::digest(b)));
+    let result = crate::host_calls::counted("read-file", || blocking("read-file", "block", || std::fs::read(path)));
     if building() {
         file_read(path, &result);
     }
@@ -1009,7 +966,7 @@ fn read_path(path: &Path) -> io::Result<Vec<u8>> {
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     credential_in_build(path.as_ref())?;
-    let result = crate::flight::checked("read-file", || bytes(path.as_ref()), || blocking("read-file", "block", || std::fs::read_to_string(&path)), |r| crate::flight::outcome(r, |b| crate::flight::digest(b.as_bytes())));
+    let result = crate::host_calls::counted("read-file", || blocking("read-file", "block", || std::fs::read_to_string(&path)));
     if building() {
         file_read(path.as_ref(), &result);
     }
@@ -1027,22 +984,20 @@ pub enum Probe {
 // HOST(pure): a stat, a listing or a path query
 pub fn probe(kind: Probe, path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
-    let observed = crate::flight::checked("probe", || bytes(path), || match kind {
+    let observed = crate::host_calls::counted("probe", || match kind {
         Probe::Exists => path.exists(),
         Probe::IsFile => path.is_file(),
         Probe::IsDir => path.is_dir(),
-    }, |&b| u64::from(b));
+    });
     if building() {
         probed(&format!("{kind:?}"), path, json!(observed));
     }
     observed
 }
 
-// HOST(pure): a stat; the flight recorder's own retime and log are no boundary
+// HOST(pure): a stat
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
-    let absolute = flight_path(path.as_ref());
-    let result = crate::flight::stat("stat", || bytes(path.as_ref()), absolute.as_deref(), false, || std::fs::metadata(&path),
-                                     |s, ns| retime(path.as_ref(), s, ns, true));
+    let result = crate::host_calls::counted("stat", || std::fs::metadata(&path));
     if building() {
         probed("stat", path.as_ref(), stat_json(&result));
     }
@@ -1055,22 +1010,18 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 /// this answer: every process asks it again (`startup_directory`), and
 /// nothing of either stat is recorded, as a copy or restore of the store
 /// gives the builder's pinned directory another device and inode.
-// HOST(pure): stats DIR and the working directory; the flight recorder's own retime and log are no boundary
+// HOST(pure): stats DIR and the working directory
 pub fn names_working_directory(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let stat = |path: &Path| {
-        let absolute = flight_path(path);
-        crate::flight::stat("stat", || bytes(path), absolute.as_deref(), false, || std::fs::metadata(path),
-                            |s, ns| retime(path, s, ns, true))
+        crate::host_calls::counted("stat", || std::fs::metadata(path))
     };
     matches!((stat(dir), stat(Path::new("."))), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
-// HOST(pure): a stat; the flight recorder's own retime and log are no boundary
+// HOST(pure): a stat
 pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
-    let absolute = flight_path(path.as_ref());
-    let result = crate::flight::stat("lstat", || bytes(path.as_ref()), absolute.as_deref(), false, || std::fs::symlink_metadata(&path),
-                                     |s, ns| retime(path.as_ref(), s, ns, false));
+    let result = crate::host_calls::counted("lstat", || std::fs::symlink_metadata(&path));
     if building() {
         probed("lstat", path.as_ref(), stat_json(&result));
     }
@@ -1078,9 +1029,9 @@ pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// fstat on an output file this module opened.
-// HOST(pure): an fstat; the flight recorder's own retime and log are no boundary
+// HOST(pure): an fstat
 pub fn file_metadata(file: &File) -> io::Result<Metadata> {
-    crate::flight::stat("fstat", String::new, None, true, || file.metadata(), |s, ns| retime_file(file, s, ns))
+    crate::host_calls::counted("fstat", || file.metadata())
 }
 
 /// A file opened for reading. Its reads and queries go through this module,
@@ -1088,30 +1039,7 @@ pub fn file_metadata(file: &File) -> io::Result<Metadata> {
 /// descriptor never leaves it. In build mode it keeps its path, and opening
 /// a regular file reads its whole content from the descriptor once: that is
 /// what the trace records and what every later read is served from.
-pub struct Input(File, Option<PathBuf>, Option<Captured>, Source);
-
-/// Where an input's bytes come from: a file, which a replay reads again,
-/// or entropy, which a replay takes from its log (`crate::flight`). A
-/// file's path is kept while a flight runs, to name it in a divergence.
-#[derive(PartialEq, Eq)]
-enum Source {
-    File(Option<PathBuf>),
-    Entropy,
-}
-
-impl Source {
-    fn file(path: &Path) -> Source {
-        Source::File(flight_path(path))
-    }
-
-    /// What a flight's divergence names this input by.
-    fn what(&self) -> String {
-        match self {
-            Source::File(path) => path.as_deref().map(bytes).unwrap_or_default(),
-            Source::Entropy => "entropy".into(),
-        }
-    }
-}
+pub struct Input(File, Option<PathBuf>, Option<Captured>);
 
 /// A regular file's content as opening read it, or the errno that read
 /// failed with, and the read position.
@@ -1136,23 +1064,23 @@ impl Captured {
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
     use std::os::unix::fs::OpenOptionsExt;
     credential_in_build(path.as_ref())?;
-    let result = crate::flight::checked("open", || bytes(path.as_ref()), || blocking("open", "block", || OpenOptions::new().read(true).custom_flags(flags).open(&path)), |r| crate::flight::outcome(r, |_| 0));
+    let result = crate::host_calls::counted("open", || blocking("open", "block", || OpenOptions::new().read(true).custom_flags(flags).open(&path)));
     if !building() {
-        return result.map(|file| Input(file, None, None, Source::file(path.as_ref())));
+        return result.map(|file| Input(file, None, None));
     }
     let path = path.as_ref();
     match result {
         // Only a regular file's content is a fact; a FIFO's read would block.
         Ok(file) if file.metadata().is_ok_and(|m| !m.is_file()) => {
             probed("open", path, json!("special"));
-            Ok(Input(file, Some(path.to_owned()), None, Source::file(path)))
+            Ok(Input(file, Some(path.to_owned()), None))
         }
         Ok(file) => {
             let mut content = Vec::new();
             let read = io::Read::read_to_end(&mut &file, &mut content).map(|_| content);
             file_read(path, &read);
             let content = read.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
-            Ok(Input(file, Some(path.to_owned()), Some(Captured { content, at: 0 }), Source::file(path)))
+            Ok(Input(file, Some(path.to_owned()), Some(Captured { content, at: 0 })))
         }
         Err(e) => {
             if reseed_reads("user-file") {
@@ -1197,16 +1125,14 @@ pub fn random_source() -> io::Result<Input> {
     if building() {
         p_read(Fact::Seed, "random source".into());
     }
-    File::open("/dev/urandom").map(|file| Input(file, None, None, Source::Entropy))
+    File::open("/dev/urandom").map(|file| Input(file, None, None))
 }
 
 impl Input {
     /// fstat.
-    // HOST(pure): an fstat; the flight recorder's own retime and log are no boundary
+    // HOST(pure): an fstat
     pub fn stat(&self) -> io::Result<Metadata> {
-        let path = match &self.3 { Source::File(path) => path.as_deref(), Source::Entropy => None };
-        let result = crate::flight::stat("fstat", || self.3.what(), path, false, || self.0.metadata(),
-                                         |s, ns| path.map_or(Err(io::Error::from_raw_os_error(libc::EBADF)), |path| retime(path, s, ns, true)));
+        let result = crate::host_calls::counted("fstat", || self.0.metadata());
         if let Some(path) = &self.1 {
             probed("fstat", path, stat_json(&result));
         }
@@ -1218,7 +1144,7 @@ impl Input {
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range(&mut self, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
         let read = blocking("read-range", "block", || self.live_read_range(offset, limit));
-        crate::flight::checked("read-range", || self.3.what(), || (), |()| crate::flight::outcome(&read, |b| crate::flight::digest(b)));
+        crate::host_calls::count("read-range");
         read
     }
 
@@ -1242,9 +1168,7 @@ impl Input {
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
         let read = blocking("read-range", "block", || self.live_read_range_chunks(offset, limit, chunk_bytes));
-        crate::flight::checked("read-range", || self.3.what(), || (), |()| {
-            crate::flight::outcome(&read, |chunks| crate::flight::chunks_digest(chunks.iter().map(Vec::as_slice)))
-        });
+        crate::host_calls::count("read-range");
         read
     }
 
@@ -1278,17 +1202,8 @@ impl Input {
     /// One read into BUFFER: the count, 0 at the end.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.3 == Source::Entropy && crate::flight::active() {
-            let bytes = crate::flight::value("entropy", || {
-                let mut bytes = vec![0u8; buffer.len()];
-                io::Read::read(&mut self.0, &mut bytes).map(|n| { bytes.truncate(n); crate::flight::Bytes(bytes) })
-            })?;
-            let n = bytes.0.len().min(buffer.len());
-            buffer[..n].copy_from_slice(&bytes.0[..n]);
-            return Ok(n);
-        }
         let read = blocking("read", "block", || self.live_read(buffer));
-        crate::flight::checked("read", || self.3.what(), || (), |()| crate::flight::outcome(&read, |&n| crate::flight::digest(&buffer[..n])));
+        crate::host_calls::count("read");
         read
     }
 
@@ -1301,17 +1216,8 @@ impl Input {
 
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
-        if self.3 == Source::Entropy && crate::flight::active() {
-            let bytes = crate::flight::value("entropy", || {
-                let mut bytes = vec![0u8; buffer.len()];
-                io::Read::read_exact(&mut self.0, &mut bytes).map(|()| crate::flight::Bytes(bytes))
-            })?;
-            if bytes.0.len() != buffer.len() { return Err(io::ErrorKind::UnexpectedEof.into()); }
-            buffer.copy_from_slice(&bytes.0);
-            return Ok(());
-        }
         let read = blocking("read-exact", "block", || self.live_read_exact(buffer));
-        crate::flight::checked("read-exact", || self.3.what(), || (), |()| crate::flight::outcome(&read, |()| crate::flight::digest(buffer)));
+        crate::host_calls::count("read-exact");
         read
     }
 
@@ -1328,9 +1234,9 @@ impl Input {
     /// Whether the file carries an extended (POSIX or NFSv4) ACL.
     // HOST(pure): a stat, a listing or a path query
     pub fn has_acl(&self) -> bool {
-        crate::flight::checked("has-acl", || self.3.what(), || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
+        crate::host_calls::counted("has-acl", || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
             rustix::fs::fgetxattr(&self.0, *attribute, &mut [0u8; 0][..]).is_ok()
-        }), |&b| u64::from(b))
+        }))
     }
 
     /// close(2), with its error.
@@ -1351,7 +1257,7 @@ pub fn open_child_input(path: impl AsRef<Path>) -> io::Result<OwnedFd> {
 
 // HOST(pure): a stat, a listing or a path query
 pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    let result = crate::flight::checked("readlink", || bytes(path.as_ref()), || std::fs::read_link(&path), |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())));
+    let result = crate::host_calls::counted("readlink", || std::fs::read_link(&path));
     if building() {
         let observed = match &result { Ok(target) => path_json(target), Err(e) => errno(e) };
         probed("readlink", path.as_ref(), observed);
@@ -1363,15 +1269,14 @@ pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 /// records the names in enumeration order and how it ended (§6.3 DirList).
 // HOST(pure): a stat, a listing or a path query
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
-    let result = crate::flight::checked("opendir", || bytes(path.as_ref()), || std::fs::read_dir(&path), |r| crate::flight::outcome(r, |_| 0));
-    let named = flight_path(path.as_ref());
+    let result = crate::host_calls::counted("opendir", || std::fs::read_dir(&path));
     if !building() {
-        return result.map(|entries| ReadDir(entries, None, named));
+        return result.map(|entries| ReadDir(entries, None));
     }
     let path = path.as_ref();
     match result {
-        Ok(entries) if keyed_path(path, "listing") => Ok(ReadDir(entries, Some(Listing { path: path_json(path), names: Vec::new(), end: None }), named)),
-        Ok(entries) => Ok(ReadDir(entries, None, named)),
+        Ok(entries) if keyed_path(path, "listing") => Ok(ReadDir(entries, Some(Listing { path: path_json(path), names: Vec::new(), end: None }))),
+        Ok(entries) => Ok(ReadDir(entries, None)),
         Err(e) => {
             if keyed_path(path, "listing") {
                 record("dir-list", json!({"path": path_json(path), "open": errno(&e)}));
@@ -1382,7 +1287,7 @@ pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
 }
 
 /// A directory listing whose entries answer their queries here.
-pub struct ReadDir(std::fs::ReadDir, Option<Listing>, Option<PathBuf>);
+pub struct ReadDir(std::fs::ReadDir, Option<Listing>);
 
 /// A listing as far as it was read: `end` is None while it may continue.
 struct Listing {
@@ -1395,12 +1300,7 @@ impl Iterator for ReadDir {
     type Item = io::Result<DirEntry>;
     // HOST(pure): a stat, a listing or a path query
     fn next(&mut self) -> Option<Self::Item> {
-        let listing = &self.2;
-        let next = crate::flight::checked("readdir", || listing.as_deref().map(bytes).unwrap_or_default(), || self.0.next(), |next| match next {
-            Some(Ok(entry)) => crate::flight::digest(entry.file_name().as_bytes()),
-            Some(Err(e)) => 0xe000_0000_0000_0000 | e.raw_os_error().unwrap_or(-1) as u32 as u64,
-            None => u64::MAX,
-        });
+        let next = crate::host_calls::counted("readdir", || self.0.next());
         if let Some(listing) = self.1.as_mut().filter(|l| l.end.is_none()) {
             match &next {
                 Some(Ok(entry)) => listing.names.push(encoded(entry.file_name().as_bytes())),
@@ -1439,7 +1339,7 @@ impl DirEntry {
     /// The type the listing gave, else an lstat's.
     // HOST(pure): a stat, a listing or a path query
     pub fn file_type(&self) -> io::Result<FileType> {
-        let result = crate::flight::checked("entry-type", || bytes(&self.0.path()), || self.0.file_type(), |r| crate::flight::outcome(r, file_type_witness));
+        let result = crate::host_calls::counted("entry-type", || self.0.file_type());
         if self.1 {
             probed("entry-type", &self.0.path(), entry_type_json(&result));
         }
@@ -1452,16 +1352,11 @@ impl DirEntry {
 /// keyed facts.
 // HOST(pure): a stat, a listing or a path query
 pub fn entry_type(path: &Path) -> io::Result<FileType> {
-    let result = crate::flight::checked("entry-type", || bytes(path), || std::fs::symlink_metadata(path).map(|m| m.file_type()), |r| crate::flight::outcome(r, file_type_witness));
+    let result = crate::host_calls::counted("entry-type", || std::fs::symlink_metadata(path).map(|m| m.file_type()));
     if building() {
         probed("entry-type", path, entry_type_json(&result));
     }
     result
-}
-
-/// A file type, for a flight log.
-fn file_type_witness(t: &FileType) -> u64 {
-    if t.is_dir() { 1 } else if t.is_file() { 2 } else if t.is_symlink() { 3 } else { 4 }
 }
 
 fn entry_type_json(result: &io::Result<FileType>) -> Json {
@@ -1473,7 +1368,7 @@ fn entry_type_json(result: &io::Result<FileType>) -> Json {
 
 // HOST(pure): a stat, a listing or a path query
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    let result = crate::flight::checked("canonicalize", || bytes(path.as_ref()), || std::fs::canonicalize(&path), |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())));
+    let result = crate::host_calls::counted("canonicalize", || std::fs::canonicalize(&path));
     if building() {
         let observed = match &result { Ok(p) => path_json(p), Err(e) => errno(e) };
         if keyed_path(path.as_ref(), "canonicalize") {
@@ -1490,7 +1385,7 @@ pub fn absolute(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     if building() && path.as_ref().is_relative() {
         p_read(Fact::CurrentDir, format!("working directory, for {}", bytes(path.as_ref())));
     }
-    crate::flight::checked("absolute", || bytes(path.as_ref()), || std::path::absolute(&path), |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())))
+    crate::host_calls::counted("absolute", || std::path::absolute(&path))
 }
 
 /// Whose ids an access check uses.
@@ -1505,7 +1400,7 @@ pub enum Ids {
 pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
     let flags = match ids { Ids::Effective => rustix::fs::AtFlags::EACCESS, Ids::Real => rustix::fs::AtFlags::empty() };
     let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(mode as u32), flags).map_err(os);
-    let result = crate::flight::checked("access", || String::from_utf8_lossy(path.to_bytes()).into_owned(), access, |r| crate::flight::outcome(r, |()| 0));
+    let result = crate::host_calls::counted("access", access);
     if building() {
         let observed = match &result { Ok(()) => json!("ok"), Err(e) => errno(e) };
         probed(&format!("access {mode} {ids:?}"), Path::new(OsStr::from_bytes(path.to_bytes())), observed);
@@ -1527,7 +1422,7 @@ pub struct FsUsage {
 
 // HOST(pure): a stat, a listing or a path query
 pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
-    let result = crate::flight::value("statvfs", || {
+    let result = crate::host_calls::counted("statvfs", || {
         rustix::fs::statvfs(path).map_err(os)
             .map(|u| FsUsage { block: u.f_bsize, fragment: u.f_frsize, blocks: u.f_blocks, free: u.f_bfree, available: u.f_bavail })
     });
@@ -1546,8 +1441,7 @@ pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
 // HOST(pure): a stat, a listing or a path query
 pub fn filesystem_type(path: &Path) -> io::Result<u32> {
     // f_type is a signed word; the magic numbers are 32 bits.
-    let result = crate::flight::checked("fs-type", || bytes(path), || path_c_string(path).and_then(|name| rustix::fs::statfs(&*name).map_err(os).map(|s| s.f_type as u32)),
-                                        |r| crate::flight::outcome(r, |&t| u64::from(t)));
+    let result = crate::host_calls::counted("fs-type", || path_c_string(path).and_then(|name| rustix::fs::statfs(&*name).map_err(os).map(|s| s.f_type as u32)));
     if building() {
         probed("fs-type", path, result.as_ref().map_or_else(errno, |t| json!(t)));
     }
@@ -1558,7 +1452,7 @@ pub fn filesystem_type(path: &Path) -> io::Result<u32> {
 /// (FS_IOC_GETFLAGS, linux/fs.h). A keyed probe.
 // HOST(pure): a stat, a listing or a path query
 pub fn directory_flags(directory: &Path) -> io::Result<u32> {
-    let result = crate::flight::checked("dir-flags", || bytes(directory), || read_directory_flags(directory), |r| crate::flight::outcome(r, |&f| u64::from(f)));
+    let result = crate::host_calls::counted("dir-flags", || read_directory_flags(directory));
     if building() {
         probed("dir-flags", directory, result.as_ref().map_or_else(errno, |f| json!(f)));
     }
@@ -1592,7 +1486,7 @@ pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
         let observed = match &result { Ok(Some(value)) => encoded(value), Ok(None) => json!(null), Err(e) => errno(e) };
         probed("acl", path, observed);
     }
-    crate::flight::checked("acl", || bytes(path), || result, |r| crate::flight::outcome(r, |acl| acl.as_deref().map_or(u64::MAX, crate::flight::digest)))
+    crate::host_calls::counted("acl", || result)
 }
 
 fn read_directory_flags(directory: &Path) -> io::Result<u32> {
@@ -1612,11 +1506,7 @@ fn path_c_string(path: &Path) -> io::Result<std::ffi::CString> {
 pub fn set_posix_acl(path: &Path, value: &[u8]) -> io::Result<()> {
     gate(|| format!("set ACL of {}", bytes(path)))?;
     let name = path_c_string(path)?;
-    let result = crate::flight::checked("set-acl", || bytes(path),
-                                     || rustix::fs::setxattr(&*name, c"system.posix_acl_access", value, rustix::fs::XattrFlags::empty()).map_err(os),
-                                     |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, path, false);
-    result
+    crate::host_calls::counted("set-acl", || rustix::fs::setxattr(&*name, c"system.posix_acl_access", value, rustix::fs::XattrFlags::empty()).map_err(os))
 }
 
 /// sync(2): every pending disk update, the whole system's.
@@ -1778,7 +1668,7 @@ pub fn current_dir() -> io::Result<PathBuf> {
     if building() {
         p_read(Fact::CurrentDir, "working directory".into());
     }
-    crate::flight::checked("cwd", String::new, std::env::current_dir, |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())))
+    crate::host_calls::counted("cwd", std::env::current_dir)
 }
 
 /// A machine or user fact, recorded with its value.
@@ -1788,7 +1678,7 @@ fn host_fact(fact: &str, value: Json) {
 
 // HOST(pure): a process, user or system query
 pub fn current_exe() -> io::Result<PathBuf> {
-    let result = crate::flight::checked("exe", String::new, std::env::current_exe, |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())));
+    let result = crate::host_calls::counted("exe", std::env::current_exe);
     if building() {
         host_fact("exe", match &result { Ok(p) => path_json(p), Err(e) => errno(e) });
     }
@@ -1801,7 +1691,7 @@ pub fn pid() -> u32 {
         p_read(Fact::Pid, "pid".into());
         return with_build(|b| b.pinned.pid).unwrap_or_default();
     }
-    crate::flight::value("pid", std::process::id)
+    crate::host_calls::counted("pid", std::process::id)
 }
 
 // HOST(pure): a process, user or system query
@@ -1987,7 +1877,7 @@ pub enum Processors {
 // HOST(pure): a process, user or system query
 pub fn processors(set: Processors) -> u64 {
     p_read(Fact::Processors, "processors".into());
-    crate::flight::value("processors", || count_processors(set))
+    crate::host_calls::counted("processors", || count_processors(set))
 }
 
 fn count_processors(set: Processors) -> u64 {
@@ -2013,7 +1903,7 @@ fn count_processors(set: Processors) -> u64 {
 /// counting all the time: a number is always a whole count.
 // HOST(pure): reads through instruction_count, whose first call gates the counter's open
 pub(crate) fn thread_instructions() -> Option<u64> {
-    crate::flight::value("instructions", instruction_count)
+    crate::host_calls::counted("instructions", instruction_count)
 }
 
 /// `thread_instructions` as a meter reads it (redisplay's bracket, twice
@@ -2149,7 +2039,7 @@ pub fn collection_time() -> std::time::Duration {
 /// GNU's get_host_uptime reads it; None where the clock is missing.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn boot_clock() -> Option<std::time::Duration> {
-    crate::flight::value("boot-clock", || {
+    crate::host_calls::counted("boot-clock", || {
         let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
         Some(std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
     })
@@ -2160,7 +2050,7 @@ pub fn boot_clock() -> Option<std::time::Duration> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn memory_info() -> Option<[u64; 4]> {
     p_read(Fact::Machine, "memory-info".into());
-    crate::flight::value("memory-info", || {
+    crate::host_calls::counted("memory-info", || {
         let si = rustix::system::sysinfo();
         let unit = u64::from(si.mem_unit);
         Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
@@ -2172,7 +2062,7 @@ pub fn memory_info() -> Option<[u64; 4]> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn load_average() -> Option<Vec<f64>> {
     p_read(Fact::Machine, "load-average".into());
-    crate::flight::value("load-average", || {
+    crate::host_calls::counted("load-average", || {
         Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
     })
 }
@@ -2196,7 +2086,7 @@ pub fn clock() -> SystemTime {
         p_read(Fact::Clock, "clock".into());
         return with_build(|b| b.pinned.clock).unwrap_or(SystemTime::UNIX_EPOCH);
     }
-    crate::flight::value("clock", SystemTime::now)
+    crate::host_calls::counted("clock", SystemTime::now)
 }
 
 /// The processor time this process has used, user and system, as
@@ -2208,7 +2098,7 @@ pub fn run_time() -> io::Result<std::time::Duration> {
         p_read(Fact::Monotonic, "run time".into());
         return Ok(std::time::Duration::ZERO);
     }
-    crate::flight::value("run-time", live_run_time)
+    crate::host_calls::counted("run-time", live_run_time)
 }
 
 /// The processor time this process has used, read live and never logged:
@@ -2226,13 +2116,6 @@ pub fn monotonic() -> Instant {
         p_read(Fact::Monotonic, "monotonic clock".into());
     }
     romacs_display_protocol::call_count::count_monotonic();
-    crate::flight::logged(romacs_display_protocol::call_count::MONOTONIC_NAME, Instant::now)
-}
-
-/// The instant a flight recording or replay counts its times from: never
-/// logged itself.
-// HOST(pure): a clock, a meter or entropy: a query
-pub(crate) fn flight_base() -> Instant {
     Instant::now()
 }
 
@@ -2280,10 +2163,7 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
     wrote(path.as_ref());
     gate(|| format!("write {}", bytes(path.as_ref())))?;
-    let created = absent(path.as_ref());
-    let result = crate::flight::checked("open-output", || bytes(path.as_ref()), || options.clone().read(false).write(true).open(&path), |r| crate::flight::outcome(r, |_| 0));
-    changed(&result, path.as_ref(), created);
-    result
+    crate::host_calls::counted("open-output", || options.clone().read(false).write(true).open(&path))
 }
 
 /// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
@@ -2302,10 +2182,7 @@ pub fn clone_file(dest: &File, source: &Input) -> bool {
 pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("write {}", self::bytes(path.as_ref())))?;
-    let created = absent(path.as_ref());
-    let result = crate::flight::checked("write", || self::bytes(path.as_ref()), || std::fs::write(&path, &bytes), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, path.as_ref(), created);
-    result
+    crate::host_calls::counted("write", || std::fs::write(&path, &bytes))
 }
 
 // HOST(escape): a rename or delete others see
@@ -2313,10 +2190,7 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     wrote(from.as_ref());
     wrote(to.as_ref());
     gate(|| format!("rename {} {}", bytes(from.as_ref()), bytes(to.as_ref())))?;
-    let result = crate::flight::checked("rename", || bytes(to.as_ref()), || std::fs::rename(&from, &to), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, from.as_ref(), true);
-    changed(&result, to.as_ref(), true);
-    result
+    crate::host_calls::counted("rename", || std::fs::rename(&from, &to))
 }
 
 /// fsync the directory DIR, so a rename into it survives a host crash.
@@ -2330,18 +2204,14 @@ pub fn sync_dir(dir: impl AsRef<Path>) -> io::Result<()> {
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("delete {}", bytes(path.as_ref())))?;
-    let result = crate::flight::checked("remove-file", || bytes(path.as_ref()), || std::fs::remove_file(&path), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, path.as_ref(), true);
-    result
+    crate::host_calls::counted("remove-file", || std::fs::remove_file(&path))
 }
 
 // HOST(escape): a rename or delete others see
 pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("delete directory {}", bytes(path.as_ref())))?;
-    let result = crate::flight::checked("remove-dir", || bytes(path.as_ref()), || std::fs::remove_dir(&path), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, path.as_ref(), true);
-    result
+    crate::host_calls::counted("remove-dir", || std::fs::remove_dir(&path))
 }
 
 /// mkdir with MODE before the umask.
@@ -2350,50 +2220,40 @@ pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("make directory {}", bytes(path.as_ref())))?;
     use std::os::unix::fs::DirBuilderExt;
-    let result = crate::flight::checked("mkdir", || bytes(path.as_ref()), || std::fs::DirBuilder::new().mode(mode).create(&path), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, path.as_ref(), true);
-    result
+    crate::host_calls::counted("mkdir", || std::fs::DirBuilder::new().mode(mode).create(&path))
 }
 
 // HOST(acquisition): makes a file or directory name
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("make directory {}", bytes(path.as_ref())))?;
-    let created = absent(path.as_ref());
-    let result = crate::flight::checked("mkdir-all", || bytes(path.as_ref()), || std::fs::create_dir_all(&path), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, path.as_ref(), created);
-    result
+    crate::host_calls::counted("mkdir-all", || std::fs::create_dir_all(&path))
 }
 
 // HOST(acquisition): makes a file or directory name
 pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
     gate(|| format!("link {}", bytes(link.as_ref())))?;
-    let result = crate::flight::checked("link", || bytes(link.as_ref()), || std::fs::hard_link(&original, &link), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, link.as_ref(), true);
-    changed(&result, original.as_ref(), false);
-    result
+    crate::host_calls::counted("link", || std::fs::hard_link(&original, &link))
 }
 
 // HOST(acquisition): makes a file or directory name
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
     gate(|| format!("symlink {}", bytes(link.as_ref())))?;
-    let result = crate::flight::checked("symlink", || bytes(link.as_ref()), || std::os::unix::fs::symlink(&target, &link), |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, link.as_ref(), true);
-    result
+    crate::host_calls::counted("symlink", || std::os::unix::fs::symlink(&target, &link))
 }
 
 /// ftruncate FILE to empty: `copy-file`'s replacement of an existing
 /// output, through the descriptor its caller checked (not the path).
 // HOST(escape): changes an output file's content
 pub fn truncate(file: &File) -> io::Result<()> {
-    crate::flight::checked("ftruncate", String::new, || file.set_len(0), |r| crate::flight::outcome(r, |()| 0))
+    crate::host_calls::counted("ftruncate", || file.set_len(0))
 }
 
 // HOST(escape): changes a file's metadata others see
 pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-    crate::flight::checked("fchown", String::new, || std::os::unix::fs::fchown(file, uid, gid), |r| crate::flight::outcome(r, |()| 0))
+    crate::host_calls::counted("fchown", || std::os::unix::fs::fchown(file, uid, gid))
 }
 
 /// fchmodat: PATH's mode bits, a symlink's own under NOFOLLOW.
@@ -2401,11 +2261,7 @@ pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()>
 pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
     wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
     gate(|| format!("chmod {}", String::from_utf8_lossy(path.to_bytes())))?;
-    let name = Path::new(OsStr::from_bytes(path.to_bytes()));
-    let result = crate::flight::checked("chmod", || bytes(name), || sys::chmod(path, mode, nofollow),
-                                     |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, name, false);
-    result
+    crate::host_calls::counted("chmod", || sys::chmod(path, mode, nofollow))
 }
 
 /// renameat2 with RENAME_NOREPLACE: EEXIST rather than replace TO.
@@ -2413,13 +2269,7 @@ pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
     wrote(Path::new(OsStr::from_bytes(to.to_bytes())));
     gate(|| format!("rename {}", String::from_utf8_lossy(to.to_bytes())))?;
-    let (from_name, to_name) = (Path::new(OsStr::from_bytes(from.to_bytes())), Path::new(OsStr::from_bytes(to.to_bytes())));
-    let result = crate::flight::checked("rename", || bytes(to_name),
-                                     || rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE).map_err(os),
-                                     |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, from_name, true);
-    changed(&result, to_name, true);
-    result
+    crate::host_calls::counted("rename", || rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE).map_err(os))
 }
 
 /// utimensat: both of PATH's times set to TIME (seconds, nanoseconds), or
@@ -2432,11 +2282,7 @@ pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::R
         Some((seconds, nanos)) => rustix::fs::Timespec { tv_sec: seconds, tv_nsec: nanos },
         None => rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_NOW },
     };
-    let name = Path::new(OsStr::from_bytes(path.to_bytes()));
-    let result = crate::flight::checked("set-times", || bytes(name), || utimensat(path, stamp, nofollow),
-                                     |r| crate::flight::outcome(r, |()| 0));
-    changed(&result, name, false);
-    result
+    crate::host_calls::counted("set-times", || utimensat(path, stamp, nofollow))
 }
 
 /// mkostemp: a new close-on-exec file named TEMPLATE with its trailing
@@ -2925,7 +2771,7 @@ pub fn parent_pid() -> i32 {
         p_read(Fact::Pid, "ppid".into());
         return 0;
     }
-    crate::flight::value("ppid", || std::os::unix::process::parent_id() as i32)
+    crate::host_calls::counted("ppid", || std::os::unix::process::parent_id() as i32)
 }
 
 /// The worker's end of an isolate's signals: SIGUSR1 notes an interrupt for
@@ -3251,7 +3097,7 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 /// The calling thread's id.
 // HOST(pure): a process, user or system query
 pub fn thread_id() -> i32 {
-    crate::flight::value("tid", || rustix::thread::gettid().as_raw_nonzero().get())
+    crate::host_calls::counted("tid", || rustix::thread::gettid().as_raw_nonzero().get())
 }
 
 /// The processors thread TID may run on: how many, and a digest of which;
@@ -3300,14 +3146,13 @@ pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
 }
 
 /// The process umask, from /proc/self/status (GNU reads it once at
-/// startup, fileio.c realmask). Checked by a flight as the mask alone:
-/// the rest of the file (the pid, memory counters) is this process's.
+/// startup, fileio.c realmask).
 // HOST(pure): a process, user or system query
 pub fn umask() -> io::Result<u32> {
-    let status = crate::flight::without(|| read_to_string("/proc/self/status"))?;
+    let status = read_to_string("/proc/self/status")?;
     let mask = status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok())
         .ok_or_else(|| io::Error::other("no Umask in /proc/self/status"));
-    crate::flight::checked("umask", String::new, || mask, |r| crate::flight::outcome(r, |&m| u64::from(m)))
+    crate::host_calls::counted("umask", || mask)
 }
 
 /// Name this process NAME (the kernel keeps 15 bytes): its thread-group

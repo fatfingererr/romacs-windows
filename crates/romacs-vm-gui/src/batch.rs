@@ -91,8 +91,6 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
     let (quick, args) = command_line_options(args, quick);
     configure_compiled_lisp(store.as_deref(), false, None);
     super::spawn_evaluator(move || -> Result<(), String> {
-        // A flight recording or replay (ROMACS_FLIGHT) covers the boot too.
-        romacs_vm::flight::start_from_environment()?;
         let mut vm = boot(store, false)?;
         attach_cells(&mut vm);
         // Pages for agents and tests, headless; the helper starts at the
@@ -104,7 +102,6 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         vm.set_session_host(Some(Box::new(move |code| {
             use std::io::Write;
             browser_end.run();
-            romacs_vm::flight::finish();
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
             std::process::exit(code)
@@ -427,12 +424,10 @@ static RESTORED: std::sync::OnceLock<(PathBuf, [u8; 32], serde_json::Value)> = s
 /// builds the world and exits here.
 fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
     let dir = super::startup::lisp_root(&super::startup::lisp_dir())?;
-    if store.is_none() && let Some(vm) = romacs_vm::flight::without(|| installed_world(&dir)) {
+    if store.is_none() && let Some(vm) = installed_world(&dir) {
         return restarted(*vm);
     }
-    // The store's checks, locks and use stamps are the launcher's, outside
-    // a flight recording (romacs_vm::flight::without).
-    let launched = romacs_vm::flight::without(|| world(store, &dir).map(|world| (world.launch::<()>(|| builder_args(&world), wait, |_| {}), world)));
+    let launched = world(store, &dir).map(|world| (world.launch::<()>(|| builder_args(&world), wait, |_| {}), world));
     let Some((launched, world)) = launched else { return chain(&dir) };
     match launched {
         Launch::Restored { vm, manifest, .. } => {

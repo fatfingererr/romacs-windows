@@ -75,7 +75,6 @@ mod html_entities;
 mod xml_read;
 pub mod host;
 pub mod world;
-pub mod flight;
 pub mod host_calls;
 mod twin;
 pub mod compiled_lisp;
@@ -1720,9 +1719,6 @@ pub struct Vm {
     reads: command_loop::Reads,
     // GC_CLASS(Free)
     gc_stats: HeapStats,
-    /// The flight recorder's text digests for this VM's steps (flight.rs).
-    // GC_CLASS(Free)
-    flight_texts: flight::TextDigests,
     /// Where the last collection's time went (`romacs--gc-phases').
     // GC_CLASS(Free)
     gc_times: gc::GcTimes,
@@ -2040,7 +2036,6 @@ impl Vm {
             streams: command_loop::Streams::default(),
             reads: command_loop::Reads::default(),
             gc_stats: HeapStats::default(),
-            flight_texts: Default::default(),
             gc_times: Default::default(),
             gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),
