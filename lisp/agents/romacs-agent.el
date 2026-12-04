@@ -3436,12 +3436,10 @@ answer not handled leaves its session starting)."
        t))
 
 (defun romacs-agent--ring-host-p (session)
-  "Whether SESSION's live supervisor runs in memory-only ring mode."
-  (let ((conn (romacs-agent-connection session)))
-    (or (and (processp conn) (process-get conn 'ring-host))
-        (when-let* ((dir (romacs-agent-dir session))
-                    (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
-          (eq (gethash "ring" meta) t)))))
+  "Whether SESSION's supervisor `host.json' declares memory-only ring mode."
+  (when-let* ((dir (romacs-agent-dir session))
+              (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
+    (eq (gethash "ring" meta) t)))
 
 (defun romacs-agent--dir-status (dir)
   "Read host-written `status.json' in DIR as a hash table, or nil."
@@ -3497,10 +3495,11 @@ When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
         (list :meta meta :records (butlast ordered))))))
 
 (defun romacs-agent--fetch-ring (session)
-  "Request a read-only ring snapshot from SESSION's live host socket.
+  "Request a read-only ring snapshot from SESSION's live ring host socket.
+Sends nothing unless SESSION's `host.json' declares `\"ring\": true'.
 Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
   (let ((socket (romacs-agent-host-socket session)))
-    (when (and socket (file-exists-p socket))
+    (when (and (romacs-agent--ring-host-p session) socket (file-exists-p socket))
       (condition-case nil
           (let* ((chunks nil) (done nil)
                  (proc (make-network-process
@@ -3529,6 +3528,7 @@ NOTES-ONLY is non-nil when the connection was opened for a notes host."
                ((eq (gethash "notesOnly" record) t) 'unexpected-notes-host)
                (t 'attached)))
         ((gethash "gap" record) 'gap)
+        ((gethash "refill" record) 'refill)
         (t 'journal)))
 
 (defun romacs-agent--attached-state (approvals-p input-seq completed-seq)
@@ -3547,7 +3547,8 @@ Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
           (gap (or (eq (gethash "gap" record) t) (and (process-get process 'ring-gap) t))))
       (process-put process 'ring-gap nil)
       (cons ring-state
-            (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0) :gap gap)))))
+            (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0)
+                  :gap gap :refill-epoch (or (gethash "refillEpoch" record) 0))))))
 
 (defun romacs-agent--supervisor-attached (session process &optional record)
   "Finish SESSION's replay from PROCESS (with ack RECORD) and let work go."
@@ -3582,6 +3583,8 @@ Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
        (unless notes-only (romacs-agent--kept session process))
        (romacs-agent--record session record))
       ('gap (process-put process 'ring-gap t))
+      ('refill
+       (romacs-agent--raise session (list :type 'ring-refill :epoch (or (gethash "refill" record) 0))))
       ('notes-refused (delete-process process))
       ('notes-attached
        (process-put process 'attached t)

@@ -413,22 +413,24 @@ by HARNESS's history, or nil."
               runs)))
     (nreverse runs)))
 
-(defun romacs-agent-history-segment-plan (session)
+(defun romacs-agent-history-segment-plan (session &optional include-empty)
   "Ordered segment rendering plan for SESSION, oldest first, or nil.
 Each entry is `(:kind paged :harness H :paths PATHS)',
 `(:kind unpaged :harness H :turns N)', or `(:kind missing :harness H :id ID)'.
-Returns non-nil when at least one paged log file resolves on disk with bytes.
+Returns non-nil when at least one paged log file resolves on disk with bytes
+(or, with INCLUDE-EMPTY, when any non-missing segment exists).
 Persists derived legacy `segments' on first resolution when none are missing."
   (let ((explicit (romacs-agent-segments session)))
     (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session))))
-      (let ((items nil) (missing nil) (bytes 0))
+      (let ((items nil) (missing nil) (bytes 0) (non-missing nil))
         (dolist (seg segments)
           (let ((resolved (romacs-agent-history--resolve-segment session seg)))
             (pcase (plist-get resolved :kind)
-              ('paged (setq bytes (+ bytes (plist-get resolved :size))))
+              ('paged (setq bytes (+ bytes (plist-get resolved :size)) non-missing t))
+              ('unpaged (setq non-missing t))
               ('missing (setq missing t)))
             (push resolved items)))
-        (when (> bytes 0)
+        (when (or (> bytes 0) (and include-empty non-missing))
           (unless (or explicit missing)
             (romacs-agent--set-segments session segments)
             (when (and (romacs-agent-dir session)
