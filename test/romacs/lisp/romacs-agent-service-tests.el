@@ -1033,8 +1033,6 @@ a state root of its own, and a service of its own on `socket'."
             (require 'romacs-agent-board)
             (cl-flet ((board (source)
                         (let ((romacs-agent-board-source source) (buffer (romacs-agent-board--buffer)))
-                          (with-current-buffer buffer
-                            (setq romacs-agent-board--project (abbreviate-file-name root)))
                           (romacs-agent-board--render buffer 100)
                           (funcall text buffer))))
               (should (string-search "stored" (board source)))
@@ -1055,7 +1053,7 @@ a state root of its own, and a service of its own on `socket'."
                 (with-current-buffer (romacs-agent-board--buffer)
                   (romacs-agent-board--render (current-buffer) 100)
                   (goto-char (point-min))
-                  (romacs-list-next 2)
+                  (romacs-list-next 1)
                   (should-error (romacs-agent-board-settle) :type 'user-error)
                   (should-error (romacs-agent-board-settle-finished) :type 'user-error)))
               (with-current-buffer (romacs-agent-board--buffer)
