@@ -1809,8 +1809,9 @@ unloaded as their rows have them."
          (all (eq (gethash "all" arguments) t))
          (limit (max 1 (min 200 (or (gethash "limit" arguments) romacs-agent-tools--list-page))))
          (offset (max 0 (or (gethash "offset" arguments) 0)))
+         ;; An agent's own tasks alone: others' rows are passed over on disk.
          (tasks (cl-remove-if-not (lambda (summary) (romacs-agent-tools--listed-p summary caller all))
-                                  (romacs-agent-tools--listing)))
+                                  (romacs-agent-tools--listing (and (not all) caller))))
          ;; Stable: those as recent stay in the listing's order.
          (sorted (sort tasks (lambda (a b) (> (or (romacs-agent-summary-last-time a) 0)
                                               (or (romacs-agent-summary-last-time b) 0)))))
@@ -1825,13 +1826,14 @@ unloaded as their rows have them."
 (defconst romacs-agent-tools--list-page 50
   "The rows romacs_task_list answers by default: a page, not every task.")
 
-(defun romacs-agent-tools--listing ()
-  "Every session's summary in the order the task list takes them before
-it sorts by recency: the loaded ones by their directories, newest first,
-as `romacs-agent-sessions' orders them, then those known by their rows,
-as the store lists them."
+(defun romacs-agent-tools--listing (&optional parent)
+  "Every session's summary, or with PARENT its direct children's
+\(`romacs-agent-summaries-under'), in the order the task list takes them
+before it sorts by recency: the loaded ones by their directories, newest
+first, as `romacs-agent-sessions' orders them, then those known by their
+rows, as the store lists them."
   (let ((loaded nil) (rows nil))
-    (dolist (summary (romacs-agent-summary nil))
+    (dolist (summary (if parent (romacs-agent-summaries-under parent) (romacs-agent-summary nil)))
       (if (gethash (romacs-agent-summary-id summary) romacs-agent--sessions) (push summary loaded) (push summary rows)))
     (nconc (sort (nreverse loaded) (lambda (a b) (string> (or (romacs-agent-summary-dir a) "")
                                                           (or (romacs-agent-summary-dir b) ""))))

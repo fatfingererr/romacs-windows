@@ -515,6 +515,18 @@ fn build_row(
 /// Read one session directory into `SessionRow` (using validated `status.json`
 /// when `host.json` matches and the supervisor PID is live, else deriving
 /// legacy/ended state from `manifest.json`, markers, and `journal.jsonl`).
+/// Whether JSON text `buf` may hold the string `needle` as a value: its
+/// bytes appear raw, or `buf` has an escape, which only decoding can judge.
+/// Cheap rejection before a parse, never a match on its own.
+fn may_hold(buf: &[u8], needle: &str) -> bool {
+    memchr::memmem::find(buf, needle.as_bytes()).is_some() || memchr::memchr(b'\\', buf).is_some()
+}
+
+/// The decoded `options.parent` of a session manifest.
+fn manifest_parent(manifest: &Json) -> Option<&str> {
+    manifest.get("options").filter(|v| v.is_object()).and_then(|o| o.get("parent")).and_then(Json::as_str)
+}
+
 fn read_dir_row(
     root: &Path,
     root_fd: &OwnedFd,
@@ -526,10 +538,13 @@ fn read_dir_row(
     if !read_bytes_at(root_fd, rel_path(rel, id, "/manifest.json"), buf) {
         return None;
     }
-    if parent_filter.is_some_and(|p| memchr::memmem::find(buf, p.as_bytes()).is_none()) {
+    if parent_filter.is_some_and(|p| !may_hold(buf, p)) {
         return None;
     }
     let manifest: Json = serde_json::from_slice(buf).ok()?;
+    if parent_filter.is_some_and(|p| manifest_parent(&manifest) != Some(p)) {
+        return None;
+    }
     let valid = read_valid_status(root_fd, id, &manifest, rel, buf);
     let journal_stamp = if valid.is_none() {
         statx_mtime(root_fd, rel_path(rel, id, "/journal.jsonl"))
@@ -610,7 +625,6 @@ pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclud
         for id in chunk {
             if !exclude.contains(id)
                 && let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
-                && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
             {
                 out.push(row);
             }
@@ -721,7 +735,7 @@ pub fn find_requested<S: BuildHasher>(
         rel.clear();
         rel.push_str(&id);
         rel.push_str("/manifest.json");
-        if !read_bytes_at(&root_fd, &rel, &mut buf) || memchr::memmem::find(&buf, request.as_bytes()).is_none() {
+        if !read_bytes_at(&root_fd, &rel, &mut buf) || !may_hold(&buf, request) {
             continue;
         }
         let Some(manifest) = serde_json::from_slice::<Json>(&buf).ok() else {
@@ -729,7 +743,7 @@ pub fn find_requested<S: BuildHasher>(
         };
         let options = manifest.get("options").filter(|v| v.is_object());
         let req_match = options.and_then(|o| o.get("request")).and_then(Json::as_str) == Some(request);
-        let par_match = options.and_then(|o| o.get("parent")).and_then(Json::as_str) == parent;
+        let par_match = manifest_parent(&manifest) == parent;
         if req_match && par_match {
             return Ok(Some(json_str(&manifest, "id").unwrap_or(id)));
         }
@@ -1072,5 +1086,42 @@ mod tests {
         assert!(try_lock_owner(tmp.path()).unwrap().is_none());
         drop(lock1);
         assert!(try_lock_owner(tmp.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn parent_and_request_filters_decode_escaped_manifests() {
+        let tmp = TempDir::new().unwrap();
+        let parent = "aa000000-0000-4000-8000-000000000000";
+        write_session(tmp.path(), "bb000001", "claude", Some(parent), None, None, 1_700_000_001);
+        write_session(tmp.path(), "bb000002", "claude", Some("cc000000-0000-4000-8000-000000000000"), None, None, 1_700_000_002);
+        // A writer may escape any character: the parent's first `a` as a,
+        // and a request holding a quote.
+        let escaped = tmp.path().join("bb000003");
+        std::fs::create_dir_all(&escaped).unwrap();
+        std::fs::write(
+            escaped.join("manifest.json"),
+            concat!(r#"{"id":"bb000003","harness":"claude","options":{"parent":""#, "\\u0061",
+                    r#"a000000-0000-4000-8000-000000000000","request":"say \"hi\""}}"#),
+        ).unwrap();
+        // Holding an escape and the parent's bytes elsewhere is no match.
+        let decoy = tmp.path().join("bb000004");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(
+            decoy.join("manifest.json"),
+            json!({"id": "bb000004", "harness": "claude", "title": format!("about \"{parent}\""), "options": {}}).to_string(),
+        ).unwrap();
+        let none: HashSet<String> = HashSet::new();
+        let mut ids: Vec<String> = read_all(tmp.path(), Some(parent), &none).unwrap().into_iter().map(|r| r.id).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["bb000001", "bb000003"]);
+        let all = read_all(tmp.path(), None, &none).unwrap();
+        let mut by_parent: Vec<&str> =
+            all.iter().filter(|r| r.parent.as_deref() == Some(parent)).map(|r| r.id.as_str()).collect();
+        by_parent.sort_unstable();
+        assert_eq!(by_parent, vec!["bb000001", "bb000003"]);
+        assert_eq!(
+            find_requested(tmp.path(), Some(parent), "say \"hi\"", &none).unwrap().as_deref(),
+            Some("bb000003")
+        );
     }
 }
