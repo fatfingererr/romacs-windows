@@ -12,7 +12,7 @@
 //! and, for a delete, the empty ones at its start the evaporation search
 //! meets (as GNU's).
 
-use crate::anchors::AnchorId;
+use crate::anchors::{AnchorId, Anchors, Bias};
 use crate::itree::{Hit, Itree};
 use crate::props::{DisplayKey, FaceKey, InvisibleKey};
 use std::ops::{Range, RangeInclusive};
@@ -39,36 +39,60 @@ pub struct Overlay {
     pub owner: u32,
 }
 
+/// One owner's overlays: start-ordered interval tree plus end-ordered anchors
+/// so `next_change` and `previous_change` are both worst-case O(log o).
+#[derive(Clone, Default)]
+struct OwnerOverlays {
+    by_begin: Itree,
+    ends: Anchors,
+}
+
+fn end_bias(rear_advance: bool) -> Bias {
+    if rear_advance {
+        Bias::Right
+    } else {
+        Bias::Left
+    }
+}
+
 /// The overlays of one text.
 #[derive(Clone, Default)]
 pub struct Overlays {
-    trees: Vec<(u32, Itree)>,
+    trees: Vec<(u32, OwnerOverlays)>,
     inserted: u64,
 }
 
 impl Overlays {
-    fn tree(&self, owner: u32) -> Option<&Itree> {
+    fn owner_tree(&self, owner: u32) -> Option<&OwnerOverlays> {
         self.trees.iter().find(|(o, _)| *o == owner).map(|(_, t)| t)
+    }
+
+    fn tree(&self, owner: u32) -> Option<&Itree> {
+        self.owner_tree(owner).map(|t| &t.by_begin)
     }
 
     fn holding(&self, id: OverlayId) -> Option<&Itree> {
         self.trees
             .iter()
-            .map(|(_, t)| t)
+            .map(|(_, t)| &t.by_begin)
             .find(|t| t.get(id).is_some())
     }
 
-    fn holding_mut(&mut self, id: OverlayId) -> Option<&mut Itree> {
+    fn holding_owner_mut(&mut self, id: OverlayId) -> Option<&mut OwnerOverlays> {
         self.trees
             .iter_mut()
             .map(|(_, t)| t)
-            .find(|t| t.get(id).is_some())
+            .find(|t| t.by_begin.get(id).is_some())
+    }
+
+    fn holding_mut(&mut self, id: OverlayId) -> Option<&mut Itree> {
+        self.holding_owner_mut(id).map(|t| &mut t.by_begin)
     }
 
     /// How many there are.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.trees.iter().map(|(_, t)| t.len()).sum()
+        self.trees.iter().map(|(_, t)| t.by_begin.len()).sum()
     }
 
     /// Whether there are none.
@@ -118,8 +142,8 @@ impl Overlays {
             return Vec::new();
         };
         let (_, tree) = self.trees.swap_remove(at);
-        let mut ids = Vec::with_capacity(tree.len());
-        tree.walk(0, 0..=usize::MAX, &mut |h| ids.push(h.id));
+        let mut ids = Vec::with_capacity(tree.by_begin.len());
+        tree.by_begin.walk(0, 0..=usize::MAX, &mut |h| ids.push(h.id));
         ids
     }
 
@@ -128,7 +152,7 @@ impl Overlays {
     pub fn all_entries(&self) -> Vec<(OverlayId, Range<usize>, Overlay)> {
         let mut out = Vec::with_capacity(self.len());
         for (_, tree) in &self.trees {
-            tree.walk(0, 0..=usize::MAX, &mut |h| {
+            tree.by_begin.walk(0, 0..=usize::MAX, &mut |h| {
                 out.push((h.id, h.begin..h.end, *h.ov));
             });
         }
@@ -166,29 +190,37 @@ impl Overlays {
         };
         let found = self.trees.iter().position(|(o, _)| *o == owner);
         let at = found.unwrap_or_else(|| {
-            self.trees.push((owner, Itree::default()));
+            self.trees.push((owner, OwnerOverlays::default()));
             self.trees.len() - 1
         });
-        self.trees[at].1.set(id, range.start, range.end, overlay);
+        let end = range.end.max(range.start);
+        self.trees[at].1.by_begin.set(id, range.start, end, overlay);
+        self.trees[at].1.ends.create(id, end, end_bias(rear_advance));
     }
 
     /// Move ID to RANGE; false when it is unknown.
     pub fn move_to(&mut self, id: OverlayId, range: Range<usize>) -> bool {
-        let Some(tree) = self.holding_mut(id) else {
+        let Some(tree) = self.holding_owner_mut(id) else {
             return false;
         };
-        let Some(&overlay) = tree.get(id) else {
+        let Some(&overlay) = tree.by_begin.get(id) else {
             return false;
         };
-        tree.set(id, range.start, range.end, overlay);
+        let end = range.end.max(range.start);
+        tree.by_begin.set(id, range.start, end, overlay);
+        tree.ends.create(id, end, end_bias(overlay.rear_advance));
         true
     }
 
     /// Drop ID; its record. An owner's tree goes with its last overlay.
     pub fn delete(&mut self, id: OverlayId) -> Option<Overlay> {
-        let at = self.trees.iter().position(|(_, t)| t.get(id).is_some())?;
-        let gone = self.trees[at].1.remove(id);
-        if self.trees[at].1.len() == 0 {
+        let at = self
+            .trees
+            .iter()
+            .position(|(_, t)| t.by_begin.get(id).is_some())?;
+        let gone = self.trees[at].1.by_begin.remove(id);
+        self.trees[at].1.ends.remove(id);
+        if self.trees[at].1.by_begin.len() == 0 {
             self.trees.swap_remove(at);
         }
         gone
@@ -208,7 +240,8 @@ impl Overlays {
     pub fn insert(&mut self, pos: usize, len: usize, before_markers: bool) {
         if len > 0 {
             for (_, tree) in &mut self.trees {
-                tree.insert_gap(pos, len, before_markers);
+                tree.by_begin.insert_gap(pos, len, before_markers);
+                tree.ends.insert(pos, len, before_markers);
             }
         }
     }
@@ -221,16 +254,18 @@ impl Overlays {
         let (mut gone, mut emptied) = (Vec::new(), Vec::new());
         if a < b {
             for (_, tree) in &mut self.trees {
-                let (evap, zero) = tree.delete_gap(a, b - a);
+                let (evap, zero) = tree.by_begin.delete_gap(a, b - a);
+                tree.ends.delete(a, b);
                 for id in evap {
-                    tree.remove(id);
+                    tree.by_begin.remove(id);
+                    tree.ends.remove(id);
                     gone.push(id);
                 }
                 emptied.extend(zero);
             }
         }
         if !gone.is_empty() {
-            self.trees.retain(|(_, t)| t.len() != 0);
+            self.trees.retain(|(_, t)| t.by_begin.len() != 0);
         }
         (gone, emptied)
     }
@@ -378,29 +413,34 @@ impl Overlays {
         }
     }
 
-    /// The first start or end of OWNER's overlays after POS, else LIMIT.
+    /// The first start or end of OWNER's overlays after POS, else LIMIT: O(log o).
     #[must_use]
     pub fn next_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
         let mut best = limit;
-        if let Some(tree) = self.tree(owner) {
-            if let Some(begin) = tree.first_begin_after(pos) {
+        if let Some(tree) = self.owner_tree(owner) {
+            if let Some(begin) = tree.by_begin.first_begin_after(pos) {
                 best = best.min(begin);
             }
-            tree.walk(pos + 1, 0..=pos, &mut |h| {
-                if h.end > pos {
-                    best = best.min(h.end);
-                }
-            });
+            if let Some(end) = tree.ends.next_after(pos) {
+                best = best.min(end);
+            }
         }
         best
     }
 
-    /// The last start or end of OWNER's overlays before POS, else LIMIT.
+    /// The last start or end of OWNER's overlays before POS, else LIMIT: O(log o).
     #[must_use]
     pub fn previous_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
-        self.tree(owner)
-            .and_then(|t| t.last_before(pos))
-            .map_or(limit, |p| p.max(limit))
+        let mut best = limit;
+        if let Some(tree) = self.owner_tree(owner) {
+            if let Some(begin) = tree.by_begin.last_begin_before(pos) {
+                best = best.max(begin);
+            }
+            if let Some(end) = tree.ends.prev_before(pos) {
+                best = best.max(end);
+            }
+        }
+        best
     }
 
     /// The starts and ends of OWNER's overlays inside RANGE.
@@ -423,7 +463,8 @@ impl Overlays {
     pub fn positions(&self) -> Vec<usize> {
         let mut out = Vec::with_capacity(2 * self.len());
         for (_, tree) in &self.trees {
-            tree.walk(0, 0..=usize::MAX, &mut |h| out.extend([h.begin, h.end]));
+            tree.by_begin
+                .walk(0, 0..=usize::MAX, &mut |h| out.extend([h.begin, h.end]));
         }
         out
     }
@@ -431,7 +472,8 @@ impl Overlays {
     /// Moves every start and end to F of it; F keeps their order.
     pub fn remap(&mut self, f: &impl Fn(usize) -> usize) {
         for (_, tree) in &mut self.trees {
-            tree.remap(f);
+            tree.by_begin.remap(f);
+            tree.ends.remap(f);
         }
     }
 }
@@ -710,7 +752,7 @@ mod tests {
         let visits = crate::itree::tests::VISITS.with(Cell::get);
         let snap = o.clone();
         o.insert(mid + 2, 3, false);
-        let copied = crate::itree::tests::unshared(&o.trees[0].1, &snap.trees[0].1);
+        let copied = crate::itree::tests::unshared(&o.trees[0].1.by_begin, &snap.trees[0].1.by_begin);
         (visits, copied)
     }
 
@@ -724,13 +766,40 @@ mod tests {
         }
     }
 
+    /// Overlapping overlays (both common-end and staggered-end fixtures):
+    /// `next_change` and `previous_change` stay O(log n) in both trees.
+    #[test]
+    fn next_and_previous_change_are_log_n_with_overlapping_overlays() {
+        for n in [1_000_u32, 10_000, 100_000] {
+            let log = n.ilog2() as usize;
+            let (mut common, mut staggered) = (Overlays::default(), Overlays::default());
+            for i in 0..n {
+                let b = i as usize;
+                common.make(id(i), b..n as usize + 5_000, false, false, 0);
+                staggered.make(id(i), b..n as usize + 1_002 + b, false, false, 0);
+            }
+            crate::itree::tests::VISITS.with(|v| v.set(0));
+            crate::anchors::tests::VISITS.with(|v| v.set(0));
+            let p = n as usize - 10;
+            assert_eq!(common.next_change(0, p, usize::MAX), p + 1);
+            assert_eq!(common.previous_change(0, p, 0), p - 1);
+            let q = n as usize + 10;
+            assert_eq!(staggered.next_change(0, q, usize::MAX), n as usize + 1_002);
+            assert_eq!(staggered.previous_change(0, q, 0), n as usize - 1);
+            let itree_v = crate::itree::tests::VISITS.with(Cell::get);
+            let end_v = crate::anchors::tests::VISITS.with(Cell::get);
+            assert!(itree_v <= 24 * log, "{n}: itree visited {itree_v}");
+            assert!(end_v <= 24 * log, "{n}: ends visited {end_v}");
+        }
+    }
+
     /// Nodes visited and snapshot chunks copied by F on O.
     fn edit_cost(o: &mut Overlays, f: impl FnOnce(&mut Overlays)) -> (usize, usize) {
         let snap = o.clone();
         crate::itree::tests::VISITS.with(|v| v.set(0));
         f(o);
         let visits = crate::itree::tests::VISITS.with(Cell::get);
-        let copied = crate::itree::tests::unshared(&o.trees[0].1, &snap.trees[0].1);
+        let copied = crate::itree::tests::unshared(&o.trees[0].1.by_begin, &snap.trees[0].1.by_begin);
         (visits, copied)
     }
 

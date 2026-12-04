@@ -252,8 +252,37 @@ impl Anchors {
         }
     }
 
+    /// T split into nodes with `(pos, slot) < (key, slot_tie)` and the rest.
+    /// Used by `place_at` so equal-position anchors stay treap-balanced by slot.
+    fn split_for_insert(&mut self, t: u32, key: u32, slot_tie: u32, tagged: bool) -> (u32, u32) {
+        if t == NIL {
+            return (NIL, NIL);
+        }
+        let Entry { l, r, pos, .. } = if tagged {
+            self.push_entry(t)
+        } else {
+            *self.e(t)
+        };
+        if (pos, t) < (key, slot_tie) {
+            let (a, b) = self.split_for_insert(r, key, slot_tie, tagged);
+            if a != r {
+                self.e_mut(t).r = a;
+                self.set_parent(a, t);
+            }
+            (t, b)
+        } else {
+            let (a, b) = self.split_for_insert(l, key, slot_tie, tagged);
+            if b != l {
+                self.e_mut(t).l = b;
+                self.set_parent(b, t);
+            }
+            (a, t)
+        }
+    }
+
     /// Iterative top-down treap insert of isolated SLOT (at POS in TREE):
-    /// 1 pass, zero recursion, O(1) expected mutations.
+    /// 1 pass, zero recursion, O(1) expected mutations. Ties at equal POS
+    /// break by SLOT so many anchors at one position stay O(log n) deep.
     fn place_at(&mut self, slot: u32, pos: u32, tree: usize) {
         let slot_prio = prio(slot);
         let tagged = self.has_tags[tree];
@@ -267,7 +296,7 @@ impl Anchors {
                 *self.e(cur)
             };
             parent = cur;
-            if pos < cur_pos {
+            if (pos, slot) < (cur_pos, cur) {
                 go_left = true;
                 cur = l;
             } else {
@@ -276,7 +305,7 @@ impl Anchors {
             }
         }
         if cur != NIL {
-            let (sl, sr) = self.split(cur, pos, tagged);
+            let (sl, sr) = self.split_for_insert(cur, pos, slot, tagged);
             let e = self.e_mut(slot);
             (e.l, e.r, e.p) = (sl, sr, parent);
             self.set_parent(sl, slot);
@@ -670,6 +699,65 @@ impl Anchors {
         out
     }
 
+    /// The smallest anchor position strictly after POS, in O(log m).
+    #[must_use]
+    pub fn next_after(&self, pos: usize) -> Option<usize> {
+        let key = narrow(pos);
+        let mut best: Option<u32> = None;
+        for (tree, &root) in self.roots.iter().enumerate() {
+            let tagged = self.has_tags[tree];
+            let mut t = root;
+            let mut above = KEEP;
+            while t != NIL {
+                #[cfg(test)]
+                tests::visit();
+                let e = self.e(t);
+                let p = if tagged { above.on(e.pos) } else { e.pos };
+                if tagged {
+                    above = e.tag.then(above);
+                }
+                if p > key {
+                    best = Some(best.map_or(p, |b| b.min(p)));
+                    t = e.l;
+                } else {
+                    t = e.r;
+                }
+            }
+        }
+        best.map(|p| p as usize)
+    }
+
+    /// The largest anchor position strictly before POS, in O(log m).
+    #[must_use]
+    pub fn prev_before(&self, pos: usize) -> Option<usize> {
+        if pos == 0 {
+            return None;
+        }
+        let key = narrow(pos);
+        let mut best: Option<u32> = None;
+        for (tree, &root) in self.roots.iter().enumerate() {
+            let tagged = self.has_tags[tree];
+            let mut t = root;
+            let mut above = KEEP;
+            while t != NIL {
+                #[cfg(test)]
+                tests::visit();
+                let e = self.e(t);
+                let p = if tagged { above.on(e.pos) } else { e.pos };
+                if tagged {
+                    above = e.tag.then(above);
+                }
+                if p < key {
+                    best = Some(best.map_or(p, |b| b.max(p)));
+                    t = e.r;
+                } else {
+                    t = e.l;
+                }
+            }
+        }
+        best.map(|p| p as usize)
+    }
+
     /// Every anchor's position, in no order.
     #[must_use]
     pub fn positions(&self) -> Vec<usize> {
@@ -707,8 +795,18 @@ impl Anchors {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Nodes visited by `next_after` and `prev_before` on this thread.
+        pub(crate) static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn visit() {
+        VISITS.with(|v| v.set(v.get() + 1));
+    }
 
     fn id(serial: u32) -> AnchorId {
         AnchorId { origin: 0, serial }
@@ -859,6 +957,11 @@ mod tests {
                 assert_eq!(got, m.sorted(), "seed {seed}");
                 let order: Vec<_> = t.between(0, len).iter().map(|&(_, p, b)| (p, b)).collect();
                 assert!(order.is_sorted(), "seed {seed}");
+                let probe = r.below(len + 2);
+                let exp_next = m.0.iter().map(|&(_, p, _)| p).filter(|&p| p > probe).min();
+                let exp_prev = m.0.iter().map(|&(_, p, _)| p).filter(|&p| p < probe).max();
+                assert_eq!(t.next_after(probe), exp_next, "seed {seed} next({probe})");
+                assert_eq!(t.prev_before(probe), exp_prev, "seed {seed} prev({probe})");
             }
         }
     }

@@ -593,40 +593,29 @@ impl Itree {
         best.map(wide)
     }
 
-    /// The last start or end before POS, a subtree whose ends all lie
-    /// below POS answered by its limit (no start lies past its end).
-    pub(crate) fn last_before(&self, pos: usize) -> Option<usize> {
-        let mut best = None;
-        self.before_in(self.root, 0, narrow(pos), &mut best);
-        best.map(wide)
-    }
-
-    fn before_in(&self, t: u32, off: u32, pos: u32, best: &mut Option<u32>) {
-        if t == NIL {
-            return;
+    /// The largest start strictly before POS, in O(log o).
+    pub(crate) fn last_begin_before(&self, pos: usize) -> Option<usize> {
+        if pos == 0 {
+            return None;
         }
-        let n = self.n(t);
-        let (begin, end, limit) = (
-            n.begin.wrapping_add(off),
-            n.end.wrapping_add(off),
-            n.limit.wrapping_add(off),
-        );
-        if best.is_some_and(|b| limit <= b) {
-            return;
-        }
-        if limit < pos {
-            *best = (*best).max(Some(limit));
-            return;
-        }
-        let child = off.wrapping_add(n.lazy);
-        if begin < pos {
-            *best = (*best).max(Some(begin));
-            if end < pos {
-                *best = (*best).max(Some(end));
+        let pos = narrow(pos);
+        let mut t = self.root;
+        let mut off = 0u32;
+        let mut best: Option<u32> = None;
+        while t != NIL {
+            visit();
+            let n = self.n(t);
+            let begin = n.begin.wrapping_add(off);
+            let child = off.wrapping_add(n.lazy);
+            if begin < pos {
+                best = Some(best.map_or(begin, |b| b.max(begin)));
+                t = n.r;
+            } else {
+                t = n.l;
             }
-            self.before_in(n.r, child, pos, best);
+            off = child;
         }
-        self.before_in(n.l, child, pos, best);
+        best.map(wide)
     }
 }
 
