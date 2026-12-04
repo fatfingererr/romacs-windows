@@ -576,7 +576,7 @@ fn inline_body(vm: &Vm, function: usize) -> Option<InlineBody> {
                     | Primitive::Eq => 2,
                     _ => return None,
                 };
-                if argc != arity || !sealed && vm.macros.contains(&slot) {
+                if argc != arity || !sealed && vm.is_macro(slot) {
                     return None;
                 }
                 body = Some(InlineBody {
@@ -2403,7 +2403,7 @@ fn lower_direct(vm: &Vm, i: &mut Inst, a: usize, b: usize, d: usize, e: usize) {
     i.d = d;
     i.e = code::narrow(e);
     let slot = &vm.slots[b];
-    if !vm.macros.contains(&b) && let Some(k) = kernel(slot.function, e) {
+    if !slot.is_macro && let Some(k) = kernel(slot.function, e) {
         i.handler = direct_kernel;
         i.value = slot.function;
         i.version = slot.version;
@@ -2538,11 +2538,11 @@ fn called_symbol(e: &Engine<'_>, slot: usize) -> Value {
     }
 }
 /// Whether SLOT names a macro not being expanded, a cached call's refusal:
-/// out of line, as the set lookups take their key by address.
+/// out of line, as `expanding.contains` takes its key by address.
 #[cold]
 #[inline(never)]
 fn macro_changed(vm: &Vm, slot: usize) -> bool {
-    vm.macros.contains(&slot) && !vm.mutator.expanding.contains(&slot)
+    vm.is_macro(slot) && !vm.mutator.expanding.contains(&slot)
 }
 /// Signal CONDITION with the called symbol of SLOT as its data: out of line,
 /// so no handler's frame holds the data's array, whose address would keep
@@ -4086,12 +4086,16 @@ fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixe
     let entry = e.entries.get(site)?;
     let count = if let Some(count) = entry.simple_arity.checked_sub(LEAF_ENTRY) {
         let slot = target.index_if(7).and_then(|i| i.checked_sub(1));
-        let function = match slot {
-            Some(slot) => e.vm.slots.get(slot)?.function,
-            None => target,
+        let (function, is_macro) = match slot {
+            Some(slot) => {
+                let cell = e.vm.slots.get(slot)?;
+                (cell.function, cell.is_macro)
+            }
+            None => (target, false),
         };
         if function != entry.target
-            || slot.is_some_and(|slot| e.vm.macros.contains(&slot) || e.vm.own_symbol_names.contains_key(&slot))
+            || is_macro
+            || slot.is_some_and(|slot| e.vm.own_symbol_names.contains_key(&slot))
         {
             return None;
         }
@@ -4924,13 +4928,12 @@ fn resolve_and_remember(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 }
 /// Remember that SYMBOL's own cell holds RESOLVED, a closure of the lowered
 /// FUNCTION entered with SIMPLE_ARITY or `NO_FUNCTION` (`SymbolEntry`).
-/// Out of line: `HashSet::contains` takes its key's address, which would
-/// keep its caller's dispatch from being a tail call.
+/// Out of line: `own_symbol_names.contains_key` takes its key's address, which
+/// would keep its caller's dispatch from being a tail call.
 #[inline(never)]
 fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, function: usize, simple_arity: usize) {
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved)
-        || e.vm.macros.contains(&slot)
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != resolved || cell.is_macro)
         || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
@@ -5063,8 +5066,7 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
         return;
     }
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
-        || e.vm.macros.contains(&slot)
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure || cell.is_macro)
         || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
@@ -5082,8 +5084,7 @@ fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, 
     let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
     let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
     if e.vm.profiler.next_call
-        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
-        || e.vm.macros.contains(&slot)
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target || cell.is_macro)
         || e.vm.own_symbol_names.contains_key(&slot)
         || site >= e.entries.len()
     {
@@ -5107,14 +5108,14 @@ fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     let mut aliases = 0;
     while target.tag_is(7) && target != Value::UNBOUND {
         let slot = target.payload() as usize - 1;
-        if e.vm.macros.contains(&slot) && !e.vm.mutator.expanding.contains(&slot) {
-            fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
-            return None;
-        }
         let Some(entry) = e.vm.slots.get(slot) else {
             fail(e, "invalid symbol");
             return None;
         };
+        if entry.is_macro && !e.vm.mutator.expanding.contains(&slot) {
+            fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
+            return None;
+        }
         target = entry.function;
         aliases += 1;
         if aliases > e.vm.slots.len() {
@@ -5400,11 +5401,11 @@ const GENERAL_ENTRY: usize = usize::MAX;
 /// resolves the symbol again. Any later function-cell write advances the
 /// version (`Vm::define_function'), aliases' and advice's included.
 /// DIRECT is whether the site is an `Op::Direct' of SLOT's symbol.
-// Out of line: inlined, its `&slot' escapes and `resolve_entry' could no
-// longer tail-call `leaf_call' (`every_dispatch_is_a_jump').
+// Kept out of line on `resolve_entry`'s cold fill path.
 #[inline(never)]
 fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {
-    if direct && vm.slots[slot].function == target && !vm.macros.contains(&slot) && !vm.profiler.next_call {
+    let cell = &vm.slots[slot];
+    if direct && cell.function == target && !cell.is_macro && !vm.profiler.next_call {
         vm.world_version
     } else {
         0
@@ -6526,11 +6527,11 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
         return None;
     }
     let slot = x.index_if(7)?.checked_sub(1)?;
-    if vm.macros.contains(&slot) {
+    let cell = vm.slots.get(slot)?;
+    if cell.is_macro {
         return None;
     }
-    let function = vm.slots.get(slot)?.function;
-    Some(if function == Value::UNBOUND { Value::NIL } else { function })
+    Some(if cell.function == Value::UNBOUND { Value::NIL } else { cell.function })
 }
 /// `(nconc LIST TAIL)` where LIST is nil or a private list that ends within
 /// the list limit: TAIL on its last cons. Anything else (a non-list, an image

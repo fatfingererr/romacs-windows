@@ -131,8 +131,8 @@ impl Vm {
                 };
                 cells.push((slot, self.slots[slot].version));
                 // Native macro cells store their expander directly; GNU's
-                // (macro . EXPANDER) discriminator lives in this side table.
-                if self.macros.contains(&slot) {
+                // (macro . EXPANDER) discriminator lives in `Slot::is_macro`.
+                if self.is_macro(slot) {
                     break;
                 }
                 definition = self.slots[slot].function;
@@ -147,7 +147,7 @@ impl Vm {
                 expander
             } else if let Some(slot) = self
                 .macro_symbol_slot(symbol)
-                .filter(|slot| self.macros.contains(slot))
+                .filter(|&slot| self.is_macro(slot))
             {
                 self.slots[slot].function
             } else {
@@ -161,7 +161,7 @@ impl Vm {
                     cells.pop();
                     cells.extend(self.alias_cells(slot));
                     let end = self.macro_alias_end(slot);
-                    if self.macros.contains(&end) {
+                    if self.is_macro(end) {
                         self.slots[end].function
                     } else if let Ok((kind, function)) = self.cons_pair(loaded) {
                         if kind != macro_symbol {

@@ -1,10 +1,10 @@
 //! A session's key press as CEF's key events: one logical press becomes
 //! RAWKEYDOWN, CHAR when it types text CEF can carry in one UTF-16 unit,
-//! and KEYUP; other text is committed as an input method's. A press
-//! carrying Chromium editing commands goes through CDP
+//! and KEYUP; other text is inserted through CDP `Input.insertText`. A
+//! press carrying Chromium editing commands goes through CDP
 //! `Input.dispatchKeyEvent`.
 
-use cef::{BrowserHost, CefString, ImplBrowserHost, KeyEvent, KeyEventType, Range};
+use cef::{BrowserHost, ImplBrowserHost, KeyEvent, KeyEventType};
 use romacs_browser_proto::modifier;
 
 /// CEF's event flags for a press's MODS.
@@ -35,8 +35,8 @@ fn native_code(key: u16) -> i32 {
     evdev + 8
 }
 
-/// Press KEY with MODS on HOST, typing TEXT.
-pub fn press(host: &BrowserHost, key: u16, mods: u8, text: &str) {
+/// Press KEY with MODS on PAGE's HOST, typing TEXT.
+pub fn press(page: u64, host: &BrowserHost, key: u16, mods: u8, text: &str) {
     let units: Vec<u16> = text.encode_utf16().collect();
     let character = match units.as_slice() { [unit] => *unit, _ => 0 };
     let mut event = KeyEvent {
@@ -53,7 +53,7 @@ pub fn press(host: &BrowserHost, key: u16, mods: u8, text: &str) {
         event.type_ = KeyEventType::CHAR;
         host.send_key_event(Some(&event));
     } else if !text.is_empty() {
-        commit(host, text);
+        commit(page, host, text);
     }
     event.type_ = KeyEventType::KEYUP;
     host.send_key_event(Some(&event));
@@ -83,9 +83,14 @@ pub fn press_commands(host: &BrowserHost, ids: (i32, i32), key: u16, mods: u8, c
     let _ = host.send_dev_tools_message(Some(up.as_bytes()));
 }
 
-/// Type TEXT into HOST's focused element at once.
-pub fn commit(host: &BrowserHost, text: &str) {
-    // An invalid range (CEF's InvalidRange) replaces the selection.
-    let anywhere = Range { from: u32::MAX, to: u32::MAX };
-    host.ime_commit_text(Some(&CefString::from(text)), Some(&anywhere), 0);
+/// Insert TEXT into PAGE's focused element on HOST via CDP `Input.insertText`,
+/// restoring browser focus so password fields and unfocused pages accept it.
+pub fn commit(page: u64, host: &BrowserHost, text: &str) {
+    host.set_focus(1);
+    crate::adblock_cef::send_internal(
+        host,
+        "Input.insertText",
+        &serde_json::json!({ "text": text }),
+        crate::adblock_cef::InternalCall::Ignore(page),
+    );
 }

@@ -11609,7 +11609,7 @@ Used in `repeat-mode'."
   "f <right>" #'window-layout-flip-leftright
   "f <up>" #'window-layout-flip-topdown
   "f <down>" #'window-layout-flip-topdown)
-(define-key ctl-x-map "w" window-prefix-map)
+(define-key ctl-x-map "W" window-prefix-map)
 
 (provide 'window)
 

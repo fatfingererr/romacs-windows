@@ -29,6 +29,10 @@ const END_GRACE_MS: i64 = 5000;
 /// what the frame socket is measured at.
 const FRAME_RATE: i32 = 120;
 
+/// Fallback bound before launching a bootstrapped page if its `DevTools`
+/// registration acks never arrive.
+const BOOTSTRAP_TIMEOUT_MS: i64 = 250;
+
 wrap_task! {
     struct Carry { request: Request }
     impl Task {
@@ -51,6 +55,13 @@ wrap_task! {
     struct Drain { page: u64 }
     impl Task {
         fn execute(&self) { drain(self.page); }
+    }
+}
+
+wrap_task! {
+    struct LaunchBootstrap { page: u64 }
+    impl Task {
+        fn execute(&self) { launch_bootstrap(self.page); }
     }
 }
 
@@ -94,15 +105,12 @@ fn carry(request: Request) {
 fn perform(request: Request) {
     match request {
         Request::Open { page, url, viewport, hidden, load } => open(page, &url, viewport, hidden, load),
-        Request::Navigate { page, url, load } => {
-            state::with(|helper| helper.load_requested(page, load, Some(&url)));
-            if let Some(frame) = browser(page).and_then(|browser| browser.main_frame()) {
-                frame.load_url(Some(&CefString::from(url.as_str())));
-            }
-        }
+        Request::Navigate { page, url, load } => navigate(page, &url, load),
         Request::Go { page, go, load } => {
-            state::with(|helper| helper.load_requested(page, load, None));
-            go_to(page, go);
+            let handled = state::with(|helper| helper.go_requested(page, go, load)).unwrap_or(false);
+            if !handled {
+                go_to(page, go);
+            }
         }
         Request::Resize { page, viewport } => resize(page, viewport),
         Request::Focus { page, focused } => {
@@ -112,6 +120,7 @@ fn perform(request: Request) {
         }
         Request::Call { page, request, method, params } => call(page, request, &method, &params),
         Request::Close { page } => {
+            state::with(|helper| helper.begin_close(page));
             if let Some(host) = host(page) {
                 host.close_browser(1);
             }
@@ -147,8 +156,8 @@ fn give(page: u64, input: &Request) {
                 crate::keys::press_commands(&host, ids, *key, *mods, commands);
             }
         }
-        Request::Key { key, mods, text, .. } => crate::keys::press(&host, *key, *mods, text),
-        Request::Text { text, .. } => crate::keys::commit(&host, text),
+        Request::Key { key, mods, text, .. } => crate::keys::press(page, &host, *key, *mods, text),
+        Request::Text { text, .. } => crate::keys::commit(page, &host, text),
         Request::Mouse { action, x, y, mods, .. } => {
             let held = state::with(|helper| helper.buttons(page, *action)).unwrap_or(0);
             crate::pointer::act(&host, *action, (*x, *y), *mods, held);
@@ -159,8 +168,80 @@ fn give(page: u64, input: &Request) {
 
 /// PAGE painted: what its hold let go is carried out after this callback.
 pub fn painted(page: u64) {
-    if state::with(|helper| helper.pages.get_mut(&page).is_some_and(|entry| entry.hold.painted())) == Some(true) {
+    let drain_now = state::with(|helper| {
+        helper
+            .pages
+            .get_mut(&page)
+            .filter(|entry| !entry.bootstrap_blank)
+            .is_some_and(|entry| entry.hold.painted())
+    });
+    if drain_now == Some(true) {
         cef::post_task(ThreadId::UI, Some(&mut Drain::new(page)));
+    }
+}
+
+/// Schedule [`launch_bootstrap`] on CEF's UI thread outside callbacks.
+pub fn post_launch_bootstrap(page: u64) {
+    cef::post_task(ThreadId::UI, Some(&mut LaunchBootstrap::new(page)));
+}
+
+/// Start loading PAGE's bootstrapped target URL once its document-start
+/// scripts have been acknowledged (or the fallback timer fires).
+/// Web URLs replace the temporary `"about:blank"` entry via `location.replace`
+/// so session history contains only the target URL at index 0.
+pub fn launch_bootstrap(page: u64) {
+    let target = state::with(|helper| {
+        if helper.ending {
+            return None;
+        }
+        let entry = helper.pages.get_mut(&page)?;
+        if entry.closing {
+            return None;
+        }
+        entry.bootstrap_pending = 0;
+        let url = entry.bootstrap_url.take()?;
+        if url == "about:blank" {
+            entry.bootstrap_blank = false;
+        }
+        Some((entry.browser.clone()?, url))
+    })
+    .flatten();
+    let Some((browser, url)) = target else { return };
+    if adblock_cef::is_web_url(&url)
+        && let Ok(url_json) = serde_json::to_string(&url)
+        && let Some(host) = browser.host()
+    {
+        let expr = format!("window.location.replace({url_json})");
+        if adblock_cef::send_internal(
+            &host,
+            "Runtime.evaluate",
+            &serde_json::json!({ "expression": expr }),
+            adblock_cef::InternalCall::Ignore(page),
+        ) {
+            return;
+        }
+    }
+    if let Some(frame) = browser.main_frame() {
+        frame.load_url(Some(&CefString::from(url.as_str())));
+    }
+}
+
+fn navigate(page: u64, url: &str, load: u32) {
+    let deferred = state::with(|helper| helper.navigate_requested(page, load, url)).unwrap_or(false);
+    if deferred {
+        let next_host = host_of_url(url).unwrap_or_default();
+        state::with(|helper| {
+            if let Some(entry) = helper.pages.get(&page) {
+                entry.host.store(Arc::new(next_host.clone()));
+            }
+        });
+        if !next_host.is_empty() {
+            adblock_cef::prepare_cosmetics(page, &next_host, url, false);
+        }
+        return;
+    }
+    if let Some(frame) = browser(page).and_then(|browser| browser.main_frame()) {
+        frame.load_url(Some(&CefString::from(url)));
     }
 }
 
@@ -174,6 +255,7 @@ const NO_WEBSTORE: &str = "if ((location.origin === 'https://chromewebstore.goog
                            Object.defineProperty(chrome, 'webstorePrivate', { value: undefined, writable: false, configurable: false });";
 
 fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
+    let bootstrap = adblock_cef::is_web_url(url);
     let initial_host = host_of_url(url).unwrap_or_default();
     let page_host = Arc::new(ArcSwap::from_pointee(initial_host.clone()));
     let blocked_count = Arc::new(AtomicU64::new(0));
@@ -182,10 +264,15 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
             helper.pages.insert(page, Page {
-                browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, error_end: None,
+                browser: None, viewport, state, dirty: true, observer: None,
+                requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, error_end: None,
                 started_url: None, failed: None, hold: Hold::new(hidden), buttons: 0,
                 host: Arc::clone(&page_host), blocked_count: Arc::clone(&blocked_count),
                 cosmetics: PageCosmetics::default(),
+                bootstrap_blank: bootstrap,
+                bootstrap_url: bootstrap.then(|| url.to_owned()),
+                bootstrap_pending: 0,
+                closing: false,
             });
         }
         fresh.then(|| (helper.frames.is_some(), helper.blocker.state()))
@@ -193,9 +280,21 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
     let Some((framed, blocker_state)) = setup else { return };
     let (window, settings) = windowless(framed);
     let mut page_client = client::client(page, blocker_state, page_host, blocked_count);
+    let open_url = if bootstrap { "about:blank" } else { url };
     let made = cef::browser_host_create_browser_sync(
-        Some(&window), Some(&mut page_client), Some(&CefString::from(url)), Some(&settings), None, None,
+        Some(&window), Some(&mut page_client), Some(&CefString::from(open_url)), Some(&settings), None, None,
     );
+    finish_open(page, url, &initial_host, bootstrap, hidden, made);
+}
+
+fn finish_open(
+    page: u64,
+    url: &str,
+    initial_host: &str,
+    bootstrap: bool,
+    hidden: bool,
+    made: Option<Browser>,
+) {
     let Some(host) = made.as_ref().and_then(ImplBrowser::host) else {
         let gone = state::with(|helper| helper.closed(page));
         drop(gone);
@@ -218,10 +317,29 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
         host.close_browser(1);
         return;
     }
+    init_page_scripts(page, url, initial_host, bootstrap, &host);
+}
+
+fn init_page_scripts(page: u64, url: &str, initial_host: &str, bootstrap: bool, host: &BrowserHost) {
     adblock_cef::enable_page(page);
-    adblock_cef::send_internal(&host, "Page.addScriptToEvaluateOnNewDocument", &serde_json::json!({ "source": NO_WEBSTORE }), adblock_cef::InternalCall::Ignore(page));
-    if !initial_host.is_empty() {
-        adblock_cef::prepare_cosmetics(page, &initial_host, url);
+    if bootstrap {
+        adblock_cef::send_bootstrap_script(page, host, NO_WEBSTORE);
+        if !initial_host.is_empty() {
+            adblock_cef::prepare_cosmetics(page, initial_host, url, false);
+        }
+        let pending = state::with(|helper| helper.pages.get(&page).map(|e| e.bootstrap_pending)).flatten();
+        if pending == Some(0) {
+            launch_bootstrap(page);
+        } else {
+            cef::post_delayed_task(ThreadId::UI, Some(&mut LaunchBootstrap::new(page)), BOOTSTRAP_TIMEOUT_MS);
+        }
+    } else {
+        let _ = adblock_cef::send_internal(
+            host,
+            "Page.addScriptToEvaluateOnNewDocument",
+            &serde_json::json!({ "source": NO_WEBSTORE }),
+            adblock_cef::InternalCall::Ignore(page),
+        );
     }
 }
 
@@ -353,6 +471,11 @@ fn call(page: u64, request: u64, method: &str, params: &str) {
 fn end() {
     let browsers: Vec<Option<Browser>> = state::with(|helper| {
         helper.ending = true;
+        for entry in helper.pages.values_mut() {
+            entry.closing = true;
+            entry.bootstrap_url = None;
+            entry.bootstrap_pending = 0;
+        }
         helper.pages.values().map(|entry| entry.browser.clone()).collect()
     }).unwrap_or_default();
     if browsers.is_empty() {
