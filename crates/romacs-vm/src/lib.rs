@@ -57,6 +57,7 @@ pub use hash::declaration_stores;
 pub use treesit::query_memo::SharedGraphsCheck;
 mod bidi;
 mod layout_host;
+mod layout_view;
 mod display_host;
 mod session_host;
 mod ui;

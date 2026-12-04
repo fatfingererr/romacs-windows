@@ -9,9 +9,9 @@ use super::*;
 use super::display_elements::{Source, View};
 use crate::data::Object;
 use crate::coordinates::ByteOffset;
-use crate::display::{Ask, Span};
-use crate::motion::Cut;
+use crate::layout_view::QueryOpts;
 use crate::window::TextArea;
+use romacs_layout_input::{Query, Reply};
 
 const INT_MAX: i64 = i32::MAX as i64;
 
@@ -132,40 +132,48 @@ impl Leaf<'_> {
         let end = self.measure_to(args.to, start, zv)?.max(start);
         let (max_x, max_y) = limits(args);
         let (begv_byte, from, to) = (self.byte_of(buffer, begv)?, self.byte_of(buffer, start)?, self.byte_of(buffer, end)?);
-        // GNU's last_visible_x: a frame without a right fringe keeps a
-        // column for the continuation glyph, and X-LIMIT is all text.
         let glyph = if area.right_fringe == 0 { area.column } else { 0 };
-        let ask = Ask { width: max_x.map(|x| u32::try_from(x + glyph).unwrap_or(u32::MAX).max(1)), height: u32::try_from(max_y).ok().filter(|&y| y < 1 << 24).map(|y| y.max(1)), ..Ask::default() };
-        // Rows as (start, top, height), and the widest: a long truncated
-        // line read only as far as its row shows (`Vm::cut_span`).
-        let lines = { let b = self.vm.shown_text(buffer).map_err(Fault::Error)?; b.line_of_byte(ByteOffset(to)).map_err(Fault::Error)? - b.line_of_byte(ByteOffset(from)).map_err(Fault::Error)? + 1 };
-        let lines = ask.height.map_or(lines, |h| {
-            let floor = self.vm.display_faces_for(area.window, buffer).map_or(1, |t| self.vm.row_floor_of(&t)).max(1);
-            lines.min((h.div_ceil(floor) as usize).saturating_add(1))
-        });
-        let cut = Cut { from, to: Some(to), lines, top: 0.0, limit: max_y as f32, at: None, width: ask.width };
-        let laid = self.vm.showing(area.window, buffer, |vm| vm.cut_span(area.window, buffer, cut)).map_err(|error| self.rows_fault(error))?;
-        let (rows, widest): (Vec<(usize, f32, f32)>, f32) = match laid {
-            Some((cut, widest)) => (cut.rows.iter().map(|row| (row.start, row.y, row.height)).collect(), widest),
-            None => {
-                let laid = self.vm.showing(area.window, buffer, |vm| vm.lay_out_asking(area.window, Span::Upto(from, to), ask)).map_err(|error| self.rows_fault(error))?;
-                let Some((end, answer, shown)) = laid else { return self.line_text_size(area, buffer, args) };
-                (end.rows.iter().map(|row| (shown.buffer_byte(row.start), row.y, row.height)).collect(), answer.widest)
-            }
+        let width = max_x.map(|x| u32::try_from(x + glyph).unwrap_or(u32::MAX).max(1));
+        let y_limit = (max_y < 1 << 24).then_some(crate::layout_view::px_f32(u32::try_from(max_y.max(0)).unwrap_or(0)));
+        let Some((rows, widest)) = self.measure_span_rows(area.window, buffer, from, to, width, y_limit)? else {
+            return self.line_text_size(area, buffer, args);
         };
-        // TO's row counts once it shows a glyph before TO, from its start:
-        // GNU's walk starts at FROM's line start.
         let mid_line = from > begv_byte && !self.vm.shown_text(buffer).map_err(Fault::Error)?.newline_at(from - 1);
-        let counts = |row: &(usize, f32, f32)| row.0 < to || mid_line && row.1 == rows[0].1;
+        let counts = |row: &(usize, f32, f32)| row.0 < to || mid_line && row.1.to_bits() == rows[0].1.to_bits();
         let last = rows.last().filter(|row| args.ignore_line_at_end == Value::NIL && counts(row)).map_or(0.0, |row| row.2);
         let height = rows.first().zip(rows.last()).map_or(0.0, |(first, row)| row.1 - first.1 + last);
-        // Nothing fits in no height.
         let x = if max_y == 0 { 0 } else { (widest.ceil() as i64).min(max_x.unwrap_or((area.body_width - glyph).max(0))) };
         let y = (height.ceil() as i64).min(max_y) + self.mode_line_heights(area, args.mode_lines)?;
         let (x, y) = (Value::integer(x).map_err(Fault::Error)?, Value::integer(y).map_err(Fault::Error)?);
         if vertical_offset == 0 { return Ok(self.cons(x, y)); }
         let start = Value::integer(start).map_err(Fault::Error)?;
         Ok(self.vm.list_value(&[x, y, start]))
+    }
+
+    /// Lay out BUFFER's bytes FROM..TO in WINDOW via `Query::RowsBetween`,
+    /// polling quit across chunks on plain buffers. None without a layout host.
+    fn measure_span_rows(
+        &mut self,
+        window: Value,
+        buffer: Value,
+        from: usize,
+        to: usize,
+        width: Option<u32>,
+        y_limit: Option<f32>,
+    ) -> std::result::Result<Option<SpanMeasure>, Fault> {
+        self.vm.showing(window, buffer, |vm| {
+            if !vm.has_layout_host() { return Ok(None); }
+            let opts = QueryOpts { width, body_height: Some(y_limit.unwrap_or(16_777_216.0)), vscroll_px: Some(0), point_byte: None };
+            if vm.is_plain_for_query(window, buffer)? {
+                return measure_plain_span(vm, window, buffer, from, to, opts, y_limit);
+            }
+            let shown = vm.window_text_kept(window, 0, Some(from..to), true, None)?;
+            let q = Query::RowsBetween { from: 0, to: shown.text.utf8.len(), y_limit };
+            let Some(Reply::RowsBetween(span)) = vm.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
+            vm.native_poll_text()?;
+            let rows = span.rows.iter().map(|r| (shown.buffer_byte(r.start), r.y, r.height)).collect();
+            Ok(Some((rows, span.widest)))
+        }).map_err(|e| self.rows_fault(e))
     }
 
     /// The byte of BUFFER's position POS.
@@ -459,44 +467,54 @@ impl Leaf<'_> {
         self.lispy_position(w, None, (x, y), &posn)
     }
 
-    /// Where window W shows CHARPOS as painting lays it out (pos_visible_p),
-    /// or for -1 the start of the last row the text area holds any of.
-    /// None where it does not show (past a truncated row's right edge except
-    /// for point, which shows on the edge), or no host lays W out; a
-    /// left-scrolled position returns Some with `left_hidden` set.
     fn placed(&mut self, w: Value, charpos: i64) -> std::result::Result<Option<Placed>, Fault> {
+        if !self.vm.may_lay_out(w).map_err(Fault::Error)? { return Ok(None); }
         let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
-        let at = if charpos < 0 { None } else { Some(self.byte_of(buffer, charpos)?) };
+        let at = (charpos >= 0).then(|| self.byte_of(buffer, charpos)).transpose()?;
         let point = self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
-        if let Some(cut) = self.vm.cut_rows(w, at).map_err(|error| self.rows_fault(error))? { return self.placed_on(buffer, charpos, at, point, &cut); }
-        let laid = self.vm.lay_out_asking(w, Span::Window, Ask { at, ..Ask::default() }).map_err(|error| self.rows_fault(error))?;
-        let Some((end, answer, shown)) = laid else { return Ok(None) };
-        let (mut left_hidden, mut cursor) = (false, answer.cursor);
-        if let (Some(_), Some(place)) = (at, end.point) {
-            let shift = f64::from(self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.point_row);
-            left_hidden = crate::motion::place_truncated_left(place, shift);
-            if charpos != point && crate::motion::place_truncated_right(place, shift) {
-                return Ok(None);
-            }
-            if left_hidden && let Some(rect) = cursor.as_mut() { rect[0] = (f64::from(place.line_x) - shift) as f32; }
-        }
-        let target = at.map(|_| shown.point_byte);
-        let Some(sel) = select_row(&end.rows, end.body_height, target, cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
-        let pos = if charpos < 0 { self.position_of(buffer, shown.buffer_byte(sel.start))? } else { charpos };
-        let col = shown.text.utf8.get(sel.start..sel.byte).map_or(0, |s| s.chars().count() as i64);
-        Ok(Some(Placed::from_px(pos, sel.rect, (sel.y, sel.height), sel.vpos as i64, col, end.body_height, left_hidden)))
+        let Some(body) = self.vm.window_text_area_height(w).map_err(Fault::Error)? else { return Ok(None) };
+        let Some((p, shown)) = self.query_window_placed(w, buffer, body, point, at, |start, target| Query::Visible { start, pos: target })? else { return Ok(None) };
+        if p.right_hidden && charpos != point { return Ok(None); }
+        let pos = if charpos < 0 { self.position_of(buffer, shown.as_ref().map_or(p.row_start, |s| s.buffer_byte(p.row_start)))? } else { charpos };
+        let col = self.col_from_row(buffer, shown.as_ref(), p.row_start, p.byte)?;
+        Ok(Some(Placed::from_px(pos, p.rect, (p.row_y, p.row_height), i64::try_from(p.vpos).unwrap_or(i64::MAX), col, body, p.left_hidden)))
     }
 
-    /// `placed` over CUT, a window's rows where long lines were read only
-    /// as far as their rows show (`Vm::cut_rows`): COL counts the buffer's
-    /// characters from the row's start.
-    fn placed_on(&mut self, buffer: Value, charpos: i64, at: Option<usize>, point: i64, cut: &crate::motion::CutRows) -> std::result::Result<Option<Placed>, Fault> {
-        if cut.past && charpos != point { return Ok(None); }
-        let Some(sel) = select_row(&cut.rows, cut.body, at, cut.cursor, |r| (r.start, r.y, r.height)) else { return Ok(None) };
-        let pos = if charpos < 0 { self.position_of(buffer, sel.start)? } else { charpos };
-        let col = self.position_of(buffer, sel.byte.max(sel.start))? - self.position_of(buffer, sel.start)?;
-        Ok(Some(Placed::from_px(pos, sel.rect, (sel.y, sel.height), sel.vpos as i64, col, cut.body, cut.left)))
+    fn col_from_row(&self, buffer: Value, shown: Option<&crate::display::ShownText>, row_start: usize, byte: usize) -> std::result::Result<i64, Fault> {
+        let to = byte.max(row_start);
+        match shown {
+            Some(s) => Ok(i64::try_from(s.text.utf8.get(row_start..to).map_or(0, |t| t.chars().count())).unwrap_or(i64::MAX)),
+            None => Ok(self.position_of(buffer, to)? - self.position_of(buffer, row_start)?),
+        }
+    }
+
+    /// Run a window-scoped `Query::Visible` or `Query::PositionAtXy` on plain
+    /// `BufferView` or fallback `ShownText`.
+    fn query_window_placed(
+        &mut self, w: Value, buffer: Value, body: f32, point: i64, at: Option<usize>,
+        make_query: impl FnOnce(usize, Option<usize>) -> Query,
+    ) -> std::result::Result<Option<(romacs_layout_input::PlacedPos, Option<crate::display::ShownText>)>, Fault> {
+        let extract = |reply: Option<Reply>| match reply {
+            Some(Reply::Visible(p) | Reply::PositionAtXy(p)) => p,
+            _ => None,
+        };
+        if self.vm.is_plain_for_query(w, buffer).map_err(Fault::Error)? {
+            let start_pos = self.vm.marker_position_value(self.vm.window(w).map_err(Fault::Error)?.start).map_err(Fault::Error)?.integer_value().unwrap_or(1).max(1);
+            let (start, pt) = (self.byte_of(buffer, start_pos)?, self.byte_of(buffer, point)?);
+            let opts = QueryOpts { body_height: Some(body), point_byte: Some(pt), ..QueryOpts::default() };
+            let p = extract(self.vm.query_plain(w, buffer, opts, make_query(start, at)).map_err(|e| self.rows_fault(e))?);
+            return Ok(p.map(|p| (p, None)));
+        }
+        let (_, height) = self.vm.window_body_size(w).map_err(Fault::Error)?;
+        let shown = self.vm.window_text_kept(w, height, None, true, at).map_err(|e| self.rows_fault(e))?;
+        if at.is_some_and(|at| at < shown.range.start || at > shown.range.end) { return Ok(None); }
+        let pt = self.byte_of(buffer, point)?;
+        let pt_byte = if at.is_none() || at == Some(pt) { Some(shown.point_byte) }
+            else if !shown.has_segments() { pt.checked_sub(shown.base).filter(|&b| b <= shown.text.utf8.len()) } else { None };
+        let opts = QueryOpts { body_height: Some(body), point_byte: pt_byte, ..QueryOpts::default() };
+        let p = extract(self.vm.query_shown(w, buffer, &shown, opts, make_query(shown.start_byte(), at.map(|_| shown.point_byte))).map_err(|e| self.rows_fault(e))?);
+        Ok(p.map(|p| (p, Some(shown))))
     }
 
 
@@ -579,45 +597,30 @@ impl Leaf<'_> {
         self.lispy_position(w, part, (place.x, place.y), &p)
     }
 
-    /// buffer_posn_from_coords (dispnew.c:6260) at text-area pixel X, Y of
-    /// window W as painting lays it out: the row at Y (below the rows, the
-    /// last), the glyph on it at X (past its end, its last position), and
-    /// that glyph's place (`Leaf::placed`). Where no host lays W out, its
-    /// start.
-    fn posn_at(&mut self, w: Value, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
-        let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
-        // A row's text: through its line's end, or what a long one's row read.
-        let (row, span) = match self.vm.cut_rows(w, None).map_err(|error| self.rows_fault(error))? {
-            Some(cut) => {
-                let row = cut.rows.iter().rev().find(|row| row.y <= y as f32).or(cut.rows.first());
-                (row.map(|row| row.start), row.map(|row| Span::Upto(row.start, row.end)))
-            }
-            None => {
-                let laid = self.vm.lay_out_asking(w, Span::Window, Ask::default()).map_err(|error| self.rows_fault(error))?;
-                let row = laid.and_then(|(end, _, shown)| end.rows.iter().rev().find(|row| row.y <= y as f32).or(end.rows.first()).map(|row| shown.buffer_byte(row.start)));
-                (row, row.map(|row| Span::Lines(row, row)))
-            }
+    #[expect(clippy::cast_precision_loss, reason = "pointer coordinates fit in f32")]
+    fn posn_at(&mut self, window: Value, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
+        let buffer = self.vm.window(window).map_err(Fault::Error)?.buffer;
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
+        let fallback = |leaf: &mut Self| -> std::result::Result<Posn, Fault> {
+            let area = leaf.windows().text_area(window, "posn-at-x-y")?;
+            Ok(Posn { pos: leaf.windows().start_position(window)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line, object: None })
         };
-        let Some(row) = row else {
-            let area = self.windows().text_area(w, "posn-at-x-y")?;
-            return Ok(Posn { pos: self.windows().start_position(w)?, col: 0, row: 0, dx: x, dy: y, width: area.column, height: area.line, object: None });
+        if !self.vm.may_lay_out(window).map_err(Fault::Error)? { return fallback(self); }
+        let Some(body) = self.vm.window_text_area_height(window).map_err(Fault::Error)? else { return fallback(self) };
+        let point = self.vm.window_point_value(window).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)?;
+        let Some((hit, shown)) = self.query_window_placed(window, buffer, body, point, None, |win_start, _| Query::PositionAtXy { win_start, x: x as f32, y: y as f32 })? else { return fallback(self) };
+        let buf_byte = shown.as_ref().map_or(hit.byte, |s| s.buffer_byte(hit.byte));
+        let pos = self.position_of(buffer, buf_byte)?;
+        if hit.right_hidden && pos != point { return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None }); }
+        let col = self.col_from_row(buffer, shown.as_ref(), hit.row_start, hit.byte)?;
+        let placed = Placed::from_px(pos, hit.rect, (hit.row_y, hit.row_height), i64::try_from(hit.vpos).unwrap_or(i64::MAX), col, body, hit.left_hidden);
+        let (dx, dy) = (if placed.left_hidden { x } else { x - placed.rect[0] }, y - placed.rect[1]);
+        let object = match shown.as_ref() {
+            Some(s) if !placed.left_hidden && dx >= 0 && y >= placed.row.0 && y < placed.row.0 + placed.row.1 =>
+                self.posn_object(window, buffer, pos, dx < placed.rect[2] && dy >= 0 && dy < placed.rect[3], Some((hit.byte, buf_byte, s)))?,
+            _ => None,
         };
-        // The rows' x is unscrolled.
-        let shift = self.vm.window_hscroll_px(w, buffer).map_err(Fault::Error)?.rows;
-        let ask = Ask { goal: Some(romacs_layout_input::Goal::Window(x as f32 + shift as f32)), ..Ask::default() };
-        let laid = self.vm.lay_out_asking(w, span.unwrap_or(Span::Lines(row, row)), ask).map_err(|error| self.rows_fault(error))?;
-        let hit = laid.as_ref().and_then(|(_, answer, shown)| answer.goal.map(|display| (display, shown.buffer_byte(display), shown)));
-        let pos = self.position_of(buffer, hit.map_or(row, |(_, byte, _)| byte))?;
-        let Some(p) = self.placed(w, pos)? else {
-            return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None });
-        };
-        let (dx, dy) = (if p.left_hidden { x } else { x - p.rect[0] }, y - p.rect[1]);
-        let object = if !p.left_hidden && dx >= 0 && y >= p.row.0 && y < p.row.0 + p.row.1 {
-            self.posn_object(w, buffer, pos, dx < p.rect[2], hit)?
-        } else {
-            None
-        };
-        Ok(Posn { pos, col: p.col, row: p.vpos, dx, dy, width: p.rect[2], height: p.rect[3], object })
+        Ok(Posn { pos, col: placed.col, row: placed.vpos, dx, dy, width: placed.rect[2], height: placed.rect[3], object })
     }
 
     /// The `display' object at buffer position POS for a click on its row,
@@ -868,6 +871,45 @@ impl Leaf<'_> {
     }
 }
 
+type SpanMeasure = (Vec<(usize, f32, f32)>, f32);
+
+/// Measure plain-buffer bytes FROM..TO in bounded chunks, polling quit
+/// between chunks so C-g interrupts large spans.
+fn measure_plain_span(
+    vm: &mut Vm,
+    window: Value,
+    buffer: Value,
+    from: usize,
+    to: usize,
+    opts: QueryOpts,
+    y_limit: Option<f32>,
+) -> crate::Result<Option<SpanMeasure>> {
+    const CHUNK_LINES: usize = 1024;
+    let (mut rows, mut widest, mut y, mut cur) = (Vec::new(), 0.0f32, 0.0f32, from);
+    loop {
+        let rem_limit = y_limit.map(|lim| (lim - y).max(0.0));
+        if rem_limit.is_some_and(|r| r <= 0.0) { break; }
+        let chunk_end = {
+            let b = vm.shown_text(buffer)?;
+            let line = b.line_of_byte(ByteOffset(cur))?;
+            b.byte_of_line(line + CHUNK_LINES).map_or(to, |next| next.0.min(to))
+        };
+        let q = Query::RowsBetween { from: cur, to: chunk_end, y_limit: rem_limit };
+        let Some(Reply::RowsBetween(span)) = vm.query_plain(window, buffer, opts, q)? else { return Ok(None) };
+        vm.native_poll_text()?;
+        widest = widest.max(span.widest);
+        let final_chunk = chunk_end >= to;
+        for row in &span.rows {
+            if !final_chunk && row.start == chunk_end { continue; }
+            rows.push((row.start, y + row.y, row.height));
+        }
+        y = rows.last().map_or(y, |r| r.1 + r.2);
+        if final_chunk || y_limit.is_some_and(|lim| y >= lim) { break; }
+        cur = chunk_end;
+    }
+    Ok(Some((rows, widest)))
+}
+
 /// Where a window shows a position (`Leaf::placed`): the position, its
 /// glyph (x y width height) from the text area's top left, its row's top
 /// and height, the row, the characters before it on the row, and the
@@ -879,25 +921,6 @@ impl Placed {
         let px = |v: f32| v.round() as i64;
         Self { pos, rect: rect.map(px), row: (px(row.0), px(row.1)), vpos, col, body: px(body), left_hidden }
     }
-}
-
-struct SelectedRow { vpos: usize, start: usize, y: f32, height: f32, rect: [f32; 4], byte: usize }
-
-/// Select the row and cursor rect for AT (or the last visible row when AT is
-/// None) from ROWS in a text area BODY pixels tall.
-fn select_row<R>(rows: &[R], body: f32, at: Option<usize>, cursor: Option<[f32; 4]>,
-                 row_of: impl Fn(&R) -> (usize, f32, f32)) -> Option<SelectedRow> {
-    let (rect, byte) = match (at, cursor) {
-        (Some(at), Some(rect)) => (rect, at),
-        (Some(_), None) => return None,
-        (None, _) => {
-            let (start, y, height) = rows.iter().rev().map(&row_of).find(|&(_, y, _)| y < body)?;
-            ([0.0, y, 0.0, height], start)
-        }
-    };
-    let vpos = rows.iter().rposition(|row| row_of(row).1 <= rect[1])?;
-    let (start, y, height) = row_of(&rows[vpos]);
-    (y < body).then_some(SelectedRow { vpos, start, y, height, rect, byte })
 }
 
 /// A text-area `display' object at a position.

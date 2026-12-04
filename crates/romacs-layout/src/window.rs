@@ -15,7 +15,7 @@ use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
 use std::ops::Not;
 use crate::faces::Fonts;
-use romacs_layout_input::{Answer, FaceHandle, LineWrap, PointPlace, Question, Row, TextSlice, WindowEnd, WindowSnapshot};
+use romacs_layout_input::{FaceHandle, Hscroll, LineNumbers, LineWrap, PointPlace, Row, TextSlice, WindowEnd, WindowSnapshot};
 
 /// What a layout works with beside its snapshot: the lines kept, the
 /// faces realised, and the fonts.
@@ -159,27 +159,63 @@ struct Placed {
 }
 
 /// What a window's rows come to: the journal, each row's marks, the rows
-/// to paint, the cursor's rectangle, whether the text's end was reached,
-/// and what a question asked.
+/// to paint, the cursor's rectangle, and whether the text's end was reached.
 struct View {
     end: WindowEnd,
     marks: Vec<RowMarks>,
     placed: Vec<Placed>,
     cursor: Option<CursorRect>,
     reached_end: bool,
-    answer: Answer,
+}
+
+/// Shared line-wrapping geometry for both `window.rs` and `query.rs`.
+pub(crate) struct WrapGeom {
+    pub(crate) width: f32,
+    pub(crate) truncate: bool,
+    pub(crate) word: bool,
+    pub(crate) special: char,
+    pub(crate) left_glyph: char,
+    pub(crate) glyphs_mark: bool,
+    pub(crate) last_x: f32,
+    pub(crate) dollar: f32,
+    pub(crate) tab_width: u32,
+    pub(crate) numbers_cell: f32,
+}
+
+impl WrapGeom {
+    #[expect(clippy::too_many_arguments, reason = "shared window wrap geometry computed once per pass")]
+    pub(crate) fn new(
+        width: u32, wrap: LineWrap, hscroll: Hscroll, tab_width: u32,
+        fringes: [u32; 2], line_glyphs: [Option<char>; 2], numbers_cell: f32,
+        default: &faces::Realized, kept: &mut Kept,
+    ) -> Self {
+        let truncate = wrap == LineWrap::Truncate || !hscroll.is_zero();
+        let word = wrap == LineWrap::Word && !truncate;
+        let [truncation, continuation] = line_glyphs;
+        let special = if truncate { truncation.unwrap_or('$') } else { continuation.unwrap_or('\\') };
+        let glyphs_mark = fringes[1] == 0;
+        let last_x = px::of(width) - if glyphs_mark { default.advance(special, kept.faces, kept.fonts) } else { 0.0 };
+        let left_glyph = truncation.unwrap_or('$');
+        let dollar = if fringes[0] == 0 { default.advance(left_glyph, kept.faces, kept.fonts) } else { 0.0 };
+        Self { width: px::of(width), truncate, word, special, left_glyph, glyphs_mark, last_x, dollar, tab_width, numbers_cell }
+    }
+
+    pub(crate) fn context(&self, line_numbers: Option<&LineNumbers>, line_start: usize, shift: f32, ghosts: Option<std::rc::Rc<[u64]>>) -> Context {
+        Context {
+            width: self.width,
+            mode: if self.truncate { Mode::Truncate } else if self.word { Mode::Word } else { Mode::Window },
+            last_x: self.last_x, glyphs_mark: self.glyphs_mark, special: self.special,
+            left_glyph: self.left_glyph, dollar: self.dollar, tab_width: self.tab_width,
+            x0: gutter(line_numbers, self.numbers_cell, line_start).0,
+            number_cell: self.numbers_cell, numbered: line_numbers.is_some(), shift, ghosts,
+        }
+    }
 }
 
 /// The window's own inputs, read once.
 struct Frame {
     body_height: f32,
-    truncate: bool,
-    word: bool,
-    special: char,
-    left_glyph: char,
-    glyphs_mark: bool,
-    last_x: f32,
-    dollar: f32,
+    geom: WrapGeom,
     point_line: usize,
 }
 
@@ -225,8 +261,8 @@ pub(crate) fn validate(snapshot: &WindowSnapshot) -> Result<bool, String> {
 /// Line numbers take each row's first glyphs, its line's label or as many
 /// blanks, in cells of their face: the gutter's width at BYTE, the label
 /// when a row starting there starts its line, whether it is point's line.
-fn gutter(snapshot: &WindowSnapshot, cell: f32, byte: usize) -> (f32, Option<&str>, bool) {
-    let Some(numbers) = &snapshot.line_numbers else { return (0.0, None, false) };
+pub(crate) fn gutter(line_numbers: Option<&LineNumbers>, cell: f32, byte: usize) -> (f32, Option<&str>, bool) {
+    let Some(numbers) = line_numbers else { return (0.0, None, false) };
     let at = numbers.labels.partition_point(|(b, ..)| *b <= byte);
     match at.checked_sub(1).map(|i| &numbers.labels[i]) {
         Some((b, label, current)) if *b == byte => (px::count(label.len()) * cell, Some(label.as_str()), *current),
@@ -243,25 +279,13 @@ pub(crate) enum Paint { No, Whole, Cursor }
 /// Lay SNAPSHOT's window out and report its rows (`WindowEnd`); with a
 /// FRAME, paint it there at OX, OY, or as PAINT says only its cursor, with
 /// CURSOR where it owns one.
-pub(crate) fn append_window(snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, ox: f32, oy: f32,
+// SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order.
+pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, ox: f32, oy: f32,
                             cursor: Option<(bool, Color)>, paint: Paint) -> Result<WindowEnd, String> {
-    Ok(lay_out_window(snapshot, frame, kept, (ox, oy), cursor, paint, Question::default())?.0)
-}
-
-/// `append_window` with no frame, and QUESTION answered.
-pub(crate) fn ask_window(snapshot: &WindowSnapshot, kept: &mut Kept, (ox, oy): (f32, f32), question: Question) -> Result<(WindowEnd, Answer), String> {
-    lay_out_window(snapshot, None, kept, (ox, oy), None, Paint::No, question)
-}
-
-/// SNAPSHOT's window laid out, painted as PAINT says, and QUESTION
-/// answered.
-// SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order (it was `append_window`).
-fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, (ox, oy): (f32, f32),
-                  cursor: Option<(bool, Color)>, paint: Paint, question: Question) -> Result<(WindowEnd, Answer), String> {
     // A body width of zero is legal: an empty body paints nothing and
     // displays nothing, which makes window-end equal window-start.
     if validate(snapshot)? {
-        return Ok((WindowEnd { id: snapshot.id, end: snapshot.start_byte, visible_end: snapshot.start_byte, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None }, Answer::default()));
+        return Ok(WindowEnd { id: snapshot.id, end: snapshot.start_byte, visible_end: snapshot.start_byte, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None });
     }
     let text = &snapshot.text.utf8;
     let line_start = text[..snapshot.start_byte].rfind('\n').map_or(0, |at| at + 1);
@@ -298,35 +322,26 @@ fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBu
     if let Some(frame) = frame.as_deref_mut().filter(|_| paint == Paint::Whole) {
         frame.set_draw_context(window, GlyphRowRole::Text, Some(Rect::new(ox, oy, px::of(snapshot.width), body_height)));
     }
-    // GNU: a row ends where its next glyph would pass the text area, less
-    // the continuation (`\\`) or truncation (`$`) glyph it shows there on
-    // a window without a right fringe, whose indicators show the break
-    // instead (display_line, move_it_in_display_line_to, init_iterator).
-    // A horizontally scrolled window truncates its lines (init_iterator).
-    let truncate = snapshot.wrap == LineWrap::Truncate || !snapshot.hscroll.is_zero();
-    // A display table's glyph, where it sets one, for GNU's `$` and `\\`.
-    let [truncation, continuation] = snapshot.chrome.line_glyphs;
-    let special = if truncate { truncation.unwrap_or('$') } else { continuation.unwrap_or('\\') };
-    let glyphs_mark = snapshot.chrome.right_fringe == 0;
-    let last_x = px::of(snapshot.width) - if glyphs_mark { default.advance(special, kept.faces, kept.fonts) } else { 0.0 };
-    // A scrolled row's left truncation glyph, without a left fringe
-    // (insert_left_trunc_glyphs): it hides the glyphs it covers.
-    let left_glyph = truncation.unwrap_or('$');
-    let dollar = if snapshot.chrome.left_fringe == 0 { default.advance(left_glyph, kept.faces, kept.fonts) } else { 0.0 };
-    // Each line shows from its first visible x (GNU's first_visible_x):
-    // point's line from the hscroll of point's row.
-    let point_line = text[..snapshot.point_byte].rfind('\n').map_or(0, |at| at + 1);
-    let window_frame = Frame { body_height, truncate, word: snapshot.wrap == LineWrap::Word && !truncate, special, left_glyph, glyphs_mark, last_x, dollar, point_line };
     let numbers_cell = match &snapshot.line_numbers {
         Some(numbers) => window_metrics(&mut pass, numbers.face.0 as usize, published.as_ref().map(|p| &p.0[..]), kept)?.2,
         None => 0.0,
     };
-    let mut view = rows(snapshot, &window_frame, &mut pass, numbers_cell, metrics0, paint == Paint::Whole, question.goal, kept)?;
+    let geom = WrapGeom::new(
+        snapshot.width, snapshot.wrap, snapshot.hscroll, snapshot.tab_width,
+        [snapshot.chrome.left_fringe, snapshot.chrome.right_fringe], snapshot.chrome.line_glyphs,
+        numbers_cell, &default, kept,
+    );
+    let left_glyph = geom.left_glyph;
+    // Each line shows from its first visible x (GNU's first_visible_x):
+    // point's line from the hscroll of point's row.
+    let point_line = text[..snapshot.point_byte].rfind('\n').map_or(0, |at| at + 1);
+    let window_frame = Frame { body_height, geom, point_line };
+    let mut view = rows(snapshot, &window_frame, &mut pass, metrics0, paint == Paint::Whole, kept)?;
     view.end.origin_y = oy;
-    let Some(frame) = frame else { return Ok((view.end, view.answer)) };
+    let Some(frame) = frame else { return Ok(view.end) };
     if paint == Paint::Cursor {
         add_cursor(frame, snapshot, (ox, oy, body_height), cursor, view.cursor);
-        return Ok((view.end, view.answer));
+        return Ok(view.end);
     }
     let (metrics, glyphless) = published.expect("a paint published its faces");
     let ids = Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
@@ -345,7 +360,7 @@ fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBu
     if let Some(numbers) = &snapshot.line_numbers {
         for row in rows.iter().filter(|r| r.y < body_height && r.y + r.height > 0.0) {
             // A continuation row of point's line keeps its face, in blanks.
-            let (x0, label, current) = gutter(snapshot, numbers_cell, row.start);
+            let (x0, label, current) = gutter(snapshot.line_numbers.as_ref(), numbers_cell, row.start);
             let index = if current { numbers.current.0 } else { numbers.face.0 };
             let id = FaceId::new(face_base + index);
             let (ascent, height, cell, _) = metrics[index as usize];
@@ -377,7 +392,7 @@ fn lay_out_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBu
         let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
         crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
     }
-    Ok((view.end, view.answer))
+    Ok(view.end)
 }
 
 /// The window's cursor at RECT, CURSOR saying whether the window is
@@ -501,10 +516,8 @@ fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &
 }
 
 /// The context SEEN's line is laid out in for this window.
-fn context_of(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, seen: &Seen, numbers_cell: f32, kept: &mut Kept) -> Result<Context, String> {
-    let hscroll = snapshot.hscroll;
-    let shift = if seen.start == frame.point_line { hscroll.point_row } else { hscroll.rows };
-    let shift = px::of(shift);
+fn context_of(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, seen: &Seen, kept: &mut Kept) -> Result<Context, String> {
+    let shift = px::of(if seen.start == frame.point_line { snapshot.hscroll.point_row } else { snapshot.hscroll.rows });
     // A slot whose face no character of the window shows in answers no
     // metrics; only a line with a slot that shows no character can have one.
     let mut ghosts = None;
@@ -516,12 +529,7 @@ fn context_of(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, seen: &
         }
         ghosts = bits.iter().any(|&word| word != 0).then(|| bits.into());
     }
-    Ok(Context {
-        width: px::of(snapshot.width),
-        mode: if frame.truncate { Mode::Truncate } else if frame.word { Mode::Word } else { Mode::Window },
-        last_x: frame.last_x, glyphs_mark: frame.glyphs_mark, special: frame.special, left_glyph: frame.left_glyph, dollar: frame.dollar,
-        tab_width: snapshot.tab_width, x0: gutter(snapshot, numbers_cell, seen.start).0, number_cell: numbers_cell, numbered: snapshot.line_numbers.is_some(), shift, ghosts,
-    })
+    Ok(frame.geom.context(snapshot.line_numbers.as_ref(), seen.start, shift, ghosts))
 }
 
 /// Where a line's next row for a window comes from: the line's own row at
@@ -600,18 +608,6 @@ impl Shown {
             let standing = walk.standing(restart, mixed);
             let (row, next, pointed, _) = drawn(walk, &standing, restart, &Ask { clip, point, ..Ask::default() });
             (row, next, pointed)
-        })
-    }
-
-    /// The byte of the line at GOAL on ROW: where the glyph that reaches past
-    /// GOAL starts, else the last character on ROW when continued, or ROW's
-    /// end (the newline or text end).
-    fn goal(&self, kept: &mut Kept, row: &Wrapped, goal: romacs_layout_input::Goal) -> usize {
-        self.walk(kept, |walk| match walk.row(&walk.standing(&row.restart, false), &row.restart, Ask { goal: Some(goal), ..Ask::default() }) {
-            Walked::At(standing) => standing.at,
-            Walked::Row { .. } if row.continued && row.end > row.restart.at =>
-                walk.line.text[..row.end].char_indices().next_back().map_or(row.restart.at, |(at, _)| at),
-            Walked::Row { .. } => row.end,
         })
     }
 
@@ -717,9 +713,9 @@ fn row_is_above(held: &Wrapped, at: usize) -> bool { held.end == at && held.cont
 
 /// The rows SNAPSHOT's window shows from its start, in the window's
 /// inputs FRAME; with their glyphs when PAINT.
-// SMELL(long-function): the frame-at-once loop's view of the rows, kept in its order; it notes a question's widest row and goal as it goes.
+// SMELL(long-function): the frame-at-once loop's view of the rows, kept in its order.
 #[allow(clippy::too_many_lines, reason = "the frame-at-once loop's view of the rows, kept in its order")]
-fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell: f32, default: Metrics, paint: bool, goal_ask: Option<romacs_layout_input::Goal>, kept: &mut Kept) -> Result<View, String> {
+fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, default: Metrics, paint: bool, kept: &mut Kept) -> Result<View, String> {
     let text_len = snapshot.text.utf8.len();
     let body = frame.body_height;
     let top = -px::of(snapshot.vscroll_px);
@@ -729,12 +725,11 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
     let fully_visible = |y: f32, height: f32| y >= 0.0 && y + height <= body;
     let (mut rows, mut marks, mut placed) = (vec![], vec![], vec![]);
     let (mut place, mut cursor): (Option<PointPlace>, Option<CursorRect>) = (None, None);
-    let (mut widest, mut goal) = (0.0f32, None);
     let mut n = 0;
     let reached_end = 'lines: loop {
         let Some(seen) = pass.line(n, kept)? else { break 'lines end_byte == text_len };
         n += 1;
-        let context = context_of(snapshot, frame, pass, &seen, numbers_cell, kept)?;
+        let context = context_of(snapshot, frame, pass, &seen, kept)?;
         let layout = kept.cache.layout(seen.key, &context);
         let in_line = (seen.start..=seen.end).contains(&snapshot.point_byte).then(|| snapshot.point_byte - seen.start);
         let shown = Shown { seen, layout, context, point: in_line, body, paint };
@@ -779,8 +774,6 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
             };
             let Got { row, pointed, next: after } = got;
             next = after;
-            widest = widest.max(row.pen);
-            if let Some(ask) = goal_ask && goal.is_none() { goal = Some(seen.start + shown.goal(kept, &row, ask)); }
             let last = !row.continued;
             let ends_text = last && !seen.newline;
             let row_end = if !last { seen.start + row.end } else if seen.newline { seen.end + 1 } else { text_len };
@@ -818,12 +811,11 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, numbers_cell:
         }
         count(kept, wrapped);
     };
-    let answer = Answer { cursor: cursor.map(|(x, y, width, height, _)| [x, y, width, height]), widest, goal };
-    Ok(View { end: WindowEnd { id: snapshot.id, end: end_byte, visible_end, body_height: body, rows, origin_y: 0.0, point: place }, marks, placed, cursor, reached_end, answer })
+    Ok(View { end: WindowEnd { id: snapshot.id, end: end_byte, visible_end, body_height: body, rows, origin_y: 0.0, point: place }, marks, placed, cursor, reached_end })
 }
 
 /// The advance of a scrolled row's left truncation glyph.
-fn left_mark(frame: &Frame, shift: f32) -> f32 { if shift > 0.0 { frame.dollar } else { 0.0 } }
+fn left_mark(frame: &Frame, shift: f32) -> f32 { if shift > 0.0 { frame.geom.dollar } else { 0.0 } }
 
 /// Count the line a window just showed: laid out when a row of it was
 /// wrapped since BEFORE, else served.
