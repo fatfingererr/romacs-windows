@@ -147,8 +147,8 @@ fn give(page: u64, input: &Request) {
                 crate::keys::press_commands(&host, ids, *key, *mods, commands);
             }
         }
-        Request::Key { key, mods, text, .. } => crate::keys::press(&host, *key, *mods, text),
-        Request::Text { text, .. } => crate::keys::commit(&host, text),
+        Request::Key { key, mods, text, .. } => crate::keys::press(page, &host, *key, *mods, text),
+        Request::Text { text, .. } => crate::keys::commit(page, &host, text),
         Request::Mouse { action, x, y, mods, .. } => {
             let held = state::with(|helper| helper.buttons(page, *action)).unwrap_or(0);
             crate::pointer::act(&host, *action, (*x, *y), *mods, held);

@@ -598,3 +598,54 @@ fn the_web_store_cannot_prompt_an_install() {
     println!("exit {code:?}: {stderr}");
     assert_eq!(code, Some(0), "{stderr}");
 }
+
+#[test]
+fn text_commits_into_password_and_text_inputs() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("text-commit");
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (mut child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+
+    let html = "<!doctype html><title>Inputs</title>\
+                <input id=pw type=password><input id=txt type=text>\
+                <textarea id=ta></textarea><div id=ce contenteditable=true></div>";
+    let path = dir.join("inputs.html");
+    std::fs::write(&path, html).expect("fixture");
+    let url = format!("file://{}", path.display());
+    session.send(&Request::Open { page: 1, url, viewport: viewport(), hidden: false, load: 1 });
+    session.until("inputs loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+
+    let mut req = 10u64;
+    let mut expect_text = |session: &mut Session, setup: &str, blur_host: bool, text: &str, read: &str| {
+        req += 1;
+        assert_eq!(session.evaluate(req, setup), Some(serde_json::json!(true)), "{setup}");
+        if blur_host {
+            session.send(&Request::Focus { page: 1, focused: false });
+            req += 1;
+            let _ = session.evaluate(req, "true");
+        }
+        session.send(&Request::Text { page: 1, text: text.into() });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            req += 1;
+            let got = session.evaluate(req, read);
+            if got == Some(serde_json::json!(text)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{read}: expected {text:?}, got {got:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    expect_text(&mut session, "pw.focus(); true", true, "s3cr3t!λ", "pw.value");
+    expect_text(&mut session, "txt.focus(); true", false, "hello ünï", "txt.value");
+    expect_text(&mut session, "ta.focus(); true", true, "line1\nline2", "ta.value");
+    expect_text(&mut session, "ce.focus(); true", false, "rich text", "ce.textContent");
+
+    session.send(&Request::Close { page: 1 });
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    assert_eq!(code, Some(0), "{stderr}");
+}
