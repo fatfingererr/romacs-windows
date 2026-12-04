@@ -563,7 +563,13 @@ fn the_web_store_cannot_prompt_an_install() {
     let (mut child, mut session) = spawn(&staged, &dir.join("profile"));
     session.until("Ready", |push| matches!(push, Push::Ready { .. }));
     session.send(&Request::Open { page: 1, url: STORE.into(), viewport: viewport(), hidden: false, load: 1 });
-    session.until("the store's load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished | PageEvent::LoadFailed, .. }));
+    let loaded = session.until("the store's load", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished | PageEvent::LoadFailed, .. }));
+    if matches!(loaded, Push::Event { event: PageEvent::LoadFailed, .. }) {
+        let _ = writeln!(std::io::stderr(), "skipped: the store page failed to load: {loaded:?}");
+        session.send(&Request::Shutdown);
+        wait(&mut child);
+        return;
+    }
     // Google's consent page may come first, in the EU: it is declined.
     let click = "(() => { const button = name => [...document.querySelectorAll('button')].find(b => name.test(b.innerText)); \
                  button(/reject all/i)?.click(); const add = button(/add to chrome/i); add?.click(); \

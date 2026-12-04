@@ -170,7 +170,7 @@ pub fn painted(page: u64) {
 /// start the binding is a configurable placeholder, filled in later; pinned
 /// to `undefined` for good, the page cannot call it. Other origins are left
 /// as they are.
-const NO_WEBSTORE: &str = "if (location.origin === 'https://chromewebstore.google.com' && globalThis.chrome) \
+const NO_WEBSTORE: &str = "if ((location.origin === 'https://chromewebstore.google.com' || location.origin === 'https://chrome.google.com') && globalThis.chrome) \
                            Object.defineProperty(chrome, 'webstorePrivate', { value: undefined, writable: false, configurable: false });";
 
 fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
