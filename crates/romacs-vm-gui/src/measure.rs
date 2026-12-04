@@ -14,9 +14,13 @@ impl romacs_vm::LayoutHost for Host {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
         engine.measure(input, columns)
     }
-    fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
-        engine.ask(frame, columns, question)
+        engine.lay_out(frame, columns)
+    }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
+        engine.query(view, ctx, columns, query)
     }
 }
 
@@ -367,6 +371,26 @@ mod tests {
         }
     }
 
+    /// View wrapper that counts every byte read through `TextView::slices`.
+    struct CountingView<'a> {
+        inner: &'a dyn romacs_layout_input::TextView,
+        measured: &'a std::cell::Cell<usize>,
+    }
+    impl romacs_layout_input::TextView for CountingView<'_> {
+        fn bounds(&self) -> std::ops::Range<usize> { self.inner.bounds() }
+        fn slices<'a>(&'a self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Slice<'a>>) {
+            self.measured.set(self.measured.get() + range.end.saturating_sub(range.start));
+            self.inner.slices(range, out);
+        }
+        fn newline_after(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_after(at, limit) }
+        fn newline_before(&self, at: usize, limit: usize) -> Option<usize> { self.inner.newline_before(at, limit) }
+        fn face_runs(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::FaceRun>) { self.inner.face_runs(range, out); }
+        fn floor_char_boundary(&self, at: usize) -> usize { self.inner.floor_char_boundary(at) }
+        fn stretches(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Stretch>) { self.inner.stretches(range, out); }
+        fn images(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::InlineImage>) { self.inner.images(range, out); }
+        fn wrap_flips(&self, range: std::ops::Range<usize>, out: &mut Vec<usize>) { self.inner.wrap_flips(range, out); }
+    }
+
     /// The engine that paints, counting the characters it measures and
     /// the text it lays out for a question.
     struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>> }
@@ -375,10 +399,14 @@ mod tests {
             self.measured.set(self.measured.get() + input.text.utf8.chars().count());
             romacs_vm::LayoutHost::measure(&mut self.host, input, columns)
         }
-        fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+        fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
             let text: usize = frame.windows.iter().map(|w| w.snapshot.text.utf8.chars().count()).sum();
             self.measured.set(self.measured.get() + text);
-            romacs_vm::LayoutHost::ask(&mut self.host, frame, columns, question)
+            romacs_vm::LayoutHost::lay_out(&mut self.host, frame, columns)
+        }
+        fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+            let wrapped = CountingView { inner: view, measured: &self.measured };
+            romacs_vm::LayoutHost::query(&mut self.host, &wrapped, ctx, columns, query)
         }
     }
 
@@ -1727,11 +1755,17 @@ mod tests {
             fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
                 self.host.measure(input, columns)
             }
-            fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+            fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
                 let n = self.calls.get() + 1;
                 self.calls.set(n);
                 if n == 1 { self.signal.interrupt(); }
-                self.host.ask(frame, columns, question)
+                self.host.lay_out(frame, columns)
+            }
+            fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                if n == 1 { self.signal.interrupt(); }
+                self.host.query(view, ctx, columns, query)
             }
         }
         let mut h = hosted();
@@ -1832,5 +1866,75 @@ mod tests {
                    "nil", "posn-at-x-y before display string");
         assert_eq!(h.eval(&format!("(list (nth 4 (posn-at-x-y {} {})) (nth 7 (posn-at-x-y {} {})))", ds_left + 2, ds_top + 100, left + 10, ds_top + 100)),
                    "(nil nil)", "posn-at-x-y below last row");
+    }
+
+    #[test]
+    fn posn_at_xy_ignores_blank_strip_above_short_image() {
+        let mut h = hosted();
+        h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        assert!(h.vm.open_display());
+        let svg = r#"(image :type svg :data "<svg xmlns='http://www.w3.org/2000/svg' width='12' height='10'><rect width='12' height='10'/></svg>")"#;
+        h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert (propertize "BIG" 'face 'hosted-big) (propertize "p" 'display '{svg}) "end\n")
+          (goto-char 1) (set-window-start nil 1))"#));
+        h.paint();
+        let left: i64 = h.eval("(car (nth 2 (posn-at-point 4)))").parse().unwrap();
+        let top: i64 = h.eval("(cdr (nth 2 (posn-at-point 4)))").parse().unwrap();
+        assert!(top > 4, "short image should sit below row top: top={top}");
+        assert_eq!(h.eval(&format!("(nth 7 (posn-at-x-y {} {}))", left + 5, 1)), "nil", "click above short image");
+        assert_eq!(h.eval(&format!("(car (nth 7 (posn-at-x-y {} {})))", left + 5, top + 5)), "image", "click inside short image");
+    }
+
+    #[test]
+    fn window_start_mid_row_anchors_visible_posn_and_motion() {
+        let mut h = hosted();
+        // Wrapped line: 200 chars -> set window-start mid-row at pos 15.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil)
+          (insert (make-string 200 ?a) "\n") (set-window-start nil 15) (goto-char 15))"#);
+        h.paint();
+        assert_eq!(h.eval("(pos-visible-in-window-p 15 nil t)"), "(0 0)");
+        assert_eq!(h.eval("(nth 6 (posn-at-point 15))"), "(0 . 0)");
+        assert_eq!(h.eval("(nth 1 (posn-at-x-y 0 0))"), "15");
+        // Truncated line: mid-line window-start anchors (vertical-motion 0).
+        h.eval("(progn (setq truncate-lines t) (set-window-start nil 15) (goto-char 30) (vertical-motion 0))");
+        assert_eq!(h.eval("(point)"), "15");
+    }
+
+    #[test]
+    fn shows_whole_keeps_start_across_invisible_fold_taller_than_window() {
+        let mut h = hosted();
+        // Noforce start + non-zero vscroll bypasses `honour_forced_start`,
+        // `point_on_visible_rows`, and `start_from_rows` to reach `shows_whole`.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert "header\n")
+          (let ((s (point)))
+            (dotimes (i 50) (insert (format "hidden %d\n" i)))
+            (put-text-property s (point) 'invisible t))
+          (insert "after fold\n")
+          (set-window-start nil 1 t)
+          (set-window-vscroll nil 1)
+          (goto-char (1- (point-max))))"#);
+        h.paint();
+        assert_eq!(h.eval("(window-start)"), "1");
+        assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
+        // `to == point` with a 2-line fold: the first pass stops at `point`
+        // (wanted = rows_held(body + vscroll) + 1 = R + 2 newlines: R visible +
+        // 2 invisible), leaving a trailing `\n` whose phantom empty row sits on
+        // the bottom visible row (`y + h == body`), where `point`'s real line fits.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (let ((rows (/ (window-body-height nil t) (frame-char-height))))
+            (insert "header\n")
+            (let ((s (point)))
+              (insert "hidden 0\nhidden 1\n")
+              (put-text-property s (point) 'invisible t))
+            (dotimes (i (1- rows)) (insert (format "row %d\n" i)))
+            (let ((target (point)))
+              (insert "target\nafter\n")
+              (set-window-start nil 1 t)
+              (set-window-vscroll nil 1)
+              (goto-char target))))"#);
+        h.paint();
+        assert_eq!(h.eval("(window-start)"), "1");
+        assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
     }
 }

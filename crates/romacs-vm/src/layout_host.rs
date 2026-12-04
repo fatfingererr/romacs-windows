@@ -3,16 +3,21 @@
 //! text and faces, and the host answers with the geometry its own layout
 //! gives that input, presenting nothing. No Lisp runs in the host.
 use crate::{Value, Vm};
-use romacs_layout_input::{Answer, Columns, FrameSnapshot, MeasureInput, Measured, Question, WindowEnd};
+use romacs_layout_input::{Columns, FrameSnapshot, MeasureInput, Measured, Query, Reply, TextView, WindowCtx, WindowEnd};
 
 /// The embedder's layout, asked synchronously. A host that lays out in
 /// character cells (a batch session's) counts a character's COLUMNS by
 /// the VM's width rule, given with each question.
 pub trait LayoutHost {
     fn measure(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Measured, String>;
-    /// What painting FRAME's one window would report, presenting nothing,
-    /// and QUESTION answered.
-    fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String>;
+    /// What painting FRAME would report, presenting nothing.
+    fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn Columns) -> Result<Vec<WindowEnd>, String>;
+    /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
+    fn query(&mut self, view: &dyn TextView, ctx: &WindowCtx<'_>, columns: &dyn Columns, query: Query) -> Result<Reply, String>;
 }
 
 impl Vm {
@@ -39,10 +44,10 @@ impl Vm {
         }
         Ok(measured)
     }
-    /// What painting FRAME, one window showing BUFFER, would report for
-    /// it, and QUESTION answered.
-    pub(crate) fn host_ask(&mut self, frame: &FrameSnapshot, buffer: Value, question: Question) -> crate::Result<(WindowEnd, Answer)> {
+    /// What painting FRAME, one window showing BUFFER, would report for it.
+    pub(crate) fn host_lay_out(&mut self, frame: &FrameSnapshot, buffer: Value) -> crate::Result<WindowEnd> {
         let columns = self.buffer_width_rule(buffer)?;
-        self.ui(|ui| ui.layout_host.as_mut().map(|host| host.ask(frame, &columns, question))).flatten().ok_or("no layout host")?
+        let ends = self.ui(|ui| ui.layout_host.as_mut().map(|host| host.lay_out(frame, &columns))).flatten().ok_or("no layout host")??;
+        ends.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
     }
 }

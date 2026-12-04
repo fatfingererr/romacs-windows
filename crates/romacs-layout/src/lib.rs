@@ -21,6 +21,7 @@ mod fringe;
 mod px;
 mod glyphless;
 mod line;
+mod query;
 mod rows;
 mod whole;
 mod window;
@@ -36,7 +37,7 @@ use romacs_display_protocol::{
     PresentationId, PresentedFramePlacement, Rect,
 };
 use romacs_font::{FontRequest, FontResolver, publish_face_text};
-use romacs_layout_input::{Answer, Question, Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
+use romacs_layout_input::{Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
 
 /// Resolve the actual default monospace geometry before window sizing.
 pub fn frame_metrics(face: &Face) -> Result<(u32, u32), String> {
@@ -325,20 +326,19 @@ impl LayoutEngine {
         store.cache.finish();
         ends
     }
-    /// FRAME's one window laid out as `lay_out` lays it out, and QUESTION
-    /// answered (`romacs_layout_input::Answer`).
+    /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
     ///
     /// # Errors
     ///
-    /// For a frame of other than one window, or as `lay_out`.
-    pub fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String> {
-        let store = &mut self.store;
-        store.rules(frame.font_selection, &frame.font_alternatives, &frame.fontsets, &frame.no_font);
-        let [placed] = &frame.windows[..] else { return Err("a question asks one window".into()) };
-        store.cache.begin();
-        let asked = store.kept(columns, |kept| window::ask_window(&placed.snapshot, kept, (px::of(placed.x), px::of(placed.y)), question));
-        store.cache.finish();
-        asked
+    /// Returns an error if font resolution or layout fails.
+    pub fn query(
+        &mut self,
+        view: &dyn romacs_layout_input::TextView,
+        ctx: &romacs_layout_input::WindowCtx<'_>,
+        columns: &dyn Columns,
+        q: romacs_layout_input::Query,
+    ) -> Result<romacs_layout_input::Reply, String> {
+        query::query(self, view, ctx, columns, q)
     }
     /// What the layouts so far did (`Counts`), and how often a layout
     /// checked against the whole one differed from it.

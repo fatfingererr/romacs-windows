@@ -244,7 +244,7 @@ pub(crate) struct Ask<'a> {
     /// Stop before this byte and answer the state there.
     pub(crate) until: Option<usize>,
     /// Stop at the drawn glyph that reaches past this goal and answer the
-    /// state there: a Lisp question's goal (`romacs_layout_input::Question`).
+    /// state there: a Lisp query's goal (`romacs_layout_input::Goal`).
     pub(crate) goal: Option<romacs_layout_input::Goal>,
     /// The walk starts above the window's start, which is its first byte:
     /// nothing is drawn until the row that starts there begins.
