@@ -30,6 +30,7 @@
 (require 'romacs-browser)
 (require 'romacs-browser-adblock)
 (require 'romacs-browser-dark)
+(require 'romacs-browser-log)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-view)
@@ -287,6 +288,7 @@ in place of the page."
 `romacs-browser--on-event' says."
   (romacs-browser-adblock--on-event romacs-browser-page type plist)
   (romacs-browser-dark--on-event romacs-browser-page type plist)
+  (romacs-browser-log--on-event romacs-browser-page type plist)
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))

@@ -21,6 +21,8 @@ use romacs_browser_proto::{self as proto, Push, stage};
 use romacs_keeper::spawn::{self, End, Spec, Status};
 use romacs_record::{Decoder, Hello, Record, channel};
 
+use crate::browser_log::{self, BrowserLog};
+
 /// How long a helper has to say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(20);
 /// What the user does when no runtime starts.
@@ -29,6 +31,8 @@ const ADVICE: &str = "Install your distribution's cef package (Arch: pacman -S c
 const LOCKED: &str = "profile-locked: ";
 /// The most of the helper's stderr kept.
 const TAIL: usize = 4096;
+/// Maximum bytes buffered for one incomplete stderr line before flushing.
+const STDERR_LINE_CAP: usize = 8192;
 
 /// A running helper, ready.
 pub(crate) struct Helper {
@@ -45,6 +49,10 @@ pub(crate) struct Helper {
     pub(crate) headless: Option<String>,
     /// The profile it runs on.
     pub(crate) profile: PathBuf,
+    /// Signals once the helper's stderr reader thread has reached EOF.
+    pub(crate) stderr_done: crossbeam_channel::Receiver<()>,
+    /// Diagnostic log sink shared across launch, stderr and exit.
+    pub(crate) log: BrowserLog,
 }
 
 /// Why one runtime's helper did not start.
@@ -74,11 +82,13 @@ pub(crate) struct Start<'a> {
     pub(crate) cef_path: &'a [PathBuf],
     pub(crate) helper: &'a Path,
     pub(crate) profile: &'a Path,
+    pub(crate) temporary_profile: bool,
     pub(crate) stage_root: &'a Path,
     pub(crate) temporary: &'a dyn Fn() -> std::io::Result<PathBuf>,
     pub(crate) waiting: &'a dyn Fn(Option<&spawn::Child>),
     pub(crate) wanted: &'a dyn Fn() -> bool,
     pub(crate) framed: Option<Framed<'a>>,
+    pub(crate) log: &'a BrowserLog,
 }
 
 /// A ready helper, from the first runtime in START's path that gives one.
@@ -112,11 +122,11 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
 fn try_runtime(start: &Start<'_>, runtime: &stage::Runtime) -> Result<Helper, String> {
     let staged = stage::stage(runtime, start.helper, start.stage_root).map_err(|e| format!("cannot stage the helper: {e}"))?;
     let program = staged.join(stage::HELPER);
-    match attempt(start, &program, start.profile, runtime.library_dir()) {
+    match attempt(start, &program, start.profile, start.temporary_profile, runtime.library_dir()) {
         Ok(helper) => Ok(helper),
         Err(Failure::Locked(why)) => {
             let profile = (start.temporary)().map_err(|e| format!("{why}; no temporary profile: {e}"))?;
-            let mut helper = attempt(start, &program, &profile, runtime.library_dir()).map_err(|f| match f { Failure::Locked(w) | Failure::Other(w) => w })?;
+            let mut helper = attempt(start, &program, &profile, true, runtime.library_dir()).map_err(|f| match f { Failure::Locked(w) | Failure::Other(w) => w })?;
             helper.note = Some(format!("The profile {} is in use by another session: this one uses a temporary profile.", start.profile.display()));
             Ok(helper)
         }
@@ -155,13 +165,23 @@ pub(crate) fn classify(status: Option<Status>, stderr: &str) -> Failure {
 
 /// The helper PROGRAM started with PROFILE, framed when START has a
 /// display, ready; a framed one's frame socket is the display's.
-fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) -> Result<Helper, Failure> {
+fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool, cef_dir: &Path) -> Result<Helper, Failure> {
     let framed = start.framed.as_ref();
-    let mut child = spawn_helper(program, profile, framed.is_some()).map_err(|e| Failure::Other(format!("cannot start {}: {e}", program.display())))?;
+    let mut child = spawn_helper(program, profile, framed.is_some()).map_err(|e| {
+        start.log.write("start", &format!("spawn-failed helper={} cef={} error={e}", start.helper.display(), cef_dir.display()));
+        Failure::Other(format!("cannot start {}: {e}", program.display()))
+    })?;
+    let mode = if framed.is_some() { "framed" } else { "headless" };
+    let temp_tag = if is_temporary { " (temporary)" } else { "" };
+    start.log.write(
+        "start",
+        &format!("launch pid={} mode={mode} helper={} cef={} profile={}{temp_tag}",
+                 child.pid, start.helper.display(), cef_dir.display(), profile.display()),
+    );
     // Kept ends in the spec's order: stderr, control, frames.
     let frame_end = framed.map(|_| UnixStream::from(child.fds.remove(2)));
     let stream = UnixStream::from(child.fds.remove(1));
-    let stderr = drain(std::fs::File::from(child.fds.remove(0)));
+    let (stderr_kept, stderr_done) = drain(std::fs::File::from(child.fds.remove(0)), child.pid, start.log.clone());
     (start.waiting)(Some(&child));
     let display = framed.map(|framed| proto::Request::Display { render_node: framed.render_node, formats: framed.formats.clone() });
     let ready = handshake(&stream, display.as_ref()).and_then(|ready| match (framed, frame_end) {
@@ -171,15 +191,19 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, cef_dir: &Path) ->
     match ready {
         // Keep `waiting` populated across the handoff until `connect` moves
         // the child into `Link::Running` (or `ending`) under `lock(owned)`.
-        Ok((decoder, cef_version)) => Ok(Helper { child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None, headless: None, profile: profile.to_path_buf() }),
+        Ok((decoder, cef_version)) => Ok(Helper {
+            child, stream, decoder, cef_dir: cef_dir.to_path_buf(), cef_version, note: None,
+            headless: None, profile: profile.to_path_buf(), stderr_done, log: start.log.clone(),
+        }),
         Err(why) => {
             // Its own exit says why; one it would not make, the wait's error.
             let on_its_own = exited_within(&child, Duration::from_secs(2));
             let status = end(&child, Duration::ZERO).filter(|_| on_its_own);
             (start.waiting)(None);
             // Its last words are in the pipe once it has exited.
-            let _ = stderr.1.recv_timeout(Duration::from_millis(500));
-            Err(match classify(status, &tail(&stderr.0)) {
+            let _ = stderr_done.recv_timeout(Duration::from_millis(500));
+            start.log.write("start", &format!("start-failed pid={} {} error={why}", child.pid, browser_log::format_status(status)));
+            Err(match classify(status, &tail(&stderr_kept)) {
                 Failure::Other(text) if status.is_none() => Failure::Other(format!("{text} ({why})")),
                 failure => failure,
             })
@@ -247,19 +271,48 @@ pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<
     (argv, fds)
 }
 
-/// Read the helper's stderr into a bounded tail until it closes, which
-/// the channel then says.
-fn drain(mut pipe: std::fs::File) -> (Arc<Mutex<Vec<u8>>>, crossbeam_channel::Receiver<()>) {
+/// Append CHUNK to PENDING, logging every complete non-empty line to LOG.
+fn log_stderr_chunk(pending: &mut Vec<u8>, chunk: &[u8], component: &str, log: &BrowserLog) {
+    for &byte in chunk {
+        if byte == b'\n' {
+            flush_stderr_line(pending, component, log);
+        } else {
+            pending.push(byte);
+            if pending.len() >= STDERR_LINE_CAP {
+                flush_stderr_line(pending, component, log);
+            }
+        }
+    }
+}
+
+fn flush_stderr_line(pending: &mut Vec<u8>, component: &str, log: &BrowserLog) {
+    let text = String::from_utf8_lossy(pending);
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        log.write(component, trimmed);
+    }
+    pending.clear();
+}
+
+/// Read the helper's stderr into a bounded tail and append each non-empty line
+/// to LOG until the pipe closes, which the channel then says.
+fn drain(mut pipe: std::fs::File, pid: i32, log: BrowserLog) -> (Arc<Mutex<Vec<u8>>>, crossbeam_channel::Receiver<()>) {
     let (kept, (done, closed)) = (Arc::new(Mutex::new(Vec::new())), crossbeam_channel::bounded(1));
     let writer = kept.clone();
+    let component = format!("helper:{pid}");
     let _ = std::thread::Builder::new().name("browser-stderr".into()).spawn(move || {
         let mut buffer = [0_u8; 4096];
+        let mut pending = Vec::new();
         while let Ok(n @ 1..) = pipe.read(&mut buffer) {
-            let mut kept = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            kept.extend_from_slice(&buffer[..n]);
-            let excess = kept.len().saturating_sub(TAIL);
-            kept.drain(..excess);
+            {
+                let mut kept = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                kept.extend_from_slice(&buffer[..n]);
+                let excess = kept.len().saturating_sub(TAIL);
+                kept.drain(..excess);
+            }
+            log_stderr_chunk(&mut pending, &buffer[..n], &component, &log);
         }
+        flush_stderr_line(&mut pending, &component, &log);
         let _ = done.send(());
     });
     (kept, closed)
