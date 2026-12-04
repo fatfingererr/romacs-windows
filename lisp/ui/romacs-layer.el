@@ -194,6 +194,34 @@ native rect: a layer never leaves the frame."
           (max 0 (min top (- frame-height height (* 2 border))))
           width height)))
 
+(defun romacs-layer--drawer (side width border)
+  "Where a SIDE (`left' or `right') drawer WIDTH text pixels wide with
+BORDER pixels goes on the root frame: full height between the chrome
+bands, flush with the docked side so no underlying text slivers show."
+  (let* ((root (romacs-layer--root-frame))
+         (inset (frame-internal-border-width root))
+         (top (max inset (romacs-chrome-top root)))
+         (bottom (romacs-layer--bottom root))
+         (height (max (frame-char-height root) (- bottom top (* 2 border))))
+         (room (max (frame-char-width root) (- (frame-native-width root) (* 2 (+ inset border)))))
+         (width (min width room))
+         (left (if (eq side 'right)
+                   (- (frame-native-width root) inset width (* 2 border))
+                 inset)))
+    (list left top width height)))
+
+(defun romacs-layer--point (width height outer-height frame-width ch)
+  "Where a `point' layer goes below (or above) point in the selected window."
+  (let* ((edges (window-edges nil t nil t))
+         (posn (posn-x-y (posn-at-point)))
+         (x (+ (nth 0 edges) (or (car posn) 0)))
+         (y (+ (nth 1 edges) (or (cdr posn) 0) ch)))
+    (list (min x (max 0 (- frame-width width)))
+          (if (> (+ y outer-height) (frame-text-height (romacs-layer--root-frame)))
+              (max 0 (- y ch outer-height))
+            y)
+          width height)))
+
 (defun romacs-layer--placement (position columns lines border)
   "Where POSITION puts a layer of COLUMNS by LINES with BORDER pixels:
 \(LEFT TOP WIDTH HEIGHT), its outer position in the root frame and its
@@ -224,6 +252,8 @@ text size, in pixels."
       ('center
        (let ((width (min width (- frame-width (* 4 cw)))))
          (list (+ inset (/ (- frame-width width) 2)) (+ inset (/ (- (frame-text-height root) outer-height) 2)) width height)))
+      (`(drawer ,side)
+       (romacs-layer--drawer side width border))
       (`(at ,window ,pos)
        (romacs-layer--after window pos width height border))
       (`(pixel ,left ,top)
@@ -238,13 +268,7 @@ text size, in pixels."
          (let ((width (min width (- right left (* 2 side) (* 2 border)))))
            (list (+ left side) (- bottom gap outer-height) (max cw width) height))))
       ('point
-       (let* ((edges (window-edges nil t nil t))
-              (posn (posn-x-y (posn-at-point)))
-              (x (+ (nth 0 edges) (or (car posn) 0)))
-              (y (+ (nth 1 edges) (or (cdr posn) 0) ch)))
-         (list (min x (max 0 (- frame-width width)))
-               (if (> (+ y outer-height) (frame-text-height root)) (max 0 (- y ch outer-height)) y)
-               width height)))
+       (romacs-layer--point width height outer-height frame-width ch))
       (_ (error "Unknown layer position %S" position)))))
 
 (defun romacs-layer--after (window pos width height border)
@@ -273,7 +297,7 @@ bottom.  As (LEFT TOP WIDTH HEIGHT), or nil when POS is not shown."
 (cl-defun romacs-layer-show (buffer &key position columns lines max-lines)
   "Show BUFFER in a layer over the frame and return the layer's frame.
 POSITION is `bottom', `float' (centred, a margin above the bottom),
-`center', `point' or (at WINDOW POS),
+`center', `point', (drawer left|right) or (at WINDOW POS),
 `romacs-layer-position' by default; nil, showing nothing, when POS is
 not shown in WINDOW.  COLUMNS and LINES size it, by default to BUFFER's
 text, at most MAX-LINES lines, by default `romacs-layer-max-lines'; a
