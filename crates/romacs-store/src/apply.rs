@@ -50,6 +50,9 @@ pub struct Delta<V> {
     pub props: Vec<PropChange<V>>,
     /// Overlays the op emptied that evaporated: the VM detaches them.
     pub evaporated: Vec<OverlayId>,
+    /// Zero-sized overlays left at a deletion point whose store `evaporate`
+    /// flag is false: callers resolving `evaporate` dynamically check these.
+    pub emptied: Vec<OverlayId>,
 }
 
 impl<V> Delta<V> {
@@ -64,6 +67,7 @@ impl<V> Delta<V> {
             removed: None,
             props: Vec::new(),
             evaporated: Vec::new(),
+            emptied: Vec::new(),
         }
     }
 }
@@ -209,10 +213,10 @@ impl<V: Value> Buffer<V> {
         if !self.markers.is_empty() {
             Arc::make_mut(&mut self.markers).delete(range.start, range.end);
         }
-        let evaporated = if self.overlays.is_empty() {
-            Vec::new()
+        let (evaporated, emptied) = if self.overlays.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            Arc::make_mut(&mut self.overlays).delete_text(range.start, range.end)
+            Arc::make_mut(&mut self.overlays).delete_text_report(range.start, range.end)
         };
         place.begv = shift_out(place.begv, range);
         place.zv = shift_out(place.zv, range);
@@ -222,6 +226,7 @@ impl<V: Value> Buffer<V> {
         let mut delta = Delta::text(range.clone(), 0);
         delta.removed = removed;
         delta.evaporated = evaporated;
+        delta.emptied = emptied;
         Ok(delta)
     }
 

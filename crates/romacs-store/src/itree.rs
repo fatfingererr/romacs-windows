@@ -436,18 +436,23 @@ impl Itree {
         self.fix(t);
     }
 
-    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); then, as buffer.c's
-    /// `adjust_overlays_for_delete_in_buffer`, the empty evaporating
-    /// overlays at POS.
-    pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> Vec<AnchorId> {
+    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); returns `(evaporated, emptied)`:
+    /// the zero-sized overlays at POS whose store `evaporate` flag is set, and the
+    /// remaining zero-sized overlays at POS (for callers like the VM that resolve
+    /// `evaporate` dynamically through Lisp categories).
+    pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> (Vec<AnchorId>, Vec<AnchorId>) {
         self.del_in(self.root, narrow(pos), narrow(len));
-        let mut emptied = Vec::new();
+        let (mut evaporated, mut emptied) = (Vec::new(), Vec::new());
         self.walk(pos, pos..=pos, &mut |h| {
-            if h.begin == pos && h.end == pos && h.ov.evaporate {
-                emptied.push(h.id);
+            if h.begin == pos && h.end == pos {
+                if h.ov.evaporate {
+                    evaporated.push(h.id);
+                } else {
+                    emptied.push(h.id);
+                }
             }
         });
-        emptied
+        (evaporated, emptied)
     }
 
     /// POS..POS+LEN deleted for subtree T. One that ends at or before POS

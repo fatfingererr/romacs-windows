@@ -213,22 +213,32 @@ impl Overlays {
         }
     }
 
-    /// A..B deleted; the overlays it emptied that evaporate are deleted and
-    /// returned, for the VM to detach.
-    pub fn delete_text(&mut self, a: usize, b: usize) -> Vec<OverlayId> {
-        let mut gone = Vec::new();
+    /// A..B deleted; returns `(evaporated, emptied)`: overlays whose store
+    /// `evaporate` flag was set (already removed here) and other zero-sized
+    /// overlays at A (still present, for callers that resolve `evaporate`
+    /// dynamically through categories).
+    pub fn delete_text_report(&mut self, a: usize, b: usize) -> (Vec<OverlayId>, Vec<OverlayId>) {
+        let (mut gone, mut emptied) = (Vec::new(), Vec::new());
         if a < b {
             for (_, tree) in &mut self.trees {
-                for id in tree.delete_gap(a, b - a) {
+                let (evap, zero) = tree.delete_gap(a, b - a);
+                for id in evap {
                     tree.remove(id);
                     gone.push(id);
                 }
+                emptied.extend(zero);
             }
         }
         if !gone.is_empty() {
             self.trees.retain(|(_, t)| t.len() != 0);
         }
-        gone
+        (gone, emptied)
+    }
+
+    /// A..B deleted; the overlays it emptied that evaporate are deleted and
+    /// returned, for the VM to detach.
+    pub fn delete_text(&mut self, a: usize, b: usize) -> Vec<OverlayId> {
+        self.delete_text_report(a, b).0
     }
 
     /// OWNER's overlays that KEEP admits among those ending at or after

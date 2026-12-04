@@ -540,13 +540,14 @@ fn bulk_overlay_removal_scaling_and_evaporation_roots() {
                 }
                 vm.collect(&mut []);
                 let buffer = vm.buffer_cell();
+                let evap = vm.intern("evaporate");
                 let b = vm.annotated(buffer).unwrap();
                 assert_eq!(b.overlay_values.len(), population);
                 assert_eq!(b.store().overlays().owner_len(b.overlay_owner), population);
                 for (&id, &overlay) in &b.overlay_values {
                     assert_eq!(vm.overlay(overlay).unwrap().id, Some(id));
                     assert_eq!(vm.overlay(overlay).unwrap().buffer, buffer);
-                    assert_eq!(b.store().overlays().get(id).unwrap().evaporate, evaporating);
+                    assert_eq!(vm.overlay_get(overlay, evap).unwrap() != Value::NIL, evaporating);
                 }
                 let cpu_start = cpu_ns();
                 let start = std::time::Instant::now();
@@ -643,36 +644,32 @@ fn refused_append_preserves_text_and_anchor_extent() {
 }
 
 #[test]
-fn overlay_face_display_and_invisible_lower_to_store_view() {
+fn evaporate_respects_dynamic_category_changes() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.eval_source_raw(
-        r#"(progn
-             (set-buffer (get-buffer-create "overlay-view-test"))
-             (insert "abcdef")
-             (let ((o1 (make-overlay 2 5))
-                   (o2 (make-overlay 4 6))
-                   (cat (make-symbol "ov-cat")))
-               (put cat 'face 'bold)
-               (overlay-put o1 'category cat)
-               (overlay-put o1 'display "X")
-               (overlay-put o2 'invisible t)
-               (overlay-put o2 'face 'italic)))"#,
-    ).unwrap();
-    let b = vm.annotated(vm.buffer_cell()).unwrap();
-    let place = romacs_store::Place::whole(b.len_bytes());
-    let shown = romacs_store::view::Shown { text: b.store(), place, owner: b.overlay_owner };
-    let faces = shown.overlay_faces(0..6);
-    assert_eq!(faces.len(), 2);
-    assert_eq!(faces[0].0, 1..4);
-    assert_eq!(faces[1].0, 3..5);
-    assert_ne!(faces[0].1, faces[1].1);
-    let displays = shown.overlay_displays(0..6);
-    assert_eq!(displays.len(), 1);
-    assert_eq!(displays[0].0, 1..4);
-    assert_eq!(displays[0].1, romacs_store::props::DisplayKey(u32::MAX));
-    let spec = romacs_store::view::InvisibilitySpec { all: true, keys: Default::default() };
-    assert_eq!(shown.invisible_spans(0..6, &spec), vec![(3..5, false)]);
+    let got = vm
+        .eval_source_raw(
+            r#"(progn
+                 (defun s3-evaporate-case (old new use-move)
+                   (with-temp-buffer
+                     (insert "abcd")
+                     (let ((o (make-overlay 2 4)) (category (make-symbol "review-category")))
+                       (put category 'evaporate old)
+                       (overlay-put o 'category category)
+                       (put category 'evaporate new)
+                       (let ((evap (overlay-get o 'evaporate)))
+                         (if use-move (move-overlay o 2 2) (delete-region 2 4))
+                         (list evap (overlay-start o) (overlay-end o) (and (overlay-buffer o) t))))))
+                 (list (s3-evaporate-case t nil nil)
+                       (s3-evaporate-case nil t nil)
+                       (s3-evaporate-case t nil t)
+                       (s3-evaporate-case nil t t)))"#,
+        )
+        .unwrap();
+    assert_eq!(
+        vm.display(got).unwrap(),
+        "((nil 2 2 t) (t nil nil nil) (nil 2 2 t) (t nil nil nil))"
+    );
 }
 
 /// `text-property-any`, `text-property-not-all` and

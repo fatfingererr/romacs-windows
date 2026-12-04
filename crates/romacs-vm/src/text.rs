@@ -112,9 +112,10 @@ pub struct TextBody {
     /// of it (`crate::markdown::Index`), which every change edits.
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
-    /// Overlays evaporated by recent store deletions, pending VM handle detachment.
+    /// Zero-sized overlays left at recent store deletion points, pending
+    /// dynamic Lisp `evaporate` checks (direct or via `category`).
     #[snapshot(fresh)]
-    evaporated: Vec<romacs_store::overlays::OverlayId>,
+    emptied: Vec<romacs_store::overlays::OverlayId>,
 }
 
 impl TextBody {
@@ -131,7 +132,7 @@ impl TextBody {
             unshown: Default::default(),
             syntax: Default::default(),
             markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
-            evaporated: Vec::new(),
+            emptied: Vec::new(),
         }
     }
     fn empty() -> Self {
@@ -157,19 +158,19 @@ impl TextBody {
     pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
         self.cursor.borrow_mut()
     }
-    /// Drain overlays evaporated by store deletions since the last drain.
-    pub(crate) fn take_evaporated(&mut self) -> Vec<romacs_store::overlays::OverlayId> {
-        std::mem::take(&mut self.evaporated)
+    /// Drain overlays left zero-sized by store deletions since the last drain.
+    pub(crate) fn take_emptied(&mut self) -> Vec<romacs_store::overlays::OverlayId> {
+        std::mem::take(&mut self.emptied)
     }
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
-        let gone = apply_store_replace(&mut self.store, r, piece, before_markers)?;
-        self.evaporated.extend(gone);
+        let emptied = apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        self.emptied.extend(emptied);
         self.cursor.get_mut().reset();
         Ok(())
     }
     fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        let gone = apply_store_rewrite(&mut self.store, r, piece)?;
-        self.evaporated.extend(gone);
+        let emptied = apply_store_rewrite(&mut self.store, r, piece)?;
+        self.emptied.extend(emptied);
         self.cursor.get_mut().reset();
         Ok(())
     }
@@ -201,12 +202,12 @@ pub(crate) fn apply_store_replace(
         return Err("buffer too large".into());
     }
     let mut place = Place::whole(len);
-    let mut evaporated = Vec::new();
+    let mut emptied = Vec::new();
     if !r.is_empty() {
         let delta = store
             .apply(Op::Delete { range: r.clone(), keep: false }, &mut place)
             .map_err(|_| "index out of range")?;
-        evaporated = delta.evaporated;
+        emptied = delta.emptied;
     }
     if !piece.is_empty() {
         store
@@ -225,7 +226,7 @@ pub(crate) fn apply_store_replace(
                 _ => "index out of range".to_owned(),
             })?;
     }
-    Ok(evaporated)
+    Ok(emptied)
 }
 
 /// GNU `adjust_markers_for_replace`: insert PIECE at `r.end` before all markers,
@@ -261,14 +262,14 @@ pub(crate) fn apply_store_rewrite(
                 _ => "index out of range".to_owned(),
             })?;
     }
-    let mut evaporated = Vec::new();
+    let mut emptied = Vec::new();
     if !r.is_empty() {
         let delta = store
             .apply(Op::Delete { range: r, keep: false }, &mut place)
             .map_err(|_| "index out of range")?;
-        evaporated = delta.evaporated;
+        emptied = delta.emptied;
     }
-    Ok(evaporated)
+    Ok(emptied)
 }
 
 /// Overwrite R in place with a same-byte-length PIECE without moving markers or overlays.

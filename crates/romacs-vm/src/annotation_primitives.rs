@@ -13,18 +13,6 @@ use romacs_store::Bias;
 
 /// Store origin tag for overlay IDs (0 = markers, 1 = match pins, 2 = change holds).
 pub(crate) const OVERLAY_ORIGIN: u32 = 4;
-
-fn typed_overlay_key(value: Value) -> Option<u32> {
-    if value == Value::NIL {
-        None
-    } else if value == Value::TRUE {
-        Some(0)
-    } else if let Ok(slot) = value.index(7) {
-        u32::try_from(slot).ok().or(Some(u32::MAX))
-    } else {
-        Some(u32::MAX)
-    }
-}
 /// What a walk of the runs that decide a property found.
 enum RunWalk<T> {
     /// The object's properties are not kept by key, or the property is no
@@ -219,9 +207,9 @@ impl Vm {
         self.mirror_shown(buffer)?;
         let unibyte = matches!(self.object(buffer)?, Object::ByteBuffer(_));
         for (v, start, end) in overlays {
-            let (front, rear, decorated) = {
+            let (front, rear) = {
                 let o = self.overlay(v)?;
-                (o.front == Bias::Right, o.rear == Bias::Right, !o.properties.is_empty())
+                (o.front == Bias::Right, o.rear == Bias::Right)
             };
             let id = self.alloc_anchor_id(OVERLAY_ORIGIN);
             let target = self.overlay_store_mut(buffer)?;
@@ -243,9 +231,6 @@ impl Vm {
             target.overlay_values.insert(id, v);
             let Object::Overlay(o) = self.object_mut(v)? else { unreachable!() };
             o.id = Some(id);
-            if decorated {
-                self.sync_overlay_typed(v, false)?;
-            }
             self.overlay_changed(v)?;
         }
         Ok(())
@@ -471,45 +456,6 @@ impl Vm {
         // A buffer with no store yet (unibyte, never shown) shows nothing.
         if let Ok(store) = self.overlay_store_mut(buffer) { store.overlay_revision = revision; }
     }
-    fn overlay_named_get(&self, overlay: Value, name: &str) -> Result<Value> {
-        let Some(&slot) = self.names.get(name) else { return Ok(Value::NIL) };
-        self.overlay_get(overlay, Value::reference(slot + 1, 7))
-    }
-    /// Lower OVERLAY's `evaporate`, `invisible`, `face`, and `display` into the store.
-    /// Returns true if `allow_evaporate` caused an empty overlay to evaporate.
-    pub(crate) fn sync_overlay_typed(&mut self, overlay: Value, allow_evaporate: bool) -> Result<bool> {
-        let o = self.overlay(overlay)?;
-        let (buffer, Some(id)) = (o.buffer, o.id) else { return Ok(false) };
-        if buffer == Value::NIL { return Ok(false); }
-        let evap = self.overlay_named_get(overlay, "evaporate")? != Value::NIL;
-        let inv = typed_overlay_key(self.overlay_named_get(overlay, "invisible")?).map(romacs_store::props::InvisibleKey);
-        let face = typed_overlay_key(self.overlay_named_get(overlay, "face")?).map(romacs_store::props::FaceKey);
-        let disp = typed_overlay_key(self.overlay_named_get(overlay, "display")?).map(romacs_store::props::DisplayKey);
-        let b = self.overlay_store_mut(buffer)?;
-        let Some(cur) = b.store().overlays().get(id).copied() else { return Ok(false) };
-        let empty = b.store().overlays().range(id).is_some_and(|r| r.is_empty());
-        if cur.invisible != inv {
-            crate::text::apply_store_overlay(b.store_mut(), id, romacs_store::OverlayEdit::Invisible(inv))?;
-        }
-        if cur.face != face {
-            crate::text::apply_store_overlay(b.store_mut(), id, romacs_store::OverlayEdit::Face(face))?;
-        }
-        if cur.display != disp {
-            crate::text::apply_store_overlay(b.store_mut(), id, romacs_store::OverlayEdit::Display(disp))?;
-        }
-        let apply_evap = (cur.evaporate != evap && (!evap || allow_evaporate || !empty))
-            || (evap && allow_evaporate && empty);
-        if apply_evap {
-            let gone = crate::text::apply_store_overlay(b.store_mut(), id, romacs_store::OverlayEdit::Evaporate(evap))?;
-            if !gone.is_empty() {
-                b.overlay_values.remove(&id);
-                self.overlay_buffer_changed(buffer);
-                self.detach_overlay_handle(overlay)?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
     pub(crate) fn overlay_range(&self, v: Value) -> Result<Option<(u32, u32)>> {
         let o = self.overlay(v)?;
         let Some(id) = o.id else {
@@ -617,9 +563,6 @@ impl Vm {
                 self.note_overlay_insertion(buffer, v)?;
             }
             self.overlay_changed(v)?;
-            if decorated && start < end {
-                self.sync_overlay_typed(v, false)?;
-            }
         }
         if decorated && start == end {
             let evaporate = self.intern("evaporate");
@@ -648,9 +591,9 @@ impl Vm {
     }
 
     pub(crate) fn attach_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
-        let (front, rear, decorated) = {
+        let (front, rear) = {
             let o = self.overlay(v)?;
-            (o.front == Bias::Right, o.rear == Bias::Right, !o.properties.is_empty())
+            (o.front == Bias::Right, o.rear == Bias::Right)
         };
         self.delete_overlay_object(v)?;
         let id = self.alloc_anchor_id(OVERLAY_ORIGIN);
@@ -673,9 +616,6 @@ impl Vm {
         o.buffer = buffer;
         o.id = Some(id);
         self.note_referrer(buffer, v.index(0)? - 1);
-        if decorated {
-            self.sync_overlay_typed(v, false)?;
-        }
         Ok(())
     }
     /// Count OVERLAY as BUFFER's latest insertion into its overlay tree.
@@ -687,33 +627,32 @@ impl Vm {
         o.inserted = count;
         Ok(())
     }
-    /// Detach overlays evaporated by recent store deletions on BUFFER's text
-    /// (including every indirect buffer sharing it).
+    /// Check overlays left zero-sized by recent store deletions on BUFFER's
+    /// text (including indirect buffers sharing it) and delete those whose
+    /// effective `evaporate` property (direct or via `category`) is non-nil,
+    /// matching GNU buffer.c `adjust_overlays_for_delete_in_buffer`.
     pub(super) fn evaporate_overlays_at(&mut self, buffer: Value, _bytes: std::ops::Range<ByteOffset>) -> Result<()> {
         let Ok(store) = self.overlay_store_mut(buffer) else { return Ok(()) };
-        let ids = store.take_evaporated();
+        let ids = store.take_emptied();
         if ids.is_empty() { return Ok(()); }
         let (one, shared) = ([buffer.object_index()?], self.text_family(buffer.object_index()?));
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
-        let mut expired = Vec::with_capacity(ids.len());
-        let mut changed = Vec::new();
+        let mut candidates = Vec::with_capacity(ids.len());
         for &member in family {
             let member_val = Value::reference(member + 1, 0);
-            let Ok(b) = self.overlay_store_mut(member_val) else { continue };
-            let mut hit = false;
+            let Some(b) = self.overlay_store(member_val) else { continue };
             for &id in &ids {
-                if let Some(v) = b.overlay_values.remove(&id) {
-                    expired.push(v);
-                    hit = true;
+                if let Some(&v) = b.overlay_values.get(&id) {
+                    candidates.push(v);
                 }
             }
-            if hit { changed.push(member_val); }
         }
-        for b in changed {
-            self.overlay_buffer_changed(b);
-        }
-        for v in expired {
-            self.detach_overlay_handle(v)?;
+        if candidates.is_empty() { return Ok(()); }
+        let evaporate = self.intern("evaporate");
+        for v in candidates {
+            if self.overlay_get(v, evaporate)? != Value::NIL {
+                self.delete_overlay_object(v)?;
+            }
         }
         Ok(())
     }
@@ -1226,20 +1165,16 @@ impl Vm {
             o.properties.push((args[1], args[2]));
         }
         if changed { self.overlay_changed(x)?; }
-        let buffer = self.overlay(x)?.buffer;
-        if buffer != Value::NIL {
-            let slot = args[1].index(7).ok().and_then(|i| i.checked_sub(1));
-            let is_evaporate = slot.is_some_and(|i| self.names.get("evaporate") == Some(&i));
-            let synced_prop = is_evaporate
-                || slot.is_some_and(|i| {
-                    ["invisible", "face", "display", "category"]
-                        .iter()
-                        .any(|name| self.names.get(*name) == Some(&i))
-                })
-                || self.annotation_variable("char-property-alias-alist") != Value::NIL;
-            if synced_prop {
-                self.sync_overlay_typed(x, is_evaporate)?;
-            }
+        if self.overlay(x)?.buffer != Value::NIL
+            && args[2] != Value::NIL
+            && args[1]
+                .index(7)
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .is_some_and(|i| self.names.get("evaporate") == Some(&i))
+            && self.overlay_range(x)?.is_some_and(|(a, b)| a == b)
+        {
+            self.delete_overlay_object(x)?;
         }
         Ok(args[2])
     }
