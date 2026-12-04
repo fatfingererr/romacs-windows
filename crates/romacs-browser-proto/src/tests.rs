@@ -88,6 +88,8 @@ fn a_popup_paint_and_a_hide_read_back() {
     assert_eq!(frame::PopupPaint::decode(&bytes[..6]), Err(Error::Truncated));
     assert_eq!(frame::read_hide(&frame::hide(77)), Ok(77));
     assert_eq!(frame::read_hide(&[1, 2]), Err(Error::Truncated));
+    let before = romacs_record::ClassRange::new(crate::FRAME_CLASS, crate::FRAME_NAME, 4..=4);
+    assert!(romacs_record::hello::agree(&crate::frame_class(), &[before]).version().is_err(), "a reader before the popup records refuses this frame socket");
 }
 
 #[test]

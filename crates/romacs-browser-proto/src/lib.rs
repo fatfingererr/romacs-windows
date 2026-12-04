@@ -14,7 +14,8 @@
 //!   VM never does.
 //!
 //! A page is named by the id the session gave it when it opened it. Both
-//! sides are built from one tree, so each speaks exactly [`VERSION`].
+//! sides are built from one tree, so each speaks exactly [`VERSION`], and
+//! [`FRAME_VERSION`] on the frame socket.
 //!
 //! Each request that may start a load (open, navigate, a move in history)
 //! carries the page's load serial, which the session raises per page. The
@@ -34,11 +35,14 @@ pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak.
 pub const VERSION: u16 = 4;
+/// The frame socket's version, apart from the control socket's: 5 added
+/// the popup widget's records.
+pub const FRAME_VERSION: u16 = 5;
 
 #[must_use]
 pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
 #[must_use]
-pub fn frame_class() -> ClassRange { ClassRange::new(FRAME_CLASS, FRAME_NAME, VERSION..=VERSION) }
+pub fn frame_class() -> ClassRange { ClassRange::new(FRAME_CLASS, FRAME_NAME, FRAME_VERSION..=FRAME_VERSION) }
 
 /// The helper's exit statuses before it can speak, which the session turns
 /// into the plain "what to install" message. The dynamic loader exits 127
