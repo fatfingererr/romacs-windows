@@ -284,9 +284,7 @@ mod tails;
 mod prim;
 mod point_reads;
 
-/// Where escapes deferred to a reach wait (`Vm::defer_escape`), and the
-/// primitive a reach takes its own with.
-const DEFERRED_ESCAPES: &str = "romacs--deferred-escapes";
+/// The primitive a reach takes its deferred escape with (`Vm::defer_escape`).
 const TAKE_DEFERRED_ESCAPE: &str = "romacs--take-deferred-escape";
 fn take_deferred_escape_form(id: i64) -> Form {
     Form::List(vec![Form::Sym(TAKE_DEFERRED_ESCAPE.into()), Form::Int(id)])
@@ -2902,7 +2900,7 @@ impl Vm {
     fn deferred_escape_list(&mut self) -> Vec<Value> {
         // Only `defer_escape` makes the symbol: a VM no C-g interrupted in
         // an expansion never has it.
-        let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return vec![] };
+        let Some(slot) = self.deferred_escapes_slot() else { return vec![] };
         match self.var(slot) {
             Value::UNBOUND => vec![],
             list => self.list_values(list).unwrap_or_default(),
@@ -2911,7 +2909,7 @@ impl Vm {
     /// The slot itself, not an assignment: this is no user variable, and no
     /// watcher, alias or buffer-local value may hide or reorder an entry.
     fn set_deferred_escape_list(&mut self, entries: &[Value]) {
-        let slot = self.slot(DEFERRED_ESCAPES);
+        let slot = self.known_slot(Known::DeferredEscapes);
         let cell_value = self.list_value(entries);
         self.set_var(slot, cell_value);
     }
@@ -2930,10 +2928,16 @@ impl Vm {
     /// A request or a worker's job ends: an escape still deferred was left
     /// by an evaluation that ended some other way, and ends with it.
     pub(crate) fn drop_deferred_escapes(&mut self) {
-        let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return };
+        let Some(slot) = self.deferred_escapes_slot() else { return };
         if !matches!(self.var(slot), Value::UNBOUND | Value::NIL) {
             self.set_var(slot, Value::NIL);
         }
+    }
+    /// The slot of `romacs--deferred-escapes`, once an escape was ever
+    /// deferred: none before, with no name looked up.
+    pub(crate) fn deferred_escapes_slot(&self) -> Option<usize> {
+        if self.deferred_escapes == 0 { return None; }
+        self.known_slot_peek(Known::DeferredEscapes)
     }
     /// OBJECT's error has ended: no throw's mark is kept for it.
     pub(crate) fn retire_thrown_no_catch(&mut self, object: Value) {

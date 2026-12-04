@@ -734,7 +734,7 @@ impl Vm {
         if self.mutator.backtrace.observing() || self.profiler.held != 0 || self.profiler.active || self.profiler.debug_call {
             return Err("debugger-or-profiler");
         }
-        if self.names.get(crate::DEFERRED_ESCAPES).is_some_and(|&slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND)) {
+        if self.deferred_escapes_slot().is_some_and(|slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND)) {
             return Err("deferred-escape");
         }
         if crate::host::mode() != crate::host::Mode::Off { return Err("host-recording"); }

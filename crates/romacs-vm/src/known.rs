@@ -525,6 +525,8 @@ known! {
     PermanentLocal = "permanent-local",
     PermanentLocalHook = "permanent-local-hook",
     ChangeMajorModeHook = "change-major-mode-hook",
+    // Where escapes deferred to a reach wait (`Vm::defer_escape`).
+    DeferredEscapes = "romacs--deferred-escapes",
 }
 
 impl Known {
