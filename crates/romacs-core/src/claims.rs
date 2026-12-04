@@ -79,6 +79,41 @@ impl Claims {
         handed
     }
 
+    /// The buffer TURN is queued for and the turn holding it, if TURN waits.
+    fn waits_for(&self, turn: TurnId) -> Option<(BufferId, TurnId)> {
+        self.held
+            .iter()
+            .find(|(_, claim)| claim.queued.contains(&turn))
+            .map(|(&buffer, claim)| (buffer, claim.holder))
+    }
+
+    /// The turns that wait on each other through TURN's wait, if it closes
+    /// a cycle: TURN first, then each holder it waits for in turn, each
+    /// with the buffer it is queued for.
+    #[must_use]
+    pub fn cycle(&self, turn: TurnId) -> Option<Vec<(TurnId, BufferId)>> {
+        let mut chain = Vec::new();
+        let mut at = turn;
+        // A turn waits for one buffer, so a chain longer than the claims
+        // repeats a turn: one not through TURN, which is not its cycle.
+        for _ in 0..=self.held.len() {
+            let (buffer, holder) = self.waits_for(at)?;
+            chain.push((at, buffer));
+            if holder == turn {
+                return Some(chain);
+            }
+            at = holder;
+        }
+        None
+    }
+
+    /// Take TURN out of the queue it waits in.
+    pub fn withdraw(&mut self, turn: TurnId) {
+        for claim in self.held.values_mut() {
+            claim.queued.retain(|&queued| queued != turn);
+        }
+    }
+
     /// Release BUFFER alone when TURN holds it, before the turn ends: the
     /// turn it is handed to, if one was queued.
     pub fn release_buffer(&mut self, buffer: BufferId, turn: TurnId) -> Option<TurnId> {
@@ -103,6 +138,24 @@ impl Claim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_closing_a_cycle_names_its_turns_and_one_that_does_not_none() {
+        const C: BufferId = BufferId(3);
+        let mut claims = Claims::default();
+        for (buffer, turn) in [(A, 1), (B, 2), (C, 3)] {
+            assert_eq!(claims.claim(buffer, TurnId(turn)), Ok(()));
+        }
+        assert!(claims.claim(B, TurnId(1)).is_err());
+        assert_eq!(claims.cycle(TurnId(1)), None, "1 waits for 2, which waits for nothing");
+        assert!(claims.claim(C, TurnId(2)).is_err());
+        assert_eq!(claims.cycle(TurnId(2)), None);
+        assert!(claims.claim(A, TurnId(3)).is_err());
+        assert_eq!(claims.cycle(TurnId(3)), Some(vec![(TurnId(3), A), (TurnId(1), B), (TurnId(2), C)]));
+        claims.withdraw(TurnId(3));
+        assert_eq!(claims.cycle(TurnId(1)), None, "withdrawn: the chain ends at 3");
+        assert_eq!(claims.release(TurnId(3)), [(C, TurnId(2))]);
+    }
 
     const A: BufferId = BufferId(1);
     const B: BufferId = BufferId(2);

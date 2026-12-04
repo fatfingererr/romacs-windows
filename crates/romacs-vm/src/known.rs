@@ -199,6 +199,7 @@ known! {
     RomacsCommandLoopLevel = "romacs--command-loop-level",
     RomacsMinibufLevel = "romacs--minibuf-level",
     RomacsFiltering = "romacs--filtering",
+    BufferLockCycle = "buffer-lock-cycle",
     RomacsLastAutoSave = "romacs--last-auto-save",
     RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
     RomacsGcIdleDelay = "romacs-gc-idle-delay",

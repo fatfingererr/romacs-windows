@@ -30,6 +30,10 @@ pub(crate) struct TurnClaims {
     pub(crate) parks: bool,
     /// Turns handed a buffer by a release, for the host to resume.
     handed: Vec<(TurnId, BufferId)>,
+    /// Turns woken from a claim wait that closed a cycle, each the
+    /// youngest of its cycle: its retried write signals
+    /// `buffer-lock-cycle' (`claim_write`).
+    cycled: std::collections::BTreeSet<TurnId>,
     /// Writes into a buffer another turn holds that went through, by site.
     through: BTreeMap<&'static str, u64>,
     /// Whether the primitive running now has counted its write through:
@@ -75,8 +79,22 @@ impl Vm {
             claims.parks = false;
             return Ok(());
         }
-        if claims.parks && self.may_park() && !self.turn_in_minibuffer() {
+        // Woken out of a cycle's wait: its retried write signals, before any
+        // gate lets it through.
+        if self.turn_claims.cycled.remove(&turn) {
+            return Err(self.lock_cycle());
+        }
+        if self.turn_claims.parks && self.may_park() && !self.turn_in_minibuffer() {
             let _ = self.turn_claims.claims.claim(buffer, turn);
+            if let Some(cycle) = self.turn_claims.claims.cycle(turn)
+                && let Some(&(youngest, waits_on)) = cycle.iter().max_by_key(|(turn, _)| *turn) {
+                // CORE-SEAM §3: the youngest turn of the cycle signals, its
+                // claims released as it unwinds; the others wait on.
+                self.turn_claims.claims.withdraw(youngest);
+                if youngest == turn { return Err(self.lock_cycle()); }
+                self.turn_claims.cycled.insert(youngest);
+                self.turn_claims.handed.push((youngest, waits_on));
+            }
             return Err(Fault::Claim(buffer.0));
         }
         self.turn_claims.count(site);
@@ -110,6 +128,12 @@ impl Vm {
         self.claim_point(index, moved)?;
         self.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
+    }
+
+    /// `(buffer-lock-cycle)`: the running turn's write would close a cycle
+    /// of turns waiting on each other's buffers.
+    fn lock_cycle(&mut self) -> Fault {
+        Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), Value::NIL)
     }
 
     /// Whether a process filter or sentinel runs now, in the running turn or none: its
@@ -165,6 +189,7 @@ impl Vm {
     pub(crate) fn claims_end(&mut self, id: TurnId) {
         let handed = self.turn_claims.claims.release(id);
         self.turn_claims.handed.extend(handed.into_iter().map(|(buffer, turn)| (turn, buffer)));
+        self.turn_claims.cycled.remove(&id);
         self.turn_claims.running = None;
         self.turn_claims.granted = None;
     }

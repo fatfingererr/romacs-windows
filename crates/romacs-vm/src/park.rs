@@ -181,11 +181,13 @@ impl Vm {
         let outer = self.mutator.quit.busy_state();
         let busy = turn.busy.take();
         self.record_buried(&turn);
+        let own = turn.selection;
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
-        // Its window is the one selected now: another turn's selection
-        // since it parked is the user's, not one this turn left.
+        // It runs in its own window again, the user's selection kept to give
+        // back; that window is the one it may park in (`turn_in_minibuffer`).
+        self.swap_in_selection(own);
         self.mutator.turn_window = self.selected_window_id_peek();
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
@@ -256,6 +258,7 @@ impl Vm {
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
         let Some(parked) = &self.mutator_rest.parked_engine else {
+            self.swap_out_selection();
             self.claims_end(id);
             return Ok(None);
         };
@@ -264,6 +267,7 @@ impl Vm {
         let variables = self.turn_command_variables();
         let bindings = self.park_bindings(0)?;
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
+        self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit
         // signal, held by it alone (a second holder reads as a host sharing
         // it, `Vm::block`), and the OS signals it took. The turn gets the

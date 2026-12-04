@@ -250,7 +250,22 @@ fn a_waiting_command_s_buffer_is_busy_and_its_c_g_quits_it() {
 
 /// A host whose command turn waits in buffer A, holding A's claim.
 fn waiting_in_a(wait: &str) -> (Vm, Keys, std::sync::Arc<romacs_vm::QuitSignal>) {
+    let (mut vm, keys, signal) = host_in_a(wait);
+    wait_in_a(&mut vm, &keys);
+    (vm, keys, signal)
+}
+
+/// F12 in A as turn 1: its command's wait parks it.
+fn wait_in_a(vm: &mut Vm, keys: &Keys) {
     use romacs_vm::{CommandEvent, CommandStep};
+    keys.press(CommandEvent::Named("f12".into()));
+    assert!(matches!(vm.run_command_turn(TurnId(1)).unwrap(), CommandStep::Waiting(Wait::Poll { .. })),
+        "the command's wait parked it");
+}
+
+/// A host that parks command turns, in buffer A, F12 bound to a command
+/// that runs WAIT then inserts "!".
+fn host_in_a(wait: &str) -> (Vm, Keys, std::sync::Arc<romacs_vm::QuitSignal>) {
     let mut vm = bootstrap(true, false, 0);
     let signal = std::sync::Arc::new(romacs_vm::QuitSignal::new());
     vm.share_quit_signal(signal.clone());
@@ -263,9 +278,6 @@ fn waiting_in_a(wait: &str) -> (Vm, Keys, std::sync::Arc<romacs_vm::QuitSignal>)
                      (setq t-other nil command-error-function #'ignore)
                      (switch-to-buffer (get-buffer-create \"t-A\"))
                      (insert \"xyz\") (goto-char (point-min)))"));
-    keys.press(CommandEvent::Named("f12".into()));
-    assert!(matches!(vm.run_command_turn(TurnId(1)).unwrap(), CommandStep::Waiting(Wait::Poll { .. })),
-        "the command's wait parked it");
     (vm, keys, signal)
 }
 
@@ -535,6 +547,127 @@ fn a_command_parked_again_stays_marked_from_its_first_park() {
     }
     assert!(parks >= 3, "it parked again: {parks}");
     assert!(signal.busy_owners().is_empty() && signal.busy_mark_for_at(romacs_display_protocol::frame_time::EventTime::from_observed_instant(Instant::now())).is_none(), "ended: unmarked");
+}
+
+/// Run KEY as turn ID: what it waits on, or its end's signal (None, none).
+fn key_step(vm: &mut Vm, keys: &Keys, id: u64, key: &str) -> Result<Wait, Option<String>> {
+    keys.press(romacs_vm::CommandEvent::Named(key.into()));
+    step_of(vm.run_command_turn(TurnId(id)).unwrap())
+}
+
+fn step_of(step: romacs_vm::CommandStep) -> Result<Wait, Option<String>> {
+    match step {
+        romacs_vm::CommandStep::Waiting(wait) => Ok(wait),
+        romacs_vm::CommandStep::Ended(outcome) => Err(outcome.signal.map(|signal| signal.condition)),
+    }
+}
+
+/// Turn ID resumed past its poll's deadline: what it waits on next, or its
+/// end's signal.
+fn polled(vm: &mut Vm, id: u64) -> Result<Wait, Option<String>> {
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    step_of(vm.resume_command_turn(TurnId(id), Woke::Polled(Vec::new())).unwrap())
+}
+
+/// Turn ID woken with the buffer it was handed.
+fn handed(vm: &mut Vm, id: u64) -> Result<Wait, Option<String>> {
+    let [(turn, buffer)] = vm.take_handed_turns()[..] else { panic!("one turn handed a buffer") };
+    assert_eq!(turn, TurnId(id), "the handed turn");
+    step_of(vm.resume_command_turn(turn, Woke::Claimed(buffer)).unwrap())
+}
+
+/// Keys F1..F3 bound to commands, each writing its first buffer, waiting
+/// 0.1 s if it naps, then writing its second, and noting its end in
+/// `t-ends'.
+fn crossing_writers(vm: &mut Vm, writers: &[(&str, &str, &str, bool)]) {
+    text(vm, "(progn (setq t-ends nil) (dolist (b '(\"t-P\" \"t-Q\" \"t-R\")) (get-buffer-create b)))");
+    for (key, first, second, naps) in writers {
+        let nap = if *naps { "(sleep-for 0.1)" } else { "" };
+        text(vm, &format!("(global-set-key [{key}] (lambda () (interactive)
+                             (with-current-buffer {first:?} (insert {key:?}))
+                             {nap}
+                             (with-current-buffer {second:?} (insert {key:?}))
+                             (push '{key} t-ends)))"));
+    }
+}
+
+/// Two commands each writing the buffer the other holds (Sol's probe): the
+/// younger signals `buffer-lock-cycle', its claims go as it unwinds, and
+/// the older finishes.
+#[test]
+fn turns_waiting_on_each_other_s_buffers_end_the_younger_with_a_cycle() {
+    let (mut vm, keys, _signal) = host_in_a("(sleep-for 0)");
+    crossing_writers(&mut vm, &[("f1", "t-P", "t-Q", true), ("f2", "t-Q", "t-P", false)]);
+    assert!(matches!(key_step(&mut vm, &keys, 1, "f1"), Ok(Wait::Poll { .. })), "the older holds P and sleeps");
+    let p = match key_step(&mut vm, &keys, 2, "f2") { Ok(Wait::Buffer(p)) => p, other => panic!("{other:?}") };
+    let q = match polled(&mut vm, 1) { Ok(Wait::Buffer(q)) => q, other => panic!("the older waits for Q: {other:?}") };
+    assert_ne!(p, q);
+    assert_eq!(handed(&mut vm, 2), Err(Some("buffer-lock-cycle".into())), "the younger is woken to signal");
+    assert_eq!(handed(&mut vm, 1), Err(None), "the older gets Q and finishes");
+    assert!(vm.take_handed_turns().is_empty());
+    assert_eq!(text(&mut vm, "(list t-ends (with-current-buffer \"t-P\" (buffer-string)) (with-current-buffer \"t-Q\" (buffer-string)))"),
+        "((f1) \"f1\" \"f2f1\")");
+}
+
+/// Three commands in a ring, the youngest closing it: it signals in place,
+/// and the others finish in turn.
+#[test]
+fn the_youngest_closing_a_three_turn_cycle_signals_in_place() {
+    let (mut vm, keys, _signal) = host_in_a("(sleep-for 0)");
+    crossing_writers(&mut vm, &[("f1", "t-P", "t-Q", true), ("f2", "t-Q", "t-R", true), ("f3", "t-R", "t-P", true)]);
+    for (id, key) in [(1, "f1"), (2, "f2"), (3, "f3")] {
+        assert!(matches!(key_step(&mut vm, &keys, id, key), Ok(Wait::Poll { .. })), "{key} holds its first buffer");
+    }
+    assert!(matches!(polled(&mut vm, 1), Ok(Wait::Buffer(_))), "1 waits for Q, held by 2");
+    assert!(matches!(polled(&mut vm, 2), Ok(Wait::Buffer(_))), "2 waits for R, held by 3");
+    assert_eq!(polled(&mut vm, 3), Err(Some("buffer-lock-cycle".into())), "3 would wait for P: it closes the ring");
+    assert_eq!(handed(&mut vm, 2), Err(None));
+    assert_eq!(handed(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "t-ends"), "(f1 f2)");
+}
+
+/// A host in A with a second window, on B: `t-a-window' and `t-b-window'.
+fn two_windows(wait: &str) -> (Vm, Keys) {
+    let (mut vm, keys, _signal) = host_in_a(wait);
+    text(&mut vm, "(progn (setq t-a-window (selected-window) t-b-window (split-window))
+                         (set-window-buffer t-b-window (get-buffer-create \"t-B\")))");
+    wait_in_a(&mut vm, &keys);
+    // The user goes to B while A's command waits.
+    text(&mut vm, "(select-window t-b-window)");
+    (vm, keys)
+}
+
+/// A command resumed after the user went to another window runs in its
+/// own (Sol's probe): its `delete-window' deletes A's pane, not B's.
+#[test]
+fn a_resumed_command_runs_in_its_own_window() {
+    let (mut vm, _keys) = two_windows("(sleep-for 0.05) (setq t-sel (list (buffer-name) (eq (selected-window) t-a-window))) (delete-window (selected-window))");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(list t-sel (window-live-p t-a-window) (window-live-p t-b-window) (eq (selected-window) t-b-window))"),
+        "((\"t-A\" t) nil t t)");
+}
+
+/// A resumed command that ends without selecting another window leaves the
+/// user's window selected, and `buffer-list' as it was.
+#[test]
+fn the_user_s_window_stays_selected_after_a_resumed_command() {
+    let (mut vm, _keys) = two_windows("(sleep-for 0.05)");
+    let buffers = text(&mut vm, "(mapcar #'buffer-name (buffer-list))");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(list (eq (selected-window) t-b-window) (with-current-buffer \"t-A\" (buffer-string)))"), "(t \"!xyz\")");
+    assert_eq!(text(&mut vm, "(mapcar #'buffer-name (buffer-list))"), buffers);
+}
+
+/// A resumed command that selects a window itself (`pop-to-buffer') leaves
+/// it selected: its result wins, as GNU's command's does.
+#[test]
+fn a_resumed_command_s_own_selection_stands() {
+    let (mut vm, _keys) = two_windows("(sleep-for 0.05) (pop-to-buffer \"t-C\")");
+    // Meanwhile the user shows C in a third window, which `pop-to-buffer' reuses.
+    text(&mut vm, "(progn (setq t-c-window (split-window t-b-window)) (set-window-buffer t-c-window (get-buffer-create \"t-C\")))");
+    assert_eq!(polled(&mut vm, 1), Err(None));
+    assert_eq!(text(&mut vm, "(list (eq (selected-window) t-c-window) (buffer-name (window-buffer (selected-window))))"),
+        "(t \"t-C\")", "the window it selected, not the user's");
 }
 
 /// C-g in the buffer quits the command holding it, not the keys queued

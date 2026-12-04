@@ -24,6 +24,9 @@ pub(super) struct Turns {
     pub(super) redisplay_hosted: bool,
     /// The terminal closed under the running turn, which stops at its wait.
     closed: bool,
+    /// The user's selection the running resumed turn's replaced
+    /// (`turn_selection.rs`).
+    pub(super) swapped: Option<crate::turn_selection::Swapped>,
     /// Waits a host turn blocked on in place, by site (`Vm::turn_blocks`).
     blocks: std::collections::BTreeMap<&'static str, u64>,
     /// Waiting turns resumed after a fallback block saw them ready: how many,
@@ -67,6 +70,9 @@ pub(super) struct ParkedTurn {
     /// A turn parked at a wait (`park.rs`): the quit signal's busy state it
     /// ran in, which the host's own replaces until it resumes.
     pub(super) busy: Option<crate::quit::BusyState>,
+    /// The window and frame it was selected in when it parked, its own again
+    /// when it resumes (`turn_selection.rs`).
+    pub(super) selection: Option<crate::turn_selection::Selection>,
 }
 
 impl Vm {
@@ -97,6 +103,7 @@ impl Vm {
             wait: wait.cloned(),
             ready_at: None,
             busy: None,
+            selection: self.selection_now(),
         }
     }
 

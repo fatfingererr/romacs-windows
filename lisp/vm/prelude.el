@@ -63,6 +63,11 @@ Return SEQUENCE.  GNU fns.c `Fmapc'."
 ;; (romacs-compile.el, `romacs-compile--mapping') while the function is
 ;; still the one defined here: it compares the function cell with this.
 (put 'mapcar 'romacs--definition (symbol-function 'mapcar))
+;; A host turn's write that would close a cycle of turns waiting on each
+;; other's buffers signals in the youngest of them (turn_claims.rs).  Not
+;; in GNU.
+(put 'buffer-lock-cycle 'error-conditions '(buffer-lock-cycle error))
+(put 'buffer-lock-cycle 'error-message "Buffers claimed in a cycle")
 (put 'mapc 'romacs--definition (symbol-function 'mapc))
 
 (defun mapcan (function sequence)
