@@ -215,18 +215,17 @@ impl Leaf<'_> {
         Ok(self.open_cursor(cursor))
     }
     fn open_cursor(&mut self, cursor: crate::map_keymap::Cursor) -> Value {
-        let index = self.vm.map_cursors.open(cursor);
+        let index = Value::integer(self.vm.map_cursors.open(cursor) as i64).expect("a cursor's index fits a fixnum");
         self.vm.hold_cursor(index);
-        Value::integer(index as i64).expect("a cursor's index fits a fixnum")
+        index
     }
     pub(crate) fn map_cursor_next(
         &mut self,
         value: Value,
     ) -> std::result::Result<crate::map_keymap::Advance, Fault> {
-        let index = value.integer_value().expect("a cursor's index") as usize;
         // Out of the table while it steps, as a leaf, which cannot collect:
         // the walk needs the Leaf, and the table is the VM's.
-        let mut cursor = self.vm.map_cursors.take(index);
+        let Some((index, mut cursor)) = self.vm.map_cursors.take(value) else { return Err(Fault::Wrong("traversal-cursor-p", value)) };
         let next = cursor.next(self);
         self.vm.map_cursors.put(index, cursor);
         next

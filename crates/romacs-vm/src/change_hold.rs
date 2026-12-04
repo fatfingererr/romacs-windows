@@ -85,10 +85,10 @@ impl Vm {
         self.push_hold(buffer, Value::NIL);
     }
 
-    /// Hold traversal cursor INDEX for the next `Step::Call`'s activation:
-    /// its return or escape closes the cursor.
-    pub(crate) fn hold_cursor(&mut self, index: usize) {
-        self.push_hold(Value::integer(index as i64).expect("a cursor's index fits a fixnum"), Value::TRUE);
+    /// Hold the traversal cursor fixnum INDEX names for the next
+    /// `Step::Call`'s activation: its return or escape closes the cursor.
+    pub(crate) fn hold_cursor(&mut self, index: Value) {
+        self.push_hold(index, Value::TRUE);
     }
 
     /// The anchors of the positions held in BUFFERS, by object index.

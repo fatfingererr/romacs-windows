@@ -355,9 +355,10 @@ impl Cursors {
         if let Some(slot) = self.0.get_mut(i) { *slot = None; }
         while self.0.last().is_some_and(Option::is_none) { self.0.pop(); }
     }
-    /// Cursor I, out of the table while it steps.
-    pub(super) fn take(&mut self, i: usize) -> Cursor {
-        self.0[i].take().expect("an open traversal cursor")
+    /// The open cursor INDEX names, out of the table while it steps.
+    pub(super) fn take(&mut self, index: Value) -> Option<(usize, Cursor)> {
+        let i = usize::try_from(index.integer_value()?).ok()?;
+        Some((i, self.0.get_mut(i)?.take()?))
     }
     pub(super) fn put(&mut self, i: usize, cursor: Cursor) {
         self.0[i] = Some(cursor);

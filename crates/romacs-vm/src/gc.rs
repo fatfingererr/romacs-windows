@@ -2049,11 +2049,7 @@ impl Vm {
         let undo_strong = keep_weak || matches!(r#for, MarkFor::Minor);
         let mut state = MarkState { region_marks: vec![false; self.regions.len()], untraced_lists, nodes_since: self.allocation.since, whole: true, undo_strong, ..MarkState::default() };
         state.region_marks[0] = true;
-        if minor_changed.is_some() { self.minor_keeps(&mut state); }
-        // The traversals' cursors are roots; a minor reads the nodes written
-        // since the last collection, as an object's.
-        let since = if state.whole { 0 } else { state.nodes_since };
-        self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
+        self.state_roots(minor_changed.is_some(), &mut state, &mut pending);
         // GNU dooms finalizers once, after the roots and before the weak
         // tables' contents are marked.
         let mut finalizers_doomed = false;
@@ -2212,6 +2208,14 @@ impl Vm {
     /// A minor reclaims no region and no symbol: to its weak rounds every
     /// one is live, as each is to what it drops afterwards. Of char tables
     /// it reads the nodes written since the last collection.
+    /// The roots read into the mark's own state: a minor's keeps, then the
+    /// traversals' cursors, of whose char tables a minor reads the nodes
+    /// written since the last collection, as an object's.
+    fn state_roots(&mut self, minor: bool, state: &mut MarkState, pending: &mut Vec<Value>) {
+        if minor { self.minor_keeps(state); }
+        let since = if state.whole { 0 } else { state.nodes_since };
+        self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
+    }
     fn minor_keeps(&self, state: &mut MarkState) {
         state.whole = false;
         // The regions attached since the last collection are the young ones,
