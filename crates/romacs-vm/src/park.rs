@@ -95,6 +95,12 @@ impl Vm {
         std::mem::take(&mut self.owner_turns.quits)
     }
 
+    /// Whether a waiting turn is due a wake the host has not taken: its
+    /// loop must not block on input then.
+    pub fn turn_wakes_pending(&self) -> bool {
+        !self.owner_turns.quits.is_empty()
+    }
+
     /// Resume turn ID, parked at its wait, with what woke it: a C-g quits it
     /// there, at its next poll, unless it inhibits quitting.
     ///

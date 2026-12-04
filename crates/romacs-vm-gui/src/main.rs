@@ -2103,6 +2103,8 @@ fn evaluate(
                 // (`input-pending-p', an idle collection giving way to a
                 // key) is queued here now: read it rather than wait.
                 if !queue(&host).is_empty() { continue; }
+                // A C-g typed in a waiting command's buffer resumes it at the top.
+                if vm.turn_wakes_pending() { continue; }
                 // read_char's wait_reading_process_output also selects on
                 // the processes: one ready wakes the loop to read it.
                 let mut processes = vm.process_wait_fds();
