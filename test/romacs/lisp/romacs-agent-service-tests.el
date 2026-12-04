@@ -1593,10 +1593,10 @@ a state root of its own, and a service of its own on `socket'."
           ;; Kept in the store: a service started again names the same one.
           (clrhash romacs-agent-service--commands)
           (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first)))
-          ;; Found by the writer as it is admitted, the reader seeing none:
+          ;; Found on disk as it is admitted, the fast lookup seeing none:
           ;; a repeat all the same.
           (clrhash romacs-agent-service--commands)
-          (cl-letf (((symbol-function 'romacs-agent-store-command) #'ignore))
+          (cl-letf (((symbol-function 'romacs-agent-service--command-disk-lookup) #'ignore))
             (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first))))
           (should (= (length launched) 1))
           (should (plist-get (car launched) :tracked))
@@ -1760,3 +1760,58 @@ a state root of its own, and a service of its own on `socket'."
       (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex")) '("codex" nil nil)))
       (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex" "model" "c"))
                      '("codex" "c" nil))))))
+
+(ert-deftest romacs-agent-service-commands-survive-restart-without-sqlite ()
+  ;; Service command idempotency persists in `service-commands.json' with zero
+  ;; SQLite, survives restarts, prunes expired/excess entries, and refuses on
+  ;; write failure.
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--command-most 2)
+         (calls 0))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
+              ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened")))
+              ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be queried"))))
+      (unwind-protect
+          (let* ((run (lambda (key digests effect)
+                        (let ((reply nil))
+                          (romacs-agent-service--command-admit key digests effect (lambda (r) (setq reply r)))
+                          reply)))
+                 (r1 (funcall run "u c1" '("d1") (lambda () (cl-incf calls) (romacs-agent-rpc-object "state" "written")))))
+            (should (equal (gethash "state" r1) "written"))
+            (should (= calls 1))
+            (should (file-exists-p (romacs-agent-service--commands-file)))
+            ;; Simulate service restart: clear in-memory table; repeat returns kept outcome.
+            (clrhash romacs-agent-service--commands)
+            (let ((kept (romacs-agent-service--kept "u c1")))
+              (should kept)
+              (should (equal (car kept) "d1"))
+              (should (equal (gethash "state" (romacs-agent-service--kept-result (cddr kept))) "written")))
+            ;; Even if fast lookup misses, admit discovers the disk entry and does not re-run.
+            (clrhash romacs-agent-service--commands)
+            (let ((r2 (funcall run "u c1" '("d1") (lambda () (cl-incf calls) (romacs-agent-rpc-object "state" "dup")))))
+              (should (equal (gethash "state" r2) "written"))
+              (should (= calls 1)))
+            ;; Different digest on same cid -> cid-conflict.
+            (clrhash romacs-agent-service--commands)
+            (let ((conflict (funcall run "u c1" '("d-other") (lambda () (cl-incf calls) nil))))
+              (should (equal (nth 2 conflict) "cid-conflict"))
+              (should (= calls 1)))
+            ;; Cap at `romacs-agent-service--command-most' keeps only the newest 2 on disk.
+            (let ((now (float-time)))
+              (romacs-agent-service--command-disk-put "u old" "do" "{\"state\":\"ok\"}" (+ now 10))
+              (romacs-agent-service--command-disk-put "u mid" "dm" "{\"state\":\"ok\"}" (+ now 20))
+              (romacs-agent-service--command-disk-put "u new" "dn" "{\"state\":\"ok\"}" (+ now 30))
+              (let ((disk (romacs-agent-service--commands-read)))
+                (should (= (hash-table-count disk) 2))
+                (should-not (gethash "u c1" disk))
+                (should-not (gethash "u old" disk))
+                (should (gethash "u mid" disk))
+                (should (gethash "u new" disk))))
+            ;; Write failure on admit refuses before running effect.
+            (cl-letf (((symbol-function 'romacs-agent--write-json) (lambda (&rest _) (error "disk full"))))
+              (let ((failed (funcall run "u c-fail" '("df") (lambda () (cl-incf calls) nil))))
+                (should (eq (car failed) 'error))
+                (should (= (nth 1 failed) -32603))
+                (should (= calls 1)))))
+        (delete-directory root t)))))
