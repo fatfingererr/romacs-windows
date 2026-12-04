@@ -1,6 +1,5 @@
 //! Lisp annotation resolution. Raw per-key presence remains a storage concern.
 use crate::{coordinates::*, data::Object, properties::{Key, Plist}, *};
-use crate::indirect::Shared;
 
 /// Where one character's properties are: nowhere (text that keeps none), in
 /// a store's runs, or in a unibyte buffer's map for its byte.
@@ -1228,27 +1227,35 @@ mod tests {
 }
 
 use crate::{
-    anchors::{Anchor, AnchorTree, Bias},
     coordinates::ByteOffset,
     text::Text,
 };
 use std::ops::{Deref, DerefMut, Range};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT_OVERLAY_OWNER: AtomicU32 = AtomicU32::new(1);
+
+/// Allocate a non-zero per-buffer overlay owner ID for `store.overlays`.
+pub(crate) fn next_overlay_owner() -> u32 {
+    loop {
+        let id = NEXT_OVERLAY_OWNER.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: buffer accessors
 pub(crate) struct AnnotatedBuffer {
     pub(crate) text: Text,
-    /// The markers and overlay ends of the text, shared with the buffer's
-    /// indirect buffers as GNU's marker chain is (`BUF_MARKERS`).
-    // CELL(Plain)
-    pub anchors: Shared<AnchorTree>,
-    pub intervals: crate::intervals::IntervalIndex,
-    /// Overlay starts whose overlay would turn over at an insertion, of
-    /// every buffer sharing the text: GNU adjusts every member's overlays
-    /// for an insertion in any (`adjust_overlays_for_insert`).
-    // CELL(Plain)
-    pub reversed_pairs: Shared<std::collections::HashMap<Anchor, Anchor>>,
-    pub evaporating: std::collections::HashMap<Anchor, Value>,
+    /// Stable per-buffer owner ID in `text.store().overlays()`. Distinct
+    /// across a base buffer and its indirect buffers, and stable across GC
+    /// compaction and `buffer-swap-text`.
+    pub(crate) overlay_owner: u32,
+    /// Live overlay Lisp values owned by this buffer, keyed by store `OverlayId`.
+    pub(crate) overlay_values: crate::HashMap<romacs_store::overlays::OverlayId, Value>,
     pub local_keymap: Value,
     pub(crate) case_tables: [Value; 4],
     /// GNU's per-buffer variable slots (`struct buffer`, forwarded.rs).
@@ -1269,14 +1276,10 @@ pub(crate) struct AnnotatedBuffer {
 }
 impl From<Text> for AnnotatedBuffer {
     fn from(text: Text) -> Self {
-        let extent =
-            u32::try_from(text.len_bytes()).expect("buffer exceeds anchor coordinate limit");
         Self {
             text,
-            anchors: Shared::new(AnchorTree::new(extent)),
-            intervals: Default::default(),
-            reversed_pairs: Default::default(),
-            evaporating: Default::default(),
+            overlay_owner: next_overlay_owner(),
+            overlay_values: Default::default(),
             local_keymap: Value::NIL,
             case_tables: [Value::NIL; 4],
             per_buffer: Default::default(),
@@ -1315,10 +1318,8 @@ impl AnnotatedBuffer {
         self.text.clear();
         // HOST(pure): the buffer's own state, not a process
         self.text.state.kill();
-        if self.anchors.is_unique() { *self.anchors = AnchorTree::new(0); } else { self.anchors = Shared::new(AnchorTree::new(0)); }
-        if self.reversed_pairs.is_unique() { self.reversed_pairs.clear(); } else { self.reversed_pairs = Default::default(); }
-        self.intervals = Default::default();
-        self.evaporating = Default::default();
+        self.overlay_values.clear();
+        self.overlay_values.shrink_to_fit();
         self.local_keymap = Value::NIL;
         self.case_tables = [Value::NIL; 4];
         self.per_buffer = per_buffer;
@@ -1330,11 +1331,7 @@ impl AnnotatedBuffer {
     /// counts (Fmake_indirect_buffer), at its point and narrowing; all else
     /// is a new buffer's.
     pub(crate) fn share_text(&self) -> Self {
-        Self {
-            anchors: self.anchors.share(),
-            reversed_pairs: self.reversed_pairs.share(),
-            ..Self::from(self.text.share())
-        }
+        Self::from(self.text.share())
     }
     pub(crate) fn put_property(&mut self, range: Range<ByteOffset>, key: Key, value: Value) {
         let changed = self.properties.first_unlike(range.clone(), key, Some(value)).is_some();
@@ -1349,18 +1346,10 @@ impl AnnotatedBuffer {
     pub fn replace(&mut self, range: Range<ByteOffset>, bytes: &[u8]) -> Result<()> {
         self.replace_with_bias(range, bytes, false)
     }
-    /// `Text::rewrite_unanchored' with the anchors: those at its start
-    /// stay and those after it follow the new text.
+    /// `Text::rewrite_unanchored' with the store's markers and overlays:
+    /// those at its start stay and those after it follow the new text.
     pub(crate) fn rewrite_character(&mut self, range: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
-        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
-        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
-        let len = u32::try_from(replacement.len()).map_err(|_| "buffer too large")?;
-        self.anchors.extent().checked_sub(b.checked_sub(a).ok_or("invalid range")?)
-            .and_then(|n| n.checked_add(len)).ok_or("buffer too large")?;
-        self.text.rewrite_unanchored(range, replacement)?;
-        self.insert_anchors(b, len, true);
-        assert!(self.anchors.delete(a, b));
-        Ok(())
+        self.text.rewrite_unanchored(range, replacement)
     }
     pub fn replace_with_bias(
         &mut self,
@@ -1368,19 +1357,7 @@ impl AnnotatedBuffer {
         bytes: &[u8],
         before: bool,
     ) -> Result<()> {
-        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
-        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
-        let len = u32::try_from(bytes.len()).map_err(|_| "buffer too large")?;
-        self.anchors
-            .extent()
-            .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
-            .and_then(|n| n.checked_add(len))
-            .ok_or("buffer too large")?;
-        self.text.replace_with_bias(range, bytes, before)?;
-        assert!(self.anchors.delete(a, b));
-        self.insert_anchors(a, len, before);
-
-        Ok(())
+        self.text.replace_with_bias(range, bytes, before)
     }
     /// Replace RANGE with a pre-built multibyte store PIECE.
     pub(crate) fn replace_piece_with_bias(
@@ -1389,40 +1366,7 @@ impl AnnotatedBuffer {
         piece: romacs_store::Piece,
         before: bool,
     ) -> Result<()> {
-        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
-        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
-        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
-        self.anchors
-            .extent()
-            .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
-            .and_then(|n| n.checked_add(len))
-            .ok_or("buffer too large")?;
-        self.text.replace_piece_with_bias(range, piece, before)?;
-        assert!(self.anchors.delete(a, b));
-        self.insert_anchors(a, len, before);
-        Ok(())
-    }
-    fn insert_anchors(&mut self, pos: u32, len: u32, before: bool) {
-        let adjust = !before && len != 0 && !self.reversed_pairs.is_empty();
-        if adjust {
-            while let Some(h) = self.anchors.find_at(pos, Bias::Right, |h, t| {
-                self.reversed_pairs
-                    .get(&h)
-                    .is_some_and(|&end| t.resolve(end) == Some(pos))
-            }) {
-                assert!(self.anchors.set(h, pos, Bias::Left));
-            }
-        }
-        assert!(self.anchors.insert(pos, len, before));
-        if adjust {
-            while let Some(h) = self
-                .anchors
-                .find_at(pos, Bias::Left, |h, _| self.reversed_pairs.contains_key(&h))
-            {
-                assert!(self.anchors.set(h, pos, Bias::Right));
-                self.intervals.refresh(h, &self.anchors);
-            }
-        }
+        self.text.replace_piece_with_bias(range, piece, before)
     }
     /// The quiet insertion of S at point (`threaded::quiet_insert`): an
     /// append at the end, else the general kernel's replacement of the
@@ -1453,25 +1397,7 @@ impl AnnotatedBuffer {
         self.append_utf8_biased(s, false)
     }
     fn append_utf8_biased(&mut self, s: &str, before: bool) -> bool {
-        if !self.state.live { return false; }
-        let pos = self.anchors.extent();
-        let Ok(len) = u32::try_from(s.len()) else {
-            return false;
-        };
-        let Some(extent) = pos.checked_add(len) else {
-            return false;
-        };
-        if !self.text.append_utf8_with_bias(s, before) {
-            return false;
-        }
-        // Before markers, the pins at the end (`save-match-data''s) move
-        // past the text, which no marker's absence lets the shortcut skip.
-        if self.anchors.is_empty() && !before {
-            self.anchors.extend_empty(extent);
-        } else {
-            self.insert_anchors(self.anchors.extent(), len, before);
-        }
-        true
+        self.state.live && self.text.append_utf8_with_bias(s, before)
     }
     /// Every Value the buffer holds; of its text's properties, what READING
     /// says (`BodyProperties`).
@@ -1499,8 +1425,7 @@ impl AnnotatedBuffer {
         f(&mut self.base);
         for buffer in &mut self.indirect { f(buffer); }
         if self.base == Value::NIL || !reading.whole { self.text.visit_values(reading, f); }
-        self.intervals.visit_values(f);
-        for v in self.evaporating.values_mut() {
+        for v in self.overlay_values.values_mut() {
             f(v);
         }
     }
@@ -1508,24 +1433,16 @@ impl AnnotatedBuffer {
         // The shared text is charged to its base buffer alone.
         let shared = if self.base != Value::NIL { 0 } else {
             self.text.storage_bytes(capacity)
-                + self.anchors.storage_bytes(capacity)
-                + (if capacity {
-                    self.reversed_pairs.capacity() * 2
-                } else {
-                    self.reversed_pairs.len()
-                }) * (size_of::<(Anchor, Anchor)>() + 1)
         };
         shared
             + self.text.state.storage_bytes(capacity)
             + self.per_buffer.locals_storage_bytes(capacity)
             + self.indirect.capacity() * size_of::<Value>()
-            + self.intervals.storage_bytes(capacity)
             + (if capacity {
-                self.evaporating.capacity()
+                self.overlay_values.capacity()
             } else {
-                self.evaporating.len()
-            }) * (size_of::<(Anchor, Value)>() + 1)
-                * 2
+                self.overlay_values.len()
+            }) * (size_of::<(romacs_store::overlays::OverlayId, Value)>() + 1)
     }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -1542,10 +1459,9 @@ pub(crate) struct Marker {
 // GC_PUBLIC: overlay accessors
 pub(crate) struct Overlay {
     pub buffer: Value,
-    pub start: Option<Anchor>,
-    pub end: Option<Anchor>,
-    pub front: Bias,
-    pub rear: Bias,
+    pub id: Option<romacs_store::overlays::OverlayId>,
+    pub front: romacs_store::Bias,
+    pub rear: romacs_store::Bias,
     pub properties: Vec<(Value, Value)>,
     /// When it last entered its buffer's overlay tree, by that buffer's
     /// count: GNU's itree puts a node before those with an equal start.

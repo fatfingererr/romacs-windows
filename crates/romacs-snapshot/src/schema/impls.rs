@@ -156,12 +156,36 @@ fn store_chunks_buffer(
     };
     let mut buf = romacs_store::Buffer::new(&piece, multibyte);
     let markers = src.markers();
+    let len = buf.text().len_bytes();
+    let mut place = romacs_store::Place::whole(len);
     if !markers.is_empty() {
-        let len = buf.text().len_bytes();
-        let mut place = romacs_store::Place::whole(len);
         for id in markers.in_range(0, len) {
             if let (Some(pos), Some(bias)) = (markers.resolve(id), markers.bias(id)) {
                 let _ = buf.apply(romacs_store::Op::Marker { id, at: Some((pos, bias)) }, &mut place);
+            }
+        }
+    }
+    let overlays = src.overlays();
+    if !overlays.is_empty() {
+        for (id, range, ov) in overlays.all_entries() {
+            let make = romacs_store::OverlayEdit::Make {
+                range,
+                front_advance: ov.front_advance,
+                rear_advance: ov.rear_advance,
+                owner: ov.owner,
+            };
+            let _ = buf.apply(romacs_store::Op::Overlay { id, edit: make }, &mut place);
+            if ov.evaporate {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Evaporate(true) }, &mut place);
+            }
+            if ov.invisible.is_some() {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Invisible(ov.invisible) }, &mut place);
+            }
+            if ov.face.is_some() {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Face(ov.face) }, &mut place);
+            }
+            if ov.display.is_some() {
+                let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Display(ov.display) }, &mut place);
             }
         }
     }
@@ -916,6 +940,16 @@ mod store_tests {
             let b = romacs_store::AnchorId { origin: 0, serial: 2 };
             buf.apply(romacs_store::Op::Marker { id: a, at: Some((0, romacs_store::Bias::Left)) }, &mut place).unwrap();
             buf.apply(romacs_store::Op::Marker { id: b, at: Some((buf.text().len_bytes(), romacs_store::Bias::Right)) }, &mut place).unwrap();
+            let ov_id = romacs_store::AnchorId { origin: 0, serial: 3 };
+            buf.apply(
+                romacs_store::Op::Overlay {
+                    id: ov_id,
+                    edit: romacs_store::OverlayEdit::Make { range: 0..buf.text().len_bytes(), front_advance: true, rear_advance: false, owner: 7 },
+                },
+                &mut place,
+            ).unwrap();
+            buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Face(Some(romacs_store::props::FaceKey(9))) }, &mut place).unwrap();
+            buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Display(Some(romacs_store::props::DisplayKey(11))) }, &mut place).unwrap();
             let copied = buf.copy(&mut copier);
             assert_eq!(copied.text().is_multibyte(), buf.text().is_multibyte());
             assert_eq!(copied.text().internal(0..copied.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
@@ -924,10 +958,14 @@ mod store_tests {
             assert_eq!(copied.markers().resolve(b), Some(buf.text().len_bytes()));
             assert_eq!(copied.markers().bias(b), Some(romacs_store::Bias::Right));
             assert_eq!(copied.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
+            assert_eq!(copied.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
+            let cov = copied.overlays().get(ov_id).unwrap();
+            assert_eq!((cov.front_advance, cov.rear_advance, cov.owner, cov.face, cov.display), (true, false, 7, Some(romacs_store::props::FaceKey(9)), Some(romacs_store::props::DisplayKey(11))));
             let mut partial = Partial::default();
             let stepped = buf.copy_step(&mut partial, &mut copier).unwrap();
             assert_eq!(stepped.text().internal(0..stepped.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
             assert_eq!(stepped.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
+            assert_eq!(stepped.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
         }
     }
 

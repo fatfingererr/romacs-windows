@@ -10,7 +10,8 @@
 //! buffer, goes with it, and an indirect buffer starts without one. A list
 //! is never changed in place: a push conses onto it, a pop takes its tail.
 use super::{Fault, Leaf, Primitive, Result, Value, Vm};
-use crate::{anchors::Bias, annotations::Marker, data::Object, prim::Out};
+use crate::{annotations::Marker, data::Object, prim::Out};
+use romacs_store::Bias;
 
 impl Vm {
     /// Buffer INDEX's labeled restrictions, nil when it has none.

@@ -1,5 +1,6 @@
 use super::*;
-use crate::{anchors::Bias, annotations::Marker, data::Object, prim::Out};
+use crate::{annotations::Marker, data::Object, prim::Out};
+use romacs_store::Bias;
 
 impl Vm {
     pub(crate) fn buffer_mark_value(&self, buffer: Value) -> Option<Value> {

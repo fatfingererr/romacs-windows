@@ -240,7 +240,8 @@ impl ByteBuffer {
     }
     /// Apply a delete+insert edit to the underlying store.
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
-        crate::text::apply_store_replace(&mut self.store, r, piece, before_markers)
+        let _ = crate::text::apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        Ok(())
     }
     /// Bring the mirror to the bytes, narrowing and point now.
     pub(crate) fn mirror_now(&mut self) -> Result<()> {
@@ -432,7 +433,7 @@ impl ByteBuffer {
         if r.is_empty() {
             self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         } else {
-            crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece)?;
+            let _ = crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece)?;
         }
         let shift = |p: ByteOffset| ByteOffset(if p < r.start { p.0 } else if p <= r.end { r.start.0 + inserted_len } else { p.0 - (r.end.0 - r.start.0) + inserted_len });
         self.properties = shift_properties_for_replace(std::mem::take(&mut self.properties), r.clone(), inserted_len);

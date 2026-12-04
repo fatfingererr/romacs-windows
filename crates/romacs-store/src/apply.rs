@@ -315,41 +315,24 @@ impl<V: Value> Buffer<V> {
     /// An overlay edit; the overlays it evaporated (GNU deletes an empty
     /// `evaporate` overlay at once, on a move or a put as after a deletion).
     fn edit_overlay(&mut self, id: OverlayId, edit: &OverlayEdit) -> Result<Vec<OverlayId>, Error> {
-        match edit {
-            OverlayEdit::Make {
-                range,
-                front_advance,
-                rear_advance,
-                owner,
-            } => {
-                self.check_range(range)?;
-                let overlays = Arc::make_mut(&mut self.overlays);
-                overlays.make(id, range.clone(), *front_advance, *rear_advance, *owner);
-                return Ok(Vec::new());
-            }
-            OverlayEdit::Move { range } => {
-                self.check_range(range)?;
-                if !Arc::make_mut(&mut self.overlays).move_to(id, range.clone()) {
-                    return Err(Error::Unknown(id));
-                }
-            }
-            OverlayEdit::Delete => {
-                let _ = Arc::make_mut(&mut self.overlays).delete(id);
-                return Ok(Vec::new());
-            }
-            OverlayEdit::Evaporate(on) => {
-                if !Arc::make_mut(&mut self.overlays).set_evaporate(id, *on) {
-                    return Err(Error::Unknown(id));
-                }
-            }
-            OverlayEdit::Invisible(key) => {
-                if !Arc::make_mut(&mut self.overlays).set_invisible(id, *key) {
-                    return Err(Error::Unknown(id));
-                }
-                return Ok(Vec::new());
-            }
+        if let OverlayEdit::Make { range, .. } | OverlayEdit::Move { range } = edit {
+            self.check_range(range)?;
         }
-        let gone = Arc::make_mut(&mut self.overlays).evaporate_if_empty(id);
-        Ok(if gone { vec![id] } else { Vec::new() })
+        let ov = Arc::make_mut(&mut self.overlays);
+        let check = |ok: bool| if ok { Ok(()) } else { Err(Error::Unknown(id)) };
+        match edit {
+            OverlayEdit::Make { range, front_advance, rear_advance, owner } => {
+                ov.make(id, range.clone(), *front_advance, *rear_advance, *owner);
+                return Ok(Vec::new());
+            }
+            OverlayEdit::Move { range } => check(ov.move_to(id, range.clone()))?,
+            OverlayEdit::Delete => { let _ = ov.delete(id); return Ok(Vec::new()); }
+            OverlayEdit::Evaporate(on) => check(ov.set_evaporate(id, *on))?,
+            OverlayEdit::Invisible(k) => { check(ov.set_invisible(id, *k))?; return Ok(Vec::new()); }
+            OverlayEdit::Face(k) => { check(ov.set_face(id, *k))?; return Ok(Vec::new()); }
+            OverlayEdit::Display(k) => { check(ov.set_display(id, *k))?; return Ok(Vec::new()); }
+            OverlayEdit::ClearOwner(owner) => { let _ = ov.delete_owner(*owner); return Ok(Vec::new()); }
+        }
+        Ok(if ov.evaporate_if_empty(id) { vec![id] } else { Vec::new() })
     }
 }

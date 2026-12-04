@@ -370,8 +370,8 @@ impl Vm {
 
     pub(crate) fn buffer_has_overlays(&self, index: usize) -> bool {
         match &self.objects[index] {
-            Object::Buffer(b) => !b.intervals.is_empty(),
-            Object::ByteBuffer(b) => b.shown().is_some_and(|text| !text.intervals.is_empty()),
+            Object::Buffer(b) => !b.overlay_values.is_empty(),
+            Object::ByteBuffer(b) => b.shown().is_some_and(|text| !text.overlay_values.is_empty()),
             _ => false,
         }
     }
@@ -446,7 +446,7 @@ impl Vm {
     /// the change overlaps it, in ascending overlay order.
     pub(crate) fn overlay_change_hooks(&mut self, buffer: Value, start: ByteOffset, end: ByteOffset) -> Faulty<Vec<(Value, Value)>> {
         let Some(b) = self.overlay_store(buffer) else { return Ok(Vec::new()) };
-        if b.intervals.is_empty() {
+        if b.overlay_values.is_empty() {
             return Ok(Vec::new());
         }
         // A unibyte buffer's offsets are its characters.
@@ -512,7 +512,7 @@ impl Vm {
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
-        if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
+        if b.properties.has_intervals() || !b.overlay_values.is_empty() { return None; }
         // An edit of shared text moves the other buffers' positions: the
         // general call does that. Decided here, before any twin runs.
         if b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live { return None; }
@@ -682,7 +682,7 @@ impl Vm {
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(b) = &self.objects[index] else { return Ok(false) };
         let propertied = b.properties.has_intervals();
-        if (propertied && (inherit || before_markers)) || !b.intervals.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
+        if (propertied && (inherit || before_markers)) || !b.overlay_values.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
             return Ok(false);
         }
         let unmodified = !b.state.modified();

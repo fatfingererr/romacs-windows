@@ -14,7 +14,7 @@
 use crate::anchors::AnchorId;
 use crate::overlays::Overlay;
 use crate::persist::{PMap, PVec};
-use crate::props::InvisibleKey;
+use crate::props::{DisplayKey, FaceKey, InvisibleKey};
 use std::ops::RangeInclusive;
 
 const NIL: u32 = u32::MAX;
@@ -273,6 +273,16 @@ impl Itree {
     /// Sets ID's `invisible`; false when it is not here.
     pub(crate) fn set_invisible(&mut self, id: AnchorId, key: Option<InvisibleKey>) -> bool {
         self.flags_mut(id).map(|ov| ov.invisible = key).is_some()
+    }
+
+    /// Sets ID's `face`; false when it is not here.
+    pub(crate) fn set_face(&mut self, id: AnchorId, key: Option<FaceKey>) -> bool {
+        self.flags_mut(id).map(|ov| ov.face = key).is_some()
+    }
+
+    /// Sets ID's `display`; false when it is not here.
+    pub(crate) fn set_display(&mut self, id: AnchorId, key: Option<DisplayKey>) -> bool {
+        self.flags_mut(id).map(|ov| ov.display = key).is_some()
     }
 
     /// ID's start and end.
@@ -556,6 +566,28 @@ impl Itree {
         }
     }
 
+    /// The smallest start strictly after POS, in O(log o).
+    pub(crate) fn first_begin_after(&self, pos: usize) -> Option<usize> {
+        let pos = narrow(pos);
+        let mut t = self.root;
+        let mut off = 0u32;
+        let mut best: Option<u32> = None;
+        while t != NIL {
+            visit();
+            let n = self.n(t);
+            let begin = n.begin.wrapping_add(off);
+            let child = off.wrapping_add(n.lazy);
+            if begin > pos {
+                best = Some(best.map_or(begin, |b| b.min(begin)));
+                t = n.l;
+            } else {
+                t = n.r;
+            }
+            off = child;
+        }
+        best.map(wide)
+    }
+
     /// The last start or end before POS, a subtree whose ends all lie
     /// below POS answered by its limit (no start lies past its end).
     pub(crate) fn last_before(&self, pos: usize) -> Option<usize> {
@@ -574,6 +606,9 @@ impl Itree {
             n.end.wrapping_add(off),
             n.limit.wrapping_add(off),
         );
+        if best.is_some_and(|b| limit <= b) {
+            return;
+        }
         if limit < pos {
             *best = (*best).max(Some(limit));
             return;
@@ -618,6 +653,8 @@ pub(crate) mod tests {
             inserted: 0,
             evaporate: false,
             invisible: None,
+            face: None,
+            display: None,
             owner: 0,
         };
         let mut t = Itree::default();

@@ -4,7 +4,7 @@
 
 use crate::anchors::{AnchorId, Bias};
 use crate::overlays::OverlayId;
-use crate::props::{InvisibleKey, Key, PropSet, Typed};
+use crate::props::{DisplayKey, FaceKey, InvisibleKey, Key, PropSet, Typed};
 use crate::recode::Recode;
 use crate::text::Piece;
 use std::ops::Range;
@@ -57,6 +57,9 @@ pub enum OverlayEdit {
     Delete,
     Evaporate(bool),
     Invisible(Option<InvisibleKey>),
+    Face(Option<FaceKey>),
+    Display(Option<DisplayKey>),
+    ClearOwner(u32),
 }
 
 /// One change to a buffer.

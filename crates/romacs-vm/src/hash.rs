@@ -557,9 +557,9 @@ impl Vm {
                 ),
                 Some(data::Object::Overlay(o)) => Shape::Overlay(
                     o.buffer,
-                    o.start.zip(o.end).and_then(|(a, b)| {
-                        let anchors = &self.overlay_store(o.buffer)?.anchors;
-                        Some((anchors.resolve(a)?, anchors.resolve(b)?))
+                    o.id.and_then(|id| {
+                        let r = self.overlay_store(o.buffer)?.store().overlays().range(id)?;
+                        Some((r.start as u32, r.end as u32))
                     }),
                     &o.properties,
                 ),

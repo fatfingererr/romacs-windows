@@ -10,7 +10,6 @@
 //! `zv_marker` move: [`Vm::family_record`] gives each other member's
 //! positions anchors before the edit and [`Vm::family_fetch`] reads them
 //! back after it.
-use crate::anchors::Anchor;
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 use crate::{Result, Value, Vm};
@@ -162,12 +161,6 @@ impl Vm {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
             let Some(place) = b.store_mut().unpark(member as u32) else { continue };
             b.set_view(ByteOffset(place.begv)..ByteOffset(place.zv), ByteOffset(place.point));
-            // An insertion that kept a member's turned-over overlay in place
-            // moved the overlays around it: reorder that member's index too.
-            let starts: Vec<Anchor> = b.reversed_pairs.keys().copied().collect();
-            for start in starts {
-                b.intervals.refresh(start, &b.anchors);
-            }
         }
     }
 
@@ -184,6 +177,17 @@ impl Vm {
         };
         let Object::Buffer(b) = &self.objects[arena(base)?] else { unreachable!("base buffer") };
         let mut buffer = b.share_text();
+        let mut used_owners = vec![b.overlay_owner];
+        for &ind in &b.indirect {
+            if let Some(Object::Buffer(ib)) = self.objects.get(arena(ind)?) {
+                used_owners.push(ib.overlay_owner);
+            }
+        }
+        while used_owners.contains(&buffer.overlay_owner)
+            || b.store().overlays().owner_len(buffer.overlay_owner) > 0
+        {
+            buffer.overlay_owner = crate::annotations::next_overlay_owner();
+        }
         buffer.base = base;
         buffer.state.inhibit_buffer_hooks = inhibit_hooks;
         let slot = self.buffer_name_slot_made(name);
@@ -204,14 +208,13 @@ impl Vm {
         let (keymap, cases, syntax, category) = (from.local_keymap, from.case_tables, from.syntax_table, from.category_table);
         // copy_overlays walks the overlays in tree order: ascending start,
         // equal starts latest inserted first (overlay_order::tree_order).
-        let mut overlays: Vec<(Value, u32, u32, u64)> = self.objects.iter().enumerate().filter_map(|(i, object)| match object {
-            Object::Overlay(o) if o.buffer == base => Some((
-                Value::reference(i + 1, 0),
-                from.anchors.resolve(o.start?)?,
-                from.anchors.resolve(o.end?)?,
-                o.inserted,
-            )),
-            _ => None,
+        let mut overlays: Vec<(Value, u32, u32, u64)> = from.overlay_values.iter().filter_map(|(&id, &v)| {
+            let r = from.store().overlays().range(id)?;
+            let inserted = match self.object_if(v) {
+                Some(Object::Overlay(o)) => o.inserted,
+                _ => 0,
+            };
+            Some((v, r.start as u32, r.end as u32, inserted))
         }).collect();
         overlays.sort_by_key(|&(_, start, _, inserted)| (start, std::cmp::Reverse(inserted)));
         per_buffer.reset_visit();
@@ -257,25 +260,16 @@ impl Vm {
     /// property list.
     fn copy_overlay(&mut self, overlay: Value, start: u32, end: u32, buffer: Value) -> Result<()> {
         let source = self.overlay(overlay)?.clone();
-        let (Some(a), Some(z)) = (source.start, source.end) else { return Ok(()) };
-        let evaporates = matches!(self.object(source.buffer)?, Object::Buffer(b) if b.evaporating.contains_key(&a));
-        let anchors = &mut self.overlay_store_mut(buffer)?.anchors;
-        let (front, rear) = (anchors.bias(a).ok_or("invalid overlay")?, anchors.bias(z).ok_or("invalid overlay")?);
-        let start = anchors.create(start, front).ok_or("invalid overlay")?;
-        let end = anchors.create(end, rear).ok_or("invalid overlay")?;
+        if source.id.is_none() { return Ok(()); }
         let copy = self.allocate_object(Object::Overlay(Box::new(crate::annotations::Overlay {
-            buffer, start: Some(start), end: Some(end), front: source.front, rear: source.rear, properties: source.properties.clone(),
+            buffer: Value::NIL,
+            id: None,
+            front: source.front,
+            rear: source.rear,
+            properties: source.properties,
             inserted: 0,
         })));
-        let Object::Buffer(b) = self.objects.entry_mut(arena(buffer)?) else { unreachable!("indirect buffer") };
-        // The turned-over overlays are the shared text's, of every member.
-        if b.reversed_pairs.contains_key(&a) {
-            b.reversed_pairs.insert(start, end);
-        }
-        if evaporates {
-            b.evaporating.insert(start, copy);
-        }
-        b.intervals.insert(copy, start, end, &b.anchors);
+        self.attach_overlay(copy, buffer, start, end)?;
         self.note_overlay_insertion(buffer, copy)?;
         self.overlay_changed(copy)
     }

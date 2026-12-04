@@ -925,7 +925,7 @@ impl Vm {
                     if let Some(&position) = last_positions.get(&i) { m.last_position = position; }
                 }
                 Object::Overlay(o) if o.buffer == value => {
-                    o.buffer = Value::NIL; o.start = None; o.end = None;
+                    o.buffer = Value::NIL; o.id = None;
                 }
                 _ => {}
             }
@@ -1397,7 +1397,7 @@ impl Vm {
     }
     /// T's unibyte storage, where its overlays cannot follow (VM2-MD2).
     fn unibyte_buffer(t: &crate::annotations::AnnotatedBuffer) -> Result<bytes::ByteBuffer> {
-        if !t.intervals.is_empty() {
+        if !t.overlay_values.is_empty() {
             return Err("cannot encode buffer with overlays".into());
         }
         Self::unibyte_storage(t)
@@ -2311,7 +2311,7 @@ impl Vm {
     /// A marker in BUFFER at character POSITION, advancing over text inserted
     /// there with ADVANCES (insertion-type t).
     pub(crate) fn watch_marker(&mut self, buffer: Value, position: i64, advances: bool) -> std::result::Result<Value, crate::prim::Fault> {
-        let bias = if advances { crate::anchors::Bias::Right } else { crate::anchors::Bias::Left };
+        let bias = if advances { romacs_store::Bias::Right } else { romacs_store::Bias::Left };
         let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker { buffer: Value::NIL, anchor: None, bias, last_position: 0 })));
         let position = Value::integer(position).map_err(crate::prim::Fault::Error)?;
         self.set_marker_object(marker, position, buffer).map_err(crate::prim::Fault::Error)?;

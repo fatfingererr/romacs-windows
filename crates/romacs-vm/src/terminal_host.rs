@@ -672,7 +672,7 @@ impl Vm {
 
     fn terminal_anchor(&mut self, buffer: Value, position: Value) -> Result<Value, String> {
         let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
-            buffer: Value::NIL, anchor: None, bias: crate::anchors::Bias::Left, last_position: 0,
+            buffer: Value::NIL, anchor: None, bias: romacs_store::Bias::Left, last_position: 0,
         })));
         self.set_marker_object(marker, position, buffer)
     }

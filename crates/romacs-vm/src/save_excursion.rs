@@ -1,6 +1,7 @@
 //! GNU editfns.c:776-840: an excursion is a left-biased point marker,
 //! not a numeric position or a binding of the current-buffer slot.
-use crate::{Builder, Form, Op, Primitive, Result, Value, Vm, anchors::Bias, annotations::Marker, coordinates::ByteOffset, data::Object};
+use crate::{Builder, Form, Op, Primitive, Result, Value, Vm, annotations::Marker, coordinates::ByteOffset, data::Object};
+use romacs_store::Bias;
 
 impl Vm {
     // Use immutable native callable constants: rebinding Lisp function cells

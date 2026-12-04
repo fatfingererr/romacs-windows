@@ -112,6 +112,9 @@ pub struct TextBody {
     /// of it (`crate::markdown::Index`), which every change edits.
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
+    /// Overlays evaporated by recent store deletions, pending VM handle detachment.
+    #[snapshot(fresh)]
+    evaporated: Vec<romacs_store::overlays::OverlayId>,
 }
 
 impl TextBody {
@@ -128,6 +131,7 @@ impl TextBody {
             unshown: Default::default(),
             syntax: Default::default(),
             markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
+            evaporated: Vec::new(),
         }
     }
     fn empty() -> Self {
@@ -153,13 +157,19 @@ impl TextBody {
     pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
         self.cursor.borrow_mut()
     }
+    /// Drain overlays evaporated by store deletions since the last drain.
+    pub(crate) fn take_evaporated(&mut self) -> Vec<romacs_store::overlays::OverlayId> {
+        std::mem::take(&mut self.evaporated)
+    }
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
-        apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        let gone = apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        self.evaporated.extend(gone);
         self.cursor.get_mut().reset();
         Ok(())
     }
     fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        apply_store_rewrite(&mut self.store, r, piece)?;
+        let gone = apply_store_rewrite(&mut self.store, r, piece)?;
+        self.evaporated.extend(gone);
         self.cursor.get_mut().reset();
         Ok(())
     }
@@ -176,7 +186,7 @@ pub(crate) fn apply_store_replace(
     r: Range<usize>,
     piece: Piece,
     before_markers: bool,
-) -> Result<()> {
+) -> Result<Vec<romacs_store::overlays::OverlayId>> {
     let len = store.text().len_bytes();
     let after = len
         .checked_sub(r.len())
@@ -186,10 +196,12 @@ pub(crate) fn apply_store_replace(
         return Err("buffer too large".into());
     }
     let mut place = Place::whole(len);
+    let mut evaporated = Vec::new();
     if !r.is_empty() {
-        store
+        let delta = store
             .apply(Op::Delete { range: r.clone(), keep: false }, &mut place)
             .map_err(|_| "index out of range")?;
+        evaporated = delta.evaporated;
     }
     if !piece.is_empty() {
         let props = Arc::from([(piece.len(), PropSet::default())]);
@@ -209,12 +221,16 @@ pub(crate) fn apply_store_replace(
                 _ => "index out of range".to_owned(),
             })?;
     }
-    Ok(())
+    Ok(evaporated)
 }
 
 /// GNU `adjust_markers_for_replace`: insert PIECE at `r.end` before all markers,
 /// then delete `r` so markers at `r.start` stay and markers at `r.end` follow PIECE.
-pub(crate) fn apply_store_rewrite(store: &mut StoreBuffer<()>, r: Range<usize>, piece: Piece) -> Result<()> {
+pub(crate) fn apply_store_rewrite(
+    store: &mut StoreBuffer<()>,
+    r: Range<usize>,
+    piece: Piece,
+) -> Result<Vec<romacs_store::overlays::OverlayId>> {
     let len = store.text().len_bytes();
     let after = len
         .checked_sub(r.len())
@@ -242,12 +258,14 @@ pub(crate) fn apply_store_rewrite(store: &mut StoreBuffer<()>, r: Range<usize>, 
                 _ => "index out of range".to_owned(),
             })?;
     }
+    let mut evaporated = Vec::new();
     if !r.is_empty() {
-        store
+        let delta = store
             .apply(Op::Delete { range: r, keep: false }, &mut place)
             .map_err(|_| "index out of range")?;
+        evaporated = delta.evaporated;
     }
-    Ok(())
+    Ok(evaporated)
 }
 
 /// Overwrite R in place with a same-byte-length PIECE without moving markers or overlays.
@@ -270,6 +288,19 @@ pub(crate) fn apply_store_marker(
         .apply(Op::Marker { id, at }, &mut place)
         .map_err(|_| "position out of range".to_owned())?;
     Ok(())
+}
+
+/// Apply an overlay edit to STORE; returns any overlay IDs evaporated by it.
+pub(crate) fn apply_store_overlay(
+    store: &mut StoreBuffer<()>,
+    id: romacs_store::overlays::OverlayId,
+    edit: romacs_store::OverlayEdit,
+) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+    let mut place = Place::whole(store.text().len_bytes());
+    let delta = store
+        .apply(Op::Overlay { id, edit }, &mut place)
+        .map_err(|_| "position out of range".to_owned())?;
+    Ok(delta.evaporated)
 }
 
 /// The lead byte of the placeholder for a non-Unicode internal character
