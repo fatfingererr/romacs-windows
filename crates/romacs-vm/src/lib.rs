@@ -1407,10 +1407,6 @@ pub(crate) const RECENT_KEYS: usize = 300;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 
-/// `Vm::attention`'s bit: a region attached under id pressure asks for a
-/// collection soon.
-pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
-
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -1683,13 +1679,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     region_young: Vec<usize>,
-    /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
-    /// test a generated call's return makes, whatever the reason, as GNU's
-    /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
-    /// region ids are live, collect at the next entry (`frozen.rs`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    attention: u8,
     /// Worker isolates and, in a worker, the parent peer (`isolate.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
@@ -2072,7 +2061,6 @@ impl Vm {
             regions: frozen::Regions::default(),
             region_free: Vec::new(),
             region_young: Vec::new(),
-            attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
             live_image: world::save::Saver::default(),

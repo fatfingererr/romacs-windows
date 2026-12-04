@@ -4061,7 +4061,7 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
             apply_leaf_fault(en, pc, apply_start, apply_argc, target);
             return leaf_failed(e, r, pc, target, offset - base, count);
         }
-        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+        if en.vm.poll_requested() && en.vm.may_collect(1) {
             en.budget = 0;
         }
         *r.add((*pc).a) = value;
@@ -4338,12 +4338,9 @@ unsafe fn generated_step(
             let _native = crate::stall_sample::NativeGuard::enter(target.0);
             e.vm.call_generated(target, base + start, argc)
         };
-        // The step path's one test (`Vm::attention`): a region attached
-        // under id pressure (`frozen.rs`), poll and collect soon. A poll the call
-        // asked for (`Vm::poll_requested') is `leave_native''s, which every
-        // way out of the step reaches: its value, a collection, an escape
-        // (`route_escape'), or a call step's last continuation.
-        if e.vm.attention != 0 { attend(e); }
+        // A poll the call asked for (`Vm::poll_requested`) is `leave_native`'s,
+        // which every way out of the step reaches: its value, a collection, an
+        // escape (`route_escape`), or a call step's last continuation.
         take_step(e, r, pc, target, step)
     }
 }
@@ -4361,8 +4358,6 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         e.swap_eval_depth()
     });
     lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, target, saved_depth), |e, (pc, target, saved_depth), step| {
-        // As at a generated call's return: a requested poll is `take_step''s.
-        if e.vm.attention != 0 { attend(e); }
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
         e.code.resize_with(e.vm.functions.len(), Code::none);
@@ -4380,13 +4375,6 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
             take_step(e, r, pc.get(), target.get(), step)
         }
     })
-}
-/// What `Vm::attention` asks of a generated call's return: a region
-/// collection soon (its bit stays until the collection).
-#[cold]
-#[inline(never)]
-fn attend(e: &mut Engine<'_>) {
-    if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
 }
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
 /// continuation ran in its own activation (which a further Call then reuses).
@@ -5286,7 +5274,7 @@ unsafe fn leaf_call(
             let target = leaf_target(en.vm, &en.entries, site, k_f);
             return leaf_failed(e, r, pc, target, start, argc);
         }
-        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+        if en.vm.poll_requested() && en.vm.may_collect(1) {
             en.budget = 0;
         }
         *r.add((*pc).a) = value;
@@ -5373,7 +5361,7 @@ unsafe fn cached_primitive(
                 enter_native::<false>(&mut e, r, pc, target, start, argc);
                 return Value::UNBOUND;
             };
-            if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (e.vm.poll_requested() && e.vm.may_collect(1)) {
+            if e.vm.poll_requested() && e.vm.may_collect(1) {
                 e.budget = 0;
             }
             *r.add((*pc).a) = value;
