@@ -259,7 +259,7 @@ mod eval_data;
 mod eval_buffer;
 mod source_cache;
 mod macroexpand;
-pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
+pub use source_cache::{PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
