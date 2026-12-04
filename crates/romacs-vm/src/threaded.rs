@@ -3149,6 +3149,7 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
                 return enter_speculated(e, r, pc, entry);
             }
             if entry.simple_arity == LEAF_ENTRY + argc {
+                crate::stall_sample::set_leaf(entry.target.0);
                 return leaf_call(e, r, pc, entry.function, i.d, argc);
             }
             if entry.simple_arity == PRIMITIVE_ENTRY {
@@ -3304,18 +3305,17 @@ unsafe fn invoke(
                             break 'enter (Value::UNBOUND, entry.function, argc);
                         }
                         if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                            crate::stall_sample::set_leaf(en.vm.slots.get_unchecked(target.payload() as usize - 1).function.0);
                             return leaf_call(e, r, pc, entry.function, start, argc);
                         }
                         if entry.lowered {
-                            let slot = target.payload() as usize - 1;
-                            let callee = en.vm.slots.get_unchecked(slot).function;
+                            let callee = en.vm.slots.get_unchecked(target.payload() as usize - 1).function;
                             return enter_closure_slow(e, r, pc, callee, start, argc);
                         }
                     }
-                    if entry.primitive.is_some() {
-                        return cached_primitive(e, r, pc, target, start, argc);
-                    }
+                    if entry.primitive.is_some() { return cached_primitive(e, r, pc, target, start, argc); }
                     if entry.simple_arity == LEAF_ENTRY + argc {
+                        crate::stall_sample::set_leaf(target.0);
                         return leaf_call(e, r, pc, entry.function, start, argc);
                     }
                     if entry.simple_arity == GENERATED_ENTRY {
@@ -3631,6 +3631,7 @@ unsafe fn resolve_entry(
                 primitive: None,
             };
             if let Some(leaf) = leaf {
+                crate::stall_sample::set_leaf(target.0);
                 return leaf_call(e, r, pc, leaf as usize, start, argc);
             }
             return enter_generated(e, r, pc, target, start, argc);
@@ -3711,6 +3712,7 @@ unsafe fn invoke_full(
             if target.tag_is(4) {
                 remember_symbol(&mut e, (*pc).site, function, target);
             } else if let Some(leaf) = remember_leaf(&mut e, (*pc).site, function, target, argc) {
+                crate::stall_sample::set_leaf(target.0);
                 return leaf_call(e, r, pc, leaf, start, argc);
             }
         }
@@ -4657,6 +4659,7 @@ unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         if let Some((slot, entry)) = remembered_slot(&e, target) {
             if entry.function != NO_FUNCTION {
                 if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                    crate::stall_sample::set_leaf(e.vm.slots.get_unchecked(slot).function.0);
                     return leaf_call(e, r, pc, entry.function, K_SAVED + saved, argc);
                 }
                 if entry.simple_arity < SYMBOL_LEAF_ENTRY || entry.simple_arity == GENERAL_ENTRY {
@@ -4817,6 +4820,7 @@ unsafe fn t2_dispatch(
             if (e.call_flags | e.vm.call_flags) == 0 && e.vm.tracking.is_none() {
                 debug_assert_eq!(function, *r.add(K_F));
                 if let Some(leaf) = t2_remember_leaf(&mut e, function, target, argc) {
+                    crate::stall_sample::set_leaf(target.0);
                     return leaf_call(e, r, pc, leaf, start, argc);
                 }
             }
@@ -5255,6 +5259,7 @@ unsafe fn leaf_call(
     unsafe {
         let en: &mut Engine<'_> = &mut e;
         if watched(en) {
+            crate::stall_sample::clear_leaf();
             let site = (*pc).site;
             let k_f = if site == usize::MAX { *r.add(K_F) } else { Value::NIL };
             let target = leaf_target(en.vm, &en.entries, site, k_f);
@@ -5262,19 +5267,13 @@ unsafe fn leaf_call(
         }
         let leaf: prim::LeafBody = std::mem::transmute(leaf);
         en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
-        let site = (*pc).site;
-        let raw = if site == usize::MAX { *r.add(K_F) } else { en.entries.get_unchecked(site).target };
-        let resolved = if raw.tag_is(6) {
-            raw
-        } else if raw.tag_is(7) && raw != Value::UNBOUND {
-            let cell = en.vm.slots.get_unchecked(raw.payload() as usize - 1).function;
-            if cell.tag_is(6) { cell } else { leaf_target(en.vm, &en.entries, site, raw) }
-        } else {
-            leaf_target(en.vm, &en.entries, site, raw)
-        };
-        crate::stall_sample::set_leaf(resolved.0);
         #[cfg(feature = "safepoint-gap-probe")]
-        crate::gap_probe::enter(en.vm, move || prim::generated(resolved).map_or("(site leaf)", |d| d.name));
+        {
+            let site = (*pc).site;
+            let k_f = if site == usize::MAX { *r.add(K_F) } else { Value::NIL };
+            let target = leaf_target(en.vm, &en.entries, site, k_f);
+            crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
+        }
         // SAFETY: the leaf reads its arguments in place: R + START holds ARGC live
         // registers (`# Safety`), which nothing writes while it runs
         // (`Vm::leaf_value`).
