@@ -1655,14 +1655,6 @@ pub struct Vm {
     // (frozen.rs), so no store.
     // GC_CLASS(Rescanned)
     regions: frozen::Regions,
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    region_free: Vec<usize>,
-    /// The regions attached since the last collection, which a minor frees
-    /// when it does not reach them (`Vm::sweep_young_regions`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    region_young: Vec<usize>,
     /// Worker isolates and, in a worker, the parent peer (`isolate.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
@@ -2020,8 +2012,6 @@ impl Vm {
             window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),
             regions: frozen::Regions::default(),
-            region_free: Vec::new(),
-            region_young: Vec::new(),
             isolates: isolate::Isolates::default(),
             keeper: None,
             live_image: world::save::Saver::default(),

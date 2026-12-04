@@ -75,7 +75,7 @@ impl Vm {
     pub(super) fn check_minor(&mut self, roots: &[Value], regions: &[bool]) {
         let reached = self.reference_walk(roots);
         // A young region the minor did not reach is freed: none may be reachable.
-        if let Some(&id) = self.region_young.iter().find(|&&id| reached.regions[id] && !regions[id]) {
+        if let Some(&id) = self.regions.young().iter().find(|&&id| reached.regions[id] && !regions[id]) {
             panic!("the minor missed young region {id}, which the reference walk reached");
         }
         let missed = [self.conses.young_unmarked().collect::<Vec<_>>(), self.closures.young_unmarked().collect(), self.cells.young_unmarked().collect(), self.objects.young_unmarked().collect()];

@@ -1957,7 +1957,7 @@ impl Vm {
         // A forced collection is over (a full's takes its fillers with it).
         self.gc_stress.shift = false;
         // What a minor did not free, or a promote-all kept, is old now.
-        self.region_young.clear();
+        self.regions.age();
         self.payload_settled = self.gc_payload_bytes;
         self.names_added.clear();
         self.store_pool.settle_minor();
@@ -2230,7 +2230,7 @@ impl Vm {
         // The regions attached since the last collection are the young ones,
         // marked as reached (`Vm::sweep_young_regions`); the rest are old.
         state.region_marks.fill(true);
-        for &id in &self.region_young { state.region_marks[id] = false; }
+        for &id in self.regions.young() { state.region_marks[id] = false; }
         state.obarray_symbols_live = KeptSymbols::all();
     }
     fn retained_lowered_code(&self) -> usize {
