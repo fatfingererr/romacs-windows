@@ -7914,9 +7914,6 @@ text/enriched format.
 
 Turning the mode on or off runs `enriched-mode-hook'.
 
-More information about Enriched mode is available in the file
-\"enriched.txt\" in `data-directory'.
-
 Commands:
 
 \\{enriched-mode-map}

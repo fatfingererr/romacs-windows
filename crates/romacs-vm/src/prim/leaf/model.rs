@@ -13,6 +13,11 @@ use romacs_display_protocol::model::{
 /// :tolerance, each with its value.
 const MODEL_TARGET_FIELDS: usize = 10;
 
+/// Logical edge range of a `(surface ...)` glyph. Wider than a model's: a
+/// browser page or document fills its window, which on a 4K or ultrawide
+/// frame is past a model's 2048.
+const SURFACE_EDGE_RANGE: std::ops::RangeInclusive<i64> = 1..=16384;
+
 fn error(message: impl Into<String>) -> Fault {
     Fault::Error(message.into())
 }
@@ -229,7 +234,7 @@ impl Leaf<'_> {
         let plist = self.vm.list_values(spec).ok()?;
         let plist = plist.get(1..)?;
         let id = u32::try_from(self.model_plist_get(plist, ":id")?.integer_value()?).ok()?;
-        let edge = |key| self.model_plist_get(plist, key).and_then(|v| edge(v, key).ok()).map(i64::from);
+        let edge = |key| self.model_plist_get(plist, key)?.integer_value().filter(|n| SURFACE_EDGE_RANGE.contains(n));
         let (width, height) = (edge(":width")?, edge(":height")?);
         self.vm.ui_ref(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()?;
         Some(romacs_layout_input::InlineImage {

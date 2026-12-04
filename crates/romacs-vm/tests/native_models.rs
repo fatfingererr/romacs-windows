@@ -158,6 +158,34 @@ fn a_surface_spec_shows_its_live_surface_and_then_its_text() {
     assert!(snapshot.images.is_empty(), "a freed surface shows its text");
 }
 
+/// A browser page or document fills its window, so a surface glyph takes
+/// any edge in 1..=16384 logical pixels, past a model's 32..2048: `C-x 1`
+/// on a 2560-pixel frame widened a page to 2480 and it showed blank.
+#[test]
+fn a_surface_spec_fills_a_fullscreen_window() {
+    let (mut vm, _) = session(true);
+    vm.set_frame_geometry(4000, 2400, 20, 10).unwrap();
+    assert_eq!(eval(&mut vm, CREATE), "1");
+    let mut glyph = |width: &str, height: &str| {
+        eval(&mut vm, &format!(r#"(with-current-buffer (window-buffer (selected-window))
+                                     (erase-buffer)
+                                     (insert (propertize "M" 'display '(surface :id 1 :width {width} :height {height}))))"#));
+        let images = vm.frame_snapshot(4000, 2400).unwrap().windows[0].snapshot.images.clone();
+        images.first().map(|g| (g.surface, g.width, g.ascent))
+    };
+    for (w, h) in [(2480, 1336), (2560, 1440), (3840, 2160), (16, 16), (1, 1)] {
+        assert_eq!(glyph(&w.to_string(), &h.to_string()), Some((1, w, h)), "{w}x{h} shows the surface");
+    }
+    for (w, h) in [("0", "16"), ("16", "0"), ("-1", "16"), ("16385", "16"), ("16", "16385"), ("16.0", "16"), ("nil", "16")] {
+        assert_eq!(glyph(w, h), None, "{w}x{h} shows its text");
+    }
+    for size in ["4096 64", "2049 64", "64 2049"] {
+        let create = format!(r#"(romacs-model--create '(("/m/a.obj" nil)) '(0 0 1) '(0 0 0) {size})"#);
+        assert!(eval(&mut vm, &create).contains("32..2048"), "a model {size} is refused");
+        assert!(eval(&mut vm, &format!("(romacs-model--resize 1 9 {size})")).contains("32..2048"), "a resize to {size} is refused");
+    }
+}
+
 const BINDING: &str = r#"(progn (setq seen nil) (current-global-map)
   (define-key special-event-map [romacs-model]
     (lambda (event) (interactive "e") (push event seen))) t)"#;

@@ -1608,7 +1608,7 @@ that do nothing."
 
 
 ;; Match qualifier functions for tagnames.
-;; These functions assume the etags file format defined in etc/ETAGS.EBNF.
+;; These functions assume GNU Emacs's etags file format.
 
 ;; This might be a neat idea, but it's too hairy at the moment.
 ;;(defmacro tags-with-syntax (&rest body)
