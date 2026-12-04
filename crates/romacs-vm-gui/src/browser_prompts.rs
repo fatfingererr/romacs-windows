@@ -144,9 +144,11 @@ impl Asks {
         self.their_downloads.clear();
         let mut prompts: Vec<(u64, u64)> = self.prompts.drain().map(|(id, asked)| (asked.page, id)).collect();
         prompts.sort_unstable_by_key(|&(_, id)| id);
-        let mut downloads: Vec<(u64, u64, Download)> = self.running.drain().filter_map(|(id, running)| {
-            let download = running.latest?;
-            Some((running.page, id, Download { status: DownloadStatus::Interrupted, speed: 0, ..download }))
+        let mut downloads: Vec<(u64, u64, Download)> = self.running.drain().map(|(id, running)| {
+            let download = running.latest.unwrap_or(Download {
+                id: running.theirs, status: DownloadStatus::Interrupted, url: String::new(), path: String::new(), received: 0, total: -1, speed: 0,
+            });
+            (running.page, id, Download { status: DownloadStatus::Interrupted, speed: 0, ..download })
         }).collect();
         downloads.sort_unstable_by_key(|&(_, id, _)| id);
         Ended { prompts, downloads }

@@ -67,6 +67,9 @@ update its plist in place.")
 (defvar romacs-browser-downloads--taken (make-hash-table :test #'equal)
   "The files given to downloads that have not ended, as keys.")
 
+(defvar romacs-browser-downloads--taken-by-id (make-hash-table)
+  "Each running download's reserved file path, keyed by its :download id.")
+
 (defun romacs-browser-downloads--fresh-name (dir name)
   "A file named NAME in DIR that neither exists nor is given to a download
 yet: NAME, else NAME with \" (N)\" before its extension, N counting
@@ -83,14 +86,23 @@ from 1."
 
 (defun romacs-browser-downloads--read-file (plist dir default)
   "Read the file to save the download PLIST asks about, from DIR offering
-DEFAULT; an existing file only if the user says to replace it."
+DEFAULT; an existing or already-reserved file only if the user says to
+replace it."
   (let ((file nil))
     (while (not file)
       (let ((chosen (expand-file-name (read-file-name (format "Save %s as: " (plist-get plist :name)) dir nil nil default))))
-        (when (or (not (file-exists-p chosen))
+        (when (or (not (or (file-exists-p chosen) (gethash chosen romacs-browser-downloads--taken)))
                   (y-or-n-p (format "%s exists; replace it? " (abbreviate-file-name chosen))))
           (setq file chosen))))
     file))
+
+(defun romacs-browser-downloads-release (id &optional path)
+  "Release any file reservation held for download ID and PATH."
+  (when-let* ((reserved (and id (gethash id romacs-browser-downloads--taken-by-id))))
+    (remhash reserved romacs-browser-downloads--taken)
+    (remhash id romacs-browser-downloads--taken-by-id))
+  (when (and path (not (string-empty-p path)))
+    (remhash path romacs-browser-downloads--taken)))
 
 ;;;###autoload
 (defun romacs-browser-downloads-destination (plist)
@@ -100,11 +112,13 @@ when missing, or the file the user names when
 `romacs-browser-download-prompt' is set."
   (let* ((dir (file-name-as-directory (expand-file-name romacs-browser-download-directory)))
          (fresh (romacs-browser-downloads--fresh-name dir (plist-get plist :name)))
+         (id (plist-get plist :download))
          (file (if romacs-browser-download-prompt
                    (romacs-browser-downloads--read-file plist dir (file-name-nondirectory fresh))
                  (make-directory dir t)
                  fresh)))
-    (puthash file t romacs-browser-downloads--taken)
+    (puthash file (or id t) romacs-browser-downloads--taken)
+    (when id (puthash id file romacs-browser-downloads--taken-by-id))
     file))
 
 (defun romacs-browser-downloads--ended-p (download)
@@ -138,7 +152,7 @@ when missing, or the file the user names when
          (download (romacs-browser-downloads--record id known (append plist (list :page page)))))
     (if (romacs-browser-downloads--ended-p download)
         (progn (remhash id romacs-browser-downloads--active)
-               (remhash (plist-get download :path) romacs-browser-downloads--taken))
+               (romacs-browser-downloads-release id (plist-get download :path)))
       (puthash id download romacs-browser-downloads--active))
     (setq romacs-browser-downloads--badge (romacs-browser-downloads--count))
     (when (or (not known) (and (romacs-browser-downloads--ended-p download) (not was-ended)))

@@ -93,7 +93,11 @@ longer waits for is dropped."
                         (romacs-browser-dialogs--unattended plist)
                       (funcall romacs-browser-dialogs-ask-function page plist))
                   ((quit error) (list nil)))))
-    (ignore-errors (romacs-browser-answer (plist-get plist :prompt) (car answer) (cdr answer)))))
+    (condition-case nil
+        (romacs-browser-answer (plist-get plist :prompt) (car answer) (cdr answer))
+      (error
+       (when (eq (plist-get plist :type) 'download)
+         (romacs-browser-downloads-release (plist-get plist :download) (cadr answer)))))))
 
 (defun romacs-browser-dialogs--unattended (plist)
   "The answer to question PLIST with no user to ask: an alert is seen, a

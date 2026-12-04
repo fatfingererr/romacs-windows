@@ -271,10 +271,10 @@ impl Mirror {
     }
 
     /// Await request ID's answer, a call on PAGE, on READY; refused, the
-    /// call not to be sent, when no helper serves the page or its renderer
-    /// waits on a dialog.
+    /// call not to be sent, when no helper serves the page or it waits on a
+    /// prompt whose answer may block the call.
     pub(crate) fn expect_reply(&mut self, id: u64, page: u64, ready: OwnedFd) -> Result<(), String> {
-        let stalled = (self.asks.stall(page) == Stall::Renderer).then(|| Self::stalled(page));
+        let stalled = (self.asks.stall(page) >= Stall::Calls).then(|| Self::stalled(page));
         if let Some(why) = self.gone.clone().or(stalled) { return Err(why) }
         self.replies.insert(id, Reply { page, ready, answer: None });
         Ok(())
@@ -469,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_chooser_fails_the_calls_in_flight_only() {
+    fn a_file_chooser_blocks_calls_until_answered() {
         let mut mirror = Mirror::default();
         mirror.open(1, "file:///a");
         let reply = eventfd();
@@ -477,7 +477,10 @@ mod tests {
         let ask = Ask::File { mode: romacs_browser_proto::FileMode::Open, title: String::new(), default: String::new(), accept: vec![] };
         mirror.apply(Push::Prompt { page: 1, prompt: 2, ask });
         assert!(readable(&reply), "the call may wait on the chooser");
-        assert!(mirror.settled(1) == Ok(false) && mirror.expect_reply(6, 1, eventfd()).is_ok(), "the load and new calls go on");
+        assert_eq!(mirror.settled(1), Ok(false), "the load goes on");
+        assert!(mirror.expect_reply(6, 1, eventfd()).is_err(), "new calls wait until the chooser is answered");
+        assert_eq!(mirror.answered(1), Ok(2));
+        assert!(mirror.expect_reply(7, 1, eventfd()).is_ok(), "calls resume once answered");
     }
 
     #[test]
