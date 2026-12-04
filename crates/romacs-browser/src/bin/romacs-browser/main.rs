@@ -24,6 +24,7 @@ mod gui;
 mod keys;
 mod paint;
 mod pointer;
+mod popups;
 mod prompts;
 mod render;
 mod requests;

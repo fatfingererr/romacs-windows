@@ -13,8 +13,10 @@
 //!   for the frame's ack, bounded. The display runtime reads this socket; the
 //!   VM never does.
 //!
-//! A page is named by the id the session gave it when it opened it. Both
-//! sides are built from one tree, so each speaks exactly [`VERSION`], and
+//! A page is named by the id the session gave it when it opened it, or,
+//! for a page a page opened (a popup, a link to a new tab), by the id the
+//! helper gave it, at or above [`POPUP_BASE`]: one id everywhere, the
+//! frame socket's included. Both sides are built from one tree, so each speaks exactly [`VERSION`], and
 //! [`FRAME_VERSION`] on the frame socket.
 //!
 //! What a page asks the user (a dialog, a file, a permission, credentials,
@@ -40,8 +42,13 @@ pub const CLASS: u16 = 3;
 pub const NAME: &str = "browser";
 pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
-/// The version both sides built from this source speak.
-pub const VERSION: u16 = 5;
+/// The version both sides built from this source speak: 6 added
+/// [`Push::PopupOpened`].
+pub const VERSION: u16 = 6;
+/// The first id the helper gives a page a page opened; the session's own
+/// count from 1 and stay below it. Both are Lisp fixnums.
+pub const POPUP_BASE: u64 = 1 << 32;
+const _: () = assert!(POPUP_BASE < 1 << 60, "a popup's id is a Lisp fixnum");
 /// The frame socket's version, apart from the control socket's: 5 added
 /// the popup widget's records.
 pub const FRAME_VERSION: u16 = 5;
@@ -273,6 +280,9 @@ pub mod kind {
     pub const PROMPT_GONE: u16 = 26;
     /// Helper: page u64, then [`super::Download`].
     pub const DOWNLOAD_STATE: u16 = 27;
+    /// Helper: opener u64, page u64, url str, disposition u8 (0 popup,
+    /// 1 foreground tab, 2 background tab, 3 new window).
+    pub const POPUP_OPENED: u16 = 28;
 }
 
 impl Request {
@@ -410,6 +420,38 @@ impl PageEvent {
     }
 }
 
+/// Where a page a page opened wants to be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupDisposition {
+    /// `window.open` with window features: a small window, an OAuth login.
+    Popup,
+    /// A new tab the user looks at: a `target="_blank"` link.
+    ForegroundTab,
+    /// A new tab left behind: a middle click.
+    BackgroundTab,
+    NewWindow,
+}
+
+impl PopupDisposition {
+    fn code(self) -> u8 {
+        match self {
+            PopupDisposition::Popup => 0,
+            PopupDisposition::ForegroundTab => 1,
+            PopupDisposition::BackgroundTab => 2,
+            PopupDisposition::NewWindow => 3,
+        }
+    }
+    fn of(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => PopupDisposition::Popup,
+            1 => PopupDisposition::ForegroundTab,
+            2 => PopupDisposition::BackgroundTab,
+            3 => PopupDisposition::NewWindow,
+            _ => return None,
+        })
+    }
+}
+
 /// What the helper sends on the control socket.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Push {
@@ -428,6 +470,10 @@ pub enum Push {
     PromptGone { page: u64, prompt: u64 },
     /// A download of PAGE changed.
     Download { page: u64, download: Download },
+    /// OPENER opened PAGE, a page of its own, loading URL (empty for none
+    /// yet), which wants to be shown as DISPOSITION says: it comes before
+    /// anything else of PAGE's, whose first load's serial is 1.
+    PopupOpened { opener: u64, page: u64, url: String, disposition: PopupDisposition },
 }
 
 impl Push {
@@ -443,6 +489,7 @@ impl Push {
             Push::Prompt { page, prompt, ask } => (kind::PROMPT, ask.write(w.u64(*page).u64(*prompt))),
             Push::PromptGone { page, prompt } => (kind::PROMPT_GONE, w.u64(*page).u64(*prompt)),
             Push::Download { page, download } => (kind::DOWNLOAD_STATE, download.write(w.u64(*page))),
+            Push::PopupOpened { opener, page, url, disposition } => (kind::POPUP_OPENED, w.u64(*opener).u64(*page).str(url).u8(disposition.code())),
         };
         (kind, w.finish())
     }
@@ -467,6 +514,11 @@ impl Push {
             kind::PROMPT => Push::Prompt { page: r.u64()?, prompt: r.u64()?, ask: Ask::read(&mut r)? },
             kind::PROMPT_GONE => Push::PromptGone { page: r.u64()?, prompt: r.u64()? },
             kind::DOWNLOAD_STATE => Push::Download { page: r.u64()?, download: Download::read(&mut r)? },
+            kind::POPUP_OPENED => {
+                let (opener, page, url) = (r.u64()?, r.u64()?, r.str()?.to_owned());
+                let Some(disposition) = PopupDisposition::of(r.u8()?) else { return Ok(None) };
+                Push::PopupOpened { opener, page, url, disposition }
+            }
             _ => return Ok(None),
         }))
     }

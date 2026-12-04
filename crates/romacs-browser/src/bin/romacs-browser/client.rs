@@ -1,5 +1,6 @@
 //! CEF's callbacks for one page: what the page's state and events are made
-//! of. Each handler knows its page by the session's id and updates the
+//! of. Each handler knows its page by its id (the session's, or for a
+//! page a page opened the helper's, `popups.rs`) and updates the
 //! UI thread's state ([`crate::state`]); a changed page is pushed once per
 //! turn of the loop, by one posted flush.
 
@@ -14,7 +15,7 @@ use romacs_browser_proto::{PageEvent, PageState, Push};
 
 use crate::{adblock_cef, state};
 
-/// The client of the page the session calls PAGE.
+/// The client of the page called PAGE.
 pub fn client(
     page: u64,
     blocker: Arc<ArcSwap<BlockerState>>,
@@ -319,20 +320,34 @@ wrap_request_handler! {
 wrap_life_span_handler! {
     struct Lifespan { page: u64 }
     impl LifeSpanHandler {
-        /// A page opens no window of its own until popups are pages too:
-        /// a windowed popup would land on a display the helper must not use.
-        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: ::std::os::raw::c_int,
-                           _target_url: Option<&CefString>, _target_frame_name: Option<&CefString>,
-                           _target_disposition: WindowOpenDisposition, _user_gesture: ::std::os::raw::c_int,
-                           _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>,
-                           _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
+        /// A page opens another as a page of its own (`popups.rs`), never
+        /// a window: one would land on a display the helper must not use.
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, popup_id: ::std::os::raw::c_int,
+                           target_url: Option<&CefString>, _target_frame_name: Option<&CefString>,
+                           target_disposition: WindowOpenDisposition, _user_gesture: ::std::os::raw::c_int,
+                           _popup_features: Option<&PopupFeatures>, window_info: Option<&mut WindowInfo>,
+                           client: Option<&mut Option<Client>>, settings: Option<&mut BrowserSettings>,
                            _extra_info: Option<&mut Option<DictionaryValue>>,
                            _no_javascript_access: Option<&mut ::std::os::raw::c_int>) -> ::std::os::raw::c_int {
-            1
+            crate::popups::before(crate::popups::Asked {
+                opener: self.page, popup_id, url: text(target_url), disposition: target_disposition,
+                window: window_info, client, settings,
+            })
+        }
+        fn on_before_popup_aborted(&self, _browser: Option<&mut Browser>, popup_id: ::std::os::raw::c_int) {
+            state::with(|helper| helper.popup_aborted(self.page, popup_id));
+        }
+        /// A session's page is made inside the call that opens it
+        /// (`requests.rs`); a page's popup here.
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser.filter(|_| self.page >= romacs_browser_proto::POPUP_BASE) {
+                crate::popups::created(self.page, browser);
+            }
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             let (gone, downloads, quit) = state::with(|helper| {
                 let downloads = helper.close_downloads(self.page);
+                helper.opener_closed(self.page);
                 (helper.closed(self.page), downloads, helper.ending && helper.pages.is_empty())
             })
             .unwrap_or_default();

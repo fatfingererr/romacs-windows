@@ -52,11 +52,23 @@ fn every_push_reads_back() {
         Push::Prompt { page: 1, prompt: 7, ask: Ask::Download { download: 9, url: "http://h/f.zip".into(), name: "f.zip".into(), mime: "application/zip".into(), total: -1 } },
         Push::PromptGone { page: 1, prompt: 7 },
         Push::Download { page: 1, download: Download { id: 9, url: "http://h/f.zip".into(), path: "/tmp/f.zip".into(), received: 10, total: 20, speed: 5, status: DownloadStatus::Progress } },
+        Push::PopupOpened { opener: 1, page: POPUP_BASE + 1, url: "https://id.example/auth?λ".into(), disposition: PopupDisposition::Popup },
+        Push::PopupOpened { opener: POPUP_BASE + 1, page: POPUP_BASE + 2, url: String::new(), disposition: PopupDisposition::ForegroundTab },
+        Push::PopupOpened { opener: 2, page: POPUP_BASE + 3, url: "about:blank".into(), disposition: PopupDisposition::BackgroundTab },
+        Push::PopupOpened { opener: 2, page: POPUP_BASE + 4, url: "x".into(), disposition: PopupDisposition::NewWindow },
     ];
     for push in pushes {
         let (kind, payload) = push.encode();
         assert_eq!(Push::decode(kind, &payload), Ok(Some(push)));
     }
+}
+
+#[test]
+fn a_popup_of_an_unknown_disposition_is_skipped() {
+    let (kind, mut payload) = Push::PopupOpened { opener: 1, page: POPUP_BASE, url: "u".into(), disposition: PopupDisposition::Popup }.encode();
+    if let Some(last) = payload.last_mut() { *last = 9; }
+    assert_eq!(Push::decode(kind, &payload), Ok(None));
+    assert_eq!(Push::decode(kind, &payload[..payload.len() - 1]), Err(Error::Truncated));
 }
 
 #[test]

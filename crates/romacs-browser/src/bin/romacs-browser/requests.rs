@@ -11,11 +11,11 @@ use arc_swap::ArcSwap;
 // cef-rs's wrap macros name its traits and types unqualified.
 use cef::*;
 use romacs_browser::adblock::host_of_url;
-use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
+use romacs_browser_proto::{Go, Push, Request, Viewport};
 
-use crate::adblock_cef::{self, PageCosmetics};
+use crate::adblock_cef;
 use crate::client;
-use romacs_browser::hold::{Hold, Offer};
+use romacs_browser::hold::Offer;
 use crate::state::{self, Page};
 
 /// The longest a shown page's input waits for its document to paint
@@ -273,20 +273,9 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
     let setup = state::with(|helper| {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
-            let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
-            helper.pages.insert(page, Page {
-                browser: None, viewport, state, dirty: true, observer: None,
-                requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, error_end: None,
-                started_url: None, failed: None, hold: Hold::new(hidden), buttons: 0,
-                host: Arc::clone(&page_host), blocked_count: Arc::clone(&blocked_count),
-                cosmetics: PageCosmetics::default(),
-                bootstrap_blank: bootstrap,
-                bootstrap_url: bootstrap.then(|| url.to_owned()),
-                bootstrap_pending: 0,
-                closing: false,
-                prompts: Vec::new(),
-                popup: None,
-            });
+            let mut entry = Page::new(url, load, viewport, hidden, Arc::clone(&page_host), Arc::clone(&blocked_count));
+            (entry.bootstrap_blank, entry.bootstrap_url) = (bootstrap, bootstrap.then(|| url.to_owned()));
+            helper.pages.insert(page, entry);
         }
         fresh.then(|| (helper.frames.is_some(), helper.blocker.state()))
     }).flatten();
@@ -333,7 +322,9 @@ fn finish_open(
     init_page_scripts(page, url, initial_host, bootstrap, &host);
 }
 
-fn init_page_scripts(page: u64, url: &str, initial_host: &str, bootstrap: bool, host: &BrowserHost) {
+/// Ready PAGE's scripts (the ad-blocker's, the Web Store's guard), its
+/// target URL's load bootstrapped behind them when BOOTSTRAP.
+pub fn init_page_scripts(page: u64, url: &str, initial_host: &str, bootstrap: bool, host: &BrowserHost) {
     adblock_cef::enable_page(page);
     if bootstrap {
         adblock_cef::send_bootstrap_script(page, host, NO_WEBSTORE);
@@ -359,13 +350,18 @@ fn init_page_scripts(page: u64, url: &str, initial_host: &str, bootstrap: bool, 
 /// A page's window and settings: a framed one paints into shared textures,
 /// at most [`FRAME_RATE`] a second.
 fn windowless(framed: bool) -> (WindowInfo, BrowserSettings) {
-    let mut window = WindowInfo::default().set_as_windowless(0);
-    let mut settings = BrowserSettings::default();
+    let (mut window, mut settings) = (WindowInfo::default(), BrowserSettings::default());
+    make_windowless(&mut window, &mut settings, framed);
+    (window, settings)
+}
+
+/// Make WINDOW and SETTINGS a page's, as [`windowless`] says.
+pub fn make_windowless(window: &mut WindowInfo, settings: &mut BrowserSettings, framed: bool) {
+    *window = window.clone().set_as_windowless(0);
+    window.shared_texture_enabled = i32::from(framed);
     if framed {
-        window.shared_texture_enabled = 1;
         settings.windowless_frame_rate = FRAME_RATE;
     }
-    (window, settings)
 }
 
 fn go_to(page: u64, go: Go) {

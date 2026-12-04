@@ -11,7 +11,11 @@ and `Stub.hang-up' closes its socket and lingers three seconds before it
 exits, as a helper slow to die does.  `Stub.confirm' asks a script's
 confirm (Sure?) and, like the real one, answers its call never;
 `Stub.download' asks where to save download 7 (data.bin), answers its
-call, and says the download completed at /tmp/data.bin.  Its hello is the session's own, echoed, so it
+call, and says the download completed at /tmp/data.bin.  `Stub.popup'
+opens a page of the page's own, as `window.open' does, at its params'
+:url (the page's own when they give none), with the disposition
+`Stub.popup-tab' names instead (a foreground tab), and answers with its
+id; `Stub.close-self' closes the page, as its `window.close()' does.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.  Started with --frames-fd it wants the
 display (`Display') first, as the helper does, and writes on the frame socket
 the line "display NODE FOURCC:MODIFIER ..." it was told, and its CEF version
@@ -30,6 +34,7 @@ WIDTH HEIGHT SCALE', `resize PAGE WIDTH HEIGHT SCALE', `hidden PAGE 0|1',
 or leave); and for each prompt's answer and each download action, `answer
 PROMPT 0|1 VALUE...' and `download ID ACTION'.
 """
+import json
 import os
 import re
 import signal
@@ -44,7 +49,10 @@ DISPLAY = 10
 MOUSE = 13
 PROMPT_REPLY, DOWNLOAD = 14, 15
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
-PROMPT, PROMPT_GONE, DOWNLOAD_STATE = 25, 26, 27
+PROMPT, PROMPT_GONE, DOWNLOAD_STATE, POPUP_OPENED = 25, 26, 27, 28
+POPUP_BASE = 1 << 32
+POPUPS = [0]
+PAGES = {}
 DOWNLOAD_ACTIONS = {0: 'cancel', 1: 'pause', 2: 'resume'}
 PROMPTS = [0]
 LOAD_FINISHED, LOAD_FAILED, CRASHED = 0, 1, 2
@@ -172,6 +180,15 @@ def call(sock, page, request, method, params):
     if method in ('Stub.confirm', 'Stub.download'):
         ask(sock, page, request, method)
         return
+    if method in ('Stub.popup', 'Stub.popup-tab'):
+        url = json.loads(params or '{}').get('url') or PAGES.get(page, '')
+        popup(sock, page, request, url, method == 'Stub.popup-tab')
+        return
+    if method == 'Stub.close-self':
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+        PAGES.pop(page, None)
+        record(sock, CLASS, CLOSED, u64(page))
+        return
     if method == 'Runtime.evaluate' and 'new Promise' in params:
         return
     if method == 'Runtime.evaluate' and '1+1' in params.replace(' ', ''):
@@ -194,6 +211,17 @@ def ask(sock, page, request, method):
     record(sock, CLASS, DOWNLOAD_STATE, u64(page) + done)
 
 
+def popup(sock, opener, request, url, tab):
+    """OPENER opens a page of its own at URL, as a popup or a foreground
+    TAB, which loads; the call's answer is its id."""
+    POPUPS[0] += 1
+    page = POPUP_BASE + POPUPS[0]
+    PAGES[page] = url
+    record(sock, CLASS, POPUP_OPENED, u64(opener) + u64(page) + text(url) + u8(1 if tab else 0))
+    load(sock, page, url, 1)
+    record(sock, CLASS, REPLY, u64(request) + u8(1) + text(f'{{"page":{page}}}'))
+
+
 LOG = []
 
 
@@ -205,7 +233,7 @@ def log(line):
 
 
 def serve(sock):
-    pages = {}
+    pages = PAGES
     for cls, kind, payload in records(sock):
         r = Reader(payload)
         if kind == OPEN:

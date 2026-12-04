@@ -53,6 +53,10 @@ pub enum BrowserEventKind {
     PromptGone,
     /// A download of the page changed (one per drain, the latest).
     Download,
+    /// The page opened a page of its own (a popup, a link to a new tab):
+    /// the fields name it (`:popup-page`), its URL and where it wants
+    /// to be shown (`:disposition`).
+    Popup,
 }
 
 impl BrowserEventKind {
@@ -70,14 +74,15 @@ impl BrowserEventKind {
             BrowserEventKind::Prompt => "prompt",
             BrowserEventKind::PromptGone => "prompt-gone",
             BrowserEventKind::Download => "download",
+            BrowserEventKind::Popup => "popup",
         }
     }
 }
 
 /// One event of PAGE: a `State` carries the page's state, an edge its
 /// STATUS (an HTTP status, an error code, a termination status, or 0), and
-/// a failed start the MESSAGE the user should read. A prompt or a download
-/// carries its FIELDS instead, each a keyword's name and its value: the VM
+/// a failed start the MESSAGE the user should read. A prompt, a download
+/// or a popup carries its FIELDS instead, each a keyword's name and its value: the VM
 /// passes them to Lisp as they are, and only Lisp reads their kinds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BrowserEvent {

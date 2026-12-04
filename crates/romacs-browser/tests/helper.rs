@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use romacs_browser_proto::stage::{self, Runtime};
-use romacs_browser_proto::{Ask, Dialog, DownloadStatus, FRAME_CLASS, FileMode, Go, PageEvent, PageState, Push, Request, Viewport, exit, frame};
+use romacs_browser_proto::{Ask, Dialog, DownloadStatus, FRAME_CLASS, FileMode, Go, POPUP_BASE, PageEvent, PageState, PopupDisposition, Push, Request, Viewport, exit, frame};
 use romacs_infra::display::DisplaySession;
 use romacs_record::{Decoder, Hello};
 
@@ -797,9 +797,19 @@ fn page_with(dir: &Path, runtime: &Runtime, body: &str) -> (Child, Session) {
     (child, session)
 }
 
-fn evaluate_call(session: &mut Session, request: u64, expression: &str) {
+fn evaluate_call(session: &mut Session, request: u64, expression: &str) { evaluate_on(session, 1, request, expression); }
+
+/// Evaluate EXPRESSION in PAGE as call REQUEST, as a user's gesture.
+fn evaluate_on(session: &mut Session, page: u64, request: u64, expression: &str) {
     let params = serde_json::json!({ "expression": expression, "returnByValue": true, "userGesture": true }).to_string();
-    session.send(&Request::Call { page: 1, request, method: "Runtime.evaluate".into(), params });
+    session.send(&Request::Call { page, request, method: "Runtime.evaluate".into(), params });
+}
+
+/// The value of call REQUEST, which must succeed.
+fn value_of(session: &mut Session, request: u64) -> serde_json::Value {
+    let Push::Reply { ok, result, .. } = session.until("the reply", |push| matches!(push, Push::Reply { request: r, .. } if *r == request)) else { unreachable!() };
+    assert!(ok, "{result}");
+    serde_json::from_str::<serde_json::Value>(&result).expect("JSON")["result"]["value"].clone()
 }
 
 /// The next prompt of page 1: its id and what it asks.
@@ -1058,5 +1068,121 @@ fn http_credentials_come_from_the_session() {
     session.send(&Request::PromptReply { prompt, ok: true, values: vec!["ann".into(), "pw".into()] });
     session.until("the authed title", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } } if title == "Authed"));
     stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+/// The first page a page opens.
+const POPUP: u64 = POPUP_BASE + 1;
+
+#[test]
+fn window_open_makes_a_linked_page_that_closes_itself() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("popup-linked");
+    let popup = dir.join("auth.html");
+    std::fs::write(&popup, "<!doctype html><title>Auth</title><script>window.opener.postMessage('oauth-ok', '*')</script>").expect("fixture");
+    let body = "<script>window.got = []; addEventListener('message', event => got.push(event.data))</script>";
+    let (child, mut session) = page_with(&dir, &runtime, body);
+    let url = format!("file://{}", popup.display());
+    evaluate_call(&mut session, 11, &format!("window.open({}, 'auth', 'width=400,height=300') !== null", serde_json::json!(url)));
+    let opened = session.until("the popup", |push| matches!(push, Push::PopupOpened { .. }));
+    assert_eq!(opened, Push::PopupOpened { opener: 1, page: POPUP, url: url.clone(), disposition: PopupDisposition::Popup });
+    assert_eq!(value_of(&mut session, 11), serde_json::json!(true));
+    session.until("its load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    let deadline = Instant::now() + BOUND;
+    while session.evaluate(12, "window.got.join()") != Some(serde_json::json!("oauth-ok")) {
+        assert!(Instant::now() < deadline, "the opener never got the popup's message");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    evaluate_on(&mut session, POPUP, 13, "window.close()");
+    session.until("the popup closed", |push| matches!(push, Push::Closed { page: POPUP }));
+    assert_eq!(session.evaluate(14, "1+1"), Some(serde_json::json!(2)), "the opener stays");
+    shut(child, session);
+}
+
+#[test]
+fn a_blank_target_link_opens_a_page_at_its_url() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("popup-blank");
+    let next = fixture(&dir, "next.html", "Next");
+    let (child, mut session) = page_with(&dir, &runtime, &format!("<a id=a href=\"{next}\" target=_blank>next</a>"));
+    evaluate_call(&mut session, 11, "document.getElementById('a').click(), 1");
+    let opened = session.until("the new page", |push| matches!(push, Push::PopupOpened { .. }));
+    assert_eq!(opened, Push::PopupOpened { opener: 1, page: POPUP, url: next.clone(), disposition: PopupDisposition::ForegroundTab });
+    session.until("its title", |push| matches!(push, Push::State { page: POPUP, state: PageState { title, .. } } if title == "Next"));
+    session.until("its load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.send(&Request::Resize { page: POPUP, viewport: Viewport { width: 640, height: 480, scale: 1.0 } });
+    evaluate_on(&mut session, POPUP, 12, "innerWidth");
+    assert_eq!(value_of(&mut session, 12), serde_json::json!(640), "it takes its own size");
+    session.send(&Request::Close { page: POPUP });
+    session.until("Closed", |push| matches!(push, Push::Closed { page: POPUP }));
+    shut(child, session);
+}
+
+/// The opener's page, the popup's, which fetches what the blocker blocks,
+/// and that.
+fn popup_site(request: &str) -> String {
+    let path = request.split_whitespace().nth(1).unwrap_or("/");
+    let html = "Content-Type: text/html\r\n";
+    match path {
+        "/popup" => http_response("200 OK", html, "<!doctype html><title>Popup</title><script>\
+            fetch('/ads/x.js').then(() => document.title = 'fetched', () => document.title = 'blocked')</script>"),
+        "/ads/x.js" => http_response("200 OK", "Content-Type: text/javascript\r\n", "1"),
+        _ => http_response("200 OK", html, "<!doctype html><title>Opener</title>"),
+    }
+}
+
+#[test]
+fn a_popup_asks_and_blocks_as_any_page() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("popup-asks");
+    let (base, stop) = http_serve(popup_site);
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+    session.send(&Request::Open { page: 1, url: base.clone(), viewport: viewport(), hidden: false, load: 1 });
+    session.until("the opener", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    let rules = serde_json::json!({ "enabled": true, "rulesText": "/ads/x.js" }).to_string();
+    session.send(&Request::Call { page: 1, request: 10, method: "Romacs.adblock.configure".into(), params: rules });
+    let Push::Reply { ok, result, .. } = session.until("the rules", |push| matches!(push, Push::Reply { request: 10, .. })) else { unreachable!() };
+    assert!(ok, "{result}");
+    evaluate_call(&mut session, 11, "window.open('/popup', 'p', 'width=300,height=200') !== null");
+    session.until("the popup", |push| matches!(push, Push::PopupOpened { opener: 1, page: POPUP, .. }));
+    session.until("its blocked fetch", |push| matches!(push, Push::State { page: POPUP, state: PageState { title, .. } } if title == "blocked"));
+    evaluate_on(&mut session, POPUP, 12, "confirm('Popup?')");
+    let Push::Prompt { prompt, ask, .. } = session.until("its question", |push| matches!(push, Push::Prompt { page: POPUP, .. })) else { unreachable!() };
+    assert!(matches!(&ask, Ask::Script { dialog: Dialog::Confirm, message, .. } if message == "Popup?"), "{ask:?}");
+    session.send(&Request::PromptReply { prompt, ok: true, values: vec![] });
+    assert_eq!(value_of(&mut session, 12), serde_json::json!(true));
+    session.send(&Request::Close { page: 1 });
+    session.until("the opener closed", |push| matches!(push, Push::Closed { page: 1 }));
+    evaluate_on(&mut session, POPUP, 13, "document.title");
+    assert_eq!(value_of(&mut session, 13), serde_json::json!("blocked"), "a popup outlives its opener");
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+/// A popup starts hidden, so its first paints may come before the session
+/// binds a surface for it: shown, even a still one paints again.
+#[test]
+fn a_framed_popup_paints_once_shown() {
+    let (Some(runtime), Some(gpu)) = (cef(), gpu()) else { return };
+    let dir = scratch("framed-popup");
+    let (child, mut session, display) = framed(&dir, &runtime, &gpu, None);
+    let still = fixture(&dir, "still.html", "Still");
+    session.send(&Request::Open { page: 1, url: still.clone(), viewport: viewport(), hidden: false, load: 1 });
+    session.until("the opener", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    evaluate_call(&mut session, 11, &format!("open({}, 'p', 'width=300,height=200') !== null", serde_json::json!(still)));
+    session.until("the popup", |push| matches!(push, Push::PopupOpened { page: POPUP, .. }));
+    session.until("its load", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, load: 1, .. }));
+    std::thread::sleep(Duration::from_millis(500));
+    let popup_paints = || display.paints.lock().expect("paints").iter().filter(|(_, paint)| paint.page == POPUP).count();
+    let before = popup_paints();
+    session.send(&Request::Hidden { page: POPUP, hidden: false });
+    let deadline = Instant::now() + BOUND;
+    while popup_paints() <= before {
+        assert!(Instant::now() < deadline, "the shown popup never painted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    display.check(&gpu.1);
     shut(child, session);
 }

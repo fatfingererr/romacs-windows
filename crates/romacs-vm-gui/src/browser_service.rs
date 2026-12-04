@@ -904,4 +904,51 @@ mod tests {
         assert!(content.contains("paints="), "{content}");
         assert!(content.contains("paints_dropped="), "{content}");
     }
+
+    /// Call METHOD with PARAMS on PAGE of SERVICE and its answer, within 10 s.
+    fn answered(service: &mut Service, page: u64, method: &str, params: &str) -> Result<String, String> {
+        let ticket = service.call(page, method, params)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(answer) = service.take_reply(ticket.id) { return answer; }
+            if Instant::now() > deadline { return Err(format!("no answer to {method}")); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// SERVICE's events until one FOUND accepts, within 10 s: all of them.
+    fn events_until(service: &mut Service, found: impl Fn(&BrowserEvent) -> bool) -> Vec<BrowserEvent> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while !seen.iter().any(&found) && Instant::now() < deadline {
+            seen.extend(service.take_events());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        seen
+    }
+
+    /// A page's popup, on the stand-in helper: the opener hears it, the
+    /// session drives it as a page it opened under the helper's id, and
+    /// its `window.close()` closes it alone.
+    #[test]
+    fn a_popup_is_a_page_of_the_session() {
+        let (dir, cef) = scratch("popup");
+        let mut svc = service(&dir, None);
+        assert!(started(&mut svc, &cef).running);
+        let popup = proto::POPUP_BASE + 1;
+        assert_eq!(answered(&mut svc, 1, "Stub.popup", r#"{"url":"file:///p.html"}"#), Ok(format!("{{\"page\":{popup}}}")));
+        let events = events_until(&mut svc, |event| event.kind == BrowserEventKind::Popup);
+        let opened = events.iter().find(|event| event.kind == BrowserEventKind::Popup).expect("the popup event");
+        assert_eq!(opened.page, 1);
+        assert!(opened.fields.contains(&(":popup-page", romacs_vm::BrowserField::Int(4_294_967_297))), "{opened:?}");
+        assert!(svc.settled(popup).is_ok());
+        svc.resize(popup, 640, 480, 1.0).expect("a popup resizes as any page");
+        svc.navigate(popup, "file:///q.html").expect("and navigates");
+        assert_eq!(answered(&mut svc, popup, "Stub.close-self", "{}"), Ok("{}".into()));
+        let events = events_until(&mut svc, |event| event.page == popup && event.kind == BrowserEventKind::Closed);
+        assert!(events.iter().any(|event| event.page == popup && event.kind == BrowserEventKind::Closed), "{events:?}");
+        assert!(svc.page_state(popup).is_err() && svc.page_state(1).is_ok(), "the opener stays");
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

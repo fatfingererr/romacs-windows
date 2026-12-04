@@ -37,6 +37,7 @@
 (require 'romacs-browser-hint)
 (require 'romacs-browser-kill)
 (require 'romacs-browser-view)
+(require 'romacs-browser-popup)
 (require 'romacs-browser-pointer)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
@@ -380,7 +381,8 @@ page runs headless (`romacs-browser-status'); a finished load's history
 entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
-in place of the page."
+in place of the page; a page that closed itself leaves
+\(`romacs-browser-popup-closed')."
   (when (eq page romacs-browser-page)
     (romacs-browser--on-own-event type plist)))
 
@@ -394,6 +396,7 @@ in place of the page."
     ((or 'crashed 'dead 'start-failed)
      (setq romacs-browser--zoom-percent 100)
      (romacs-browser--gone type plist))
+    ('closed (romacs-browser-popup-closed))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
             (romacs-browser-view-headless (plist-get (romacs-browser-status) :headless)))

@@ -1,0 +1,1 @@
+Add the popup page event (a page's own page, its id past the session's) that lisp/browser/romacs-browser-popup.el reads, and the closed event a browser buffer now acts on.

@@ -20,7 +20,9 @@
 ;; HTTP credentials, where a download goes) is a `prompt' event, which
 ;; the handler in `romacs-browser-event-handlers' answers with
 ;; `romacs-browser-answer' (romacs-browser-dialogs.el); a download's
-;; progress is a `download' event (romacs-browser-downloads.el).
+;; progress is a `download' event (romacs-browser-downloads.el).  A page
+;; a page opens (a popup, a link to a new tab) is its opener's `popup'
+;; event, its id past the session's own (romacs-browser-popup.el).
 
 ;;; Code:
 
@@ -80,13 +82,16 @@ the buffer that owns PAGE current when it has one.")
 (defvar romacs-browser-event-handlers
   '((prompt . romacs-browser-dialogs-handle)
     (prompt-gone . romacs-browser-dialogs-forget)
-    (download . romacs-browser-downloads-update))
+    (download . romacs-browser-downloads-update)
+    (popup . romacs-browser-popup-open))
   "The function that handles each page event type that needs an answer
 or a record, called with (PAGE PLIST) before
 `romacs-browser-page-functions' run.  A `prompt' (PLIST (:prompt N :type
 TYPE ...)) waits for `romacs-browser-answer'; a `prompt-gone' (PLIST
 (:prompt N)) no longer does; a `download' (PLIST (:download N :status
-STATUS ...)) is a download's latest change.")
+STATUS ...)) is a download's latest change; a `popup' (PLIST (:popup-page
+N :url URL :disposition WHERE)) is a page PAGE opened, its id N, which
+wants to be shown as WHERE says (romacs-browser-popup.el).")
 
 (defvar romacs-browser--buffers (make-hash-table)
   "The buffer that owns each page, by page id.")
@@ -119,10 +124,13 @@ starts the browser in the background.  When no browser can start, the
 page is dead and its `start-failed' event says what to do."
   (let ((page (romacs-browser--open url (or width 1280) (or height 800) (or scale 1.0) nil
                                     (romacs-browser--open-plist))))
-    (when buffer
-      (puthash page buffer romacs-browser--buffers)
-      (with-current-buffer buffer (setq romacs-browser-page page)))
+    (when buffer (romacs-browser-own-page page buffer))
     page))
+
+(defun romacs-browser-own-page (page buffer)
+  "Make BUFFER the owner of PAGE: it gets the page's state as it changes."
+  (puthash page buffer romacs-browser--buffers)
+  (with-current-buffer buffer (setq romacs-browser-page page)))
 
 (defun romacs-browser-navigate (page url)
   "Load URL in PAGE."

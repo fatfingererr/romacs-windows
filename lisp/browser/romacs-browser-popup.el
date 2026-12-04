@@ -1,0 +1,98 @@
+;;; romacs-browser-popup.el --- Pages a page opens, in their own buffers  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; A page that opens another (`window.open', a link with
+;; `target="_blank"') gets it as a real page linked to it, so an OAuth
+;; login's `window.opener.postMessage' reaches it.  The new page arrives
+;; as its opener's `popup' event and gets a browser buffer of its own,
+;; shown as `romacs-browser-popup-action' says for where the page wants
+;; to be: a login popup in another window, a new tab in the selected one,
+;; a background tab nowhere until visited.  It paints once a window shows
+;; its buffer.
+;;
+;; A page that closes itself (`window.close()', as a login popup does
+;; once done) leaves its buffer as `romacs-browser-popup-close-action'
+;; says: by default the buffer goes, and its window returns to what it
+;; showed before, the opener most often.
+
+;;; Code:
+
+(require 'romacs-browser)
+(require 'romacs-browser-view)
+
+(declare-function romacs-browser-mode "romacs-browser-mode" ())
+(declare-function romacs-browser--on-own-event "romacs-browser-mode" (type plist))
+(declare-function romacs-browser-page-state "prims/browser.rs" (id))
+
+(defcustom romacs-browser-popup-action
+  '((popup . other-window)
+    (foreground-tab . switch)
+    (background-tab . background)
+    (new-window . other-window))
+  "How the buffer of a page a page opens is shown, by where the page
+wants to be: `popup' (`window.open' with window features, such as a
+login), `foreground-tab' (a `target=\"_blank\"' link),
+`background-tab' (a middle click) or `new-window'.  Each is shown in
+another window (`other-window'), in the selected window (`switch'), or
+not at all (`background'); one not named here is `switch'."
+  :type '(alist :key-type (choice (const popup) (const foreground-tab) (const background-tab) (const new-window))
+                :value-type (choice (const :tag "In another window" other-window)
+                                    (const :tag "In the selected window" switch)
+                                    (const :tag "Not shown" background)))
+  :group 'romacs-browser)
+
+(defcustom romacs-browser-popup-close-action 'kill
+  "What becomes of a browser buffer whose page closed itself
+\(`window.close()'): `kill' kills it and `bury' buries it, each
+window that showed it returning to what it showed before, or `keep'
+keeps it, saying the page closed."
+  :type '(choice (const :tag "Kill the buffer" kill)
+                 (const :tag "Bury the buffer" bury)
+                 (const :tag "Keep the buffer" keep))
+  :group 'romacs-browser)
+
+(defun romacs-browser-popup--action (disposition)
+  "How a page that wants to be shown as DISPOSITION is shown."
+  (alist-get disposition romacs-browser-popup-action 'switch))
+
+(defun romacs-browser-popup--show (buffer action)
+  "Show BUFFER as ACTION, one of `romacs-browser-popup-action''s, says."
+  (pcase action
+    ('other-window (pop-to-buffer buffer t))
+    ('background (message "Opened %s in the background" (buffer-name buffer)))
+    (_ (pop-to-buffer-same-window buffer))))
+
+(defun romacs-browser-popup-open (_opener plist)
+  "Give the page a page opened, PLIST's :popup-page, a browser buffer of
+its own, shown as `romacs-browser-popup-action' says for PLIST's
+:disposition; the `popup' event's handler.  Returns the buffer."
+  (let ((page (plist-get plist :popup-page))
+        (buffer (generate-new-buffer "*web*")))
+    (with-current-buffer buffer
+      (romacs-browser-mode)
+      (romacs-browser-view-attach page)
+      ;; Its first states came before its buffer did.
+      (romacs-browser--on-own-event 'state (romacs-browser-page-state page)))
+    (romacs-browser-popup--show buffer (romacs-browser-popup--action (plist-get plist :disposition)))
+    (romacs-browser--sync-views)
+    buffer))
+
+(defun romacs-browser-popup-closed ()
+  "This buffer's page closed itself: free its surface, forget it, and
+do to the buffer what `romacs-browser-popup-close-action' says."
+  (romacs-browser-view-gone "The page closed itself.")
+  (setq romacs-browser-page nil)
+  (let ((buffer (current-buffer)))
+    (pcase romacs-browser-popup-close-action
+      ('kill (dolist (window (get-buffer-window-list buffer nil t))
+               (when (buffer-live-p buffer) (quit-restore-window window 'kill)))
+             (when (buffer-live-p buffer) (kill-buffer buffer)))
+      ('bury (dolist (window (get-buffer-window-list buffer nil t))
+               (quit-restore-window window 'bury))
+             (bury-buffer buffer)))))
+
+(provide 'romacs-browser-popup)
+;;; romacs-browser-popup.el ends here

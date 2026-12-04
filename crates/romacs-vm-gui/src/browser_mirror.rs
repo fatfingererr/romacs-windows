@@ -6,8 +6,15 @@
 //!
 //! A page's changes of state reach Lisp as one `state` event per drain,
 //! the latest, however many pushes came; its edges (a load's end, a crash,
-//! the helper's death, the close, a prompt or one gone) each as one event,
-//! in order; a download's changes as one `download` event per drain.
+//! the helper's death, the close, a prompt or one gone, a page it opened)
+//! each as one event, in order; a download's changes as one `download`
+//! event per drain.
+//!
+//! A page a page opens (a popup, a link to a new tab) is the helper's:
+//! it names it, above the session's own ids, and the mirror holds it as
+//! one the session opened, under the opener's `popup` event. A helper
+//! that started after another died counts its ids again: a page of the
+//! dead one still held under the same id is closed first.
 //!
 //! Some questions stall their page until Lisp answers, and Lisp answers
 //! between commands, so the session never waits on itself: a question
@@ -21,8 +28,8 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
-use romacs_browser_proto::{Ask, Download, PageEvent, PageState, Push};
-use romacs_vm::{BrowserEvent, BrowserEventKind, BrowserPageState};
+use romacs_browser_proto::{Ask, Download, PageEvent, PageState, PopupDisposition, Push};
+use romacs_vm::{BrowserEvent, BrowserEventKind, BrowserField, BrowserPageState};
 
 use crate::browser_prompts::{self, Asks, Fields, Stall};
 
@@ -129,7 +136,24 @@ impl Mirror {
                 }
             }
             Push::Download { page, download } => self.download(page, download),
+            Push::PopupOpened { opener, page, url, disposition } => self.popup(opener, page, &url, disposition),
         }
+    }
+
+    /// OPENER opened PAGE at URL, to be shown as DISPOSITION says: PAGE is
+    /// held as an open's, and Lisp hears it as OPENER's `popup`.
+    fn popup(&mut self, opener: u64, page: u64, url: &str, disposition: PopupDisposition) {
+        if self.pages.get(&page).is_some_and(|known| known.orphan) { self.forget(page); }
+        self.open(page, url);
+        let disposition = match disposition {
+            PopupDisposition::Popup => "popup",
+            PopupDisposition::ForegroundTab => "foreground-tab",
+            PopupDisposition::BackgroundTab => "background-tab",
+            PopupDisposition::NewWindow => "new-window",
+        };
+        let fields = vec![(":popup-page", BrowserField::Int(i64::try_from(page).unwrap_or(i64::MAX))), (":url", BrowserField::Text(url.to_owned())),
+                          (":disposition", BrowserField::Symbol(disposition))];
+        self.push_fields(opener, BrowserEventKind::Popup, fields);
     }
 
     /// PAGE asks ASK as the helper's PROMPT: Lisp hears it, and what waits
@@ -540,5 +564,54 @@ mod tests {
         assert_eq!(ended.len(), 1, "the completed one is not running");
         assert!(ended[0].contains(&(":status", romacs_vm::BrowserField::Symbol("interrupted"))));
         assert!(mirror.their_download(1).is_err());
+    }
+
+    const POPUP: u64 = romacs_browser_proto::POPUP_BASE + 1;
+
+    fn popup(opener: u64, page: u64) -> Push {
+        Push::PopupOpened { opener, page, url: "https://id.example/auth".into(), disposition: PopupDisposition::Popup }
+    }
+
+    #[test]
+    fn a_popup_is_its_openers_event_and_a_page_like_an_open() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.apply(popup(1, POPUP));
+        mirror.apply(Push::State { page: POPUP, state: PageState { url: "https://id.example/auth".into(), title: "Sign in".into(), loading: true, ..PageState::default() } });
+        let events = mirror.take_events();
+        let kinds: Vec<_> = events.iter().map(|e| (e.page, e.kind)).collect();
+        assert_eq!(kinds, [(POPUP, BrowserEventKind::State), (1, BrowserEventKind::Popup)]);
+        assert_eq!(events[1].fields, [(":popup-page", BrowserField::Int(4_294_967_297)), (":url", BrowserField::Text("https://id.example/auth".into())),
+                                      (":disposition", BrowserField::Symbol("popup"))]);
+        assert_eq!(mirror.settled(POPUP), Ok(false), "its first load, serial 1, has not ended");
+        mirror.apply(Push::Event { page: POPUP, event: PageEvent::LoadFinished, status: 200, load: FIRST_LOAD });
+        assert_eq!(mirror.settled(POPUP), Ok(true));
+        assert_eq!(mirror.load_serial(POPUP, true), Ok(2), "navigations count on from its first load");
+        mirror.apply(confirm_on(POPUP, 4));
+        assert!(mirror.take_events().iter().any(|e| e.page == POPUP && e.kind == BrowserEventKind::Prompt), "its prompts reach Lisp");
+        mirror.apply(Push::Closed { page: POPUP });
+        assert_eq!(mirror.take_events().last().map(|e| (e.page, e.kind)), Some((POPUP, BrowserEventKind::Closed)), "window.close() closes it alone");
+        assert!(mirror.state(1).is_ok() && mirror.state(POPUP).is_err());
+    }
+
+    #[test]
+    fn a_popup_dies_with_its_helper_and_a_new_helpers_id_retires_the_old_page() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.apply(popup(1, POPUP));
+        mirror.die();
+        assert!(mirror.state(POPUP).is_ok_and(|s| s.dead) && mirror.settled(POPUP) == Ok(true));
+        let _ = mirror.take_events();
+        (mirror.gone, mirror.generation) = (None, mirror.generation + 1);
+        mirror.open(2, "file:///b");
+        mirror.apply(popup(2, POPUP));
+        let kinds: Vec<_> = mirror.take_events().iter().map(|e| (e.page, e.kind)).collect();
+        assert_eq!(kinds, [(POPUP, BrowserEventKind::Closed), (2, BrowserEventKind::Popup)], "the dead page closes before the new one opens");
+        assert!(mirror.state(POPUP).is_ok_and(|s| !s.dead), "the id is the new helper's page");
+    }
+
+    fn confirm_on(page: u64, prompt: u64) -> Push {
+        let Push::Prompt { ask, .. } = confirm(prompt) else { unreachable!() };
+        Push::Prompt { page, prompt, ask }
     }
 }
