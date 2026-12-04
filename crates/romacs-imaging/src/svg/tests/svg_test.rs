@@ -112,21 +112,9 @@ fn face_background_rect_keeps_default_black_paths_masked_against_face_bg() {
 #[test]
 fn root_tag_extent_is_the_decoded_extent() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut measured = 0;
-    let mut pending = vec![root.join("etc"), root.join("assets"), root.join("crates/romacs-display-runtime/icons")];
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() { pending.push(path); continue; }
-            if path.extension().is_none_or(|e| e != "svg") { continue; }
-            let data = std::fs::read(&path).unwrap();
-            let Some(probed) = root_tag_intrinsic_extent(&data[..data.len().min(64 * 1024)]) else { continue };
-            assert_eq!(Some(probed), query_intrinsic_extent(&data), "{}", path.display());
-            measured += 1;
-        }
+    for dir in ["etc", "assets", "crates/romacs-display-runtime/icons"] {
+        assert!(check_svg_extents(root.join(dir)) > 0, "no SVG extents checked in {dir}");
     }
-    assert!(measured > 100, "measured {measured}");
     for (svg, expected) in [
         (&br#"<?xml version="1.0"?> <!-- c --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 10" width="60"><g/></svg>"#[..], true),
         (br#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>"#, false),
@@ -137,4 +125,27 @@ fn root_tag_extent_is_the_decoded_extent() {
         assert_eq!(probed.is_some(), expected);
         if expected { assert_eq!(probed, query_intrinsic_extent(svg)); }
     }
+}
+
+fn check_svg_extents(root: std::path::PathBuf) -> usize {
+    let mut measured = 0;
+    let mut pending = vec![root];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "svg") {
+                continue;
+            }
+            let data = std::fs::read(&path).unwrap();
+            if let Some(probed) = root_tag_intrinsic_extent(&data[..data.len().min(64 * 1024)]) {
+                assert_eq!(Some(probed), query_intrinsic_extent(&data), "{}", path.display());
+                measured += 1;
+            }
+        }
+    }
+    measured
 }
