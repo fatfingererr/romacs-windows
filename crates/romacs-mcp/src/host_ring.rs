@@ -31,6 +31,7 @@ pub enum HostState {
     Running,
     Ask,
     Idle,
+    Unstarted,
     Exited,
 }
 
@@ -41,6 +42,7 @@ impl HostState {
             Self::Running => "running",
             Self::Ask => "ask",
             Self::Idle => "idle",
+            Self::Unstarted => "unstarted",
             Self::Exited => "exited",
         }
     }
@@ -104,6 +106,9 @@ pub struct StatusTracker {
     last_turn_seq: Option<u64>,
     done_seq: u64,
     in_turn: bool,
+    active_prompt: Option<String>,
+    superseded_prompts: VecDeque<String>,
+    plan_offer: Option<u64>,
     asks: Vec<String>,
     failed: Option<String>,
     exit_code: Option<i32>,
@@ -111,8 +116,8 @@ pub struct StatusTracker {
 }
 
 impl StatusTracker {
-    pub fn open(dir: &Path, base_seq: u64, harness: String, host_run: String) -> Result<Self, String> {
-        let tracker = Self {
+    pub fn new_unwritten(dir: &Path, base_seq: u64, harness: String, host_run: String) -> Self {
+        Self {
             dir: dir.to_path_buf(),
             harness,
             host_run,
@@ -122,11 +127,18 @@ impl StatusTracker {
             last_turn_seq: None,
             done_seq: 0,
             in_turn: false,
+            active_prompt: None,
+            superseded_prompts: VecDeque::new(),
+            plan_offer: None,
             asks: Vec::new(),
             failed: None,
             exit_code: None,
             model: None,
-        };
+        }
+    }
+
+    pub fn open(dir: &Path, base_seq: u64, harness: String, host_run: String) -> Result<Self, String> {
+        let tracker = Self::new_unwritten(dir, base_seq, harness, host_run);
         tracker.write_status(0)?;
         Ok(tracker)
     }
@@ -153,9 +165,20 @@ impl StatusTracker {
             "out" if out_needs_parse(rec.text, !self.in_turn) => {
                 parse_field(rec.text, "out").is_some_and(|p| self.apply_out(rec.seq, &p))
             }
+            "note" if self.plan_offer.is_some() => parse_field(rec.text, "note").is_some_and(|n| self.apply_note(&n)),
             "exit" => self.apply_exit(rec),
             _ => false,
         }
+    }
+
+    fn apply_note(&mut self, note: &Json) -> bool {
+        let kind = note.get("type").and_then(Json::as_str);
+        let clear = kind == Some("rollback")
+            || (kind == Some("plan") && note.get("on").and_then(Json::as_bool) == Some(false));
+        if clear {
+            return self.plan_offer.take().is_some();
+        }
+        false
     }
 
     fn apply_in(&mut self, seq: u64, payload: &Json) -> bool {
@@ -163,20 +186,59 @@ impl StatusTracker {
         if let Some(id) = answer_id(payload) {
             dirty |= self.resolve_ask(&id);
         }
-        if !self.in_turn && is_input_turn_start(payload) {
+        if payload.get("method").and_then(Json::as_str) == Some("session/prompt") {
+            let id = payload.get("id").and_then(Json::as_str).map(ToOwned::to_owned);
+            if let Some(old) = self.active_prompt.take()
+                && id.as_deref() != Some(old.as_str())
+            {
+                self.superseded_prompts.retain(|s| s != &old);
+                self.superseded_prompts.push_front(old);
+                self.superseded_prompts.truncate(16);
+            }
+            self.active_prompt = id;
+            self.begin_turn(seq);
+            dirty = true;
+        } else if !self.in_turn && is_input_turn_start(payload) {
             self.begin_turn(seq);
             dirty = true;
         }
         dirty
     }
 
+    fn consume_agy_prompt_reply(&mut self, payload: &Json) -> bool {
+        if !is_agy_prompt_reply(payload) {
+            return false;
+        }
+        let id = payload.get("id").and_then(Json::as_str);
+        if let Some(id) = id
+            && self.superseded_prompts.iter().any(|s| s == id)
+        {
+            self.superseded_prompts.retain(|s| s != id);
+            return true;
+        }
+        if let Some(active) = self.active_prompt.as_deref()
+            && id.is_some_and(|i| i != active)
+        {
+            return true;
+        }
+        self.active_prompt = None;
+        false
+    }
+
     fn apply_out(&mut self, seq: u64, payload: &Json) -> bool {
+        if self.consume_agy_prompt_reply(payload) {
+            return false;
+        }
         let mut dirty = false;
         let kind = payload.get("type").and_then(Json::as_str);
         let method = payload.get("method").and_then(Json::as_str);
         if is_turn_end(kind, method, payload, self.in_turn) {
             self.finish_turn(seq, payload);
             return true;
+        }
+        if is_codex_plan_offer(method, payload) {
+            self.plan_offer = Some(seq);
+            dirty = true;
         }
         if method == Some("turn/started") && !self.in_turn {
             self.begin_turn(seq);
@@ -202,6 +264,10 @@ impl StatusTracker {
             && let Some(msg) = payload.get("error").and_then(rpc_error_message)
         {
             self.failed = Some(msg);
+            if self.harness == "agy" || rpc_id_prefix(payload, "session/new:") || rpc_id_prefix(payload, "session/resume:") {
+                self.state = HostState::Unstarted;
+                self.done_seq = seq;
+            }
             dirty = true;
         }
         dirty
@@ -214,6 +280,8 @@ impl StatusTracker {
         self.exit_code = code;
         self.state = HostState::Exited;
         self.in_turn = false;
+        self.active_prompt = None;
+        self.superseded_prompts.clear();
         self.asks.clear();
         if let Some(c) = code
             && c != 0
@@ -228,6 +296,7 @@ impl StatusTracker {
         self.last_turn_seq = Some(seq);
         self.in_turn = true;
         self.failed = None;
+        self.plan_offer = None;
         self.state = if self.asks.is_empty() { HostState::Running } else { HostState::Ask };
     }
 
@@ -270,6 +339,7 @@ impl StatusTracker {
             "attention": self.asks.len(),
             "asksBytes": asks_bytes,
             "failed": self.failed,
+            "planOffer": self.plan_offer,
             "exitCode": self.exit_code,
             "updated": now_secs(),
         });
@@ -302,17 +372,17 @@ pub struct RingRecord<'a> {
 }
 
 impl RingStore {
-    pub fn open(
+    pub fn open_unwritten(
         dir: &Path,
         log_path: Option<PathBuf>,
         seq_floor: u64,
         harness: String,
         host_run: String,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let base = initial_seq(dir, seq_floor);
         let verified_log_offset = log_size(log_path.as_deref());
-        let status = StatusTracker::open(dir, base, harness, host_run)?;
-        Ok(Self {
+        let status = StatusTracker::new_unwritten(dir, base, harness, host_run);
+        Self {
             status,
             log_path,
             verified_log_offset,
@@ -320,7 +390,24 @@ impl RingStore {
             handshake: Vec::new(),
             turns: VecDeque::new(),
             asks: Vec::new(),
-        })
+        }
+    }
+
+    #[cfg(test)]
+    pub fn open(
+        dir: &Path,
+        log_path: Option<PathBuf>,
+        seq_floor: u64,
+        harness: String,
+        host_run: String,
+    ) -> Result<Self, String> {
+        let store = Self::open_unwritten(dir, log_path, seq_floor, harness, host_run);
+        store.publish_status()?;
+        Ok(store)
+    }
+
+    pub fn publish_status(&self) -> Result<(), String> {
+        self.status.write_status(self.asks_bytes())
     }
 
     pub const fn last_numbered(&self) -> u64 {
@@ -743,6 +830,7 @@ fn out_needs_parse(text: &str, idle: bool) -> bool {
         || text.contains("\"serverRequest/resolved\"")
         || text.contains("\"turn/completed\"")
         || text.contains("\"turn/started\"")
+        || text.contains("\"item/completed\"")
         || text.contains("\"turn.completed\"")
         || text.contains("\"turn.failed\"")
         || text.contains("\"stopReason\"")
@@ -762,6 +850,17 @@ fn is_input_turn_start(payload: &Json) -> bool {
 
 fn rpc_id_prefix(payload: &Json, prefix: &str) -> bool {
     payload.get("id").and_then(Json::as_str).is_some_and(|s| s.starts_with(prefix))
+}
+
+fn is_agy_prompt_reply(payload: &Json) -> bool {
+    payload.pointer("/result/stopReason").is_some()
+        || (payload.get("error").is_some() && rpc_id_prefix(payload, "session/prompt:"))
+}
+
+fn is_codex_plan_offer(method: Option<&str>, payload: &Json) -> bool {
+    method == Some("item/completed")
+        && payload.pointer("/params/item/type").and_then(Json::as_str) == Some("plan")
+        && payload.pointer("/params/item/text").and_then(Json::as_str).is_some()
 }
 
 fn is_turn_end(kind: Option<&str>, method: Option<&str>, payload: &Json, in_turn: bool) -> bool {
@@ -1163,6 +1262,53 @@ mod tests {
         assert_eq!(st["state"], "idle");
         assert_eq!(st["doneSeq"], 5);
         assert_eq!(st["failed"], "limit");
+        std::fs::remove_dir_all(adir).unwrap();
+    }
+
+    #[test]
+    fn status_tracker_parity_steer_plan_offer_and_auth_refusal() {
+        // S5A-02: agy steering supersedes old prompt id; cancelled old reply must not end turn.
+        let sdir = temp_dir("agy-steer");
+        let mut agy = StatusTracker::open(&sdir, 0, "agy".into(), "run-s".into()).unwrap();
+        keep_status(&mut agy, 1, "out", &json!({"jsonrpc": "2.0", "id": "session/new:2", "result": {"sessionId": "s1"}}));
+        keep_status(&mut agy, 2, "in", &json!({"jsonrpc": "2.0", "id": "session/prompt:3", "method": "session/prompt"}));
+        keep_status(&mut agy, 3, "in", &json!({"jsonrpc": "2.0", "id": "session/prompt:4", "method": "session/prompt"}));
+        keep_status(&mut agy, 4, "out", &json!({"jsonrpc": "2.0", "id": "session/prompt:3", "result": {"stopReason": "cancelled"}}));
+        let interim = read_status(&sdir);
+        assert_eq!(interim["state"], "running");
+        assert_eq!(interim["turnSeq"], 3);
+        assert_eq!(interim["doneSeq"], 0);
+        assert!(interim["failed"].is_null());
+        keep_status(&mut agy, 5, "out", &json!({"jsonrpc": "2.0", "id": "session/prompt:4", "result": {"stopReason": "end_turn"}}));
+        let done = read_status(&sdir);
+        assert_eq!(done["state"], "idle");
+        assert_eq!(done["doneSeq"], 5);
+        assert!(done["failed"].is_null());
+        std::fs::remove_dir_all(sdir).unwrap();
+
+        // S5A-03: Codex item/completed plan sets planOffer; new turn or plan-off note clears it.
+        let pdir = temp_dir("codex-plan");
+        let mut codex = StatusTracker::open(&pdir, 0, "codex".into(), "run-p".into()).unwrap();
+        keep_status(&mut codex, 1, "out", &json!({"id": "thread/start:2", "result": {"thread": {"id": "t1"}}}));
+        keep_status(&mut codex, 2, "in", &json!({"method": "turn/start", "id": "turn/start:3"}));
+        keep_status(&mut codex, 3, "out", &json!({"method": "item/completed", "params": {"item": {"id": "p1", "type": "plan", "text": "1. Plan"}}}));
+        keep_status(&mut codex, 4, "out", &json!({"method": "turn/completed", "params": {"turn": {"status": "completed"}}}));
+        let offered = read_status(&pdir);
+        assert_eq!(offered["state"], "idle");
+        assert_eq!(offered["planOffer"], 3);
+        keep_status(&mut codex, 5, "note", &json!({"type": "plan", "on": false}));
+        assert!(read_status(&pdir)["planOffer"].is_null());
+        std::fs::remove_dir_all(pdir).unwrap();
+
+        // S5A-08: agy auth_required on session/new marks unstarted + failed + doneSeq.
+        let adir = temp_dir("agy-auth");
+        let mut auth = StatusTracker::open(&adir, 0, "agy".into(), "run-auth".into()).unwrap();
+        keep_status(&mut auth, 1, "out", &json!({"jsonrpc": "2.0", "id": "initialize:1", "result": {}}));
+        keep_status(&mut auth, 2, "out", &json!({"jsonrpc": "2.0", "id": "session/new:2", "error": {"code": -32000, "message": "auth_required"}}));
+        let refused = read_status(&adir);
+        assert_eq!(refused["state"], "unstarted");
+        assert_eq!(refused["failed"], "auth_required");
+        assert_eq!(refused["doneSeq"], 2);
         std::fs::remove_dir_all(adir).unwrap();
     }
 }

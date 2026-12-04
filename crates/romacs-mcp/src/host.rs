@@ -340,8 +340,15 @@ impl Store {
         }
     }
 
-    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64, harness: String, host_run: String) -> Result<Store, String> {
-        host_ring::RingStore::open(dir, log, seq_floor, harness, host_run).map(Store::Ring)
+    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64, harness: String, host_run: String) -> Store {
+        Store::Ring(host_ring::RingStore::open_unwritten(dir, log, seq_floor, harness, host_run))
+    }
+
+    fn publish_status(&self) -> Result<(), String> {
+        match self {
+            Store::Ring(ring) => ring.publish_status(),
+            _ => Ok(()),
+        }
     }
 
     fn ack_json(&self, id: u64, harness: bool) -> Json {
@@ -713,30 +720,38 @@ fn resolve_harness(config: &Config) -> String {
     "claude".to_owned()
 }
 
+fn proc_start_time(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = text.rsplit_once(')')?.1;
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
 fn open_store(config: &Config) -> Result<(Store, String), String> {
     let host_run = host_run_id();
     let store = if config.ring {
-        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor, resolve_harness(config), host_run.clone())?
+        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor, resolve_harness(config), host_run.clone())
     } else {
         Store::open(&config.dir, config.store.as_deref())?
     };
     Ok((store, host_run))
 }
 
-fn write_host_meta(config: &Config, harness_pid: u32, seq: u64, host_run: &str) -> Result<Option<host_ring::StatusTracker>, String> {
-    let status = if config.ring {
-        None
-    } else {
-        Some(host_ring::StatusTracker::open(&config.dir, seq, resolve_harness(config), host_run.to_owned())?)
-    };
-    let mut meta = json!({"pid": std::process::id(), "harness": harness_pid,
+fn write_host_meta(config: &Config, harness_pid: u32, seq: u64, host_run: &str, store: &Store) -> Result<Option<host_ring::StatusTracker>, String> {
+    let pid = std::process::id();
+    let mut meta = json!({"pid": pid, "harness": harness_pid,
         "socket": config.socket, "started": now(), "argv": config.argv, "hostRun": host_run});
+    if let Some(start_time) = proc_start_time(pid) { meta["startTime"] = json!(start_time); }
     if config.ring {
         meta["ring"] = json!(true);
         if let Some(log) = &config.log { meta["log"] = json!(log); }
     }
     write_atomic(&config.dir.join("host.json"), &meta.to_string())?;
-    Ok(status)
+    if config.ring {
+        store.publish_status()?;
+        Ok(None)
+    } else {
+        Ok(Some(host_ring::StatusTracker::open(&config.dir, seq, resolve_harness(config), host_run.to_owned())?))
+    }
 }
 
 fn run(config: Config) -> Result<i32, String> {
@@ -757,7 +772,7 @@ fn run(config: Config) -> Result<i32, String> {
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr)
         .spawn().map_err(|e| format!("{}: {e}", config.argv[0]))?;
-    let status = write_host_meta(&config, child.id(), seq, &host_run)?;
+    let status = write_host_meta(&config, child.id(), seq, &host_run, &store)?;
     let stdout = child.stdout.take().ok_or("harness stdout")?;
     let mut stdin = child.stdin.take();
     let mut shared = Shared { seq, store, status, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
@@ -1927,7 +1942,8 @@ mod tests {
         let dir = test_session("ring-socket");
         let log = dir.join("claude.jsonl");
         std::fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
-        let store = Store::open_ring(&dir, Some(log), 0, "claude".into(), "run-test".into()).unwrap();
+        let store = Store::open_ring(&dir, Some(log), 0, "claude".into(), "run-test".into());
+        store.publish_status().unwrap();
         let mut shared = test_shared(store);
         let (server, client) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
