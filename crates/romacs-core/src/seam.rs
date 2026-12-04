@@ -3,8 +3,9 @@
 //! The core runs turns through [`Lisp`]; a turn asks the core for write
 //! claims and echo messages through [`Core`]. Until buffers move into the
 //! core, the client keeps each buffer's `romacs-store` text and edits it
-//! directly: a claim is the whole write path, and a turn's edits are
-//! committed when it ends and its claims are released.
+//! directly: a claim is the whole write path. A turn's edits land as it
+//! makes them; it commits when it ends, and its claims pass to the turns
+//! queued behind it.
 
 use std::os::fd::RawFd;
 use std::time::Instant;
