@@ -95,13 +95,13 @@ fn artifact_payload_unchanged() {
         for byte in Sha256::digest(payload(&bytes)) {
             write!(digest, "{byte:02x}").unwrap();
         }
-        // The payload names a primitive by its Value bits, which hold its
-        // index in the kernel table, so removing table entries before it
-        // changes the payload: 30717330d (point motion to leaves) and later
-        // table edits took it 1878 -> 1774.  Loading still gives (7) below.
+        // The payload encodes each unit's function bodies and primitive Value
+        // bits (kernel table index). Deleting the call-site shadow cache (A1)
+        // dropped the unit cache count, per-body cache lists, and Op::Direct's
+        // cache operand from the wire encoding. Loading still gives (7) below.
         assert_eq!(
             digest,
-            "535f96b3de000d75c84bbedde51a856cb34f890efd5b88cdd2497fb63146a590"
+            "20acbd6b5bd6670bee282fa65707c7fb3b58cfef16ae0dc1b9a0a96754a93ab0"
         );
         load_and_probe(&source, "(o7m-call t)", "(7)");
     });
