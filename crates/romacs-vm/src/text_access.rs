@@ -540,7 +540,7 @@ impl Vm {
             Direct(Object),
         }
         let made = match self.text_at(index)? {
-            TextRef::Multibyte(t) if with_properties => Made::Boxed(t.lisp_string(r)?),
+            TextRef::Multibyte(t) if with_properties => Made::Boxed(t.lisp_string(r, &self.store_pool)?),
             TextRef::Multibyte(t) => Made::Boxed(data::LispString::from_bytes(
                 t.internal(r)?.into_owned(),
                 true,
@@ -550,7 +550,7 @@ impl Vm {
                     return Err("index out of range".into());
                 }
                 if with_properties {
-                    Made::Direct(b.text_object(r))
+                    Made::Direct(b.text_object(r, &self.store_pool))
                 } else {
                     Made::Direct(data::unibyte_object(b.slice_bytes(r.start.0..r.end.0)?.into_owned()))
                 }

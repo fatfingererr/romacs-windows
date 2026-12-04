@@ -46,6 +46,30 @@ impl Value for () {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(pub u32);
 
+/// Bit representing KEY in a 64-bit property-presence mask.
+/// Keys 0..32 have exact, collision-free bits; keys >= 32 hash into bits 32..64.
+#[must_use]
+pub const fn key_bit(key: Key) -> u64 {
+    if key.0 < 32 {
+        1u64 << key.0
+    } else {
+        let h = (key.0.wrapping_mul(0x9E37_79B9) >> 27) & 31;
+        1u64 << (32 + h)
+    }
+}
+
+/// Whether KEY's bit in a 64-bit mask is exact (never collides with another key).
+#[must_use]
+pub const fn key_is_exact_bit(key: Key) -> bool {
+    key.0 < 32
+}
+
+/// Union mask for a slice of keys.
+#[must_use]
+pub fn keys_mask(keys: &[Key]) -> u64 {
+    keys.iter().fold(0u64, |m, &k| m | key_bit(k))
+}
+
 /// The face a property names, interned by the VM's face-spec table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FaceKey(pub u32);
@@ -107,17 +131,84 @@ pub struct Prop<V> {
 
 /// The properties of a run of text, in GNU's plist order (newest first).
 #[derive(Clone, Debug)]
-pub struct PropSet<V>(Option<Arc<[Prop<V>]>>);
+pub struct PropSet<V> {
+    props: Option<Arc<[Prop<V>]>>,
+    mask: u64,
+}
 
 impl<V> Default for PropSet<V> {
     fn default() -> Self {
-        Self(None)
+        Self { props: None, mask: 0 }
+    }
+}
+
+impl<V: Value> crate::runs::DiffMasked for PropSet<V> {
+    #[inline]
+    fn diff_mask(&self, other: &Self) -> u64 {
+        self.diff_mask_excluding(other, 0)
+    }
+
+    #[inline]
+    fn diff_mask_excluding(&self, other: &Self, already: u64) -> u64 {
+        if <Self as crate::runs::Masked>::same_repr(self, other) {
+            return 0;
+        }
+        let mut diff = (self.mask ^ other.mask) & !already;
+        let shared = (self.mask & other.mask) & !already;
+        if shared == 0 {
+            return diff;
+        }
+        let skip = already | diff;
+        for p in self.props() {
+            let bit = key_bit(p.key);
+            if (skip & bit) != 0 || (diff & bit) != 0 {
+                continue;
+            }
+            if other.get(p.key).is_none_or(|q| q.value != p.value) {
+                diff |= bit;
+            }
+        }
+        if (shared >> 32) != 0 {
+            for q in other.props() {
+                if !key_is_exact_bit(q.key) {
+                    let bit = key_bit(q.key);
+                    if ((already | diff) & bit) == 0 && self.get(q.key).is_none() {
+                        diff |= bit;
+                    }
+                }
+            }
+        }
+        diff
+    }
+}
+
+impl<V> crate::runs::Masked for PropSet<V> {
+    #[inline]
+    fn mask(&self) -> u64 {
+        self.mask
+    }
+
+    #[inline]
+    fn same_repr(&self, other: &Self) -> bool {
+        match (&self.props, &other.props) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
 impl<V: Value> PartialEq for PropSet<V> {
     /// GNU's `intervals_equal`: the same keys with `eq` values, any order.
     fn eq(&self, other: &Self) -> bool {
+        if self.mask != other.mask {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (&self.props, &other.props)
+            && Arc::ptr_eq(a, b)
+        {
+            return true;
+        }
         let (a, b) = (self.props(), other.props());
         a.len() == b.len()
             && a.iter()
@@ -128,58 +219,136 @@ impl<V: Value> PartialEq for PropSet<V> {
 impl<V: Value> PropSet<V> {
     fn of(props: Vec<Prop<V>>) -> Self {
         if props.is_empty() {
-            Self(None)
+            Self::default()
         } else {
-            Self(Some(Arc::from(props)))
+            let mask = props.iter().fold(0u64, |m, p| m | key_bit(p.key));
+            Self { props: Some(Arc::from(props)), mask }
         }
+    }
+
+    /// Build a set from PAIRS in plist order (first occurrence of each key wins
+    /// and stays first, matching GNU's `set-text-properties`).
+    #[must_use]
+    pub fn from_pairs(pairs: &[(Key, V, Typed)]) -> Self {
+        if pairs.is_empty() {
+            return Self::default();
+        }
+        let mut props: Vec<Prop<V>> = Vec::with_capacity(pairs.len());
+        let mut mask = 0u64;
+        for (key, value, typed) in pairs {
+            let bit = key_bit(*key);
+            if (mask & bit) != 0 && props.iter().any(|p| p.key == *key) {
+                continue;
+            }
+            mask |= bit;
+            props.push(Prop { key: *key, value: value.clone(), typed: typed.clone() });
+        }
+        Self { props: Some(Arc::from(props)), mask }
+    }
+
+    /// The 64-bit presence mask of keys in this set.
+    #[must_use]
+    #[inline]
+    pub fn mask(&self) -> u64 {
+        self.mask
     }
 
     /// The properties, newest first.
     #[must_use]
+    #[inline]
     pub fn props(&self) -> &[Prop<V>] {
-        self.0.as_deref().unwrap_or(&[])
+        self.props.as_deref().unwrap_or(&[])
     }
 
     /// Whether there are none.
     #[must_use]
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.0.is_none()
+        self.props.is_none()
+    }
+
+    /// Opaque address of the shared slice (`None` when empty) for deduplicating
+    /// GC/handle accounting across runs that share one `PropSet` `Arc`.
+    #[must_use]
+    #[inline]
+    pub fn arc_ptr(&self) -> Option<usize> {
+        self.props.as_ref().map(|a| Arc::as_ptr(a) as *const () as usize)
     }
 
     /// The shared slice's address: runs that share a set share it.
     #[cfg(test)]
     pub(crate) fn shared(&self) -> Option<*const [Prop<V>]> {
-        self.0.as_ref().map(Arc::as_ptr)
+        self.props.as_ref().map(Arc::as_ptr)
     }
 
     /// How many sets share the slice.
     #[cfg(test)]
     pub(crate) fn sharers(&self) -> usize {
-        self.0.as_ref().map_or(0, Arc::strong_count)
+        self.props.as_ref().map_or(0, Arc::strong_count)
     }
 
     /// KEY's property.
     #[must_use]
+    #[inline]
     pub fn get(&self, key: Key) -> Option<&Prop<V>> {
+        if (self.mask & key_bit(key)) == 0 {
+            return None;
+        }
         self.props().iter().find(|p| p.key == key)
     }
 
     /// The set with KEY bound to VALUE: in place when present, else first.
     #[must_use]
     pub fn put(&self, key: Key, value: &V, typed: &Typed) -> Self {
-        let mut props = self.props().to_vec();
-        if let Some(p) = props.iter_mut().find(|p| p.key == key) {
-            p.value = value.clone();
-            p.typed = typed.clone();
+        if let Some(p) = self.get(key)
+            && p.value == *value
+            && p.typed == *typed
+        {
+            return self.clone();
+        }
+        let prop = Prop {
+            key,
+            value: value.clone(),
+            typed: typed.clone(),
+        };
+        let mask = self.mask | key_bit(key);
+        let old = self.props();
+        if old.is_empty() {
+            let slice: Arc<[Prop<V>]> = Arc::new([prop]);
+            return Self { props: Some(slice), mask };
+        }
+        if old.len() == 1 && old[0].key != key {
+            let slice: Arc<[Prop<V>]> = Arc::new([prop, old[0].clone()]);
+            return Self { props: Some(slice), mask };
+        }
+        let mut props = Vec::with_capacity(old.len() + 1);
+        if old.iter().any(|p| p.key == key) {
+            props.extend_from_slice(old);
+            if let Some(p) = props.iter_mut().find(|p| p.key == key) {
+                *p = prop;
+            }
         } else {
-            props.insert(
-                0,
-                Prop {
-                    key,
-                    value: value.clone(),
-                    typed: typed.clone(),
-                },
-            );
+            props.push(prop);
+            props.extend_from_slice(old);
+        }
+        Self { props: Some(Arc::from(props)), mask }
+    }
+
+    /// The set with every `(key, value, typed)` in PAIRS applied in order,
+    /// allocating at most once.
+    #[must_use]
+    pub fn put_many(&self, pairs: &[(Key, V, Typed)]) -> Self {
+        if pairs.iter().all(|(k, v, t)| self.get(*k).is_some_and(|p| p.value == *v && p.typed == *t)) {
+            return self.clone();
+        }
+        let mut props = self.props().to_vec();
+        for (key, value, typed) in pairs {
+            if let Some(p) = props.iter_mut().find(|p| p.key == *key) {
+                p.value = value.clone();
+                p.typed = typed.clone();
+            } else {
+                props.insert(0, Prop { key: *key, value: value.clone(), typed: typed.clone() });
+            }
         }
         Self::of(props)
     }
@@ -187,13 +356,19 @@ impl<V: Value> PropSet<V> {
     /// The set without KEYS.
     #[must_use]
     pub fn without(&self, keys: &[Key]) -> Self {
-        Self::of(
-            self.props()
-                .iter()
-                .filter(|p| !keys.contains(&p.key))
-                .cloned()
-                .collect(),
-        )
+        if self.is_empty() || (self.mask & keys_mask(keys)) == 0 {
+            return self.clone();
+        }
+        let kept: Vec<Prop<V>> = self
+            .props()
+            .iter()
+            .filter(|p| !keys.contains(&p.key))
+            .cloned()
+            .collect();
+        if kept.len() == self.props().len() {
+            return self.clone();
+        }
+        Self::of(kept)
     }
 
     /// The first property whose typed value F picks.

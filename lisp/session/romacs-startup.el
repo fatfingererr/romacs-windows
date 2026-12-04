@@ -199,9 +199,6 @@ keep it when ANSWER is non-nil and that buffer is current."
       (unless (eq (car leaves) keep) (romacs-gui-delete (car leaves)))
       (setq leaves (cdr leaves)))
     (select-window keep)))
-;; scroll-conservatively is a C variable (xdisp.c); Romacs prefers scrolling
-;; only enough to reveal point.
-(setq scroll-conservatively 101)
 (defvar last-command nil)
 (defvar romacs-gui-goal-column nil)
 (defun romacs-gui-vertical-motion (lines)

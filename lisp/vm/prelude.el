@@ -281,6 +281,15 @@ as safe_call makes it."
         (funcall pre-redisplay-function windows)
       (error (message "Error during redisplay: %S" err)))))
 
+(defun romacs--redisplay-scroll-functions (window)
+  "Call `run-window-scroll-functions' on WINDOW with `inhibit-redisplay'
+and `inhibit-quit' bound to t, messaging any error instead of signaling."
+  (let ((inhibit-redisplay t)
+        (inhibit-quit t))
+    (condition-case err
+        (run-window-scroll-functions window)
+      (error (message "Error during redisplay: %S" err)))))
+
 (defun romacs--native-region (_start _end _window overlay)
   "`redisplay-highlight-region-function' while Romacs draws the region itself.
 Its answer, the symbol `romacs-native-region', which

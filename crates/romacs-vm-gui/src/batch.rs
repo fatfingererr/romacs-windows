@@ -66,7 +66,7 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
 /// Lay VM's windows out as paint does, in its frame's character cells
 /// (`LayoutEngine::cells`): a batch session's rows, columns and motion
 /// are the layout's, and it opens no font.
-fn attach_cells(vm: &mut Vm) {
+pub(super) fn attach_cells(vm: &mut Vm) {
     let (line, column) = vm.canonical_cell();
     let engine = romacs_layout::LayoutEngine::cells(line, column);
     vm.set_layout_host(Some(Box::new(super::measure::Host { engine: std::rc::Rc::new(std::cell::RefCell::new(engine)) })));

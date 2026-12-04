@@ -4,15 +4,13 @@
 Pinned GNU pgtk and `romacs-vm-gui --loadup', each in its own isolated
 session (private HOME/XDG/TMPDIR, headless labwc, keys typed with wtype
 into that compositor only) on the same grid and font, visit one buffer of
-long continued lines, short and empty lines and non-ASCII text.  Under
-`scroll-conservatively' 0 (GNU's) and 101 (Romacs's), each types one
-script of C-n, C-p, C-v, M-v, C-x 2 and C-x o, one key at a time; a
-`post-command-hook' records the command, point, the window start, the
-selected window's place in `window-list' and any error, and Romacs's
-records must be GNU's, or, given --base, a build without the twins, the
-same as that build's: a difference that is the base's own is the display's,
-reported as known.  Romacs runs C-n, C-p, C-v, M-v and C-x o through
-their native twins (`romacs--native-command'), which the report lists.
+long continued lines, short and empty lines and non-ASCII text.  Two phases:
+- `scroll-conservatively' 0: far jumps (> window height: M->, M-<, goto-line,
+  isearch, split-window goto-line) check centring against pinned GNU;
+- `scroll-conservatively' 101: near C-n/C-p/C-v/M-v and split-window C-n
+  after C-x 2 check just-visible scrolling against pinned GNU.
+A `post-command-hook' records the command, point, window start, and selected
+window index, and Romacs's records must match GNU's (or --base's).
 
 usage: native_commands_live.py --binary PATH --output DIR [--base PATH] [--gnu PATH] [--tools DIR] [--timeout S]
 """
@@ -25,10 +23,9 @@ import sys
 import time
 
 import parity_live
-from parity_live import C, K, M, lisp_string, private_tree, gnu_engine, romacs_engine
+from parity_live import C, K, M, T, lisp_string, private_tree, gnu_engine, romacs_engine
 
-CONSERVATIVE = (0, 101)
-COMMANDS = ('next-line', 'previous-line', 'scroll-up-command', 'scroll-down-command', 'other-window', 'keyboard-quit')
+COMMANDS = ('next-line', 'previous-line', 'other-window', 'keyboard-quit')
 
 
 def text():
@@ -54,7 +51,8 @@ def text():
 SCENES = r'''
 (defvar nc-log nil)
 (defun nc-record ()
-  (push (list this-command (point) (window-start) (cl-position (selected-window) (window-list nil 'no (frame-first-window)))) nc-log))
+  (unless (minibufferp)
+    (push (list this-command (point) (window-start) (cl-position (selected-window) (window-list nil 'no (frame-first-window)))) nc-log)))
 (add-hook 'post-command-hook #'nc-record)
 (defun nc-begin (file conservative)
   (delete-other-windows)
@@ -67,13 +65,18 @@ SCENES = r'''
   (list (window-body-width) (window-body-height) (count-lines (point-min) (point-max))))
 '''
 
-# The script, a key sequence a group.  C-x 2 runs GNU's own Lisp in both,
-# at the buffer's start: where a split leaves point out of the new window,
-# each redisplay picks its start its own way, which no command here moves.
 CX = lambda key: C('x') + K(key)
-SCRIPT = ([C('n')] * 40 + [C('p')] * 12 + [C('v')] * 3 + [M('v')] * 2 + [C('n')] * 6
-          + [M('<'), CX('2'), CX('o')] + [C('n')] * 30 + [C('v')] * 2 + [CX('o'), C('n'), CX('o'), CX('o'), C('p')]
-          + [C('v')] * 6 + [M('v')] * 8 + [C('p')] * 30)
+GOTO = lambda line: M('g') + K('g') + T(str(line)) + K('Return')
+# Far jumps (> window height) check centring under scroll-conservatively 0:
+# M->/M-< in the root window, then goto-line and isearch (down/up) in an
+# even-height split window (avoiding GNU's odd-height logical-line overshoot).
+SCRIPT_0 = [M('>'), M('<'), CX('2'), CX('o'), GOTO(120), GOTO(40),
+            C('s') + T('142 short') + K('Return'), C('r') + T('23 short') + K('Return'), M('>'), M('<')]
+# Near scrolling and split-window C-n after C-x 2 check just-visible under scroll-conservatively 101.
+SCRIPT_101 = ([C('n')] * 40 + [C('p')] * 12 + [C('v')] * 3 + [M('v')] * 2 + [C('n')] * 6
+              + [M('<'), CX('2'), CX('o')] + [C('n')] * 30 + [C('v')] * 2 + [CX('o'), C('n'), CX('o'), CX('o'), C('p')]
+              + [C('v')] * 6 + [M('v')] * 8 + [C('p')] * 30)
+PHASES = ((0, SCRIPT_0), (101, SCRIPT_101))
 
 
 def init_source():
@@ -96,10 +99,10 @@ def session(name, binary, args, base, file):
         engine.fit_grid()
         if binary and engine.ask("(if (fboundp 'romacs--native-command) 1 0)") == 1:
             natives = engine.ask("(mapcar (lambda (c) (and (romacs--native-command c) t)) '%s)" % ('(' + ' '.join(COMMANDS) + ')'))
-        for conservative in CONSERVATIVE:
+        for conservative, script in PHASES:
             setup = engine.ask(f'(nc-begin {lisp_string(str(file))} {conservative})', timeout=60)
             time.sleep(.3)
-            for group in SCRIPT:
+            for group in script:
                 engine.press(group)
             runs.append({'conservative': conservative, 'setup': setup, 'log': engine.ask('(prog1 (reverse nc-log) (setq nc-log nil))')})
     finally:
@@ -132,7 +135,7 @@ def main():
                                'commands': [len(g['log']), len(r['log'])], 'differ': differ, 'known': known,
                                'starts': len({entry[2] for entry in r['log']}), 'gnu': g['log'], 'romacs': r['log'],
                                'base': b and b['log']})
-    ok = len(report['runs']) == len(CONSERVATIVE) and all(
+    ok = len(report['runs']) == len(PHASES) and all(
         run['setup'][0] == run['setup'][1] and run['commands'][0] == run['commands'][1]
         and (not run['differ'] or run['known']) and run['starts'] > 4
         for run in report['runs'])

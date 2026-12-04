@@ -1172,13 +1172,13 @@ impl Vm {
                     if start < accessible.start || end > accessible.end {
                         return Err(fail());
                     }
-                    self.string_object(t.lisp_string(start..end)?)
+                    self.string_object(t.lisp_string(start..end, &self.store_pool)?)
                 }
                 Object::ByteBuffer(t) => {
                     if start < t.restriction.start.0 || end > t.restriction.end.0 {
                         return Err(fail());
                     }
-                    t.text_object(ByteOffset(start)..ByteOffset(end))
+                    t.text_object(ByteOffset(start)..ByteOffset(end), &self.store_pool)
                 }
                 _ => unreachable!("buffer_index validates"),
             }

@@ -182,9 +182,8 @@ impl Vm {
             return Ok(());
         }
         let Some(key) = key else { return Ok(()) };
-        let whole = crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(text.len_bytes());
-        if text.properties.first_unlike(whole.clone(), key, None).is_some() {
-            text.properties.remove(whole, key);
+        let len = text.len_bytes();
+        if text.prop_remove(0..len, &[key]) {
             text.state.record_change(false);
             text.state.modification.keep_unmodified();
             self.display_state.version += 1;

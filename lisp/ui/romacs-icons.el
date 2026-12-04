@@ -171,6 +171,12 @@ for a name Romacs Icons lacks."
     (conf "nf-md-cog_outline" nil nil) (data "nf-md-code_braces" nil nil)
     (calendar "nf-md-calendar_outline" nil nil) (info "nf-md-book_open_outline" nil nil)
     (database "nf-md-database_outline" nil nil)
+    (board "nf-md-view_dashboard_outline" nil nil) (compose "nf-md-pencil_outline" nil nil)
+    (history "nf-md-history" nil nil) (limits "nf-md-gauge" nil nil)
+    (document "nf-md-book_open_page_variant" nil nil) (pass "nf-md-shield_key_outline" nil nil)
+    (model "nf-md-cube_outline" nil nil) (shader "nf-fa-paint_brush" nil nil)
+    (live "nf-fa-bolt" nil nil) (gnosis "nf-md-brain" nil nil)
+    (study "nf-md-cards_outline" nil nil)
     ;; Romacs's own R, for a buffer no mode icon names.
     (romacs #xFE038 nil nil))
   "Each role's icon: (NAME GLYPH TEXT ASCII), GLYPH a glyph's Nerd Fonts
