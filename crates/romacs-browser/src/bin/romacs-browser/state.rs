@@ -8,12 +8,18 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
+use arc_swap::ArcSwap;
 use cef::{Browser, Registration};
+use romacs_browser::adblock::fetch::Blocker;
 use romacs_browser::control::Sender;
 use romacs_browser::frames::Frames;
 use romacs_browser::hold::{Hold, Offer};
 use romacs_browser_proto::{PageEvent, PageState, Push, Request, Viewport};
+
+use crate::adblock_cef::{InternalCall, PageCosmetics};
 
 /// One page the session opened.
 pub struct Page {
@@ -47,6 +53,12 @@ pub struct Page {
     pub hold: Hold,
     /// The mouse buttons down on the page, as CEF's event flags.
     pub buttons: u32,
+    /// Current main-frame host, shared lock-free with `TID_IO`.
+    pub host: Arc<ArcSwap<String>>,
+    /// Subresources blocked during the current document load.
+    pub blocked_count: Arc<AtomicU64>,
+    /// Per-page cosmetic & scriptlet registration state.
+    pub cosmetics: PageCosmetics,
 }
 
 pub struct Helper {
@@ -56,6 +68,10 @@ pub struct Helper {
     pub pages: HashMap<u64, Page>,
     /// CDP message id → (page, the session's request id).
     pub calls: HashMap<i32, (u64, u64)>,
+    /// Internal CDP message ids owned by helper subsystems (not Lisp's `calls`).
+    pub internal_calls: HashMap<i32, InternalCall>,
+    /// Shared lock-free ad-blocker and its background refresh worker.
+    pub blocker: Arc<Blocker>,
     next_call: i32,
     /// A flush of dirty pages is posted and not yet run.
     pub flush_posted: bool,
@@ -69,7 +85,17 @@ thread_local! {
 
 /// Install the UI thread's state.
 pub fn install(control: Sender, frames: Option<Frames>) {
-    let helper = Helper { control, frames, pages: HashMap::new(), calls: HashMap::new(), next_call: 0, flush_posted: false, ending: false };
+    let helper = Helper {
+        control,
+        frames,
+        pages: HashMap::new(),
+        calls: HashMap::new(),
+        internal_calls: HashMap::new(),
+        blocker: Arc::new(Blocker::new()),
+        next_call: 0,
+        flush_posted: false,
+        ending: false,
+    };
     HELPER.with(|cell| *cell.borrow_mut() = Some(helper));
 }
 
@@ -230,6 +256,12 @@ impl Helper {
             if let Some((_, request)) = self.calls.remove(&id) {
                 self.push(&Push::Reply { request, ok: false, result: why.to_owned() });
             }
+        }
+        self.internal_calls.retain(|_, call| {
+            !matches!(call, InternalCall::AdblockScript { page: of, .. } if *of == page)
+        });
+        if let Some(entry) = self.pages.get_mut(&page) {
+            entry.cosmetics.reset();
         }
     }
 

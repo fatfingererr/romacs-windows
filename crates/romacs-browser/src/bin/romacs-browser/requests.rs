@@ -4,10 +4,16 @@
 //! function here reads what it needs from the state, lets go of it, and
 //! only then calls CEF.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
+use arc_swap::ArcSwap;
 // cef-rs's wrap macros name its traits and types unqualified.
 use cef::*;
+use romacs_browser::adblock::host_of_url;
 use romacs_browser_proto::{Go, PageState, Push, Request, Viewport};
 
+use crate::adblock_cef::{self, PageCosmetics};
 use crate::client;
 use romacs_browser::hold::{Hold, Offer};
 use crate::state::{self, Page};
@@ -159,21 +165,27 @@ pub fn painted(page: u64) {
 }
 
 fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
-    let fresh = state::with(|helper| {
+    let initial_host = host_of_url(url).unwrap_or_default();
+    let page_host = Arc::new(ArcSwap::from_pointee(initial_host.clone()));
+    let blocked_count = Arc::new(AtomicU64::new(0));
+    let setup = state::with(|helper| {
         let fresh = !helper.pages.contains_key(&page) && !helper.ending;
         if fresh {
             let state = PageState { url: url.to_owned(), loading: true, ..PageState::default() };
             helper.pages.insert(page, Page {
                 browser: None, viewport, state, dirty: true, observer: None, requested: vec![(load, Some(url.to_owned()))], latest: load, started: 0, error_end: None,
                 started_url: None, failed: None, hold: Hold::new(hidden), buttons: 0,
+                host: Arc::clone(&page_host), blocked_count: Arc::clone(&blocked_count),
+                cosmetics: PageCosmetics::default(),
             });
         }
-        fresh.then_some(helper.frames.is_some())
+        fresh.then(|| (helper.frames.is_some(), helper.blocker.state()))
     }).flatten();
-    let Some(framed) = fresh else { return };
+    let Some((framed, blocker_state)) = setup else { return };
     let (window, settings) = windowless(framed);
+    let mut page_client = client::client(page, blocker_state, page_host, blocked_count);
     let made = cef::browser_host_create_browser_sync(
-        Some(&window), Some(&mut client::client(page)), Some(&CefString::from(url)), Some(&settings), None, None,
+        Some(&window), Some(&mut page_client), Some(&CefString::from(url)), Some(&settings), None, None,
     );
     let Some(host) = made.as_ref().and_then(ImplBrowser::host) else {
         let gone = state::with(|helper| helper.closed(page));
@@ -195,6 +207,11 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
     });
     if handles.is_some() {
         host.close_browser(1);
+        return;
+    }
+    adblock_cef::enable_page(page);
+    if !initial_host.is_empty() {
+        adblock_cef::prepare_cosmetics(page, &initial_host, url);
     }
 }
 
@@ -230,6 +247,10 @@ fn resize(page: u64, viewport: Viewport) {
 }
 
 fn call(page: u64, request: u64, method: &str, params: &str) {
+    if method.starts_with("Romacs.adblock.") {
+        adblock_cef::handle_rpc(page, request, method, params);
+        return;
+    }
     let fail = |result: String| state::with(|helper| helper.push(&Push::Reply { request, ok: false, result }));
     let Some(host) = host(page) else {
         fail(format!("no page {page}"));
