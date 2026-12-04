@@ -35,6 +35,7 @@ const GROWTH: usize = 8;
 /// The parsers a view tree is lent to while a window fontifies: their
 /// cores, which Lisp cannot move, as a collection moves their Values.
 pub(crate) struct View {
+    // CELL(Plain)
     cores: Vec<Rc<RefCell<Core>>>,
 }
 
@@ -109,30 +110,12 @@ fn cut(tree: &mut native::Tree, window: (u32, u32)) -> (bool, bool) {
 
 /// The bytes FROM..TO of TEXT.
 fn read(text: &FrozenText, from: usize, to: usize) -> Vec<u8> {
-    use super::Chunks;
-    let mut bytes = Vec::with_capacity(to - from);
-    while from + bytes.len() < to {
-        let chunk = text.chunk_from(from + bytes.len());
-        if chunk.is_empty() { break; }
-        bytes.extend_from_slice(&chunk[..chunk.len().min(to - from - bytes.len())]);
-    }
-    bytes
+    text.store_text().internal(from..to)
 }
 
 /// The end of the line at AT, past its newline, LIMIT at most.
 fn line_end(text: &FrozenText, at: usize, limit: usize) -> usize {
-    use super::Chunks;
-    let mut at = at;
-    while at < limit {
-        let chunk = text.chunk_from(at);
-        if chunk.is_empty() { break; }
-        let chunk = &chunk[..chunk.len().min(limit - at)];
-        if let Some(i) = chunk.iter().position(|&b| b == b'\n') {
-            return at + i + 1;
-        }
-        at += chunk.len();
-    }
-    limit
+    text.store_text().newline_after(at, limit).map_or(limit, |i| i + 1)
 }
 
 impl Vm {
@@ -199,9 +182,8 @@ impl Vm {
             return Ok(());
         }
         let Some(key) = key else { return Ok(()) };
-        let whole = crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(text.len_bytes());
-        if text.properties.first_unlike(whole.clone(), key, None).is_some() {
-            text.properties.remove(whole, key);
+        let len = text.len_bytes();
+        if text.prop_remove(0..len, &[crate::store_val::store_key(key)]) {
             text.state.record_change(false);
             text.state.modification.keep_unmodified();
             self.display_state.version += 1;

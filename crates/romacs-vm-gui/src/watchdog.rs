@@ -6,19 +6,28 @@
 //! request, startup itself) is one span of work.  A span past the
 //! threshold (`ROMACS_STALL_MS`, one second) is a stall: [`waiting`] keeps
 //! its start and end, so none is missed however short its excess.  A thread
-//! of its own looks ten times a second: while a stall lasts it asks the
-//! evaluator for its call stack once a second, through the debugger's
-//! inspection (`romacs_vm::host::inspect_*`: answered at the next safe
-//! point, native loops included, read with no Lisp run); once it ended, its
+//! of its own looks ten times a second: while a stall lasts it takes a
+//! sample four times a second. It reads the evaluator's `/proc` scheduler
+//! state (`romacs_vm::host::stall_sample_state`) and the static active-native
+//! atomic (`romacs_vm::stall_sample::current_native`) directly with no signal,
+//! so a non-polling native stretch or GC is blamed immediately without waiting
+//! for a poll; when running Lisp it asks cooperative inspection
+//! (`romacs_vm::host::inspect_*`) for a full backtrace without blocking later
+//! samples; once the stall ends, its
 //! record is one JSON line, on stderr at once (a server's journal) and kept
 //! for the usage log, which takes it with its counts (`romacs--take-stalls`).
 //! A stall still going is kept as an `ongoing` record the usage log takes
 //! too (so a session that ends inside one still says it), and is said on
 //! stderr at [`ONGOING`], so a wedged session leaves a trace.
 //!
-//!   {"kind":"stall","ms":MS,"cpu_ms":CPU,"run_delay_ms":D,"gc_ms":GC,
-//!    "t":T,"met_ms":WAIT,"met":"key"|"command",
-//!    "instructions":N,"during":"startup"|"session","buffer":B,"samples":[[FUNCTION...],...]}
+//! ```text
+//! {"kind":"stall","ms":MS,"cpu_ms":CPU,"run_delay_ms":D,"gc_ms":GC,
+//!  "t":T,"met_ms":WAIT,"met":"key"|"command",
+//!  "instructions":N,"blocked_calls":BN,"blocked_ms":BMS,"major_faults":F,
+//!  "blocked_by":[[API,CLASS,CALLS,MS],...],"host_calls":[[API,CLASS,MS]|null,...],
+//!  "during":"startup"|"session","buffer":B,"samples":[[FUNCTION...],...],
+//!  "sample_info":[{"at_ms":AT,"in":IN,"cpu_ms":C,"state":S,"wchan":W},...]}
+//! ```
 //!
 //! MS is how long the span ran; CPU the evaluator thread's CPU time in it;
 //! D the time it was ready to run and kept from the processors (this
@@ -43,17 +52,42 @@
 //! wheel events, keys without an ingress (including IME commits and busy
 //! C-g), redisplay without a key, and input discarded during startup do
 //! not count.
-//! Each sample is the stack's functions, innermost first, a second apart
-//! from the first second.
+//! Each sample is the stack's functions, innermost first, a quarter second
+//! apart from the first second. Its info, at the same index: AT ms into the
+//! span; IN `native` (the active primitive or `<gc>` read directly from
+//! `ACTIVE_NATIVE`), `lisp` (cooperative inspection answered while running
+//! Lisp), `waiting` (blocked in a call, with S its scheduler state and W its
+//! kernel `wchan`), or `polled` (cooperative inspection fallback); C the
+//! evaluator's CPU ms since the sample before.
+//! BN and BMS are the blocking host calls the evaluator made in the span
+//! and the milliseconds they took (`romacs_vm::host::blocking`: the
+//! process waits, file reads and name lookups host.rs names `block`); F
+//! the pages it waited for the disk to bring in (`majflt`).  `blocked_by`
+//! splits BN and BMS by API and class (given when any call ended), its
+//! milliseconds to the microsecond.  An `ongoing` record has none of these.
+//! At each sample, the watchdog notes the blocking call in progress, if any:
+//! its API, its class and how long it had run (`host_calls`, given when one
+//! was).
+//!
+//! Each take of the records (`romacs--take-stalls`, on the evaluator's
+//! thread) ends with what the evaluator's meters counted since the last
+//! take (since the watchdog started, the first time):
+//!
+//!   {"kind":"main","t":T,"ms":MS,"busy_ms":BUSY,"cpu_ms":CPU,"gc_ms":GC,
+//!    "run_delay_ms":D,"instructions":N,"blocked_calls":BN,"blocked_ms":BMS,
+//!    "major_faults":F,"blocked_by":[[API,CLASS,CALLS,MS],...]}
+//!
+//! MS is the time since that take, BUSY the part of it the evaluator spent
+//! in spans of work (any length), the rest as in a stall's record.
 use romacs_display_protocol::frame_time::EventTime;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-/// How often a stall's stack is asked for.
-const SAMPLE: Duration = Duration::from_secs(1);
+/// How often a stall's stack is sampled.
+const SAMPLE: Duration = Duration::from_millis(250);
 /// The samples a stall keeps.
-const SAMPLES: usize = 8;
+const SAMPLES: usize = 32;
 /// The functions a sample keeps, innermost first.
 const FRAMES: usize = 24;
 /// A stall this long is said on stderr while it goes on.
@@ -70,6 +104,14 @@ static CPU_SINCE: AtomicU64 = AtomicU64::new(0);
 static GC_SINCE: AtomicU64 = AtomicU64::new(0);
 static RUN_DELAY_SINCE: AtomicU64 = AtomicU64::new(NO_COUNT);
 static INSTRUCTIONS_SINCE: AtomicU64 = AtomicU64::new(NO_COUNT);
+static BLOCKED_CALLS_SINCE: AtomicU64 = AtomicU64::new(0);
+static BLOCKED_SINCE: AtomicU64 = AtomicU64::new(0);
+static MAJOR_FAULTS_SINCE: AtomicU64 = AtomicU64::new(NO_COUNT);
+/// The nanoseconds the spans of work that ended took, together.
+static BUSY: AtomicU64 = AtomicU64::new(0);
+/// The meters, the busy time and the tick at the last take of the
+/// records (`totals`).
+static TAKEN: Mutex<Option<(Meters, u64, u64)>> = Mutex::new(None);
 /// An instruction count the kernel did not give.
 const NO_COUNT: u64 = u64::MAX;
 /// The threshold in nanoseconds, once the watchdog runs.
@@ -93,6 +135,8 @@ struct Ended {
     end: u64,
     time: f64,
     spent: Meters,
+    /// Its blocking calls by API and class.
+    blocked_by: Vec<romacs_vm::host::Tally>,
     first_key: u64,
     watched: Option<Stall>,
 }
@@ -124,16 +168,49 @@ struct Meters {
     gc: u64,
     run_delay: Option<u64>,
     instructions: Option<u64>,
+    /// The evaluator's blocking host calls and their nanoseconds.
+    blocked_calls: u64,
+    blocked: u64,
+    major_faults: Option<u64>,
 }
 
 impl Meters {
     fn now() -> Self {
+        let (blocked_calls, blocked) = romacs_vm::host::blocked();
         Self {
             cpu: u64::try_from(romacs_vm::host::thread_cpu_time().as_nanos()).unwrap_or(u64::MAX),
             gc: u64::try_from(romacs_vm::host::collection_time().as_nanos()).unwrap_or(u64::MAX),
             run_delay: romacs_vm::host::thread_run_delay().and_then(|d| u64::try_from(d.as_nanos()).ok()),
             instructions: romacs_vm::host::instruction_count(),
+            blocked_calls,
+            blocked: u64::try_from(blocked.as_nanos()).unwrap_or(u64::MAX),
+            major_faults: romacs_vm::host::thread_major_faults(),
         }
+    }
+
+    /// The meters at the span's start, as [`working`] kept them.
+    fn at_start() -> Self {
+        let counted = |n: u64| Some(n).filter(|&n| n != NO_COUNT);
+        Self {
+            cpu: CPU_SINCE.load(Ordering::Relaxed),
+            gc: GC_SINCE.load(Ordering::Relaxed),
+            run_delay: counted(RUN_DELAY_SINCE.load(Ordering::Relaxed)),
+            instructions: counted(INSTRUCTIONS_SINCE.load(Ordering::Relaxed)),
+            blocked_calls: BLOCKED_CALLS_SINCE.load(Ordering::Relaxed),
+            blocked: BLOCKED_SINCE.load(Ordering::Relaxed),
+            major_faults: counted(MAJOR_FAULTS_SINCE.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// Keep these as the span's start.
+    fn keep_as_start(self) {
+        CPU_SINCE.store(self.cpu, Ordering::Relaxed);
+        GC_SINCE.store(self.gc, Ordering::Relaxed);
+        RUN_DELAY_SINCE.store(self.run_delay.unwrap_or(NO_COUNT), Ordering::Relaxed);
+        INSTRUCTIONS_SINCE.store(self.instructions.unwrap_or(NO_COUNT), Ordering::Relaxed);
+        BLOCKED_CALLS_SINCE.store(self.blocked_calls, Ordering::Relaxed);
+        BLOCKED_SINCE.store(self.blocked, Ordering::Relaxed);
+        MAJOR_FAULTS_SINCE.store(self.major_faults.unwrap_or(NO_COUNT), Ordering::Relaxed);
     }
 
     /// What was counted from START to self.
@@ -143,7 +220,21 @@ impl Meters {
             gc: self.gc.saturating_sub(start.gc),
             run_delay: self.run_delay.zip(start.run_delay).map(|(end, start)| end.saturating_sub(start)),
             instructions: self.instructions.zip(start.instructions).map(|(end, start)| end.saturating_sub(start)),
+            blocked_calls: self.blocked_calls.saturating_sub(start.blocked_calls),
+            blocked: self.blocked.saturating_sub(start.blocked),
+            major_faults: self.major_faults.zip(start.major_faults).map(|(end, start)| end.saturating_sub(start)),
         }
+    }
+
+    /// The figures a record gives of what these meters counted.
+    fn put(self, line: &mut serde_json::Value) {
+        line["cpu_ms"] = (self.cpu / 1_000_000).into();
+        if let Some(delay) = self.run_delay { line["run_delay_ms"] = (delay / 1_000_000).into(); }
+        line["gc_ms"] = (self.gc / 1_000_000).into();
+        if let Some(n) = self.instructions { line["instructions"] = n.into(); }
+        line["blocked_calls"] = self.blocked_calls.into();
+        line["blocked_ms"] = (self.blocked / 1_000_000).into();
+        if let Some(n) = self.major_faults { line["major_faults"] = n.into(); }
     }
 }
 /// The stall being watched, and startup's span's start: the watchdog's
@@ -177,15 +268,16 @@ pub fn key_taken(ingress: EventTime) {
 }
 
 /// The evaluator left its wait: its span of work begins.  Its meters are
-/// read now, on its thread, and again only if the span turns out a stall.
+/// read now, on its thread, and again only if the span turns out a stall;
+/// with no watchdog (no threshold), never.
 pub fn working() {
-    let start = Meters::now();
-    CPU_SINCE.store(start.cpu, Ordering::Relaxed);
-    GC_SINCE.store(start.gc, Ordering::Relaxed);
-    RUN_DELAY_SINCE.store(start.run_delay.unwrap_or(NO_COUNT), Ordering::Relaxed);
-    INSTRUCTIONS_SINCE.store(start.instructions.unwrap_or(NO_COUNT), Ordering::Relaxed);
+    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return; }
+    Meters::now().keep_as_start();
+    drop(romacs_vm::host::take_blocked_by(romacs_vm::host::Since::Span));
     FIRST_KEY.store(0, Ordering::Relaxed);
-    SINCE.store(now(), Ordering::Relaxed);
+    let stamp = now();
+    romacs_vm::host::set_span(stamp);
+    SINCE.store(stamp, Ordering::Relaxed);
 }
 
 /// The evaluator's loop takes input between its passes without waiting
@@ -200,30 +292,62 @@ pub fn input_taken() {
 /// The evaluator waits for input: its span of work ended, a stall kept when
 /// it ran past the threshold.
 pub fn waiting() {
+    romacs_vm::host::set_span(0);
     let since = SINCE.swap(0, Ordering::Relaxed);
     if since == 0 { return; }
     let end = now();
+    BUSY.fetch_add(end - since, Ordering::Relaxed);
     if end - since >= THRESHOLD.load(Ordering::Relaxed) {
-        let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(
-            |error| -error.duration().as_secs_f64(), |elapsed| elapsed.as_secs_f64());
-        let start = Meters {
-            cpu: CPU_SINCE.load(Ordering::Relaxed),
-            gc: GC_SINCE.load(Ordering::Relaxed),
-            run_delay: Some(RUN_DELAY_SINCE.load(Ordering::Relaxed)).filter(|&n| n != NO_COUNT),
-            instructions: Some(INSTRUCTIONS_SINCE.load(Ordering::Relaxed)).filter(|&n| n != NO_COUNT),
-        };
-        let spent = Meters::now().since(start);
+        let time = epoch_seconds();
+        let spent = Meters::now().since(Meters::at_start());
         let first_key = FIRST_KEY.load(Ordering::Relaxed);
         let mut ended = ENDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        ended.push_back(Ended { since, end, time, spent, first_key, watched: None });
+        let blocked_by = romacs_vm::host::take_blocked_by(romacs_vm::host::Since::Span);
+        ended.push_back(Ended { since, end, time, spent, blocked_by, first_key, watched: None });
         HELD.store(true, Ordering::Relaxed);
     }
 }
 
+/// Seconds since the epoch now, as `float-time` reads them.
+fn epoch_seconds() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or_else(|error| -error.duration().as_secs_f64(), |elapsed| elapsed.as_secs_f64())
+}
+
+/// The `main` record of what the evaluator's meters counted since the last
+/// take, made on its thread at a take (`romacs_vm::host::take_stalls`).
+fn totals() -> String {
+    let (meters, at) = (Meters::now(), now());
+    let since = SINCE.load(Ordering::Relaxed);
+    let busy = BUSY.load(Ordering::Relaxed) + if since == 0 { 0 } else { at.saturating_sub(since) };
+    let mut taken = TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (start, busy_then, then) = taken.replace((meters, busy, at)).unwrap_or((meters, busy, at));
+    let mut line = serde_json::json!({
+        "kind": "main", "t": epoch_seconds(), "ms": at.saturating_sub(then) / 1_000_000,
+        "busy_ms": busy.saturating_sub(busy_then) / 1_000_000,
+    });
+    meters.since(start).put(&mut line);
+    put_blocked_by(&romacs_vm::host::take_blocked_by(romacs_vm::host::Since::Take), &mut line);
+    line.to_string()
+}
+
+/// TALLIES, the blocking calls by API and class, put in a record LINE as
+/// `blocked_by`: [API, CLASS, CALLS, MS] each, none when there were none.
+fn put_blocked_by(tallies: &[romacs_vm::host::Tally], line: &mut serde_json::Value) {
+    if tallies.is_empty() { return; }
+    line["blocked_by"] = tallies.iter().map(|t| {
+        let ms = (Duration::from_nanos(t.nanos).as_secs_f64() * 1e6).round() / 1e3;
+        serde_json::json!([t.api, t.class, t.calls, ms])
+    }).collect();
+}
+
 /// The span past which work is a stall: `ROMACS_STALL_MS` milliseconds, by
-/// default one second.
-pub fn threshold() -> Duration {
-    Duration::from_millis(std::env::var("ROMACS_STALL_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(1000))
+/// default one second; none with `off`, which leaves the main VM unwatched
+/// and unmetered (the scoreboard's A/B of the watchdog's own cost).
+pub fn threshold() -> Option<Duration> {
+    match std::env::var("ROMACS_STALL_MS").ok().as_deref() {
+        Some("off") => None,
+        ms => Some(Duration::from_millis(ms.and_then(|ms| ms.parse().ok()).unwrap_or(1000))),
+    }
 }
 
 /// A stall as it is watched: its span's start, the stacks taken so far and
@@ -233,23 +357,76 @@ pub fn threshold() -> Duration {
 struct Stall {
     since: u64,
     samples: Vec<Vec<String>>,
+    /// Per sample, parallel to `samples`: offset in span, where the evaluator
+    /// was (`lisp`, `native`, `waiting`, `polled`), and CPU ms since previous.
+    sample_info: Vec<serde_json::Value>,
+    /// `"in"` label for an in-flight cooperative inspection (`"lisp"` or `"polled"`).
+    asked_in: Option<&'static str>,
+    /// Evaluator CPU time at the last committed sample.
+    cpu_last: Option<Duration>,
     buffer: Option<String>,
     asked: Option<u64>,
     last: Option<Instant>,
     said_ongoing: bool,
+    /// Each second, the blocking host call in progress: its API, its
+    /// class and the milliseconds it had run.
+    calls: Vec<Option<(&'static str, &'static str, u128)>>,
 }
 
 impl Stall {
-    /// Take the answer to the inspection asked, if it came.
+    /// Commit one sample, advancing the CPU baseline only on commit.
+    fn commit(&mut self, frames: Vec<String>, mut info: serde_json::Value, cpu: Option<Duration>) {
+        if self.samples.len() >= SAMPLES { return; }
+        if let (Some(now), Some(last)) = (cpu, self.cpu_last) {
+            info["cpu_ms"] = u64::try_from(now.saturating_sub(last).as_millis()).unwrap_or(u64::MAX).into();
+        }
+        self.cpu_last = cpu.or(self.cpu_last);
+        self.samples.push(frames);
+        self.sample_info.push(info);
+    }
+
+    /// Take the answer to the inspection asked, if it came and was captured
+    /// inside this stall's own span.
     fn collect(&mut self) {
-        if let Some(generation) = self.asked
-            && let Some(answer) = romacs_vm::host::inspect_answer_since(generation)
-            && let Ok(answer) = serde_json::from_str::<serde_json::Value>(&answer)
-        {
-            let (frames, buffer) = stack(&answer);
-            self.samples.push(frames);
-            self.buffer = self.buffer.take().or(buffer);
+        let Some(generation) = self.asked else { return; };
+        let Some(answer) = romacs_vm::host::inspect_answer_since(generation) else { return; };
+        self.asked = None;
+        let label = self.asked_in.take().unwrap_or("polled");
+        if answer.span != self.since { return; }
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&answer.json) else { return; };
+        let (frames, buffer) = stack(&parsed);
+        let at_ms = EPOCH.get().map_or(0, |epoch| tick(answer.at, *epoch).saturating_sub(self.since) / 1_000_000);
+        self.commit(frames, serde_json::json!({"at_ms": at_ms, "in": label}), answer.cpu);
+        self.buffer = self.buffer.take().or(buffer);
+    }
+
+    /// Take a sample RAN ns into the span using `/proc` state, the static
+    /// `ACTIVE_NATIVE` atomic, and cooperative inspection for Lisp loops.
+    fn sample(&mut self, ran: u64) {
+        let since = self.since;
+        let cpu = romacs_vm::host::stall_sample_cpu();
+        let state = romacs_vm::host::stall_sample_state();
+        let native = romacs_vm::stall_sample::current_native();
+        if SINCE.load(Ordering::Relaxed) != since { return; }
+        let watched = state.is_some();
+        if let Some((ch, wchan)) = state && ch != 'R' {
+            let mut info = serde_json::json!({"at_ms": ran / 1_000_000, "in": "waiting", "state": ch.to_string()});
+            if !wchan.is_empty() { info["wchan"] = wchan.into(); }
+            self.commit(native.map_or_else(Vec::new, |name| vec![name.to_owned()]), info, cpu);
             self.asked = None;
+            self.asked_in = None;
+            return;
+        }
+        if let Some(name) = native {
+            let info = serde_json::json!({"at_ms": ran / 1_000_000, "in": "native"});
+            self.commit(vec![name.to_owned()], info, cpu);
+            self.asked = None;
+            self.asked_in = None;
+            return;
+        }
+        if self.asked.is_none() {
+            self.asked = Some(romacs_vm::host::inspect_raise());
+            self.asked_in = Some(if watched { "lisp" } else { "polled" });
         }
     }
 }
@@ -274,19 +451,21 @@ fn stack(snapshot: &serde_json::Value) -> (Vec<String>, Option<String>) {
 fn record(stall: &Stall, ns: u64, startup: bool, ended: Option<&Ended>) -> String {
     let mut line = serde_json::json!({
         "kind": "stall", "ms": Duration::from_nanos(ns).as_millis(), "during": if startup { "startup" } else { "session" },
-        "buffer": stall.buffer, "samples": stall.samples,
+        "buffer": stall.buffer, "samples": stall.samples, "sample_info": stall.sample_info,
     });
+    if stall.calls.iter().any(Option::is_some) {
+        line["host_calls"] = stall.calls.iter().map(|call| call.map_or(serde_json::Value::Null, |(api, class, ms)| {
+            serde_json::json!([api, class, ms])
+        })).collect();
+    }
     match ended {
         Some(ended) => {
-            let spent = ended.spent;
             let (ms, kind) = met(ended.since, ended.end, ended.first_key);
             line["t"] = ended.time.into();
             line["met_ms"] = ms.into();
             if let Some(kind) = kind { line["met"] = kind.into(); }
-            line["cpu_ms"] = (spent.cpu / 1_000_000).into();
-            if let Some(delay) = spent.run_delay { line["run_delay_ms"] = (delay / 1_000_000).into(); }
-            line["gc_ms"] = (spent.gc / 1_000_000).into();
-            if let Some(n) = spent.instructions { line["instructions"] = n.into(); }
+            ended.spent.put(&mut line);
+            put_blocked_by(&ended.blocked_by, &mut line);
         }
         None => line["ongoing"] = serde_json::Value::Bool(true),
     }
@@ -331,9 +510,14 @@ fn look(stall: &mut Option<Stall>, startup: u64, flush: bool) {
     };
     if stall.as_ref().is_some_and(|s| s.since != since) { stall.take(); }
     let watched = stall.get_or_insert_with(|| Stall { since, ..Stall::default() });
-    if watched.asked.is_none() && watched.samples.len() < SAMPLES && watched.last.is_none_or(|last| last.elapsed() >= SAMPLE) {
-        watched.asked = Some(romacs_vm::host::inspect_raise());
+    if watched.last.is_none_or(|last| last.elapsed() >= SAMPLE) {
         watched.last = Some(Instant::now());
+        if watched.calls.len() < SAMPLES {
+            watched.calls.push(own_call(romacs_vm::host::blocking_now(), watched.since));
+        }
+        if watched.samples.len() < SAMPLES {
+            watched.sample(ran);
+        }
     }
     let line = record(watched, ran, since == startup, None);
     if Duration::from_nanos(ran) >= ONGOING && !watched.said_ongoing {
@@ -341,6 +525,13 @@ fn look(stall: &mut Option<Stall>, startup: u64, flush: bool) {
         crate::stderr::line(&format!("romacs-stall: {line}"));
     }
     romacs_vm::host::note_ongoing_stall(Some(line));
+}
+
+/// CALL, the evaluator's blocking call in progress, as a sample of the
+/// stall of span SPAN: its API, class and milliseconds so far, when it
+/// began in that span.  A call of the next span is not this stall's.
+fn own_call(call: Option<romacs_vm::host::Blocking>, span: u64) -> Option<(&'static str, &'static str, u128)> {
+    call.filter(|call| call.span == span).map(|call| (call.api, call.class, call.since.elapsed().as_millis()))
 }
 
 /// One look from whichever thread, forcing the hold only when FLUSH.
@@ -354,6 +545,7 @@ fn look_now() { look_held(true); }
 
 /// Flush any held stalls as the GUI host exits, even with usage logging off.
 pub fn flush() {
+    romacs_vm::host::stall_sample_unwatch();
     // A periodic look can already have taken a ready record without writing
     // it yet. Wait for that look as well as for any records still held.
     if THRESHOLD.load(Ordering::Relaxed) != u64::MAX { look_now(); }
@@ -364,16 +556,23 @@ pub fn flush() {
 /// Stalls past THRESHOLD are recorded. INPUT_EPOCH precedes native input.
 pub fn start(threshold: Duration, input_epoch: Instant) {
     let _ = EPOCH.set(input_epoch);
-    THRESHOLD.store(u64::try_from(threshold.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
-    romacs_vm::host::inspect_watch();
-    working();
-    WATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = SINCE.load(Ordering::Relaxed);
-    romacs_vm::host::on_stall_take(look_now);
+    // Its thread first: with none, nothing is watched or metered.  Its
+    // first look comes after LOOK, the watching below begun.
     let started = std::thread::Builder::new().name("romacs-watchdog".into()).spawn(|| loop {
         std::thread::sleep(LOOK);
         look_held(false);
     });
-    if let Err(error) = started { crate::stderr::line(&format!("romacs: stall watchdog: {error}")); }
+    if let Err(error) = started {
+        crate::stderr::line(&format!("romacs: stall watchdog: {error}"));
+        return;
+    }
+    THRESHOLD.store(u64::try_from(threshold.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    romacs_vm::host::inspect_watch();
+    if let Err(error) = romacs_vm::host::stall_sample_watch() { crate::stderr::line(&format!("romacs: stall sampler: {error}")); }
+    working();
+    WATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = SINCE.load(Ordering::Relaxed);
+    *TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Meters::now(), 0, now()));
+    romacs_vm::host::on_stall_take(look_now, totals);
 }
 
 #[cfg(test)]
@@ -387,7 +586,21 @@ mod tests {
     use super::*;
 
     fn ended_at(since: u64, end: u64, first_key: u64) -> Ended {
-        Ended { since, end, first_key, time: 1_800_000_000.25, spent: Meters::default(), watched: None }
+        Ended { since, end, first_key, time: 1_800_000_000.25, spent: Meters::default(), blocked_by: Vec::new(), watched: None }
+    }
+
+    /// Sol's interleaving: the sampler has picked span A's stall; A ends,
+    /// B begins and waits in a metered poll; the sample is taken then.  A
+    /// never names B's poll, and names a call of its own.
+    #[test]
+    fn a_stall_names_only_a_call_its_own_span_began() {
+        let (a, b) = (1_000, 2_000);
+        let call = |span| Some(romacs_vm::host::Blocking { api: "poll", class: "block", since: Instant::now(), span });
+        let mut stall = Stall { since: a, ..Stall::default() };
+        stall.calls.push(own_call(call(b), stall.since));
+        assert_eq!(stall.calls, [None], "the next span's call is not A's");
+        assert_eq!(own_call(call(a), a).map(|(api, class, _)| (api, class)), Some(("poll", "block")));
+        assert_eq!(own_call(call(0), a), None, "a call begun between spans is no span's");
     }
 
     #[test]
@@ -434,8 +647,10 @@ mod tests {
     #[test]
     fn a_record_says_how_long_and_where() {
         let stall = Stall { samples: vec![vec!["notmuch-hello".into()]], buffer: Some("*notmuch-hello*".into()), ..Stall::default() };
-        let spent = Meters { cpu: 1_204_000_000, gc: 300_000_000, run_delay: Some(3_700_000_000), instructions: Some(9_000_000_000) };
-        let ended = Ended { spent, ..ended_at(60_000_000, 5_219_000_000, 50_000_000) };
+        let spent = Meters { cpu: 1_204_000_000, gc: 300_000_000, run_delay: Some(3_700_000_000), instructions: Some(9_000_000_000),
+                             blocked_calls: 3, blocked: 4_100_000_000, major_faults: Some(12) };
+        let waits = romacs_vm::host::Tally { api: "waitpid", class: "block", calls: 2, nanos: 4_000_123_456 };
+        let ended = Ended { spent, blocked_by: vec![waits], ..ended_at(60_000_000, 5_219_000_000, 50_000_000) };
         let line: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, Some(&ended))).unwrap();
         assert_eq!(line["kind"], "stall");
         assert_eq!(line["ms"], 5159);
@@ -443,6 +658,9 @@ mod tests {
         assert_eq!(line["gc_ms"], 300);
         assert_eq!(line["run_delay_ms"], 3700);
         assert_eq!(line["instructions"], 9_000_000_000_u64);
+        assert_eq!((line["blocked_calls"].as_u64(), line["blocked_ms"].as_u64(), line["major_faults"].as_u64()), (Some(3), Some(4100), Some(12)));
+        assert!(line.get("host_calls").is_none(), "no call seen, none said");
+        assert_eq!(line["blocked_by"], serde_json::json!([["waitpid", "block", 2, 4000.123]]));
         assert_eq!(line["during"], "session");
         assert_eq!(line["met"], "command");
         assert_eq!(line["met_ms"], 5169);
@@ -450,14 +668,18 @@ mod tests {
         assert!(line.get("ongoing").is_none());
         let going: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, None)).unwrap();
         assert_eq!(going["ongoing"], true);
-        for meter in ["cpu_ms", "run_delay_ms", "gc_ms", "instructions", "t", "met_ms", "met"] {
+        for meter in ["cpu_ms", "run_delay_ms", "gc_ms", "instructions", "blocked_calls", "blocked_ms", "major_faults", "t", "met_ms", "met"] {
             assert!(going.get(meter).is_none(), "the watchdog's thread cannot read the evaluator's meters: {meter}");
         }
-        let uncounted = Ended { spent: Meters { instructions: None, run_delay: None, ..spent }, ..ended };
+        let waited = Stall { calls: vec![None, Some(("waitpid", "block", 1800))], ..Stall::default() };
+        let line: serde_json::Value = serde_json::from_str(&record(&waited, 5_159_000_000, false, Some(&ended))).unwrap();
+        assert_eq!(line["host_calls"], serde_json::json!([null, ["waitpid", "block", 1800]]));
+        let uncounted = Ended { spent: Meters { instructions: None, run_delay: None, major_faults: None, ..spent }, ..ended };
         let line: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, Some(&uncounted))).unwrap();
         assert_eq!(line["cpu_ms"], 1204);
         assert!(line.get("instructions").is_none(), "no counter, no count");
         assert!(line.get("run_delay_ms").is_none(), "no statistics, no delay");
+        assert!(line.get("major_faults").is_none(), "no stat file, no faults");
     }
 
     /// A span's run delay is what it grew by; unread at either end, none.
@@ -578,7 +800,7 @@ mod tests {
     fn the_last_take_records_a_stall_that_ended_since_the_last_look() {
         let _guard = lock_tests();
         THRESHOLD.store(1_000_000, Ordering::Relaxed);
-        romacs_vm::host::on_stall_take(look_now);
+        romacs_vm::host::on_stall_take(look_now, totals);
         working();
         std::thread::sleep(Duration::from_millis(2));
         look_now();
@@ -589,5 +811,46 @@ mod tests {
         assert!(!lines[0].contains("ongoing"), "{}", lines[0]);
         assert!(romacs_vm::host::take_stalls(true).0.is_empty(), "the last take cannot repeat it");
         THRESHOLD.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// A late cooperative inspection answered after the stall ended (or in a
+    /// later span) is dropped and never blames another command.
+    #[test]
+    fn a_late_cooperative_answer_for_another_span_is_dropped() {
+        let _guard = lock_tests();
+        let g1 = romacs_vm::host::inspect_raise();
+        let mut stall = Stall { since: 1_000, asked: Some(g1), asked_in: Some("lisp"), ..Stall::default() };
+        romacs_vm::host::set_span(2_000);
+        romacs_vm::host::inspect_publish(g1, r#"{"frames":[{"fn":"next-cmd"}]}"#.into());
+        stall.collect();
+        assert!(stall.samples.is_empty(), "reply from span 2000 must not blame span 1000");
+        assert!(stall.asked.is_none());
+
+        let g2 = romacs_vm::host::inspect_raise();
+        stall.asked = Some(g2);
+        stall.asked_in = Some("lisp");
+        romacs_vm::host::set_span(1_000);
+        romacs_vm::host::inspect_publish(g2, r#"{"frames":[{"fn":"own-cmd"}]}"#.into());
+        stall.collect();
+        romacs_vm::host::set_span(0);
+        assert_eq!(stall.samples, vec![vec!["own-cmd".to_owned()]]);
+        assert_eq!(stall.sample_info[0]["in"], "lisp");
+    }
+
+    /// Raising an unanswered cooperative inspection leaves `cpu_last` intact;
+    /// only committing a sample advances the CPU baseline.
+    #[test]
+    fn cpu_last_advances_only_when_a_sample_is_committed() {
+        let _guard = lock_tests();
+        let base = Duration::from_millis(100);
+        let mut stall = Stall { since: 1_000, cpu_last: Some(base), ..Stall::default() };
+        SINCE.store(1_000, Ordering::Relaxed);
+        stall.sample(500_000_000);
+        SINCE.store(0, Ordering::Relaxed);
+        assert!(stall.samples.is_empty());
+        assert_eq!(stall.cpu_last, Some(base), "uncommitted tick must not advance cpu_last");
+        stall.commit(vec!["fn".into()], serde_json::json!({"at_ms": 500, "in": "lisp"}), Some(Duration::from_millis(350)));
+        assert_eq!(stall.cpu_last, Some(Duration::from_millis(350)));
+        assert_eq!(stall.sample_info[0]["cpu_ms"], 250);
     }
 }

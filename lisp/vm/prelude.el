@@ -281,6 +281,15 @@ as safe_call makes it."
         (funcall pre-redisplay-function windows)
       (error (message "Error during redisplay: %S" err)))))
 
+(defun romacs--redisplay-scroll-functions (window)
+  "Call `run-window-scroll-functions' on WINDOW with `inhibit-redisplay'
+and `inhibit-quit' bound to t, messaging any error instead of signaling."
+  (let ((inhibit-redisplay t)
+        (inhibit-quit t))
+    (condition-case err
+        (run-window-scroll-functions window)
+      (error (message "Error during redisplay: %S" err)))))
+
 (defun romacs--native-region (_start _end _window overlay)
   "`redisplay-highlight-region-function' while Romacs draws the region itself.
 Its answer, the symbol `romacs-native-region', which
@@ -927,15 +936,15 @@ Wayland lets no client do it, so nothing moves, as pgtk's."
 ;;;; The window title
 
 (defun romacs--title-format-static-p (format)
-  "Whether the mode-line FORMAT reads only `%b', `%%', the symbols of GNU's
-default, and fixed text: its expansion moves only with what
-`Vm::frame_title_key' covers."
+  "Whether the mode-line FORMAT reads only `%b', `%%', `multiple-frames',
+and fixed text: its expansion moves only with what `Vm::frame_title_key'
+covers."
   (cond ((stringp format) (not (string-match-p "%[^b%]" format)))
         ((consp format) (and (not (keywordp (car format)))
                              (romacs--title-format-static-p (car format))
                              (romacs--title-format-static-p (cdr format))))
         ((integerp format) t)
-        (t (memq format '(nil t multiple-frames system-name)))))
+        (t (memq format '(nil t multiple-frames)))))
 
 ;;;; Word motion through `find-word-boundary-function-table'
 

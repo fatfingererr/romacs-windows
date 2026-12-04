@@ -238,7 +238,8 @@ fn move_chars(vm: &mut Vm, n: i64) -> Option<Value> {
 fn move_multibyte(t: &mut AnnotatedBuffer, n: i64) -> Option<Value> {
     let accessible = t.accessible();
     // A short move steps from point's byte, as GNU's does, converting nothing.
-    if let Some(at) = t.step_chars(t.point, n) {
+    let point = t.point;
+    if let Some(at) = t.step_chars_mut(point, n) {
         if at < accessible.start || at > accessible.end {
             return None;
         }

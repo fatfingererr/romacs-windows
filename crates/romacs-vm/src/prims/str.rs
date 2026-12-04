@@ -34,20 +34,82 @@ fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> crate:
     bytes
 }
 
-fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
-    let string = cx.string_view(value)?;
-    if string.is_multibyte() { return Ok(value); }
-    // A part of about 16 KB at a time, polled between (inside its caller's
-    // own scope): the string is made after.
-    let bytes = cx.quittable(|cx| {
-        let mut bytes = Vec::with_capacity(string.bytes.len());
-        for part in string.view().char_parts(1 << 14) {
-            bytes.extend_from_slice(&encode_chars(part.map(|c| if c >= 128 { c + BYTE8_OFFSET } else { c }), true));
-            cx.native_poll()?;
+fn append_widened(out: &mut Vec<u8>, src: &[u8]) {
+    let extra = src.iter().filter(|&&b| b >= 128).count();
+    out.reserve(src.len() + extra);
+    for &b in src {
+        if b < 128 {
+            out.push(b);
+        } else {
+            out.push(0xc0 | ((b >> 6) & 1));
+            out.push(0x80 | (b & 0x3f));
         }
-        Ok(bytes)
+    }
+}
+
+fn widen_bytes(src: &[u8]) -> (crate::data::StrBytes, bool) {
+    if src.is_ascii() {
+        return (crate::data::StrBytes::from_slice(src), true);
+    }
+    let extra = src.iter().filter(|&&b| b >= 128).count();
+    let total = src.len() + extra;
+    if total <= crate::data::INLINE_BYTES {
+        let mut buf = [0u8; crate::data::INLINE_BYTES];
+        let mut n = 0;
+        for &b in src {
+            if b < 128 {
+                buf[n] = b;
+                n += 1;
+            } else {
+                buf[n] = 0xc0 | ((b >> 6) & 1);
+                buf[n + 1] = 0x80 | (b & 0x3f);
+                n += 2;
+            }
+        }
+        return (crate::data::StrBytes::from_slice(&buf[..n]), false);
+    }
+    let mut out = Vec::with_capacity(total);
+    append_widened(&mut out, src);
+    (crate::data::StrBytes::Heap(out), false)
+}
+
+fn widen_bytes_chunked(cx: &mut Leaf<'_>, value: Value, chars: usize, part: usize) -> Result<(crate::data::StrBytes, bool), Fault> {
+    let mut out = Vec::with_capacity(chars);
+    let mut ascii = true;
+    let mut at = 0;
+    cx.quittable(|cx| {
+        while at < chars {
+            let end = (at + part).min(chars);
+            {
+                let view = cx.string_ref(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
+                let chunk = &view.bytes()[at..end];
+                if chunk.is_ascii() {
+                    out.extend_from_slice(chunk);
+                } else {
+                    ascii = false;
+                    append_widened(&mut out, chunk);
+                }
+            }
+            at = end;
+            if at < chars { cx.native_poll()?; }
+        }
+        Ok(())
     })?;
-    Ok(cx.make_string(bytes, true))
+    Ok((crate::data::StrBytes::from_vec(out), ascii))
+}
+
+fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
+    // Bytes converted between two polls; a string of one part never polls.
+    const PART: usize = 1 << 14;
+    let view = cx.string_ref(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
+    if view.is_multibyte() { return Ok(value); }
+    let chars = view.bytes().len();
+    if chars <= PART {
+        let (bytes, utf8) = widen_bytes(view.bytes());
+        return Ok(cx.make_multibyte_string(bytes, chars, utf8));
+    }
+    let (bytes, utf8) = widen_bytes_chunked(cx, value, chars, PART)?;
+    Ok(cx.make_multibyte_string(bytes, chars, utf8))
 }
 
 defsubr! { name = "string-bytes", gnu = "fns.c:string-bytes", effect = Pure,
@@ -81,7 +143,7 @@ fn string_to_multibyte(cx, string: Value) {
 
 defsubr! { name = "string-make-multibyte", gnu = "fns.c:string-make-multibyte", effect = Pure,
 fn string_make_multibyte(cx, string: Value) {
-    if cx.string_view(string)?.bytes().is_ascii() { return Ok(string); }
+    if cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?.bytes().is_ascii() { return Ok(string); }
     widen_string(cx, string)
 }}
 
@@ -283,13 +345,13 @@ mod tests {
         let mut uniform_vm = Vm::new();
         let uniform = uniform_vm.eval_source_raw("(let ((s (copy-sequence \"éé\"))) (put-text-property 0 2 'face 'bold s) (fillarray s 233))").unwrap();
         let data::Object::String(uniform) = uniform_vm.object(uniform).unwrap() else { panic!("UTF8 string"); };
-        assert!(uniform.properties.same_run_state(crate::coordinates::ByteOffset(0), crate::coordinates::ByteOffset(2)), "fillarray must preserve uniform property runs, not split stamps per character");
+        assert_eq!(uniform.properties.runs().count(), 1, "fillarray must preserve uniform property runs, not split stamps per character");
         // GNU lane_emacs: (4 nil nil). clear-string drops properties as it demotes.
         assert_eq!(printed("(let ((s (copy-sequence \"a€\"))) (put-text-property 1 2 'face 'bold s) (clear-string s) (list (length s) (text-properties-at 1 s) (text-properties-at 2 s)))"), "(4 nil nil)");
         let mut vm = Vm::new();
         let value = vm.eval_source_raw("(let ((s (concat \"a\" \"€\"))) (put-text-property 1 2 'yank-handler '(ignore) s) (fillarray s 233))").unwrap();
         let data::Object::String(s) = vm.object(value).unwrap() else { panic!("UTF8 string"); };
-        assert!(s.properties.properties_at(crate::coordinates::ByteOffset(1)).is_empty(), "fillarray property boundary must move from byte 1 to byte 2");
+        assert!(s.properties.runs().at(1).is_none_or(|(set, _)| set.is_empty()), "fillarray property boundary must move from byte 1 to byte 2");
         assert_eq!(printed("(let ((s (concat \"a\" \"€\"))) (put-text-property 1 2 'yank-handler '(ignore) s) (fillarray s 233) (list (get-text-property 1 'yank-handler s) (text-properties-at 1 s)))"), "((ignore) (yank-handler (ignore)))");
         assert_eq!(printed("(let ((s (concat \"a\" \"€\"))) (put-text-property 1 2 'yank-handler '(ignore) s) (fillarray s 233) (with-temp-buffer (insert-for-yank s) (buffer-string)))"), "\"é\"");
     }
@@ -478,4 +540,58 @@ fn got_byte(cx: &mut Leaf<'_>, c: Value, _: &[Value]) -> Next {
     let Some(c) = c.integer_value() else { return Ok(Step::Done(Value::integer(0).unwrap())) };
     if !cx.buffer_multibyte()? { return Ok(Step::Done(Value::integer(c).unwrap())); }
     byte_of_char(c).map(Step::Done)
+}
+
+#[cfg(test)]
+mod widen_tests {
+    use crate::Vm;
+
+    #[test]
+    fn string_to_multibyte_covers_ascii_raw_bytes_and_chunk_edges() {
+        let mut vm = Vm::new();
+        let form = r#"(let* ((all (make-string 256 0))
+                             (i 0)
+                             (_ (while (< i 256) (aset all i i) (setq i (1+ i))))
+                             (wide (string-to-multibyte all))
+                             (short-raw (string-to-multibyte (unibyte-string ?a 128 191 192 255 ?z)))
+                             (already (string-to-multibyte "abc"))
+                             (chunk-ascii (string-to-multibyte (string-to-unibyte (make-string 20000 ?a))))
+                             (u20k (let ((u (make-string 20000 0))) (fillarray u 200) u))
+                             (chunk-raw (string-to-multibyte u20k))
+                             (edge (string-to-multibyte (concat (string-to-unibyte (make-string 16384 ?x)) (unibyte-string 255)))))
+                        (list
+                         (multibyte-string-p (string-to-multibyte ""))
+                         (eq already (string-to-multibyte already))
+                         (multibyte-string-p wide)
+                         (length wide)
+                         (string-bytes wide)
+                         (aref wide 0)
+                         (aref wide 127)
+                         (aref wide 128)
+                         (aref wide 191)
+                         (aref wide 192)
+                         (aref wide 255)
+                         (append short-raw nil)
+                         (list (multibyte-string-p chunk-ascii) (length chunk-ascii) (string-bytes chunk-ascii))
+                         (list (multibyte-string-p chunk-raw) (length chunk-raw) (string-bytes chunk-raw) (aref chunk-raw 19999))
+                         (list (multibyte-string-p edge) (length edge) (string-bytes edge) (aref edge 16384))))"#;
+        let out = vm.eval_source(form).unwrap().display().unwrap();
+        assert_eq!(
+            out,
+            "(t t t 256 384 0 127 4194176 4194239 4194240 4194303 (97 4194176 4194239 4194240 4194303 122) (t 20000 20000) (t 20000 40000 4194248) (t 16385 16386 4194303))"
+        );
+    }
+
+    #[test]
+    fn string_make_multibyte_keeps_ascii_and_multibyte_unchanged() {
+        let mut vm = Vm::new();
+        let form = r#"(let* ((a (string-to-unibyte "hello"))
+                             (m (string-to-multibyte "hello"))
+                             (u (unibyte-string ?a 255)))
+                        (list (eq a (string-make-multibyte a))
+                              (eq m (string-make-multibyte m))
+                              (multibyte-string-p (string-make-multibyte u))
+                              (append (string-make-multibyte u) nil)))"#;
+        assert_eq!(vm.eval_source(form).unwrap().display().unwrap(), "(t t t (97 4194303))");
+    }
 }

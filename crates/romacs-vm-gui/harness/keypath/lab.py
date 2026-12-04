@@ -8,6 +8,7 @@ import select
 import signal
 from struct import Struct
 import subprocess
+import tempfile
 import time
 
 from score import Frame
@@ -222,6 +223,12 @@ def output_mode(args, env):
 class Lab:
     def __init__(self, stack: ExitStack, root: Path, args):
         env = private_env(root)
+        # A socket's path must fit in 108 bytes, which a run directory's
+        # need not: the compositor's runtime directory is a short one, in
+        # the host's runtime directory, which the app's sandbox shows (its
+        # /tmp is the run's own).
+        env["XDG_RUNTIME_DIR"] = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix="keypath-", dir=os.environ["XDG_RUNTIME_DIR"]))
         self.region = root / "region"
         self.region.write_bytes(REGION.pack(0, 0, 0, 0))
         path = root / "output.tape"

@@ -1,6 +1,7 @@
 //! Binary edge storage is not text and never validates or decodes UTF-8.
-use crate::{Result, Value, anchors::AnchorTree, coordinates::ByteOffset};
-use std::{collections::BTreeMap, ops::Range};
+use crate::{Result, Value, coordinates::ByteOffset, text::StoreBuf};
+use romacs_store::{Piece, Slice};
+use std::{borrow::Cow, ops::Range};
 /// Non-Lisp buffer identity and modification state; contains no moving Values.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct BufferState {
@@ -62,7 +63,9 @@ impl std::ops::DerefMut for BufferState {
 // GC_PUBLIC: buffer accessors
 pub(crate) struct ByteBuffer {
     pub(crate) state: BufferState,
-    pub bytes: Vec<u8>,
+    store: StoreBuf,
+    #[snapshot(fresh)]
+    search: crate::text::SearchView,
     pub syntax_table: Value,
     /// The buffer's category table; nil means the standard one (category.c).
     pub category_table: Value,
@@ -71,12 +74,10 @@ pub(crate) struct ByteBuffer {
     pub local_keymap: Value,
     pub point: ByteOffset,
     pub restriction: Range<ByteOffset>,
-    /// The markers in this buffer, at byte offsets, which here are its
-    /// characters (insdel.c adjust_markers_for_*); as a text buffer's.
-    pub anchors: AnchorTree,
-    pub properties: ByteProperties,
     /// GNU keeps a buffer's interval tree once it had a property.
     pub had_intervals: bool,
+    /// Whether an uninterned/private-obarray symbol has been stored as a property key.
+    pub(crate) has_uninterned_key: bool,
     /// GNU's per-buffer variable slots (`struct buffer`, forwarded.rs).
     pub per_buffer: crate::forwarded::PerBuffer,
     /// The empty multibyte buffer, with its markers and overlays, while
@@ -102,23 +103,184 @@ impl Mirror {
         Ok(byte(r.start)?..byte(r.end)?)
     }
     /// As the bytes' `replace_with_bias': a replacement inserts before the
-    /// markers at its end and then deletes (adjust_markers_for_replace).
-    fn replace(&mut self, r: &Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+    /// markers at its end and then deletes (adjust_markers_for_replace),
+    /// returning overlays left zero-sized by the deletion.
+    fn replace(
+        &mut self,
+        r: &Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         let range = self.range(r)?;
         let text = crate::text::octets_to_multibyte(inserted);
-        if range.is_empty() { return self.text.replace_with_bias(range, &text, before_markers); }
+        if range.is_empty() {
+            self.text.replace_with_bias(range, &text, before_markers)?;
+            return Ok(Vec::new());
+        }
         self.text.replace_with_bias(range.end..range.end, &text, true)?;
-        self.text.replace_with_bias(range, b"", false)
+        self.text.replace_with_bias_emptied(range, b"", false)
     }
 }
-/// A unibyte buffer's or insertion's text properties, by byte.
-pub(crate) type ByteProperties = BTreeMap<ByteOffset, crate::properties::Values>;
+/// Borrow the raw bytes of a unibyte slice.
+fn slice_octets(slice: Slice<'_>) -> &[u8] {
+    match slice {
+        Slice::Utf8(s) => s.as_bytes(),
+        Slice::Raw(b) | Slice::Verbatim(b) => b,
+    }
+}
+
+/// Borrow R directly if one chunk of unibyte TEXT covers it.
+fn single_unibyte_slice(text: &romacs_store::Text, r: Range<usize>) -> Option<&[u8]> {
+    if r.is_empty() {
+        return Some(&[]);
+    }
+    let (slice, start) = text.cursor().slice_at(r.start)?;
+    let bytes = slice_octets(slice);
+    if r.end <= start + bytes.len() {
+        Some(&bytes[r.start - start..r.end - start])
+    } else {
+        None
+    }
+}
 
 impl ByteBuffer {
+    /// Underlying store text.
+    pub(crate) fn store_text(&self) -> &romacs_store::Text {
+        self.store.text()
+    }
+    /// Underlying store buffer.
+    pub(crate) fn store(&self) -> &StoreBuf {
+        &self.store
+    }
+    /// Mutable access to the underlying store buffer.
+    pub(crate) fn store_mut(&mut self) -> &mut StoreBuf {
+        &mut self.store
+    }
+    /// Whether this buffer ever had a text property interval.
+    #[inline]
+    pub(crate) fn has_intervals(&self) -> bool {
+        self.had_intervals || !self.store.props_is_empty()
+    }
+    /// Number of raw bytes stored.
+    pub(crate) fn len_bytes(&self) -> usize {
+        self.store.text().len_bytes()
+    }
+    /// Whether no bytes are stored.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len_bytes() == 0
+    }
+    /// The byte at offset AT, or None at/past EOF.
+    pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
+        let (slice, start) = self.store.text().cursor().slice_at(at)?;
+        slice_octets(slice).get(at - start).copied()
+    }
+    /// Checked byte slice R.
+    pub(crate) fn slice_bytes(&self, r: Range<usize>) -> Result<Cow<'_, [u8]>> {
+        if r.start > r.end || r.end > self.len_bytes() {
+            return Err("index out of range".into());
+        }
+        Ok(self.store.text().bytes(r))
+    }
+    /// All bytes of the buffer.
+    pub(crate) fn all_bytes(&self) -> Cow<'_, [u8]> {
+        self.store.text().bytes(0..self.len_bytes())
+    }
+    /// Contiguous bytes from AT to the end of its chunk; empty at EOF.
+    pub(crate) fn chunk_from(&self, at: usize) -> &[u8] {
+        crate::text::store_chunk_from(self.store.text(), at)
+    }
+    /// Contiguous bytes of the chunk holding the byte before END, up to END,
+    /// and its start offset.
+    pub(crate) fn chunk_before(&self, end: usize) -> (&[u8], usize) {
+        crate::text::store_chunk_before(self.store.text(), end)
+    }
+    /// A search window covering NEED within BOUNDS without mutating `&self`.
+    pub(crate) fn clean_search_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
+        if bounds.is_empty() {
+            return Some(bounds);
+        }
+        if let Some(window) = self.search.clean_window(need, bounds.clone()) {
+            return Some(window);
+        }
+        if self.search.0.is_none() && single_unibyte_slice(self.store.text(), bounds.clone()).is_some() {
+            return Some(bounds);
+        }
+        None
+    }
+    /// A contiguous search window covering NEED within BOUNDS, building the
+    /// lazy search view only when needed.
+    pub(crate) fn search_window(&mut self, need: Range<usize>, bounds: Range<usize>) -> Range<usize> {
+        let view = match &mut self.search.0 {
+            Some(view) => view,
+            empty => empty.insert(crate::text::GapText::from_store(self.store.text())),
+        };
+        view.window(need, bounds)
+    }
+    /// Borrow the contiguous bytes of WINDOW returned by `search_window` or
+    /// `clean_search_window`.
+    pub(crate) fn search_bytes(&self, window: Range<usize>) -> &[u8] {
+        match &self.search.0 {
+            Some(view) => view.slice(window),
+            None => single_unibyte_slice(self.store.text(), window).unwrap_or(&[]),
+        }
+    }
+    /// Apply a delete+insert edit to the underlying store.
+    fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
+        let _ = crate::text::apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        Ok(())
+    }
+    /// Merge inherited sticky pairs under any own properties already on RANGE.
+    pub(crate) fn prop_inherit(
+        &mut self,
+        range: Range<usize>,
+        inherited: &[(crate::properties::Key, crate::store_val::StoreVal)],
+        uninterned: bool,
+    ) {
+        if range.is_empty() || inherited.is_empty() {
+            return;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        crate::store_val::merge_sticky_props(&mut self.store, range, inherited, false);
+    }
+    /// Put PAIRS over RANGE.
+    pub(crate) fn prop_put(
+        &mut self,
+        range: Range<usize>,
+        pairs: &[(romacs_store::Key, crate::store_val::StoreVal, romacs_store::Typed)],
+        uninterned: bool,
+    ) {
+        if range.is_empty() || pairs.is_empty() {
+            return;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        self.store.put_props(range, pairs);
+    }
+    /// Remove store KEYS over RANGE.
+    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[romacs_store::Key]) {
+        if range.is_empty() || keys.is_empty() {
+            return;
+        }
+        self.store.remove_props(range, keys);
+    }
+    /// Replace RANGE with a uniform property SET.
+    pub(crate) fn prop_set(
+        &mut self,
+        range: Range<usize>,
+        set: romacs_store::PropSet<crate::store_val::StoreVal>,
+        uninterned: bool,
+    ) {
+        if range.is_empty() { return; }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        self.store.set_prop_set(range, set);
+    }
     /// Bring the mirror to the bytes, narrowing and point now.
     pub(crate) fn mirror_now(&mut self) -> Result<()> {
         if self.mirror.is_none() {
-            let text = crate::text::Text::new(&crate::text::octets_to_multibyte(&self.bytes))?;
+            let all = self.all_bytes();
+            let text = crate::text::Text::new(&crate::text::octets_to_multibyte(&all))?;
             self.mirror = Some(Box::new(Mirror { text: text.into() }));
         }
         let (restriction, point, state) = (self.restriction.clone(), self.point, self.state.clone());
@@ -132,32 +294,6 @@ impl ByteBuffer {
         mirror.text.set_view(view.0, view.1);
         Ok(())
     }
-    /// The first byte after AT, at most END, whose properties differ from
-    /// AT's (`next_change' of a text buffer's).
-    pub(crate) fn next_property_change(&self, at: ByteOffset, end: ByteOffset) -> ByteOffset {
-        if at >= end { return end; }
-        let here = self.properties.get(&at);
-        let mut expected = at.0 + 1;
-        for (&p, values) in self.properties.range(ByteOffset(at.0 + 1)..end) {
-            if p.0 != expected && here.is_some() { return ByteOffset(expected); }
-            if Some(values) != here { return p; }
-            expected = p.0 + 1;
-        }
-        if here.is_some() { ByteOffset(expected).min(end) } else { end }
-    }
-    /// The last byte before AT, at least START, where the properties of the
-    /// byte before it differ from those of the byte before AT.
-    pub(crate) fn previous_property_change(&self, at: ByteOffset, start: ByteOffset) -> ByteOffset {
-        if at <= start { return start; }
-        let here = self.properties.get(&ByteOffset(at.0 - 1));
-        let mut expected = at.0 - 1;
-        for (&p, values) in self.properties.range(start..ByteOffset(at.0 - 1)).rev() {
-            if p.0 + 1 != expected && here.is_some() { return ByteOffset(expected); }
-            if Some(values) != here { return ByteOffset(p.0 + 1); }
-            expected = p.0;
-        }
-        if here.is_some() { ByteOffset(expected).max(start) } else { start }
-    }
     /// The mirror, once a window has shown these bytes.
     pub(crate) fn shown(&self) -> Option<&crate::annotations::AnnotatedBuffer> {
         self.mirror.as_ref().map(|m| &m.text)
@@ -167,118 +303,186 @@ impl ByteBuffer {
     }
     /// The byte at AT is now BYTE: no marker moves.
     pub(crate) fn set_byte(&mut self, at: usize, byte: u8) -> Result<()> {
-        self.bytes[at] = byte;
+        if at >= self.len_bytes() {
+            return Err("index out of range".into());
+        }
+        let one = [byte];
+        crate::text::apply_store_overwrite(&mut self.store, at..at + 1, Piece::octets(&one))?;
+        self.search.overwrite(at..at + 1, || Cow::Borrowed(&one));
         self.edited(at..at + 1, 1);
         let Some(mirror) = &mut self.mirror else { return Ok(()) };
         let range = mirror.range(&(ByteOffset(at)..ByteOffset(at + 1)))?;
-        mirror.text.rewrite_character(range, &crate::text::octets_to_multibyte(&[byte]))
+        mirror.text.rewrite_character(range, &crate::text::octets_to_multibyte(&one))
+    }
+    /// Overwrite R in place with REPLACEMENT of the same byte length: no marker moves.
+    pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
+        if r.start > r.end || r.end.0 > self.len_bytes() {
+            return Err("index out of range".into());
+        }
+        if replacement.len() != r.end.0 - r.start.0 {
+            return Err("overwrite length differs".into());
+        }
+        if replacement.is_empty() {
+            return Ok(());
+        }
+        if self.mirror.is_none() {
+            crate::text::apply_store_overwrite(&mut self.store, r.start.0..r.end.0, Piece::octets(replacement))?;
+            self.search.overwrite(r.start.0..r.end.0, || Cow::Borrowed(replacement));
+            self.edited(r.start.0..r.end.0, replacement.len());
+            return Ok(());
+        }
+        for (i, &byte) in replacement.iter().enumerate() {
+            self.set_byte(r.start.0 + i, byte)?;
+        }
+        Ok(())
+    }
+    /// PIECE becomes the empty buffer's text, every marker staying at BEG.
+    pub(crate) fn fill_piece(&mut self, piece: Piece) -> Result<()> {
+        debug_assert!(self.is_empty());
+        let len = piece.len();
+        let pinned_right: Vec<romacs_store::AnchorId> = if self.store.markers().is_empty() {
+            Vec::new()
+        } else {
+            self.store
+                .markers()
+                .between(0, 0)
+                .into_iter()
+                .filter_map(|(id, _, bias)| (bias == romacs_store::Bias::Right).then_some(id))
+                .collect()
+        };
+        self.apply_store_replace(0..0, piece, false)?;
+        for id in pinned_right {
+            crate::text::apply_store_marker(&mut self.store, id, Some((0, romacs_store::Bias::Right)))?;
+        }
+        self.search.0 = None;
+        self.edited(0..0, len);
+        self.point = ByteOffset(0);
+        self.restriction = ByteOffset(0)..ByteOffset(len);
+        if self.mirror.is_some() {
+            let bytes = self.all_bytes().into_owned();
+            if let Some(mirror) = &mut self.mirror {
+                mirror.replace(&(ByteOffset(0)..ByteOffset(0)), &bytes, false)?;
+            }
+        }
+        Ok(())
     }
     /// BYTES become the empty buffer's text, every marker staying at BEG.
+    #[cfg(test)]
     pub(crate) fn fill(&mut self, bytes: &[u8]) -> Result<()> {
-        debug_assert!(self.bytes.is_empty());
-        self.bytes = bytes.to_vec();
-        self.edited(0..0, bytes.len());
-        self.point = ByteOffset(0);
-        self.restriction = ByteOffset(0)..ByteOffset(bytes.len());
-        match &mut self.mirror {
-            Some(mirror) => mirror.replace(&(ByteOffset(0)..ByteOffset(0)), bytes, false),
-            None => Ok(()),
-        }
-    }
-    /// PROPERTIES, by offset from AT, onto the bytes just inserted there.
-    pub(crate) fn graft_properties(&mut self, at: ByteOffset, properties: ByteProperties) {
-        self.had_intervals |= !properties.is_empty();
-        self.properties.extend(properties.into_iter().map(|(p, values)| (ByteOffset(at.0 + p.0), values)));
+        self.fill_piece(Piece::octets(bytes))
     }
     /// make_buffer_string_both with properties for R: its bytes, as a
     /// unibyte string holding R's text properties when it has any.
     pub(crate) fn text_object(&self, r: Range<ByteOffset>) -> crate::data::Object {
-        let bytes = self.bytes[r.start.0..r.end.0].to_vec();
-        let properties: ByteProperties = self.properties.range(r.clone())
-            .filter(|(_, values)| !values.is_empty())
-            .map(|(&at, values)| (ByteOffset(at.0 - r.start.0), values.clone())).collect();
-        if properties.is_empty() { return crate::data::unibyte_object(bytes); }
+        let bytes = self.store.text().bytes(r.start.0..r.end.0).into_owned();
+        if self.store.props_is_empty() {
+            return crate::data::unibyte_object(bytes);
+        }
+        let props = crate::data::StringProperties::from_runs(self.store.props().slice(r.start.0..r.end.0), self.has_uninterned_key);
+        if props.is_empty() {
+            return crate::data::unibyte_object(bytes);
+        }
         let mut string = crate::data::LispString::from_bytes(bytes, false);
-        string.properties.set(crate::properties::Properties::from_map(&properties));
+        string.properties = props;
         crate::data::string_object(string)
+    }
+    /// A unibyte buffer holding BYTES, with STATE and PER_BUFFER.
+    pub(crate) fn from_bytes(state: BufferState, per_buffer: crate::forwarded::PerBuffer, bytes: &[u8]) -> Self {
+        let len = bytes.len();
+        ByteBuffer {
+            state,
+            store: StoreBuf::new(&Piece::octets(bytes), false),
+            search: Default::default(),
+            syntax_table: Value::NIL,
+            category_table: Value::NIL,
+            case_tables: [Value::NIL; 4],
+            local_keymap: Value::NIL,
+            point: ByteOffset(0),
+            restriction: ByteOffset(0)..ByteOffset(len),
+            had_intervals: false,
+            has_uninterned_key: false,
+            per_buffer,
+            held: None,
+            mirror: None,
+        }
     }
     /// An empty buffer's storage, with STATE.
     pub(crate) fn empty(state: BufferState, per_buffer: crate::forwarded::PerBuffer) -> Self {
-        ByteBuffer {
-            state, bytes: vec![], syntax_table: Value::NIL, category_table: Value::NIL, case_tables: [Value::NIL; 4], local_keymap: Value::NIL,
-            point: ByteOffset(0), restriction: ByteOffset(0)..ByteOffset(0), anchors: AnchorTree::new(0),
-            properties: Default::default(), had_intervals: false, per_buffer, held: None, mirror: None,
-        }
+        Self::from_bytes(state, per_buffer, &[])
     }
     pub fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
         self.replace_with_bias(r, inserted, false)
     }
+    /// Replace R with INSERTED, returning mirror overlays left zero-sized by a deletion.
+    pub(crate) fn replace_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        self.replace_with_bias_emptied(r, inserted, false)
+    }
     /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
     /// every marker at it after the new bytes, as insert-before-markers does.
-    fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
-        if r.start > r.end || r.end.0 > self.bytes.len() {
+    pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+        let _ = self.replace_with_bias_emptied(r, inserted, before_markers)?;
+        Ok(())
+    }
+    /// Replace R with INSERTED and explicit bias, returning mirror overlays left zero-sized.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        if r.start > r.end || r.end.0 > self.len_bytes() {
             return Err("index out of range".into());
         }
         if r.is_empty() && inserted.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let changed_bytes = (r.end.0 - r.start.0)
-            .checked_add(inserted.len())
-            .ok_or("buffer too large")?;
-        let (a, b) = (u32::try_from(r.start.0).map_err(|_| "buffer too large")?, u32::try_from(r.end.0).map_err(|_| "buffer too large")?);
-        let len = u32::try_from(inserted.len()).map_err(|_| "buffer too large")?;
-        self.anchors.extent().checked_sub(b - a).and_then(|n| n.checked_add(len)).ok_or("buffer too large")?;
-        let shift = |p: ByteOffset| {
-            ByteOffset(if p < r.start {
-                p.0
-            } else if p <= r.end {
-                r.start.0 + inserted.len()
-            } else {
-                p.0 - (r.end.0 - r.start.0) + inserted.len()
-            })
-        };
-        self.properties = std::mem::take(&mut self.properties)
-            .into_iter()
-            .filter_map(|(p, v)| {
-                if r.contains(&p) {
-                    None
-                } else {
-                    Some((
-                        if p >= r.end {
-                            ByteOffset(p.0 - (r.end.0 - r.start.0) + inserted.len())
-                        } else {
-                            p
-                        },
-                        v,
-                    ))
-                }
-            })
-            .collect();
+        self.replace_piece_emptied(r, Piece::octets(inserted), before_markers)
+    }
+    /// Replace R with PIECE (unibyte); with BEFORE_MARKERS an insertion leaves
+    /// every marker at it after the new bytes.
+    pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
+        let _ = self.replace_piece_emptied(r, piece, before_markers)?;
+        Ok(())
+    }
+    fn replace_piece_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        let inserted_len = piece.len();
+        if r.start > r.end || r.end.0 > self.len_bytes() {
+            return Err("index out of range".into());
+        }
+        if r.is_empty() && inserted_len == 0 {
+            return Ok(Vec::new());
+        }
+        let changed_bytes = (r.end.0 - r.start.0).checked_add(inserted_len).ok_or("buffer too large")?;
+        if r.is_empty() {
+            self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
+        } else {
+            crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece, false)?;
+        }
+        let shift = |p: ByteOffset| ByteOffset(if p < r.start { p.0 } else if p <= r.end { r.start.0 + inserted_len } else { p.0 - (r.end.0 - r.start.0) + inserted_len });
         self.point = shift(self.point);
         let old = self.restriction.clone();
-        self.restriction = (if old.start <= r.start {
-            old.start
-        } else {
-            shift(old.start)
-        })..shift(old.end);
-        self.bytes
-            .splice(r.start.0..r.end.0, inserted.iter().copied());
-        self.edited(r.start.0..r.end.0, inserted.len());
-        if let Some(mirror) = &mut self.mirror { mirror.replace(&r, inserted, before_markers)?; }
-        // adjust_markers_for_insert for an insertion; for a replacement,
-        // adjust_markers_for_replace: a marker at its end follows the new
-        // text and one inside it goes to its start, as inserting before the
-        // markers at its end and then deleting it moves them.
-        if a == b {
-            assert!(self.anchors.insert(a, len, before_markers));
-        } else {
-            assert!(self.anchors.insert(b, len, true));
-            assert!(self.anchors.delete(a, b));
+        self.restriction = (if old.start <= r.start { old.start } else { shift(old.start) })..shift(old.end);
+        let store = &self.store;
+        self.search.replace(r.start.0..r.end.0, || store.text().bytes(r.start.0..r.start.0 + inserted_len));
+        self.edited(r.start.0..r.end.0, inserted_len);
+        let mut emptied = Vec::new();
+        if self.mirror.is_some() {
+            let bytes = self.store.text().bytes(r.start.0..r.start.0 + inserted_len).into_owned();
+            if let Some(mirror) = &mut self.mirror {
+                emptied = mirror.replace(&r, &bytes, before_markers)?;
+            }
         }
-        if r.start != r.end || !inserted.is_empty() {
-            self.state.record_text_change(changed_bytes);
-        }
-        Ok(())
+        self.state.record_text_change(changed_bytes);
+        Ok(emptied)
     }
     /// The one report of every edit of the bytes, made by each editor
     /// (`replace_with_bias`, `set_byte`, `fill`) as soon as the bytes
@@ -287,50 +491,43 @@ impl ByteBuffer {
     /// crash-recovery capture of unibyte text goes, as `ts_record` is for
     /// multibyte text.
     fn edited(&self, old: Range<usize>, inserted: usize) {
-        debug_assert!(old.start + inserted <= self.bytes.len(), "an edit past the end: {old:?}+{inserted}");
+        debug_assert!(old.start + inserted <= self.len_bytes(), "an edit past the end: {old:?}+{inserted}");
         #[cfg(test)]
-        tests::report(old.clone(), &self.bytes[old.start..old.start + inserted]);
+        {
+            let bytes = self.store.text().bytes(old.start..old.start + inserted);
+            tests::report(old, &bytes);
+        }
     }
     /// insert_before_markers: INSERTED at point, after every marker there
     /// (adjust_markers_for_insert with BEFORE_MARKERS).
+    #[cfg(test)]
     pub fn insert_before_markers(&mut self, inserted: &[u8]) -> Result<()> {
         let at = self.point;
         self.replace_with_bias(at..at, inserted, true)
     }
-    pub(crate) fn visit_values(&mut self, reading: crate::properties::Reading, visit: &mut impl FnMut(&mut Value)) {
-        self.visit_values_but(reading, None, visit);
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        self.visit_values_but(None, visit);
     }
     /// A live buffer's undo list is weak (`Vm::undo_round`).
     pub(crate) fn owns_undo_list(&self) -> bool {
         self.state.live
     }
     /// `visit_values`, passing over per-buffer slot SKIP.
-    pub(crate) fn visit_values_but(&mut self, reading: crate::properties::Reading, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
+    pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
         visit(&mut self.syntax_table);
         visit(&mut self.category_table);
         for root in &mut self.case_tables { visit(root); }
         visit(&mut self.local_keymap);
         self.per_buffer.visit_values_but(skip, visit);
-        if let Some(held) = &mut self.held { held.visit_values(reading, visit); }
-        if let Some(mirror) = &mut self.mirror { mirror.text.visit_values(reading, visit); }
-        for props in self.properties.values_mut() {
-            props.visit_values(visit);
-        }
+        if let Some(held) = &mut self.held { held.visit_values(visit); }
+        if let Some(mirror) = &mut self.mirror { mirror.text.visit_values(visit); }
     }
     pub fn storage_bytes(&self, capacity: bool) -> usize {
-        self.state.storage_bytes(capacity) + self.anchors.storage_bytes(capacity) + self.per_buffer.locals_storage_bytes(capacity) + (if capacity {
-            self.bytes.capacity()
-        } else {
-            self.bytes.len()
-        }) + self
-            .properties
-            .values()
-            .map(|p| {
-                size_of::<ByteOffset>()
-                    + size_of::<crate::properties::Values>()
-                    + p.len() * (size_of::<crate::properties::Key>() + size_of::<Value>())
-            })
-            .sum::<usize>()
+        self.state.storage_bytes(capacity)
+            + self.per_buffer.locals_storage_bytes(capacity)
+            + self.len_bytes()
+            + self.search.storage_bytes(capacity)
+            + self.store.props().count() * 64
     }
 }
 
@@ -365,8 +562,7 @@ mod tests {
         /// What an editor must report: (OLD, INSERTED).
         type Report = (Range<usize>, &'static [u8]);
         let edits: [(Editor, Report); 5] = [
-            // As `fileio_fill_raw` does: the markers grow to the bytes first.
-            (|b| { assert!(b.anchors.grow(7)); b.fill(b"abc\xffdef").unwrap(); }, (0..0, b"abc\xffdef")),
+            (|b| b.fill(b"abc\xffdef").unwrap(), (0..0, b"abc\xffdef")),
             (|b| b.set_byte(1, 0x80).unwrap(), (1..2, b"\x80")),
             (|b| b.replace(ByteOffset(2)..ByteOffset(5), b"\x00\x01").unwrap(), (2..5, b"\x00\x01")),
             (|b| b.replace(ByteOffset(0)..ByteOffset(1), b"").unwrap(), (0..1, b"")),
@@ -377,13 +573,13 @@ mod tests {
             if mirrored { b.mirror_now().unwrap(); }
             REPORTS.with(|r| r.borrow_mut().clear());
             for (edit, (old, inserted)) in &edits {
-                let before = b.bytes.clone();
+                let before = b.all_bytes().into_owned();
                 edit(&mut b);
                 let reports = REPORTS.with(|r| r.borrow().clone());
                 assert_eq!(reports, [(old.clone(), inserted.to_vec())], "mirrored: {mirrored}");
-                assert_eq!(replayed(&before), b.bytes, "mirrored: {mirrored}");
+                assert_eq!(replayed(&before), b.all_bytes().as_ref(), "mirrored: {mirrored}");
             }
-            assert_eq!(b.bytes, b"\x80\x00zz\x01ef");
+            assert_eq!(b.all_bytes().as_ref(), b"\x80\x00zz\x01ef");
         }
     }
 }

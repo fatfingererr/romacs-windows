@@ -120,6 +120,8 @@ impl Engine<'_> {
         // Down to its top, if a collection cleared above it meanwhile.
         self.stack_used = record.stack_used;
         self.spread_end = record.spread_end;
+        self.sync_call_flags();
+        self.sync_used_limit();
     }
     /// The current frame's offset in the register stack.
     #[inline(always)]
@@ -501,6 +503,7 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
     let e = m.raw(&EngineKey);
     let step = e.code_suspended(|vm| {
         let index = vm.reading_primitive(target.get(), argc)?;
+        let _native = crate::stall_sample::NativeGuard::enter(target.get().0);
         crate::gap_probe::enter(vm, move || prim::generated(target.get()).map_or("(reader)", |d| d.name));
         let out = vm.root_frame(&[Value::NIL; 3]);
         let signalled = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {

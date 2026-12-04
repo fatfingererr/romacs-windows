@@ -55,8 +55,8 @@ pub use quit::QuitSignal;
 pub use hash::declaration_stores;
 #[cfg(feature = "test-hooks")]
 pub use treesit::query_memo::SharedGraphsCheck;
-mod bidi;
 mod layout_host;
+mod layout_view;
 mod display_host;
 mod session_host;
 mod ui;
@@ -64,6 +64,7 @@ mod terminal_edits;
 mod terminal_host;
 mod browser_host;
 mod terminal_keys;
+mod browser_keys;
 mod process_jobs;
 mod subprocess;
 mod file_watch;
@@ -93,7 +94,10 @@ pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
-pub use browser_host::{BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserOpen, BrowserPageState, BrowserStatus, BrowserTicket};
+pub use browser_host::{
+    BrowserButton, BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
+    BrowserStatus, BrowserTicket,
+};
 pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
@@ -153,7 +157,6 @@ impl std::hash::BuildHasher for NameState {
     }
 }
 use std::sync::Arc;
-mod code_image;
 mod sqlite;
 mod foreign;
 mod document_host;
@@ -189,7 +192,6 @@ mod gc_mark;
 mod table;
 mod handle;
 pub use handle::{Arg, Fixed, Local, Rooted};
-mod image;
 mod frozen;
 mod function_codec;
 mod isolate;
@@ -201,8 +203,6 @@ pub use isolate::set_build_id as isolate_set_build_id;
 mod request_code;
 mod macro_record;
 pub use gc::HeapStats;
-pub use image::{ImageBuilder, ImageRegion};
-pub mod anchors;
 mod active_keymaps;
 mod annotation_primitives;
 mod annotations;
@@ -232,13 +232,14 @@ mod fontsets;
 mod frame;
 mod hash;
 mod local_vars;
-mod intervals;
 mod properties;
 pub mod text;
+mod store_val;
 mod text_access;
 mod backtrace;
 mod binding_exchange;
 mod inspect;
+pub mod stall_sample;
 mod profiler;
 mod threaded;
 
@@ -1148,10 +1149,8 @@ impl Op {
 }
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct Function {
-    // Compiler-only derived metadata for newly compiled closure trees. Imported
-    // executable bodies are never children of a new lexical closure site.
+    // Compiler-only derived metadata for newly compiled closure trees.
     capture_mutations: Vec<bool>,
-    mapped_code: Option<usize>,
     code: Vec<Op>,
     regs: usize,
     captures: usize,
@@ -1169,8 +1168,7 @@ struct Function {
     /// declarations. Code images do not record this layout.
     environment: Option<CaptureLayout>,
     /// A compiled-Lisp body not yet decoded (`compiled_lisp`), decoded at
-    /// its first call as a `mapped_code` body is. `code` is empty while it
-    /// is here.
+    /// its first call (`decode_pending`). `code` is empty while it is here.
     pending: Option<Box<PendingBody>>,
     /// The lambda list as written, GNU's interpreted-closure slot 0
     /// (`(aref CLOSURE 0)', which `help-function-arglist' reads). Code
@@ -1430,6 +1428,11 @@ pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
 // The image's root (`#[snapshot(root)]`), not itself SnapshotSafe: a VM
 // enters an image only as the primary, which `world::image::capture`
 // validates, never inside a carry, where nothing would.
+/// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
+pub(crate) const CALL_PROFILER: u8 = 1 << 0;
+/// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
+pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1463,6 +1466,10 @@ pub struct Vm {
     window_state: window::WindowState,
     // GC_CLASS(Free)
     world_version: u64,
+    /// Nonzero while a rare VM-wide call hook is active (`CALL_PROFILER`,
+    /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
+    // GC_CLASS(Free)
+    call_flags: u8,
     // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
@@ -1517,6 +1524,11 @@ pub struct Vm {
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
     // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
+    /// The compiled `file-name-handler-alist` patterns (`regexp_plain.rs`).
+    #[snapshot(at_rest)]
+    // Compiled file-name patterns: no Value, so no collection drops them.
+    // GC_CLASS(Free)
+    file_name_patterns: regexp::FileNamePatterns,
     /// The char tables read as flat rows (`char_table::flat`).
     #[snapshot(at_rest)]
     // Copies of char tables' entries, dropped at every collection
@@ -1558,23 +1570,16 @@ pub struct Vm {
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's last fitted line, kept for a click to read
-    /// (`Vm::status_bar_target'); its object constants are traced handles.
+    /// The status bar's plan and its parts as last drawn (`Vm::bar_drawn'),
+    /// which a click reads (`Vm::status_bar_target').
     #[snapshot(at_rest)]
-    // A `Band`: its object constants are `Rooted` handles, and its `rule` keeps
-    // a `CharTableView` no root list reads. Inert: those Values reach only
-    // `== NIL` and `integer_value()` (width_rule.rs), so a stale one changes
-    // nothing.
+    // Its plan's forms and its parts' bands hold object constants as
+    // `Rooted` handles, and their `rule`s keep a `CharTableView` no root list
+    // reads. Inert: those Values reach only `== NIL` and `integer_value()`
+    // (width_rule.rs). Read sets and the plan's source hold value bits only
+    // to compare, under keys that every collection changes.
     // GC_CLASS(Cache)
-    status_bar_line: Option<display::BarLine>,
-    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
-    /// the bands of its format's elements, as `status_bar_line' is one.
-    #[snapshot(at_rest)]
-    // Bands, as `status_bar_line' holds: their object constants are
-    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
-    // bits only to compare, under a key that every collection changes.
-    // GC_CLASS(Cache)
-    status_bar_pieces: Option<display::BarPieces>,
+    status_bar_parts: Option<display::BarParts>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
@@ -1682,10 +1687,7 @@ pub struct Vm {
     /// (`macro_record`).
     // GC_CLASS(Free)
     macro_record: macro_record::MacroRecord,
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    image: Option<std::sync::Arc<ImageRegion>>,
-    /// Frozen regions by id (`frozen.rs`); index 0 is the image above.
+    /// Frozen regions by id (`frozen.rs`); index 0 is unused.
     #[snapshot(at_rest)]
     // A frozen region's symbols, read once it is marked. Written when it is
     // placed and when its hash tables are put in, both before it is returned
@@ -1731,6 +1733,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     file_watch: file_watch::FileWatch,
+    /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
+    /// this process's files.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    agent_logs: prim::AgentLogs,
     // GC_CLASS(Free)
     buffer_slot: usize,
     /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
@@ -1870,6 +1877,12 @@ pub struct Vm {
     // a full reading the map; emptied at every collection.
     // GC_CLASS(Root)
     names_added: Vec<Value>,
+    /// Counted-handle pool for Lisp values stored inside `romacs-store`.
+    // GC_CLASS(Root)
+    pub(crate) store_pool: store_val::StorePool,
+    /// Monotonic serial counter for `romacs_store::AnchorId` handles.
+    // GC_CLASS(Free)
+    pub(crate) next_anchor_serial: u32,
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -1989,6 +2002,11 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
+    /// Gives the arena's free memory back once the fields above are
+    /// dropped (`gc_mark::ArenaSettle`): last, so that it drops last.
+    #[snapshot(fresh)]
+    // GC_CLASS(Free)
+    settle: gc_mark::ArenaSettle,
 }
 impl Default for Vm {
     fn default() -> Self {
@@ -2039,6 +2057,7 @@ impl Vm {
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
+            call_flags: 0,
             #[cfg(test)]
             variable_read_probes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -2065,16 +2084,18 @@ impl Vm {
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
+            file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
             caches_filled: Vec::new(),
             names_added: Vec::new(),
+            store_pool: store_val::StorePool::default(),
+            next_anchor_serial: 1,
             payload_settled: 0,
             mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
-            status_bar_line: None,
-            status_bar_pieces: None,
+            status_bar_parts: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
@@ -2102,7 +2123,6 @@ impl Vm {
             buffer_order: buffer_order::BufferOrder::default(),
             window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),
-            image: None,
             regions: frozen::Regions::default(),
             region_free: Vec::new(),
             region_young: Vec::new(),
@@ -2112,6 +2132,7 @@ impl Vm {
             live_image: world::save::Saver::default(),
             inotify: None,
             file_watch: file_watch::FileWatch::default(),
+            agent_logs: prim::AgentLogs::default(),
             buffer_slot: 0,
             hold_slot: 0,
             multibyte_slot: 0,
@@ -2184,6 +2205,7 @@ impl Vm {
             undo_offers_due: false,
             conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
+            settle: gc_mark::ArenaSettle,
         };
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.
@@ -2329,6 +2351,17 @@ impl Vm {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
+    }
+    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
+    #[inline]
+    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
+        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
+    }
+    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
+    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
+    pub(crate) fn sync_call_flags(&mut self) {
+        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
@@ -2644,7 +2677,6 @@ impl Vm {
         let key = source.map(|source| closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source));
         let id = self.install_function(Function {
             capture_mutations,
-            mapped_code: None,
             environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
@@ -2750,7 +2782,6 @@ impl Vm {
         let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
-            mapped_code: None,
             code: vec![],
             regs: names.len() + arity + usize::from(rest),
             captures: names.len(),
@@ -3391,10 +3422,7 @@ impl Vm {
         }
         for (id, f) in self.functions.iter().enumerate() {
             let decoded;
-            let f = if f.mapped_code.is_some() {
-                decoded = self.decode_image_function(id)?;
-                &decoded
-            } else if f.pending.is_some() {
+            let f = if f.pending.is_some() {
                 decoded = self.decode_pending(id)?;
                 &decoded
             } else {
@@ -3768,42 +3796,39 @@ impl Vm {
             Length if a[0].tag() == 4 => Value::integer(self.closure_length(a[0])? as i64),
             Length => {
                 if a[0] != Value::NIL && a[0].tag() == 0 {
-                    // Three sources: mapped UTF-8 strings, heap strings/vectors,
-                    // and byte strings. Text counts scalars; byte strings count
-                    // octets. Buffers are not sequences.
-                    return Value::integer(if Self::image_string(a[0]) {
-                        self.string_value(a[0])?.chars().count()
-                    } else {
-                        match self.object(a[0])? {
-                            data::Object::String(s) | data::Object::RawString(s) => s.len(),
-                            data::Object::Vector(v) | data::Object::Record(v) => v.len(),
-                            data::Object::BoolVector(v) => v.len,
-                            data::Object::CharTable(_) => char_table::CharTable::LEN,
-                            data::Object::Bytes(v) => v.len(),
-                            data::Object::SubCharTable(_)
-                            | data::Object::MapKeymapCursor(_)
-                            | data::Object::Float(_)
-                            | data::Object::Bignum(_)
-                            | data::Object::Buffer(_)
-                            | data::Object::ByteBuffer(_)
-                            | data::Object::Marker(_)
-                            | data::Object::Overlay(_)
-                            | data::Object::SyntaxTable(_)
-                            | data::Object::Window(_)
-                            | data::Object::Obarray(_)
-                            | data::Object::Free
-                            | data::Object::Frame(_)
-                            | data::Object::Terminal(_)
-                            | data::Object::WindowConfiguration(_)
-                            | data::Object::Sqlite(_)
-                            | data::Object::Treesit(_)
-                            | data::Object::Finalizer(_)
-                            | data::Object::Thread
-                            | data::Object::Backing(_)
-                            | data::Object::Process(_)
-                            | data::Object::HashTable(_) => {
-                                return Err("sequence required".into());
-                            }
+                    // Heap and frozen strings/vectors and byte strings. Text
+                    // counts scalars; byte strings count octets. Buffers are
+                    // not sequences.
+                    return Value::integer(match self.object(a[0])? {
+                        data::Object::String(s) | data::Object::RawString(s) => s.len(),
+                        data::Object::Vector(v) | data::Object::Record(v) => v.len(),
+                        data::Object::BoolVector(v) => v.len,
+                        data::Object::CharTable(_) => char_table::CharTable::LEN,
+                        data::Object::Bytes(v) => v.len(),
+                        data::Object::SubCharTable(_)
+                        | data::Object::MapKeymapCursor(_)
+                        | data::Object::Float(_)
+                        | data::Object::Bignum(_)
+                        | data::Object::Buffer(_)
+                        | data::Object::ByteBuffer(_)
+                        | data::Object::Marker(_)
+                        | data::Object::Overlay(_)
+                        | data::Object::SyntaxTable(_)
+                        | data::Object::Window(_)
+                        | data::Object::Obarray(_)
+                        | data::Object::Free
+                        | data::Object::Frame(_)
+                        | data::Object::Terminal(_)
+                        | data::Object::WindowConfiguration(_)
+                        | data::Object::Sqlite(_)
+                        | data::Object::Treesit(_)
+                        | data::Object::Finalizer(_)
+                        | data::Object::Thread
+                        | data::Object::Backing(_)
+                        | data::Object::FileChunks(_)
+                        | data::Object::Process(_)
+                        | data::Object::HashTable(_) => {
+                            return Err("sequence required".into());
                         }
                     } as i64);
                 }
@@ -3827,7 +3852,7 @@ impl Vm {
         if depth > 100 {
             return Err("display depth exceeded".into());
         }
-        if v != Value::NIL && v.tag() == 0 && !Self::image_string(v) {
+        if v != Value::NIL && v.tag() == 0 {
             return match self.object(v)? {
                 data::Object::Float(n) => Ok(numbers::print_float(*n)),
                 data::Object::Bignum(n) => Ok(n.to_string()),
@@ -3849,6 +3874,7 @@ impl Vm {
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
                 data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
+                data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
                 data::Object::Marker(_) => Ok(self.marker_text(v, false).unwrap_or_else(|| "#<marker>".into())),
                 data::Object::Overlay(_) => Ok("#<overlay>".into()),
@@ -3905,8 +3931,6 @@ impl Vm {
             Ok("nil".into())
         } else if v == Value::TRUE {
             Ok("t".into())
-        } else if Self::image_string(v) {
-            Ok(serde_json::to_string(self.string_value(v)?).unwrap())
         } else if v.tag() == 1 {
             Ok(v.as_integer()?.to_string())
         } else if v.tag() == 4 {

@@ -591,7 +591,7 @@ fn region_glyphs(shown: &Indexed, region: Rect, reach: Reach, anchors: &[usize])
     }];
     for (run, picked) in runs.iter().zip(picked) {
         if picked {
-            glyphs.extend_from_slice(&frame.glyphs[run.glyphs.clone()]);
+            glyphs.extend(frame.glyphs.range(run.glyphs.clone()).cloned());
         } else {
             let mut held: Vec<usize> = anchors.iter().copied().filter(|at| run.glyphs.contains(at)).collect();
             held.sort_unstable();

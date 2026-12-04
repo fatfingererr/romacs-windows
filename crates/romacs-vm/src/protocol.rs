@@ -127,7 +127,6 @@ impl Vm {
                     json!({"type":"cons","car":self.typed_depth(a,depth+1)?,"cdr":self.typed_depth(b,depth+1)?}),
                 )
             }
-            0 if Self::image_string(v) => Ok(json!({"type":"string","value":self.string_value(v)?})),
             0 => match self.object(v)? {
                 data::Object::Float(n) => {
                     Ok(json!({"type":"float","value":n,"bits":format!("{:016x}",n.to_bits())}))
@@ -151,6 +150,7 @@ impl Vm {
                 data::Object::Finalizer(_) => Ok(json!({"type":"finalizer"})),
                 data::Object::Thread => Ok(json!({"type":"thread"})),
                 data::Object::Backing(_) => Ok(json!({"type":"frozen-backing"})),
+                data::Object::FileChunks(_) => Ok(json!({"type":"file-chunks"})),
                 data::Object::Process(_) => Ok(json!({"type":"process"})),
                 data::Object::Marker(_) => Ok(json!({"type":"marker"})),
                 data::Object::Overlay(_) => Ok(json!({"type":"overlay"})),

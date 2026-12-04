@@ -60,7 +60,10 @@ fn session(marks: &Path) -> Vm {
                    (puthash \"key\" live-list live-table)
                    (fset 'live-function (let ((n 41)) (lambda () (setq n (1+ n)))))
                    (dotimes (i 2000) (list i i))
-                   (set-buffer (get-buffer-create \"live\")) (insert \"some text in a buffer\") t)");
+                   (set-buffer (get-buffer-create \"live\")) (insert \"some text in a buffer\")
+                   (put-text-property 1 5 'face (list 'bold 'live))
+                   (setq live-str-key (make-symbol \"live-str-k\")
+                         live-str (propertize \"prop-str\" 'face (cons 'str 'live) live-str-key '(7 8))) t)");
     vm.collect_garbage_until_key();
     eval(&mut vm, "(dotimes (i 500) (setq live-garbage (list i)))");
     vm
@@ -124,16 +127,40 @@ fn adopt(image: &Json) {
                                (list (process-list) (process-status live-sleeper) kill-emacs-hook
                                      (with-current-buffer \"live\" buffer-auto-save-file-name)))");
     let held = eval(&mut vm, "(list live-list (gethash \"key\" live-table) live-vector (funcall 'live-function)
-                              (with-current-buffer \"live\" (buffer-string)) (romacs--written-p 'live-list))");
+                              (with-current-buffer \"live\" (buffer-substring-no-properties (point-min) (point-max)))
+                              (with-current-buffer \"live\" (get-text-property 2 'face))
+                              (get-text-property 0 'face live-str)
+                              (get-text-property 0 live-str-key live-str)
+                              (romacs--written-p 'live-list))");
     // And it runs: what it makes now is its own.
     let fresh = eval(&mut vm, "(progn (setq live-new (make-list 3 'y)) (garbage-collect) (list live-new (funcall 'live-function)))");
     println!("LIVE-IMAGE {}", json!({"counts": counts, "held": held, "fresh": fresh, "ended": ended}));
+}
+
+/// A worker adopting an image captured while memory profiling was on must
+/// restore with profiling off and enter closures cleanly on the fast path.
+fn adopt_profiled(image: &Json) {
+    let file = std::fs::File::open(image["file"].as_str().unwrap()).unwrap();
+    assert_eq!(arena::adopt(&file), arena::Restore::Mapped);
+    let generation = u32::try_from(image["generation"].as_u64().unwrap()).unwrap();
+    let key = romacs_vm::world::save::live_key(&WORLD, generation);
+    let (mut vm, ()) = romacs_vm::world::image::restore::<()>(&key).unwrap();
+    vm.live_reinit();
+    let out = eval(
+        &mut vm,
+        "(progn (romacs--live-image-adopted)
+                (list (profiler-memory-running-p)
+                      (funcall (lambda (x) (+ x 1)) 41)
+                      (funcall 'live-function)))",
+    );
+    println!("LIVE-IMAGE-PROFILED {out}");
 }
 
 fn act_in_role() -> bool {
     let image = std::env::var("ROMACS_LIVE_IMAGE").ok().map(|image| serde_json::from_str::<Json>(&image).unwrap());
     match std::env::var(ROLE).as_deref() {
         Ok("adopt") => adopt(&image.unwrap()),
+        Ok("adopt_profiled") => adopt_profiled(&image.unwrap()),
         _ => return false,
     }
     true
@@ -165,7 +192,7 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     let outcome = text.lines().find_map(|l| l.split_once("LIVE-IMAGE ").map(|(_, outcome)| outcome)).unwrap_or_else(|| panic!("no outcome: {text}{}", String::from_utf8_lossy(&output.stderr)));
     let adopted: Json = serde_json::from_str(outcome).unwrap();
     assert_eq!(adopted["counts"], json!(before), "the image holds every kind as the VM did");
-    assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" t)");
+    assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" (bold live) (str . live) (7 8) t)");
     assert_eq!(adopted["fresh"], "((y y y) 43)");
     assert_eq!(adopted["ended"], "(nil signal nil nil)", "no process, exit hook or auto-save file of the session's in its worker");
     assert!(!dir.join("sentinel").exists() && !dir.join("exit").exists(), "no sentinel or exit hook ran");
@@ -194,10 +221,23 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert!(!vm.live_image_copying(), "an abandoned pass ends at once");
     // The next image holds the new value; the one before stays while a
     // worker may still be starting from it, until the image after.
+    // Capture with memory profiling on: the restored worker gets a fresh
+    // profiler (`at_rest`) and must resync `Vm::call_flags` before entering
+    // a closure.
+    eval(&mut vm, "(profiler-memory-start)");
     ask(&mut vm, &dir);
     let (_, next) = pass(&mut vm, Duration::from_millis(1));
+    eval(&mut vm, "(profiler-memory-stop)");
     assert!(next["generation"].as_u64() > image["generation"].as_u64());
     assert!(Path::new(image["file"].as_str().unwrap()).exists(), "the image before the last is kept");
+    let profiled = child("adopt_profiled", &next).output().unwrap();
+    let profiled_text = String::from_utf8_lossy(&profiled.stdout);
+    assert!(profiled.status.success(), "{profiled_text}{}", String::from_utf8_lossy(&profiled.stderr));
+    let profiled_out = profiled_text
+        .lines()
+        .find_map(|l| l.split_once("LIVE-IMAGE-PROFILED ").map(|(_, out)| out))
+        .unwrap_or_else(|| panic!("no profiled outcome: {profiled_text}{}", String::from_utf8_lossy(&profiled.stderr)));
+    assert_eq!(profiled_out, "(nil 42 42)");
     ask(&mut vm, &dir);
     let (_, third) = pass(&mut vm, Duration::from_millis(1));
     assert!(!Path::new(image["file"].as_str().unwrap()).exists() && Path::new(next["file"].as_str().unwrap()).exists(),

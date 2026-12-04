@@ -382,10 +382,13 @@ fn done_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::NIL))
 }
 
-// VM2 queues no host input of its own: the Lisp half ends a macro being
-// defined and drops `unread-command-events'.
+// Drain queued host input, then let the Lisp half end any macro being
+// defined and drop `unread-command-events'.
 defsubr! { name = "discard-input", gnu = "keyboard.c:12400", effect = Global,
-fn discard_input(cx) -> Step { enter(cx, "romacs--discard-input", vec![]) }}
+fn discard_input(cx) -> Step {
+    cx.discard_host_input();
+    enter(cx, "romacs--discard-input", vec![])
+}}
 
 // macros.c: defining a keyboard macro, whose events read_char stores
 // (lisp/vm/keyboard.el `romacs--store-kbd-macro-char').

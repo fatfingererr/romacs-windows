@@ -70,7 +70,7 @@ impl Vm {
         if let Some(Object::Marker(m)) = self.object_if(source) {
             let anchor = m.anchor.ok_or("Reader refuses a detached marker")?;
             self.require_live_buffer(m.buffer)?;
-            let at = self.marker_anchors(m.buffer)?.resolve(anchor).ok_or("invalid marker anchor")? as usize;
+            let at = self.marker_anchors(m.buffer)?.resolve(anchor).ok_or("invalid marker anchor")?;
             Ok((m.buffer, at, true))
         } else {
             self.require_live_buffer(source)?;
@@ -90,9 +90,8 @@ impl Vm {
                 unreachable!()
             };
             let (anchor, bias) = (m.anchor.unwrap(), m.bias);
-            if !self.marker_anchors_mut(buffer)?.set(anchor, at as u32, bias) {
-                return Err("invalid marker anchor".into());
-            }
+            self.set_buffer_marker(buffer, anchor, at, bias)
+                .map_err(|_| "invalid marker anchor".to_owned())?;
         } else {
             self.text_mut(buffer)?.set_point(ByteOffset(at));
         }
@@ -109,33 +108,29 @@ impl Vm {
     fn reader_buffer_chars(&self, source: Value, mut at: usize, n: usize) -> Result<Vec<(u32, u8)>> {
         let (buffer, _, _) = self.reader_buffer_location(source)?;
         let mut out = Vec::with_capacity(n);
-        match self.object(buffer)? {
-            Object::Buffer(b) => {
-                let end = b.accessible().end.0;
-                while out.len() < n && at < end {
-                    // An ASCII run is taken from the text where it lies; ASCII
-                    // is never a raw byte's placeholder, so it is its own code.
-                    let room = (end - at).min(n - out.len());
-                    let ascii = push_ascii(&mut out, b.chunk_from(at), room);
-                    if ascii > 0 {
-                        at += ascii;
-                        continue;
-                    }
-                    let c = b.character_at(ByteOffset(at))?.ok_or("invalid buffer reader point")? as u32;
-                    let width = crate::lstring::char_string(c, &mut [0; 5]);
-                    out.push((c, width_u8(width)));
-                    at += width;
-                }
+        let text = self.text(buffer)?;
+        let end = text.accessible().end.0;
+        let multibyte = text.multibyte();
+        while out.len() < n && at < end {
+            // An ASCII run is taken from the text where it lies; ASCII
+            // is never a raw byte's placeholder, so it is its own code.
+            let room = (end - at).min(n - out.len());
+            let ascii = push_ascii(&mut out, text.chunk_from(at), room);
+            if ascii > 0 {
+                at += ascii;
+                continue;
             }
-            Object::ByteBuffer(b) => {
-                let end = b.restriction.end.0;
-                while out.len() < n && at < end {
-                    let c = *b.bytes.get(at).ok_or("invalid byte buffer reader point")? as u32;
-                    out.push((if c >= 128 { c + 0x3fff00 } else { c }, 1));
-                    at += 1;
-                }
+            let c = text
+                .char_at(ByteOffset(at))?
+                .ok_or("invalid buffer reader point")? as u32;
+            if multibyte {
+                let width = crate::lstring::char_string(c, &mut [0; 5]);
+                out.push((c, width_u8(width)));
+                at += width;
+            } else {
+                out.push((if c >= 128 { c + 0x3fff00 } else { c }, 1));
+                at += 1;
             }
-            _ => unreachable!(),
         }
         Ok(out)
     }
@@ -146,9 +141,10 @@ impl Vm {
     }
     fn reader_buffer_unget(&mut self, source: Value, code: u32) -> Result<()> {
         let (buffer, at, marker) = self.reader_buffer_location(source)?;
-        let width = match self.object(buffer)? {
-            Object::Buffer(_) => crate::lstring::char_string(code, &mut [0; 5]),
-            _ => 1,
+        let width = if self.text(buffer)?.multibyte() {
+            crate::lstring::char_string(code, &mut [0; 5])
+        } else {
+            1
         };
         self.reader_buffer_position(
             source,
@@ -490,11 +486,9 @@ pub(super) fn property_string(vm: &mut Vm, roots: &[usize]) -> Built {
         if let Object::String(s) | Object::RawString(s) = vm.object(value).map_err(plain)? {
             string.properties = s.properties.clone();
         }
-        string.properties.clear(range.clone());
-        // Reverse insertion preserves the plist's printed key order.
-        for (key, val) in pairs.into_iter().rev() {
-            string.properties.put(range.clone(), key, val);
-        }
+        let uninterned = pairs.iter().any(|(k, _)| vm.is_uninterned_key(*k));
+        let store_pairs: Vec<_> = pairs.into_iter().map(|(k, v)| (crate::store_val::store_key(k), vm.intern_store_val(v), romacs_store::Typed::None)).collect();
+        string.properties.set_props(string.bytes().len(), range.start.0..range.end.0, romacs_store::PropSet::from_pairs(&store_pairs), uninterned);
         *vm.objects.entry_mut(value.index(0).map_err(plain)? - 1) = if string.is_utf8() {
             Object::String(Box::new(string))
         } else {

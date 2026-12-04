@@ -2,7 +2,7 @@
 use crate::{data::Object, *};
 #[path = "redisplay.rs"]
 mod redisplay;
-pub(crate) use redisplay::{line_start, newlines, shown_bytes, Recentred};
+pub(crate) use redisplay::{line_start, newlines, shown_bytes};
 #[path = "window_config.rs"]
 mod config;
 #[path = "window_change.rs"]
@@ -19,7 +19,8 @@ pub(super) struct Window {
     pub combination_limit: Value,
     // A buffer is stored here only by `show` and `new`, reached through
     // `Vm::show_in_window` and `Vm::allocate_window`, which record it as
-    // named (`BufferState::window_named`); any other write stores nil.
+    // named (`BufferState::window_named`); any other write stores nil
+    // but `Vm::showing`'s, which a question puts back before Lisp runs.
     pub buffer: Value,
     pub point: Value,
     pub start: Value,
@@ -302,15 +303,15 @@ impl Vm {
     }
     /// How text inserted at a window's point moves its old point:
     /// `window-point-insertion-type' in the window's BUFFER.
-    pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<anchors::Bias> {
+    pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<romacs_store::Bias> {
         let slot = self.known_slot(Known::WindowPointInsertionType);
-        Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { anchors::Bias::Left } else { anchors::Bias::Right })
+        Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { romacs_store::Bias::Left } else { romacs_store::Bias::Right })
     }
     fn window_marker(&mut self, buffer: Value, position: Value) -> Result<Value> {
         let v = self.allocate_object(Object::Marker(Box::new(annotations::Marker {
             buffer: Value::NIL,
             anchor: None,
-            bias: anchors::Bias::Left, last_position: 0
+            bias: romacs_store::Bias::Left, last_position: 0
         })));
         self.set_marker_object(v, position, buffer)?;
         Ok(v)
@@ -437,11 +438,14 @@ impl Vm {
             _ => Err("unknown frame".into()),
         }
     }
+    /// WINDOW's point: its buffer's when it is selected, or shows another
+    /// buffer for a question (`Vm::showing`), else its marker's.
     pub(super) fn window_point_value(&mut self, v: Value) -> Result<Value> {
-        if v == self.window_root(SELECTED) {
-            Value::integer(self.buffer_point_position(self.window(v)?.buffer)?)
+        let (buffer, point) = { let w = self.window(v)?; (w.buffer, w.point) };
+        if v == self.window_root(SELECTED) || self.marker(point)?.buffer != buffer {
+            Value::integer(self.buffer_point_position(buffer)?)
         } else {
-            self.marker_position_value(self.window(v)?.point)
+            self.marker_position_value(point)
         }
     }
     pub(super) fn set_buffer_point_for_window(&mut self, v: Value, pos: Value) -> Result<()> {
@@ -1847,12 +1851,9 @@ pub(crate) struct TextArea {
     pub columns: i64,
     pub left_margin: i64,
     pub right_margin: i64,
-    pub rightmost: bool,
-    pub full_width: bool,
-    /// GNU `w->hscroll`, and the columns init_iterator hides at each
-    /// line's left (first_visible_x): `min_hscroll` under
-    /// `auto-hscroll-mode' `current-line', else the hscroll.
-    pub hscroll: i64,
+    /// The columns init_iterator hides at each line's left
+    /// (first_visible_x): `min_hscroll` under `auto-hscroll-mode'
+    /// `current-line', else the hscroll.
     pub first_visible: i64,
     pub mode_line: i64,
     pub header_line: i64,
@@ -2248,15 +2249,13 @@ impl<'a> Windows<'a> {
         }
         let header_line = self.header_line_pixels(w, wants_mode_line)?;
         let (column, line) = (i64::from(self.vm.window_state.column), i64::from(self.vm.window_state.line));
-        let root = self.vm.root_of(w).map_err(internal)?;
-        let (root_x, root_width) = self.vm.window(root).map_or((0, 0), |r| (i64::from(r.x), i64::from(r.width)));
         let fringes = self.vm.window_fringe_widths(w).map_err(internal)?;
         let [right_divider, bottom_divider] = self.vm.window_dividers(w).map_err(internal)?.map(i64::from);
         let buffer = self.get(w)?.buffer;
         let current_line = self.vm.hscrolls_current_line(w, buffer).map_err(internal)?;
         let x = self.get(w)?;
         let first_visible = if current_line { x.min_hscroll } else { x.hscroll };
-        let (left, width) = (i64::from(x.x), i64::from(x.width));
+        let width = i64::from(x.width);
         let body_width = (width - i64::from(x.left_margin + x.right_margin) * column - i64::from(fringes[0] + fringes[1]) - right_divider).max(0);
         let body_height = (i64::from(x.height) - mode_line - header_line - bottom_divider).max(0);
         Ok(TextArea {
@@ -2265,9 +2264,6 @@ impl<'a> Windows<'a> {
             columns: width / column,
             left_margin: i64::from(x.left_margin),
             right_margin: i64::from(x.right_margin),
-            rightmost: left + width >= root_x + root_width,
-            full_width: left == root_x && width == root_width,
-            hscroll: x.hscroll,
             first_visible,
             mode_line,
             header_line,
@@ -2331,7 +2327,7 @@ impl<'a> Windows<'a> {
     /// the column of the bar right of a window that is not rightmost
     /// (window_body_width, window.c:1095; window_box_width keeps it); or
     /// its height less its mode and header lines and bottom divider.
-    fn text_area_pixels(&mut self, w: Value, width: bool, border: bool) -> std::result::Result<i64, Fault> {
+    pub(crate) fn text_area_pixels(&mut self, w: Value, width: bool, border: bool) -> std::result::Result<i64, Fault> {
         let column = i64::from(self.vm.window_state.column);
         Ok(if width {
             let (right, margins, pixels) = {
@@ -2935,18 +2931,6 @@ impl<'a> Windows<'a> {
     }
     pub(crate) fn selected_window(&mut self) -> Out {
         self.vm.selected_window_value().map_err(Fault::Error)
-    }
-    /// The buffer live WINDOW shows.
-    pub(crate) fn buffer(&mut self, window: Value) -> Out {
-        let window = self.live(window)?;
-        Ok(self.get(window)?.buffer)
-    }
-    /// `set-window-start' of live WINDOW to POSITION, forced.
-    pub(crate) fn set_start(&mut self, window: Value, position: i64) -> std::result::Result<(), Fault> {
-        let window = self.live(window)?;
-        let position = Value::integer(position).map_err(Fault::Error)?;
-        self.vm.set_window_start(window, position, false).map_err(Fault::Error)?;
-        Ok(())
     }
     /// `window-parameter' of WINDOW, a window, for KEY: nil when unset.
     pub(crate) fn parameter(&mut self, window: Value, key: Value) -> Out {

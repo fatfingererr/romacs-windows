@@ -50,6 +50,9 @@ pub struct Delta<V> {
     pub props: Vec<PropChange<V>>,
     /// Overlays the op emptied that evaporated: the VM detaches them.
     pub evaporated: Vec<OverlayId>,
+    /// Zero-sized overlays left at a deletion point whose store `evaporate`
+    /// flag is false: callers resolving `evaporate` dynamically check these.
+    pub emptied: Vec<OverlayId>,
 }
 
 impl<V> Delta<V> {
@@ -64,6 +67,7 @@ impl<V> Delta<V> {
             removed: None,
             props: Vec::new(),
             evaporated: Vec::new(),
+            emptied: Vec::new(),
         }
     }
 }
@@ -91,6 +95,7 @@ impl<V: Value> Buffer<V> {
                 delta.evaporated = self.edit_overlay(*id, edit)?;
                 Ok(delta)
             }
+            Op::Overwrite { range, piece } => self.overwrite(range, piece, place),
             Op::SetMultibyte(how) => self.set_multibyte(*how, place),
         }
     }
@@ -104,7 +109,7 @@ impl<V: Value> Buffer<V> {
         if place.accessible() != (0..old_len) {
             return Err(Error::Narrowed);
         }
-        if how == Recode::Raw || self.text.is_ascii() {
+        if self.text.is_ascii() {
             self.text.set_multibyte(how.multibyte());
         } else {
             self.recode(how, place)?;
@@ -165,13 +170,18 @@ impl<V: Value> Buffer<V> {
         if len == 0 {
             return Ok(Delta::text(at..at, 0));
         }
-        let start = self.text.char_of_byte(at);
-        self.text.insert(at, start, &ins.piece);
-        let runs: Runs<PropSet<V>> = Runs::from_runs(ins.props.iter().cloned());
-        if runs.len() == len {
-            self.props.insert_runs(at, runs);
-        } else {
-            self.props.insert(at, len, PropSet::default());
+        self.text.insert(at, &ins.piece);
+        match ins.props.as_ref() {
+            [] => self.props.insert(at, len, PropSet::default()),
+            [(l, set)] if *l == len => self.props.insert(at, len, set.clone()),
+            _ => {
+                let runs: Runs<PropSet<V>> = Runs::from_runs(ins.props.iter().cloned());
+                if runs.len() == len {
+                    self.props.insert_runs(at, runs);
+                } else {
+                    self.props.insert(at, len, PropSet::default());
+                }
+            }
         }
         if !self.markers.is_empty() {
             Arc::make_mut(&mut self.markers).insert(at, len, ins.before_markers);
@@ -197,17 +207,16 @@ impl<V: Value> Buffer<V> {
         if range.is_empty() {
             return Ok(Delta::text(range.clone(), 0));
         }
-        let chars = self.text.char_of_byte(range.start)..self.text.char_of_byte(range.end);
-        let text = self.text.remove(range.clone(), chars, keep);
+        let text = self.text.remove(range.clone(), keep);
         let runs = self.props.remove(range.clone());
         let removed = text.map(|t| (t, runs.runs().map(|(l, p)| (l, p.clone())).collect()));
         if !self.markers.is_empty() {
             Arc::make_mut(&mut self.markers).delete(range.start, range.end);
         }
-        let evaporated = if self.overlays.is_empty() {
-            Vec::new()
+        let (evaporated, emptied) = if self.overlays.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            Arc::make_mut(&mut self.overlays).delete_text(range.start, range.end)
+            Arc::make_mut(&mut self.overlays).delete_text_report(range.start, range.end)
         };
         place.begv = shift_out(place.begv, range);
         place.zv = shift_out(place.zv, range);
@@ -217,7 +226,28 @@ impl<V: Value> Buffer<V> {
         let mut delta = Delta::text(range.clone(), 0);
         delta.removed = removed;
         delta.evaporated = evaporated;
+        delta.emptied = emptied;
         Ok(delta)
+    }
+
+    fn overwrite(
+        &mut self,
+        range: &Range<usize>,
+        piece: &Piece,
+        place: &Place,
+    ) -> Result<Delta<V>, Error> {
+        self.check_visible_range(range, place)?;
+        if piece.len() != range.len() {
+            return Err(Error::Range(range.clone()));
+        }
+        if range.is_empty() {
+            return Ok(Delta::text(range.clone(), 0));
+        }
+        self.text.remove(range.clone(), false);
+        self.text.insert(range.start, piece);
+        self.modiff += 1;
+        self.chars_modiff = self.modiff;
+        Ok(Delta::text(range.clone(), piece.len()))
     }
 
     /// A property edit: `modiff` moves only when something changed, and
@@ -296,41 +326,24 @@ impl<V: Value> Buffer<V> {
     /// An overlay edit; the overlays it evaporated (GNU deletes an empty
     /// `evaporate` overlay at once, on a move or a put as after a deletion).
     fn edit_overlay(&mut self, id: OverlayId, edit: &OverlayEdit) -> Result<Vec<OverlayId>, Error> {
-        match edit {
-            OverlayEdit::Make {
-                range,
-                front_advance,
-                rear_advance,
-                owner,
-            } => {
-                self.check_range(range)?;
-                let overlays = Arc::make_mut(&mut self.overlays);
-                overlays.make(id, range.clone(), *front_advance, *rear_advance, *owner);
-                return Ok(Vec::new());
-            }
-            OverlayEdit::Move { range } => {
-                self.check_range(range)?;
-                if !Arc::make_mut(&mut self.overlays).move_to(id, range.clone()) {
-                    return Err(Error::Unknown(id));
-                }
-            }
-            OverlayEdit::Delete => {
-                let _ = Arc::make_mut(&mut self.overlays).delete(id);
-                return Ok(Vec::new());
-            }
-            OverlayEdit::Evaporate(on) => {
-                if !Arc::make_mut(&mut self.overlays).set_evaporate(id, *on) {
-                    return Err(Error::Unknown(id));
-                }
-            }
-            OverlayEdit::Invisible(key) => {
-                if !Arc::make_mut(&mut self.overlays).set_invisible(id, *key) {
-                    return Err(Error::Unknown(id));
-                }
-                return Ok(Vec::new());
-            }
+        if let OverlayEdit::Make { range, .. } | OverlayEdit::Move { range } = edit {
+            self.check_range(range)?;
         }
-        let gone = Arc::make_mut(&mut self.overlays).evaporate_if_empty(id);
-        Ok(if gone { vec![id] } else { Vec::new() })
+        let ov = Arc::make_mut(&mut self.overlays);
+        let check = |ok: bool| if ok { Ok(()) } else { Err(Error::Unknown(id)) };
+        match edit {
+            OverlayEdit::Make { range, front_advance, rear_advance, owner } => {
+                ov.make(id, range.clone(), *front_advance, *rear_advance, *owner);
+                return Ok(Vec::new());
+            }
+            OverlayEdit::Move { range } => check(ov.move_to(id, range.clone()))?,
+            OverlayEdit::Delete => { let _ = ov.delete(id); return Ok(Vec::new()); }
+            OverlayEdit::Evaporate(on) => check(ov.set_evaporate(id, *on))?,
+            OverlayEdit::Invisible(k) => { check(ov.set_invisible(id, *k))?; return Ok(Vec::new()); }
+            OverlayEdit::Face(k) => { check(ov.set_face(id, *k))?; return Ok(Vec::new()); }
+            OverlayEdit::Display(k) => { check(ov.set_display(id, *k))?; return Ok(Vec::new()); }
+            OverlayEdit::ClearOwner(owner) => { let _ = ov.delete_owner(*owner); return Ok(Vec::new()); }
+        }
+        Ok(if ov.evaporate_if_empty(id) { vec![id] } else { Vec::new() })
     }
 }

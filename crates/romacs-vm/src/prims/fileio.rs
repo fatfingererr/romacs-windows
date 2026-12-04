@@ -330,19 +330,26 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
     // or read error discards what was read.
     let bytes = {
         let mut file = file;
-        file.read_range(beg_offset, end_offset - beg_offset)
+        file.read_range_chunks(beg_offset, end_offset - beg_offset, 32 * 1024)
             .map_err(|e| file_errno(cx, "Read error", orig, &e))?
     };
-    // fileio.c:4344-4373: when the first 4 KiB read stops short of END,
-    // set-auto-coding-function sees 1 KiB of head and the tail from 3 KiB
-    // before the end of the file (or of END), never overlapping that read;
-    // a file ending at exactly 4 KiB gives an empty tail.
-    let size = meta.len();
-    let tail = (bytes.len() >= 4 * 1024 && beg_offset + 4 * 1024 < end_offset).then(|| {
-        if size.saturating_sub(3 * 1024) <= beg_offset + 4 * 1024 { 4 * 1024 }
-        else { size.saturating_sub(3 * 1024).min(end_offset.saturating_sub(3 * 1024)).saturating_sub(beg_offset) }
-    });
-    insert_coding::start(cx, read(Some(bytes), metadata_modtime(&meta), 0, tail.map(|t| t as usize)))
+    let tail = auto_coding_tail(bytes.iter().map(Vec::len).sum(), meta.len(), beg_offset, end_offset);
+    insert_coding::start(cx, read(Some(bytes), metadata_modtime(&meta), 0, tail))
+}
+
+/// fileio.c:4344-4373: when the first 4 KiB read stops short of END,
+/// set-auto-coding-function sees 1 KiB of head and the tail from 3 KiB
+/// before the end of the file (or of END), never overlapping that read;
+/// a file ending at exactly 4 KiB gives an empty tail.
+fn auto_coding_tail(read_len: usize, size: u64, beg_offset: u64, end_offset: u64) -> Option<usize> {
+    (read_len >= 4 * 1024 && beg_offset + 4 * 1024 < end_offset).then(|| {
+        let start = if size.saturating_sub(3 * 1024) <= beg_offset + 4 * 1024 {
+            4 * 1024
+        } else {
+            size.saturating_sub(3 * 1024).min(end_offset.saturating_sub(3 * 1024)).saturating_sub(beg_offset)
+        };
+        start as usize
+    })
 }
 
 /// Open PATH for `insert-file-contents' with O_NONBLOCK, so a FIFO without a

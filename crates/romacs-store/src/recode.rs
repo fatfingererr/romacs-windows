@@ -3,13 +3,15 @@
 //!
 //! To unibyte, each character becomes the bytes of its internal form, a
 //! raw byte its one byte. To multibyte, each byte above 127 becomes a raw
-//! byte, unless (flag t) it starts a character's internal form, which
+//! byte (`Recode::Raw`, O(chunks) from cached high-byte counts), unless
+//! (`Recode::Decode`, flag `t`) it starts a character's internal form, which
 //! becomes that character. A position inside a character the change joins
-//! goes to its end, as GNU's `advance_to_char_boundary`. A unibyte text
-//! holds characters below 256 (the VM converts what it inserts, as GNU).
+//! goes to its end, as GNU's `advance_to_char_boundary`.
 
-use crate::internal::{self, Unheld};
-use crate::text::{Piece, Text};
+use crate::chunk::{Chunk, Mapper, ScanMode, scan_sources};
+use crate::internal::Unheld;
+use crate::text::Text;
+use crate::tree::Tree;
 
 /// How `set-buffer-multibyte` reads its flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,8 +20,7 @@ pub enum Recode {
     Unibyte,
     /// t: multibyte, internal-form sequences read as their characters.
     Decode,
-    /// Any other value: multibyte, every byte above 127 a raw byte, every
-    /// position where it was.
+    /// Any other value: multibyte, every byte above 127 a raw byte.
     Raw,
 }
 
@@ -28,41 +29,6 @@ impl Recode {
     #[must_use]
     pub fn multibyte(self) -> bool {
         self != Recode::Unibyte
-    }
-}
-
-/// Where sorted positions go as a walk replaces the text unit by unit.
-struct Mapper<'a> {
-    wanted: &'a [usize],
-    out: Vec<usize>,
-    old: usize,
-    new: usize,
-}
-
-impl Mapper<'_> {
-    /// OLD bytes became NEW: a position at their start stays at the
-    /// start, one inside goes to the end.
-    fn unit(&mut self, old: usize, new: usize) {
-        let end = self.old + old;
-        while let Some(&p) = self.wanted.get(self.out.len())
-            && p < end
-        {
-            self.out.push(if p <= self.old {
-                self.new
-            } else {
-                self.new + new
-            });
-        }
-        (self.old, self.new) = (end, self.new + new);
-    }
-
-    fn finish(mut self) -> Vec<usize> {
-        let (old, new) = (self.old, self.new);
-        let rest = self.wanted[self.out.len()..]
-            .iter()
-            .map(|p| new + (p - old));
-        self.out.extend(rest);
-        self.out
     }
 }
 
@@ -77,83 +43,128 @@ pub(crate) fn recode(
     how: Recode,
     wanted: &[usize],
 ) -> Result<(Text, Vec<usize>), Unheld> {
-    let mut map = Mapper {
-        wanted,
-        out: Vec::with_capacity(wanted.len()),
-        old: 0,
-        new: 0,
-    };
-    let new = match how {
-        Recode::Unibyte => Text::new(&Piece::octets(&octets_of(text, &mut map)), false),
-        Recode::Decode => Text::new(&decode(&unibyte_octets(text), &mut map)?, true),
-        Recode::Raw => {
-            let mut same = text.clone();
-            same.set_multibyte(true);
-            same
-        }
-    };
-    Ok((new, map.finish()))
-}
-
-/// Multibyte TEXT's internal form as octets, each character mapped.
-fn octets_of(text: &Text, map: &mut Mapper) -> Vec<u8> {
-    let mut raw = text.raw_in(0..text.len_bytes()).into_iter().peekable();
-    let mut out = Vec::with_capacity(text.len_bytes());
-    let mut buf = [0_u8; 4];
-    for ch in text.chars() {
-        let (at, width, code) = (map.old, ch.len_utf8(), u32::from(ch));
-        let listed = raw.next_if_eq(&at).is_some();
-        if code < 0x80 || (listed && code <= 0xFF) {
-            out.push(u8::try_from(code).unwrap_or_default());
-            map.unit(width, width);
-            continue;
-        }
-        let bytes = ch.encode_utf8(&mut buf).as_bytes();
-        out.extend_from_slice(bytes);
-        if listed {
-            let last = out.len() - width;
-            out[last] = internal::internal_lead(out[last]);
-        }
-        map.unit(width, 2 * width);
+    match how {
+        Recode::Raw => Ok(recode_raw(text, wanted)),
+        Recode::Unibyte => Ok(recode_unibyte(text, wanted)),
+        Recode::Decode => recode_decode(text, wanted),
     }
-    out
 }
 
-/// Unibyte TEXT's bytes.
-fn unibyte_octets(text: &Text) -> Vec<u8> {
-    text.chars()
-        .map(|ch| u8::try_from(u32::from(ch) & 0xFF).unwrap_or_default())
-        .collect()
-}
-
-/// OCTETS read as multibyte text (flag t), each byte mapped: a unibyte
-/// byte above 127 is two bytes of the rope.
-fn decode(octets: &[u8], map: &mut Mapper) -> Result<Piece, Unheld> {
-    let mut out = Vec::with_capacity(octets.len() + octets.len() / 4);
-    let (mut i, mut chars) = (0, 0);
-    while let Some(&b) = octets.get(i) {
-        let len = match b {
-            0xC0 | 0xC1 => 0,
-            _ => internal::sequence_len(&octets[i..]),
-        };
-        if len == 5 {
-            let code = internal::decode(&octets[i..]).map_or(0, |(code, _)| code);
-            return Err(Unheld::FiveByte { code, chars });
+/// Unibyte -> multibyte raw (`'to`): O(chunks) from cached high-byte counts,
+/// scanning only chunks that contain a wanted position in one forward pass.
+fn recode_raw(text: &Text, wanted: &[usize]) -> (Text, Vec<usize>) {
+    let mut chunks = Vec::with_capacity(text.tree().count());
+    let mut moved = Vec::with_capacity(wanted.len());
+    let (mut old_base, mut new_base) = (0usize, 0usize);
+    for chunk in text.tree().items() {
+        let old_len = chunk.gnu_len();
+        let next = chunk.with_raw_multibyte(true);
+        let new_len = next.gnu_len();
+        if wanted.get(moved.len()).is_some_and(|&p| p < old_base + old_len) {
+            if next.is_expanded_raw() {
+                map_unibyte_to_raw(chunk.raw_slice(), old_base, new_base, wanted, &mut moved);
+            } else {
+                while let Some(&p) = wanted.get(moved.len())
+                    && p < old_base + old_len
+                {
+                    moved.push(new_base + (p - old_base));
+                }
+            }
         }
-        if len >= 2 {
-            out.extend_from_slice(&octets[i..i + len]);
-            map.unit(2 * len, len);
-        } else if b < 0x80 {
-            out.push(b);
-            map.unit(1, 1);
-        } else {
-            out.extend_from_slice(&[0xC0 | (b >> 6 & 1), 0x80 | (b & 0x3F)]);
-            map.unit(2, 2);
-        }
-        i += len.max(1);
-        chars += 1;
+        old_base += old_len;
+        new_base += new_len;
+        chunks.push(next);
     }
-    Piece::internal(&out)
+    for &p in &wanted[moved.len()..] {
+        moved.push(new_base + (p - old_base));
+    }
+    (Text::from_tree(Tree::from_items(chunks), true), moved)
+}
+
+fn map_unibyte_to_raw(
+    bytes: &[u8],
+    old_base: usize,
+    new_base: usize,
+    wanted: &[usize],
+    moved: &mut Vec<usize>,
+) {
+    let (mut idx, mut gnu) = (0usize, 0usize);
+    while let Some(&p) = wanted.get(moved.len())
+        && p < old_base + bytes.len()
+    {
+        let target = p - old_base;
+        while idx < target {
+            gnu += 1 + usize::from(bytes[idx] >= 0x80);
+            idx += 1;
+        }
+        moved.push(new_base + gnu);
+    }
+}
+
+/// Multibyte -> unibyte (`nil`): shares bytes, O(chunks) for ASCII and raw chunks.
+fn recode_unibyte(text: &Text, wanted: &[usize]) -> (Text, Vec<usize>) {
+    let mut chunks = Vec::with_capacity(text.tree().count());
+    let mut moved = Vec::with_capacity(wanted.len());
+    let (mut old_base, mut new_base) = (0usize, 0usize);
+    for chunk in text.tree().items() {
+        let old_len = chunk.gnu_len();
+        let uni = chunk.to_unibyte();
+        let new_len = uni.gnu_len();
+        if wanted.get(moved.len()).is_some_and(|&p| p < old_base + old_len) {
+            if chunk.is_expanded_raw() {
+                map_raw_to_unibyte(chunk.raw_slice(), old_base, old_len, new_base, wanted, &mut moved);
+            } else {
+                while let Some(&p) = wanted.get(moved.len())
+                    && p < old_base + old_len
+                {
+                    moved.push(new_base + (p - old_base));
+                }
+            }
+        }
+        old_base += old_len;
+        new_base += new_len;
+        chunks.push(uni);
+    }
+    for &p in &wanted[moved.len()..] {
+        moved.push(new_base + (p - old_base));
+    }
+    (Text::from_tree(Tree::from_items(chunks), false), moved)
+}
+
+fn map_raw_to_unibyte(
+    bytes: &[u8],
+    old_base: usize,
+    old_len: usize,
+    new_base: usize,
+    wanted: &[usize],
+    moved: &mut Vec<usize>,
+) {
+    let (mut idx, mut gnu) = (0usize, 0usize);
+    while let Some(&p) = wanted.get(moved.len())
+        && p < old_base + old_len
+    {
+        let target = p - old_base;
+        while idx < bytes.len() && gnu < target {
+            let w = 1 + usize::from(bytes[idx] >= 0x80);
+            if gnu + w > target {
+                break;
+            }
+            gnu += w;
+            idx += 1;
+        }
+        moved.push(new_base + idx);
+    }
+}
+
+/// Unibyte -> multibyte decoded (`t`): uses the shared bounded-carry scanner.
+fn recode_decode(text: &Text, wanted: &[usize]) -> Result<(Text, Vec<usize>), Unheld> {
+    let mut map = Mapper::new(wanted);
+    let sources = text
+        .tree()
+        .items()
+        .map(|c: &Chunk| (c.buf.clone(), c.start, c.end));
+    let chunks = scan_sources(sources, ScanMode::Decode, Some(&mut map))?;
+    Ok((Text::from_tree(Tree::from_items(chunks), true), map.finish()))
 }
 
 #[cfg(test)]
@@ -167,12 +178,12 @@ mod tests {
     #[test]
     fn a_recode_past_the_limit_is_refused_and_changes_nothing() {
         TEST_MAX_LEN.with(|l| l.set(12));
-        let mut b: Buffer<V> = Buffer::new(&Piece::plain("éééé"), true);
+        let mut b: Buffer<V> = Buffer::new(&Piece::octets(&[0xFF; 8]), false);
         let mut place = b.whole();
-        let refused = b.apply(Op::SetMultibyte(Recode::Unibyte), &mut place).err();
+        let refused = b.apply(Op::SetMultibyte(Recode::Raw), &mut place).err();
         TEST_MAX_LEN.with(|l| l.set(MAX_LEN));
         assert_eq!(refused, Some(Error::TooLong(16)));
-        assert!(b.text().is_multibyte());
+        assert!(!b.text().is_multibyte());
         assert_eq!(
             (b.text().len_bytes(), b.version(), place),
             (8, 0, b.whole())

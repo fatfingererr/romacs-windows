@@ -33,6 +33,7 @@ frozen snapshots.
 | Primitives (`defsubr!`) | `crates/romacs-vm/src/prims/`, one file per subject |
 | Buffers, text and insertion | `crates/romacs-vm/src/buffer.rs`, `text.rs`, `insdel.rs` |
 | The buffer store: versioned text, markers, properties, overlays, undo, transactions (not yet wired to the VM) | `crates/romacs-store` (no evaluator) |
+| The editor core: VM seam (`Lisp`/`Core` traits) and pure editor modules | `crates/romacs-core` (no evaluator) |
 | Windows, frames, the mode line | `crates/romacs-vm/src/window.rs`, `frame.rs`, `mode_line.rs` |
 | Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
 | Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
@@ -50,7 +51,7 @@ frozen snapshots.
 | The browser helper, the one process that loads libcef | `crates/romacs-browser`; its records and runtime staging in `crates/romacs-browser-proto` |
 | The browser's frames: DMA-BUF import into the renderer's device, and the thread that copies each paint | `crates/romacs-dmabuf`; `crates/romacs-display-runtime/src/browser_frames.rs` |
 | The mode line's icon font, the logo | `crates/romacs-icon-font`, `crates/romacs-logo` |
-| Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach` |
+| Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach`; harness logs read as transcript pages `crates/romacs-agent-log` |
 | The Lisp | `lisp/` by subsystem, ours (GNU's files at GNU's paths; GNU's later changes: `tools/lisp-upstream`); Romacs's own directories and `lisp/packages/` in `lisp/bundled.json` |
 | What a session loads, in order | `lisp/session/romacs-loadup-bootstrap.el` |
 | Runtime data Lisp reads (`data-directory`) | `etc/` |

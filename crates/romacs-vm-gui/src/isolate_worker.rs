@@ -71,6 +71,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     }
     super::spawn_evaluator(move || -> Result<(), String> {
         let (mut vm, name, socket) = boot_vm(boot, socket)?;
+        super::batch::attach_cells(&mut vm);
         // A worker of a live image boots its own workers as its session did.
         vm.eval_source(&format!("(setq isolate-boot '{})", if name == "live" { "world" } else { name }))?;
         // An owner forked from this worker lays its master's windows out

@@ -377,10 +377,12 @@ impl romacs_vm::LayoutHost for Cells {
         Ok(romacs_layout_input::Measured { glyphs: vec![(10, 25); chars], ascents: vec![20; chars], face_ascents: vec![20; heights.len()], face_heights: heights, fallback: vec![false; chars] })
     }
     fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        Ok(frame.windows.iter().map(|w| {
-            let len = w.snapshot.text.utf8.len();
-            romacs_vm::WindowEnd { id: w.snapshot.id, end: len, visible_end: len, body_height: w.snapshot.height as f32, rows: vec![], origin_y: 0.0, point: None }
-        }).collect())
+        let w = &frame.windows[0].snapshot;
+        let len = w.text.utf8.len();
+        Ok(vec![romacs_vm::WindowEnd { id: w.id, end: len, visible_end: len, body_height: w.height as f32, rows: vec![], origin_y: 0.0, point: None }])
+    }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        romacs_layout::LayoutEngine::cells(25, 10).query(view, ctx, columns, query)
     }
 }
 

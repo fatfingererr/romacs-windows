@@ -68,8 +68,9 @@ plain!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64,
        std::sync::atomic::AtomicU64, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicI64);
 
 // Other crates' data types the VM holds, on the same grounds: a bignum's
-// digits, a JSON tree, a rope's nodes, and hash builders' seeds.
-plain!(ropey::Rope, num_bigint::BigInt, num_bigint::BigUint, rustc_hash::FxBuildHasher,
+// digits, a JSON tree, a store buffer's chunks, a rope's nodes, and hash builders' seeds.
+plain!(romacs_store::ReadCursor, romacs_store::Key, romacs_store::AnchorId, romacs_store::Bias,
+       num_bigint::BigInt, num_bigint::BigUint, rustc_hash::FxBuildHasher,
        foldhash::fast::FixedState);
 // Not foldhash's RandomState or SeedableRandomState: their shared seed is,
 // by default, foldhash's process-global one, in writable static storage
@@ -93,6 +94,8 @@ containers! {
     <T, E> Result<T, E>;
     <K, V, S> std::collections::HashMap<K, V, S>; <K, S> std::collections::HashSet<K, S>;
     <K, V> std::collections::BTreeMap<K, V>; <K> std::collections::BTreeSet<K>;
+    <V> romacs_store::Buffer<V>;
+    <V> romacs_store::Runs<romacs_store::PropSet<V>>;
 }
 // SAFETY: an array holds its elements inline.
 unsafe impl<T: SnapshotSafe, const N: usize> SnapshotSafe for [T; N] {}

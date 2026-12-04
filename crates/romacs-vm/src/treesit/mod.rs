@@ -16,7 +16,6 @@ use std::sync::OnceLock;
 use crate::Value;
 use native::{TSInputEdit, TSPoint, Tree};
 use std::cell::RefCell;
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -437,14 +436,12 @@ pub(crate) fn linecol_of_pos(text: &TextBody, target: i64, cache: Linecol) -> Li
 
 /// A text a parse can read.
 pub(crate) trait Chunks {
-    /// The bytes from AT to the end of their chunk; empty at the end.
-    fn chunk_from(&self, at: usize) -> &[u8];
-    /// The offsets of the raw-byte placeholders inside R.
-    fn raw_in(&self, r: Range<usize>) -> &[u32];
+    /// Underlying store text.
+    fn store_text(&self) -> &romacs_store::Text;
 }
 
 /// The text a parse reads: TEXT's bytes in the visible region, chunk by
-/// chunk, raw-byte placeholders as GNU's internal bytes (§2.3).
+/// chunk, raw bytes as GNU's internal bytes (§2.3).
 pub(crate) struct Reader<'a, T> {
     /// None for a killed buffer, which reads as empty.
     pub text: Option<&'a T>,
@@ -459,19 +456,29 @@ impl<'a, T> Reader<'a, T> {
 impl<T: Chunks> native::Source for Reader<'_, T> {
     fn read(&self, offset: usize) -> native::Chunk<'_> {
         let at = self.visible.0 + offset;
-        let Some(text) = self.text.filter(|_| at < self.visible.1) else { return native::Chunk::Text(&[]) };
-        let chunk = text.chunk_from(at);
-        let chunk = &chunk[..chunk.len().min(self.visible.1 - at)];
-        match text.raw_in(at..at + chunk.len()).first() {
-            Some(&p) if p as usize == at => {
-                let len = crate::text::placeholder_len(chunk[0]);
-                let mut bytes = [0; 4];
-                bytes[..len].copy_from_slice(&chunk[..len]);
-                bytes[0] = crate::text::internal_lead(bytes[0]);
-                native::Chunk::Raw { bytes, len }
+        let Some(text) = self.text.filter(|_| at < self.visible.1) else {
+            return native::Chunk::Text(&[]);
+        };
+        let store = text.store_text();
+        let limit = self.visible.1.min(store.len_bytes());
+        let Some((slice, _)) = store.chunks(at..limit).ok().and_then(|mut it| it.next()) else {
+            return native::Chunk::Text(&[]);
+        };
+        match slice {
+            romacs_store::Slice::Utf8(s) => native::Chunk::Text(s.as_bytes()),
+            romacs_store::Slice::Verbatim(b) => native::Chunk::Text(b),
+            romacs_store::Slice::Raw(b) => {
+                let ascii = b.iter().take_while(|&&c| c < 0x80).count();
+                if ascii > 0 {
+                    native::Chunk::Text(&b[..ascii])
+                } else {
+                    let byte = b[0];
+                    native::Chunk::Raw {
+                        bytes: [0xc0 | ((byte >> 6) & 1), 0x80 | (byte & 0x3f), 0, 0],
+                        len: 2,
+                    }
+                }
             }
-            Some(&p) => native::Chunk::Text(&chunk[..p as usize - at]),
-            None => native::Chunk::Text(chunk),
         }
     }
 }

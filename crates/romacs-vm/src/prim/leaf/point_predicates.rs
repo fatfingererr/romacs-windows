@@ -5,17 +5,12 @@ use std::ops::Range;
 
 impl Leaf<'_> {
     pub fn following_character(&mut self) -> std::result::Result<Value, Fault> {
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let code = match &self.vm.objects[index] {
-            data::Object::Buffer(buffer) => {
-                if buffer.point >= buffer.accessible().end { 0 }
-                else { buffer.character_at(buffer.point).map_err(Fault::Error)?.unwrap_or(0) }
-            }
-            data::Object::ByteBuffer(buffer) => {
-                if buffer.point >= buffer.restriction.end { 0 }
-                else { i64::from(buffer.bytes[buffer.point.0]) }
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        let point = text.point();
+        let code = if point >= text.accessible().end {
+            0
+        } else {
+            text.char_at(point).map_err(Fault::Error)?.unwrap_or(0)
         };
         Value::integer(code).map_err(Fault::Error)
     }
@@ -29,7 +24,7 @@ impl Leaf<'_> {
             Some(data::Object::Marker(marker)) => {
                 let anchor = marker.anchor.ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))?;
                 let buffer = self.vm.marker_anchors(marker.buffer).map_err(|_| Fault::Error("Marker does not point anywhere".into()))?;
-                Some(buffer.resolve(anchor).ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))? as usize)
+                Some(buffer.resolve(anchor).ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))?)
             }
             _ => None,
         };
@@ -37,28 +32,23 @@ impl Leaf<'_> {
             let n = self.bigint_value(position).ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
             Some(i64::try_from(&n).unwrap_or(if n.sign() == num_bigint::Sign::Minus { i64::MIN } else { i64::MAX }))
         };
-        let result = match &self.vm.objects[index] {
-            data::Object::Buffer(buffer) => {
-                let accessible = buffer.accessible();
-                let at = if let Some(p) = scalar {
-                    let beginning = buffer.char_of_byte(accessible.start).map_err(Fault::Error)?.0 as i64 + 1;
-                    let end = buffer.char_of_byte(accessible.end).map_err(Fault::Error)?.0 as i64 + 1;
-                    if p <= beginning || p > end { return Ok(Value::NIL); }
-                    buffer.byte_of_char(CharOffset((p - 1) as usize)).map_err(Fault::Error)?.0
-                } else { marker_byte.unwrap_or(buffer.point.0) };
-                if at <= accessible.start.0 || at > accessible.end.0 { return Ok(Value::NIL); }
-                buffer.character_at(ByteOffset(buffer.char_start_before(at))).map_err(Fault::Error)?
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let accessible = text.accessible();
+        let at = if let Some(p) = scalar {
+            let (beginning, end) = text.bounds().map_err(Fault::Error)?;
+            if p <= beginning || p > end {
+                return Ok(Value::NIL);
             }
-            data::Object::ByteBuffer(buffer) => {
-                let at = if let Some(p) = scalar {
-                    if p <= buffer.restriction.start.0 as i64 + 1 || p > buffer.restriction.end.0 as i64 + 1 { return Ok(Value::NIL); }
-                    (p - 1) as usize
-                } else { marker_byte.unwrap_or(buffer.point.0) };
-                if at <= buffer.restriction.start.0 || at > buffer.restriction.end.0 { return Ok(Value::NIL); }
-                Some(buffer.bytes[at - 1] as i64)
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
+            text.byte_of_char(CharOffset((p - 1) as usize))
+                .map_err(Fault::Error)?
+                .0
+        } else {
+            marker_byte.unwrap_or(text.point().0)
         };
+        if at <= accessible.start.0 || at > accessible.end.0 {
+            return Ok(Value::NIL);
+        }
+        let result = text.char_before(ByteOffset(at)).map_err(Fault::Error)?;
         result.map_or(Ok(Value::NIL), |c| Value::integer(c).map_err(Fault::Error))
     }
 
@@ -74,11 +64,7 @@ impl Leaf<'_> {
     /// test the adjacent byte: a newline is one byte in the multibyte form
     /// and never part of another character, so no position is converted.
     fn newline_byte(&self, index: usize, at: usize) -> bool {
-        match &self.vm.objects[index] {
-            data::Object::Buffer(buffer) => buffer.byte_at(at) == Some(b'\n'),
-            data::Object::ByteBuffer(buffer) => buffer.bytes.get(at) == Some(&b'\n'),
-            _ => false,
-        }
+        self.vm.text_at(index).is_ok_and(|t| t.newline_at(at))
     }
 
     /// Whether point is at the accessible region's (beginning, end).
@@ -139,11 +125,12 @@ impl Leaf<'_> {
         };
         let (from, to) = (byte(start)?, byte(pos.max(start))?);
         let breaks = |bytes: &[u8]| bytes.iter().filter(|&&c| c == b'\n' || (selective && c == b'\r')).count();
-        let lines = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.chunks_in(from..to).map(breaks).sum::<usize>(),
-            data::Object::ByteBuffer(b) => breaks(&b.bytes[from..to]),
-            _ => unreachable!("buffer_index validates"),
-        } as i64 + 1;
-        Value::integer(lines).map_err(Fault::Error)
+        let mut newlines = 0usize;
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let _ = text.for_each_chunk::<std::convert::Infallible>(from..to, |chunk, _| {
+            newlines += breaks(chunk);
+            Ok(true)
+        });
+        Value::integer(newlines as i64 + 1).map_err(Fault::Error)
     }
 }

@@ -124,9 +124,11 @@ text is kept: only its size."
     (let ((delegated (plist-get (romacs-agent-options session) :parent))
           (type (plist-get event :type)))
       (cond
-       ;; Raised by a launch, never journaled: never a replay's.
+       ;; Raised by a launch, or journaled (a harness that refused to
+       ;; start, its records' `:last'): that one only live, never a replay's.
        ((eq type 'unstarted)
-        (when (eq (romacs-agent-loaded (romacs-agent-id session)) session)
+        (when (if (plist-member event :last) (romacs-agent--live-p session)
+                (eq (romacs-agent-loaded (romacs-agent-id session)) session))
           (romacs-agent-issues-record 'resume-failed session :text (plist-get event :text))))
        ;; A turn end replayed answered its prompt: never judged again.
        ((not (romacs-agent--live-p session))

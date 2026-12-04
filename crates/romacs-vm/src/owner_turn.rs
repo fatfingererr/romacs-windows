@@ -198,8 +198,14 @@ impl Vm {
     /// Dynamic binding depth at the last successful budget switch.
     pub fn owner_turn_binding_depth(&self) -> usize { self.owner_turns.last_binding_depth }
 
-    fn turn_input_signal(&self) -> &crate::QuitSignal {
-        self.owner_turns.input_signal.as_deref().unwrap_or(&self.mutator.quit)
+    /// Drop queued owner-turn input (`discard-input`).
+    pub(crate) fn discard_owner_input(&mut self) {
+        self.owner_turns.queued.clear();
+        self.turn_input_signal().clear_input();
+    }
+
+    pub(crate) fn turn_input_signal(&self) -> &std::sync::Arc<crate::QuitSignal> {
+        self.owner_turns.input_signal.as_ref().unwrap_or(&self.mutator.quit)
     }
 
     #[inline(always)]

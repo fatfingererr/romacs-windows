@@ -51,6 +51,7 @@ const CRATES: &[&str] = &[
     "crates/romacs-display-protocol",
     "crates/romacs-regex",
     "crates/romacs-gnu-tests",
+    "crates/romacs-agent-log",
 ];
 const BOUNDARY: &str = "crates/romacs-vm/src/host.rs";
 /// host.rs's own modules, its C library calls (`host/sys.rs`).
@@ -919,6 +920,7 @@ fn fences_state(api: &str) -> bool {
 /// is a row too, classed at its site.
 const DESCRIPTOR: &[Api] = &[
     api!("descriptor:read", "rustix::io::read", "rustix::io::pread", "rustix::io::readv", "rustix::io::preadv*",
+         ".read_exact_at(", ".read_at(",
          "rustix::net::recv*", "libc::read", "libc::pread*", "libc::readv", "libc::recv*", "io::stdin(",
          "rustix::net::sockopt::socket_error"),
     api!("descriptor:write", "rustix::io::write", "rustix::io::pwrite", "rustix::io::writev", "rustix::io::pwritev*",

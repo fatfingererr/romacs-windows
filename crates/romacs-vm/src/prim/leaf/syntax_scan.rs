@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 enum Body<'a> {
     /// The text and, when the scan honours them, a reader of its
     /// `syntax-table` properties.
-    Multibyte(&'a crate::text::Text, Option<crate::properties::KeyReader<'a>>),
-    Unibyte(&'a crate::bytes::ByteBuffer),
+    Multibyte(&'a crate::text::Text, Option<crate::store_val::StoreKeyReader<'a>>),
+    Unibyte(&'a crate::bytes::ByteBuffer, Option<crate::store_val::StoreKeyReader<'a>>),
 }
 
 #[cfg(test)]
@@ -106,9 +106,11 @@ impl<'a> View<'a> {
         let body = match &vm.objects[index] {
             data::Object::Buffer(b) => {
                 let text: &crate::text::Text = b;
-                Body::Multibyte(text, properties.then(|| text.properties.reader(crate::properties::Key::SYNTAX_TABLE)))
+                Body::Multibyte(text, properties.then(|| crate::store_val::StoreKeyReader::new_cached(text.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, text.syntax_unset_cache())))
             }
-            data::Object::ByteBuffer(b) => Body::Unibyte(b),
+            data::Object::ByteBuffer(b) => {
+                Body::Unibyte(b, properties.then(|| crate::store_val::StoreKeyReader::new(b.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE)))
+            }
             _ => unreachable!("buffer_index validates"),
         };
         Self {
@@ -143,16 +145,30 @@ impl<'a> View<'a> {
         let (mut base, mut bytes) = self.window.get();
         if !(end > base && end <= base + bytes.len()) {
             let (chunk, start) = t.chunk_before(end);
+            if chunk.is_empty() {
+                return t.char_start_before(end);
+            }
             (base, bytes) = (start, chunk);
             self.window.set((base, bytes));
         }
         crate::text::char_start_in(bytes, base, end)
     }
+    /// The bytes from BYTE to the end of its chunk in a unibyte buffer.
+    #[inline]
+    fn ahead_unibyte(&self, b: &'a crate::bytes::ByteBuffer, byte: usize) -> &'a [u8] {
+        let (base, bytes) = self.window.get();
+        if byte >= base && byte < base + bytes.len() {
+            return &bytes[byte - base..];
+        }
+        let bytes = b.chunk_from(byte);
+        self.window.set((byte, bytes));
+        bytes
+    }
     #[inline]
     fn len(&self) -> usize {
         match self.body {
             Body::Multibyte(t, _) => t.len_bytes(),
-            Body::Unibyte(b) => b.bytes.len(),
+            Body::Unibyte(b, _) => b.len_bytes(),
         }
     }
     /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
@@ -171,8 +187,7 @@ impl<'a> View<'a> {
     #[inline]
     fn property(&self, byte: usize) -> Option<Value> {
         match self.body {
-            Body::Multibyte(_, ref reader) => reader.as_ref()?.get(ByteOffset(byte)),
-            Body::Unibyte(b) => b.properties.get(&ByteOffset(byte)).and_then(|p| p.get(crate::properties::Key::SYNTAX_TABLE)).copied(),
+            Body::Multibyte(_, ref reader) | Body::Unibyte(_, ref reader) => reader.as_ref()?.get(byte),
         }
     }
 }
@@ -195,17 +210,18 @@ impl scan::Text for View<'_> {
         match self.body {
             Body::Multibyte(t, _) => {
                 let bytes = self.ahead(t, at.byte);
-                let Some(&lead) = bytes.first() else { return 0 };
-                if lead < 0x80 { return u32::from(lead); }
+                if let Some(&lead) = bytes.first()
+                    && lead < 0x80
+                {
+                    return u32::from(lead);
+                }
                 let (byte, code) = self.last.get();
                 if byte == at.byte { return code; }
-                let width = utf8_width(lead).min(bytes.len());
-                let code = std::str::from_utf8(&bytes[..width]).ok().and_then(|s| s.chars().next())
-                    .map_or(0, |c| t.code_at(at.byte, c));
+                let code = t.store_text().code_at(at.byte).unwrap_or(0);
                 self.last.set((at.byte, code));
                 code
             }
-            Body::Unibyte(b) => b.bytes.get(at.byte).map_or(0, |&byte| {
+            Body::Unibyte(b, _) => self.ahead_unibyte(b, at.byte).first().map_or(0, |&byte| {
                 if byte < 128 { u32::from(byte) } else { u32::from(byte) + crate::lstring::BYTE8_OFFSET }
             }),
         }
@@ -215,8 +231,12 @@ impl scan::Text for View<'_> {
         let width = match self.body {
             // A placeholder's UTF-8 width is its raw byte's internal width.
             Body::Multibyte(..) if at.byte >= self.len() => 1,
-            Body::Multibyte(t, _) => self.ahead(t, at.byte).first().map_or(1, |&lead| utf8_width(lead)),
-            Body::Unibyte(_) => 1,
+            Body::Multibyte(t, _) => match self.ahead(t, at.byte).first() {
+                Some(&lead) if lead < 0x80 => 1,
+                Some(&lead) => utf8_width(lead),
+                None => t.char_width_at(at.byte).max(1),
+            },
+            Body::Unibyte(..) => 1,
         };
         Pos { char: at.char + 1, byte: at.byte + width }
     }
@@ -238,8 +258,8 @@ impl scan::Text for View<'_> {
                 let byte = t.byte_of_char(CharOffset(c as usize - 1)).map_or(t.len_bytes(), |b| b.0);
                 Pos { char: c, byte }
             }
-            Body::Unibyte(b) => {
-                let c = charpos.clamp(1, b.bytes.len() as i64 + 1);
+            Body::Unibyte(b, _) => {
+                let c = charpos.clamp(1, b.len_bytes() as i64 + 1);
                 Pos { char: c, byte: c as usize - 1 }
             }
         }
@@ -280,7 +300,7 @@ impl scan::Text for View<'_> {
         let (mut pos, mut last, mut before) = (at, None, None);
         while pos.char < limit {
             // Only where the table alone gives the syntax.
-            let unset_until = reader.as_ref().map_or(usize::MAX, |reader| reader.unset_until(ByteOffset(pos.byte)));
+            let unset_until = reader.as_ref().map_or(usize::MAX, |reader| reader.unset_until(pos.byte));
             let room = (unset_until.saturating_sub(pos.byte)).min(usize::try_from(limit - pos.char).unwrap_or(usize::MAX));
             let piece = self.ahead(text, pos.byte);
             if room == 0 || piece.is_empty() {
@@ -1011,7 +1031,7 @@ impl Leaf<'_> {
     fn served_context(&mut self, (index, table): (usize, Value), options: scan::Options, check: bool) -> Served {
         // Summaries hold no Values: only taking property changes needs the
         // entry, and so the barrier.
-        if buffer_text(self.vm, index).properties.has_syntax_changes() {
+        if buffer_text(self.vm, index).has_syntax_changes() {
             let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("a multibyte buffer") };
             buffer.sync_syntax_properties();
         }

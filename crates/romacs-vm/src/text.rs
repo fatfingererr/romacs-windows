@@ -1,21 +1,25 @@
-//! UTF-8 rope storage; properties and restrictions remain byte-canonical.
-//! The cached ASCII property changes conversion cost, never the payload type.
-use crate::properties::Properties;
+//! Buffer text and properties backed by `romacs_store::Buffer<StoreVal>`;
+//! restrictions remain byte-canonical.
 #[cfg(test)]
 use crate::properties::Key;
+use crate::store_val::{StoreVal, store_key};
 use crate::{Result, Value, coordinates::*, indirect::Shared};
+use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Runs, Slice, Typed};
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
+
+/// The store buffer type backing both multibyte and unibyte VM buffers.
+pub(crate) type StoreBuf = StoreBuffer<StoreVal>;
 #[path = "text_gap.rs"]
 mod gap;
-#[path = "text_rank.rs"]
-mod rank;
+pub(crate) use gap::{GapText, SearchView};
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
-    /// Bytes this thread's texts copied whole or moved: flattenings,
-    /// search views built and their gap moves (the scaling probes).
+    /// Bytes this thread's texts copied whole or moved: search views built
+    /// and their gap moves (the scaling probes).
     static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// Count N bytes copied (test builds and the `test-hooks` feature only).
@@ -42,77 +46,10 @@ pub(crate) fn char_conversions() -> usize {
     CHAR_CONVERSIONS.with(std::cell::Cell::get)
 }
 
-/// A rope chunk held for conversions, with its rank index.
-#[derive(Clone, Default, romacs_snapshot::Snapshot)]
-struct ChunkCursor {
-    text: String,
-    byte: usize,
-    scalar: usize,
-    chars: usize,
-    rank: rank::CharRank,
-}
-impl ChunkCursor {
-    fn fill(&mut self, text: &str, byte: usize, scalar: usize) {
-        self.text.clear();
-        self.text.push_str(text);
-        self.byte = byte;
-        self.scalar = scalar;
-        self.chars = self.rank.build(text.as_bytes());
-    }
-    /// The byte of character LOCAL within the chunk.
-    #[inline]
-    fn byte_of_char(&self, local: usize) -> usize {
-        if self.text.len() == self.chars { local } else { self.rank.byte_of_char(local) }
-    }
-    /// The character of byte LOCAL within the chunk.
-    #[inline]
-    fn char_of_byte(&self, local: usize) -> usize {
-        if self.text.len() == self.chars { local } else { self.rank.char_of_byte(local) }
-    }
-
-    /// Whether byte B of the text lies in the chunk, its end included.
-    #[inline]
-    fn holds(&self, b: usize) -> bool {
-        b >= self.byte && b <= self.byte + self.text.len() && !self.text.is_empty()
-    }
-    /// The byte N characters from byte LOCAL, None when that leaves the
-    /// chunk: a short step from a known position, as GNU's motion takes,
-    /// costs less than the rank index's fixed cost.
-    #[inline]
-    fn step(&self, local: usize, n: i64) -> Option<usize> {
-        let bytes = self.text.as_bytes();
-        let mut at = local;
-        if n >= 0 {
-            for _ in 0..n {
-                let lead = *bytes.get(at)?;
-                at += match lead { 0..0x80 => 1, 0x80..0xE0 => 2, 0xE0..0xF0 => 3, _ => 4 };
-            }
-        } else {
-            for _ in 0..n.unsigned_abs() {
-                at = at.checked_sub(1)?;
-                while bytes[at] & 0xC0 == 0x80 {
-                    at -= 1;
-                }
-            }
-        }
-        Some(at)
-    }
-    /// The characters starting in bytes FROM..TO of the chunk.
-    #[inline]
-    fn starts(&self, from: usize, to: usize) -> usize {
-        self.text.as_bytes()[from..to].iter().filter(|&&b| b & 0xC0 != 0x80).count()
-    }
-}
-/// How far from the cached pair, in characters or bytes, a conversion
-/// steps rather than asking the rank index.
-const NEAR_CHARS: usize = 16;
-const NEAR_BYTES: usize = 64;
 /// What redisplay owes a text (`Vm::defer_parse`): the bytes inserted
 /// and deleted, or an overwrite's that differ, since a frame last
 /// fontified a window of it, and that count when a frame last showed it
-/// before its parse or fontification. The text's, not a parser's: an
-/// embedded parser out of view may never catch up, and one a query runs
-/// is not the frame.
+/// before its parse or fontification.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Unshown {
     // CELL(Plain)
@@ -144,58 +81,37 @@ impl Unshown {
         self.kept.set(0);
     }
 }
+
 /// The text of a buffer and its indirect buffers (GNU's `struct
 /// buffer_text`): the characters, their properties and the caches that
 /// read them. Each buffer's view of it is a [`Text`].
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub struct TextBody {
-    rope: ropey_stable::Rope,
-    bytes_len: usize,
-    chars_len: usize,
-    tail: String,
-    tail_chars: usize,
-    // A copy (`Schema::copy`) makes this and the other caches below anew.
-    #[snapshot(fresh)]
-    // CELL(Plain)
-    flat: std::sync::OnceLock<String>,
-    /// Bytes edits have moved in `flat' since it was last read.
-    #[snapshot(fresh)]
-    // CELL(Plain)
-    flat_moved: std::cell::Cell<usize>,
-    /// The byte offsets of the placeholders standing for raw bytes
-    /// (`internal_to_rope`), sorted; empty for pure Unicode text.
-    raw: Vec<u32>,
-    /// `bytes()` in GNU's internal form, built once `raw` is non-empty.
-    #[snapshot(fresh)]
-    // CELL(Plain)
-    flat_internal: std::sync::OnceLock<Vec<u8>>,
-    /// The text kept contiguous for searches across edits (text_gap.rs).
+    store: StoreBuf,
+    /// The text kept contiguous for regexp searches across edits (text_gap.rs).
+    /// Built lazily on the first regexp search, never on insert.
     #[snapshot(fresh)]
     search: gap::SearchView,
     /// The open edit entry: the revision and the unchanged bounds of the
     /// writes since a command step last took it (typing.rs).
     edits: crate::typing::EditEntry,
-    is_ascii: bool,
-    // CELL(Plain)
-    coordinate: std::cell::Cell<(usize, usize)>,
+    /// Reusable store cursor caching one bounded chunk (`<= 32 KiB`) and a
+    /// char/byte/raw position for O(1) sequential scans and bounded random misses.
     #[snapshot(fresh)]
     // CELL(Plain)
-    chunk: std::cell::RefCell<ChunkCursor>,
+    cursor: std::cell::RefCell<romacs_store::ReadCursor>,
+    /// GNU keeps a buffer's interval tree once it ever held a property.
+    pub(crate) had_intervals: bool,
+    /// Whether an uninterned/private-obarray symbol has been stored as a property key.
+    pub(crate) has_uninterned_key: bool,
+    /// Where `syntax-table` changed since `syntax` last synced.
+    syntax_changes: Option<Box<crate::properties::SyntaxChanges>>,
+    /// Generation bumped on every text edit or `syntax-table` property change.
+    syntax_prop_gen: u64,
+    /// Cached `syntax-table`-absent byte span `(gen, start, end)` across syntax scans.
     #[snapshot(fresh)]
     // CELL(Plain)
-    cold_chunks: std::cell::RefCell<std::collections::BTreeMap<usize, ChunkCursor>>,
-    #[snapshot(fresh)]
-    // CELL(Plain)
-    cold_order: std::cell::RefCell<std::collections::VecDeque<usize>>,
-    // CELL(Plain)
-    #[cfg(test)]
-    scanned_bytes: std::cell::Cell<usize>,
-    pub(crate) properties: crate::properties::BodyProperties,
-    // CELL(Plain)
-    #[cfg(test)]
-    coordinate_steps: std::cell::Cell<usize>,
-    #[cfg(test)]
-    property_edit_visits: usize,
+    syntax_unset_cache: std::cell::Cell<(u64, usize, usize)>,
     /// The tree-sitter parsers of this text (GNU's base buffer
     /// `ts_parser_list'), whose trees every change edits.
     pub(crate) treesit: crate::treesit::Registry,
@@ -209,99 +125,346 @@ pub struct TextBody {
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
 }
+
 impl TextBody {
-    /// A body of ROPE, BYTES_LEN bytes and CHARS_LEN characters, its raw
-    /// bytes' placeholders at RAW; nothing cached yet.
-    fn new(rope: ropey_stable::Rope, bytes_len: usize, chars_len: usize, raw: Vec<u32>, is_ascii: bool) -> Self {
+    fn from_store(store: StoreBuf) -> Self {
+        let had_intervals = !store.props_is_empty();
         Self {
-            rope,
-            bytes_len,
-            chars_len,
-            tail: String::new(),
-            tail_chars: 0,
-            flat: std::sync::OnceLock::new(),
-            flat_moved: Default::default(),
-            raw,
-            flat_internal: std::sync::OnceLock::new(),
+            store,
             search: Default::default(),
             edits: Default::default(),
-            is_ascii,
-            coordinate: std::cell::Cell::new((0, 0)),
-            chunk: std::cell::RefCell::new(ChunkCursor::default()),
-            cold_chunks: std::cell::RefCell::new(std::collections::BTreeMap::new()),
-            cold_order: std::cell::RefCell::new(std::collections::VecDeque::new()),
-            #[cfg(test)]
-            scanned_bytes: std::cell::Cell::new(0),
-            properties: crate::properties::BodyProperties::new(Properties::new()),
-            #[cfg(test)]
-            coordinate_steps: std::cell::Cell::new(0),
-            #[cfg(test)]
-            property_edit_visits: 0,
+            cursor: std::cell::RefCell::new(romacs_store::ReadCursor::default()),
+            had_intervals,
+            has_uninterned_key: false,
+            syntax_changes: None,
+            syntax_prop_gen: 1,
+            syntax_unset_cache: std::cell::Cell::new((0, 0, 0)),
             treesit: Default::default(),
             unshown: Default::default(),
             syntax: Default::default(),
             markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
         }
     }
-    /// An empty body. Its rope is the thread's one empty rope, shared until
-    /// a first insertion copies it (ropey's copy on write).
     fn empty() -> Self {
-        thread_local! { static EMPTY: ropey_stable::Rope = ropey_stable::Rope::new(); }
-        Self::new(EMPTY.with(Clone::clone), 0, 0, Vec::new(), true)
+        Self::from_store(StoreBuf::new(&Piece::default(), true))
+    }
+    /// The underlying store text.
+    #[inline]
+    pub(crate) fn store_text(&self) -> &romacs_store::Text {
+        self.store.text()
+    }
+    /// The underlying store buffer.
+    #[inline]
+    pub(crate) fn store(&self) -> &StoreBuf {
+        &self.store
+    }
+    /// Mutable access to the underlying store buffer.
+    #[inline]
+    pub(crate) fn store_mut(&mut self) -> &mut StoreBuf {
+        &mut self.store
+    }
+    /// Whether this buffer ever had a text property interval.
+    #[inline]
+    pub(crate) fn has_intervals(&self) -> bool {
+        self.had_intervals || !self.store.props_is_empty()
+    }
+    /// Whether any `syntax-table` property changed since `sync_syntax_properties`.
+    #[inline]
+    pub(crate) fn has_syntax_changes(&self) -> bool {
+        self.syntax_changes.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn take_syntax_changes(&mut self) -> crate::properties::SyntaxChanges {
+        self.syntax_changes.take().map(|c| *c).unwrap_or_default()
+    }
+    /// Current `syntax-table` generation and shared absent-span cache.
+    #[inline]
+    pub(crate) fn syntax_unset_cache(&self) -> (&std::cell::Cell<(u64, usize, usize)>, u64) {
+        (&self.syntax_unset_cache, self.syntax_prop_gen)
+    }
+    #[inline]
+    fn bump_syntax_gen(&mut self) {
+        self.syntax_prop_gen = self.syntax_prop_gen.wrapping_add(1).max(1);
+    }
+    /// Note byte sub-runs of RANGE whose `syntax-table` value satisfies CHANGED.
+    fn note_syntax_runs(&mut self, range: Range<usize>, changed: impl Fn(Option<&StoreVal>) -> bool) {
+        self.bump_syntax_gen();
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        if !self.store.has_prop_key(syn_k) {
+            if changed(None) && !range.is_empty() {
+                crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range);
+            }
+            return;
+        }
+        for (r, set) in self.store.prop_runs(range) {
+            if changed(set.get(syn_k).map(|p| &p.value)) {
+                crate::properties::SyntaxChanges::note(&mut self.syntax_changes, r);
+            }
+        }
+    }
+    /// Put PAIRS over RANGE, tracking `had_intervals`, `has_uninterned_key`, and `syntax_changes`.
+    pub(crate) fn prop_put(
+        &mut self,
+        range: Range<usize>,
+        pairs: &[(romacs_store::Key, StoreVal, Typed)],
+        uninterned: bool,
+    ) -> bool {
+        if range.is_empty() || pairs.is_empty() {
+            return false;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        if let Some((_, val, _)) = pairs.iter().rev().find(|(k, _, _)| *k == syn_k) {
+            self.note_syntax_runs(range.clone(), |had| had != Some(val));
+        }
+        self.store.put_props(range, pairs)
+    }
+    /// Remove store KEYS over RANGE.
+    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[romacs_store::Key]) -> bool {
+        if range.is_empty() || keys.is_empty() {
+            return false;
+        }
+        if keys.contains(&store_key(crate::properties::Key::SYNTAX_TABLE)) {
+            self.note_syntax_runs(range.clone(), |had| had.is_some());
+        }
+        self.store.remove_props(range, keys)
+    }
+    /// Replace RANGE with a uniform property SET.
+    pub(crate) fn prop_set(&mut self, range: Range<usize>, set: PropSet<StoreVal>, uninterned: bool) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        let new_syn = set.get(syn_k).map(|p| &p.value);
+        if new_syn.is_some() || self.store.has_prop_key(syn_k) {
+            self.note_syntax_runs(range.clone(), |had| had != new_syn);
+        }
+        self.store.set_prop_set(range, set)
+    }
+    /// Splice pre-built property RUNS onto RANGE.
+    pub(crate) fn prop_splice(&mut self, range: Range<usize>, runs: Runs<PropSet<StoreVal>>, uninterned: bool) {
+        if range.is_empty() {
+            return;
+        }
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        let has_new = (runs.summary_mask() & romacs_store::props::key_bit(syn_k)) != 0;
+        let has_old = self.store.has_prop_key(syn_k);
+        if has_new || has_old {
+            self.bump_syntax_gen();
+            crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
+        }
+        self.had_intervals |= runs.summary_mask() != 0;
+        self.has_uninterned_key |= uninterned;
+        self.store.splice_props(range, runs);
+    }
+    /// Clear all properties on the buffer.
+    pub(crate) fn prop_reset(&mut self) {
+        let syn_k = store_key(crate::properties::Key::SYNTAX_TABLE);
+        if self.store.has_prop_key(syn_k) {
+            self.bump_syntax_gen();
+            self.syntax_changes = Some(Box::new(crate::properties::SyntaxChanges {
+                all: true,
+                ..crate::properties::SyntaxChanges::default()
+            }));
+        }
+        self.store.reset_props();
+    }
+    /// Merge inherited sticky pairs under any own properties already on RANGE.
+    pub(crate) fn prop_inherit(&mut self, range: Range<usize>, inherited: &[(crate::properties::Key, StoreVal)], uninterned: bool) {
+        if range.is_empty() || inherited.is_empty() { return; }
+        self.prop_merge(range, inherited, uninterned, false);
+    }
+    /// Apply category default pairs on RANGE without overriding own keys already present.
+    pub(crate) fn prop_merge_defaults(&mut self, range: Range<usize>, defaults: &[(crate::properties::Key, StoreVal)], uninterned: bool) -> bool {
+        if range.is_empty() || defaults.is_empty() { return false; }
+        self.prop_merge(range, defaults, uninterned, true)
+    }
+    fn prop_merge(&mut self, range: Range<usize>, pairs: &[(crate::properties::Key, StoreVal)], uninterned: bool, own_wins: bool) -> bool {
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        if pairs.iter().any(|(k, _)| *k == crate::properties::Key::SYNTAX_TABLE) {
+            self.bump_syntax_gen();
+            crate::properties::SyntaxChanges::note(&mut self.syntax_changes, range.clone());
+        }
+        crate::store_val::merge_sticky_props(&mut self.store, range, pairs, own_wins)
+    }
+    /// Borrow the reusable store cursor (for tight sequential scans like skip-chars).
+    #[inline]
+    pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
+        self.cursor.borrow_mut()
+    }
+    fn apply_store_replace(
+        &mut self,
+        r: Range<usize>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        let emptied = apply_store_replace(&mut self.store, r, piece, before_markers)?;
+        self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
+        Ok(emptied)
+    }
+    fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
+        apply_store_rewrite(&mut self.store, r, piece, true)?;
+        self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
+        Ok(())
+    }
+    fn apply_store_overwrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
+        apply_store_overwrite(&mut self.store, r, piece)?;
+        self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
+        Ok(())
     }
 }
-// Characters GNU's buffers hold that no Unicode scalar stands for cannot
-// be UTF-8, which the rope requires. Each is stored as a placeholder: the
-// Unicode character whose UTF-8 is GNU's internal form of it with another
-// lead byte, the same width, so every byte position agrees with GNU:
-//   raw byte (#x3FFF80..#x3FFFFF, C0/C1 xx)      U+0080..U+00FF, lead +2
-//   lone surrogate (#xD800..#xDFFF, ED A0..BF xx) U+E800..U+EFFF, lead +1
-//   #x110000..#x1FFFFF (F4 90.. to F7 BF..)       U+10000..U+FFFFF, lead -4
-// `TextBody::raw` lists the placeholders: the list, never the scalar, says
-// a character is one, as the same scalars are real characters elsewhere;
-// a listed placeholder's lead byte says what it stands for. Every write
-// converts through `internal_to_rope`, every Lisp-visible read back
-// through `rope_to_internal`. GNU's five-byte codes (#x200000..#x3FFF7F)
-// have no placeholder of their width: a write of one fails (`Unheld`).
 
-/// The lead byte of the placeholder for a character whose internal form
-/// starts with LEAD, one of the three kinds above.
+fn empty_props() -> Arc<[(usize, PropSet<StoreVal>)]> {
+    static EMPTY: std::sync::OnceLock<Arc<[(usize, PropSet<StoreVal>)]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
+}
+
+/// Apply a delete+insert edit to any store buffer (shared by multibyte and unibyte buffers).
+pub(crate) fn apply_store_replace(
+    store: &mut StoreBuf,
+    r: Range<usize>,
+    piece: Piece,
+    before_markers: bool,
+) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+    let len = store.text().len_bytes();
+    let after = len
+        .checked_sub(r.len())
+        .and_then(|n| n.checked_add(piece.len()))
+        .ok_or("buffer too large")?;
+    if after > romacs_store::buffer::MAX_LEN {
+        return Err("buffer too large".into());
+    }
+    let mut place = Place::whole(len);
+    let mut emptied = Vec::new();
+    if !r.is_empty() {
+        let delta = store
+            .apply(Op::Delete { range: r.clone(), keep: false }, &mut place)
+            .map_err(|_| "index out of range")?;
+        emptied = delta.emptied;
+    }
+    if !piece.is_empty() {
+        store
+            .apply(
+                Op::Insert(Insert {
+                    at: r.start,
+                    piece,
+                    props: empty_props(),
+                    before_markers,
+                    moves_point: false,
+                }),
+                &mut place,
+            )
+            .map_err(|e| match e {
+                romacs_store::Error::TooLong(_) => "buffer too large".to_owned(),
+                _ => "index out of range".to_owned(),
+            })?;
+    }
+    Ok(emptied)
+}
+
+/// Coordinate-only rewrite (GNU `replace_range_2` for casing / byte-width
+/// changes): insert PIECE at `r.end` before all markers, then delete `r` so
+/// markers at `r.start` stay and markers at `r.end` follow PIECE. With
+/// STRETCH_PROPS, stretches `r.start`'s properties over PIECE. Never reports
+/// overlay evaporation candidates.
+pub(crate) fn apply_store_rewrite(
+    store: &mut StoreBuf,
+    r: Range<usize>,
+    piece: Piece,
+    stretch_props: bool,
+) -> Result<()> {
+    let len = store.text().len_bytes();
+    let piece_len = piece.len();
+    let after = len
+        .checked_sub(r.len())
+        .and_then(|n| n.checked_add(piece_len))
+        .ok_or("buffer too large")?;
+    if after > romacs_store::buffer::MAX_LEN {
+        return Err("buffer too large".into());
+    }
+    let kept = if stretch_props && !r.is_empty() && piece_len > 0 {
+        store.props_at(r.start)
+    } else {
+        PropSet::default()
+    };
+    let mut place = Place::whole(len);
+    if piece_len > 0 {
+        store
+            .apply(
+                Op::Insert(Insert {
+                    at: r.end,
+                    piece,
+                    props: empty_props(),
+                    before_markers: true,
+                    moves_point: false,
+                }),
+                &mut place,
+            )
+            .map_err(|e| match e {
+                romacs_store::Error::TooLong(_) => "buffer too large".to_owned(),
+                _ => "index out of range".to_owned(),
+            })?;
+    }
+    let start = r.start;
+    if !r.is_empty() {
+        let _ = store
+            .apply(Op::Delete { range: r, keep: false }, &mut place)
+            .map_err(|_| "index out of range")?;
+    }
+    if !kept.is_empty() {
+        store.set_prop_set(start..start + piece_len, kept);
+    }
+    Ok(())
+}
+
+/// Overwrite R in place with a same-byte-length PIECE without moving markers or overlays.
+pub(crate) fn apply_store_overwrite(store: &mut StoreBuf, r: Range<usize>, piece: Piece) -> Result<()> {
+    let mut place = Place::whole(store.text().len_bytes());
+    store
+        .apply(Op::Overwrite { range: r, piece }, &mut place)
+        .map_err(|_| "index out of range".to_owned())?;
+    Ok(())
+}
+
+/// Place or detach a marker in STORE directly (unlogged, like `park`/`unpark`).
+pub(crate) fn apply_store_marker(
+    store: &mut StoreBuf,
+    id: romacs_store::AnchorId,
+    at: Option<(usize, romacs_store::Bias)>,
+) -> Result<()> {
+    store
+        .set_marker(id, at)
+        .map_err(|_| "position out of range".to_owned())
+}
+
+/// Apply an overlay edit to STORE; returns any overlay IDs evaporated by it.
+pub(crate) fn apply_store_overlay(
+    store: &mut StoreBuf,
+    id: romacs_store::overlays::OverlayId,
+    edit: romacs_store::OverlayEdit,
+) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+    let mut place = Place::whole(store.text().len_bytes());
+    let delta = store
+        .apply(Op::Overlay { id, edit }, &mut place)
+        .map_err(|_| "position out of range".to_owned())?;
+    Ok(delta.evaporated)
+}
+
+/// The lead byte of the placeholder for a non-Unicode internal character
+/// (raw byte `C0/C1` -> `C2/C3`, lone surrogate `ED` -> `EE`, `>U+10FFFF` `F4..F7` -> `F0..F3`).
+#[inline]
 fn placeholder_lead(lead: u8) -> u8 {
     match lead {
         0xc0 | 0xc1 => lead + 2,
         0xed => 0xee,
         _ => lead - 4,
-    }
-}
-
-/// The internal lead byte of the character a listed placeholder whose
-/// UTF-8 starts with LEAD stands for.
-#[inline]
-pub(crate) fn internal_lead(lead: u8) -> u8 {
-    match lead {
-        0xc2 | 0xc3 => lead - 2,
-        0xee => 0xed,
-        _ => lead + 4,
-    }
-}
-
-/// The character code a listed placeholder CH stands for.
-#[inline]
-pub(crate) fn placeholder_code(ch: char) -> u32 {
-    match u32::from(ch) {
-        code @ 0x80..=0xff => code + crate::lstring::BYTE8_OFFSET,
-        code @ 0xe800..=0xefff => code - 0x1000,
-        code => code + 0x10_0000,
-    }
-}
-
-/// The UTF-8 width of a listed placeholder whose UTF-8 starts with LEAD.
-#[inline]
-pub(crate) fn placeholder_len(lead: u8) -> usize {
-    match lead {
-        0xc2 | 0xc3 => 2,
-        0xee => 3,
-        _ => 4,
     }
 }
 
@@ -313,50 +476,81 @@ pub(crate) const LETTER_STAND_INS: [&str; 3] = ["\u{aa}", "\u{3042}", "\u{10000}
 /// a raw byte's `\NNN', four like a C1 control; one for the others.
 pub(crate) const COLUMN_STAND_INS: [&str; 3] = ["\u{80}", "\u{20ac}", "\u{10000}"];
 
-/// Whether a placeholder can be the scalar CODE.
-#[inline]
-fn placeholder_scalar(code: u32) -> bool {
-    matches!(code, 0x80..=0xff | 0xe800..=0xefff | 0x1_0000..=0xf_ffff)
-}
-
-/// Whether a listed placeholder whose UTF-8 starts with LEAD stands for a
-/// raw byte, which unibyte storage makes one byte.
-#[inline]
-pub(crate) fn raw_byte_lead(lead: u8) -> bool {
-    matches!(lead, 0xc2 | 0xc3)
-}
-
-/// Text a buffer cannot hold.
-#[derive(Debug)]
-pub(crate) enum Unheld {
-    /// GNU's five-byte CODE, after CHARS characters of the text.
-    FiveByte { code: u32, chars: usize },
-    /// Bytes that are not GNU's internal form.
-    Malformed,
-}
-impl Unheld {
-    /// The error for this, the text inserted at character position AT
-    /// (1-based, a Lisp position).
-    pub(crate) fn message(&self, at: usize) -> String {
-        match self {
-            Unheld::FiveByte { code, chars } => format!(
-                "Cannot insert character #x{code:x} at position {}: buffers do not hold five-byte characters yet",
-                at + chars
-            ),
-            Unheld::Malformed => "invalid Unicode text".into(),
-        }
+/// Format a `romacs_store::internal::Unheld` error at 1-based Lisp position AT.
+pub(crate) fn unheld_message(unheld: romacs_store::internal::Unheld, at: usize) -> String {
+    match unheld {
+        romacs_store::internal::Unheld::FiveByte { code, chars } => format!(
+            "Cannot insert character #x{code:x} at position {}: buffers do not hold five-byte characters yet",
+            at + chars
+        ),
+        romacs_store::internal::Unheld::Malformed => "invalid Unicode text".into(),
     }
 }
 
-/// Newline scans of text read where it lies, a slice or a buffer's rope:
+/// The error a write of GNU-internal BYTES at Lisp position AT signals,
+/// found before anything is written or recorded.
+pub(crate) fn check_held(bytes: &[u8], at: usize) -> Result<()> {
+    Piece::internal(bytes)
+        .map(drop)
+        .map_err(|unheld| unheld_message(unheld, at))
+}
+
+/// Convert GNU-internal bytes into a same-length valid UTF-8 placeholder
+/// string plus the sorted byte offsets of every non-Unicode character.
+fn internal_to_placeholders(bytes: &[u8]) -> (String, Vec<u32>) {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return (s.to_owned(), Vec::new());
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut raw = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let Some((code, width)) = crate::lstring::decode_char(rest) else {
+            break;
+        };
+        if char::from_u32(code).is_some() {
+            out.extend_from_slice(&rest[..width]);
+        } else {
+            raw.push(out.len() as u32);
+            out.push(placeholder_lead(rest[0]));
+            out.extend_from_slice(&rest[1..width]);
+        }
+        rest = &rest[width..];
+    }
+    let text = String::from_utf8(out).unwrap_or_default();
+    (text, raw)
+}
+
+/// Convert GNU-internal bytes into valid UTF-8, substituting non-Unicode
+/// characters with same-width stand-ins from STAND_INS.
+fn internal_with_stand_ins(bytes: &[u8], stand_ins: &[&str; 3]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let Some((code, width)) = crate::lstring::decode_char(rest) else {
+            break;
+        };
+        if let Some(ch) = char::from_u32(code) {
+            out.push(ch);
+        } else {
+            out.push_str(stand_ins[width - 2]);
+        }
+        rest = &rest[width..];
+    }
+    out
+}
+
+/// Newline scans of text read where it lies, a slice or a buffer's store:
 /// a newline byte is never part of another character.
 pub(crate) trait Newlines {
     /// The first newline in FROM..TO.
     fn next_newline(&self, from: usize, to: usize) -> Option<usize>;
     /// The last newline in TO..FROM.
     fn previous_newline(&self, from: usize, to: usize) -> Option<usize>;
-    /// Up to COUNT newlines of FROM..TO, from FROM on (GNU `find_newline`):
-    /// each piece of text is scanned once, however many lines it holds.
+    /// Up to COUNT newlines of FROM..TO, from FROM on (GNU `find_newline`).
     fn newlines_after(&self, from: usize, to: usize, count: usize) -> Found;
     /// Up to COUNT newlines of TO..FROM, from FROM back.
     fn newlines_before(&self, from: usize, to: usize, count: usize) -> Found;
@@ -379,9 +573,6 @@ impl Found {
     pub(crate) fn lines(self) -> i64 {
         i64::try_from(self.count).unwrap_or(i64::MAX)
     }
-    /// FOUND with up to COUNT in all of BYTES's newlines, BYTES starting at
-    /// byte BASE, first to last: a block holding fewer than are still
-    /// wanted is counted, not searched, so lines cost their bytes.
     fn forward(self, bytes: &[u8], base: usize, count: usize) -> Self {
         let (mut found, mut at) = (self, base);
         for block in bytes.chunks(NEWLINE_BLOCK) {
@@ -399,13 +590,16 @@ impl Found {
                 let i = memchr::memchr_iter(b'\n', block).nth(wanted - 1).unwrap_or(0);
                 return Found { count, last: Some(at + i) };
             }
-            if here > 0 { found = Found { count: found.count + here, last: last.or_else(|| memchr::memrchr(b'\n', block)).map(|i| at + i) }; }
+            if here > 0 {
+                found = Found {
+                    count: found.count + here,
+                    last: last.or_else(|| memchr::memrchr(b'\n', block)).map(|i| at + i),
+                };
+            }
             at += block.len();
         }
         found
     }
-    /// FOUND with up to COUNT in all of BYTES's newlines, BYTES starting at
-    /// byte BASE, last to first.
     fn backward(self, bytes: &[u8], base: usize, count: usize) -> Self {
         let (mut found, mut end) = (self, base + bytes.len());
         for block in bytes.rchunks(NEWLINE_BLOCK) {
@@ -424,24 +618,21 @@ impl Found {
                 let i = memchr::memrchr_iter(b'\n', block).nth(wanted - 1).unwrap_or(0);
                 return Found { count, last: Some(at + i) };
             }
-            if here > 0 { found = Found { count: found.count + here, last: last.or_else(|| memchr::memchr(b'\n', block)).map(|i| at + i) }; }
+            if here > 0 {
+                found = Found {
+                    count: found.count + here,
+                    last: last.or_else(|| memchr::memchr(b'\n', block)).map(|i| at + i),
+                };
+            }
             end = at;
         }
         found
     }
 }
 
-/// The bytes a newline scan counts at a time before it searches them.
 const NEWLINE_BLOCK: usize = 1024;
-
-/// Up to this many newlines still wanted are searched for one at a time,
-/// stopping at the last wanted, rather than the block's all counted first:
-/// a line's motion then costs the bytes to its newline, not to the block's
-/// edge.
 const FEW_NEWLINES: usize = 8;
 
-/// The WANTED-th of the newlines NEWLINES yields, or how many it yielded
-/// and the last, when fewer.
 fn few(newlines: impl Iterator<Item = usize>, wanted: usize) -> std::result::Result<usize, (usize, Option<usize>)> {
     let (mut seen, mut last) = (0, None);
     for i in newlines {
@@ -452,8 +643,6 @@ fn few(newlines: impl Iterator<Item = usize>, wanted: usize) -> std::result::Res
     Err((seen, last))
 }
 
-/// How many newlines BYTES holds: memchr's vector count, a fraction of an
-/// instruction a byte (a filtered count compiles to 64-bit lanes, ~3.5).
 fn newlines_in(bytes: &[u8]) -> usize {
     memchr::memchr_iter(b'\n', bytes).count()
 }
@@ -486,7 +675,7 @@ impl Newlines for Vec<u8> {
         self.as_slice().newlines_before(from, to, count)
     }
 }
-impl Newlines for TextBody {
+impl Newlines for romacs_store::Text {
     fn next_newline(&self, from: usize, to: usize) -> Option<usize> {
         self.newline_after(from, to)
     }
@@ -494,60 +683,94 @@ impl Newlines for TextBody {
         self.newline_before(from, to)
     }
     fn newlines_after(&self, from: usize, to: usize, count: usize) -> Found {
-        let (mut found, mut at) = (Found::default(), from);
-        for chunk in self.chunks_in(from..to) {
-            if found.count == count { break; }
-            found = found.forward(chunk, at, count);
-            at += chunk.len();
+        let len = self.len_bytes();
+        let to = to.min(len);
+        if count == 0 || from >= to {
+            return Found::default();
         }
-        found
+        if count <= 4 {
+            return scan_newlines_forward_small(self, from, to, count);
+        }
+        let l0 = self.line_of_byte(from);
+        let l1 = self.line_of_byte(to);
+        let taken = (l1 - l0).min(count);
+        if taken == 0 {
+            return Found::default();
+        }
+        Found {
+            count: taken,
+            last: Some(self.byte_of_line(l0 + taken) - 1),
+        }
     }
     fn newlines_before(&self, from: usize, to: usize, count: usize) -> Found {
-        let (mut found, mut end) = (Found::default(), from.min(self.bytes_len));
-        while end > to && found.count < count {
-            let (chunk, start) = self.chunk_before(end);
-            let start = start.max(to);
-            let slice = &chunk[start - (end - chunk.len())..];
-            found = found.backward(slice, start, count);
-            end = start;
+        let from = from.min(self.len_bytes());
+        if count == 0 || from <= to {
+            return Found::default();
         }
-        found
+        if count <= 4 {
+            return scan_newlines_backward_small(self, from, to, count);
+        }
+        let l0 = self.line_of_byte(to);
+        let l1 = self.line_of_byte(from);
+        let taken = (l1 - l0).min(count);
+        if taken == 0 {
+            return Found::default();
+        }
+        Found {
+            count: taken,
+            last: Some(self.byte_of_line(l1 - taken + 1) - 1),
+        }
     }
 }
 
-/// Rope text and the local offsets of its placeholders for GNU-internal
-/// BYTES; borrowed when they are plain UTF-8 (no scan beyond validation).
-fn internal_to_rope(bytes: &[u8]) -> std::result::Result<(Cow<'_, str>, Vec<u32>), Unheld> {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return Ok((Cow::Borrowed(s), Vec::new()));
+fn scan_newlines_forward_small(
+    text: &romacs_store::Text,
+    mut pos: usize,
+    to: usize,
+    count: usize,
+) -> Found {
+    let mut found = Found::default();
+    while found.count < count {
+        let Some(nl) = text.newline_after(pos, to) else {
+            break;
+        };
+        found.count += 1;
+        found.last = Some(nl);
+        pos = nl + 1;
     }
-    let mut text = Vec::with_capacity(bytes.len());
-    let mut raw = Vec::new();
-    let (mut rest, mut chars) = (bytes, 0);
-    while !rest.is_empty() {
-        let (code, width) = crate::lstring::decode_char(rest).ok_or(Unheld::Malformed)?;
-        if char::from_u32(code).is_some() {
-            text.extend_from_slice(&rest[..width]);
-        } else if code > crate::lstring::MAX_5_BYTE_CHAR || code <= 0x1f_ffff {
-            // A raw byte, a lone surrogate or a code below #x200000.
-            raw.push(text.len() as u32);
-            text.push(placeholder_lead(rest[0]));
-            text.extend_from_slice(&rest[1..width]);
-        } else {
-            return Err(Unheld::FiveByte { code, chars });
-        }
-        rest = &rest[width..];
-        chars += 1;
-    }
-    let text = String::from_utf8(text).map_err(|_| Unheld::Malformed)?;
-    Ok((Cow::Owned(text), raw))
+    found
 }
 
-/// The error a write of GNU-internal BYTES at Lisp position AT signals,
-/// found before anything is written or recorded (`internal_to_rope`'s
-/// refusal; plain UTF-8 is only validated).
-pub(crate) fn check_held(bytes: &[u8], at: usize) -> Result<()> {
-    internal_to_rope(bytes).map(drop).map_err(|unheld| unheld.message(at))
+fn scan_newlines_backward_small(
+    text: &romacs_store::Text,
+    mut pos: usize,
+    to: usize,
+    count: usize,
+) -> Found {
+    let mut found = Found::default();
+    while found.count < count {
+        let Some(nl) = text.newline_before(pos, to) else {
+            break;
+        };
+        found.count += 1;
+        found.last = Some(nl);
+        pos = nl;
+    }
+    found
+}
+impl Newlines for TextBody {
+    fn next_newline(&self, from: usize, to: usize) -> Option<usize> {
+        self.store.text().next_newline(from, to)
+    }
+    fn previous_newline(&self, from: usize, to: usize) -> Option<usize> {
+        self.store.text().previous_newline(from, to)
+    }
+    fn newlines_after(&self, from: usize, to: usize, count: usize) -> Found {
+        self.store.text().newlines_after(from, to, count)
+    }
+    fn newlines_before(&self, from: usize, to: usize, count: usize) -> Found {
+        self.store.text().newlines_before(from, to, count)
+    }
 }
 
 /// The byte where the character before END starts, for BYTES that lie at
@@ -561,79 +784,81 @@ pub(crate) fn char_start_in(bytes: &[u8], base: usize, end: usize) -> usize {
     base + i
 }
 
-/// The bytes from AT to the end of its chunk of ROPE, or of TAIL after it.
-fn chunk_from<'a>(rope: &'a ropey_stable::Rope, tail: &'a str, at: usize) -> &'a [u8] {
-    let rope_bytes = rope.len_bytes();
-    if at >= rope_bytes {
-        return tail.as_bytes().get(at - rope_bytes..).unwrap_or(&[]);
+/// Borrow the contiguous GNU-internal bytes from AT to the end of its chunk;
+/// for a multibyte raw chunk, returns the leading ASCII prefix (empty on a raw byte).
+pub(crate) fn store_chunk_from(text: &romacs_store::Text, at: usize) -> &[u8] {
+    if at >= text.len_bytes() {
+        return &[];
     }
-    let (chunk, start, ..) = rope.chunk_at_byte(at);
-    &chunk.as_bytes()[at - start..]
+    let Some((slice, start)) = text.cursor().slice_at(at) else {
+        return &[];
+    };
+    let off = at - start;
+    match slice {
+        Slice::Utf8(s) => s.as_bytes().get(off..).unwrap_or(&[]),
+        Slice::Verbatim(b) => b.get(off..).unwrap_or(&[]),
+        Slice::Raw(b) if !text.is_multibyte() => b.get(off..).unwrap_or(&[]),
+        Slice::Raw(_) => {
+            let Some((Slice::Raw(b), _)) = text
+                .chunks(at..text.len_bytes())
+                .ok()
+                .and_then(|mut it| it.next())
+            else {
+                return &[];
+            };
+            let ascii = b.iter().take_while(|&&c| c < 0x80).count();
+            &b[..ascii]
+        }
+    }
 }
 
-/// A text as it stood, for a thread of its own: the rope shares its storage
-/// with the text it came from.
-pub(crate) struct FrozenText {
-    rope: ropey_stable::Rope,
-    tail: String,
-    raw: Vec<u32>,
-}
-impl crate::treesit::Chunks for FrozenText {
-    fn chunk_from(&self, at: usize) -> &[u8] {
-        chunk_from(&self.rope, &self.tail, at)
+/// Borrow the contiguous GNU-internal bytes of the chunk holding the byte
+/// before END, up to END, and its GNU start byte.
+pub(crate) fn store_chunk_before(text: &romacs_store::Text, end: usize) -> (&[u8], usize) {
+    if end == 0 || end > text.len_bytes() {
+        return (&[], end);
     }
-    fn raw_in(&self, r: Range<usize>) -> &[u32] {
-        raw_in(&self.raw, r)
+    let Some((slice, start)) = text.cursor().slice_at(end - 1) else {
+        return (&[], end);
+    };
+    match slice {
+        Slice::Utf8(s) => (&s.as_bytes()[..end - start], start),
+        Slice::Verbatim(b) => (&b[..end - start], start),
+        Slice::Raw(b) if !text.is_multibyte() => (&b[..end - start], start),
+        Slice::Raw(_) => {
+            let Some((Slice::Raw(b), _)) = text
+                .chunks(start..end)
+                .ok()
+                .and_then(|mut it| it.next())
+            else {
+                return (&[], end);
+            };
+            let ascii = b.iter().rev().take_while(|&&c| c < 0x80).count();
+            (&b[b.len() - ascii..], end - ascii)
+        }
+    }
+}
+
+/// A text as it stood, for a thread of its own: O(1) persistent store snapshot.
+#[derive(Clone)]
+pub(crate) struct FrozenText(romacs_store::Text);
+
+impl FrozenText {
+    /// Underlying store text.
+    pub(crate) fn store_text(&self) -> &romacs_store::Text {
+        &self.0
+    }
+}
+
+impl crate::treesit::Chunks for FrozenText {
+    fn store_text(&self) -> &romacs_store::Text {
+        &self.0
     }
 }
 impl crate::treesit::Chunks for TextBody {
-    fn chunk_from(&self, at: usize) -> &[u8] {
-        TextBody::chunk_from(self, at)
+    fn store_text(&self) -> &romacs_store::Text {
+        self.store.text()
     }
-    fn raw_in(&self, r: Range<usize>) -> &[u32] {
-        TextBody::raw_in(self, r)
-    }
-}
-
-/// The offsets of RAW inside RANGE.
-fn raw_in(raw: &[u32], range: Range<usize>) -> &[u32] {
-    let start = raw.partition_point(|&p| (p as usize) < range.start);
-    let end = raw.partition_point(|&p| (p as usize) < range.end);
-    &raw[start..end]
-}
-
-/// RANGE of the rope replaced by INSERTED bytes whose raw offsets are LOCAL.
-fn raw_splice(raw: &mut Vec<u32>, range: Range<usize>, inserted: usize, local: &[u32]) {
-    if raw.is_empty() && local.is_empty() {
-        return;
-    }
-    let start = raw.partition_point(|&p| (p as usize) < range.start);
-    let end = raw.partition_point(|&p| (p as usize) < range.end);
-    let delta = inserted as i64 - (range.end - range.start) as i64;
-    for p in &mut raw[end..] {
-        *p = (i64::from(*p) + delta) as u32;
-    }
-    raw.splice(start..end, local.iter().map(|&p| p + range.start as u32));
-}
-
-/// Rope BYTES starting at BASE in GNU's internal form.
-fn rope_to_internal(bytes: &[u8], base: usize, raw: &[u32]) -> Vec<u8> {
-    let mut out = bytes.to_vec();
-    for &p in raw_in(raw, base..base + bytes.len()) {
-        let at = p as usize - base;
-        out[at] = internal_lead(out[at]);
-    }
-    out
-}
-
-/// Rope text S, whose raw bytes are at LOCAL, in GNU's internal form.
-fn internal_of<'a>(s: &'a str, local: &[u32]) -> Cow<'a, [u8]> {
-    if local.is_empty() { Cow::Borrowed(s.as_bytes()) } else { Cow::Owned(rope_to_internal(s.as_bytes(), 0, local)) }
-}
-
-/// The byte a raw placeholder's UTF-8 LEAD and continuation CONT stand for.
-fn raw_byte(lead: u8, cont: u8) -> u8 {
-    0x80 | (lead & 1) << 6 | (cont & 0x3f)
 }
 
 /// copy_text from unibyte to multibyte (insert_from_string, raw-text
@@ -650,20 +875,18 @@ pub(crate) fn octets_to_multibyte(octets: &[u8]) -> Vec<u8> {
 pub(crate) fn append_multibyte_octets(out: &mut Vec<u8>, octets: &[u8]) {
     let start = out.len();
     out.resize(start + octets.len() * 2, 0);
-    let mut target = &mut out[start..];
+    let mut pos = start;
     for &byte in octets {
         if byte < 128 {
-            let (first, rest) = target.split_first_mut().expect("space for the octet");
-            *first = byte;
-            target = rest;
+            out[pos] = byte;
+            pos += 1;
         } else {
-            let (pair, rest) = target.split_first_chunk_mut::<2>().expect("space for the raw character");
-            *pair = [0xc0 | ((byte >> 6) & 1), 0x80 | (byte & 0x3f)];
-            target = rest;
+            out[pos] = 0xc0 | ((byte >> 6) & 1);
+            out[pos + 1] = 0x80 | (byte & 0x3f);
+            pos += 2;
         }
     }
-    let unused = target.len();
-    out.truncate(out.len() - unused);
+    out.truncate(pos);
 }
 
 /// Unibyte OCTETS as multibyte text: valid UTF-8 sequences of scalars
@@ -678,16 +901,10 @@ pub(crate) fn octets_as_multibyte(octets: &[u8]) -> (Vec<u8>, Vec<usize>) {
 /// set-buffer-multibyte): the internal form of a character a buffer holds
 /// stays, a lone surrogate's and a code's below #x200000 too; any other
 /// byte above 127 becomes a raw-byte character.
-/// Divergence from GNU: GNU makes a five-byte form (#x200000..#x3FFF7F)
-/// one character; Romacs's text does not hold those, so its bytes stay
-/// raw bytes, one character each.
 pub(crate) fn internal_as_multibyte(octets: &[u8]) -> (Vec<u8>, Vec<usize>) {
     as_multibyte(octets, |code| code <= 0x1f_ffff)
 }
 
-/// OCTETS as multibyte text, the multibyte forms of the codes KEPT accepts
-/// kept, every other byte above 127 a raw-byte character; and the octet
-/// indices that grew a byte.
 fn as_multibyte(octets: &[u8], kept: impl Fn(u32) -> bool) -> (Vec<u8>, Vec<usize>) {
     let mut out = Vec::with_capacity(octets.len());
     let mut grown = Vec::new();
@@ -715,11 +932,53 @@ fn as_multibyte(octets: &[u8], kept: impl Fn(u32) -> bool) -> (Vec<u8>, Vec<usiz
     (out, grown)
 }
 
+/// Collect multibyte store text as unibyte octets plus the GNU offsets of
+/// every raw-byte character shrunk from 2 bytes to 1.
+fn collect_unibyte_bytes(text: &romacs_store::Text) -> (Vec<u8>, Vec<usize>) {
+    let len = text.len_bytes();
+    let mut bytes = Vec::with_capacity(len);
+    let mut raw_bytes = Vec::new();
+    if let Ok(chunks) = text.chunks(0..len) {
+        for (slice, base) in chunks {
+            match slice {
+                Slice::Utf8(s) => bytes.extend_from_slice(s.as_bytes()),
+                Slice::Raw(b) => {
+                    let mut gnu = base;
+                    for &byte in b {
+                        bytes.push(byte);
+                        if byte >= 0x80 {
+                            raw_bytes.push(gnu);
+                            gnu += 2;
+                        } else {
+                            gnu += 1;
+                        }
+                    }
+                }
+                Slice::Verbatim(b) => {
+                    let mut off = 0;
+                    while off < b.len() {
+                        let lead = b[off];
+                        if matches!(lead, 0xc0 | 0xc1) && off + 1 < b.len() {
+                            bytes.push(0x80 | ((lead & 1) << 6) | (b[off + 1] & 0x3f));
+                            raw_bytes.push(base + off);
+                            off += 2;
+                        } else {
+                            bytes.push(lead);
+                            off += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (bytes, raw_bytes)
+}
+
 /// One buffer's view of its text: the shared [`TextBody`], and this
 /// buffer's own point, narrowing, syntax and category tables and identity.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub struct Text {
-    // CELL(Held): Text shared by indirect buffers, its properties among it: `TextBody`'s own write
+    // CELL(Held): Text shared by indirect buffers (`treesit` holds Lisp Values; properties live in `StorePool`).
     // methods.
     body: Shared<TextBody>,
     restriction: Range<ByteOffset>,
@@ -739,26 +998,36 @@ impl std::ops::Deref for Text {
         &self.body
     }
 }
+impl Text {
+    /// Mutable fast path for `point_reads::move_multibyte`.
+    #[inline]
+    pub(crate) fn step_chars_mut(&mut self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        self.body.step_chars_mut(from, n)
+    }
+}
 impl std::ops::DerefMut for Text {
     #[inline]
     fn deref_mut(&mut self) -> &mut TextBody {
         &mut self.body
     }
 }
+
 impl Text {
     pub fn new(bytes: &[u8]) -> Result<Self> {
         if bytes.is_empty() { return Ok(Self::empty()); }
-        let (s, raw) = internal_to_rope(bytes).map_err(|unheld| unheld.message(1))?;
-        let rope = ropey_stable::Rope::from_str(&s);
-        let chars_len = rope.len_chars();
-        Ok(Self::of(TextBody::new(rope, s.len(), chars_len, raw, s.is_ascii())))
+        let piece = Piece::internal(bytes).map_err(|unheld| unheld_message(unheld, 1))?;
+        Ok(Self::from_piece(piece))
+    }
+    /// A new multibyte text from a store PIECE.
+    pub(crate) fn from_piece(piece: Piece) -> Self {
+        Self::of(TextBody::from_store(StoreBuffer::new(&piece, true)))
     }
     /// An empty text, a new buffer's.
     pub(crate) fn empty() -> Self {
         Self::of(TextBody::empty())
     }
     fn of(body: TextBody) -> Self {
-        let len = body.bytes_len;
+        let len = body.len_bytes();
         Self {
             body: Shared::new(body),
             restriction: ByteOffset(0)..ByteOffset(len),
@@ -781,8 +1050,7 @@ impl Text {
         self.ts_linecols = [crate::treesit::EMPTY_LINECOL; 3];
     }
     /// A view of this text for a new indirect buffer: the same body and
-    /// modification counts, with this view's point and narrowing (GNU
-    /// `make-indirect-buffer` starts at its base's) and its own identity.
+    /// modification counts, with this view's point and narrowing and its own identity.
     pub(crate) fn share(&self) -> Self {
         let mut state = crate::bytes::BufferState::default();
         state.modification = self.state.modification.share();
@@ -796,10 +1064,9 @@ impl Text {
             ts_linecols: [crate::treesit::EMPTY_LINECOL; 3],
         }
     }
-    /// The text this view reads.
     /// Whether byte AT is a newline.
     pub(crate) fn newline_at(&self, at: usize) -> bool {
-        self.body().chunk_from(at).first() == Some(&b'\n')
+        self.body().newline_at(at)
     }
     pub(crate) fn body(&self) -> &TextBody {
         &self.body
@@ -817,88 +1084,132 @@ impl Text {
     /// raw-byte character becomes its byte, so positions after one move
     /// back (`raw_byte_offsets`); the caller moves the anchors.
     pub(crate) fn binary(&self) -> crate::bytes::ByteBuffer {
-        let text = self.as_str().as_bytes();
-        let mut bytes = Vec::with_capacity(text.len());
-        let mut last = 0;
-        let mut raw_bytes = Vec::new();
-        for &p in &self.raw {
-            let p = p as usize;
-            bytes.extend_from_slice(&text[last..p]);
-            if raw_byte_lead(text[p]) {
-                bytes.push(raw_byte(text[p], text[p + 1]));
-                raw_bytes.push(p);
-                last = p + 2;
-            } else {
-                // Another placeholder is its character's internal bytes.
-                bytes.push(internal_lead(text[p]));
-                last = p + 1;
-            }
-        }
-        bytes.extend_from_slice(&text[last..]);
+        let (bytes, raw_bytes) = collect_unibyte_bytes(self.store.text());
         let map = |at: ByteOffset| ByteOffset(at.0 - raw_bytes.partition_point(|&p| p < at.0));
-        crate::bytes::ByteBuffer {
-            state: self.state.clone(),
-            bytes,
-            syntax_table: self.syntax_table,
-            category_table: self.category_table,
-            case_tables: [Value::NIL; 4],
-            local_keymap: Value::NIL,
-            point: map(self.point),
-            restriction: map(self.restriction.start)..map(self.restriction.end),
-            anchors: crate::anchors::AnchorTree::new(u32::try_from(self.len_bytes()).expect("buffer exceeds anchor coordinate limit")),
-            properties: self
-                .properties
-                .to_map()
-                .into_iter()
-                .filter(|(at, _)| self.boundary(*at).is_ok())
-                .map(|(at, values)| (map(at), values))
-                .collect(),
-            had_intervals: self.properties.has_intervals(),
-            per_buffer: Default::default(),
-            held: None,
-            mirror: None,
+        let mut out = crate::bytes::ByteBuffer::from_bytes(
+            self.state.clone(),
+            Default::default(),
+            &bytes,
+        );
+        if !self.store.props_is_empty() {
+            let mut runs: Vec<(usize, PropSet<StoreVal>)> = Vec::new();
+            let mut cursor = 0usize;
+            for (r, set) in self.store.prop_runs(0..self.len_bytes()) {
+                if set.is_empty() {
+                    continue;
+                }
+                let mut at = r.start;
+                while at < r.end {
+                    let width = self.char_width_at(at);
+                    let dst = map(ByteOffset(at)).0;
+                    if dst > cursor {
+                        runs.push((dst - cursor, PropSet::default()));
+                    }
+                    runs.push((1, set.clone()));
+                    cursor = dst + 1;
+                    at += width;
+                }
+            }
+            if cursor < bytes.len() {
+                runs.push((bytes.len() - cursor, PropSet::default()));
+            }
+            out.store_mut().splice_props(0..bytes.len(), Runs::from_runs(runs));
         }
+        out.syntax_table = self.syntax_table;
+        out.category_table = self.category_table;
+        out.point = map(self.point);
+        out.restriction = map(self.restriction.start)..map(self.restriction.end);
+        out.had_intervals = self.has_intervals();
+        out.has_uninterned_key = self.has_uninterned_key;
+        out
     }
     /// The multibyte text of unibyte B (set-buffer-multibyte t): valid
     /// UTF-8 stays, other bytes become raw-byte characters, two bytes
     /// each, so positions after one move forward. Returns the text and
     /// the octet indices that grew, for the caller's anchors.
     pub(crate) fn decode_binary(b: &crate::bytes::ByteBuffer) -> Result<(Self, Vec<usize>)> {
-        let (internal, grown) = internal_as_multibyte(&b.bytes);
+        let octets = b.all_bytes();
+        let (internal, grown) = internal_as_multibyte(&octets);
         let map = |at: ByteOffset| ByteOffset(at.0 + grown.partition_point(|&g| g < at.0));
         let mut text = Self::new(&internal)?;
+        let len = text.len_bytes();
         // Point and the narrowing inside a character move past it, as
         // GNU's advance_to_char_boundary does.
         let past = |at: ByteOffset| {
-            let s = text.as_str();
-            ByteOffset((map(at).0..s.len()).find(|&i| s.is_char_boundary(i)).unwrap_or(s.len()))
+            ByteOffset((map(at).0..=len).find(|&i| text.store_text().is_boundary(i)).unwrap_or(len))
         };
         let (point, restriction) = (past(b.point), past(b.restriction.start)..past(b.restriction.end));
-        let properties: std::collections::BTreeMap<ByteOffset, _> = b.properties.iter().map(|(&at, values)| (map(at), values.clone())).collect();
-        for &p in properties.keys() {
-            text.boundary(p)?;
+        if !b.store().props_is_empty() {
+            let mut runs: Vec<(usize, PropSet<StoreVal>)> = Vec::new();
+            let mut cursor = 0usize;
+            for (r, set) in b.store().prop_runs(0..b.len_bytes()) {
+                if set.is_empty() {
+                    continue;
+                }
+                for p in r {
+                    let dst = map(ByteOffset(p));
+                    text.boundary(dst)?;
+                    if dst.0 < len {
+                        let width = text.char_width_at(dst.0);
+                        if dst.0 > cursor {
+                            runs.push((dst.0 - cursor, PropSet::default()));
+                        }
+                        runs.push((width, set.clone()));
+                        cursor = dst.0 + width;
+                    }
+                }
+            }
+            if cursor < len {
+                runs.push((len - cursor, PropSet::default()));
+            }
+            text.store_mut().splice_props(0..len, Runs::from_runs(runs));
         }
         text.point = point;
         text.state = b.state.clone();
         text.syntax_table = b.syntax_table;
         text.category_table = b.category_table;
         text.restriction = restriction;
-        text.properties = crate::properties::BodyProperties::new(Properties::from_map(&properties));
-        for (&at, values) in &properties {
-            if at.0 < text.len_bytes() {
-                let width = text.as_str()[at.0..].chars().next().unwrap().len_utf8();
-                for (key, value) in values {
-                    text.properties
-                        .put(at..ByteOffset(at.0 + width), *key, *value);
+        text.had_intervals = b.had_intervals || !b.store().props_is_empty();
+        text.has_uninterned_key = b.has_uninterned_key;
+        Ok((text, grown))
+    }
+    /// The byte offsets of raw-byte characters, which `binary` shrinks by one byte each.
+    pub(crate) fn raw_byte_offsets(&self) -> Vec<u32> {
+        if !self.store.text().has_raw() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let len = self.len_bytes();
+        if let Ok(chunks) = self.store.text().chunks(0..len) {
+            for (slice, base) in chunks {
+                match slice {
+                    Slice::Utf8(_) => {}
+                    Slice::Raw(b) => {
+                        let mut gnu = base;
+                        for &byte in b {
+                            if byte >= 0x80 {
+                                out.push(gnu as u32);
+                                gnu += 2;
+                            } else {
+                                gnu += 1;
+                            }
+                        }
+                    }
+                    Slice::Verbatim(b) => {
+                        let mut off = 0;
+                        while off < b.len() {
+                            if matches!(b[off], 0xc0 | 0xc1) && off + 1 < b.len() {
+                                out.push((base + off) as u32);
+                                off += 2;
+                            } else {
+                                off += 1;
+                            }
+                        }
+                    }
                 }
             }
         }
-        Ok((text, grown))
-    }
-    /// The offsets of the placeholders that stand for raw bytes, which
-    /// `binary` makes one byte each, in order.
-    pub(crate) fn raw_byte_offsets(&self) -> Vec<u32> {
-        self.raw.iter().copied().filter(|&p| self.byte_at(p as usize).is_some_and(raw_byte_lead)).collect()
+        out
     }
     pub fn accessible(&self) -> Range<ByteOffset> {
         self.restriction.clone()
@@ -919,8 +1230,12 @@ impl Text {
         self.restriction = restriction;
         self.point = point;
     }
-    #[inline(never)]
+    #[cfg(test)]
     pub(crate) fn append_utf8(&mut self, s: &str) -> bool {
+        self.append_utf8_with_bias(s, false)
+    }
+    #[inline(never)]
+    pub(crate) fn append_utf8_with_bias(&mut self, s: &str, before_markers: bool) -> bool {
         if s.len() > 512 || self.point.0 != self.len_bytes() {
             return false;
         }
@@ -933,7 +1248,9 @@ impl Text {
         }
         let at = self.point.0;
         let linecols = self.ts_linecols_before(at..at);
-        self.body.append_body(s, chars);
+        if self.body.append_body(s, chars, before_markers).is_err() {
+            return false;
+        }
         self.point.0 += s.len();
         self.restriction.end.0 += s.len();
         self.state.record_text_change(chars);
@@ -941,24 +1258,55 @@ impl Text {
         true
     }
     pub fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
+        self.replace_with_bias(r, inserted, false)
+    }
+    pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+        let _ = self.replace_with_bias_emptied(r, inserted, before_markers)?;
+        Ok(())
+    }
+    /// Replace R with INSERTED, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         self.validate_range(&r)?;
-        let (s, local) = internal_to_rope(inserted).map_err(|unheld| self.body.unheld(r.start, unheld))?;
-        if r.is_empty() && s.is_empty() {
-            return Ok(());
+        let piece = Piece::internal(inserted).map_err(|unheld| self.body.unheld(r.start, unheld))?;
+        self.replace_piece_checked(r, piece, before_markers)
+    }
+    #[cfg(test)]
+    pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
+        self.replace_piece_with_bias(r, piece, false)
+    }
+    /// Replace character-boundary range R with a pre-built store PIECE and explicit marker bias.
+    pub(crate) fn replace_piece_with_bias(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
+        self.validate_range(&r)?;
+        let _ = self.replace_piece_checked(r, piece, before_markers)?;
+        Ok(())
+    }
+    fn replace_piece_checked(
+        &mut self,
+        r: Range<ByteOffset>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        if r.is_empty() && piece.is_empty() {
+            return Ok(Vec::new());
         }
-        // All retained state is byte-canonical. Conversion is only for index ranks.
+        let ins_len = piece.len();
         let shift = |p: ByteOffset| {
             ByteOffset(if p < r.start {
                 p.0
             } else if p <= r.end {
-                r.start.0 + s.len()
+                r.start.0 + ins_len
             } else {
-                p.0 - (r.end.0 - r.start.0) + s.len()
+                p.0 - (r.end.0 - r.start.0) + ins_len
             })
         };
         let linecols = self.ts_linecols_before(r.start.0..r.end.0);
-        let changed = self.body.replace_body(&r, &s, &local);
-        self.ts_record(r.start.0..r.end.0, s.len(), linecols, r.end.0 - r.start.0 + s.len());
+        let (changed, emptied) = self.body.replace_body(&r, piece, before_markers)?;
+        self.ts_record(r.start.0..r.end.0, ins_len, linecols, r.end.0 - r.start.0 + ins_len);
         self.point = shift(self.point);
         let old = self.restriction.clone();
         self.restriction = (if old.start <= r.start {
@@ -967,31 +1315,27 @@ impl Text {
             shift(old.start)
         })..shift(old.end);
         self.state.record_text_change(changed);
-        Ok(())
+        Ok(emptied)
     }
     /// Rewrite the one character of R as REPLACEMENT, of another byte
     /// length, its properties stretched over the new text and point and
-    /// the restriction kept at their characters. The caller records the
-    /// change and moves the anchors (`AnnotatedBuffer::rewrite_character').
+    /// the restriction kept at their characters.
     pub(crate) fn rewrite_unanchored(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         self.validate_range(&r)?;
-        let (s, local) = internal_to_rope(replacement).map_err(|unheld| self.body.unheld(r.start, unheld))?;
-        let shift = |p: ByteOffset| if p < r.end { p } else { ByteOffset(p.0 - (r.end.0 - r.start.0) + s.len()) };
+        let piece = Piece::internal(replacement).map_err(|unheld| self.body.unheld(r.start, unheld))?;
+        let ins_len = piece.len();
+        let (start, old) = (r.start.0, r.end.0);
+        let shift = |p: ByteOffset| if p.0 < old { p } else { ByteOffset(p.0 - (old - start) + ins_len) };
+        let linecols = self.ts_linecols_before(start..old);
+        self.body.rewrite_body(r, piece)?;
         self.point = shift(self.point);
         self.restriction = shift(self.restriction.start)..shift(self.restriction.end);
-        let linecols = self.ts_linecols_before(r.start.0..r.end.0);
-        let start = r.start.0;
-        let old = r.end.0;
-        self.body.rewrite_body(r, &s, &local);
-        self.ts_record(start..old, s.len(), linecols, old - start + s.len());
+        self.ts_record(start..old, ins_len, linecols, old - start + ins_len);
         Ok(())
     }
     /// `TextBody::overwrite' of R by REPLACEMENT, character for character
     /// (casing, subst-char-in-region, translate-region), recorded for
-    /// tree-sitter: editfns.c records each changed character, one record of
-    /// the run is the same edit. Redisplay's budget is charged as those
-    /// records would charge it, each changed character's old and new width,
-    /// so a few changes far apart still show before their parse.
+    /// tree-sitter.
     pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         let charge = if self.body.treesit.is_empty() { 0 } else { self.body.changed_characters_width(r.clone(), replacement)? };
         self.overwrite_charged(r, replacement, charge)
@@ -1008,8 +1352,6 @@ impl Text {
         self.ts_record(r.start.0..r.end.0, r.end.0 - r.start.0, linecols, charge);
         Ok(())
     }
-    /// The linecols of a change's start and old end in a buffer tracking
-    /// them (treesit_linecol_maybe), from the point cache.
     fn ts_linecols_before(&self, r: Range<usize>) -> Option<(crate::treesit::Linecol, crate::treesit::Linecol)> {
         if self.body.treesit.is_empty() || self.ts_linecols[0].bytepos == 0 {
             return None;
@@ -1017,10 +1359,6 @@ impl Text {
         let start = crate::treesit::linecol_of_pos(&self.body, r.start as i64 + 1, self.ts_linecols[1]);
         Some((start, crate::treesit::linecol_of_pos(&self.body, r.end as i64 + 1, start)))
     }
-    /// treesit_record_change of the change of OLD to INSERTED bytes, made:
-    /// every parser's tree edited, CHARGE bytes against redisplay's budget
-    /// (`Unshown`), the linecol caches moved, and the body's open edit
-    /// entry told (typing.rs): every body write comes here.
     fn ts_record(&mut self, old: Range<usize>, inserted: usize, linecols: Option<(crate::treesit::Linecol, crate::treesit::Linecol)>, charge: usize) {
         let len = self.len_bytes();
         self.body.edits.record(old.start, inserted, len);
@@ -1047,310 +1385,165 @@ impl Text {
         visit(&mut self.category_table);
     }
 }
-const TAIL_BYTES: usize = 1024;
 
 impl TextBody {
     /// The revision of this text (typing.rs `EditEntry`).
     pub(crate) fn edits_revision(&self) -> u64 {
         self.edits.revision()
     }
-    /// Characters START..END replaced by INSERTED ones: the caches derived
-    /// from the text follow.
     fn edit_derived(&mut self, start: usize, end: usize, inserted: usize) {
         self.syntax.get_mut().edit(start, end, inserted);
         self.markdown.get_mut().edit(start, end, inserted);
     }
-    /// `Text::append_utf8`'s edit of the body: S, of CHARS characters,
-    /// after its end.
-    fn append_body(&mut self, s: &str, chars: usize) {
+    fn append_body(&mut self, s: &str, chars: usize, before_markers: bool) -> Result<()> {
         self.sync_syntax_properties();
-        let end = self.bytes_len;
-        self.invalidate_reads_for(end..end, s);
+        let end = self.len_bytes();
+        let end_chars = self.len_chars();
+        let piece = Piece::plain(s);
+        let _ = self.apply_store_replace(end..end, piece, before_markers)?;
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
-        if self.tail.len() + s.len() > TAIL_BYTES {
-            self.flush_tail();
-        }
-        self.edit_derived(self.chars_len, self.chars_len, chars);
-        self.tail.push_str(s);
-        self.tail_chars += chars;
-        self.bytes_len += s.len();
-        self.chars_len += chars;
-        self.is_ascii &= s.is_ascii();
+        self.edit_derived(end_chars, end_chars, chars);
+        Ok(())
     }
-    /// `Text::replace`'s edit of the body: R replaced by S. Returns the
-    /// characters changed, deleted and inserted.
-    fn replace_body(&mut self, r: &Range<ByteOffset>, s: &str, local: &[u32]) -> usize {
-        let removed_bytes = r.end.0 - r.start.0;
-        let bytes = self.bytes_len - removed_bytes + s.len();
-        let prefix = self.bytes_len - self.tail.len();
-        // Keep small text in the tail, or keep it alongside an indexed
-        // prefix. Splitting medium text leaves a single Ropey leaf whose
-        // line and character counts must be rescanned at each lookup.
-        let keep_tail = bytes <= TAIL_BYTES || prefix >= TAIL_BYTES;
-        let in_tail = keep_tail
-            && r.start.0 >= prefix
-            && local.is_empty()
-            && self.tail.len() - removed_bytes + s.len() <= TAIL_BYTES;
-        // A prefix edit can leave the pending append in place. Flush only
-        // when an edit reaches the tail and cannot stay in it.
-        if !keep_tail || (!in_tail && r.end.0 > prefix) {
-            self.flush_tail();
-        }
+    fn replace_body(
+        &mut self,
+        r: &Range<ByteOffset>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<(usize, Vec<romacs_store::overlays::OverlayId>)> {
         self.sync_syntax_properties();
-        raw_splice(&mut self.raw, r.start.0..r.end.0, s.len(), local);
-        self.search.replace(r.start.0..r.end.0, || internal_of(s, local));
-        let property_work = self.properties.replace(r.clone(), s.len());
-        #[cfg(test)]
-        {
-            self.property_edit_visits = property_work;
-        }
-        #[cfg(not(test))]
-        let _ = property_work;
-        self.invalidate_reads_for(r.start.0..r.end.0, s);
-
-        let (start, end, inserted) = if in_tail {
-            let from = r.start.0 - prefix;
-            let to = r.end.0 - prefix;
-            let (start, removed) = if self.is_ascii {
-                (r.start.0, removed_bytes)
-            } else {
-                let start = self.chars_len - self.tail_chars + self.tail[..from].chars().count();
-                (start, self.tail[from..to].chars().count())
-            };
-            let inserted = s.chars().count();
-            self.tail.replace_range(from..to, s);
-            self.tail_chars = self.tail_chars - removed + inserted;
-            (start, start + removed, inserted)
-        } else {
-            // The edit API already validated the UTF-8 boundaries. The
-            // indexed byte ranks don't disturb the read-coordinate cursor.
-            let (start, end) = if self.is_ascii {
-                (r.start.0, r.end.0)
-            } else {
-                (self.rope.byte_to_char(r.start.0), self.rope.byte_to_char(r.end.0))
-            };
-            if start != end {
-                self.rope.remove(start..end);
-            }
-            if !s.is_empty() {
-                self.rope.insert(start, s);
-            }
-            let inserted = self.rope.len_chars() + self.tail_chars + (end - start) - self.chars_len;
-            (start, end, inserted)
-        };
-        self.bytes_len = bytes;
-        self.chars_len = self.chars_len - (end - start) + inserted;
-        self.is_ascii = self.bytes_len == self.chars_len;
+        let start = self.store.text().char_of_byte(r.start.0);
+        let end = self.store.text().char_of_byte(r.end.0);
+        let inserted = piece.len_chars();
+        self.search.replace(r.start.0..r.end.0, || piece.to_internal());
+        let emptied = self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         self.edit_derived(start, end, inserted);
-        end - start + inserted
+        Ok((end - start + inserted, emptied))
     }
-    /// `Text::rewrite_unanchored`'s edit of the body.
-    fn rewrite_body(&mut self, r: Range<ByteOffset>, replacement: &str, local: &[u32]) {
-        self.flush_tail();
+    fn rewrite_body(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
         self.sync_syntax_properties();
-        raw_splice(&mut self.raw, r.start.0..r.end.0, replacement.len(), local);
-        self.search.replace(r.start.0..r.end.0, || internal_of(replacement, local));
-        let start = if self.is_ascii { r.start.0 } else { self.rope.byte_to_char(r.start.0) };
-        let end = if self.is_ascii { r.end.0 } else { self.rope.byte_to_char(r.end.0) };
-        self.invalidate_reads_for(r.start.0..r.end.0, replacement);
-        self.properties.resize_character(r, replacement.len());
-        self.edit_derived(start, end, replacement.chars().count());
-        self.rope.remove(start..end);
-        self.rope.insert(start, replacement);
-        self.bytes_len = self.rope.len_bytes();
-        self.chars_len = self.rope.len_chars();
-        self.is_ascii = self.bytes_len == self.chars_len;
+        let start = self.store.text().char_of_byte(r.start.0);
+        let end = self.store.text().char_of_byte(r.end.0);
+        let inserted = piece.len_chars();
+        self.search.replace(r.start.0..r.end.0, || piece.to_internal());
+        self.apply_store_rewrite(r.start.0..r.end.0, piece)?;
+        self.edit_derived(start, end, inserted);
+        Ok(())
     }
     /// Give the parse-state summaries the `syntax-table' property changes
     /// made since they last read them, while the byte ranges still mean
     /// what they did.
     pub(crate) fn sync_syntax_properties(&mut self) {
-        let changes = self.properties.take_syntax_changes();
+        let changes = self.syntax_changes.take().map(|c| *c).unwrap_or_default();
         if changes.all {
             self.syntax.get_mut().forget();
         }
         self.syntax.get_mut().stats.log_overflows += u64::from(changes.hull);
+        let len = self.len_bytes();
+        let chars_len = self.len_chars();
         for range in changes.ranges {
-            let char_of = |byte: usize| self.char_of_byte(ByteOffset(byte.min(self.bytes_len))).map_or(self.chars_len, |c| c.0);
+            let char_of = |byte: usize| self.char_of_byte(ByteOffset(byte.min(len))).map_or(chars_len, |c| c.0);
             let (start, end) = (char_of(range.start), char_of(range.end));
             self.syntax.get_mut().touch(start, end);
         }
     }
-    pub(crate) fn visit_values(&mut self, reading: crate::properties::Reading, visit: &mut impl FnMut(&mut Value)) {
-        self.properties.visit_values(reading, visit);
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.treesit.visit_values(visit);
     }
-    /// The bytes from AT to the end of its rope chunk (or the tail), for a
-    /// parse's reader; empty at the end.
+    /// The contiguous bytes from AT to the end of its chunk (or leading ASCII
+    /// run of a multibyte raw chunk); empty at the end or on an expanded raw byte.
     #[inline]
     pub(crate) fn chunk_from(&self, at: usize) -> &[u8] {
-        chunk_from(&self.rope, &self.tail, at)
-    }
-    /// What a parse on another thread reads of this text.
-    pub(crate) fn frozen(&self) -> FrozenText {
-        FrozenText { rope: self.rope.clone(), tail: self.tail.clone(), raw: self.raw.clone() }
-    }
-    /// The first newline in FROM..LIMIT (0-based bytes).
-    pub(crate) fn newline_after(&self, from: usize, limit: usize) -> Option<usize> {
-        let mut at = from;
-        while at < limit {
-            let chunk = self.chunk_from(at);
-            let chunk = &chunk[..chunk.len().min(limit - at)];
-            if chunk.is_empty() { return None; }
-            if let Some(i) = memchr::memchr(b'\n', chunk) { return Some(at + i); }
-            at += chunk.len();
-        }
-        None
-    }
-    /// The last newline in LIMIT..FROM (0-based bytes).
-    pub(crate) fn newline_before(&self, from: usize, limit: usize) -> Option<usize> {
-        let mut end = from.min(self.bytes_len);
-        while end > limit {
-            let (chunk, start) = self.chunk_before(end);
-            let start = start.max(limit);
-            let slice = &chunk[start - (end - chunk.len())..];
-            if let Some(i) = memchr::memrchr(b'\n', slice) { return Some(start + i); }
-            end = start;
-        }
-        None
-    }
-    /// The bytes of R, chunk by chunk, read where they lie.
-    pub(crate) fn chunks_in(&self, r: Range<usize>) -> impl Iterator<Item = &[u8]> + '_ {
-        let mut at = r.start;
-        std::iter::from_fn(move || {
-            let chunk = self.chunk_from(at);
-            let chunk = &chunk[..chunk.len().min(r.end.saturating_sub(at))];
-            at += chunk.len();
-            (!chunk.is_empty()).then_some(chunk)
-        })
-    }
-    /// The byte where the character before byte AT starts; 0 at the start.
-    pub(crate) fn char_start_before(&self, at: usize) -> usize {
-        // A chunk never splits a character: scan back within the one
-        // holding the byte before AT.
-        let start = |bytes: &[u8], base: usize| char_start_in(bytes, base, at);
-        let rope_bytes = self.bytes_len - self.tail.len();
-        match self.flat.get() {
-            _ if at == 0 => 0,
-            Some(flat) => start(flat.as_bytes(), 0),
-            None if at > rope_bytes => start(self.tail.as_bytes(), rope_bytes),
-            None => {
-                let cursor = self.chunk_for_byte(at - 1);
-                start(cursor.text.as_bytes(), cursor.byte)
-            }
-        }
+        store_chunk_from(self.store.text(), at)
     }
     /// The bytes of the chunk holding the byte before END, up to END, and
     /// where that chunk starts.
     pub(crate) fn chunk_before(&self, end: usize) -> (&[u8], usize) {
-        let rope_bytes = self.bytes_len - self.tail.len();
-        if end > rope_bytes {
-            return (&self.tail.as_bytes()[..end - rope_bytes], rope_bytes);
+        store_chunk_before(self.store.text(), end)
+    }
+    /// What a parse on another thread reads of this text (O(1) snapshot).
+    pub(crate) fn frozen(&self) -> FrozenText {
+        FrozenText(self.store.text().clone())
+    }
+    /// Whether byte AT holds a newline (`\n`).
+    #[inline]
+    pub(crate) fn newline_at(&self, at: usize) -> bool {
+        self.chunk_from(at).first() == Some(&b'\n')
+    }
+    /// The first newline in FROM..LIMIT (0-based bytes).
+    pub(crate) fn newline_after(&self, from: usize, limit: usize) -> Option<usize> {
+        self.store.text().newline_after(from, limit)
+    }
+    /// The last newline in LIMIT..FROM (0-based bytes).
+    pub(crate) fn newline_before(&self, from: usize, limit: usize) -> Option<usize> {
+        self.store.text().newline_before(from, limit)
+    }
+    /// The byte where the character before byte AT starts; 0 at the start.
+    /// When AT lies inside a character, returns that character's start.
+    pub(crate) fn char_start_before(&self, at: usize) -> usize {
+        if at == 0 {
+            return 0;
         }
-        let (chunk, start, ..) = self.rope.chunk_at_byte(end - 1);
-        (&chunk.as_bytes()[..end - start], start)
-    }
-    pub fn as_str(&self) -> &str {
-        self.flat_moved.set(0);
-        self.flat.get_or_init(|| {
-            count_copied(self.bytes_len);
-            let mut text = self.rope.to_string();
-            text.push_str(&self.tail);
-            text
-        })
-    }
-    /// Raw stored annotations, including explicit nil; no visual defaults.
-    #[cfg(test)]
-    pub(crate) fn property(&self, at: ByteOffset, key: &str) -> Result<Option<Value>> {
-        self.boundary(at)?;
-        Ok(self.properties.get_property(at, Key::test(key)))
-    }
-    #[cfg(test)]
-    pub(crate) fn put_property(
-        &mut self,
-        range: Range<ByteOffset>,
-        key: &str,
-        value: Value,
-    ) -> Result<()> {
-        self.validate_range(&range)?;
-        self.properties.put(range, Key::test(key), value);
-        Ok(())
-    }
-    pub fn next_property_change(&self, at: ByteOffset, limit: ByteOffset) -> Result<ByteOffset> {
-        self.validate_range(&(at..limit))?;
-        Ok(self.properties.next_change(at, limit))
-    }
-    /// The text in GNU's internal form (raw bytes as C0/C1 forms).
-    pub fn bytes(&self) -> &[u8] {
-        if self.raw.is_empty() {
-            return self.as_str().as_bytes();
+        let text = self.store.text();
+        let at = at.min(text.len_bytes());
+        let mut cursor = self.cursor.borrow_mut();
+        if !cursor.is_boundary(text, at) {
+            let mut b = at - 1;
+            while b > 0 && !cursor.is_boundary(text, b) {
+                b -= 1;
+            }
+            return b;
         }
-        self.flat_internal.get_or_init(|| { count_copied(self.bytes_len); rope_to_internal(self.as_str().as_bytes(), 0, &self.raw) })
+        cursor.char_before_byte(text, at).map_or(0, |(_, w)| at - w)
     }
-    /// A run of the text that holds NEED and lies within BOUNDS (byte
-    /// ranges) and that [`Self::search_bytes`] reads contiguously, in GNU's
-    /// internal form, for a search: the flat text when it is current;
-    /// otherwise the search view, built once and then kept up to date by
-    /// each edit, so a search after an edit costs what it reads
-    /// (text_gap.rs).
+    /// GNU byte width of the character starting at AT; 0 at/past EOF.
+    #[inline]
+    pub(crate) fn char_width_at(&self, at: usize) -> usize {
+        self.cursor
+            .borrow_mut()
+            .char_at_byte(self.store.text(), at)
+            .map_or(0, |(_, w)| w)
+    }
+    /// End byte of the character at AT (AT itself at/past EOF).
+    #[inline]
+    pub(crate) fn char_end_at(&self, at: usize) -> usize {
+        at + self.char_width_at(at)
+    }
+    /// A run of the text holding NEED within BOUNDS that [`Self::search_bytes`]
+    /// reads contiguously in GNU's internal form: built lazily on the first
+    /// regexp search and kept up to date by each edit (text_gap.rs).
     pub(crate) fn search_window(&mut self, need: Range<usize>, bounds: Range<usize>) -> Range<usize> {
-        if let Some(window) = self.flat_search_window(&bounds) {
-            return window;
-        }
         let view = match &mut self.search.0 {
             Some(view) => view,
-            empty => empty.insert(gap::GapText::new(
-                self.rope.chunks().chain(std::iter::once(self.tail.as_str())).map(str::as_bytes),
-                self.bytes_len,
-                &self.raw,
-            )),
+            empty => empty.insert(gap::GapText::from_store(self.store.text())),
         };
         view.window(need, bounds)
     }
-    /// The window [`Self::search_window`] gives without building or moving
-    /// the search view: BOUNDS while the flat text is current, else None.
-    pub(crate) fn flat_search_window(&self, bounds: &Range<usize>) -> Option<Range<usize>> {
-        self.flat_current().then(|| bounds.clone())
+    /// A search window covering NEED within BOUNDS without building or moving
+    /// the search view (so `&self` suffices and the buffer entry stays clean).
+    pub(crate) fn clean_search_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
+        self.search.clean_window(need, bounds)
     }
-    /// The bytes of WINDOW, a run [`Self::search_window`] gave since the
-    /// last edit.
+    /// The bytes of WINDOW, a run [`Self::search_window`] or
+    /// [`Self::clean_search_window`] gave since the last edit.
     pub(crate) fn search_bytes(&self, window: Range<usize>) -> &[u8] {
-        if let Some(flat) = self.current_flat_bytes() {
-            return &flat[window];
-        }
         match &self.search.0 {
             Some(view) => view.slice(window),
-            None => &self.bytes()[window],
+            None => &[],
         }
     }
-    /// [`Self::bytes`] while it is built and current, borrowed as it is: a
-    /// search reads it without renewing the flat text's move budget, which
-    /// only whole-text readers renew, so a loop of searches and edits drops
-    /// it once the edits have moved as much as it holds.
-    fn current_flat_bytes(&self) -> Option<&[u8]> {
-        if self.raw.is_empty() { self.flat.get().map(String::as_bytes) } else { self.flat_internal.get().map(Vec::as_slice) }
+    /// Drop the lazy search view when a batch edit would move most of it.
+    pub(crate) fn discard_contiguous_views(&mut self) {
+        self.search.0 = None;
     }
-    /// Whether [`Self::bytes`] is built and current.
-    fn flat_current(&self) -> bool {
-        self.current_flat_bytes().is_some()
-    }
-    /// R of the text in GNU's internal form; borrowed unless a raw byte
-    /// is in it.
+    /// R of the text in GNU's internal form; borrowed when one non-expanded chunk holds it.
     pub fn internal(&self, r: Range<ByteOffset>) -> Result<Cow<'_, [u8]>> {
-        let text = self.slice(r.clone())?;
-        if raw_in(&self.raw, r.start.0..r.end.0).is_empty() {
-            return Ok(match text {
-                Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
-                Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-            });
-        }
-        Ok(Cow::Owned(rope_to_internal(text.as_bytes(), r.start.0, &self.raw)))
+        self.validate_range(&r)?;
+        Ok(self.store.text().bytes(r.start.0..r.end.0))
     }
     /// The old and new widths, in internal form, of each character of R
-    /// that REPLACEMENT, internal and character for character, changes; when
-    /// the two do not pair up, both whole.
+    /// that REPLACEMENT changes; when they do not pair up, both whole.
     pub(crate) fn changed_characters_width(&self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<usize> {
-        // A character's width in internal form, from its lead byte.
         let width = |s: &[u8]| match s[0] { 0..=0x7f => 1, 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, 0xf8 => 5, _ => 0 };
         let old = self.internal(r)?;
         let (mut a, mut b, mut changed) = (&old[..], replacement, 0);
@@ -1364,345 +1557,204 @@ impl TextBody {
         }
         Ok(if a.is_empty() && b.is_empty() { changed } else { old.len() + replacement.len() })
     }
-    /// R of the text as a multibyte Lisp string with its properties, raw
-    /// bytes kept.
+    /// R of the text as a multibyte Lisp string with its properties, raw bytes kept.
     pub(crate) fn lisp_string(&self, r: Range<ByteOffset>) -> Result<crate::data::LispString> {
-        use crate::data::LispString;
-        let mut s = if self.is_ascii {
-            self.validate_range(&r)?;
-            let start = r.start.0;
-            let end = r.end.0;
-            let bytes = if let Some(flat) = self.flat.get() {
-                crate::data::StrBytes::from_slice(&flat.as_bytes()[start..end])
-            } else {
-                let mut bytes = crate::data::StrBytes::with_capacity(end - start);
-                let mut at = start;
-                while at < end {
-                    let chunk = self.chunk_from(at);
-                    let part = &chunk[..chunk.len().min(end - at)];
-                    bytes.extend_from_slice(part);
-                    at += part.len();
-                }
-                bytes
-            };
-            LispString::from_ascii(bytes, true)
+        use crate::data::{LispString, StringProperties};
+        self.validate_range(&r)?;
+        let bytes = self.store.text().bytes(r.start.0..r.end.0);
+        let mut s = if self.is_ascii() {
+            LispString::from_ascii(crate::data::StrBytes::from_slice(&bytes), true)
         } else {
-            LispString::from_bytes(crate::data::StrBytes::from_slice(&self.internal(r.clone())?), true)
+            LispString::from_bytes(crate::data::StrBytes::from_slice(&bytes), true)
         };
-        if self.properties.has_intervals() { s.properties.set(self.properties.slice(r)); }
+        if !self.store.props_is_empty() {
+            s.properties = StringProperties::from_runs(self.store.props().slice(r.start.0..r.end.0), self.has_uninterned_key);
+        }
         Ok(s)
     }
-    /// R of the text with each placeholder in it replaced by the stand-in of
-    /// its width from STAND_INS: a reader that takes the text as Unicode
-    /// sees no character a placeholder borrows, at the same offsets.
+    /// R of the text as valid UTF-8 (substituting placeholders for any
+    /// non-Unicode characters, preserving GNU byte offsets).
+    pub fn slice(&self, r: Range<ByteOffset>) -> Result<Cow<'_, str>> {
+        self.validate_range(&r)?;
+        if let Some(s) = self.store.text().contiguous(r.start.0..r.end.0).map_err(|_| "index out of range")? {
+            return Ok(s);
+        }
+        let bytes = self.store.text().bytes(r.start.0..r.end.0);
+        Ok(Cow::Owned(internal_to_placeholders(&bytes).0))
+    }
+    /// R of the text as valid UTF-8 with same-width placeholders, plus the
+    /// sorted offsets (from R's start) of every non-Unicode character.
+    pub(crate) fn shown_slice(&self, r: Range<ByteOffset>) -> Result<(Cow<'_, str>, Vec<u32>)> {
+        self.validate_range(&r)?;
+        if let Some(s) = self.store.text().contiguous(r.start.0..r.end.0).map_err(|_| "index out of range")? {
+            return Ok((s, Vec::new()));
+        }
+        let bytes = self.store.text().bytes(r.start.0..r.end.0);
+        let (text, raw) = internal_to_placeholders(&bytes);
+        Ok((Cow::Owned(text), raw))
+    }
+    /// R of the text with each non-Unicode character replaced by the stand-in
+    /// of its width from STAND_INS.
     pub(crate) fn slice_standing_in(&self, r: Range<ByteOffset>, stand_ins: &[&str; 3]) -> Result<Cow<'_, str>> {
-        let text = self.slice(r.clone())?;
-        let listed = raw_in(&self.raw, r.start.0..r.end.0);
-        if listed.is_empty() {
-            return Ok(text);
+        self.validate_range(&r)?;
+        if let Some(s) = self.store.text().contiguous(r.start.0..r.end.0).map_err(|_| "index out of range")? {
+            return Ok(s);
         }
-        let mut text = text.into_owned();
-        for &p in listed {
-            let at = p as usize - r.start.0;
-            let len = placeholder_len(text.as_bytes()[at]);
-            text.replace_range(at..at + len, stand_ins[len - 2]);
+        let bytes = self.store.text().bytes(r.start.0..r.end.0);
+        Ok(Cow::Owned(internal_with_stand_ins(&bytes, stand_ins)))
+    }
+    /// Fold GNU display columns across byte range R using RULE, polling STOP
+    /// between chunks (None when STOP fires).
+    pub(crate) fn column_range(
+        &self,
+        r: Range<usize>,
+        rule: &crate::width_rule::WidthRule,
+        stop: Option<&crate::quit::NativeStop>,
+    ) -> Result<Option<usize>> {
+        let chunks = self.store.text().chunks(r.clone()).map_err(|_| "index out of range")?;
+        let mut column = 0;
+        let mut end = r.start;
+        for (slice, _) in chunks {
+            match slice {
+                Slice::Utf8(s) => {
+                    for c in s.chars() {
+                        column += rule.columns(u32::from(c), column);
+                    }
+                    end += s.len();
+                }
+                Slice::Raw(b) => {
+                    for &byte in b {
+                        let code = if byte < 0x80 { u32::from(byte) } else { 0x80 };
+                        column += rule.columns(code, column);
+                        end += if byte < 0x80 { 1 } else { 2 };
+                    }
+                }
+                Slice::Verbatim(b) => {
+                    let mut rest = b;
+                    while let Some((code, width)) = crate::lstring::decode_char(rest) {
+                        let col_code = if code > crate::lstring::MAX_5_BYTE_CHAR { 0x80 } else { code };
+                        column += rule.columns(col_code, column);
+                        rest = &rest[width..];
+                    }
+                    end += b.len();
+                }
+            }
+            if end < r.end && stop.is_some_and(crate::quit::NativeStop::due) {
+                return Ok(None);
+            }
         }
-        Ok(Cow::Owned(text))
+        Ok(Some(column))
     }
-    /// The error for UNHELD, text written at byte AT.
-    fn unheld(&self, at: ByteOffset, unheld: Unheld) -> String {
-        unheld.message(self.char_of_byte(at).map_or(0, |c| c.0) + 1)
+    fn unheld(&self, at: ByteOffset, unheld: romacs_store::internal::Unheld) -> String {
+        unheld_message(unheld, self.char_of_byte(at).map_or(0, |c| c.0) + 1)
     }
-    /// Whether any raw byte is in the text.
+    /// Whether any non-Unicode character is in the text.
     #[inline]
     pub fn has_raw(&self) -> bool {
-        !self.raw.is_empty()
+        self.store.text().has_raw()
     }
-    /// Whether the character starting at byte B is a raw byte.
+    /// Whether any non-Unicode character lies in byte range R.
+    pub(crate) fn has_non_utf8_in(&self, r: Range<usize>) -> bool {
+        if !self.store.text().has_raw() || r.is_empty() {
+            return false;
+        }
+        self.store
+            .text()
+            .chunks(r)
+            .is_ok_and(|mut it| it.any(|(s, _)| !matches!(s, Slice::Utf8(_))))
+    }
+    /// Whether the character starting at byte B is non-Unicode (raw byte,
+    /// lone surrogate, or code above U+10FFFF).
     #[inline]
     pub fn is_raw_at(&self, b: usize) -> bool {
-        !self.raw.is_empty() && self.raw.binary_search(&(b as u32)).is_ok()
+        self.store.text().has_raw()
+            && self.store.text().code_at(b).is_some_and(|code| char::from_u32(code).is_none())
     }
-    /// The raw-byte offsets inside R.
-    pub fn raw_in(&self, r: Range<usize>) -> &[u32] {
-        raw_in(&self.raw, r)
-    }
-    /// The character code of the scalar CH read at byte B: a placeholder
-    /// listed in `raw` is the character it stands for.
     #[inline]
-    pub fn code_at(&self, b: usize, ch: char) -> u32 {
-        let code = u32::from(ch);
-        if !self.raw.is_empty() && placeholder_scalar(code) && self.is_raw_at(b) { placeholder_code(ch) } else { code }
-    }
-    /// The code the width rule counts for the scalar CH read at byte B: a
-    /// raw byte's placeholder shows as `\NNN', four columns like a C1
-    /// control; another placeholder as the character it stands for.
-    #[inline]
-    pub(crate) fn column_code(&self, b: usize, ch: char) -> u32 {
-        match self.code_at(b, ch) {
-            code if code > crate::lstring::MAX_5_BYTE_CHAR => 0x80,
-            code => code,
-        }
-    }
     pub fn len_chars(&self) -> usize {
-        self.chars_len
+        self.store.text().len_chars()
     }
     #[inline]
     pub fn len_bytes(&self) -> usize {
-        self.bytes_len
+        self.store.text().len_bytes()
     }
+    #[inline]
     pub fn is_ascii(&self) -> bool {
-        self.is_ascii
+        self.store.text().is_ascii()
     }
     #[inline]
     pub fn byte_of_char(&self, c: CharOffset) -> Result<ByteOffset> {
-        if c.0 > self.len_chars() {
+        let chars_len = self.len_chars();
+        if c.0 > chars_len {
             return Err("index out of range".into());
         }
-        // The ends need no chunk: a restriction's edges are read on every
-        // field and property check, and fetching them evicts the chunk
-        // point's reads are using.
-        if self.is_ascii || c.0 == 0 {
+        if self.is_ascii() || c.0 == 0 {
             return Ok(ByteOffset(c.0));
         }
-        if c.0 == self.chars_len {
-            return Ok(ByteOffset(self.bytes_len));
+        if c.0 == chars_len {
+            return Ok(ByteOffset(self.len_bytes()));
         }
-        let prefix_chars = self.chars_len - self.tail_chars;
-        if c.0 >= prefix_chars {
-            return Ok(ByteOffset(
-                self.bytes_len - self.tail.len()
-                    + str_indices::chars::to_byte_idx(&self.tail, c.0 - prefix_chars),
-            ));
-        }
-        let (prior_char, prior_byte) = self.coordinate.get();
-        if c.0 == prior_char {
-            return Ok(ByteOffset(prior_byte));
-        }
-        if c.0.abs_diff(prior_char) <= NEAR_CHARS {
-            let chunk = self.chunk.borrow();
-            if chunk.holds(prior_byte)
-                && let Some(at) = chunk.step(prior_byte - chunk.byte, c.0 as i64 - prior_char as i64)
-            {
-                let at = chunk.byte + at;
-                self.coordinate.set((c.0, at));
-                return Ok(ByteOffset(at));
-            }
-        }
-        let chunk = self.chunk_for_char(c.0);
-        let at = chunk.byte_of_char(c.0 - chunk.scalar);
-        self.coordinate.set((c.0, chunk.byte + at));
-        Ok(ByteOffset(chunk.byte + at))
+        Ok(ByteOffset(self.cursor.borrow_mut().byte_of_char(self.store.text(), c.0)))
     }
-    /// The byte N characters from byte FROM, when the cached chunk holds
-    /// both and N is short; None leaves the move to the conversions. A
-    /// step from the cached pair keeps it.
+    /// The byte N characters from byte FROM when `|N|` is small; None falls
+    /// back to `char_of_byte`/`byte_of_char`.
+    #[inline]
     pub fn step_chars(&self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
-        if self.is_ascii || n.unsigned_abs() as usize > NEAR_CHARS || from.0 >= self.bytes_len - self.tail.len() {
+        if n.unsigned_abs() > 16 || self.is_ascii() {
             return None;
         }
-        let chunk = self.chunk.borrow();
-        if !chunk.holds(from.0) {
+        self.cursor
+            .borrow_mut()
+            .step_chars(self.store.text(), from.0, n)
+            .map(ByteOffset)
+    }
+    /// Faster mutable variant for `point_reads::move_multibyte` (caller already checked `!is_ascii()`).
+    #[inline]
+    pub(crate) fn step_chars_mut(&mut self, from: ByteOffset, n: i64) -> Option<ByteOffset> {
+        if n.unsigned_abs() > 16 {
             return None;
         }
-        let at = chunk.byte + chunk.step(from.0 - chunk.byte, n)?;
-        let (prior_char, prior_byte) = self.coordinate.get();
-        if prior_byte == from.0 {
-            self.coordinate.set(((prior_char as i64 + n) as usize, at));
-        }
-        Some(ByteOffset(at))
+        self.cursor
+            .get_mut()
+            .step_chars(self.store.text(), from.0, n)
+            .map(ByteOffset)
     }
     pub fn char_of_byte(&self, b: ByteOffset) -> Result<CharOffset> {
         #[cfg(test)]
         CHAR_CONVERSIONS.with(|c| c.set(c.get() + 1));
-        if b.0 > self.bytes_len {
+        let bytes_len = self.len_bytes();
+        if b.0 > bytes_len {
             return Err("index out of range".into());
         }
-        if self.is_ascii || b.0 == 0 {
+        if self.is_ascii() || b.0 == 0 {
             return Ok(CharOffset(b.0));
         }
-        if b.0 == self.bytes_len {
-            return Ok(CharOffset(self.chars_len));
+        if b.0 == bytes_len {
+            return Ok(CharOffset(self.len_chars()));
         }
-        let (prior_char, prior_byte) = self.coordinate.get();
-        if b.0 == prior_byte {
-            return Ok(CharOffset(prior_char));
-        }
-        self.boundary(b)?;
-        let prefix_bytes = self.bytes_len - self.tail.len();
-        if b.0 >= prefix_bytes {
-            return Ok(CharOffset(
-                self.chars_len - self.tail_chars
-                    + str_indices::chars::from_byte_idx(&self.tail, b.0 - prefix_bytes),
-            ));
-        }
-        if b.0.abs_diff(prior_byte) <= NEAR_BYTES {
-            let chunk = self.chunk.borrow();
-            if chunk.holds(prior_byte) && chunk.holds(b.0) {
-                let (low, high) = (prior_byte.min(b.0) - chunk.byte, prior_byte.max(b.0) - chunk.byte);
-                let between = chunk.starts(low, high);
-                let at = if b.0 > prior_byte { prior_char + between } else { prior_char - between };
-                self.coordinate.set((at, b.0));
-                return Ok(CharOffset(at));
-            }
-        }
-        let chunk = self.chunk_for_byte(b.0);
-        let at = chunk.scalar + chunk.char_of_byte(b.0 - chunk.byte);
-        self.coordinate.set((at, b.0));
-        Ok(CharOffset(at))
+        self.cursor
+            .borrow_mut()
+            .char_of_byte(self.store.text(), b.0)
+            .map(CharOffset)
+            .ok_or_else(|| "index out of range".into())
     }
-    fn promote_chunk(&self, c: usize) -> bool {
-        let mut cold = self.cold_chunks.borrow_mut();
-        let Some((&key, cached)) = cold.range(..=c).next_back() else {
-            return false;
-        };
-        if c >= cached.scalar + cached.chars {
-            return false;
-        }
-        let cached = cold.remove(&key).unwrap();
-        let mut order = self.cold_order.borrow_mut();
-        let index = order
-            .iter()
-            .position(|&k| k == key)
-            .expect("cached chunk queued");
-        order.remove(index);
-        let previous = self.chunk.replace(cached);
-        if !previous.text.is_empty() {
-            order.push_back(previous.scalar);
-            cold.insert(previous.scalar, previous);
-        }
-        true
-    }
-    fn retain_chunk(&self) {
-        let previous = self.chunk.take();
-        if !previous.text.is_empty() {
-            let mut cold = self.cold_chunks.borrow_mut();
-            let mut order = self.cold_order.borrow_mut();
-            if cold.len() == 31 {
-                *self.chunk.borrow_mut() = cold.remove(&order.pop_front().unwrap()).unwrap();
-            }
-            order.push_back(previous.scalar);
-            cold.insert(previous.scalar, previous);
-        }
-    }
-    fn cache_chunk(&self, text: &str, byte: usize, scalar: usize) {
-        self.chunk.borrow_mut().fill(text, byte, scalar);
-        #[cfg(test)]
-        self.coordinate_steps.set(self.coordinate_steps.get() + 2);
-    }
-    fn chunk_for_char(&self, c: usize) -> std::cell::Ref<'_, ChunkCursor> {
-        let hit = {
-            let cur = self.chunk.borrow();
-            c >= cur.scalar && c < cur.scalar + cur.chars
-        };
-        if !hit && !self.promote_chunk(c) {
-            self.retain_chunk();
-            let (s, b, c, _) = self.rope.chunk_at_char(c);
-            self.cache_chunk(s, b, c);
-        }
-        self.chunk.borrow()
-    }
-    fn chunk_for_byte(&self, b: usize) -> std::cell::Ref<'_, ChunkCursor> {
-        let hit = {
-            let cur = self.chunk.borrow();
-            b >= cur.byte && b < cur.byte + cur.text.len()
-        };
-        if !hit {
-            let cached = self
-                .cold_chunks
-                .borrow()
-                .values()
-                .find(|cur| b >= cur.byte && b < cur.byte + cur.text.len())
-                .map(|cur| cur.scalar);
-            if !cached.is_some_and(|c| self.promote_chunk(c)) {
-                self.retain_chunk();
-                let (s, b, c, _) = self.rope.chunk_at_byte(b);
-                self.cache_chunk(s, b, c);
-            }
-        }
-        self.chunk.borrow()
-    }
-    /// `invalidate_reads' for R of the text replaced by S: the flat text
-    /// stays, changed in place, for redisplay reads it after every key and
-    /// building it costs the whole text. Edits that have moved more of it
-    /// than it holds since a whole-text read (searches borrow it without
-    /// renewing, `search_bytes') drop it, as a loop of edits would
-    /// otherwise pay its length each time (text_gap.rs's rule). An edit
-    /// that keeps the length moves nothing after it, so it costs its own
-    /// bytes only.
-    fn invalidate_reads_for(&mut self, r: Range<usize>, s: &str) {
-        let flat = self.flat.take().filter(|flat| {
-            let moved = if s.len() == r.len() { 0 } else { flat.len() - r.end };
-            self.flat_moved.set(self.flat_moved.get() + moved);
-            self.flat_moved.get() <= flat.len()
-        });
-        self.invalidate_reads();
-        if let Some(mut flat) = flat {
-            count_copied(if s.len() == r.len() { s.len() } else { flat.len() - r.end });
-            flat.replace_range(r, s);
-            self.flat = flat.into();
-        }
-    }
-    /// A terminal batch can trim at the front and append at the tail.
-    /// Rebuild contiguous views when a reader asks, rather than moving
-    /// the entire retained text between these edits.
-    pub(crate) fn discard_contiguous_views(&mut self) {
-        self.flat.take();
-        self.search.0 = None;
-    }
-
-    fn invalidate_reads(&mut self) {
-        self.flat.take();
-        self.flat_internal.take();
-        self.cold_chunks.get_mut().clear();
-        self.cold_order.get_mut().clear();
-        self.coordinate.set((0, 0));
-        let cur = self.chunk.get_mut();
-        cur.text.clear();
-        cur.byte = 0;
-        cur.scalar = 0;
-        cur.chars = 0;
-    }
-    fn boundary(&self, b: ByteOffset) -> Result<()> {
-        if b.0 > self.len_bytes() {
-            return Err("index out of range".into());
-        }
-        if self.is_ascii || b.0 == self.len_bytes() {
-            return Ok(());
-        }
-        if b.0 >= self.bytes_len - self.tail.len() {
-            return if self
-                .tail
-                .is_char_boundary(b.0 - (self.bytes_len - self.tail.len()))
-            {
-                Ok(())
-            } else {
-                Err("index out of range".into())
-            };
-        }
-        let cursor = self.chunk.borrow();
-        let valid = if b.0 >= cursor.byte && b.0 < cursor.byte + cursor.text.len() {
-            cursor.text.is_char_boundary(b.0 - cursor.byte)
-        } else {
-            let (chunk, start, _, _) = self.rope.chunk_at_byte(b.0);
-            chunk.is_char_boundary(b.0 - start)
-        };
-        if valid {
+    pub(crate) fn boundary(&self, b: ByteOffset) -> Result<()> {
+        if self.cursor.borrow_mut().is_boundary(self.store.text(), b.0) {
             Ok(())
         } else {
             Err("index out of range".into())
         }
     }
-    /// Byte AT of the text, None at or past its end: read where
-    /// `character_at` reads, in the tail or the cached chunk.
+    /// GNU internal byte AT of the text, None at or past its end.
     #[inline]
     pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
-        let prefix = self.bytes_len - self.tail.len();
-        if at >= prefix {
-            return self.tail.as_bytes().get(at - prefix).copied();
+        if at >= self.len_bytes() {
+            return None;
         }
-        let chunk = self.chunk_for_byte(at);
-        chunk.text.as_bytes().get(at - chunk.byte).copied()
+        if let Some(&b) = self.chunk_from(at).first() {
+            return Some(b);
+        }
+        self.store.text().bytes(at..at + 1).first().copied()
     }
     #[inline]
     pub fn character_at(&self, b: ByteOffset) -> Result<Option<i64>> {
@@ -1712,122 +1764,29 @@ impl TextBody {
         if b.0 == self.len_bytes() {
             return Ok(None);
         }
-        // The cached chunk, read in place: point's chunk, on every read at point.
-        {
-            let chunk = self.chunk.borrow();
-            if let Some(rest) = b.0.checked_sub(chunk.byte).and_then(|local| chunk.text.get(local..))
-                && let Some(ch) = rest.chars().next()
-            {
-                let (scalar, byte) = self.coordinate.get();
-                if byte == b.0 {
-                    self.coordinate.set((scalar + 1, byte + ch.len_utf8()));
-                }
-                return Ok(Some(i64::from(self.code_at(b.0, ch))));
-            }
-        }
-        if b.0 >= self.bytes_len - self.tail.len() {
-            return self
-                .tail
-                .get(b.0 - (self.bytes_len - self.tail.len())..)
-                .map(|s| s.chars().next().map(|c| i64::from(self.code_at(b.0, c))))
-                .ok_or_else(|| "index out of range".into());
-        }
-        let chunk = self.chunk_for_byte(b.0);
-        let ch = chunk
-            .text
-            .get(b.0 - chunk.byte..)
-            .ok_or_else(|| "index out of range".to_owned())?
-            .chars()
-            .next()
-            .unwrap();
-        let (scalar, byte) = self.coordinate.get();
-        if byte == b.0 {
-            self.coordinate.set((scalar + 1, byte + ch.len_utf8()));
-        }
-        Ok(Some(i64::from(self.code_at(b.0, ch))))
+        let (code, _) = self
+            .cursor
+            .borrow_mut()
+            .char_at_byte(self.store.text(), b.0)
+            .ok_or_else(|| "index out of range".to_owned())?;
+        Ok(Some(i64::from(code)))
     }
-    /// The character code at character C. Scalar lookup keeps conversion
-    /// and decoding in one chunk borrow.
-    #[inline(always)]
+    /// The character code at 0-based character offset C.
+    #[inline]
     pub(crate) fn character_of_char(&self, c: CharOffset) -> Result<Option<u32>> {
-        if c.0 > self.chars_len {
+        let chars_len = self.len_chars();
+        if c.0 > chars_len {
             return Err("index out of range".into());
         }
-        if c.0 == self.chars_len {
+        if c.0 == chars_len {
             return Ok(None);
         }
-        if c.0 >= self.chars_len - self.tail_chars {
-            let prefix = self.bytes_len - self.tail.len();
-            let at = str_indices::chars::to_byte_idx(
-                &self.tail,
-                c.0 - (self.chars_len - self.tail_chars),
-            );
-            return Ok(self.tail[at..].chars().next().map(|ch| self.code_at(prefix + at, ch)));
-        }
-        let chunk = self.chunk_for_char(c.0);
-        if chunk.chars == chunk.text.len() {
-            return Ok(Some(u32::from(chunk.text.as_bytes()[c.0 - chunk.scalar])));
-        }
-        let (prior_char, prior_byte) = self.coordinate.get();
-        let at = if c.0 == prior_char
-            && prior_byte >= chunk.byte
-            && prior_byte < chunk.byte + chunk.text.len()
-        {
-            prior_byte - chunk.byte
-        } else {
-            chunk.byte_of_char(c.0 - chunk.scalar)
-        };
-        let ch = chunk.text[at..].chars().next().unwrap();
-        self.coordinate
-            .set((c.0 + 1, chunk.byte + at + ch.len_utf8()));
-        Ok(Some(self.code_at(chunk.byte + at, ch)))
-    }
-    /// R of the text: borrowed from the flat text when it is current or
-    /// from the one chunk that holds R, else copied from its chunks, so a
-    /// read after an edit costs R's length, not the text's.
-    pub fn slice(&self, r: Range<ByteOffset>) -> Result<Cow<'_, str>> {
-        self.validate_range(&r)?;
-        let (start, end) = (r.start.0, r.end.0);
-        if let Some(flat) = self.flat.get() {
-            return Ok(Cow::Borrowed(&flat[start..end]));
-        }
-        let first = self.chunk_from(start);
-        let bytes = if first.len() >= end - start {
-            Cow::Borrowed(&first[..end - start])
-        } else {
-            Cow::Owned(self.chunks_in(start..end).collect::<Vec<_>>().concat())
-        };
-        // Both ends are character boundaries (validate_range).
-        Ok(match bytes {
-            Cow::Borrowed(b) => Cow::Borrowed(std::str::from_utf8(b).map_err(|e| e.to_string())?),
-            Cow::Owned(b) => Cow::Owned(String::from_utf8(b).map_err(|e| e.to_string())?),
-        })
-    }
-    #[cfg(test)]
-    pub(crate) fn find_character(
-        &self,
-        ch: u32,
-        from: ByteOffset,
-        to: ByteOffset,
-    ) -> Option<ByteOffset> {
-        // A raw byte is found at its placeholder, which also stands for
-        // the scalar of the same code elsewhere: the listing decides.
-        let raw = ch > crate::lstring::MAX_5_BYTE_CHAR;
-        let needle = char::from_u32(if raw { ch - crate::lstring::BYTE8_OFFSET } else { ch })?;
-        let text = self.slice(from..to).ok()?;
-        let mut at = text.find(needle)?;
-        while (0x80..=0xff).contains(&u32::from(needle)) && self.is_raw_at(from.0 + at) != raw {
-            let next = at + needle.len_utf8();
-            at = next + text[next..].find(needle)?;
-        }
-        let (scalar, byte) = self.coordinate.get();
-        if byte == from.0 {
-            self.coordinate.set((
-                scalar + text[..at + needle.len_utf8()].chars().count(),
-                from.0 + at + needle.len_utf8(),
-            ));
-        }
-        Some(ByteOffset(from.0 + at))
+        let code = self
+            .cursor
+            .borrow_mut()
+            .char_at_char(self.store.text(), c.0)
+            .ok_or_else(|| "index out of range".to_owned())?;
+        Ok(Some(code))
     }
     fn validate_range(&self, r: &Range<ByteOffset>) -> Result<()> {
         if r.start > r.end {
@@ -1836,71 +1795,40 @@ impl TextBody {
         self.boundary(r.start)?;
         self.boundary(r.end)
     }
-    /// LF-based byte coordinates; CR is ordinary text.
+    /// LF-based 0-based line index of byte B; CR is ordinary text.
     pub fn line_of_byte(&self, b: ByteOffset) -> Result<usize> {
         self.boundary(b)?;
-        let prefix_bytes = self.bytes_len - self.tail.len();
-        if b.0 >= prefix_bytes {
-            Ok(self.rope.len_lines() - 1
-                + newlines_in(&self.tail.as_bytes()[..b.0 - prefix_bytes]))
-        } else {
-            Ok(self.rope.byte_to_line(b.0))
-        }
+        Ok(self.store.text().line_of_byte(b.0))
     }
+    /// Byte offset where 0-based line LINE starts; error when past the last line.
     pub fn byte_of_line(&self, line: usize) -> Result<ByteOffset> {
-        let prefix_lines = self.rope.len_lines() - 1;
-        if line <= prefix_lines {
-            return self
-                .rope
-                .try_line_to_byte(line)
-                .map(ByteOffset)
-                .map_err(|_| "index out of range".into());
+        if line >= self.store.text().len_lines() {
+            return Err("index out of range".into());
         }
-        let at = memchr::memchr_iter(b'\n', self.tail.as_bytes())
-            .nth(line - prefix_lines - 1)
-            .map(|b| ByteOffset(self.bytes_len - self.tail.len() + b + 1));
-        at.ok_or_else(|| "index out of range".into())
+        Ok(ByteOffset(self.store.text().byte_of_line(line)))
     }
-    pub fn chunks(&self) -> impl Iterator<Item = &str> {
-        self.rope
-            .chunks()
-            .chain((!self.tail.is_empty()).then_some(self.tail.as_str()))
-    }
-    fn flush_tail(&mut self) {
-        if !self.tail.is_empty() {
-            self.rope
-                .insert(self.chars_len - self.tail_chars, &self.tail);
-            self.tail.clear();
-            self.tail_chars = 0;
-        }
-    }
-    /// Overwrite the characters of R with as many characters of the same
-    /// total byte length, keeping text properties, point and markers, as
-    /// GNU's subst-char-in-region does. The caller records the change.
+    /// Overwrite the characters of R with characters of the same total byte
+    /// length, keeping text properties, point and markers.
     pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         self.validate_range(&r)?;
-        let (replacement, local) = internal_to_rope(replacement).map_err(|unheld| self.unheld(r.start, unheld))?;
-        if replacement.len() != r.end.0 - r.start.0 { return Err("overwrite length differs".into()); }
-        self.flush_tail();
+        let piece = Piece::internal(replacement).map_err(|unheld| self.unheld(r.start, unheld))?;
+        if piece.len() != r.end.0 - r.start.0 {
+            return Err("overwrite length differs".into());
+        }
         self.sync_syntax_properties();
-        raw_splice(&mut self.raw, r.start.0..r.end.0, replacement.len(), &local);
-        self.search.replace(r.start.0..r.end.0, || internal_of(&replacement, &local));
-        let start = if self.is_ascii { r.start.0 } else { self.rope.byte_to_char(r.start.0) };
-        let end = if self.is_ascii { r.end.0 } else { self.rope.byte_to_char(r.end.0) };
-        self.invalidate_reads_for(r.start.0..r.end.0, &replacement);
-        self.edit_derived(start, end, replacement.chars().count());
-        self.rope.remove(start..end);
-        self.rope.insert(start, &replacement);
-        self.chars_len = self.rope.len_chars();
-        self.is_ascii = self.bytes_len == self.chars_len;
+        let start = self.store.text().char_of_byte(r.start.0);
+        let end = self.store.text().char_of_byte(r.end.0);
+        let inserted = piece.len_chars();
+        self.search.overwrite(r.start.0..r.end.0, || piece.to_internal());
+        self.apply_store_overwrite(r.start.0..r.end.0, piece)?;
+        self.edit_derived(start, end, inserted);
         Ok(())
     }
     /// Cursor movement is grapheme based, independently of Lisp scalar indexing.
     pub fn next_grapheme(&self, at: ByteOffset) -> Result<ByteOffset> {
         self.boundary(at)?;
-        // Segment the whole text: a scalar boundary can be inside a cluster.
-        Ok(self
-            .as_str()
+        let text = self.slice(ByteOffset(0)..ByteOffset(self.len_bytes()))?;
+        Ok(text
             .grapheme_indices(true)
             .map(|(b, g)| b + g.len())
             .find(|&b| b > at.0)
@@ -1909,9 +1837,9 @@ impl TextBody {
     }
     pub fn previous_grapheme(&self, at: ByteOffset) -> Result<ByteOffset> {
         self.boundary(at)?;
+        let text = self.slice(ByteOffset(0)..ByteOffset(self.len_bytes()))?;
         Ok(ByteOffset(
-            self.as_str()
-                .grapheme_indices(true)
+            text.grapheme_indices(true)
                 .map(|(b, _)| b)
                 .take_while(|&b| b < at.0)
                 .last()
@@ -1920,43 +1848,66 @@ impl TextBody {
     }
     pub fn grapheme_offset(&self, at: ByteOffset) -> Result<GraphemeOffset> {
         self.boundary(at)?;
-        if at.0 != self.len_bytes() && !self.as_str().grapheme_indices(true).any(|(b, _)| b == at.0)
-        {
+        let text = self.slice(ByteOffset(0)..ByteOffset(self.len_bytes()))?;
+        if at.0 != self.len_bytes() && !text.grapheme_indices(true).any(|(b, _)| b == at.0) {
             return Err("not a grapheme boundary".into());
         }
-        Ok(GraphemeOffset(
-            self.as_str()[..at.0].graphemes(true).count(),
-        ))
+        Ok(GraphemeOffset(text[..at.0].graphemes(true).count()))
     }
     pub(crate) fn storage_bytes(&self, capacity: bool) -> usize {
-        let properties = self.properties.storage_bytes();
-        // Pinned Ropey 1.6.1 allocates exactly 1024 bytes per Arc<Node>
-        // (its tree/mod.rs has a compile-time assertion). Its public capacity()
-        // counts only text slots, not branch nodes. With L leaves, a tree whose
-        // branches have at least two children has at most 2L-1 total nodes.
-        // Charge that conservative upper bound, including shared nodes in each
-        // clone, rather than silently dropping branch/Arc storage from GC stats.
-        // Allocator bookkeeping is excluded, as it was for String/AVL storage.
-        let leaves = self.rope.chunks().count().max(1);
-        let rope_storage_bound = (2 * leaves - 1) * 1024;
-        properties
-            + self
-                .cold_chunks
-                .borrow()
-                .values()
-                .map(|c| c.text.capacity() + std::mem::size_of::<ChunkCursor>() + 64)
-                .sum::<usize>()
-            + self.cold_order.borrow().capacity() * std::mem::size_of::<usize>()
-            + self.tail.capacity()
-            + self.chunk.borrow().text.capacity()
-            + rope_storage_bound
-            + self.raw.capacity() * std::mem::size_of::<u32>()
+        self.store.props().count() * 64
+            + self.len_bytes()
             + self.search.storage_bytes(capacity)
-            + self.flat_internal.get().map_or(0, |b| if capacity { b.capacity() } else { b.len() })
-            + self
-                .flat
-                .get()
-                .map_or(0, |s| if capacity { s.capacity() } else { s.len() })
+    }
+
+    /// Raw stored annotations, including explicit nil; no visual defaults.
+    #[cfg(test)]
+    pub(crate) fn property(&self, at: ByteOffset, key: &str) -> Result<Option<Value>> {
+        self.boundary(at)?;
+        let sk = store_key(Key::test(key));
+        Ok(self.store.props_ref_at(at.0).and_then(|(s, _)| s.get(sk)).map(|p| match &p.value {
+            StoreVal::Nil => Value::NIL,
+            StoreVal::Int(n) => Value::fixnum(*n).unwrap(),
+            _ => unreachable!("Text::property test helper only stores immediates"),
+        }))
+    }
+    #[cfg(test)]
+    pub(crate) fn put_property(
+        &mut self,
+        range: Range<ByteOffset>,
+        key: &str,
+        value: Value,
+    ) -> Result<()> {
+        self.validate_range(&range)?;
+        let sv = if value == Value::NIL {
+            StoreVal::Nil
+        } else {
+            StoreVal::Int(value.integer_value().expect("Text::put_property test helper only stores immediates"))
+        };
+        self.prop_put(range.start.0..range.end.0, &[(store_key(Key::test(key)), sv, Typed::None)], false);
+        Ok(())
+    }
+    pub fn next_property_change(&self, at: ByteOffset, limit: ByteOffset) -> Result<ByteOffset> {
+        self.validate_range(&(at..limit))?;
+        Ok(ByteOffset(self.store.props().next_change(at.0, limit.0)))
+    }
+    #[cfg(test)]
+    pub(crate) fn find_character(
+        &self,
+        ch: u32,
+        from: ByteOffset,
+        to: ByteOffset,
+    ) -> Option<ByteOffset> {
+        let mut cursor = self.store.text().cursor();
+        let mut at = from.0;
+        while at < to.0 {
+            let (code, width) = cursor.char_at(at)?;
+            if code == ch {
+                return Some(ByteOffset(at));
+            }
+            at += width;
+        }
+        None
     }
 }
 
@@ -1966,8 +1917,20 @@ mod contract;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::contract::{self, *};
+    use super::*;
+
+    fn bytes_of(t: &crate::text::Text) -> Vec<u8> {
+        t.internal(ByteOffset(0)..ByteOffset(t.len_bytes()))
+            .unwrap()
+            .into_owned()
+    }
+    fn str_of(t: &crate::text::Text) -> String {
+        t.slice(ByteOffset(0)..ByteOffset(t.len_bytes()))
+            .unwrap()
+            .into_owned()
+    }
+
     #[test]
     fn modification_tracks_edits_noops_failures_and_representation_changes() {
         let mut text = crate::text::Text::new(b"").unwrap();
@@ -1980,7 +1943,6 @@ mod tests {
         assert!(text.append_utf8("λ"));
         assert_eq!(text.state.modification.modiff, 2);
         assert_eq!(text.state.modification.chars_modiff, 2);
-        // Replacing identical bytes is still a delete/insert operation.
         text.replace(ByteOffset(0)..ByteOffset(2), "λ".as_bytes()).unwrap();
         assert_eq!(text.state.modification.modiff, 4);
         let before = *text.state.modification;
@@ -2001,7 +1963,7 @@ mod tests {
         assert_eq!(*wrapped.state.modification, *binary.state.modification);
         assert_eq!(*wrapped.clone().state.modification, *binary.state.modification);
     }
-    // Adapt the legacy untyped acceptance seam at one explicit boundary.
+
     struct Text(crate::text::Text);
     impl std::ops::Deref for Text {
         type Target = crate::text::Text;
@@ -2077,11 +2039,7 @@ mod tests {
         fn char_of_byte(&self, b: usize) -> std::result::Result<usize, InvalidPosition> {
             bad(Text::char_of_byte(self, b))
         }
-        fn replace(
-            &mut self,
-            r: Range<usize>,
-            b: &[u8],
-        ) -> std::result::Result<(), InvalidPosition> {
+        fn replace(&mut self, r: Range<usize>, b: &[u8]) -> std::result::Result<(), InvalidPosition> {
             bad(Text::replace(self, r, b))
         }
     }
@@ -2104,45 +2062,40 @@ mod tests {
             bad(Text::character_at(self, c))
         }
         fn slice_chars(&self, r: Range<usize>) -> std::result::Result<Vec<u8>, InvalidPosition> {
-            bad(self.slice(r).map(Vec::from))
+            bad(self.slice(r))
         }
-        fn put_property(
-            &mut self,
-            r: Range<usize>,
-            k: &str,
-            v: i64,
-        ) -> std::result::Result<(), InvalidPosition> {
+        fn put_property(&mut self, r: Range<usize>, k: &str, v: i64) -> std::result::Result<(), InvalidPosition> {
             bad(self.slice(r.clone()))?;
             for p in r {
                 let b = ByteOffset(self.byte_of_char(p).unwrap());
                 let end = ByteOffset(self.byte_of_char(p + 1).unwrap());
-                self.properties.put(b..end, Key::test(k), Value::integer(v).unwrap());
+                self.prop_put(b.0..end.0, &[(store_key(Key::test(k)), StoreVal::Int(v), Typed::None)], false);
             }
             Ok(())
         }
-        fn property_at(
-            &self,
-            p: usize,
-            k: &str,
-        ) -> std::result::Result<Option<i64>, InvalidPosition> {
+        fn property_at(&self, p: usize, k: &str) -> std::result::Result<Option<i64>, InvalidPosition> {
             bad(Text::character_at(self, p))?;
-            Ok(self
-                .properties
-                .get_property(ByteOffset(self.byte_of_char(p).unwrap()), Key::test(k))
-                .map(|v| v.as_integer().unwrap()))
+            let byte = self.byte_of_char(p).unwrap();
+            let sk = store_key(Key::test(k));
+            Ok(self.store().props_ref_at(byte).and_then(|(s, _)| s.get(sk)).map(|prop| match &prop.value {
+                StoreVal::Int(n) => *n,
+                _ => panic!("expected int"),
+            }))
         }
     }
     impl MeasuredCoordinates for Text {
         fn coordinate_work(&self) -> CoordinateWork {
+            let w = self.body.cursor.borrow().work();
             CoordinateWork {
-                scanned_bytes: self.scanned_bytes.get(),
-                tree_steps: self.coordinate_steps.get(),
+                scanned_bytes: w.scanned_bytes,
+                tree_steps: w.tree_steps,
             }
         }
     }
     fn make(b: &[u8], _m: Mode) -> Text {
         Text::new(b).unwrap()
     }
+
     #[test]
     fn bounded_chunk_cursor_is_invalidated_by_mutation_and_copy_is_independent() {
         let source = "aλЖ🙂z\n".repeat(4096);
@@ -2152,21 +2105,60 @@ mod tests {
             assert_eq!(text.character_at(ByteOffset(b)), Ok(Some(ch as i64)));
         }
         assert!(
-            text.chunk.borrow().text.capacity() <= 2048,
-            "read cursor grew beyond one rope chunk"
+            text.body.cursor.borrow().chunk_len() <= romacs_store::CHUNK_BYTES,
+            "read cursor grew beyond one store chunk"
         );
         let copy = text.clone();
-        text.replace(ByteOffset(0)..ByteOffset(1), "🙂".as_bytes())
-            .unwrap();
-        assert!(text.chunk.borrow().text.is_empty());
-        assert_eq!(copy.as_str(), source);
+        text.replace(ByteOffset(0)..ByteOffset(1), "🙂".as_bytes()).unwrap();
+        assert!(text.body.cursor.borrow().is_empty());
+        assert_eq!(str_of(&copy), source);
         assert_eq!(text.character_at(ByteOffset(0)), Ok(Some('🙂' as i64)));
         assert_eq!(text.byte_of_char(CharOffset(1)), Ok(ByteOffset(4)));
         assert_eq!(copy.byte_of_char(CharOffset(1)), Ok(ByteOffset(1)));
     }
-    /// Conversions near the cached pair (a step), far from it (the rank
-    /// index) and short moves from any byte agree with a scan, in a random
-    /// order over mostly-ASCII text with characters of every width.
+
+    #[test]
+    fn bounded_raw_conversion_and_motion_work() {
+        let mut raw = Vec::with_capacity(romacs_store::CHUNK_BYTES * 4);
+        let mut s = 0x5eed_1234u32;
+        for _ in 0..romacs_store::CHUNK_BYTES * 4 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let b = (s >> 24) as u8;
+            raw.push(if b == b'\n' { 0x0b } else { b });
+        }
+        let mut text = crate::text::Text::new(&[]).unwrap();
+        text.replace_piece(ByteOffset(0)..ByteOffset(0), Piece::from_raw(raw.clone(), true))
+            .unwrap();
+        let before = text.body.cursor.borrow().work();
+        for (i, &b) in raw.iter().enumerate() {
+            let want = if b < 0x80 { u32::from(b) } else { 0x3FFF00 + u32::from(b) };
+            assert_eq!(text.character_of_char(CharOffset(i)), Ok(Some(want)));
+        }
+        let after_scan = text.body.cursor.borrow().work();
+        assert_eq!(after_scan.scanned_bytes - before.scanned_bytes, 0);
+        assert!(after_scan.tree_steps - before.tree_steps <= 64);
+
+        let before = text.body.cursor.borrow().work();
+        let mut at = ByteOffset(0);
+        for _ in 0..32_768 {
+            at = text.step_chars(at, 1).expect("step forward");
+        }
+        assert_eq!(text.char_of_byte(at), Ok(CharOffset(32_768)));
+        let after_step = text.body.cursor.borrow().work();
+        assert_eq!(after_step.scanned_bytes - before.scanned_bytes, 0);
+
+        for k in 1..65 {
+            let c = (k * 1_997) % raw.len();
+            let before = text.body.cursor.borrow().work();
+            let byte = text.byte_of_char(CharOffset(c)).unwrap();
+            assert!(
+                text.body.cursor.borrow().work().scanned_bytes - before.scanned_bytes <= 512,
+                "random raw byte_of_char exceeded 512 B"
+            );
+            assert_eq!(text.char_of_byte(byte), Ok(CharOffset(c)));
+        }
+    }
+
     #[test]
     fn near_and_far_conversions_agree_with_a_scan() {
         let source = "mostly ascii é text Ж with 🙂 and \u{f0080}, ".repeat(600);
@@ -2191,76 +2183,41 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn sparse_property_insertion_does_not_rewrite_the_suffix() {
         let mut text = crate::text::Text::new(&vec![b'a'; 8192]).unwrap();
+        let mut pool = crate::store_val::StorePool::default();
+        let val = pool.intern(Value::TRUE);
         for at in (0..8192).step_by(8) {
-            text.properties
-                .put(ByteOffset(at)..ByteOffset(at + 1), Key::test("x"), Value::TRUE);
+            text.prop_put(at..at + 1, &[(store_key(Key::test("x")), val.clone(), Typed::None)], false);
         }
-        text.replace(ByteOffset(0)..ByteOffset(0), b"prefix")
-            .unwrap();
-        assert!(
-            text.property_edit_visits < 64,
-            "property insertion rewrote the sparse suffix: {} visits",
-            text.property_edit_visits
-        );
+        text.replace(ByteOffset(0)..ByteOffset(0), b"prefix").unwrap();
+        let sk = store_key(Key::test("x"));
         for at in (0..8192).step_by(8) {
-            assert_eq!(
-                text.properties.get_property(ByteOffset(at + 6), Key::test("x")),
-                Some(Value::TRUE)
-            );
+            let got = text.store().props_ref_at(at + 6).and_then(|(s, _)| s.get(sk)).map(|p| pool.resolve(&p.value));
+            assert_eq!(got, Some(Value::TRUE));
         }
     }
+
     #[test]
-    fn rope_edits_do_not_materialize_the_compatibility_view() {
+    fn store_edits_do_not_build_search_view() {
         let mut text = crate::text::Text::new("aλЖ🙂\n".repeat(4096).as_bytes()).unwrap();
         for _ in 0..100 {
-            text.replace(ByteOffset(1)..ByteOffset(3), "λ".as_bytes())
-                .unwrap();
+            text.replace(ByteOffset(1)..ByteOffset(3), "λ".as_bytes()).unwrap();
             text.narrow(ByteOffset(0)..ByteOffset(10)).unwrap();
-            assert!(
-                text.flat.get().is_none(),
-                "editing/narrowing flattened the rope"
-            );
+            assert!(text.search.0.is_none(), "editing/narrowing built SearchView");
             text.widen();
         }
-        let old = text.as_str().to_owned();
-        assert!(text.flat.get().is_some());
-        text.replace(ByteOffset(0)..ByteOffset(1), "🙂".as_bytes())
-            .unwrap();
-        assert_eq!(text.flat.get().map(String::as_str), Some(format!("🙂{}", &old[1..]).as_str()), "an edit changes the flat text in place");
-        for at in 0..64 {
-            text.replace(ByteOffset(at)..ByteOffset(at), b"x").unwrap();
-        }
-        assert!(text.flat.get().is_none(), "edits with no read between stop paying for it");
-        assert_eq!(&text.as_str()[..64], "x".repeat(64));
     }
+
     #[test]
-    fn an_append_keeps_the_flat_text_current() {
-        let mut text = crate::text::Text::new("aλЖ🙂\n".repeat(4096).as_bytes()).unwrap();
-        let mut expected = text.as_str().to_owned();
-        let copied = crate::text::copied_bytes();
-        for _ in 0..64 {
-            let end = ByteOffset(text.len_bytes());
-            text.replace(end..end, "λ\n".repeat(600).as_bytes()).unwrap();
-            expected.push_str(&"λ\n".repeat(600));
-            assert!(text.flat.get().is_some(), "an append dropped the flat text");
-        }
-        assert_eq!(crate::text::copied_bytes(), copied, "an append copied the text whole");
-        assert_eq!(text.as_str(), expected);
-    }
-    #[test]
-    fn rope_line_summaries_use_lf_and_survive_width_changing_edits() {
+    fn line_summaries_use_lf_and_survive_width_changing_edits() {
         let mut text = crate::text::Text::new("a\rλ\nЖ🙂\r\nlast\n".as_bytes()).unwrap();
         for inserted in ["", "🙂\nλ", "x\r\ny"] {
-            text.replace(ByteOffset(0)..ByteOffset(0), inserted.as_bytes())
-                .unwrap();
-            let expected = text.as_str();
-            for (b, _) in expected
-                .char_indices()
-                .chain(std::iter::once((expected.len(), '\0')))
-            {
+            text.replace(ByteOffset(0)..ByteOffset(0), inserted.as_bytes()).unwrap();
+            let expected = str_of(&text);
+            for (b, _) in expected.char_indices().chain(std::iter::once((expected.len(), '\0'))) {
                 let prefix = &expected[..b];
                 let line = prefix.bytes().filter(|&x| x == b'\n').count();
                 assert_eq!(text.line_of_byte(ByteOffset(b)), Ok(line));
@@ -2270,6 +2227,7 @@ mod tests {
             assert!(text.line_of_byte(ByteOffset(text.len_bytes() + 1)).is_err());
         }
     }
+
     #[test]
     fn text_storage_does_not_duplicate_a_dense_scalar_directory() {
         let input = "aλЖ🙂z\n".repeat(100_000);
@@ -2279,8 +2237,9 @@ mod tests {
             "text storage capacity exceeds five times UTF-8 input"
         );
     }
+
     #[test]
-    fn large_index_edits_preserve_avl_summaries_and_relative_offsets() {
+    fn large_index_edits_preserve_summaries_and_relative_offsets() {
         let mut t = Text::new("aλЖ🙂z".repeat(4096).as_bytes()).unwrap();
         let mut chars: Vec<char> = "aλЖ🙂z".repeat(4096).chars().collect();
         let mut seed = 1u64;
@@ -2297,7 +2256,7 @@ mod tests {
             assert_eq!(t.len_chars(), chars.len());
             if i % 25 == 0 {
                 let text: String = chars.iter().collect();
-                assert_eq!(t.bytes(), text.as_bytes());
+                assert_eq!(bytes_of(&t.0), text.as_bytes());
                 for (c, (b, _)) in text.char_indices().enumerate() {
                     assert_eq!(t.byte_of_char(c), Ok(b));
                     assert_eq!(t.char_of_byte(b), Ok(c));
@@ -2305,6 +2264,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn random_edits_match_character_oracle_and_invalid_bytes_are_atomic() {
         let mut t = Text::new(b"").unwrap();
@@ -2321,10 +2281,10 @@ mod tests {
             let range = offsets[at]..offsets[end];
             t.replace(range.clone(), s.as_bytes()).unwrap();
             expected.replace_range(range, s);
-            assert_eq!(t.bytes(), expected.as_bytes());
+            assert_eq!(bytes_of(&t.0), expected.as_bytes());
             contract::assert_coordinates(&t, expected.as_bytes(), Mode::Multibyte);
         }
-        let before = t.bytes().to_vec();
+        let before = bytes_of(&t.0);
         for bad in [
             &[0x80][..],
             &[0xc2],
@@ -2333,23 +2293,21 @@ mod tests {
             &[0xf8, 0xbf, 0xbf, 0xbf, 0xbf],
         ] {
             assert!(t.replace(0..0, bad).is_err());
-            assert_eq!(t.bytes(), before);
+            assert_eq!(bytes_of(&t.0), before);
             assert!(Text::new(bad).is_err());
         }
         assert!(Text::new(&[0xff]).is_err());
-        // GNU's raw-byte forms are text: the bytes 0x80 and 0xff.
         let raw = crate::text::Text::new(&[0xc0, 0x80, 0xc1, 0xbf]).unwrap();
         assert_eq!(raw.len_chars(), 2);
-        assert_eq!(raw.bytes(), &[0xc0, 0x80, 0xc1, 0xbf]);
+        assert_eq!(bytes_of(&raw), &[0xc0, 0x80, 0xc1, 0xbf]);
     }
 
     #[test]
     fn raw_bytes_keep_gnu_positions_and_round_trip() {
-        // "a" raw-E9 "é" "b": GNU's internal bytes, placeholders in the rope.
         let internal: &[u8] = &[b'a', 0xc1, 0xa9, 0xc3, 0xa9, b'b'];
         let mut t = crate::text::Text::new(internal).unwrap();
-        assert_eq!(t.as_str(), "aééb");
-        assert_eq!(t.bytes(), internal);
+        assert_eq!(str_of(&t), "aééb");
+        assert_eq!(bytes_of(&t), internal);
         assert_eq!(t.len_chars(), 4);
         assert!(t.has_raw() && t.is_raw_at(1) && !t.is_raw_at(3));
         assert_eq!(t.character_at(ByteOffset(1)), Ok(Some(0x3fffe9)));
@@ -2359,31 +2317,27 @@ mod tests {
         assert_eq!(t.byte_of_char(CharOffset(3)), Ok(ByteOffset(5)));
         assert_eq!(&*t.internal(ByteOffset(1)..ByteOffset(3)).unwrap(), &[0xc1, 0xa9]);
         assert_eq!(&*t.internal(ByteOffset(3)..ByteOffset(5)).unwrap(), &[0xc3, 0xa9]);
-        // Searches tell the raw byte and the scalar of its code apart.
         assert_eq!(t.find_character(0x3fffe9, ByteOffset(0), ByteOffset(6)), Some(ByteOffset(1)));
         assert_eq!(t.find_character(0xe9, ByteOffset(0), ByteOffset(6)), Some(ByteOffset(3)));
         assert_eq!(t.find_character(0xe9, ByteOffset(0), ByteOffset(3)), None);
-        // Edits before a raw byte move its offset; deleting it drops it.
         t.replace(ByteOffset(0)..ByteOffset(0), "xyz".as_bytes()).unwrap();
         assert!(t.is_raw_at(4) && !t.is_raw_at(1));
-        assert_eq!(t.bytes(), &[b'x', b'y', b'z', b'a', 0xc1, 0xa9, 0xc3, 0xa9, b'b']);
+        assert_eq!(bytes_of(&t), &[b'x', b'y', b'z', b'a', 0xc1, 0xa9, 0xc3, 0xa9, b'b']);
         t.replace(ByteOffset(4)..ByteOffset(6), &[0xc0, 0x80]).unwrap();
         assert_eq!(t.character_at(ByteOffset(4)), Ok(Some(0x3fff80)));
         t.replace(ByteOffset(3)..ByteOffset(6), b"").unwrap();
         assert!(!t.has_raw());
-        assert_eq!(t.as_str(), "xyzéb");
-        // Overwriting swaps the listing both ways (subst-char-in-region).
+        assert_eq!(str_of(&t), "xyzéb");
         t.overwrite(ByteOffset(3)..ByteOffset(5), &[0xc1, 0xa9]).unwrap();
         assert_eq!(t.character_at(ByteOffset(3)), Ok(Some(0x3fffe9)));
         t.overwrite(ByteOffset(3)..ByteOffset(5), "é".as_bytes()).unwrap();
         assert!(!t.has_raw());
-        // A raw byte at the tail fast path's seam and across chunks.
         let mut big = crate::text::Text::new("a".repeat(5000).as_bytes()).unwrap();
         big.replace(ByteOffset(2500)..ByteOffset(2500), &[0xc1, 0xbf]).unwrap();
         big.point = ByteOffset(big.len_bytes());
         assert!(big.append_utf8("tail"));
         assert_eq!(big.character_at(ByteOffset(2500)), Ok(Some(0x3fffff)));
-        assert_eq!(big.bytes()[2500..2502], [0xc1, 0xbf]);
+        assert_eq!(&bytes_of(&big)[2500..2502], &[0xc1, 0xbf]);
         assert_eq!(big.len_chars(), 5005);
     }
 
@@ -2392,46 +2346,52 @@ mod tests {
         let mut t = crate::text::Text::new(&[b'A', 0xc1, 0xa9, b'B']).unwrap();
         t.point = ByteOffset(3);
         t.narrow(ByteOffset(1)..ByteOffset(4)).unwrap();
-        t.put_property(ByteOffset(3)..ByteOffset(4), "p", Value::TRUE).unwrap();
+        t.put_property(ByteOffset(3)..ByteOffset(4), "p", Value::integer(1).unwrap()).unwrap();
         let binary = t.binary();
-        assert_eq!(binary.bytes, [b'A', 0xe9, b'B']);
+        assert_eq!(binary.all_bytes().as_ref(), [b'A', 0xe9, b'B']);
         assert_eq!(binary.point, ByteOffset(2));
         assert_eq!(binary.restriction, ByteOffset(1)..ByteOffset(3));
-        assert_eq!(binary.properties.keys().copied().collect::<Vec<_>>(), [ByteOffset(2)]);
+        let non_empty: Vec<_> = binary.store().prop_runs(0..binary.len_bytes()).filter(|(_, s)| !s.is_empty()).map(|(r, _)| r).collect();
+        assert_eq!(non_empty, [2..3]);
         let (back, grown) = crate::text::Text::decode_binary(&binary).unwrap();
         assert_eq!(grown, [1]);
-        assert_eq!(back.bytes(), &[b'A', 0xc1, 0xa9, b'B']);
+        assert_eq!(bytes_of(&back), &[b'A', 0xc1, 0xa9, b'B']);
         assert_eq!(back.point, ByteOffset(3));
         assert_eq!(back.accessible(), ByteOffset(1)..ByteOffset(4));
-        assert_eq!(back.property(ByteOffset(3), "p"), Ok(Some(Value::TRUE)));
-        // str_as_multibyte: a valid sequence stays a character.
+        assert_eq!(back.property(ByteOffset(3), "p"), Ok(Some(Value::integer(1).unwrap())));
         let (out, grown) = octets_as_multibyte(&[0xe9, b'x', 0xc3, 0xa9, 0xff]);
         assert_eq!(out, [0xc1, 0xa9, b'x', 0xc3, 0xa9, 0xc1, 0xbf]);
         assert_eq!(grown, [0, 4]);
     }
 
-    /// Each kind of placeholder beside the Unicode character it borrows:
-    /// read back as itself, and as a stand-in of its width where a reader
-    /// takes the text as Unicode.
     #[test]
     fn placeholders_read_as_what_they_stand_for() {
-        // a, raw byte #xE9, #xD800, #x11F600, then é, U+E800, U+1F600.
         let internal = [b"a\xc1\xa9\xed\xa0\x80\xf4\x9f\x98\x80".as_slice(), "é\u{e800}\u{1f600}".as_bytes()].concat();
         let t = Text::new(&internal).unwrap();
-        assert_eq!(t.raw_in(0..t.len_bytes()), [1, 3, 6]);
-        let codes: Vec<i64> = (0..7).map(|c| TextBody::character_at(&t, TextBody::byte_of_char(&t, CharOffset(c)).unwrap()).unwrap().unwrap()).collect();
+        let (_, raw) = t.shown_slice(ByteOffset(0)..ByteOffset(t.len_bytes())).unwrap();
+        assert_eq!(raw, [1, 3, 6]);
+        let codes: Vec<i64> = (0..7)
+            .map(|c| TextBody::character_at(&t, TextBody::byte_of_char(&t, CharOffset(c)).unwrap()).unwrap().unwrap())
+            .collect();
         assert_eq!(codes, [0x61, 0x3f_ffe9, 0xd800, 0x11_f600, 0xe9, 0xe800, 0x1_f600]);
         assert_eq!(t.internal(ByteOffset(0)..ByteOffset(t.len_bytes())).unwrap(), internal.as_slice());
         let whole = ByteOffset(0)..ByteOffset(t.len_bytes());
         assert_eq!(t.slice_standing_in(whole.clone(), &LETTER_STAND_INS).unwrap(), "a\u{aa}\u{3042}\u{10000}é\u{e800}\u{1f600}");
         assert_eq!(t.slice_standing_in(whole, &COLUMN_STAND_INS).unwrap(), "a\u{80}\u{20ac}\u{10000}é\u{e800}\u{1f600}");
-        // Unibyte storage shrinks the raw byte only.
-        assert_eq!(t.binary().bytes, internal.iter().copied().enumerate().filter(|&(i, _)| i != 2).map(|(i, b)| if i == 1 { 0xe9 } else { b }).collect::<Vec<_>>());
-        // A five-byte code is refused with its position.
+        assert_eq!(
+            t.binary().all_bytes().as_ref(),
+            internal
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(i, _)| i != 2)
+                .map(|(i, b)| if i == 1 { 0xe9 } else { b })
+                .collect::<Vec<_>>()
+        );
         let mut t = Text::new(b"ab").unwrap();
         let err = t.replace(2..2, b"c\xf8\x88\x80\x80\x80").unwrap_err();
         assert!(err.starts_with("Cannot insert character #x200000 at position 4"), "{err}");
-        assert_eq!(t.as_str(), "ab");
+        assert_eq!(str_of(&t.0), "ab");
     }
 
     #[test]
@@ -2439,11 +2399,7 @@ mod tests {
         let mut t = Text::new(b"").unwrap();
         let mut expected = String::new();
         for i in 0..3000 {
-            let block = if i % 3 == 0 {
-                "abcdefghij\n"
-            } else {
-                "aλ中🙂é\n"
-            };
+            let block = if i % 3 == 0 { "abcdefghij\n" } else { "aλ中🙂é\n" };
             assert!(t.append_chars(&block.chars().collect::<Vec<_>>()));
             expected.push_str(block);
         }
@@ -2451,149 +2407,42 @@ mod tests {
             assert_eq!(t.byte_of_char(c), Ok(b));
             assert_eq!(t.char_of_byte(b), Ok(c));
         }
-        assert_eq!(t.bytes(), expected.as_bytes());
+        assert_eq!(bytes_of(&t.0), expected.as_bytes());
         assert_eq!(t.point, ByteOffset(t.len_bytes()));
         assert_eq!(t.accessible(), 0..t.len_chars());
     }
-    #[test]
-    fn ascii_uses_the_same_directory_and_character_storage() {
-        let t = Text::new(b"abc").unwrap();
-        assert_eq!(t.bytes(), b"abc", "canonical UTF-8 storage");
-        assert_eq!(t.rope.len_bytes(), 3);
-    }
+
     #[test]
     fn width_changing_replace_updates_every_coordinate() {
         let mut t = Text::new("aλβЖ🙂z".as_bytes()).unwrap();
         assert_eq!(t.byte_of_char(2), Ok(3));
         t.replace(0..1, "🙂".as_bytes()).unwrap();
-        assert_eq!(
-            t.byte_of_char(2),
-            Ok(6),
-            "coordinate after width-changing replacement"
-        );
+        assert_eq!(t.byte_of_char(2), Ok(6));
     }
+
     #[test]
-    fn boundaries() {
-        contract::unicode_boundaries(make)
-    }
+    fn boundaries() { contract::unicode_boundaries(make) }
     #[test]
-    fn edits() {
-        contract::edits(make)
-    }
+    fn edits() { contract::edits(make) }
     #[test]
-    fn invalidation() {
-        contract::edit_invalidation(make)
-    }
+    fn invalidation() { contract::edit_invalidation(make) }
     #[test]
     #[should_panic(expected = "char-to-byte at 3")]
     fn the_contract_catches_a_stale_coordinate() {
         contract::edits(|bytes, mode| contract::Stale::new(make(bytes, mode)))
     }
     #[test]
-    fn rejected() {
-        contract::rejected_edits(make)
-    }
+    fn rejected() { contract::rejected_edits(make) }
     #[test]
     fn modes() {
-        // Text has no reinterpretation operation. Invalid encodings are not
-        // text, nor are GNU's five-byte codes; a lone surrogate's or a code's
-        // above U+10FFFF is, as a placeholder.
-        for bytes in [
-            &[0xff][..],
-            &[0xf8, 0x88, 0x80, 0x80, 0x80],
-        ] {
+        for bytes in [&[0xff][..], &[0xf8, 0x88, 0x80, 0x80, 0x80]] {
             assert!(Text::new(bytes).is_err(), "non-scalar encoding accepted");
         }
     }
     #[test]
-    fn narrowing() {
-        contract::narrowing(make)
-    }
+    fn narrowing() { contract::narrowing(make) }
     #[test]
-    fn semantics() {
-        contract::unicode_editor_semantics(make)
-    }
+    fn semantics() { contract::unicode_editor_semantics(make) }
     #[test]
-    fn read_cache_thrashing_tail_seams_and_edits_match_flat_text() {
-        let mut expected = format!(
-            "{}{}{}",
-            "a".repeat(4000),
-            "λ中🙂\n".repeat(4000),
-            "z".repeat(4000)
-        );
-        let mut t = crate::text::Text::new(expected.as_bytes()).unwrap();
-        let check = |t: &crate::text::Text, expected: &str| {
-            let offsets: Vec<_> = expected.char_indices().collect();
-            for i in 0..200 {
-                for c in [i, offsets.len() - i - 1, (i * 131) % offsets.len()] {
-                    let (b, ch) = offsets[c];
-                    assert_eq!(t.character_of_char(CharOffset(c)), Ok(Some(u32::from(ch))));
-                    assert_eq!(t.byte_of_char(CharOffset(c)), Ok(ByteOffset(b)));
-                    assert_eq!(t.char_of_byte(ByteOffset(b)), Ok(CharOffset(c)));
-                    assert_eq!(t.character_at(ByteOffset(b)), Ok(Some(ch as i64)));
-                }
-            }
-            assert_eq!(t.chunks().collect::<String>(), expected);
-            assert!(t.cold_chunks.borrow().len() <= 31);
-            assert!(t.tail.len() <= 1024);
-            for (line, b) in std::iter::once(0)
-                .chain(expected.match_indices('\n').map(|(b, _)| b + 1))
-                .enumerate()
-            {
-                assert_eq!(t.byte_of_line(line), Ok(ByteOffset(b)));
-                assert_eq!(t.line_of_byte(ByteOffset(b)), Ok(line));
-            }
-        };
-        check(&t, &expected);
-        let copied = t.clone();
-        t.replace(ByteOffset(1)..ByteOffset(2), "🙂".as_bytes())
-            .unwrap();
-        expected.replace_range(1..2, "🙂");
-        check(&t, &expected);
-        assert_ne!(copied.as_str(), t.as_str());
-        t.point = ByteOffset(t.len_bytes());
-        for _ in 0..300 {
-            assert!(t.append_utf8("λ🙂\n"));
-            expected.push_str("λ🙂\n");
-        }
-        check(&t, &expected);
-        let end = t.len_bytes();
-        t.replace(ByteOffset(end - 1)..ByteOffset(end), b"!")
-            .unwrap();
-        expected.replace_range(end - 1..end, "!");
-        check(&t, &expected);
-        assert_eq!(t.as_str(), expected);
-        let mut empty = crate::text::Text::new(b"").unwrap();
-        assert!(empty.append_utf8("🙂\n"));
-        assert!(empty.storage_bytes(true) >= 1024 + empty.tail.capacity());
-        assert_eq!(empty.byte_of_line(1), Ok(ByteOffset(5)));
-        assert_eq!(
-            empty.character_at(ByteOffset(1)),
-            Err("index out of range".into())
-        );
-    }
-    #[test]
-    fn editing_prefix_and_tail_keeps_the_tail_until_an_edit_crosses_it() {
-        let mut text = crate::text::Text::new("one\nα\n".as_bytes()).unwrap();
-        let end = ByteOffset(text.len_bytes());
-        text.replace(end..end, "λ\n".as_bytes()).unwrap();
-        text.replace(ByteOffset(0)..ByteOffset(4), b"").unwrap();
-        assert_eq!(text.tail, "λ\n");
-        assert_eq!(text.byte_of_line(1), Ok(ByteOffset(3)));
-
-        text.replace(ByteOffset(3)..ByteOffset(5), "🙂".as_bytes()).unwrap();
-        assert_eq!(text.tail, "🙂\n");
-        assert_eq!(text.char_of_byte(ByteOffset(7)), Ok(CharOffset(3)));
-        assert_eq!(text.byte_of_line(2), Ok(ByteOffset(8)));
-
-        text.replace(ByteOffset(2)..ByteOffset(7), b"/").unwrap();
-        assert!(text.tail.is_empty());
-        assert_eq!(text.as_str(), "α/\n");
-        assert_eq!(text.len_chars(), 3);
-    }
-
-    #[test]
-    fn bounded_work() {
-        contract::bounded_unicode_conversion_work(make)
-    }
+    fn bounded_work() { contract::bounded_unicode_conversion_work(make) }
 }

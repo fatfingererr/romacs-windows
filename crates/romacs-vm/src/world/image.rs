@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 41] = [
+        let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -76,7 +76,6 @@ impl Vm {
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
-            ("image", self.image.is_none() && self.functions.iter().all(|f| f.mapped_code.is_none())),
             // A frozen region is a mapping or a descriptor of this process.
             ("regions", self.regions_empty()),
             ("isolates", self.isolates.is_empty()),
@@ -88,7 +87,7 @@ impl Vm {
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
-            ("status_bar_line", self.status_bar_line.is_none()),
+            ("status_bar_parts", self.status_bar_parts.is_none()),
             ("idle_since", self.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
@@ -116,6 +115,7 @@ impl Vm {
     fn caches_quiescent(&self) -> Result<(), String> {
         let checks = [
             ("regexp_cache", self.mutator_rest.regexp_cache.is_empty()),
+            ("file_name_patterns", self.file_name_patterns.is_empty()),
             ("treesit_queries", self.treesit_queries.is_empty()),
             ("flat_tables", self.flat_tables.is_empty()),
             ("string_pool", self.string_pool_empty()),
@@ -389,6 +389,9 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
+    // Profiler is `#[snapshot(at_rest)]`, so a live image captured with
+    // profiling on restores with an idle profiler: recompute `call_flags`.
+    root.0.sync_call_flags();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();

@@ -577,6 +577,7 @@ contents, so two equal states print the same."
     (romacs-agent-kept-tests--write dir (romacs-agent-kept-tests--claude))
     (clrhash romacs-agent--sessions)
     (let* ((romacs-agent--restore-pending nil) (restored 0) (romacs-progress-state nil)
+           (romacs-agent-listed-p nil)
            (romacs-agent-restored-hook (list (lambda () (cl-incf restored)))))
       (cl-letf (((symbol-function 'romacs-agent--endpoint) #'ignore)
                 ((symbol-function 'romacs-agent--sweep) #'ignore))
@@ -865,6 +866,7 @@ contents, so two equal states print the same."
     (romacs-agent-kept-tests--write dir (romacs-agent-kept-tests--claude))
     (clrhash romacs-agent--sessions)
     (let* ((romacs-agent--restore-pending nil) (restored 0) (romacs-progress-state nil)
+           (romacs-agent-listed-p nil)
            (romacs-agent-restored-hook (list (lambda () (cl-incf restored)))))
       (romacs-agent-kept-tests--with-workers
         (cl-letf (((symbol-function 'romacs-agent--endpoint) #'ignore)

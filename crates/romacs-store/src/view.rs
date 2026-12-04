@@ -1,13 +1,12 @@
-//! What layout reads of a snapshot (`rr/store/READ-API.md`): text without
-//! copying lines, face and invisible runs, and what changed since a
-//! version.
+//! What layout reads of a snapshot (`rr/store/READ-API.md`): face and
+//! invisible runs, range mapping, and what changed since a version. Callers
+//! read text chunks, lines and bytes directly from [`Shown::text`].
 
 use crate::buffer::{Buffer, Place};
 use crate::ops::{Change, Op, OverlayEdit};
-use crate::props::InvisibleKey;
-use crate::props::{DisplayKey, FaceKey, Value};
+use crate::props::{DisplayKey, FaceKey, InvisibleKey, Value};
+use crate::text::Text;
 use rustc_hash::FxHashMap;
-use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -35,53 +34,7 @@ impl InvisibilitySpec {
 /// Whether an invisible span shows an ellipsis.
 pub type Ellipsis = bool;
 
-/// The reads layout makes of a buffer version. Byte positions throughout.
-pub trait LineView {
-    /// The version read; a layout keyed by it holds until it changes.
-    fn version(&self) -> u64;
-    /// The accessible part.
-    fn bounds(&self) -> Range<usize>;
-    /// RANGE's text as borrowed chunks, each with its start.
-    fn chunks(&self, range: Range<usize>) -> impl Iterator<Item = (&str, usize)>;
-    /// RANGE as one string, borrowed when one chunk holds it.
-    fn contiguous(&self, range: Range<usize>) -> Cow<'_, str>;
-    /// The raw-byte placeholders starting in RANGE.
-    fn raw_bytes(&self, range: Range<usize>) -> Vec<usize>;
-    /// The first newline at or after AT, before LIMIT.
-    fn newline_after(&self, at: usize, limit: usize) -> Option<usize>;
-    /// The last newline before AT, at or after LIMIT.
-    fn newline_before(&self, at: usize, limit: usize) -> Option<usize>;
-    /// The line holding AT, from 0 (lines end at \n).
-    fn line_of(&self, at: usize) -> usize;
-    /// Where LINE starts.
-    fn line_start(&self, line: usize) -> usize;
-    /// The runs of RANGE whose text properties name a face.
-    fn face_runs(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, FaceKey)>;
-    /// The runs of RANGE whose text properties hold a `display` value.
-    fn display_runs(&self, range: Range<usize>)
-    -> impl Iterator<Item = (Range<usize>, DisplayKey)>;
-    /// The invisible spans of RANGE under SPEC, text properties and
-    /// overlays together, merged.
-    fn invisible_spans(
-        &self,
-        range: Range<usize>,
-        spec: &InvisibilitySpec,
-    ) -> Vec<(Range<usize>, Ellipsis)>;
-    /// The whole invisible span holding AT.
-    fn invisible_run_at(
-        &self,
-        at: usize,
-        spec: &InvisibilitySpec,
-    ) -> Option<(Range<usize>, Ellipsis)>;
-    /// RANGE at version V, now; None when text inside it changed.
-    fn map_range(&self, v: u64, range: Range<usize>) -> Option<Range<usize>>;
-    /// Whether RANGE (now) changed since V: text, text properties or
-    /// overlays over it. A version the log no longer reaches answers true.
-    fn changed_since(&self, v: u64, range: Range<usize>) -> bool;
-}
-
 impl<V: Value> Buffer<V> {
-    /// Whether AT is hidden under SPEC, and with an ellipsis.
     fn hidden_at(&self, owner: u32, at: usize, spec: &InvisibilitySpec) -> Option<Ellipsis> {
         let from_overlay = self
             .overlays()
@@ -92,7 +45,6 @@ impl<V: Value> Buffer<V> {
         spec.hides(key)
     }
 
-    /// The boundaries in RANGE where invisibility may change.
     fn visibility_breaks(&self, owner: u32, range: &Range<usize>) -> Vec<usize> {
         let mut breaks: Vec<usize> = self
             .prop_runs(range.clone())
@@ -104,34 +56,7 @@ impl<V: Value> Buffer<V> {
         breaks.dedup();
         breaks
     }
-}
 
-/// R mapped forward over CHANGE; None when the change is inside it.
-fn forward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
-    match change {
-        Change::Ins { at, .. } if at > r.start && at < r.end => None,
-        Change::Ins { at, len, .. } if at <= r.start => Some(r.start + len..r.end + len),
-        Change::Del { at, len } if at < r.end && at + len > r.start => None,
-        Change::Del { at, len } if at + len <= r.start => Some(r.start - len..r.end - len),
-        Change::Recode => None,
-        Change::Ins { .. } | Change::Del { .. } => Some(r),
-    }
-}
-
-/// R (after CHANGE) mapped back before it; None when the change meets it.
-fn backward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
-    match change {
-        Change::Ins { at, len, .. } if at < r.end && at + len > r.start => None,
-        Change::Ins { at, len, .. } if at + len <= r.start => Some(r.start - len..r.end - len),
-        Change::Del { at, .. } if at >= r.start && at <= r.end => None,
-        Change::Del { at, len } if at < r.start => Some(r.start + len..r.end + len),
-        Change::Recode => None,
-        Change::Ins { .. } | Change::Del { .. } => Some(r),
-    }
-}
-
-impl<V: Value> Buffer<V> {
-    /// Whether non-text OP shows over R.
     fn op_meets(&self, op: &Op<V>, r: &Range<usize>) -> bool {
         let meets = |o: &Range<usize>| o.start <= r.end && o.end >= r.start;
         match op {
@@ -140,9 +65,37 @@ impl<V: Value> Buffer<V> {
                 edit: OverlayEdit::Make { range, .. } | OverlayEdit::Move { range },
                 ..
             } => meets(range),
+            Op::Overlay {
+                edit: OverlayEdit::ClearOwner(_),
+                ..
+            } => true,
             Op::Overlay { id, .. } => self.overlays().range(*id).is_none_or(|o| meets(&o)),
             _ => false,
         }
+    }
+}
+
+fn forward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
+    match change {
+        Change::Ins { at, .. } if at > r.start && at < r.end => None,
+        Change::Ins { at, len, .. } if at <= r.start => Some(r.start + len..r.end + len),
+        Change::Del { at, len } if at < r.end && at + len > r.start => None,
+        Change::Del { at, len } if at + len <= r.start => Some(r.start - len..r.end - len),
+        Change::Overwrite { at, len } if at < r.end && at + len > r.start => None,
+        Change::Recode => None,
+        Change::Ins { .. } | Change::Del { .. } | Change::Overwrite { .. } => Some(r),
+    }
+}
+
+fn backward(r: Range<usize>, change: Change) -> Option<Range<usize>> {
+    match change {
+        Change::Ins { at, len, .. } if at < r.end && at + len > r.start => None,
+        Change::Ins { at, len, .. } if at + len <= r.start => Some(r.start - len..r.end - len),
+        Change::Del { at, .. } if at >= r.start && at <= r.end => None,
+        Change::Del { at, len } if at < r.start => Some(r.start + len..r.end + len),
+        Change::Overwrite { at, len } if at < r.end && at + len > r.start => None,
+        Change::Recode => None,
+        Change::Ins { .. } | Change::Del { .. } | Change::Overwrite { .. } => Some(r),
     }
 }
 
@@ -156,50 +109,34 @@ pub struct Shown<'a, V> {
     pub owner: u32,
 }
 
-impl<V: Value> LineView for Shown<'_, V> {
-    fn version(&self) -> u64 {
+impl<V: Value> Shown<'_, V> {
+    /// The version read; a layout keyed by it holds until it changes.
+    #[must_use]
+    pub fn version(&self) -> u64 {
         self.text.version()
     }
 
-    fn bounds(&self) -> Range<usize> {
+    /// The accessible part (narrowing), bytes.
+    #[must_use]
+    pub fn bounds(&self) -> Range<usize> {
         self.place.accessible()
     }
 
-    fn chunks(&self, range: Range<usize>) -> impl Iterator<Item = (&str, usize)> {
-        self.text.text().chunks(range)
+    /// The underlying text for chunk, byte, character and line reads.
+    #[must_use]
+    pub fn content(&self) -> &Text {
+        self.text.text()
     }
 
-    fn contiguous(&self, range: Range<usize>) -> Cow<'_, str> {
-        self.text.text().contiguous(range)
-    }
-
-    fn raw_bytes(&self, range: Range<usize>) -> Vec<usize> {
-        self.text.text().raw_in(range)
-    }
-
-    fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
-        self.text.text().newline_after(at, limit)
-    }
-
-    fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
-        self.text.text().newline_before(at, limit)
-    }
-
-    fn line_of(&self, at: usize) -> usize {
-        self.text.text().line_of_byte(at)
-    }
-
-    fn line_start(&self, line: usize) -> usize {
-        self.text.text().byte_of_line(line)
-    }
-
-    fn face_runs(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, FaceKey)> {
+    /// The runs of RANGE whose text properties name a face.
+    pub fn face_runs(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, FaceKey)> {
         self.text
             .prop_runs(range)
             .filter_map(|(r, set)| set.face().map(|f| (r, f)))
     }
 
-    fn display_runs(
+    /// The runs of RANGE whose text properties hold a `display` value.
+    pub fn display_runs(
         &self,
         range: Range<usize>,
     ) -> impl Iterator<Item = (Range<usize>, DisplayKey)> {
@@ -208,7 +145,39 @@ impl<V: Value> LineView for Shown<'_, V> {
             .filter_map(|(r, set)| set.display().map(|d| (r, d)))
     }
 
-    fn invisible_spans(
+    /// Overlays of this owner meeting RANGE that carry a lowered `face`,
+    /// ordered by start then creation.
+    #[must_use]
+    pub fn overlay_faces(&self, range: Range<usize>) -> Vec<(Range<usize>, FaceKey)> {
+        let z = self.text.text().len_bytes();
+        let mut hits = Vec::new();
+        self.text.overlays().visit_range_typed(self.owner, range, z, &mut |_, r, ov| {
+            if let Some(face) = ov.face {
+                hits.push((r.start, ov.inserted, r, face));
+            }
+        });
+        hits.sort_unstable_by_key(|&(start, inserted, ..)| (start, inserted));
+        hits.into_iter().map(|(.., r, face)| (r, face)).collect()
+    }
+
+    /// Overlays of this owner meeting RANGE that carry a lowered `display`,
+    /// ordered by start then creation.
+    #[must_use]
+    pub fn overlay_displays(&self, range: Range<usize>) -> Vec<(Range<usize>, DisplayKey)> {
+        let z = self.text.text().len_bytes();
+        let mut hits = Vec::new();
+        self.text.overlays().visit_range_typed(self.owner, range, z, &mut |_, r, ov| {
+            if let Some(display) = ov.display {
+                hits.push((r.start, ov.inserted, r, display));
+            }
+        });
+        hits.sort_unstable_by_key(|&(start, inserted, ..)| (start, inserted));
+        hits.into_iter().map(|(.., r, display)| (r, display)).collect()
+    }
+
+    /// The invisible spans of RANGE under SPEC, text properties and overlays merged.
+    #[must_use]
+    pub fn invisible_spans(
         &self,
         range: Range<usize>,
         spec: &InvisibilitySpec,
@@ -228,7 +197,9 @@ impl<V: Value> LineView for Shown<'_, V> {
         out
     }
 
-    fn invisible_run_at(
+    /// The whole invisible span holding AT.
+    #[must_use]
+    pub fn invisible_run_at(
         &self,
         at: usize,
         spec: &InvisibilitySpec,
@@ -238,7 +209,8 @@ impl<V: Value> LineView for Shown<'_, V> {
         while start > 0 && self.text.hidden_at(self.owner, start - 1, spec) == Some(ellipsis) {
             start = self
                 .text
-                .previous_prop_change(start, 0)
+                .props()
+                .previous_change(start, 0)
                 .max(self.text.overlays().previous_change(self.owner, start, 0));
         }
         let len = self.text.text().len_bytes();
@@ -246,20 +218,25 @@ impl<V: Value> LineView for Shown<'_, V> {
         while end < len && self.text.hidden_at(self.owner, end, spec) == Some(ellipsis) {
             end = self
                 .text
-                .next_prop_change(end, len)
+                .props()
+                .next_change(end, len)
                 .min(self.text.overlays().next_change(self.owner, end, len));
         }
         Some((start..end, ellipsis))
     }
 
-    fn map_range(&self, v: u64, range: Range<usize>) -> Option<Range<usize>> {
+    /// RANGE at version V, now; None when text inside it changed.
+    #[must_use]
+    pub fn map_range(&self, v: u64, range: Range<usize>) -> Option<Range<usize>> {
         self.text
             .changes_since(v)?
             .into_iter()
             .try_fold(range, forward)
     }
 
-    fn changed_since(&self, v: u64, range: Range<usize>) -> bool {
+    /// Whether RANGE (now) changed since V: text, text properties or overlays.
+    #[must_use]
+    pub fn changed_since(&self, v: u64, range: Range<usize>) -> bool {
         let Some(ops) = self.text.since(v) else {
             return true;
         };

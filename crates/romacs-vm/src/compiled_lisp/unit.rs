@@ -99,11 +99,11 @@ impl<'a> Encoder<'a> {
         if let Some(&i) = self.function_of.get(&id) {
             return Ok(i);
         }
-        // A body the world holds lazily, or mapped from a code image, is
+        // A body the world holds lazily, or pending in a compiled artifact, is
         // compiled or decoded first, as its first call would.
         // REENTRY(force_lazy, held): an open compiler builder holds collection
         self.vm.force_lazy(id)?;
-        self.vm.materialize_image_function(id)?;
+        self.vm.materialize_pending_function(id)?;
         if self.vm.functions[id].lazy.is_some() {
             return Err("a lazily held function body".into());
         }
@@ -245,14 +245,6 @@ impl<'a> Encoder<'a> {
             self.closure(v, &mut out)?;
             return Ok(out.bytes);
         }
-        if Vm::image_string(v) {
-            let text = self.vm.string_value(v)?.to_owned();
-            out.byte(NODE_STRING);
-            out.byte(1);
-            out.data(text.as_bytes());
-            out.n(0);
-            return Ok(out.bytes);
-        }
         if let Ok(Object::CharTable(_)) = self.vm.object(v) {
             self.char_table(v, &mut out)?;
             return Ok(out.bytes);
@@ -271,21 +263,21 @@ impl<'a> Encoder<'a> {
                 out.byte(NODE_STRING);
                 out.byte(u8::from(s.is_multibyte()));
                 out.data(s.bytes());
-                let end = crate::coordinates::ByteOffset(s.bytes().len());
-                let runs: Vec<_> = s.properties.runs(crate::coordinates::ByteOffset(0)..end)
-                    .into_iter().filter(|(_, props)| !props.is_empty()).collect();
+                let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len())
+                    .filter(|(_, set)| !set.is_empty()).collect();
                 out.n(runs.len());
-                for (range, props) in runs {
-                    out.n(range.start.0);
-                    out.n(range.end.0);
-                    out.n(props.len());
-                    for (key, value) in props {
+                for (range, set) in runs {
+                    out.n(range.start);
+                    out.n(range.end);
+                    out.n(set.props().len());
+                    for p in set.props() {
+                        let key = crate::store_val::key_from_store(p.key);
                         // Keys are written by name, which only an interned symbol's gives back.
                         let name = self.vm.property_key_name(key)
                             .ok_or_else(|| unserialisable("a text property keyed by a symbol that is not interned"))?;
                         let key = self.names.of(name);
                         out.n(key);
-                        let r = self.value(value)?;
+                        let r = self.value(self.vm.store_pool.resolve(&p.value))?;
                         write_ref(&mut out, r);
                     }
                 }
@@ -583,9 +575,9 @@ fn materialise(vm: &mut Vm, nodes: &[Node], ids: &[usize], names: &[usize], unin
                     for (key, value) in props {
                         let key = names.get(*key).ok_or("compiled Lisp artifact: bad property name")?;
                         let key = vm.property_key(&vm.symbol_names[*key]).ok_or("compiled Lisp artifact: bad property name")?;
-                        let value = resolve(value)?;
+                        let sv = vm.intern_store_val(resolve(value)?);
                         if let Object::String(s) | Object::RawString(s) = vm.object_mut(v)? {
-                            s.properties.put(crate::coordinates::ByteOffset(*start)..crate::coordinates::ByteOffset(*end), key, value);
+                            s.properties.put_pairs(s.bytes().len(), *start..*end, &[(crate::store_val::store_key(key), sv, romacs_store::Typed::None)], false);
                         }
                     }
                 }

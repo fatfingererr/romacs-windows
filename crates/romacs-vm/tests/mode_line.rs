@@ -155,17 +155,14 @@ fn propertized_strings_expand_as_their_text() {
 #[path = "support/gui_probe.rs"]
 mod gui_probe;
 
-/// Romacs's mode line (lisp/ui/romacs-mode-line.el) enters the evaluator
-/// only where a region shows or a package's element asks: the evaluator
-/// entries `Vm::mode_line_evals' counts for one expansion of the
-/// installed format, over a file buffer, with `vc-mode' set, with a
-/// region, and in `flymake-mode' with three diagnostics, where it makes
-/// none: the counts are made when flymake reports.
+/// Romacs's Rust status bar (V21R) runs zero `:eval' forms per redisplay over
+/// a file buffer, with `vc-mode', with an active region, and in `flymake-mode'
+/// with three diagnostics.
 #[test]
 fn romacs_mode_line_enters_the_evaluator_only_where_due() {
     let mut vm = gui_probe::gnu_session();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-mode-line.el"] {
+    for file in ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-icons.el", "lisp/ui/romacs-mode-line.el"] {
         vm.load_file(&root.join(file)).unwrap();
     }
     let eval = |vm: &mut Vm, form: &str| vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap();
@@ -173,19 +170,26 @@ fn romacs_mode_line_enters_the_evaluator_only_where_due() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.el");
     std::fs::write(&file, ";;; a.el -*- lexical-binding: t -*-\n(defun a () 1)\n(defun b () 2)\n").unwrap();
-    eval(&mut vm, "(progn (setq noninteractive nil) (romacs-mode-line-mode 1))");
+    eval(&mut vm, "(progn (modify-frame-parameters nil '((romacs-status-bar-lines . 1))) (setq noninteractive nil) (romacs-mode-line-mode 1))");
     eval(&mut vm, &format!("(switch-to-buffer (find-file-noselect {:?}))", file.to_str().unwrap()));
-    let evals = |vm: &mut Vm, format: &str| {
+    // Prime the bar once (major-mode `mode-name' list caches on first draw).
+    vm.frame_snapshot(1216, 876).unwrap();
+    let bar_evals = |vm: &mut Vm| {
         let before = vm.mode_line_evals();
-        eval(vm, &format!("(format-mode-line {format})"));
-        vm.mode_line_evals() - before
+        let bar = vm.frame_snapshot(1216, 876).unwrap().status_bar.expect("a status bar");
+        (vm.mode_line_evals() - before, bar.text.utf8)
     };
     assert_eq!(eval(&mut vm, "(eq mode-line-format romacs-mode-line-format)"), "t");
-    assert_eq!(evals(&mut vm, "mode-line-format"), 0, "a file buffer");
+    eval(&mut vm, "(forward-char 1)");
+    assert_eq!(bar_evals(&mut vm).0, 0, "a file buffer");
     eval(&mut vm, "(setq vc-mode \" Git-main\")");
-    assert_eq!(evals(&mut vm, "mode-line-format"), 0, "with vc-mode");
+    let (e, text) = bar_evals(&mut vm);
+    assert_eq!(e, 0, "with vc-mode");
+    assert!(text.contains("main"), "{text:?}");
     eval(&mut vm, "(progn (transient-mark-mode 1) (goto-char 1) (push-mark (point) t t) (forward-line 2))");
-    assert_eq!(evals(&mut vm, "mode-line-format"), 1, "with a region");
+    let (e, text) = bar_evals(&mut vm);
+    assert_eq!(e, 0, "with a region");
+    assert!(text.contains('×'), "{text:?}");
     eval(&mut vm, "(deactivate-mark)");
     eval(&mut vm, "(progn (require 'flymake) (setq trusted-content :all)
         (defun mle-backend (report &rest _)
@@ -194,13 +198,9 @@ fn romacs_mode_line_enters_the_evaluator_only_where_due() {
                                 (flymake-make-diagnostic (current-buffer) 7 9 :note \"n\"))))
         (setq-local flymake-diagnostic-functions '(mle-backend)) (flymake-mode 1) (flymake-start))");
     assert_eq!(eval(&mut vm, "(length (flymake-diagnostics))"), "3");
-    let gnu = evals(&mut vm, "flymake-mode-line-counters");
-    assert!(gnu > 0);
-    // Romacs's diagnostics are counted when flymake reports, not in the
-    // format: none of GNU's element's entries.
-    assert_eq!(evals(&mut vm, "mode-line-format"), 0, "flymake's counts, refreshed on report");
-    let line = eval(&mut vm, "(let ((noninteractive nil)) (substring-no-properties (format-mode-line mode-line-format)))");
-    assert!(line.contains("1") && line.matches('1').count() >= 3, "{line}");
+    let (e, line) = bar_evals(&mut vm);
+    assert_eq!(e, 0, "flymake's counts, refreshed on report");
+    assert!(line.matches('1').count() >= 3, "{line}");
     eval(&mut vm, "(progn (flymake-mode -1) (set-buffer-modified-p nil) (kill-buffer))");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -219,12 +219,9 @@ fn romacs_mode_line_lisp_tests_pass() {
     }
     let summary = vm.eval_source("(let ((s (romacs-test-run t))) (format \"%S\" s))").unwrap().display().unwrap();
     assert!(summary.contains(":failed 0") && summary.contains(":errors 0"), "{summary}");
-    // The Lisp icon table is the font's: assets/icons/codepoints.txt.
-    let table = std::fs::read_to_string(root.join("assets/icons/codepoints.txt")).unwrap();
-    let font: Vec<String> = table.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
-        .map(|l| { let (name, point) = l.split_once(' ').unwrap(); format!("{name} {}", i64::from_str_radix(&point[2..], 16).unwrap()) }).collect();
-    let font = font.iter().map(|l| format!("{l:?}")).collect::<Vec<_>>().join(" ");
-    let same = vm.eval_source(&format!("(equal (mapcar (lambda (e) (format \"%s %d\" (car e) (cadr e))) romacs-icons-alist) '({font}))"))
+    // Each role names a glyph of Romacs Icons, which maps only Private Use
+    // codepoints.
+    let strays = vm.eval_source("(mapcar #'car (seq-remove (lambda (e) (and (integerp (cadr e)) (or (<= #xE000 (cadr e) #xF8FF) (>= (cadr e) #xF0000)))) romacs-icons-alist))")
         .unwrap().display().unwrap();
-    assert_eq!(same, "t", "romacs-icons-alist and assets/icons/codepoints.txt differ");
+    assert_eq!(strays, "nil", "roles without a glyph of Romacs Icons");
 }

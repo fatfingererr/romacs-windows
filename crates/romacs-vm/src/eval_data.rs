@@ -406,14 +406,12 @@ impl Vm {
         if s.properties.is_empty() { return Vec::new(); }
         let offsets: Vec<_> = (0..=s.len()).map(|i| s.byte_offset(coordinates::CharOffset(i)).unwrap()).collect();
         let mut runs = Vec::new();
-        let mut start = 0;
-        while start < s.len() {
-            let at = coordinates::ByteOffset(offsets[start]);
-            let next = s.properties.next_change(at, coordinates::ByteOffset(s.bytes().len()));
-            let end = offsets.partition_point(|&b| b < next.0).max(start + 1).min(s.len());
-            let properties = s.properties.properties_at(at);
-            if !properties.is_empty() { runs.push((start, end, properties)); }
-            start = end;
+        for (range, set) in s.properties.runs().iter(0..s.bytes().len()) {
+            if set.is_empty() { continue; }
+            let start = offsets.partition_point(|&b| b < range.start);
+            let end = offsets.partition_point(|&b| b < range.end).max(start + 1).min(s.len());
+            let properties = set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), self.store_pool.resolve(&p.value))).collect();
+            runs.push((start, end, properties));
         }
         runs
     }
@@ -720,7 +718,7 @@ impl Vm {
     pub(crate) fn marker_text(&self, value: Value, escaped: bool) -> Option<String> {
         let Some(data::Object::Marker(marker)) = self.object_if(value) else { return None };
         let mut text = String::from("#<marker ");
-        if marker.bias == crate::anchors::Bias::Right { text.push_str("(moves after insertion) "); }
+        if marker.bias == romacs_store::Bias::Right { text.push_str("(moves after insertion) "); }
         let name = self.buffer_state(marker.buffer).ok().and_then(|state| state.name.clone());
         match (name, self.marker_position_value(value).ok().and_then(|p| p.as_integer().ok())) {
             (Some(name), Some(position)) => {

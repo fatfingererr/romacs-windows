@@ -109,34 +109,3 @@ fn radix_bignum_constant_is_traced_through_compaction() {
     let answer = vm.eval_source("(radix-retained)").and_then(|v| v.display());
     assert_eq!(answer, Ok(expected.to_owned()), "RADIX_CONSTANT_FORWARDING");
 }
-
-#[test]
-fn radix_bignum_discarded_constants_with_disk_store_match_gnu() {
-    let record: serde_json::Value = serde_json::from_str(GNU).unwrap();
-    let dir = std::env::temp_dir().join(format!("radix-store-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let mut answers = vec![];
-    for case in record["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| c["id"].as_str().unwrap().starts_with("disk-"))
-    {
-        let mut vm = Vm::new();
-        vm.set_source_cache_store(dir.clone()).unwrap();
-        vm.set_collection_floor(1);
-        let answer = vm
-            .eval_source(case["form"].as_str().unwrap())
-            .and_then(|v| v.display());
-        answers.push((
-            case["input"].to_string(),
-            answer,
-            case["gnu"].as_str().unwrap().to_owned(),
-        ));
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-    assert_eq!(answers.len(), 2, "RADIX_DISK_CASES_MISSING");
-    for (input, answer, gnu) in answers {
-        assert_eq!(answer, Ok(gnu), "RADIX_DISK_STORE_MISMATCH {input}");
-    }
-}

@@ -207,9 +207,9 @@ fn changed_groups(sides: &Sides<'_>) -> Vec<Key> {
 }
 
 /// GLYPHS as runs, in frame order.
-pub(crate) fn runs(glyphs: &[FrameGlyph]) -> Vec<Run> {
+pub(crate) fn runs<'a>(glyphs: impl IntoIterator<Item = &'a FrameGlyph>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
-    for (at, glyph) in glyphs.iter().enumerate() {
+    for (at, glyph) in glyphs.into_iter().enumerate() {
         let (key, painted, text) = place(glyph);
         let has_char = matches!(glyph, FrameGlyph::Char { .. });
         match out.last_mut() {
@@ -304,7 +304,7 @@ fn glyphs_of<'a>(
 ) -> impl Iterator<Item = &'a FrameGlyph> {
     indices
         .iter()
-        .flat_map(move |&i| frame.glyphs[runs[i].glyphs.clone()].iter())
+        .flat_map(move |&i| frame.glyphs.range(runs[i].glyphs.clone()))
 }
 
 /// Whether A and B share any area.

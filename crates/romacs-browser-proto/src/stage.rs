@@ -70,12 +70,16 @@ pub fn find(dirs: &[PathBuf]) -> Vec<Runtime> { dirs.iter().filter_map(|dir| Run
 /// # Errors
 /// ROOT cannot be written, or HELPER or the runtime cannot be read.
 pub fn stage(runtime: &Runtime, helper: &Path, root: &Path) -> io::Result<PathBuf> {
+    // The partial directory is one per call: two services in a process
+    // (tests) may stage the same runtime at once.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = root.join(key(runtime, helper)?);
     if dir.join(HELPER).is_file() {
         return Ok(dir);
     }
     std::fs::create_dir_all(root)?;
-    let partial = root.join(format!(".partial-{}", std::process::id()));
+    let call = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = root.join(format!(".partial-{}-{call}", std::process::id()));
     if partial.exists() {
         std::fs::remove_dir_all(&partial)?;
     }

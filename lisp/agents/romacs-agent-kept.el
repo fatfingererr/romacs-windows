@@ -29,7 +29,7 @@
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
 (declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end begin))
-(declare-function romacs-agent-store-row-session "romacs-agent-store" (id))
+(declare-function romacs-agent-index-session "romacs-agent-index" (id))
 
 ;;; A session's state, kept
 
@@ -215,8 +215,9 @@ and nothing nested can stand at a line's start or end."
 
 (defun romacs-agent--recorded-p (session)
   "Whether SESSION has any record: a supervisor ran it."
-  (if (romacs-agent-events-p session) (> (romacs-agent-events-end session) 1)
-    (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
+  (or (file-exists-p (expand-file-name "status.json" (romacs-agent-dir session)))
+      (if (romacs-agent-events-p session) (> (romacs-agent-events-end session) 1)
+        (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))))
 
 (defun romacs-agent--journal-end (session)
   "The place after SESSION's last record (`romacs-agent--read-journal')."
@@ -608,37 +609,51 @@ not within the journal's last LIMIT bytes (`romacs-agent--journal-after')."
 (defun romacs-agent--of-manifest (dir manifest)
   "The session MANIFEST, DIR's, records, as nothing of its journal is
 folded yet."
-  (romacs-agent--make
-   :id (gethash "id" manifest)
-   ;; Its records from the first are read under the harness they began
-   ;; in; each switch they hold moves it on (`romacs-agent-switch-harness').
-   :harness (intern (or (gethash "startHarness" manifest) (gethash "harness" manifest)))
-   ;; Sessions recorded before instances ran the harness's default.
-   :provider (or (gethash "provider" manifest) (gethash "harness" manifest))
-   :config-dir (gethash "configDir" manifest)
-   :options (romacs-agent--options-of (gethash "options" manifest))
-   :pending-selection (when-let* ((switch (romacs-agent--selection-of (gethash "switch" manifest))))
-                        (append (list :state 'armed) switch))
-   :imported (let ((imported (gethash "imported" manifest)))
-               (and (hash-table-p imported)
-                    (list :path (gethash "path" imported) :size (gethash "size" imported)
-                          :harness (and (stringp (gethash "harness" imported)) (intern (gethash "harness" imported))))))
-   :harness-session (gethash "harnessSession" manifest)
-   :cancelled (file-exists-p (expand-file-name "cancelled" dir))
-   ;; Should attaching fail, the journal is read from its start
-   ;; (from where its kept state ends, once that is back).
-   :journal-start 0
-   :cwd (gethash "cwd" manifest) :title (gethash "title" manifest)
-   ;; Earlier records named a session "<dir> <id>": generated.
-   :title-auto (let ((auto (gethash "titleAuto" manifest :absent)))
-                 (if (eq auto :absent)
-                     (string-suffix-p (romacs-agent--short (gethash "id" manifest))
-                                      (or (gethash "title" manifest) ""))
-                   (eq auto t)))
-   :dir dir :unit (gethash "unit" manifest)
-   :seen-seq (let ((seen (gethash "seenSeq" manifest))) (and (integerp seen) seen))
-   :settled-seq (let ((settled (gethash "settledSeq" manifest))) (and (integerp settled) settled))
-   :host-socket (romacs-agent--host-socket (gethash "id" manifest)) :state 'detached))
+  (let ((session
+         (romacs-agent--make
+          :id (gethash "id" manifest)
+          ;; Its records from the first are read under the harness they began
+          ;; in; each switch they hold moves it on (`romacs-agent-switch-harness').
+          :harness (intern (or (gethash "startHarness" manifest) (gethash "harness" manifest)))
+          ;; Sessions recorded before instances ran the harness's default.
+          :provider (or (gethash "provider" manifest) (gethash "harness" manifest))
+          :config-dir (gethash "configDir" manifest)
+          :options (romacs-agent--options-of (gethash "options" manifest))
+          :pending-selection (when-let* ((switch (romacs-agent--selection-of (gethash "switch" manifest))))
+                               (append (list :state 'armed) switch))
+          :imported (let ((imported (gethash "imported" manifest)))
+                      (and (hash-table-p imported)
+                           (list :path (gethash "path" imported) :size (gethash "size" imported)
+                                 :harness (and (stringp (gethash "harness" imported)) (intern (gethash "harness" imported))))))
+          :harness-session (gethash "harnessSession" manifest)
+          :cancelled (file-exists-p (expand-file-name "cancelled" dir))
+          ;; Should attaching fail, the journal is read from its start
+          ;; (from where its kept state ends, once that is back).
+          :journal-start 0
+          :cwd (gethash "cwd" manifest) :title (gethash "title" manifest)
+          ;; Earlier records named a session "<dir> <id>": generated.
+          :title-auto (let ((auto (gethash "titleAuto" manifest :absent)))
+                        (if (eq auto :absent)
+                            (string-suffix-p (romacs-agent--short (gethash "id" manifest))
+                                             (or (gethash "title" manifest) ""))
+                          (eq auto t)))
+          :dir dir :unit (gethash "unit" manifest)
+          :seen-seq (let ((seen (gethash "seenSeq" manifest))) (and (integerp seen) seen))
+          :settled-seq (let ((settled (gethash "settledSeq" manifest))) (and (integerp settled) settled))
+          :host-socket (romacs-agent--host-socket (gethash "id" manifest)) :state 'detached)))
+    (romacs-agent--set-segments session (romacs-agent--segments-of (gethash "segments" manifest)))
+    session))
+
+(defun romacs-agent--load-ring (session manifest)
+  "Fast-load SESSION when a live ring supervisor listens, skipping folds.
+Returns non-nil for live ring hosts; non-ring live hosts (old hosts,
+Codex, agy) return nil and keep the shared restore path unchanged."
+  (when (and (romacs-agent--supervisor-listens-p session)
+             (romacs-agent--ring-host-p session))
+    (when-let* ((status (romacs-agent--read-status session)))
+      (romacs-agent--apply-status session status t))
+    (romacs-agent--load-rest session manifest)
+    t))
 
 (defun romacs-agent--load (dir)
   "The session recorded in DIR, attached when its supervisor runs.  A long
@@ -651,7 +666,7 @@ once, and loads on once its kept state is written."
         ;; The plan it offered as its row says it, its kept state's or its
         ;; records' word over it once read.
         (setf (romacs-agent-plan-offer session)
-              (and-let* ((row (romacs-agent-store-row-session (romacs-agent-id session))))
+              (and-let* ((row (romacs-agent-index-session (romacs-agent-id session))))
                 (romacs-agent-plan-offer row)))
         (puthash (romacs-agent-id session) session romacs-agent--sessions)
         (romacs-agent--index session)
@@ -659,12 +674,13 @@ once, and loads on once its kept state is written."
         ;; supervisor's replay from that record, or here.  A read that
         ;; fails leaves it unknown, not half loaded: the next ask loads it.
         (condition-case err
-            (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
-                                                                 romacs-agent-fold-bytes))))
-              (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
-                  (romacs-agent--fold-aside session manifest)
-                (when from (setf (romacs-agent-journal-start session) from))
-                (romacs-agent--load-rest session manifest)))
+            (unless (romacs-agent--load-ring session manifest)
+              (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
+                                                                   romacs-agent-fold-bytes))))
+                (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
+                    (romacs-agent--fold-aside session manifest)
+                  (when from (setf (romacs-agent-journal-start session) from))
+                  (romacs-agent--load-rest session manifest))))
           ((error quit)
            (romacs-agent--unpublish session)
            (signal (car err) (cdr err))))
@@ -738,10 +754,17 @@ supervisor runs, else its journal read on here."
     ;; read.  Read or not, its state is not a supervisor's.
     (unwind-protect
         (progn
-          (let ((romacs-agent-event-functions nil))
-            (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                        (romacs-agent-journal-start session)))
-          (romacs-agent--keep-soon session))
+          (if-let* (((romacs-agent--ring-host-p session))
+                    (status (romacs-agent--read-status session)))
+              (let ((st (romacs-agent--apply-status session status)))
+                (setf (romacs-agent-state session)
+                      (if (or (eq st 'ended) (romacs-agent--host-pid-gone-p session))
+                          'ended
+                        (or st 'detached))))
+            (let ((romacs-agent-event-functions nil))
+              (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
+                                          (romacs-agent-journal-start session)))
+            (romacs-agent--keep-soon session)))
       (romacs-agent--unsupervised session))
     ;; A cancelled or settled one's goes nowhere.
     ;; Nor one a journaled renewal, a switch to another harness say, replaces.

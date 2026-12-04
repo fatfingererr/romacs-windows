@@ -14,9 +14,13 @@
 //! and overlay positions are `u32`. An edit past it is refused before it
 //! changes anything, with `Error::TooLong`.
 
+#![forbid(unsafe_code)]
+
 pub mod anchors;
 pub mod apply;
 pub mod buffer;
+mod chunk;
+mod cursor;
 pub mod internal;
 mod itree;
 #[cfg(test)]
@@ -37,9 +41,11 @@ pub mod view;
 pub use anchors::{AnchorId, Bias};
 pub use apply::{Delta, PropChange, Removed};
 pub use buffer::{Buffer, Error, Place};
+pub use chunk::{CHUNK_BYTES, Slice};
+pub use cursor::ReadCursor;
 pub use ops::{Insert, Op, OverlayEdit, PropEdit};
 pub use props::{Inherit, Key, PropSet, Typed, Value};
 pub use recode::Recode;
-pub use runs::Runs;
+pub use runs::{Dir, Runs};
 pub use store::{CommitError, Store, TextId, Txn};
-pub use text::{Cursor, Piece, Text};
+pub use text::{ChunksFrom, Cursor, Piece, Text, Work};

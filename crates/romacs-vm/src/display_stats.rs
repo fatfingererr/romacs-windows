@@ -36,7 +36,7 @@ const INSTRUCTIONS: usize = 1;
 /// The trigger's instruction counts: host results, as INSTRUCTIONS is.
 const TRIGGER_INSTRUCTIONS: [usize; 2] = [13, 14];
 const HOST: usize = 17;
-const HOST_CALLS: [&str; COUNTS - HOST] = ["layout.lay_out", "layout.measure", "sender.submit_scene",
+const HOST_CALLS: [&str; COUNTS - HOST] = ["layout.query", "layout.measure", "sender.submit_scene",
     "layout.lines-laid", "layout.lines-served", "layout.rows-wrapped", "layout.rows-reused"];
 
 thread_local! {
@@ -83,7 +83,7 @@ pub(crate) struct DisplayStats {
     /// `romacs-display-check`, still changed (`Vm::trigger_missed`).
     pub(crate) trigger_misses: u64,
     /// Pieces of the status bar's line spliced in unexpanded
-    /// (`Vm::mode_line_spliced').
+    /// (`Vm::bar_drawn').
     pub(crate) pieces_reused: u64,
     /// The thread's instruction counter and the conses made, at the begin
     /// of the cycle under way.
@@ -152,7 +152,7 @@ impl Vm {
     /// Every count since the VM started, in NAMES' order. The layout host's
     /// answers and the frames submitted are this thread's host calls
     /// (`crate::host_calls`), whoever made them: a paint lays its frame out
-    /// with the engine itself, so `layout.lay_out` counts what redisplay's
+    /// with the engine itself, so `layout.query` counts what redisplay's
     /// questions and Lisp's (`window-text-pixel-size`) asked besides.
     fn display_counts(&self) -> [u64; COUNTS] {
         let stats = &self.display_state.stats;

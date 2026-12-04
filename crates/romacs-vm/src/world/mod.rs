@@ -155,6 +155,7 @@ impl Vm {
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
         self.mutator_rest.regexp_cache = Default::default();
+        self.file_name_patterns = crate::regexp::FileNamePatterns::default();
         // Compiled queries are plain Rust data (`query::Program`), but the
         // memo is keyed by each grammar's `TSLanguage` address, which moves
         // with each process; each is compiled again at first use.
@@ -165,7 +166,7 @@ impl Vm {
         self.lambda_lists.clear();
         // An escape deferred in the builder is that session's own.
         self.drop_deferred_escapes();
-        self.status_bar_line = None;
+        self.status_bar_parts = None;
         self.idle_since = None;
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): clears the
         // environment lists before a world capture; restore rebuilds them
@@ -233,6 +234,7 @@ impl Vm {
                 }
             }
             self.mutator.backtrace.observe();
+            self.set_call_flag(crate::CALL_OBSERVING, true);
         } else {
             self.end_startup();
         }
@@ -260,6 +262,7 @@ impl Vm {
 
     fn end_startup(&mut self) {
         let calls = self.mutator.backtrace.observed();
+        self.set_call_flag(crate::CALL_OBSERVING, false);
         let tracking = self.tracking_mut();
         tracking.observing = false;
         let observed: Vec<usize> = tracking.cells.iter().filter(|(_, cell)| cell.root == Root::Observed).map(|(&slot, _)| slot).collect();
@@ -666,7 +669,7 @@ impl Vm {
                 (_, Some(Object::String(text) | Object::RawString(text))) => {
                     hasher.update([b's', u8::from(text.is_multibyte())]);
                     framed(&mut hasher, text.bytes());
-                    stack.extend(property_runs(&text.properties, text.bytes().len(), &mut hasher));
+                    stack.extend(property_runs(&text.properties, &self.store_pool, text.bytes().len(), &mut hasher));
                 }
                 (_, Some(Object::Bytes(bytes))) => {
                     hasher.update([b'y']);
@@ -751,22 +754,24 @@ fn framed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
 /// TEXT's property runs as Lisp sees them, their count and each run's
 /// bounds into HASHER: the property keys' symbols and the values, for the
 /// caller to digest.
-fn property_runs(properties: &crate::properties::Properties, len: usize, hasher: &mut sha2::Sha256) -> Vec<Value> {
-    use crate::coordinates::ByteOffset;
+fn property_runs(
+    properties: &crate::data::StringProperties,
+    pool: &crate::store_val::StorePool,
+    len: usize,
+    hasher: &mut sha2::Sha256,
+) -> Vec<Value> {
     use sha2::Digest;
-    let mut runs = Vec::new();
-    let mut at = 0;
-    while at < len && !properties.is_empty() {
-        let end = properties.next_change(ByteOffset(at), ByteOffset(len)).0;
-        runs.push((at, end, properties.properties_at(ByteOffset(at))));
-        at = end;
-    }
+    let runs: Vec<_> = if properties.is_empty() {
+        Vec::new()
+    } else {
+        properties.runs().iter(0..len).collect()
+    };
     hasher.update(runs.len().to_le_bytes());
     let mut values = Vec::new();
-    for (at, end, properties) in runs {
-        hasher.update([at, end, properties.len()].map(usize::to_le_bytes).concat());
-        for (key, value) in properties {
-            values.extend([key.symbol(), value]);
+    for (range, set) in runs {
+        hasher.update([range.start, range.end, set.props().len()].map(usize::to_le_bytes).concat());
+        for p in set.props() {
+            values.extend([crate::store_val::key_from_store(p.key).symbol(), pool.resolve(&p.value)]);
         }
     }
     values.reverse();

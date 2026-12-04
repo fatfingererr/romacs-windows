@@ -97,6 +97,8 @@ pub struct Anchors {
     slots: PMap<AnchorId, u32>,
     /// The left-biased tree's root, then the right-biased one's.
     roots: [u32; 2],
+    /// Whether any node in each tree may carry a pending `Tag != KEEP`.
+    has_tags: [bool; 2],
     free: u32,
     born: u64,
 }
@@ -107,6 +109,7 @@ impl Default for Anchors {
             arena: PVec::default(),
             slots: PMap::default(),
             roots: [NIL; 2],
+            has_tags: [false; 2],
             free: NIL,
             born: 0,
         }
@@ -114,10 +117,12 @@ impl Default for Anchors {
 }
 
 impl Anchors {
+    #[inline(always)]
     fn e(&self, t: u32) -> &Entry {
         self.arena.get(t as usize)
     }
 
+    #[inline(always)]
     fn e_mut(&mut self, t: u32) -> &mut Entry {
         self.arena.get_mut(t as usize)
     }
@@ -130,15 +135,23 @@ impl Anchors {
         }
     }
 
-    fn push(&mut self, t: u32) {
-        let Entry { l, r, tag, .. } = *self.e(t);
-        if tag != KEEP {
-            self.apply(l, tag);
-            self.apply(r, tag);
-            self.e_mut(t).tag = KEEP;
-        }
+    #[cold]
+    fn push_slow(&mut self, t: u32, l: u32, r: u32, tag: Tag) {
+        self.apply(l, tag);
+        self.apply(r, tag);
+        self.e_mut(t).tag = KEEP;
     }
 
+    #[inline(always)]
+    fn push_entry(&mut self, t: u32) -> Entry {
+        let e = *self.e(t);
+        if e.tag != KEEP {
+            self.push_slow(t, e.l, e.r, e.tag);
+        }
+        e
+    }
+
+    #[inline(always)]
     fn set_parent(&mut self, child: u32, parent: u32) {
         if child != NIL && self.e(child).p != parent {
             self.e_mut(child).p = parent;
@@ -146,26 +159,33 @@ impl Anchors {
     }
 
     /// T split into the anchors before KEY and those at or after it.
-    fn split(&mut self, t: u32, key: u32) -> (u32, u32) {
+    fn split(&mut self, t: u32, key: u32, tagged: bool) -> (u32, u32) {
         if t == NIL {
             return (NIL, NIL);
         }
-        self.push(t);
-        let Entry { l, r, pos, .. } = *self.e(t);
+        let Entry { l, r, pos, .. } = if tagged {
+            self.push_entry(t)
+        } else {
+            *self.e(t)
+        };
         if pos < key {
-            let (a, b) = self.split(r, key);
-            self.e_mut(t).r = a;
-            self.set_parent(a, t);
+            let (a, b) = self.split(r, key, tagged);
+            if a != r {
+                self.e_mut(t).r = a;
+                self.set_parent(a, t);
+            }
             (t, b)
         } else {
-            let (a, b) = self.split(l, key);
-            self.e_mut(t).l = b;
-            self.set_parent(b, t);
+            let (a, b) = self.split(l, key, tagged);
+            if b != l {
+                self.e_mut(t).l = b;
+                self.set_parent(b, t);
+            }
             (a, t)
         }
     }
 
-    fn merge(&mut self, a: u32, b: u32) -> u32 {
+    fn merge(&mut self, a: u32, b: u32, tagged: bool) -> u32 {
         if a == NIL {
             return b;
         }
@@ -173,51 +193,163 @@ impl Anchors {
             return a;
         }
         if prio(a) > prio(b) {
-            self.push(a);
-            let m = self.merge(self.e(a).r, b);
-            self.e_mut(a).r = m;
-            self.set_parent(m, a);
+            let r = if tagged {
+                self.push_entry(a).r
+            } else {
+                self.e(a).r
+            };
+            let m = self.merge(r, b, tagged);
+            if m != r {
+                self.e_mut(a).r = m;
+                self.set_parent(m, a);
+            }
             a
         } else {
-            self.push(b);
-            let m = self.merge(a, self.e(b).l);
-            self.e_mut(b).l = m;
-            self.set_parent(m, b);
+            let l = if tagged {
+                self.push_entry(b).l
+            } else {
+                self.e(b).l
+            };
+            let m = self.merge(a, l, tagged);
+            if m != l {
+                self.e_mut(b).l = m;
+                self.set_parent(m, b);
+            }
             b
         }
     }
 
     fn link_root(&mut self, tree: usize, t: u32) {
         self.roots[tree] = t;
-        self.set_parent(t, NIL);
+        if t == NIL {
+            self.has_tags[tree] = false;
+        } else {
+            self.set_parent(t, NIL);
+        }
+    }
+
+    /// T split into nodes with `(pos, slot) < (key, slot_tie)` and the rest.
+    /// Used by `place_at` so equal-position anchors stay treap-balanced by slot.
+    fn split_for_insert(&mut self, t: u32, key: u32, slot_tie: u32, tagged: bool) -> (u32, u32) {
+        if t == NIL {
+            return (NIL, NIL);
+        }
+        let Entry { l, r, pos, .. } = if tagged {
+            self.push_entry(t)
+        } else {
+            *self.e(t)
+        };
+        if (pos, t) < (key, slot_tie) {
+            let (a, b) = self.split_for_insert(r, key, slot_tie, tagged);
+            if a != r {
+                self.e_mut(t).r = a;
+                self.set_parent(a, t);
+            }
+            (t, b)
+        } else {
+            let (a, b) = self.split_for_insert(l, key, slot_tie, tagged);
+            if b != l {
+                self.e_mut(t).l = b;
+                self.set_parent(b, t);
+            }
+            (a, t)
+        }
+    }
+
+    /// Iterative top-down treap insert of isolated SLOT (at POS in TREE):
+    /// 1 pass, zero recursion, O(1) expected mutations. Ties at equal POS
+    /// break by SLOT so many anchors at one position stay O(log n) deep.
+    fn place_at(&mut self, slot: u32, pos: u32, tree: usize) {
+        let slot_prio = prio(slot);
+        let tagged = self.has_tags[tree];
+        let mut cur = self.roots[tree];
+        let mut parent = NIL;
+        let mut go_left = false;
+        while cur != NIL && slot_prio <= prio(cur) {
+            let Entry { l, r, pos: cur_pos, .. } = if tagged {
+                self.push_entry(cur)
+            } else {
+                *self.e(cur)
+            };
+            parent = cur;
+            if (pos, slot) < (cur_pos, cur) {
+                go_left = true;
+                cur = l;
+            } else {
+                go_left = false;
+                cur = r;
+            }
+        }
+        if cur != NIL {
+            let (sl, sr) = self.split_for_insert(cur, pos, slot, tagged);
+            let e = self.e_mut(slot);
+            (e.l, e.r, e.p) = (sl, sr, parent);
+            self.set_parent(sl, slot);
+            self.set_parent(sr, slot);
+        } else if parent != NIL {
+            self.e_mut(slot).p = parent;
+        }
+        if parent == NIL {
+            self.roots[tree] = slot;
+        } else if go_left {
+            self.e_mut(parent).l = slot;
+        } else {
+            self.e_mut(parent).r = slot;
+        }
     }
 
     fn place(&mut self, slot: u32) {
         let Entry { pos, right, .. } = *self.e(slot);
-        let tree = usize::from(right);
-        let (before, after) = self.split(self.roots[tree], pos);
-        let joined = self.merge(before, slot);
-        let root = self.merge(joined, after);
-        self.link_root(tree, root);
+        self.place_at(slot, pos, usize::from(right));
     }
 
-    fn push_ancestors(&mut self, i: u32) {
+    #[cold]
+    fn push_ancestors_deep(&mut self, i: u32) {
         let p = self.e(i).p;
         if p != NIL {
-            self.push_ancestors(p);
-            self.push(p);
+            self.push_ancestors_deep(p);
+            let _ = self.push_entry(p);
         }
     }
 
-    fn detach(&mut self, i: u32) {
-        self.push_ancestors(i);
-        self.push(i);
-        let Entry { l, r, p, right, .. } = *self.e(i);
-        self.set_parent(l, NIL);
-        self.set_parent(r, NIL);
-        let sub = self.merge(l, r);
+    fn push_ancestors(&mut self, i: u32) {
+        let mut path = [0_u32; 64];
+        let mut n = 0_usize;
+        let mut last_dirty = 0_usize;
+        let mut p = self.e(i).p;
+        while p != NIL {
+            let e = self.e(p);
+            if n < path.len() {
+                path[n] = p;
+                n += 1;
+                if e.tag != KEEP {
+                    last_dirty = n;
+                }
+            } else {
+                self.push_ancestors_deep(p);
+                let _ = self.push_entry(p);
+                last_dirty = n;
+                break;
+            }
+            p = e.p;
+        }
+        for &node in path[..last_dirty].iter().rev() {
+            let _ = self.push_entry(node);
+        }
+    }
+
+    fn detach(&mut self, i: u32) -> u32 {
+        let tree = usize::from(self.e(i).right);
+        let tagged = self.has_tags[tree];
+        let Entry { l, r, p, pos, .. } = if tagged {
+            self.push_ancestors(i);
+            self.push_entry(i)
+        } else {
+            *self.e(i)
+        };
+        let sub = self.merge(l, r, tagged);
         if p == NIL {
-            self.link_root(usize::from(right), sub);
+            self.link_root(tree, sub);
         } else {
             let e = self.e_mut(p);
             if e.l == i {
@@ -229,6 +361,7 @@ impl Anchors {
         }
         let e = self.e_mut(i);
         (e.l, e.r, e.p, e.tag) = (NIL, NIL, NIL, KEEP);
+        pos
     }
 
     /// Moves the anchors of TREE at or after KEY by ADD: a walk down one
@@ -236,11 +369,13 @@ impl Anchors {
     fn shift_from(&mut self, tree: usize, key: u32, add: u32) {
         let mut t = self.roots[tree];
         while t != NIL {
-            self.push(t);
-            let Entry { l, r, pos, .. } = *self.e(t);
+            let Entry { l, r, pos, .. } = self.push_entry(t);
             if pos >= key {
                 self.e_mut(t).pos = pos.wrapping_add(add);
-                self.apply(r, Tag { assign: NIL, add });
+                if r != NIL {
+                    self.has_tags[tree] = true;
+                    self.apply(r, Tag { assign: NIL, add });
+                }
                 t = l;
             } else {
                 t = r;
@@ -248,20 +383,23 @@ impl Anchors {
         }
     }
 
+    #[inline(always)]
     fn slot(&self, id: AnchorId) -> Option<u32> {
         self.slots.get(&id).copied()
     }
 
-    fn alloc(&mut self, entry: Entry) -> u32 {
-        if self.free == NIL {
-            self.arena.push(entry);
-            narrow(self.arena.len() - 1)
-        } else {
-            let slot = self.free;
-            self.free = self.e(slot).l;
-            *self.e_mut(slot) = entry;
-            slot
+    fn has_in_range(&self, t: u32, above: Tag, (a, b): (u32, u32)) -> bool {
+        if t == NIL {
+            return false;
         }
+        let e = self.e(t);
+        let pos = above.on(e.pos);
+        if (a..=b).contains(&pos) {
+            return true;
+        }
+        let below = e.tag.then(above);
+        (pos >= a && self.has_in_range(e.l, below, (a, b)))
+            || (pos <= b && self.has_in_range(e.r, below, (a, b)))
     }
 
     fn collect(&self, t: u32, above: Tag, (a, b): (u32, u32), out: &mut Vec<(u32, u32)>) {
@@ -296,18 +434,25 @@ impl Anchors {
         self.slots.len() == 0
     }
 
+    #[inline]
+    fn resolve_entry(&self, slot: u32) -> Option<usize> {
+        let e = self.e(slot);
+        let mut pos = e.pos;
+        if self.has_tags[usize::from(e.right)] {
+            let mut x = e.p;
+            while x != NIL {
+                let e = self.e(x);
+                pos = e.tag.on(pos);
+                x = e.p;
+            }
+        }
+        usize::try_from(pos).ok()
+    }
+
     /// Where ID is, None for an unknown id.
     #[must_use]
     pub fn resolve(&self, id: AnchorId) -> Option<usize> {
-        let slot = self.slot(id)?;
-        let mut pos = self.e(slot).pos;
-        let mut x = self.e(slot).p;
-        while x != NIL {
-            let e = self.e(x);
-            pos = e.tag.on(pos);
-            x = e.p;
-        }
-        usize::try_from(pos).ok()
+        self.resolve_entry(self.slot(id)?)
     }
 
     /// ID's insertion type.
@@ -322,13 +467,20 @@ impl Anchors {
         Some(self.e(self.slot(id)?).birth)
     }
 
-    /// Make ID at POS, or move it there when it exists.
-    pub fn create(&mut self, id: AnchorId, pos: usize, bias: Bias) {
-        if self.slot(id).is_some() {
-            self.set(id, pos, bias);
+    fn move_slot(&mut self, slot: u32, pos: usize, bias: Bias) {
+        let right = bias == Bias::Right;
+        if self.resolve_entry(slot) == Some(pos) && self.e(slot).right == right {
             return;
         }
-        let slot = self.alloc(Entry {
+        self.detach(slot);
+        let e = self.e_mut(slot);
+        e.pos = narrow(pos);
+        e.right = right;
+        self.place(slot);
+    }
+
+    fn fresh_entry(id: AnchorId, pos: usize, bias: Bias, birth: u64) -> Entry {
+        Entry {
             l: NIL,
             r: NIL,
             p: NIL,
@@ -336,24 +488,49 @@ impl Anchors {
             tag: KEEP,
             right: bias == Bias::Right,
             id: Some(id),
-            birth: self.born,
-        });
-        self.born += 1;
-        self.slots.insert(id, slot);
-        self.place(slot);
+            birth,
+        }
     }
 
-    /// Drop ID; false when it is unknown.
-    pub fn remove(&mut self, id: AnchorId) -> bool {
-        let Some(slot) = self.slots.remove(&id) else {
-            return false;
-        };
-        self.detach(slot);
+    /// Make ID at POS, or move it there when it exists.
+    pub fn create(&mut self, id: AnchorId, pos: usize, bias: Bias) {
+        let mut created = NIL;
+        let entry = Self::fresh_entry(id, pos, bias, self.born);
+        let existing = self.slots.insert_or_get(id, || {
+            let slot = if self.free == NIL {
+                self.arena.push(entry);
+                narrow(self.arena.len() - 1)
+            } else {
+                let slot = self.free;
+                self.free = self.arena.get(slot as usize).l;
+                *self.arena.get_mut(slot as usize) = entry;
+                slot
+            };
+            created = slot;
+            slot
+        });
+        if let Some(old) = existing {
+            self.move_slot(old, pos, bias);
+            return;
+        }
+        self.born += 1;
+        self.place_at(created, narrow(pos), usize::from(bias == Bias::Right));
+    }
+
+    /// Drop ID and return its last byte position; None when it is unknown.
+    pub fn remove_with_pos(&mut self, id: AnchorId) -> Option<usize> {
+        let slot = self.slots.remove(&id)?;
+        let pos = self.detach(slot);
         let free = self.free;
         let e = self.e_mut(slot);
         (e.id, e.l) = (None, free);
         self.free = slot;
-        true
+        usize::try_from(pos).ok()
+    }
+
+    /// Drop ID; false when it is unknown.
+    pub fn remove(&mut self, id: AnchorId) -> bool {
+        self.remove_with_pos(id).is_some()
     }
 
     /// Move ID to POS with BIAS; false when it is unknown.
@@ -361,14 +538,7 @@ impl Anchors {
         let Some(slot) = self.slot(id) else {
             return false;
         };
-        if self.resolve(id) == Some(pos) && self.bias(id) == Some(bias) {
-            return true;
-        }
-        self.detach(slot);
-        let e = self.e_mut(slot);
-        e.pos = narrow(pos);
-        e.right = bias == Bias::Right;
-        self.place(slot);
+        self.move_slot(slot, pos, bias);
         true
     }
 
@@ -395,8 +565,12 @@ impl Anchors {
         }
         let (a, b) = (narrow(a), narrow(b));
         for tree in 0..2 {
-            let (lo, rest) = self.split(self.roots[tree], a + 1);
-            let (mid, hi) = self.split(rest, b.saturating_add(1));
+            let tagged = self.has_tags[tree];
+            let (lo, rest) = self.split(self.roots[tree], a + 1, tagged);
+            let (mid, hi) = self.split(rest, b.saturating_add(1), tagged);
+            if mid != NIL || hi != NIL {
+                self.has_tags[tree] = true;
+            }
             self.apply(mid, Tag { assign: a, add: 0 });
             self.apply(
                 hi,
@@ -405,10 +579,21 @@ impl Anchors {
                     add: (b - a).wrapping_neg(),
                 },
             );
-            let t = self.merge(lo, mid);
-            let root = self.merge(t, hi);
+            let tagged = self.has_tags[tree];
+            let t = self.merge(lo, mid, tagged);
+            let root = self.merge(t, hi, tagged);
             self.link_root(tree, root);
         }
+    }
+
+    /// Whether any anchor lies at positions A..=B.
+    #[must_use]
+    pub fn any_between(&self, a: usize, b: usize) -> bool {
+        if self.is_empty() || a > b {
+            return false;
+        }
+        let range = (narrow(a), narrow(b));
+        self.roots.iter().any(|&root| self.has_in_range(root, KEEP, range))
     }
 
     /// The anchors at positions A..=B, ordered by position, left-biased
@@ -441,6 +626,65 @@ impl Anchors {
         out
     }
 
+    /// The smallest anchor position strictly after POS, in O(log m).
+    #[must_use]
+    pub fn next_after(&self, pos: usize) -> Option<usize> {
+        let key = narrow(pos);
+        let mut best: Option<u32> = None;
+        for (tree, &root) in self.roots.iter().enumerate() {
+            let tagged = self.has_tags[tree];
+            let mut t = root;
+            let mut above = KEEP;
+            while t != NIL {
+                #[cfg(test)]
+                tests::visit();
+                let e = self.e(t);
+                let p = if tagged { above.on(e.pos) } else { e.pos };
+                if tagged {
+                    above = e.tag.then(above);
+                }
+                if p > key {
+                    best = Some(best.map_or(p, |b| b.min(p)));
+                    t = e.l;
+                } else {
+                    t = e.r;
+                }
+            }
+        }
+        best.map(|p| p as usize)
+    }
+
+    /// The largest anchor position strictly before POS, in O(log m).
+    #[must_use]
+    pub fn prev_before(&self, pos: usize) -> Option<usize> {
+        if pos == 0 {
+            return None;
+        }
+        let key = narrow(pos);
+        let mut best: Option<u32> = None;
+        for (tree, &root) in self.roots.iter().enumerate() {
+            let tagged = self.has_tags[tree];
+            let mut t = root;
+            let mut above = KEEP;
+            while t != NIL {
+                #[cfg(test)]
+                tests::visit();
+                let e = self.e(t);
+                let p = if tagged { above.on(e.pos) } else { e.pos };
+                if tagged {
+                    above = e.tag.then(above);
+                }
+                if p < key {
+                    best = Some(best.map_or(p, |b| b.max(p)));
+                    t = e.r;
+                } else {
+                    t = e.l;
+                }
+            }
+        }
+        best.map(|p| p as usize)
+    }
+
     /// Every anchor's position, in no order.
     #[must_use]
     pub fn positions(&self) -> Vec<usize> {
@@ -456,11 +700,11 @@ impl Anchors {
     pub fn remap(&mut self, f: &impl Fn(usize) -> usize) {
         let mut todo: Vec<u32> = self.roots.into_iter().filter(|&t| t != NIL).collect();
         while let Some(t) = todo.pop() {
-            self.push(t);
-            let Entry { l, r, pos, .. } = *self.e(t);
+            let Entry { l, r, pos, .. } = self.push_entry(t);
             self.e_mut(t).pos = narrow(f(pos as usize));
             todo.extend([l, r].into_iter().filter(|&c| c != NIL));
         }
+        self.has_tags = [false; 2];
     }
 
     /// The anchors at positions A..=B in the order they were made: GNU's
@@ -478,8 +722,18 @@ impl Anchors {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Nodes visited by `next_after` and `prev_before` on this thread.
+        pub(crate) static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn visit() {
+        VISITS.with(|v| v.set(v.get() + 1));
+    }
 
     fn id(serial: u32) -> AnchorId {
         AnchorId { origin: 0, serial }
@@ -530,6 +784,10 @@ mod tests {
         assert_eq!(t.resolve(id(1)), None);
         assert_eq!(t.resolve(id(2)), Some(7));
         assert!(t.birth(id(2)) > Some(0));
+        assert!(!t.any_between(0, 6));
+        assert!(t.any_between(7, 7));
+        assert!(t.any_between(0, 10));
+        assert!(!t.any_between(8, 10));
     }
 
     /// A plain model: every anchor's position and bias, edited by walking.
@@ -626,6 +884,11 @@ mod tests {
                 assert_eq!(got, m.sorted(), "seed {seed}");
                 let order: Vec<_> = t.between(0, len).iter().map(|&(_, p, b)| (p, b)).collect();
                 assert!(order.is_sorted(), "seed {seed}");
+                let probe = r.below(len + 2);
+                let exp_next = m.0.iter().map(|&(_, p, _)| p).filter(|&p| p > probe).min();
+                let exp_prev = m.0.iter().map(|&(_, p, _)| p).filter(|&p| p < probe).max();
+                assert_eq!(t.next_after(probe), exp_next, "seed {seed} next({probe})");
+                assert_eq!(t.prev_before(probe), exp_prev, "seed {seed} prev({probe})");
             }
         }
     }
@@ -651,7 +914,7 @@ mod tests {
 
     #[test]
     fn the_first_edit_after_a_snapshot_copies_a_path() {
-        // The arena has m / 128 chunks; an edit copies O(log m) of them.
+        // The arena has m / 512 chunks; an edit copies O(log m) of them.
         for m in [1_000_u32, 10_000, 100_000] {
             let log = m.ilog2() as usize;
             let mid = m as usize * 2;

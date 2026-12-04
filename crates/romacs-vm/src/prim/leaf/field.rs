@@ -193,14 +193,14 @@ impl Leaf<'_> {
     /// where that text lies.
     fn newline_between(&mut self, a: i64, b: i64) -> std::result::Result<bool, Fault> {
         let (low, high) = (a.min(b) as usize - 1, a.max(b) as usize - 1);
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                let byte = |n: usize| b.byte_of_char(crate::coordinates::CharOffset(n)).map_err(Fault::Error);
-                b.newline_after(byte(low)?.0, byte(high)?.0).is_some()
-            }
-            data::Object::ByteBuffer(b) => b.bytes[low..high].contains(&b'\n'),
-            _ => return Err(Fault::Error("buffer required".into())),
-        })
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        let from = text
+            .byte_of_char(crate::coordinates::CharOffset(low))
+            .map_err(Fault::Error)?;
+        let to = text
+            .byte_of_char(crate::coordinates::CharOffset(high))
+            .map_err(Fault::Error)?;
+        use crate::text::Newlines as _;
+        Ok(text.next_newline(from.0, to.0).is_some())
     }
 }

@@ -6,15 +6,15 @@
 //! overlay it moves: one whose limit passes it, or, for an insert at that
 //! limit, whose `rear` is there. It shifts the rest in one tag, so it costs
 //! O((1 + k) log o) for the k overlays it moves, and writes only them; the
-//! search for overlays a delete empties is a query of its own. Queries
-//! prune by start and limit alike.
+//! search for overlays a delete empties is a query of its own, meeting the
+//! empty overlays at its start. Queries prune by start and limit alike.
 //! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
 //! snapshot shares them. Positions are below 4 GiB, as the anchors'.
 
 use crate::anchors::AnchorId;
 use crate::overlays::Overlay;
 use crate::persist::{PMap, PVec};
-use crate::props::InvisibleKey;
+use crate::props::{DisplayKey, FaceKey, InvisibleKey};
 use std::ops::RangeInclusive;
 
 const NIL: u32 = u32::MAX;
@@ -275,6 +275,16 @@ impl Itree {
         self.flags_mut(id).map(|ov| ov.invisible = key).is_some()
     }
 
+    /// Sets ID's `face`; false when it is not here.
+    pub(crate) fn set_face(&mut self, id: AnchorId, key: Option<FaceKey>) -> bool {
+        self.flags_mut(id).map(|ov| ov.face = key).is_some()
+    }
+
+    /// Sets ID's `display`; false when it is not here.
+    pub(crate) fn set_display(&mut self, id: AnchorId, key: Option<DisplayKey>) -> bool {
+        self.flags_mut(id).map(|ov| ov.display = key).is_some()
+    }
+
     /// ID's start and end.
     pub(crate) fn range(&self, id: AnchorId) -> Option<(usize, usize)> {
         let slot = self.slot(id)?;
@@ -426,18 +436,23 @@ impl Itree {
         self.fix(t);
     }
 
-    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); then, as buffer.c's
-    /// `adjust_overlays_for_delete_in_buffer`, the empty evaporating
-    /// overlays at POS.
-    pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> Vec<AnchorId> {
+    /// POS..POS+LEN deleted (GNU's `itree_delete_gap`); returns `(evaporated, emptied)`:
+    /// the zero-sized overlays at POS whose store `evaporate` flag is set, and the
+    /// remaining zero-sized overlays at POS (for callers like the VM that resolve
+    /// `evaporate` dynamically through Lisp categories).
+    pub(crate) fn delete_gap(&mut self, pos: usize, len: usize) -> (Vec<AnchorId>, Vec<AnchorId>) {
         self.del_in(self.root, narrow(pos), narrow(len));
-        let mut emptied = Vec::new();
+        let (mut evaporated, mut emptied) = (Vec::new(), Vec::new());
         self.walk(pos, pos..=pos, &mut |h| {
-            if h.begin == pos && h.end == pos && h.ov.evaporate {
-                emptied.push(h.id);
+            if h.begin == pos && h.end == pos {
+                if h.ov.evaporate {
+                    evaporated.push(h.id);
+                } else {
+                    emptied.push(h.id);
+                }
             }
         });
-        emptied
+        (evaporated, emptied)
     }
 
     /// POS..POS+LEN deleted for subtree T. One that ends at or before POS
@@ -556,37 +571,51 @@ impl Itree {
         }
     }
 
-    /// The last start or end before POS, a subtree whose ends all lie
-    /// below POS answered by its limit (no start lies past its end).
-    pub(crate) fn last_before(&self, pos: usize) -> Option<usize> {
-        let mut best = None;
-        self.before_in(self.root, 0, narrow(pos), &mut best);
+    /// The smallest start strictly after POS, in O(log o).
+    pub(crate) fn first_begin_after(&self, pos: usize) -> Option<usize> {
+        let pos = narrow(pos);
+        let mut t = self.root;
+        let mut off = 0u32;
+        let mut best: Option<u32> = None;
+        while t != NIL {
+            visit();
+            let n = self.n(t);
+            let begin = n.begin.wrapping_add(off);
+            let child = off.wrapping_add(n.lazy);
+            if begin > pos {
+                best = Some(best.map_or(begin, |b| b.min(begin)));
+                t = n.l;
+            } else {
+                t = n.r;
+            }
+            off = child;
+        }
         best.map(wide)
     }
 
-    fn before_in(&self, t: u32, off: u32, pos: u32, best: &mut Option<u32>) {
-        if t == NIL {
-            return;
+    /// The largest start strictly before POS, in O(log o).
+    pub(crate) fn last_begin_before(&self, pos: usize) -> Option<usize> {
+        if pos == 0 {
+            return None;
         }
-        let n = self.n(t);
-        let (begin, end, limit) = (
-            n.begin.wrapping_add(off),
-            n.end.wrapping_add(off),
-            n.limit.wrapping_add(off),
-        );
-        if limit < pos {
-            *best = (*best).max(Some(limit));
-            return;
-        }
-        let child = off.wrapping_add(n.lazy);
-        if begin < pos {
-            *best = (*best).max(Some(begin));
-            if end < pos {
-                *best = (*best).max(Some(end));
+        let pos = narrow(pos);
+        let mut t = self.root;
+        let mut off = 0u32;
+        let mut best: Option<u32> = None;
+        while t != NIL {
+            visit();
+            let n = self.n(t);
+            let begin = n.begin.wrapping_add(off);
+            let child = off.wrapping_add(n.lazy);
+            if begin < pos {
+                best = Some(best.map_or(begin, |b| b.max(begin)));
+                t = n.r;
+            } else {
+                t = n.l;
             }
-            self.before_in(n.r, child, pos, best);
+            off = child;
         }
-        self.before_in(n.l, child, pos, best);
+        best.map(wide)
     }
 }
 
@@ -618,6 +647,8 @@ pub(crate) mod tests {
             inserted: 0,
             evaporate: false,
             invisible: None,
+            face: None,
+            display: None,
             owner: 0,
         };
         let mut t = Itree::default();

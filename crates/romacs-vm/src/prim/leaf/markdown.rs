@@ -128,8 +128,7 @@ impl Leaf<'_> {
         let data::Object::Buffer(body) = self.object_mut(buffer)? else { unreachable!() };
         let begin = body.byte_of_char(crate::coordinates::CharOffset(range.start)).map_err(Fault::Error)?;
         let end = body.byte_of_char(crate::coordinates::CharOffset(range.end)).map_err(Fault::Error)?;
-        if body.properties.first_unlike(begin..end, key, None).is_some() {
-            body.properties.remove(begin..end, key);
+        if body.prop_remove(begin.0..end.0, &[crate::store_val::store_key(key)]) {
             // All windows sharing this text must reconsider its cached rows.
             body.state.record_change(false);
             body.state.modification.keep_unmodified();
@@ -278,16 +277,21 @@ impl Leaf<'_> {
             return Err(Fault::Error("romacs-markdown: not a multibyte buffer".into()));
         };
         let Some(key) = self.vm.property_key("face") else { return Ok(None) };
+        let sk = crate::store_val::store_key(key);
         let bytes = self.vm.byte_position(buffer, span.start)?..self.vm.byte_position(buffer, span.end)?;
         let (mut unlike, mut counted) = (None, None);
-        for (run, entries) in body.properties.key_runs(bytes, [key]) {
-            let had = entries.first().map(|&(_, value)| value);
+        let mut at = bytes.start.0;
+        while at < bytes.end.0 {
+            let next = body.store().props().single_prop_change(romacs_store::Dir::Forward, at, bytes.end.0, sk).0;
+            let had = body.store().props_ref_at(at).and_then(|(s, _)| s.get(sk)).map(|p| self.vm.store_pool.resolve(&p.value));
+            let run = crate::coordinates::ByteOffset(at)..crate::coordinates::ByteOffset(next);
             let same = match had {
                 Some(value) => *wanted != Value::NIL && self.markdown_same_face(value, *wanted),
                 None => *wanted == Value::NIL,
             };
             if same {
                 *wanted = had.unwrap_or(Value::NIL);
+                at = next;
                 continue;
             }
             if counted.is_none() && !(*wanted == code_block && had.is_some_and(|had| self.markdown_coloured(had, code_block))) {
@@ -295,6 +299,7 @@ impl Leaf<'_> {
             }
             let from = unlike.map_or(run.start, |(from, _)| from);
             unlike = Some((from, run.end));
+            at = next;
         }
         let Some((from, to)) = unlike else { return Ok(None) };
         let position = |at| self.vm.char_position(buffer, at);

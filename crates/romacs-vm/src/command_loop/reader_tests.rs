@@ -208,3 +208,39 @@ fn a_bound_key_walks_each_map_once() {
     assert_eq!(walks(&mut vm, "f5"), ("([f5] nil)".into(), 4), "the binding, two translation maps, one remapping");
     assert_eq!(walks(&mut vm, "f6"), ("([f6] forward-line)".into(), 4), "the remapping found once serves both askers");
 }
+
+/// Reading an ordinary key (like `C-c`) inside `read-key-sequence-vector`
+/// must not clear a legitimately set `quit-flag`.
+#[test]
+fn reading_ordinary_key_preserves_quit_flag() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude_raw().unwrap();
+    let got = shown(&mut vm, "(progn (use-local-map (make-sparse-keymap)) (define-key (current-local-map) [3] 'done)
+        (let ((inhibit-quit t) (unread-command-events '(3)))
+          (setq quit-flag t)
+          (prog1 (list (read-key-sequence-vector nil) quit-flag) (setq quit-flag nil))))");
+    assert_eq!(got, "([3] t)");
+}
+
+/// `discard-input` drains queued host input in addition to unread events.
+#[test]
+fn discard_input_drains_host_input() {
+    // CELL(Plain): test host-input queue holding CommandEvent, no Lisp values.
+    struct Queue(std::sync::Arc<std::sync::Mutex<Vec<crate::CommandEvent>>>);
+    impl crate::HostInput for Queue {
+        fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
+        fn redisplay(&mut self, _: crate::HostFrame) -> Result<Vec<crate::WindowEnd>, String> { Ok(vec![]) }
+        fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<crate::HostEvent, String> {
+            Ok(crate::HostEvent::Timeout)
+        }
+        fn discard_input(&mut self) { self.0.lock().unwrap().clear(); }
+    }
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude_raw().unwrap();
+    let queued = std::sync::Arc::new(std::sync::Mutex::new(vec![crate::CommandEvent::Character(3)]));
+    vm.set_host_input(Some(Box::new(Queue(queued.clone()))));
+    assert_eq!(shown(&mut vm, "(input-pending-p)"), "t");
+    shown(&mut vm, "(discard-input)");
+    assert!(queued.lock().unwrap().is_empty());
+    assert_eq!(shown(&mut vm, "(input-pending-p)"), "nil");
+}

@@ -5,8 +5,8 @@
 //! Each test says `skipped:` on stderr without a CEF at `/usr/lib/cef`,
 //! without the helper binary (`cargo build -p romacs-browser` into the same
 //! target directory, or `ROMACS_BROWSER_HELPER`), or without a GPU that
-//! imports DMA-BUFs; the X11 run says it without an `Xvfb`
-//! (`ROMACS_TEST_XVFB` or on `PATH`).
+//! imports DMA-BUFs; the X11 run says it without the private Xvfb of
+//! `romacs_infra::display` (its tools from `ROMACS_DISPLAY_TOOLS` or `PATH`).
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 use romacs_browser_proto::stage::{self, Runtime};
 use romacs_browser_proto::{Push, Request, Viewport};
 use romacs_dmabuf::testing::{read_back, verdict};
+use romacs_infra::display::DisplaySession;
 use romacs_record::{Decoder, Hello};
-use romacs_renderer_wgpu::gpu_policy::test_gpu;
 
+use super::testing::helper_binary;
 use super::{Gpu, Shared, lock, run};
 
 const CEF: &str = "/usr/lib/cef";
@@ -37,16 +38,6 @@ fn skip(why: &str) {
     let _ = writeln!(std::io::stderr(), "skipped: {why}");
 }
 
-/// The helper binary: `ROMACS_BROWSER_HELPER`, or the one built into this
-/// test's target directory.
-fn helper_binary() -> Option<PathBuf> {
-    let path = std::env::var_os("ROMACS_BROWSER_HELPER").map(PathBuf::from).or_else(|| {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.parent()?.join(stage::HELPER))
-    })?;
-    path.is_file().then_some(path)
-}
-
 /// What a real-helper test needs, or a visible skip.
 struct Rig {
     runtime: Runtime,
@@ -57,7 +48,7 @@ struct Rig {
 
 /// The renderer's device, when it imports DMA-BUFs, or a visible skip.
 pub(crate) fn importing_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let device = test_gpu::renderer_device("Romacs Browser Helper Test").filter(|(device, _)| romacs_dmabuf::device_has_interop(device));
+    let device = super::testing::importing_device();
     if device.is_none() {
         skip("no GPU that imports DMA-BUFs");
     }
@@ -138,7 +129,7 @@ fn inheritable_pair() -> (UnixStream, UnixStream, String) {
 /// The helper staged in DIR and spawned framed, away from the user's
 /// display, beside the X display when given: the child, its control socket and
 /// its frame socket.
-fn spawn(rig: &Rig, dir: &Path, x_display: Option<&str>) -> (Child, Session, UnixStream) {
+fn spawn(rig: &Rig, dir: &Path, x: Option<&DisplaySession>) -> (Child, Session, UnixStream) {
     let guard = lock(&SPAWN);
     let staged = stage::stage(&rig.runtime, &rig.helper, &dir.join("staged")).expect("staged");
     let (control, control_theirs, control_fd) = inheritable_pair();
@@ -148,8 +139,8 @@ fn spawn(rig: &Rig, dir: &Path, x_display: Option<&str>) -> (Child, Session, Uni
     for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"] {
         command.env_remove(name);
     }
-    if let Some(display) = x_display {
-        command.env("DISPLAY", display).env("XDG_SESSION_TYPE", "x11");
+    if let Some(x) = x {
+        leave_beside(&mut command, x);
     }
     let child = command.process_group(0).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("spawn the helper");
     drop((control_theirs, frames_theirs, guard));
@@ -279,11 +270,11 @@ fn percentile(sorted: &[Duration], percent: usize) -> f64 { sorted[(sorted.len()
 /// A page painted by the real helper lands in its surface's texture, and an
 /// animated one keeps landing: the import cost of each paint, the rate, and
 /// the helper's drops.
-fn a_real_page_lands_in_its_surface(x_display: Option<&str>) {
+fn a_real_page_lands_in_its_surface(x: Option<&DisplaySession>) {
     let Some(rig) = rig() else { return };
-    let on = x_display.map_or_else(|| "the helper's Wayland endpoint".to_owned(), |display| format!("X display {display}"));
-    let dir = scratch(if x_display.is_some() { "x11" } else { "wayland" });
-    let (mut child, mut session, frames) = spawn(&rig, &dir, x_display);
+    let on = x.map_or_else(|| "the helper's Wayland endpoint".to_owned(), |x| format!("X display {}", x_display(x)));
+    let dir = scratch(if x.is_some() { "x11" } else { "wayland" });
+    let (mut child, mut session, frames) = spawn(&rig, &dir, x);
     let shared = Arc::new(Shared::default());
     shared.set_gpu(Some(rig.gpu.clone()));
     shared.bind(1, SURFACE);
@@ -328,77 +319,29 @@ fn a_real_page_lands_in_its_surface_beside_wayland() { a_real_page_lands_in_its_
 
 #[test]
 fn a_real_page_lands_in_its_surface_beside_an_x_display() {
-    let Some(mut xvfb) = Xvfb::start() else { return };
-    a_real_page_lands_in_its_surface(Some(&xvfb.display));
-    xvfb.stop();
+    let Some(x) = private_x(&scratch("xvfb")) else { return };
+    a_real_page_lands_in_its_surface(Some(&x));
 }
 
-/// A private X server, no TCP, on a display number no server has.
-///
-/// Never `-displayfd` alone: Xvfb then scans from `:0` and binds a number
-/// before it locks it, and beside a compositor's Xwayland that keeps no
-/// abstract socket it replaces `:0`'s socket file, cutting the user's X
-/// clients off. Named explicitly, the display is locked first, and
-/// `-displayfd` only says when it is ready.
-struct Xvfb {
-    child: Child,
-    display: String,
+/// A private Xvfb under ROOT: the repository's one (`romacs_infra::display`),
+/// on loopback TCP with its own cookie, no Unix socket and no lock, so it
+/// never touches a display of the user's; `None` after a visible skip.
+fn private_x(root: &Path) -> Option<DisplaySession> {
+    romacs_infra::display::start_xvfb(root).map_err(|error| skip(&format!("no private Xvfb: {error}"))).ok()
 }
 
-impl Xvfb {
-    fn start() -> Option<Self> {
-        let program = std::env::var_os("ROMACS_TEST_XVFB")
-            .map(PathBuf::from)
-            .or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join("Xvfb")).find(|path| path.exists()));
-        let Some(program) = program else {
-            skip("no Xvfb (ROMACS_TEST_XVFB or PATH)");
-            return None;
-        };
-        let guard = lock(&SPAWN);
-        let display = free_x_display();
-        let (mut ours, theirs, fd) = inheritable_pair();
-        let child = Command::new(program)
-            .args([display.as_str(), "-displayfd", &fd, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
-            .process_group(0)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn Xvfb");
-        drop((theirs, guard));
-        let mut number = String::new();
-        ours.set_read_timeout(Some(BOUND)).expect("timeout");
-        let mut byte = [0u8];
-        while ours.read(&mut byte).expect("Xvfb's display number") == 1 && byte[0] != b'\n' {
-            number.push(char::from(byte[0]));
+/// COMMAND leaves the helper beside X, as an X11 session would.
+fn leave_beside(command: &mut Command, x: &DisplaySession) {
+    for (name, value) in x.env() {
+        if value.is_empty() {
+            command.env_remove(name);
+        } else {
+            command.env(name, value);
         }
-        let mut xvfb = Self { child, display };
-        if xvfb.display != format!(":{}", number.trim()) {
-            xvfb.stop();
-            skip(&format!("Xvfb did not start on {}", xvfb.display));
-            return None;
-        }
-        Some(xvfb)
     }
-
-    /// Ask the server to end, so it removes its lock and socket, and wait.
-    fn stop(&mut self) {
-        let pid = rustix::process::Pid::from_raw(i32::try_from(self.child.id()).unwrap_or(0));
-        if pid.is_none_or(|pid| rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_err()) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-    }
+    command.env("XDG_SESSION_TYPE", "x11");
 }
 
-/// An X display number with neither a lock nor a socket, high enough to
-/// stay clear of the user's servers.
-fn free_x_display() -> String {
-    let taken = |number: u32| Path::new(&format!("/tmp/.X{number}-lock")).exists() || Path::new(&format!("/tmp/.X11-unix/X{number}")).exists();
-    let start = 3000 + std::process::id() % 3000;
-    let number = (start..start + 3000).find(|number| !taken(*number)).expect("a free X display number");
-    format!(":{number}")
-}
-
-impl Drop for Xvfb {
-    fn drop(&mut self) { self.stop(); }
+fn x_display(x: &DisplaySession) -> &str {
+    x.env().iter().find(|(name, _)| name == "DISPLAY").map_or("?", |(_, value)| value.as_str())
 }

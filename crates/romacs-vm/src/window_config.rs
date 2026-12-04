@@ -478,7 +478,7 @@ impl Windows<'_> {
         Ok(data.windows.iter().filter(|p| p.point != Value::NIL).map(|p| (p.point, p.buffer)).collect())
     }
     pub(crate) fn set_marker_advances(&mut self, marker: Value) -> std::result::Result<(), Fault> {
-        self.vm.set_marker_bias(marker, crate::anchors::Bias::Right).map_err(internal)
+        self.vm.set_marker_bias(marker, romacs_store::Bias::Right).map_err(internal)
     }
     pub(crate) fn window_configuration_p(&mut self, object: Value) -> Value {
         if matches!(self.vm.object_if(object), Some(Object::WindowConfiguration(_))) { Value::TRUE } else { Value::NIL }

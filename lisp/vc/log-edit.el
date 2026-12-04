@@ -30,7 +30,6 @@
 ;;; Code:
 
 (require 'add-log)			; for all the ChangeLog goodies
-(require 'pcvs-util)
 (require 'ring)
 (require 'cl-lib)
 
@@ -39,11 +38,44 @@
 ;;;;
 
 (defgroup log-edit nil
-  "Major mode for editing RCS and CVS commit messages."
-  :group 'pcl-cvs
-  :group 'vc				; It's used by VC.
+  "Major mode for editing VC commit messages."
+  :group 'vc
   :version "21.1"
   :prefix "log-edit-")
+
+(defun log-edit--bury-buffer (buf &optional mainbuf)
+  "Hide the buffer BUF that was temporarily popped up from MAINBUF."
+  (save-current-buffer
+    (let ((win (if (eq buf (window-buffer)) (selected-window)
+		 (get-buffer-window buf t))))
+      (when (and win (window-dedicated-p win))
+	(condition-case ()
+	    (delete-window win)
+	  (error (iconify-frame (window-frame win))))))
+    (with-current-buffer buf
+      (bury-buffer (unless (and (eq buf (window-buffer))
+				(not (window-dedicated-p)))
+		     buf)))
+    (when mainbuf
+      (let ((mainwin (or (get-buffer-window mainbuf)
+			 (get-buffer-window mainbuf 'visible))))
+	(when mainwin (select-window mainwin))))))
+
+(defun log-edit--insert-strings (strings)
+  "Insert a list of STRINGS into the current buffer in columns."
+  (when (consp strings)
+    (let* ((length (apply #'max (mapcar #'length strings)))
+	   (wwidth (1- (window-width)))
+	   (columns (min (max 2 (/ wwidth (+ 2 length)))
+			 (max 1 (/ (length strings) 2))))
+	   (colwidth (/ wwidth columns)))
+      (setq tab-width colwidth)
+      (dolist (str strings)
+	(unless (bolp)
+	  (insert " \t")
+	  (when (< wwidth (+ (max colwidth (length str)) (current-column)))
+	    (delete-char -2) (insert "\n")))
+	(insert str)))))
 
 ;; compiler pacifiers
 (defvar cvs-buffer)
@@ -818,7 +850,7 @@ If you want to abort the commit, simply delete the buffer."
       (run-hooks 'log-edit-done-hook)
       (log-edit-hide-buf)
       (unless (or log-edit-keep-buffer (not log-edit-parent-buffer))
-	(cvs-bury-buffer (current-buffer) log-edit-parent-buffer))
+	(log-edit--bury-buffer (current-buffer) log-edit-parent-buffer))
       (call-interactively log-edit-callback))))
 
 (defun log-edit-kill-buffer ()
@@ -915,7 +947,7 @@ visible when the *vc-log* buffer pops up."
       (log-edit-hide-buf buf 'all)
       (setq buffer-read-only nil)
       (erase-buffer)
-      (cvs-insert-strings files)
+      (log-edit--insert-strings files)
       (special-mode)
       (goto-char (point-min))
       (display-buffer buf '((display-buffer-below-selected)
