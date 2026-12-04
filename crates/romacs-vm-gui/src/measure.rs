@@ -1903,14 +1903,36 @@ mod tests {
     #[test]
     fn shows_whole_keeps_start_across_invisible_fold_taller_than_window() {
         let mut h = hosted();
+        // Noforce start + non-zero vscroll bypasses `honour_forced_start`,
+        // `point_on_visible_rows`, and `start_from_rows` to reach `shows_whole`.
         h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
           (insert "header\n")
           (let ((s (point)))
             (dotimes (i 50) (insert (format "hidden %d\n" i)))
             (put-text-property s (point) 'invisible t))
           (insert "after fold\n")
-          (set-window-start nil 1)
+          (set-window-start nil 1 t)
+          (set-window-vscroll nil 1)
           (goto-char (1- (point-max))))"#);
+        h.paint();
+        assert_eq!(h.eval("(window-start)"), "1");
+        assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
+        // `to == point` with a 2-line fold: the first pass stops at `point`
+        // (wanted = rows_held(body + vscroll) + 1 = R + 2 newlines: R visible +
+        // 2 invisible), leaving a trailing `\n` whose phantom empty row sits on
+        // the bottom visible row (`y + h == body`), where `point`'s real line fits.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (let ((rows (/ (window-body-height nil t) (frame-char-height))))
+            (insert "header\n")
+            (let ((s (point)))
+              (insert "hidden 0\nhidden 1\n")
+              (put-text-property s (point) 'invisible t))
+            (dotimes (i (1- rows)) (insert (format "row %d\n" i)))
+            (let ((target (point)))
+              (insert "target\nafter\n")
+              (set-window-start nil 1 t)
+              (set-window-vscroll nil 1)
+              (goto-char target))))"#);
         h.paint();
         assert_eq!(h.eval("(window-start)"), "1");
         assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");

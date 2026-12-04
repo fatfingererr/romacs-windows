@@ -216,10 +216,13 @@ impl Vm {
                     return Ok(matches!(reply, Some(Reply::Visible(Some(p))) if p.row_y >= 0.0 && p.row_y + p.row_height <= limit));
                 }
                 if to >= zv { return Ok(false); }
-                if let Some(Reply::Visible(Some(last))) = vm.query_shown(window, buffer, &shown, opts, Query::Visible { start: shown.start_byte(), pos: None })?
-                    && last.row_y + last.row_height >= limit
-                {
-                    return Ok(false);
+                if let Some(Reply::Visible(Some(last))) = vm.query_shown(window, buffer, &shown, QueryOpts { point_byte: None, ..opts }, Query::Visible { start: shown.start_byte(), pos: None })? {
+                    let filled = if shown.text.utf8.ends_with('\n') {
+                        last.row_start < shown.text.utf8.len() && last.row_y + last.row_height >= limit
+                    } else {
+                        last.row_y + last.row_height > limit
+                    };
+                    if filled { return Ok(false); }
                 }
                 vm.native_poll_text()?;
                 wanted = wanted.saturating_mul(2);
