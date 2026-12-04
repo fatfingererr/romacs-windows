@@ -483,3 +483,77 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
         both(&mut engine, &frame, 100 + step as u64);
     }
 }
+
+/// Crossing `MAX_FACES` between two `cursors_moved` paints clears `store.faces`
+/// and `store.faces.fonts` without bumping `retired`: a status-bar icon must
+/// still resolve into `frame.fonts` across both a pill change and an
+/// icon-leave/icon-return reuse, and `Store::check` must pass.
+#[test]
+fn status_bar_icon_survives_max_faces_clear() {
+    use romacs_layout_input::{BandMarks, Pill, Segment, StatusBarSnapshot};
+    let mut engine = LayoutEngine::new().unwrap();
+    assert!(engine.store.check, "Store::check must be enabled under cfg(test)");
+    let mut window = snapshot(&mut Rng(9), 1);
+    window.text = TextSlice { utf8: "abcdef".into(), face_runs: vec![], raw: vec![], extends: vec![] };
+    (window.start_byte, window.point_byte) = (0, 0);
+    (window.stretches, window.images, window.wrap_flips, window.line_numbers, window.mode_line, window.header_line) = (vec![], vec![], vec![], None, None, None);
+    let bar_faces = vec![face("Liberation Sans", 16.0), face("Liberation Mono", 14.0)];
+    let make = |point: usize, text: &str, pill_fg: [u8; 3], icon: bool| {
+        let mut w = window.clone();
+        w.point_byte = point;
+        let mut s = frame(vec![w]);
+        s.height += 30;
+        let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg) };
+        s.status_bar = Some(StatusBarSnapshot {
+            x: 0, y: s.height - 30, width: s.width, height: 30,
+            text: TextSlice { utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![], extends: vec![] },
+            face: FaceHandle(0), faces: bar_faces.clone(), window: 1, focused: true,
+            marks: BandMarks {
+                segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }],
+                icons: if icon { vec![(6, '\u{F0CFB}')] } else { vec![] },
+            },
+        });
+        s
+    };
+    let mut filler = snapshot(&mut Rng(31), 2);
+    filler.text = TextSlice { utf8: "a fading line".into(), face_runs: vec![FaceRun { bytes: 2..8, face: FaceHandle(1) }], raw: vec![], extends: vec![] };
+    (filler.start_byte, filler.point_byte) = (0, 0);
+    (filler.stretches, filler.images, filler.wrap_flips, filler.line_numbers, filler.mode_line, filler.header_line) = (vec![], vec![], vec![], None, None, None);
+    let mut step = 0u32;
+    let mut cross_max_faces = |engine: &mut LayoutEngine| {
+        while engine.store.faces.len() <= crate::MAX_FACES {
+            step += 1;
+            let [r, g, b] = step.to_le_bytes()[..3].try_into().unwrap();
+            filler.faces[1].foreground = [r, g, b];
+            engine.lay_out(&frame(vec![filler.clone()]), &romacs_layout_input::OneColumn).unwrap();
+        }
+    };
+    let check_fonts = |buf: &romacs_display_protocol::FrameGlyphBuffer, expect_icon: bool| {
+        let mut saw_icon = false;
+        for (face_id, chars) in &buf.char_fonts {
+            for (&ch, glyph) in chars {
+                assert!(buf.fonts.contains_key(&glyph.resolved_font_id),
+                    "face {face_id:?} char {ch:?} references font {:?} missing from frame.fonts", glyph.resolved_font_id);
+                if ch == '\u{F0CFB}' { saw_icon = true; }
+            }
+        }
+        assert_eq!(saw_icon, expect_icon, "icon binding presence mismatch");
+    };
+    let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
+    // Paint 1: initial status bar with icon and pill.
+    let (first, _) = engine.layout_frame(&make(0, " 1:10 *", [1, 2, 3], true), 1, cursor).unwrap();
+    check_fonts(&first, true);
+    // Cross MAX_FACES so Paint 2's Store::rules clears store.faces and store.faces.fonts.
+    cross_max_faces(&mut engine);
+    // Paint 2 (cursors_moved): status-bar icon + pill foreground change.
+    let (changed, _) = engine.layout_frame(&make(1, " 1:11 *", [9, 8, 7], true), 2, cursor).unwrap();
+    check_fonts(&changed, true);
+    // Paint 3: icon leaves (icon font pruned from frame.fonts).
+    let (without_icon, _) = engine.layout_frame(&make(2, " 1:12  ", [9, 8, 7], false), 3, cursor).unwrap();
+    check_fonts(&without_icon, false);
+    // Cross MAX_FACES again, then Paint 4 brings the icon back on the reuse path.
+    cross_max_faces(&mut engine);
+    let (returned, _) = engine.layout_frame(&make(3, " 1:13 *", [9, 8, 7], true), 4, cursor).unwrap();
+    check_fonts(&returned, true);
+    assert_eq!(engine.store.mismatches, 0);
+}
