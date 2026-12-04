@@ -94,3 +94,44 @@ fn a_parked_turn_leaves_one_holder_of_the_quit_signal() {
     assert_eq!(show(&mut vm, "t-q"), "quit");
     assert_eq!(Arc::strong_count(&signal), held);
 }
+
+
+/// A command's wait parks the command loop's step: the step, the command's
+/// turn and its owner hooks are continuations, so the turn resumes into the
+/// command and closes once after it, however it ends: normally, by an error
+/// after the resume, or by a quit at it. The step's typing ends with it and
+/// the host's busy state is its own throughout.
+#[test]
+fn a_command_wait_parks_the_command_loop_step() {
+    use crate::quit::BusyState;
+    for (n, (tail, quit, value, end)) in [
+        ("(setq t-ran 'ran)", false, "[f12]", "normal"),
+        ("(error \"After the wait\")", false, "(err error)", "error"),
+        ("(setq t-ran 'ran)", true, "quit", "quit"),
+    ].into_iter().enumerate() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.share_quit_signal(Arc::new(QuitSignal::new()));
+        for form in [
+            format!("(fset 't-wait (lambda () (interactive) (accept-process-output nil 0.05) {tail}))"),
+            "(global-set-key [f12] 't-wait)".into(),
+            "(fset 'owner--turn-start (lambda (kind _object) (setq t-log (cons (list 'start kind) t-log))))".into(),
+            "(fset 'romacs-turn-end (lambda (kind outcome) (setq t-log (cons (list 'end kind (car outcome)) t-log))))".into(),
+            "(setq t-log nil t-ran nil unread-command-events (list 'f12))".into(),
+        ] {
+            assert!(vm.eval_source_raw(&form).is_ok(), "{form}");
+        }
+        let id = TurnId(10 + n as u64);
+        let mut step = vm.run_turn(id, "(setq t-k (condition-case err (romacs--command-loop-step) (error (list 'err (car err))) (quit 'quit)))").unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "the command's wait parked the step: {step:?}");
+        assert_eq!(vm.owner_turns.waiting[&id].busy, Some(BusyState::Command), "the command parked busy");
+        assert_eq!(vm.mutator.quit.busy_state(), BusyState::Idle, "the host is not");
+        assert_eq!(show(&mut vm, "t-ran"), "nil");
+        if quit { step = vm.resume_turn(id, Woke::Quit).unwrap(); }
+        while step != Step::Done { step = vm.resume_turn(id, host_wait(&step)).unwrap(); }
+        assert_eq!(show(&mut vm, "t-k"), value);
+        assert_eq!(show(&mut vm, "(reverse t-log)"), format!("((start command) (end command {end}))"), "closed once");
+        assert_eq!(vm.typing_steps(), 0, "the step's typing ended with its turn");
+        assert_eq!(vm.mutator.quit.busy_state(), BusyState::Idle);
+    }
+}

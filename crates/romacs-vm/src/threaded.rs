@@ -1129,6 +1129,26 @@ pub(super) enum Escape {
     Signal(Value, Value),
     Error { condition: Value, object: Value, conditions: Value, target: Option<usize> },
 }
+impl Vm {
+    /// EXIT as `romacs-turn-end` takes an outcome: `(throw TAG VALUE)`,
+    /// `(quit)`, or `(error (CONDITION . DATA))`, a throw with no catch
+    /// being its `no-catch` error.
+    pub(crate) fn exit_outcome(&mut self, exit: &Escape) -> Value {
+        let quit = self.known_symbol(crate::known::Known::Quit);
+        let error = match *exit {
+            Escape::Throw(tag, value) => {
+                let head = self.known_symbol(crate::known::Known::Throw);
+                return self.list_value(&[head, tag, value]);
+            }
+            Escape::Signal(condition, _) | Escape::Error { condition, .. } if condition == quit => return self.list_value(&[quit]),
+            Escape::Signal(condition, data) => self.alloc_cons(condition, data),
+            Escape::Error { object, .. } => object,
+            Escape::Normal(_) => Value::NIL,
+        };
+        let head = self.known_symbol(crate::known::Known::Error);
+        self.list_value(&[head, error])
+    }
+}
 impl Escape {
     pub(super) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         match self {
@@ -1445,14 +1465,18 @@ fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
     }));
     false
 }
-/// A throw no catch takes becomes GNU's `no-catch' signal (true).
+/// A throw no catch takes becomes GNU's `no-catch' signal (true). A
+/// top-level request's engine hands it to its Rust caller as a throw
+/// instead, unless a condition case or `handler-bind` in reach could see
+/// the signal: a primitive's chain (`prim::Step`) running Lisp in that
+/// engine, as the command loop's step does, sees it as GNU's would.
 #[inline]
 fn no_catch(e: &mut Engine<'_>) -> bool {
     let Some(Escape::Throw(tag, value)) = e.escape else { return false };
-    if (e.propagate && e.depth_base <= 1)
-        || e.vm.mutator.signal_handlers.iter().rev()
-            .take_while(|h| !matches!(h, SignalHandler::Boundary))
-            .any(|h| matches!(h, SignalHandler::Catch(wanted) if *wanted != Value::NIL && *wanted == tag))
+    let mut reach = e.vm.mutator.signal_handlers.iter().rev().take_while(|h| !matches!(h, SignalHandler::Boundary));
+    if reach.clone().any(|h| matches!(h, SignalHandler::Catch(wanted) if *wanted != Value::NIL && *wanted == tag))
+        || (e.propagate && e.depth_base <= 1
+            && !reach.any(|h| matches!(h, SignalHandler::Condition { .. } | SignalHandler::Bind { .. })))
     {
         return false;
     }
@@ -4249,11 +4273,14 @@ const fn k_inst(handler: Handler) -> Inst {
         version: 0,
     }
 }
-static K_CODE: [Inst; 5] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume), k_inst(t2_resume)];
+static K_CODE: [Inst; 6] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume), k_inst(t2_resume), k_inst(t2_resume)];
 /// Where a protected call's caught signal lands (`Step::Protected`).
 const K_CAUGHT: usize = 3;
 /// Where a throw to a protected call's tag lands.
 const K_THROWN: usize = 4;
+/// Where an escape its guard left lands at a protected call's cleanup
+/// (`Protect::unwound`), the escape kept in its resume record.
+const K_UNWOUND: usize = 5;
 /// `K_THEN` holds a call's continuation index, or a protected call's
 /// `Protect` index plus one above this bit (`Continuations::protect`).
 const K_PROTECT_SHIFT: u32 = 32;
@@ -4264,6 +4291,7 @@ enum Landing {
     Returned,
     Caught,
     Thrown,
+    Unwound,
 }
 fn k_count(v: Value) -> usize {
     v.integer_value().expect("continuation count register") as usize
@@ -4619,6 +4647,18 @@ unsafe fn take_step(
                     let control = e.controls.pop().unwrap();
                     release_control(e, &control);
                 }
+                // An unwound cleanup's end (`Protect::unwound`): its escape
+                // goes on, as `Op::ResumeExit` resumes a protect region's.
+                if std::ptr::eq(pc, &K_CODE[1]) && e.controls.len() > e.controls_base
+                    && e.controls.last().is_some_and(Control::is_cleanup) {
+                    let Some(Control { kind: ControlKind::Resume { exit, diagnostic }, .. }) = e.controls.pop() else {
+                        unreachable!("a cleanup's record resumes");
+                    };
+                    e.escape = Some(exit);
+                    e.escape_hooked = true;
+                    e.error = diagnostic;
+                    return Continue::Stop;
+                }
                 *r.add((*pc).a) = value;
                 debug_assert_eq!(r, e.regs, "a step continues in the current frame");
                 return step_at(e, Pc::new(pc.add(1)));
@@ -4713,11 +4753,11 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
-        if let Some(protect) = protected { protect_call(e, protect.guard); }
+        if let Some(protect) = protected { protect_call(e, protect); }
         // Every Value of the request now lives in registers or traced handler storage.
         if let Some(wait) = parking {
             debug_assert_eq!(k, e.regs, "a park waits in its own activation");
-            e.park = Some(wait);
+            e.park = Some(*wait);
             return Continue::Park;
         }
         e.budget -= 1;
@@ -4748,19 +4788,25 @@ fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> pri
 unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, landing: Landing) -> Continue<'static> {
     // SAFETY: K as the function's contract.
     unsafe {
-        let result = *k.add(K_RES);
+        let mut result = *k.add(K_RES);
         let packed = k_count(*k.add(K_THEN));
         let then = match packed >> K_PROTECT_SHIFT {
             0 => e.vm.mutator_rest.continuations.get(packed),
             index => {
                 // Every landing leaves the guard first: the continuation
-                // runs outside it.
-                unprotect(e);
+                // runs outside it. An unwound one's guard went as its
+                // escape passed, the escape now in the resume record.
                 let protect = e.vm.mutator_rest.continuations.protect(index - 1);
-                match landing {
-                    Landing::Returned => protect.then,
-                    Landing::Caught => protect.caught,
-                    Landing::Thrown => protect.thrown,
+                if let Landing::Unwound = landing {
+                    result = unwound_outcome(e);
+                    protect.unwound.expect("an unwound landing's cleanup")
+                } else {
+                    unprotect(e);
+                    match landing {
+                        Landing::Returned => protect.then,
+                        Landing::Caught => protect.caught,
+                        Landing::Thrown | Landing::Unwound => protect.thrown,
+                    }
                 }
             }
         };
@@ -4805,13 +4851,18 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, landing: Landing) -> Co
         }
     }
 }
-/// Put the continuation activation now current under GUARD: a signal its
-/// condition case catches lands at `K_CAUGHT` with `(condition . data)` in
-/// `K_RES`, a throw to its tag at `K_THROWN` with the value (`land`).
+/// Put the continuation activation now current under PROTECT's guard: a
+/// signal its condition case catches lands at `K_CAUGHT` with `(condition
+/// . data)` in `K_RES`, a throw to its tag at `K_THROWN` with the value
+/// (`land`); any escape they leave at `K_UNWOUND` when it has a cleanup,
+/// a protect region outside them.
 #[inline(never)]
-fn protect_call(e: &mut Engine<'_>, guard: prim::Guard) {
-    let pushed = e.vm.push_guard(guard);
+fn protect_call(e: &mut Engine<'_>, protect: &prim::Protect) {
     let dynamic = e.vm.mutator.dynamic.len();
+    if protect.unwound.is_some() {
+        e.controls.push(Control { kind: ControlKind::Protect { end: 0 }, dest: K_RES, target: K_UNWOUND, dynamic, registry: None });
+    }
+    let pushed = e.vm.push_guard(protect.guard);
     if let Some((registry, tag)) = pushed.catch {
         e.controls.push(Control { kind: ControlKind::Catch(tag), dest: K_RES, target: K_THROWN, dynamic, registry: Some(registry) });
     }
@@ -4824,12 +4875,21 @@ fn protect_call(e: &mut Engine<'_>, guard: prim::Guard) {
 }
 /// Take what is left of the current continuation activation's guard away
 /// (`protect_call`): all of it after a return, the catch after a caught
-/// signal, nothing after a throw to the tag.
+/// signal, nothing after a throw to the tag. A cleanup's resume record,
+/// beneath a call its cleanup protected, stays for the cleanup's end.
 fn unprotect(e: &mut Engine<'_>) {
-    while e.controls.len() > e.controls_base {
+    while e.controls.len() > e.controls_base && !e.controls.last().is_some_and(Control::is_cleanup) {
         let control = e.controls.pop().expect("a guard's control");
         release_control(e, &control);
     }
+}
+/// The outcome of the escape an unwound cleanup runs for, from the resume
+/// record its landing pushed (`Protect::unwound`).
+fn unwound_outcome(e: &mut Engine<'_>) -> Value {
+    let Some(Control { kind: ControlKind::Resume { exit, .. }, .. }) = e.controls.last() else {
+        unreachable!("an unwound landing keeps its escape");
+    };
+    e.vm.exit_outcome(exit)
 }
 /// `K_CODE[0]`: call K_F on the argument registers.
 /// # Safety
@@ -4948,7 +5008,8 @@ fn remember_symbol_entry(e: &mut Engine<'_>, symbol: Value, resolved: Value, fun
 /// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
 /// on the caught `(condition . data)` in `K_RES`, where its signal landed;
-/// `K_CODE[4]` (`K_THROWN`): its `thrown` on the value thrown to its tag.
+/// `K_CODE[4]` (`K_THROWN`): its `thrown` on the value thrown to its tag;
+/// `K_CODE[5]` (`K_UNWOUND`): its `unwound` on the escape's outcome.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`), a continuation
 /// activation, and PC one of those two instructions.
@@ -4960,6 +5021,8 @@ unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
             Landing::Caught
         } else if at(K_THROWN) {
             Landing::Thrown
+        } else if at(K_UNWOUND) {
+            Landing::Unwound
         } else {
             Landing::Returned
         };

@@ -149,7 +149,8 @@ pub(crate) enum Step {
     /// leaves without unwinding and its turn waits off the native stack
     /// (`park.rs`); anywhere else it blocks in place, as a lend would.
     Park {
-        wait: crate::quit::WaitRecord,
+        /// Boxed: every step moves by value (`a_step_is_no_larger_than_a_call`).
+        wait: Box<crate::quit::WaitRecord>,
         then: Then,
         saved: Vec<Value>,
     },
@@ -162,6 +163,13 @@ pub(crate) struct Protect {
     pub(crate) then: Then,
     pub(crate) caught: Then,
     pub(crate) thrown: Then,
+    /// The call's `unwind-protect`, outside its guard: an escape the guard
+    /// leaves runs this cleanup on its outcome, `(throw TAG VALUE)`,
+    /// `(quit)` or `(error (CONDITION . DATA))` as `romacs-turn-end` takes
+    /// it, and the saved registers. Its steps run as any continuation's;
+    /// when the last is `Done` the escape goes on, unless one the cleanup
+    /// made replaced it.
+    pub(crate) unwound: Option<Then>,
 }
 /// What a protected call establishes around its call, outermost first, as
 /// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
@@ -1850,6 +1858,9 @@ mod leaf {
         }
         /// The symbol K names, interned once per VM.
         pub(crate) fn known_symbol(&mut self, k: crate::known::Known) -> Value { self.vm.known_symbol(k) }
+        /// The VM, for a T2 chain outside `prim` whose steps work on it
+        /// directly (`command_loop`).
+        pub(crate) fn vm_mut(&mut self) -> &mut Vm { self.vm }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));

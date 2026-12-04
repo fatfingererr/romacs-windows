@@ -223,6 +223,10 @@ known! {
     // The host's command (prims/keyboard.rs `host_command`).
     RomacsCommandLoopStep = "romacs--command-loop-step",
     RomacsCommandLoopPrologue = "romacs--command-loop-prologue",
+    // The step's own parts, each its own activation (command_loop/step.rs).
+    RomacsCommandLoopRead = "romacs--command-loop-read",
+    RomacsCommandTurn = "romacs--command-turn",
+    RomacsCommandLoopRecover = "romacs--command-loop-recover",
     RomacsNoteSignalingFunction = "romacs--note-signaling-function",
     RomacsSpecialEvent = "romacs--special-event",
     RomacsPointer = "romacs-pointer",

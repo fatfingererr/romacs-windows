@@ -149,6 +149,7 @@ const HOST_COMMAND: Protect = Protect {
     then: host_finish,
     caught: host_failed,
     thrown: host_thrown,
+    unwound: None,
 };
 /// The error's report, inside the catch of `top-level` still.
 const HOST_REPORT: Protect = Protect {
@@ -156,6 +157,7 @@ const HOST_REPORT: Protect = Protect {
     then: host_finish,
     caught: host_finish,
     thrown: host_thrown,
+    unwound: None,
 };
 fn host_step(cx: &mut Leaf<'_>) -> Step {
     let f = cx.known_symbol(Known::RomacsCommandLoopStep);
@@ -240,7 +242,17 @@ fn read_key_sequence_vector(call, prompt: Value; optional continue_echo: Value, 
 // One pass of keyboard.c command_loop_1 (crate::command_loop, step.rs):
 // the keys read, or nil at the end of an executing keyboard macro.
 defsubr! { name = "romacs--command-loop-step", gnu = "keyboard.c:1318", effect = Global,
-fn command_loop_step(call) -> Reader { crate::command_loop::command_loop_step(call) }}
+fn command_loop_step(cx) -> Step { crate::command_loop::command_loop_step(cx) }}
+
+// Internal: the command loop step's read of a key sequence, a reader
+// (crate::command_loop, step.rs). Value: the keys, or nil.
+defsubr! { name = "romacs--command-loop-read", gnu = "romacs:keyboard", effect = Global,
+fn command_loop_read(call) -> Reader { crate::command_loop::command_loop_read(call) }}
+
+// Internal: the step's command's turn's body, from `this-command' to the
+// macro's keys (crate::command_loop, step.rs). Value: nil.
+defsubr! { name = "romacs--command-turn", gnu = "romacs:keyboard", effect = Global,
+fn command_turn(cx, command: Value, buffer: Value, tick: Value) -> Step { crate::command_loop::command_turn(cx, command, buffer, tick) }}
 
 // command_loop_1's top, which a host runs after each command: no command
 // running, the selected window's buffer current. Value: nil.
@@ -278,7 +290,12 @@ fn input_stream_select(cx, id: Value) {
 // command_loop_1's start as one turn, with a shell's ENTRY: nil, (error
 // DATA) or `top-level' (crate::command_loop, turn.rs). Value: nil.
 defsubr! { name = "romacs--command-loop-prologue", gnu = "keyboard.c:1323", effect = Global,
-fn command_loop_prologue(call, entry: Value) -> Reader { crate::command_loop::command_loop_prologue(call) }}
+fn command_loop_prologue(cx, entry: Value) -> Step { crate::command_loop::command_loop_prologue(cx, entry) }}
+
+// Internal: the prologue turn's body (crate::command_loop, turn.rs).
+// Value: nil.
+defsubr! { name = "romacs--command-loop-recover", gnu = "romacs:keyboard", effect = Global,
+fn command_loop_recover(cx, entry: Value) -> Step { crate::command_loop::command_loop_recover(cx, entry) }}
 
 // keyboard.c command_loop at depth 0, which batch startup enters after a
 // throw to `top-level' (src/batch.rs): command_loop_2 reporting errors.

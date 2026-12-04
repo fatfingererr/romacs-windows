@@ -135,3 +135,21 @@ fn a_wait_in_a_nested_engine_is_made_in_place() {
     assert_eq!(step, Step::Done);
     assert_eq!(text(&mut vm, "t-n"), "waited");
 }
+
+/// A command's wait parks the command loop's step with it: the step, the
+/// command's turn and its hooks are continuations, so the turn resumes into
+/// the command and closes after it, `post-command-hook` and all.
+#[test]
+fn a_command_wait_parks_the_command_loop_step() {
+    let mut vm = bootstrap(true, false, 0);
+    text(&mut vm, "(progn (defun t-wait () (interactive) (sleep-for 0.01) (setq t-ran 'ran))
+                     (global-set-key [f12] 't-wait)
+                     (add-hook 'post-command-hook (lambda () (setq t-post this-command)))
+                     (setq t-ran nil t-post nil unread-command-events (list 'f12)))");
+    let id = TurnId(5);
+    let step = vm.run_turn(id, "(setq t-k (romacs--command-loop-step))").unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "the command's wait parked the step: {step:?}");
+    assert_eq!(text(&mut vm, "(list t-ran t-post)"), "(nil nil)");
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "(list t-ran t-post t-k)"), "(ran t-wait [f12])");
+}

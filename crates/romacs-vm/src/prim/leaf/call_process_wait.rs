@@ -95,7 +95,7 @@ fn round(cx: &mut Leaf<'_>, id: u64, token: Value) -> Next {
     let quit = if active { Quit::Due } else { Quit::Never };
     let id_value = Value::integer(i64::try_from(id).expect("a wait id")).expect("a wait id is a fixnum");
     let saved = cx.step_vec(&[id_value, token]);
-    Ok(Step::Park { wait: WaitRecord::child(fds, tick, quit, active), then: polled, saved })
+    Ok(Step::Park { wait: Box::new(WaitRecord::child(fds, tick, quit, active)), then: polled, saved })
 }
 
 /// The round's park woke: output read, the child ended, or nothing yet.
