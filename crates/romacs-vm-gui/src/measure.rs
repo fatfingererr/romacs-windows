@@ -1976,15 +1976,15 @@ mod tests {
         assert_eq!(h.eval("(list (redisplay) wsf-calls)"), "(t 1)", "hook error must not abort redisplay");
         h.eval("(progn (setq window-scroll-functions nil) (goto-char 1) (set-window-start nil 1))");
         h.paint();
-        h.eval(r#"(progn (setq wsf-calls 0 window-scroll-functions
-            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay))))
-          (goto-char (point-max)))"#);
+        h.eval("(progn (setq wsf-calls 0 window-scroll-functions \
+            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay)))) \
+          (goto-char (point-max)))");
         assert_eq!(h.eval("(list (redisplay) wsf-calls)"), "(t 1)", "hook calling redisplay must not recurse");
         h.eval("(progn (setq window-scroll-functions nil) (goto-char 1) (set-window-start nil 1))");
         h.paint();
-        h.eval(r#"(progn (setq wsf-calls 0 window-scroll-functions
-            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay))))
-          (goto-char (point-max)))"#);
+        h.eval("(progn (setq wsf-calls 0 window-scroll-functions \
+            (list (lambda (w s) (setq wsf-calls (1+ wsf-calls)) (set-window-start w (max 1 (1- s))) (redisplay)))) \
+          (goto-char (point-max)))");
         h.paint();
         assert_eq!(h.eval("wsf-calls"), "1", "paint scroll hook calling redisplay must not recurse");
     }
