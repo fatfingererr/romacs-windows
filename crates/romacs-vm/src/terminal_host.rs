@@ -535,7 +535,7 @@ impl Vm {
         let buffer = inactive.buffer;
         let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
         let point = delta.edits.iter().rev().fold(text.point.0, edited_point);
-        self.apply_terminal_edits(buffer, &delta.edits, true)?;
+        self.apply_terminal_edits(buffer, &delta.edits)?;
         let revision = self.finish_terminal_text(buffer, point)?;
         let inactive = self.terminal_bindings[index].dormant.as_mut().ok_or("Missing terminal screen")?;
         inactive.styles.replace(delta.keep_styles, delta.styles);
@@ -698,7 +698,7 @@ impl Vm {
     }
 
     fn update_terminal_buffer(&mut self, index: usize, edits: &[TerminalEdit], cursor: usize, screen: usize,
-                              alternate: bool, discard_views: bool) -> Result<(), String> {
+                              alternate: bool, _discard_views: bool) -> Result<(), String> {
         let buffer = self.terminal_bindings[index].buffer;
         if alternate != self.terminal_bindings[index].alternate {
             self.terminal_bindings[index].away.clear();
@@ -710,7 +710,7 @@ impl Vm {
         let following = self.following_windows(index)?;
         let Object::Buffer(text) = self.object(buffer)? else { return Err("Terminal requires a Unicode buffer".into()) };
         let point = if follow { cursor } else { edits.iter().rev().fold(text.point.0, edited_point) };
-        self.apply_terminal_edits(buffer, edits, discard_views)?;
+        self.apply_terminal_edits(buffer, edits)?;
         let revision = self.finish_terminal_text(buffer, point)?;
         self.move_terminal_followers(buffer, cursor, screen, &following)?;
         let binding = &mut self.terminal_bindings[index];
@@ -732,12 +732,11 @@ impl Vm {
         Ok(text.edits_revision())
     }
 
-    fn apply_terminal_edits(&mut self, buffer: Value, edits: &[TerminalEdit], discard_views: bool) -> Result<(), String> {
+    fn apply_terminal_edits(&mut self, buffer: Value, edits: &[TerminalEdit]) -> Result<(), String> {
         if edits.is_empty() { return Ok(()); }
         let index = buffer.index(0)? - 1;
         let marks = self.family_record(index);
         let Object::Buffer(text) = self.objects.entry_mut(index) else { unreachable!("terminal buffer") };
-        if discard_views { text.discard_contiguous_views(); }
         let mut emptied = Vec::new();
         let applied = edits.iter().rev().try_for_each(|edit| {
             emptied.extend(text.replace_emptied(

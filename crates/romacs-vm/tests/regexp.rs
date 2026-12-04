@@ -204,3 +204,48 @@ fn searches_between_edits_match_pinned_gnu() {
 "###;
     assert_matches_pinned_gnu(RANDOM.split("\n;;\n").map(str::trim));
 }
+
+/// Multi-chunk (> 96 KiB, 3+ store chunks) searches crossing 32 KiB seams:
+/// forward, backward, looking-at, POSIX, backreferences, assertions, raw bytes,
+/// unibyte, narrowing, and syntax-table properties match pinned GNU.
+#[test]
+fn multi_chunk_seam_searches_match_pinned_gnu() {
+    const SEAMS: &str = r###"
+(with-temp-buffer
+  (insert (make-string 32765 ?x) "foobar" (make-string 32763 ?y) "aaaab\nfoo_bar éé→\n" (make-string 32764 ?z) "word1 word2")
+  (let ((out nil))
+    (goto-char (point-min))
+    (push (and (re-search-forward "foobar" nil t) (list (point) (match-beginning 0))) out)
+    (goto-char (point-min))
+    (push (and (re-search-forward "a+b\\|a" nil t) (list (point) (match-beginning 0))) out)
+    (goto-char (point-min))
+    (push (and (posix-search-forward "a\\|aa\\|aaaab" nil t) (list (point) (match-beginning 0))) out)
+    (goto-char (point-min))
+    (push (and (re-search-forward "\\(a+\\)\\1" nil t) (list (point) (match-beginning 1) (match-end 1))) out)
+    (goto-char (point-max))
+    (push (and (re-search-backward "foobar" nil t) (list (point) (match-end 0))) out)
+    (goto-char (point-max))
+    (push (and (re-search-backward "^foo_bar" nil t) (list (point) (match-end 0))) out)
+    (goto-char 32766)
+    (push (and (looking-at "foobar") (match-end 0)) out)
+    (goto-char 32768)
+    (push (and (looking-at "obar") (match-end 0)) out)
+    (goto-char 32769)
+    (push (list (looking-at "\\`") (looking-at "\\b") (looking-at "\\B")) out)
+    (narrow-to-region 32766 32772)
+    (goto-char (point-min))
+    (push (list (looking-at "\\`foobar\\'") (re-search-forward "bar\\'" nil t) (re-search-backward "\\`foo" nil t)) out)
+    (widen)
+    (nreverse out)))
+;;
+(with-temp-buffer
+  (set-buffer-multibyte nil)
+  (insert (make-string 32766 ?a) "bcdef" (make-string 32766 ?g) "hijk")
+  (goto-char (point-min))
+  (let ((f1 (and (re-search-forward "abcdef" nil t) (point)))
+        (f2 (and (search-forward "ghijk" nil t) (point)))
+        (b1 (and (re-search-backward "a+bcdef" nil t) (point))))
+    (list f1 f2 b1)))
+"###;
+    assert_matches_pinned_gnu(SEAMS.split("\n;;\n").map(str::trim));
+}

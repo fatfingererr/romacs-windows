@@ -116,41 +116,60 @@ pub(crate) struct LinePlan {
     pub(crate) late: bool,
 }
 
-/// The lines of TEXT, the accessible bytes from LOW, as `forward-line`
-/// and `line-beginning-position` find them.
-#[derive(Clone, Copy)]
+/// The lines of TEXT, the accessible bytes `low..high`, as `forward-line`
+/// and `line-beginning-position` find them, read directly from store chunks.
 pub(crate) struct Lines<'a> {
-    pub(crate) text: &'a [u8],
+    pub(crate) text: &'a romacs_store::Text,
     pub(crate) low: usize,
+    pub(crate) high: usize,
+    // CELL(Plain)
+    cursor: std::cell::RefCell<romacs_store::Cursor<'a>>,
 }
 
-impl Lines<'_> {
-    pub(crate) fn high(&self) -> usize {
-        self.low + self.text.len()
+impl<'a> Lines<'a> {
+    pub(crate) fn new(text: &'a romacs_store::Text, range: Range<usize>) -> Self {
+        Self { text, low: range.start, high: range.end, cursor: std::cell::RefCell::new(text.cursor()) }
     }
+    pub(crate) fn high(&self) -> usize { self.high }
     /// The start of the line holding AT.
     pub(crate) fn bol(&self, at: usize) -> usize {
-        memchr::memrchr(b'\n', &self.text[..at - self.low]).map_or(self.low, |i| self.low + i + 1)
+        self.cursor.borrow_mut().newline_before(at, self.low).map_or(self.low, |i| i + 1)
     }
     /// The end of the line holding AT, before its newline.
     pub(crate) fn eol(&self, at: usize) -> usize {
-        memchr::memchr(b'\n', &self.text[at - self.low..]).map_or(self.high(), |i| at + i)
+        self.cursor.borrow_mut().newline_after(at, self.high).unwrap_or(self.high)
     }
     /// Where `(forward-line 1)` from AT goes.
     pub(crate) fn next_bol(&self, at: usize) -> usize {
-        memchr::memchr(b'\n', &self.text[at - self.low..]).map_or(self.high(), |i| at + i + 1)
+        self.cursor.borrow_mut().newline_after(at, self.high).map_or(self.high, |i| i + 1)
     }
     /// Where `(forward-char 1)` from AT, before the end, goes.
     pub(crate) fn next_char(&self, at: usize) -> usize {
-        let width = match self.text[at - self.low] { 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, 0xf8 => 5, _ => 1 };
-        (at + width).min(self.high())
+        self.cursor.borrow_mut().char_at(at).map_or(self.high, |(_, w)| (at + w).min(self.high))
     }
     /// The bytes of the line holding AT, without its newline.
     pub(crate) fn line(&self, at: usize) -> Range<usize> {
         self.bol(at)..self.eol(at)
     }
-    pub(crate) fn bytes(&self, span: &Range<usize>) -> &[u8] {
-        &self.text[span.start - self.low..span.end - self.low]
+    pub(crate) fn bytes(&self, span: &Range<usize>) -> std::borrow::Cow<'a, [u8]> {
+        self.text.bytes(span.clone())
+    }
+    /// Borrow the non-expanded chunk holding AT clipped to `low..high`.
+    pub(crate) fn chunk_slice(&self, at: usize) -> Option<(&'a [u8], usize, usize)> {
+        let (raw, start) = self.cursor.borrow_mut().internal_bytes_at(at)?;
+        let (lo, hi) = (start.max(self.low), (start + raw.len()).min(self.high));
+        Some((&raw[lo - start..hi - start], lo, hi))
+    }
+    /// Compare SPAN's internal bytes against OTHER without allocating on common chunks.
+    pub(crate) fn eq_bytes(&self, span: &Range<usize>, other: &[u8]) -> bool {
+        if span.end - span.start != other.len() { return false; }
+        let mut off = 0;
+        let ok = crate::regexp::chunked::visit_internal(&mut self.cursor.borrow_mut(), span.clone(), self.text.is_multibyte(), |b| {
+            let eq = &other[off..off + b.len()] == b;
+            off += b.len();
+            eq
+        });
+        ok && off == other.len()
     }
 }
 
@@ -173,17 +192,17 @@ struct Seen {
 
 impl Seen {
     /// Whether LINE was kept before, by DEDUP's rule; it is kept now if not.
-    fn repeats(&mut self, lines: Lines<'_>, line: Range<usize>, dedup: Dedup) -> bool {
+    fn repeats(&mut self, lines: &Lines<'_>, line: Range<usize>, dedup: Dedup) -> bool {
         let bytes = lines.bytes(&line);
         if dedup.adjacent {
-            let same = self.previous.as_ref().is_some_and(|previous| lines.bytes(previous) == bytes);
+            let same = self.previous.as_ref().is_some_and(|previous| lines.eq_bytes(previous, &bytes));
             if !same { self.previous = Some(line); }
             return same;
         }
-        let hash = { use std::hash::{BuildHasher, Hasher}; let mut h = rustc_hash::FxBuildHasher.build_hasher(); h.write(bytes); h.finish() };
+        let hash = { use std::hash::{BuildHasher, Hasher}; let mut h = rustc_hash::FxBuildHasher.build_hasher(); h.write(&bytes); h.finish() };
         let mut at = self.heads.get(&hash).copied().unwrap_or(usize::MAX);
         while at != usize::MAX {
-            if lines.bytes(&self.lines[at].0) == bytes { return true; }
+            if lines.eq_bytes(&self.lines[at].0, &bytes) { return true; }
             at = self.lines[at].1;
         }
         let next = self.heads.insert(hash, self.lines.len()).unwrap_or(usize::MAX);
@@ -208,7 +227,7 @@ impl DuplicateScan {
     /// with KEEP-BLANKS (it steps forward over a blank line, and loops on
     /// one at the end), from the start of an empty text (an error), or
     /// from the first line on, which it reads twice.
-    pub(crate) fn new(lines: Lines<'_>, beg: usize, end: usize, dedup: Dedup) -> Option<Self> {
+    pub(crate) fn new(lines: &Lines<'_>, beg: usize, end: usize, dedup: Dedup) -> Option<Self> {
         let mut at = if dedup.reverse { end } else { beg };
         if dedup.reverse {
             if dedup.keep_blanks || at == lines.low { return None; }
@@ -222,7 +241,7 @@ impl DuplicateScan {
     /// Run the loop until done or BUDGET is spent; whether it is done. A
     /// line is read whole before it is charged: one longer than a budget
     /// is a step.
-    pub(crate) fn advance(&mut self, lines: Lines<'_>, budget: &mut Budget) -> bool {
+    pub(crate) fn advance(&mut self, lines: &Lines<'_>, budget: &mut Budget) -> bool {
         while !self.done {
             let from = self.at;
             self.done = if self.dedup.reverse { self.step_back(lines) } else { self.step(lines) };
@@ -232,7 +251,7 @@ impl DuplicateScan {
     }
 
     /// One forward iteration; whether the loop ends.
-    fn step(&mut self, lines: Lines<'_>) -> bool {
+    fn step(&mut self, lines: &Lines<'_>) -> bool {
         if self.at >= self.end || self.at >= lines.high() { return true; }
         let line = lines.line(self.at);
         let next = lines.next_bol(self.at);
@@ -245,7 +264,7 @@ impl DuplicateScan {
     }
 
     /// One backward iteration; whether the loop ends.
-    fn step_back(&mut self, lines: Lines<'_>) -> bool {
+    fn step_back(&mut self, lines: &Lines<'_>) -> bool {
         let first = self.at <= self.beg || self.at == lines.low;
         let line = lines.line(self.at);
         let previous = if line.start > lines.low { lines.bol(line.start - 1) } else { lines.low };
