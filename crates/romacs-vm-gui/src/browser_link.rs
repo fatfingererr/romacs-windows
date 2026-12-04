@@ -21,6 +21,7 @@ use std::time::Duration;
 use romacs_browser_proto::{self as proto, Request};
 use romacs_record::{channel, record};
 
+use crate::browser_log::{self, BrowserLog};
 use crate::browser_start::{self, Helper};
 
 /// A running helper.
@@ -34,6 +35,10 @@ pub(crate) struct Connection {
     pub(crate) headless: Option<String>,
     /// The temporary profile it runs on, removed once it has exited.
     temporary: Option<PathBuf>,
+    /// Signals once the helper's stderr reader thread has reached EOF.
+    stderr_done: crossbeam_channel::Receiver<()>,
+    /// Diagnostic log sink.
+    log: BrowserLog,
 }
 
 /// How the session's link to its helper stands.
@@ -140,10 +145,14 @@ pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) -> bool {
         }
         exited
     });
-    let conn_exited = retired.connection.is_none_or(|Connection { writer, child, temporary, .. }| {
+    let conn_exited = retired.connection.is_none_or(|Connection { writer, child, temporary, stderr_done, log, .. }| {
         if let Ok(wire) = wire(&Request::Shutdown) { let _ = writer.send(wire); }
         drop(writer);
-        let exited = browser_start::end(&child, Duration::from_secs(1)).is_some();
+        let status = browser_start::end(&child, Duration::from_secs(1));
+        let _ = stderr_done.recv_timeout(Duration::from_millis(200));
+        let (paints, paints_dropped) = romacs_display_runtime::browser_paint_counts();
+        log.write("exit", &format!("pid={} {} paints={paints} paints_dropped={paints_dropped}", child.pid, browser_log::format_status(status)));
+        let exited = status.is_some();
         if exited {
             if let Some(dir) = temporary { remove_profile(owned, &dir); }
             lock(owned).ending.retain(|(pid, _)| *pid != child.pid);
@@ -186,12 +195,12 @@ fn writer(stream: UnixStream) -> std::io::Result<Sender<Vec<u8>>> {
 /// HELPER, ready, as the link's connection: its writer started, and
 /// QUEUED (the requests made while it started) handed to it, in order.
 /// TEMPORARY says whether its profile is a temporary one.
-pub(crate) fn connect(helper: Helper, queued: Vec<Vec<u8>>, temporary: bool) -> Result<Connection, (Helper, String)> {
-    let stream = match helper.stream.try_clone() { Ok(stream) => stream, Err(error) => return Err((helper, error.to_string())) };
-    let writer = match writer(stream) { Ok(writer) => writer, Err(error) => return Err((helper, error.to_string())) };
+pub(crate) fn connect(helper: Helper, queued: Vec<Vec<u8>>, temporary: bool) -> Result<Connection, Box<(Helper, String)>> {
+    let stream = match helper.stream.try_clone() { Ok(stream) => stream, Err(error) => return Err(Box::new((helper, error.to_string()))) };
+    let writer = match writer(stream) { Ok(writer) => writer, Err(error) => return Err(Box::new((helper, error.to_string()))) };
     for wire in queued { let _ = writer.send(wire); }
-    let Helper { child, cef_dir, cef_version, note, headless, profile, .. } = helper;
-    Ok(Connection { writer, child, cef_dir, cef_version, note, headless, temporary: temporary.then_some(profile) })
+    let Helper { child, cef_dir, cef_version, note, headless, profile, stderr_done, log, .. } = helper;
+    Ok(Connection { writer, child, cef_dir, cef_version, note, headless, temporary: temporary.then_some(profile), stderr_done, log })
 }
 
 /// Ends the session's helper from wherever the session ends.

@@ -246,9 +246,76 @@ fn resize(page: u64, viewport: Viewport) {
     host.was_resized();
 }
 
+/// Maximum magnitude of a CEF zoom level (`1.2^5` ≈ 249%, `1.2^-5` ≈ 40%).
+const ZOOM_LIMIT: f64 = 5.0;
+
+fn zoom_percent(level: f64) -> u32 {
+    let scaled = (1.2_f64.powf(level.clamp(-ZOOM_LIMIT, ZOOM_LIMIT)) * 100.0).round();
+    format!("{scaled:.0}").parse::<u32>().unwrap_or(100)
+}
+
+fn finite_param(parsed: &serde_json::Value, key: &str) -> Result<Option<f64>, String> {
+    match parsed.get(key) {
+        Some(value) => value
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Some)
+            .ok_or_else(|| format!("Romacs.page.zoom: {key} must be a finite number")),
+        None => Ok(None),
+    }
+}
+
+fn page_zoom(page: u64, request: u64, params: &str) {
+    let reply = |ok: bool, result: String| {
+        state::with(|helper| helper.push(&Push::Reply { request, ok, result }));
+    };
+    let Some(host) = host(page) else {
+        reply(false, format!("no page {page}"));
+        return;
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(params) {
+        Ok(value) => value,
+        Err(err) => {
+            reply(false, format!("Romacs.page.zoom: invalid params: {err}"));
+            return;
+        }
+    };
+    let target = match (finite_param(&parsed, "level"), finite_param(&parsed, "delta")) {
+        (Ok(Some(_)), Ok(Some(_))) => Err("Romacs.page.zoom: specify level or delta, not both".into()),
+        (Ok(Some(raw)), Ok(None)) => Ok(Some(raw.clamp(-ZOOM_LIMIT, ZOOM_LIMIT))),
+        (Ok(None), Ok(Some(delta))) => {
+            let current = host.zoom_level();
+            let base = if current.is_finite() { current } else { 0.0 };
+            Ok(Some((base + delta).clamp(-ZOOM_LIMIT, ZOOM_LIMIT)))
+        }
+        (Ok(None), Ok(None)) => Ok(None),
+        (Err(err), _) | (_, Err(err)) => Err(err),
+    };
+    let level = match target {
+        Ok(Some(clamped)) => {
+            host.set_zoom_level(clamped);
+            clamped
+        }
+        Ok(None) => {
+            let current = host.zoom_level();
+            if current.is_finite() { current } else { 0.0 }
+        }
+        Err(err) => {
+            reply(false, err);
+            return;
+        }
+    };
+    let body = serde_json::json!({ "level": level, "percent": zoom_percent(level) }).to_string();
+    reply(true, body);
+}
+
 fn call(page: u64, request: u64, method: &str, params: &str) {
     if method.starts_with("Romacs.adblock.") {
         adblock_cef::handle_rpc(page, request, method, params);
+        return;
+    }
+    if method == "Romacs.page.zoom" {
+        page_zoom(page, request, params);
         return;
     }
     let fail = |result: String| state::with(|helper| helper.push(&Push::Reply { request, ok: false, result }));
