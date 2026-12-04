@@ -6,15 +6,32 @@
 # Arguments, after `bash -s --' when piped:
 #
 #   --nightly     the rolling build of beta, not the latest stable release
+#   --with-cef    install the CEF browser runtime if missing
+#   --no-cef      skip CEF browser runtime setup
+#   --yes, -y     accept prompts non-interactively (installs CEF unless --no-cef)
+#   --no-compile  accepted for compatibility (nothing compiles at install)
 #   --uninstall   remove the installation; your init and data stay
+#   --help, -h    show this usage summary
+#
+# Environment overrides (useful for offline or CI testing):
+#
+#   ROMACS_RELEASES         base URL for Romacs release downloads
+#   ROMACS_OS_RELEASE       path to os-release file (default: /etc/os-release)
+#   ROMACS_CEF_URL          override CEF minimal tarball URL
+#   ROMACS_CEF_SHA256       expected SHA-256 hex digest for the CEF archive
+#   ROMACS_CEF_SEARCH_PATH  colon-separated CEF runtime search directories
+#   ROMACS_LDCONFIG         override ldconfig binary for library checks
+#   ROMACS_VULKAN_ICD_DIR   override Vulkan ICD directory check
+#   ROMACS_TTY              readable input file for scripted prompt testing
+#   NO_COLOR                non-empty disables ANSI colors
 #
 # It verifies the release against its SHA256SUMS and installs under
-# ~/.local: it downloads, checks and unpacks, nothing more.  Romacs's
-# first start prepares its startup image, which its window shows as it
-# goes, and its Lisp compiles in the background while it is idle
-# (lisp/session/romacs-precompile.el). It asks before using sudo, and only to install missing system
-# libraries. The whole script is inside `main', so a truncated download
-# runs nothing.
+# ~/.local. Romacs's first start prepares its startup image, which its
+# window shows as it goes, and its Lisp compiles in the background while
+# it is idle (lisp/session/romacs-precompile.el). It asks before using
+# sudo, and only to install missing system libraries or Arch's cef
+# package. The whole script runs inside `main', so a truncated download
+# executes nothing.
 set -euo pipefail
 
 releases=${ROMACS_RELEASES:-https://github.com/romacs-org/romacs/releases}
@@ -23,18 +40,95 @@ opt=$HOME/.local/opt
 prefix=$opt/$name
 bin=$HOME/.local/bin
 share=$HOME/.local/share
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/romacs
+# XDG: a relative XDG_DATA_HOME is invalid and ignored.
+case ${XDG_DATA_HOME:-} in
+    /*) data_home=$XDG_DATA_HOME ;;
+    *)  data_home=$HOME/.local/share ;;
+esac
+cef_dir=$data_home/romacs/cef
+cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
 staging=''
+cef_staging=''
+cef_old=''
 work=''
 min_glibc=2.39
+
+# Pinned stable CEF minimal Linux64 build (API >= 15100; matches Arch's CEF 158).
+default_cef_version='158.0.7+g8900448+chromium-158.0.8127.108'
+default_cef_url='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linux64_minimal.tar.bz2'
+default_cef_sha256='c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085'
+
 libraries=(libfontconfig.so.1 libfreetype.so.6 libz.so.1 libwayland-client.so.0
            libxkbcommon.so.0 libvulkan.so.1 libX11.so.6 libX11-xcb.so.1
            libxcb.so.1 libXi.so.6 libxkbcommon-x11.so.0)
 
-say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
-warn() { printf 'romacs: %s\n' "$*" >&2; }
-die() { warn "$*"; exit 1; }
+cef_libraries=(libnss3.so libnspr4.so libatk-1.0.so.0 libatk-bridge-2.0.so.0
+               libcups.so.2 libdrm.so.2 libgbm.so.1 libasound.so.2
+               libdbus-1.so.3 libXcomposite.so.1 libXdamage.so.1 libXfixes.so.3
+               libXrandr.so.2 libpango-1.0.so.0 libcairo.so.2 libatspi.so.0)
+
+# Style tokens initialized by `init_style' inside `main'.
+c_reset='' c_bold='' c_dim='' c_cyan='' c_green='' c_yellow=''
+e_reset='' e_yellow='' e_red=''
+
+# Runtime state initialized inside `main'.
+auto_yes=0
+detected_glibc=''
+distro_family='unknown'
+distro_name='Linux'
+prompt_answer=''
+
+init_style() {
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
+        c_reset=$'\033[0m'
+        c_bold=$'\033[1m'
+        c_dim=$'\033[2m'
+        c_cyan=$'\033[36m'
+        c_green=$'\033[32m'
+        c_yellow=$'\033[33m'
+    fi
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
+        e_reset=$'\033[0m'
+        e_yellow=$'\033[33m'
+        e_red=$'\033[31m'
+    fi
+}
+
+say()  { printf '%s•%s %s\n' "${c_cyan}${c_bold}" "$c_reset" "$*"; }
+ok()   { printf '%s✓%s %s\n' "${c_green}${c_bold}" "$c_reset" "$*"; }
+warn() { printf '%s!%s %s\n' "$e_yellow" "$e_reset" "$*" >&2; }
+die()  { printf '%s✗%s %s\n' "$e_red" "$e_reset" "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+Usage: install.sh [OPTIONS]
+
+Install Romacs for the current user on x86_64 Linux.
+
+Options:
+  --nightly     Install the rolling build of beta instead of latest stable
+  --with-cef    Install the CEF browser runtime if missing
+  --no-cef      Skip CEF browser runtime setup
+  --yes, -y     Accept prompts non-interactively (installs CEF unless --no-cef)
+  --no-compile  Accepted for compatibility (no-op)
+  --uninstall   Remove the installation (keeps your init and data)
+  --help, -h    Show this help message
+EOF
+}
+
+print_banner() {
+    printf '%s' "${c_cyan}${c_bold}"
+    cat <<'EOF'
+  ____
+ |  _ \ ___  _ __ ___   __ _  ___ ___
+ | |_) / _ \| '_ ` _ \ / _` |/ __/ __|
+ |  _ < (_) | | | | | | (_| | (__\__ \
+ |_| \_\___/|_| |_| |_|\__,_|\___|___/
+EOF
+    printf '%s  %sLisp machine · GPU GUI · first-class agents%s\n\n' \
+        "$c_reset" "$c_dim" "$c_reset"
+}
 
 # The release URL of CHANNEL (stable or nightly).
 release_url() {
@@ -49,62 +143,230 @@ version_at_least() {
     [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
 }
 
+# Read a KEY=VALUE field from os-release without sourcing untrusted code.
+read_os_release_field() {
+    local file=${ROMACS_OS_RELEASE:-/etc/os-release} key=$1 line val=''
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            "$key="*)
+                val=${line#*=}
+                val=${val#\"}; val=${val%\"}
+                val=${val#\'}; val=${val%\'}
+                ;;
+        esac
+    done <"$file"
+    printf '%s' "$val"
+}
+
+detect_distro() {
+    local id id_like pretty tokens
+    id=$(read_os_release_field ID)
+    id_like=$(read_os_release_field ID_LIKE)
+    pretty=$(read_os_release_field PRETTY_NAME)
+    distro_name=${pretty:-${id:-Linux}}
+    tokens=" ${id,,} ${id_like,,} "
+    case $tokens in
+        *' arch '*) distro_family=arch ;;
+        *' debian '* | *' ubuntu '*) distro_family=debian ;;
+        *' fedora '* | *' rhel '* | *' centos '* | *' rocky '* | *' almalinux '*) distro_family=fedora ;;
+        *' opensuse'* | *' suse '*) distro_family=opensuse ;;
+        *' void '*) distro_family=void ;;
+        *) distro_family=unknown ;;
+    esac
+}
+
 check_platform() {
     [ "$(uname -s)" = Linux ] || die "Romacs needs Linux; this is $(uname -s)."
     [ "$(uname -m)" = x86_64 ] || die "releases are x86_64 only; this is $(uname -m). See README.md to build from source."
-    local glibc
-    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}') || true
-    [ -n "$glibc" ] || die "releases need glibc; this system has another C library. See README.md to build from source."
-    version_at_least "$glibc" "$min_glibc" ||
-        die "releases need glibc $min_glibc or newer; this system has $glibc (Ubuntu 24.04, Debian 13 or newer work)."
+    detected_glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}') || true
+    [ -n "$detected_glibc" ] || die "releases need glibc; this system has another C library. See README.md to build from source."
+    version_at_least "$detected_glibc" "$min_glibc" ||
+        die "releases need glibc $min_glibc or newer; this system has $detected_glibc (Ubuntu 24.04, Debian 13 or newer work)."
 }
 
-# The system libraries from `libraries' the dynamic linker can't find.
-missing_libraries() {
+# Space-separated distro packages for KIND (core or cef).
+distro_packages() {
+    local family=$1 kind=$2
+    case "$family:$kind" in
+        arch:core)
+            printf '%s\n' 'fontconfig freetype2 zlib wayland libxkbcommon libxkbcommon-x11 libx11 libxcb libxi vulkan-icd-loader vulkan-swrast ttf-dejavu' ;;
+        debian:core)
+            printf '%s\n' 'libfontconfig1 libfreetype6 zlib1g libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcb1 libxi6 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core' ;;
+        fedora:core)
+            printf '%s\n' 'fontconfig freetype zlib libwayland-client libxkbcommon libxkbcommon-x11 libX11 libX11-xcb libxcb libXi vulkan-loader mesa-vulkan-drivers dejavu-sans-fonts' ;;
+        opensuse:core)
+            printf '%s\n' 'fontconfig libfreetype6 libz1 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libX11-6 libX11-xcb1 libxcb1 libXi6 libvulkan1 dejavu-fonts' ;;
+        void:core)
+            printf '%s\n' 'fontconfig freetype zlib wayland libxkbcommon libxkbcommon-x11 libX11 libxcb libXi vulkan-loader dejavu-fonts-ttf' ;;
+        arch:cef)
+            printf '%s\n' 'nss nspr at-spi2-core libcups libdrm mesa alsa-lib dbus libxcomposite libxdamage libxfixes libxrandr pango cairo' ;;
+        debian:cef)
+            printf '%s\n' 'libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libasound2t64 libdbus-1-3 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 libatspi2.0-0t64' ;;
+        fedora:cef)
+            printf '%s\n' 'nss nspr atk at-spi2-atk at-spi2-core cups-libs libdrm mesa-libgbm alsa-lib dbus-libs libXcomposite libXdamage libXfixes libXrandr pango cairo' ;;
+        opensuse:cef)
+            printf '%s\n' 'mozilla-nss mozilla-nspr libatk-1_0-0 libatk-bridge-2_0-0 libcups2 libdrm2 libgbm1 libasound2 libdbus-1-3 libXcomposite1 libXdamage1 libXfixes3 libXrandr2 libpango-1_0-0 libcairo2 libatspi0' ;;
+        void:cef)
+            printf '%s\n' 'nss nspr atk at-spi2-atk at-spi2-core libcups libdrm mesa alsa-lib dbus-libs libXcomposite libXdamage libXfixes libXrandr pango cairo' ;;
+    esac
+}
+
+# Human-readable sudo package command for FAMILY and KIND (core or cef).
+sudo_package_command() {
+    local family=$1 kind=$2 pkgs
+    pkgs=$(distro_packages "$family" "$kind")
+    [ -n "$pkgs" ] || return 0
+    case $family in
+        arch)     printf 'sudo pacman -S --needed %s\n' "$pkgs" ;;
+        debian)   printf 'sudo apt-get update && sudo apt-get install -y %s\n' "$pkgs" ;;
+        fedora)   printf 'sudo dnf install -y %s\n' "$pkgs" ;;
+        opensuse) printf 'sudo zypper --non-interactive install %s\n' "$pkgs" ;;
+        void)     printf 'sudo xbps-install -Sy %s\n' "$pkgs" ;;
+    esac
+}
+
+# True when the controlling terminal can be opened, whatever stdout is.
+have_tty() {
+    { : </dev/tty; } 2>/dev/null
+}
+
+run_sudo() {
+    if [ -z "${ROMACS_TTY:-}" ] && have_tty; then
+        sudo "$@" </dev/tty
+    else
+        sudo "$@"
+    fi
+}
+
+# Install pacman packages "$@", unattended under --yes.
+pacman_install() {
+    local -a flags=(-S --needed)
+    if [ "$auto_yes" -eq 1 ]; then
+        flags+=(--noconfirm)
+    fi
+    run_sudo pacman "${flags[@]}" "$@"
+}
+
+run_package_install() {
+    local family=$1 kind=$2 pkgs
+    local -a pkg_list=()
+    pkgs=$(distro_packages "$family" "$kind")
+    [ -n "$pkgs" ] || return 1
+    read -r -a pkg_list <<<"$pkgs"
+    case $family in
+        arch)     pacman_install "${pkg_list[@]}" ;;
+        debian)   run_sudo apt-get update && run_sudo apt-get install -y "${pkg_list[@]}" ;;
+        fedora)   run_sudo dnf install -y "${pkg_list[@]}" ;;
+        opensuse) run_sudo zypper --non-interactive install "${pkg_list[@]}" ;;
+        void)     run_sudo xbps-install -Sy "${pkg_list[@]}" ;;
+        *)        return 1 ;;
+    esac
+}
+
+is_interactive() {
+    if [ -n "${ROMACS_TTY:-}" ]; then
+        [ -r "$ROMACS_TTY" ]
+        return
+    fi
+    have_tty
+}
+
+read_prompt() {
+    prompt_answer=''
+    if [ -n "${ROMACS_TTY:-}" ]; then
+        printf '%s ' "$1" >&2
+        read -r prompt_answer <&9 || prompt_answer=''
+    else
+        printf '%s ' "$1" >/dev/tty
+        read -r prompt_answer </dev/tty || prompt_answer=''
+    fi
+}
+
+confirm_no() {
+    [ "$auto_yes" -eq 1 ] && return 0
+    is_interactive || return 1
+    read_prompt "$1 [y/N]"
+    case $prompt_answer in [yY]*) return 0 ;; *) return 1 ;; esac
+}
+
+confirm_yes() {
+    [ "$auto_yes" -eq 1 ] && return 0
+    is_interactive || return 1
+    read_prompt "$1 [Y/n]"
+    case $prompt_answer in '' | [yY]*) return 0 ;; *) return 1 ;; esac
+}
+
+ldconfig_cache() {
+    if [ -n "${ROMACS_LDCONFIG:-}" ]; then
+        "$ROMACS_LDCONFIG" -p 2>/dev/null || true
+    else
+        PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH ldconfig -p 2>/dev/null || true
+    fi
+}
+
+# Libraries from "$@" that the dynamic linker cache does not list.
+missing_from_list() {
     local known library
-    known=$(PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH ldconfig -p 2>/dev/null) || true
-    for library in "${libraries[@]}"; do
+    known=$(ldconfig_cache)
+    for library in "$@"; do
         grep -qF "$library" <<<"$known" || printf '%s\n' "$library"
     done
 }
 
-# The command that installs the runtime's packages here, or nothing when
-# this distribution isn't one we know.
-package_command() {
-    local id='' id_like=''
-    if [ -r /etc/os-release ]; then
-        id=$(. /etc/os-release && printf '%s' "${ID:-}")
-        id_like=$(. /etc/os-release && printf '%s' "${ID_LIKE:-}")
-    fi
-    case " $id $id_like " in
-        *' arch '*)
-            echo 'pacman -S --needed fontconfig freetype2 zlib wayland libxkbcommon libxkbcommon-x11 libx11 libxcb libxi vulkan-icd-loader vulkan-swrast ttf-dejavu' ;;
-        *' debian '* | *' ubuntu '*)
-            echo 'apt-get install -y libfontconfig1 libfreetype6 zlib1g libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcb1 libxi6 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core' ;;
-    esac
-}
-
-# Ask on the terminal even with the script on stdin; no terminal is a no.
-confirm() {
-    local answer=''
-    { : </dev/tty; } 2>/dev/null || return 1
-    printf '%s [y/N] ' "$1" >/dev/tty
-    read -r answer </dev/tty
-    case $answer in [yY]*) return 0 ;; *) return 1 ;; esac
-}
-
 install_libraries() {
     local missing command
-    missing=$(missing_libraries)
+    missing=$(missing_from_list "${libraries[@]}")
     [ -n "$missing" ] || return 0
     warn "missing system libraries: $(tr '\n' ' ' <<<"$missing")"
-    command=$(package_command)
+    command=$(sudo_package_command "$distro_family" core)
     [ -n "$command" ] || die "install them with your package manager, then run this again."
-    if confirm "Run 'sudo $command'?"; then
-        # shellcheck disable=SC2086
-        sudo $command </dev/tty
+    if confirm_no "Run '$command'?"; then
+        run_package_install "$distro_family" core ||
+            die "package install failed; run '$command', then run this again."
     else
-        die "run 'sudo $command', then run this again."
+        die "run '$command', then run this again."
+    fi
+}
+
+# True when DIR holds a valid CEF runtime (flat or Release/Resources layout).
+cef_dir_valid() {
+    local dir=$1
+    if [ -f "$dir/libcef.so" ] && [ -f "$dir/icudtl.dat" ]; then
+        return 0
+    fi
+    [ -f "$dir/Release/libcef.so" ] && [ -f "$dir/Resources/icudtl.dat" ]
+}
+
+cef_search_paths() {
+    if [ -n "${ROMACS_CEF_SEARCH_PATH:-}" ]; then
+        local dir
+        local -a dirs=()
+        IFS=':' read -r -a dirs <<<"$ROMACS_CEF_SEARCH_PATH"
+        for dir in "${dirs[@]}"; do
+            [ -n "$dir" ] && printf '%s\n' "$dir"
+        done
+        return
+    fi
+    printf '%s\n' /usr/lib/cef /usr/lib64/cef /usr/local/lib/cef "$cef_dir"
+}
+
+find_cef_runtime() {
+    local dir
+    while IFS= read -r dir; do
+        if cef_dir_valid "$dir"; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+    done < <(cef_search_paths)
+    return 1
+}
+
+curl_download() {
+    if [ -t 2 ]; then
+        curl -fL --progress-bar -o "$1" "$2"
+    else
+        curl -fsSL -o "$1" "$2"
     fi
 }
 
@@ -113,15 +375,15 @@ fetch_release() {
     local url
     url=$(release_url "$1")
     say "Downloading Romacs ($1)"
-    curl -fL --progress-bar -o "$2/$name.tar.gz" "$url/$name.tar.gz"
+    curl_download "$2/$name.tar.gz" "$url/$name.tar.gz"
     curl -fsSL -o "$2/SHA256SUMS" "$url/SHA256SUMS"
-    (cd "$2" && sha256sum --check --quiet SHA256SUMS) ||
+    (cd "$2" && sha256sum --check --quiet SHA256SUMS >/dev/null 2>&1) ||
         die "the download doesn't match its SHA256SUMS; nothing was installed."
 }
 
 # True when the launcher path is this installer's link.
 launcher_is_ours() {
-    [ "$(readlink "$launcher")" = "$prefix/bin/romacs" ]
+    [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$prefix/bin/romacs" ]
 }
 
 # Refuse to replace a `romacs' this installer didn't put there.
@@ -143,17 +405,18 @@ place_release() {
         die "couldn't place the new release; nothing was installed."
     fi
     ln -sfn "$prefix/bin/romacs" "$launcher"
-    cp -r "$prefix/share/applications" "$prefix/share/icons" "$share/"
+    cp -r -- "$prefix/share/applications" "$prefix/share/icons" "$share/"
     # A desktop session's PATH often lacks ~/.local/bin.
     sed -i "s|^Exec=romacs|Exec=\"$launcher\"|" "$share/applications/romacs.desktop"
-    if command -v update-desktop-database >/dev/null; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q "$share/applications" || true
     fi
+    ok "Romacs installed to $prefix"
 }
 
 # Move the agents' sessions still kept in journals (an earlier release's)
 # into their SQLite store, before any Romacs starts: once, as every later
-# install finds them done.  One whose agent still runs waits for the next.
+# install finds them done. One whose agent still runs waits for the next.
 migrate_agents() {
     [ -d "${XDG_STATE_HOME:-$HOME/.local/state}/romacs/agents" ] || return 0
     say "Moving the agents' sessions to their store"
@@ -161,14 +424,196 @@ migrate_agents() {
         warn "some agent sessions could not be moved; they stay in their journals for the next install."
 }
 
+check_cef_libraries() {
+    local missing command
+    missing=$(missing_from_list "${cef_libraries[@]}")
+    [ -n "$missing" ] || return 0
+    warn "CEF browser runtime needs missing system libraries: $(tr '\n' ' ' <<<"$missing")"
+    command=$(sudo_package_command "$distro_family" cef)
+    if [ -z "$command" ]; then
+        warn "install those libraries with your package manager to use the built-in browser."
+        return 0
+    fi
+    if confirm_no "Run '$command'?"; then
+        if run_package_install "$distro_family" cef; then
+            ok "CEF runtime libraries installed"
+        else
+            warn "could not install CEF libraries; run '$command' to use the built-in browser."
+        fi
+    else
+        warn "the built-in browser needs those libraries; install them later with: $command"
+    fi
+}
+
+# Publish the CEF runtime of archive $1 at $cef_dir.  Every step is
+# checked: the caller's `||' turns off `set -e' here.  A failure leaves
+# any earlier $cef_dir in place.
+place_cef() {
+    local archive=$1 parent=${cef_dir%/*} unpack root='' candidate
+    mkdir -p -- "$parent" || return 1
+    # One installer at a time places CEF; the lock goes with the process.
+    exec 8<"$parent" && flock -w 600 8 || { warn "couldn't lock $parent for the CEF runtime"; return 1; }
+    cef_staging=$(mktemp -d "$parent/.cef-new.XXXXXX") || return 1
+    unpack=$cef_staging/unpack
+    mkdir -- "$unpack" || return 1
+    tar -xf "$archive" -C "$unpack" || { warn "couldn't unpack the CEF archive"; return 1; }
+    if cef_dir_valid "$unpack"; then
+        root=$unpack
+    else
+        for candidate in "$unpack"/*; do
+            if [ -d "$candidate" ] && cef_dir_valid "$candidate"; then
+                root=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "$root" ] || { warn "the CEF archive holds no valid runtime (libcef.so and icudtl.dat)"; return 1; }
+    if [ -f "$root/Release/libcef.so" ] && [ -f "$root/Resources/icudtl.dat" ]; then
+        mkdir -- "$cef_staging/ready" &&
+            mv -- "$root/Release" "$root/Resources" "$cef_staging/ready/" || return 1
+        if [ -f "$root/LICENSE.txt" ]; then
+            mv -- "$root/LICENSE.txt" "$cef_staging/ready/" || return 1
+        fi
+    else
+        mv -T -- "$root" "$cef_staging/ready" || return 1
+    fi
+    : >"$cef_staging/ready/$cef_marker" || return 1
+    if [ -e "$cef_dir" ] || [ -L "$cef_dir" ]; then
+        cef_old=$parent/.cef-old.${cef_staging##*.}
+        mv -T -- "$cef_dir" "$cef_old" || { cef_old=''; return 1; }
+    fi
+    mv -T -- "$cef_staging/ready" "$cef_dir" || { restore_cef; return 1; }
+    if [ -n "$cef_old" ]; then
+        rm -rf -- "$cef_old"
+        cef_old=''
+    fi
+    exec 8<&-
+}
+
+# Put the CEF runtime moved aside by `place_cef' back, if none replaced it.
+restore_cef() {
+    if [ -n "$cef_old" ] && [ ! -e "$cef_dir" ] && [ ! -L "$cef_dir" ]; then
+        mv -T -- "$cef_old" "$cef_dir" && cef_old=''
+    fi
+}
+
+# Download, verify and place the pinned (or overridden) CEF runtime.
+install_cef_tarball() {
+    local work_dir=$1 url sha256 archive
+    url=${ROMACS_CEF_URL:-$default_cef_url}
+    sha256=${ROMACS_CEF_SHA256:-$default_cef_sha256}
+    case $url in
+        *.bz2)
+            if ! command -v bzip2 >/dev/null 2>&1; then
+                warn "bzip2 is required to unpack the CEF archive; install bzip2 and run again."
+                return 1
+            fi
+            ;;
+    esac
+    archive=$work_dir/cef-runtime.tar
+    if [ -n "${ROMACS_CEF_URL:-}" ]; then
+        say "Downloading CEF browser runtime"
+    else
+        say "Downloading CEF browser runtime (${default_cef_version})"
+    fi
+    curl_download "$archive" "$url" || { warn "couldn't download the CEF runtime"; return 1; }
+    printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --quiet - >/dev/null 2>&1 ||
+        { warn "the CEF download doesn't match its SHA-256"; return 1; }
+    place_cef "$archive" || return 1
+    ok "CEF runtime installed at $cef_dir"
+}
+
+setup_cef() {
+    local work_dir=$1 mode=$2 found='' want_cef=0
+    if found=$(find_cef_runtime); then
+        ok "CEF runtime found at $found"
+        [ "$mode" = skip ] || check_cef_libraries
+        return 0
+    fi
+    case $mode in
+        skip)
+            say "Skipping CEF browser runtime (--no-cef)"
+            return 0
+            ;;
+        install)
+            want_cef=1
+            ;;
+        auto)
+            if [ "$auto_yes" -eq 1 ]; then
+                want_cef=1
+            elif is_interactive; then
+                if confirm_yes "Install CEF runtime for the built-in browser (C-x w)?"; then
+                    want_cef=1
+                fi
+            else
+                say "Skipping CEF browser runtime (non-interactive; pass --with-cef to install)"
+                return 0
+            fi
+            ;;
+    esac
+    [ "$want_cef" -eq 1 ] || { say "Skipping CEF browser runtime"; return 0; }
+    if [ -z "${ROMACS_CEF_URL:-}" ] && [ "$distro_family" = arch ] &&
+       command -v pacman >/dev/null 2>&1 && pacman -Si cef >/dev/null 2>&1; then
+        if confirm_no "Run 'sudo pacman -S --needed cef'?"; then
+            if pacman_install cef; then
+                ok "CEF runtime installed via pacman"
+                check_cef_libraries
+                return 0
+            fi
+            warn "pacman could not install cef; falling back to user-local CEF runtime."
+        fi
+    fi
+    if ! install_cef_tarball "$work_dir"; then
+        warn "CEF was not installed; the built-in browser needs it."
+        return 0
+    fi
+    check_cef_libraries
+}
+
 # True when a Vulkan driver other than Mesa's CPU one (lavapipe) is installed.
 gpu_vulkan_driver() {
     local icd
+    if [ -n "${ROMACS_VULKAN_ICD_DIR:-}" ]; then
+        for icd in "$ROMACS_VULKAN_ICD_DIR"/*.json; do
+            [ -e "$icd" ] || continue
+            case ${icd##*/} in lvp_icd.*) ;; *) return 0 ;; esac
+        done
+        return 1
+    fi
     for icd in /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json; do
         [ -e "$icd" ] || continue
         case ${icd##*/} in lvp_icd.*) ;; *) return 0 ;; esac
     done
     return 1
+}
+
+gpu_vulkan_advice() {
+    case $1 in
+        arch)     printf '%s\n' 'Arch: sudo pacman -S vulkan-radeon (AMD), vulkan-intel (Intel) or nvidia-utils (NVIDIA)' ;;
+        debian)   printf '%s\n' 'Debian/Ubuntu: sudo apt-get install mesa-vulkan-drivers (AMD/Intel) or your NVIDIA driver package' ;;
+        fedora)   printf '%s\n' 'Fedora/RHEL: sudo dnf install mesa-vulkan-drivers (AMD/Intel) or your NVIDIA driver package' ;;
+        opensuse) printf '%s\n' 'openSUSE: sudo zypper install libvulkan_radeon (AMD), libvulkan_intel (Intel) or your NVIDIA driver package' ;;
+        void)     printf '%s\n' 'Void: sudo xbps-install -S mesa-vulkan-radeon (AMD), mesa-vulkan-intel (Intel) or nvidia' ;;
+        *)        printf '%s\n' 'install your GPU Vulkan driver (AMD: RADV, Intel: ANV, NVIDIA: proprietary driver)' ;;
+    esac
+}
+
+print_summary() {
+    local cef_found=''
+    say "System summary"
+    printf '    %sPlatform:%s x86_64 Linux (glibc %s)\n' "$c_bold" "$c_reset" "$detected_glibc"
+    printf '    %sDistro:%s   %s\n' "$c_bold" "$c_reset" "$distro_name"
+    if gpu_vulkan_driver; then
+        printf '    %sGPU:%s      %s✓%s Vulkan GPU driver detected\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
+    else
+        printf '    %sGPU:%s      %s!%s no hardware Vulkan ICD found\n' "$c_bold" "$c_reset" "$c_yellow" "$c_reset"
+    fi
+    if cef_found=$(find_cef_runtime); then
+        printf '    %sBrowser:%s  %s✓%s CEF runtime at %s\n' "$c_bold" "$c_reset" "$c_green" "$c_reset" "$cef_found"
+    else
+        printf '    %sBrowser:%s  %s•%s CEF runtime not installed yet\n' "$c_bold" "$c_reset" "$c_cyan" "$c_reset"
+    fi
+    printf '\n'
 }
 
 report_session() {
@@ -177,40 +622,74 @@ report_session() {
         *) warn "$bin isn't on your PATH; add it to your shell's profile." ;;
     esac
     [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || warn "set WAYLAND_DISPLAY or DISPLAY to open a Romacs window."
-    gpu_vulkan_driver ||
-        warn "no Vulkan driver for your GPU found; Romacs draws with OpenGL, or on the CPU, slowly. Install your GPU's (Arch: vulkan-radeon, vulkan-intel or nvidia-utils)."
+    if ! gpu_vulkan_driver; then
+        warn "no Vulkan driver for your GPU found; Romacs draws with OpenGL, or on the CPU, slowly. Install your GPU's ($(gpu_vulkan_advice "$distro_family"))."
+    fi
+}
+
+print_cheatsheet() {
+    printf '\n'
+    ok "Romacs is ready."
+    printf '  %sromacs%s      launch Romacs %s(first start prepares its startup image)%s\n' \
+        "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+    printf '  %sC-x w o%s     open a URL in the built-in browser\n' "$c_bold" "$c_reset"
+    printf '  %sC-x C-a%s     open the Romacs agent\n' "$c_bold" "$c_reset"
 }
 
 uninstall() {
     if launcher_is_ours; then rm -f -- "$launcher"; fi
     rm -rf -- "$prefix"
     rm -f -- "$share/applications/romacs.desktop" "$share/icons/hicolor/scalable/apps/romacs.svg"
-    say 'Removed Romacs; your init and data stay where they were.'
+    # Only a CEF runtime this installer placed; never a hand-installed one.
+    if [ -f "$cef_dir/$cef_marker" ]; then
+        rm -rf -- "$cef_dir"
+    fi
+    ok 'Removed Romacs; your init and data stay where they were.'
+}
+
+cleanup() {
+    restore_cef
+    rm -rf -- "$work" "$staging" "$cef_staging"
 }
 
 main() {
-    local channel=stable
+    local channel=stable cef_mode=auto do_uninstall=0
     while [ $# -gt 0 ]; do
         case $1 in
-            --nightly) channel=nightly ;;
-            # Nothing is compiled at install any more: accepted, so
-            # commands that still pass it work.
+            --nightly)    channel=nightly ;;
+            --with-cef)   cef_mode=install ;;
+            --no-cef)     cef_mode=skip ;;
+            --yes | -y)   auto_yes=1 ;;
             --no-compile) ;;
-            --uninstall) uninstall; return ;;
-            *) die "unknown argument: $1" ;;
+            --uninstall)  do_uninstall=1 ;;
+            --help | -h)  usage; return 0 ;;
+            *)            init_style; die "unknown argument: $1" ;;
         esac
         shift
     done
+    init_style
+    if [ "$do_uninstall" -eq 1 ]; then
+        uninstall
+        return 0
+    fi
+    if [ -n "${ROMACS_TTY:-}" ] && [ -r "$ROMACS_TTY" ]; then
+        exec 9<"$ROMACS_TTY"
+    fi
     check_platform
+    detect_distro
     check_launcher
+    print_banner
+    print_summary
     install_libraries
     work=$(mktemp -d)
-    trap 'rm -rf -- "$work" "$staging"' EXIT
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM HUP
     fetch_release "$channel" "$work"
     place_release "$work/$name.tar.gz"
     migrate_agents
+    setup_cef "$work" "$cef_mode"
     report_session
-    say "Romacs is installed. Run: romacs (its first start prepares it, as its window shows)"
+    print_cheatsheet
 }
 
 main "$@"

@@ -65,8 +65,13 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
         counters,
         work,
         parity_abandoned,
+        horizon,
+        hit_horizon,
         ..
     } = scratch;
+    let horizon = *horizon;
+    *hit_horizon = false;
+    let mut touched_horizon = false;
 
     // Failure (choice-point) stack — GNU's delta protocol: frames record
     // only resume positions; register/counter deltas accumulate in `undo`
@@ -160,17 +165,11 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
     // passed in explicitly as a `lifetime` metavariable.
     macro_rules! try_fail {
         ($label:lifetime) => {
-            // Catastrophic-backtracking guard: past the constant backtrack
-            // budget, bail so the caller re-runs on the Pike VM.  Cheap —
-            // evaluated only at backtracks, not per op.
+            if horizon && d >= stop { touched_horizon = true; }
             backtrack_count += 1;
             *work += 1;
             if backtrack_count > backtrack_budget {
-                if enable_pike_fallback {
-                    set_pike_fallback();
-                } else {
-                    *parity_abandoned = true;
-                }
+                if enable_pike_fallback { set_pike_fallback(); } else { *parity_abandoned = true; }
                 return None;
             }
             if goto_fail(&mut pc, &mut d, frames, undo, regstart, regend, counters).is_none() {
@@ -180,34 +179,22 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
         };
     }
 
-    // GNU `PUSH_FAILURE_POINT` incl. `ENSURE_FAIL_STACK`: refuse to grow
-    // the stack past the `emacs_re_max_failures` budget; GNU returns -2
-    // and `search.c:matcher_overflow` signals "Stack overflow in regexp
-    // matcher".  We flag the thread-local and return no-match; the
-    // front-end promotes the flag to the same error.
     macro_rules! push_failure_point {
         ($origin:expr, $resume:expr, $input:expr) => {
             if frames.len() + undo.len() >= FAIL_STACK_ENTRY_LIMIT {
-                set_matcher_overflow();
+                if horizon && touched_horizon { *hit_horizon = true; } else { set_matcher_overflow(); }
                 return None;
             }
-            frames.push(FailFrame {
-                undo_mark: undo.len(),
-                origin: FailureOrigin($origin),
-                resume: FailureResume($resume),
-                input: $input,
-            });
+            frames.push(FailFrame { undo_mark: undo.len(), origin: FailureOrigin($origin), resume: FailureResume($resume), input: $input });
             #[cfg(test)]
             note_fail_stack_push(frames.len() + undo.len(), d);
         };
     }
 
-    // GNU `PUSH_FAILURE_REG` / `PUSH_NUMBER`: delta-save one register or
-    // counter onto the shared undo log (subject to the same stack budget).
     macro_rules! push_failure_undo {
         ($entry:expr) => {
             if frames.len() + undo.len() >= FAIL_STACK_ENTRY_LIMIT {
-                set_matcher_overflow();
+                if horizon && touched_horizon { *hit_horizon = true; } else { set_matcher_overflow(); }
                 return None;
             }
             undo.push($entry);
@@ -260,6 +247,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
         // inside the buffer, so the sealed loop drops this per-op check
         // (the terminal ops' arms carry the end-of-pattern logic).
         if !SEALED && pc >= bytecode.len() {
+            if horizon && d >= stop { touched_horizon = true; }
             if d > stop {
                 try_fail!('main_loop);
                 continue 'main_loop;
@@ -321,15 +309,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
             }
 
             RegexOp::Succeed => {
-                // GNU regex-emacs.c:4429-4431 jumps directly to
-                // `succeed_label`, bypassing the POSIX longest-match
-                // check. For non-POSIX patterns, romacs's compiler
-                // emits a trailing `Succeed` so the matcher exits as
-                // soon as the pattern completes (mirroring GNU's
-                // `if (!posix_backtracking) BUF_PUSH(succeed)` at
-                // regex-emacs.c:2685). In POSIX mode the trailing
-                // `Succeed` is NOT emitted, so the matcher instead
-                // falls through to the end-of-bytecode check above.
+                if horizon && d >= stop { touched_horizon = true; }
                 if d > stop {
                     try_fail!('main_loop);
                     continue 'main_loop;
@@ -338,8 +318,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
             }
 
             RegexOp::PosixEnd => {
-                // The reified "fell off the end" path (see the opcode doc):
-                // identical to the !SEALED end-of-bytecode block above.
+                if horizon && d >= stop { touched_horizon = true; }
                 if d > stop {
                     try_fail!('main_loop);
                     continue 'main_loop;
@@ -521,7 +500,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                                     lit_off += pat_advance;
                                     dd += text_advance;
                                 }
-                                None => break 'fused_exactn,
+                                None => { if horizon && dd >= stop { touched_horizon = true; } break 'fused_exactn; }
                             }
                         }
                         d = dd;
@@ -562,7 +541,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                                     lit_off += pat_advance;
                                     dd += text_advance;
                                 }
-                                None => break 'ks_exactn,
+                                None => { if horizon && dd >= stop { touched_horizon = true; } break 'ks_exactn; }
                             }
                         }
                         d = dd;
@@ -609,7 +588,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                                     lit_off += pat_advance;
                                     dd += text_advance;
                                 }
-                                None => break 'star_exactn,
+                                None => { if horizon && dd >= stop { touched_horizon = true; } break 'star_exactn; }
                             }
                         }
                         d = dd;
@@ -872,6 +851,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
 
                 let ref_len = end - start;
                 if d + ref_len > stop {
+                    if horizon { touched_horizon = true; }
                     try_fail!('main_loop);
                     continue;
                 }
@@ -1159,49 +1139,40 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
         }
     }
 
-    // GNU regex-emacs.c:5278-5279: when the matcher breaks out of
-    // the main loop due to total backtracking exhaustion, if a best
-    // match was previously saved for POSIX longest-match, restore it
-    // and fall through to the success path; otherwise there is no
-    // match at all.
     if total_failure {
         if best_regs_set {
             d = best_match_end;
-            // A pattern without groups keeps zero-length register vectors
-            // (`num_regs` is 1): the old index loop never touched them.
             if num_regs > 1 {
                 regstart[1..num_regs].copy_from_slice(&best_regstart[1..num_regs]);
                 regend[1..num_regs].copy_from_slice(&best_regend[1..num_regs]);
             }
         } else {
+            if horizon && touched_horizon { *hit_horizon = true; }
             return None;
         }
     }
+    if horizon && (touched_horizon || d >= stop) {
+        *hit_horizon = true;
+        return None;
+    }
+    write_match_registers(regs, num_regs, pos, d, regstart, regend);
+    Some(d)
+}
 
-    // If we got here, we matched!
-    // Fill in registers
+fn write_match_registers(
+    regs: &mut MatchRegisters,
+    num_regs: usize,
+    pos: usize,
+    end: usize,
+    regstart: &[Option<usize>],
+    regend: &[Option<usize>],
+) {
     regs.start.clear();
     regs.end.clear();
     regs.start.push(pos as i64);
-    regs.end.push(d as i64);
+    regs.end.push(end as i64);
     for i in 1..num_regs {
-        regs.start.push(
-            regstart
-                .get(i)
-                .copied()
-                .flatten()
-                .map(|v| v as i64)
-                .unwrap_or(-1),
-        );
-        regs.end.push(
-            regend
-                .get(i)
-                .copied()
-                .flatten()
-                .map(|v| v as i64)
-                .unwrap_or(-1),
-        );
+        regs.start.push(regstart.get(i).copied().flatten().map_or(-1, |v| v as i64));
+        regs.end.push(regend.get(i).copied().flatten().map_or(-1, |v| v as i64));
     }
-
-    Some(d)
 }

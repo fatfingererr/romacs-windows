@@ -43,6 +43,31 @@ fn update(page: u64, change: impl FnOnce(&mut PageState)) {
     }
 }
 
+/// Change PAGE's state with CHANGE unless its temporary `"about:blank"`
+/// bootstrap document is still active, and post a flush if that changed it.
+fn update_live(page: u64, change: impl FnOnce(&mut PageState)) {
+    let post = state::with(|helper| {
+        let Some(entry) = helper.pages.get_mut(&page) else { return false };
+        if entry.bootstrap_blank {
+            return false;
+        }
+        let before = entry.state.clone();
+        change(&mut entry.state);
+        entry.dirty |= entry.state != before;
+        let post = entry.dirty && !helper.flush_posted;
+        helper.flush_posted |= post;
+        post
+    });
+    if post == Some(true) {
+        cef::post_task(ThreadId::UI, Some(&mut Flush::new()));
+    }
+}
+
+fn is_bootstrap_blank(page: u64, url: &str) -> bool {
+    state::with(|helper| helper.pages.get(&page).is_some_and(|e| e.is_bootstrap_blank(url)))
+        == Some(true)
+}
+
 fn is_main(frame: Option<&mut Frame>) -> bool { frame.is_some_and(|frame| frame.is_main() != 0) }
 
 fn text(value: Option<&CefString>) -> String { value.map(ToString::to_string).unwrap_or_default() }
@@ -98,12 +123,12 @@ wrap_display_handler! {
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = text(title);
-            update(self.page, |state| state.title = title);
+            update_live(self.page, |state| state.title = title);
         }
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
             #[expect(clippy::cast_possible_truncation, reason = "a fraction from 0 to 1")]
             let progress = progress.clamp(0.0, 1.0) as f32;
-            update(self.page, |state| state.progress = progress);
+            update_live(self.page, |state| state.progress = progress);
         }
     }
 }
@@ -113,7 +138,7 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int,
                                    can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
-            update(self.page, |state| {
+            update_live(self.page, |state| {
                 state.loading = is_loading != 0;
                 state.can_go_back = can_go_back != 0;
                 state.can_go_forward = can_go_forward != 0;
@@ -122,6 +147,9 @@ wrap_load_handler! {
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
             let url = CefString::from(&frame.url()).to_string();
+            if is_bootstrap_blank(self.page, &url) {
+                return;
+            }
             let host = host_of_url(&url).unwrap_or_default();
             state::with(|helper| {
                 helper.load_started(self.page, &url);
@@ -210,9 +238,12 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             if is_main(frame) && let Some(request) = request {
                 let url = CefString::from(&request.url()).to_string();
+                if is_bootstrap_blank(self.page, &url) {
+                    return 0;
+                }
                 let host = host_of_url(&url).unwrap_or_default();
                 self.page_host.store(Arc::new(host.clone()));
-                adblock_cef::prepare_cosmetics(self.page, &host, &url);
+                adblock_cef::prepare_cosmetics(self.page, &host, &url, false);
             }
             0
         }
@@ -285,7 +316,17 @@ wrap_dev_tools_message_observer! {
         /// The page's agent is gone (its renderer died, say): no answer
         /// to a call in flight will come.
         fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
-            state::with(|helper| helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page)));
+            let should_post = state::with(|helper| {
+                helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page));
+                !helper.ending
+                    && helper
+                        .pages
+                        .get(&self.page)
+                        .is_some_and(|e| !e.closing && e.bootstrap_url.is_some())
+            });
+            if should_post == Some(true) {
+                crate::requests::post_launch_bootstrap(self.page);
+            }
         }
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
                                       success: ::std::os::raw::c_int, result: Option<&[u8]>) {

@@ -32,10 +32,22 @@
   :group 'applications
   :prefix "romacs-browser-")
 
-(defcustom romacs-browser-cef-path '("/usr/lib/cef" "/usr/lib64/cef" "/usr/local/lib/cef")
+(defcustom romacs-browser-cef-path
+  (list "/usr/lib/cef"
+        "/usr/lib64/cef"
+        "/usr/local/lib/cef"
+        (expand-file-name "romacs/cef"
+                          (let ((data (getenv "XDG_DATA_HOME")))
+                            ;; XDG: a relative value is invalid and ignored.
+                            (if (and data (string-prefix-p "/" data))
+                                data
+                              "~/.local/share"))))
   "Directories to look for a CEF runtime in, in order.
 Each holds `libcef.so' beside `icudtl.dat', or CEF's own `Release/' and
-`Resources/' directories.  The first whose helper starts is used."
+`Resources/' directories.  Includes `$XDG_DATA_HOME/romacs/cef' (falling
+back to `~/.local/share/romacs/cef' when unset or relative) for
+user-local installs.  The first
+whose helper starts is used."
   :type '(repeat directory))
 
 (defcustom romacs-browser-profile-directory (locate-user-emacs-file "browser/")

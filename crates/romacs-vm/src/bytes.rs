@@ -1,6 +1,6 @@
 //! Binary edge storage is not text and never validates or decodes UTF-8.
 use crate::{Result, Value, coordinates::ByteOffset, text::StoreBuf};
-use romacs_store::{Piece, Slice};
+use romacs_store::Piece;
 use std::{borrow::Cow, ops::Range};
 /// Non-Lisp buffer identity and modification state; contains no moving Values.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
@@ -64,8 +64,6 @@ impl std::ops::DerefMut for BufferState {
 pub(crate) struct ByteBuffer {
     pub(crate) state: BufferState,
     store: StoreBuf,
-    #[snapshot(fresh)]
-    search: crate::text::SearchView,
     pub syntax_table: Value,
     /// The buffer's category table; nil means the standard one (category.c).
     pub category_table: Value,
@@ -122,27 +120,6 @@ impl Mirror {
     }
 }
 /// Borrow the raw bytes of a unibyte slice.
-fn slice_octets(slice: Slice<'_>) -> &[u8] {
-    match slice {
-        Slice::Utf8(s) => s.as_bytes(),
-        Slice::Raw(b) | Slice::Verbatim(b) => b,
-    }
-}
-
-/// Borrow R directly if one chunk of unibyte TEXT covers it.
-fn single_unibyte_slice(text: &romacs_store::Text, r: Range<usize>) -> Option<&[u8]> {
-    if r.is_empty() {
-        return Some(&[]);
-    }
-    let (slice, start) = text.cursor().slice_at(r.start)?;
-    let bytes = slice_octets(slice);
-    if r.end <= start + bytes.len() {
-        Some(&bytes[r.start - start..r.end - start])
-    } else {
-        None
-    }
-}
-
 impl ByteBuffer {
     /// Underlying store text.
     pub(crate) fn store_text(&self) -> &romacs_store::Text {
@@ -171,8 +148,8 @@ impl ByteBuffer {
     }
     /// The byte at offset AT, or None at/past EOF.
     pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
-        let (slice, start) = self.store.text().cursor().slice_at(at)?;
-        slice_octets(slice).get(at - start).copied()
+        let (bytes, start) = self.store.text().cursor().internal_bytes_at(at)?;
+        bytes.get(at - start).copied()
     }
     /// Checked byte slice R.
     pub(crate) fn slice_bytes(&self, r: Range<usize>) -> Result<Cow<'_, [u8]>> {
@@ -193,36 +170,6 @@ impl ByteBuffer {
     /// and its start offset.
     pub(crate) fn chunk_before(&self, end: usize) -> (&[u8], usize) {
         crate::text::store_chunk_before(self.store.text(), end)
-    }
-    /// A search window covering NEED within BOUNDS without mutating `&self`.
-    pub(crate) fn clean_search_window(&self, need: Range<usize>, bounds: Range<usize>) -> Option<Range<usize>> {
-        if bounds.is_empty() {
-            return Some(bounds);
-        }
-        if let Some(window) = self.search.clean_window(need, bounds.clone()) {
-            return Some(window);
-        }
-        if self.search.0.is_none() && single_unibyte_slice(self.store.text(), bounds.clone()).is_some() {
-            return Some(bounds);
-        }
-        None
-    }
-    /// A contiguous search window covering NEED within BOUNDS, building the
-    /// lazy search view only when needed.
-    pub(crate) fn search_window(&mut self, need: Range<usize>, bounds: Range<usize>) -> Range<usize> {
-        let view = match &mut self.search.0 {
-            Some(view) => view,
-            empty => empty.insert(crate::text::GapText::from_store(self.store.text())),
-        };
-        view.window(need, bounds)
-    }
-    /// Borrow the contiguous bytes of WINDOW returned by `search_window` or
-    /// `clean_search_window`.
-    pub(crate) fn search_bytes(&self, window: Range<usize>) -> &[u8] {
-        match &self.search.0 {
-            Some(view) => view.slice(window),
-            None => single_unibyte_slice(self.store.text(), window).unwrap_or(&[]),
-        }
     }
     /// Apply a delete+insert edit to the underlying store.
     fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
@@ -308,7 +255,6 @@ impl ByteBuffer {
         }
         let one = [byte];
         crate::text::apply_store_overwrite(&mut self.store, at..at + 1, Piece::octets(&one))?;
-        self.search.overwrite(at..at + 1, || Cow::Borrowed(&one));
         self.edited(at..at + 1, 1);
         let Some(mirror) = &mut self.mirror else { return Ok(()) };
         let range = mirror.range(&(ByteOffset(at)..ByteOffset(at + 1)))?;
@@ -327,7 +273,6 @@ impl ByteBuffer {
         }
         if self.mirror.is_none() {
             crate::text::apply_store_overwrite(&mut self.store, r.start.0..r.end.0, Piece::octets(replacement))?;
-            self.search.overwrite(r.start.0..r.end.0, || Cow::Borrowed(replacement));
             self.edited(r.start.0..r.end.0, replacement.len());
             return Ok(());
         }
@@ -354,7 +299,6 @@ impl ByteBuffer {
         for id in pinned_right {
             crate::text::apply_store_marker(&mut self.store, id, Some((0, romacs_store::Bias::Right)))?;
         }
-        self.search.0 = None;
         self.edited(0..0, len);
         self.point = ByteOffset(0);
         self.restriction = ByteOffset(0)..ByteOffset(len);
@@ -392,7 +336,6 @@ impl ByteBuffer {
         ByteBuffer {
             state,
             store: StoreBuf::new(&Piece::octets(bytes), false),
-            search: Default::default(),
             syntax_table: Value::NIL,
             category_table: Value::NIL,
             case_tables: [Value::NIL; 4],
@@ -471,8 +414,6 @@ impl ByteBuffer {
         self.point = shift(self.point);
         let old = self.restriction.clone();
         self.restriction = (if old.start <= r.start { old.start } else { shift(old.start) })..shift(old.end);
-        let store = &self.store;
-        self.search.replace(r.start.0..r.end.0, || store.text().bytes(r.start.0..r.start.0 + inserted_len));
         self.edited(r.start.0..r.end.0, inserted_len);
         let mut emptied = Vec::new();
         if self.mirror.is_some() {
@@ -526,7 +467,6 @@ impl ByteBuffer {
         self.state.storage_bytes(capacity)
             + self.per_buffer.locals_storage_bytes(capacity)
             + self.len_bytes()
-            + self.search.storage_bytes(capacity)
             + self.store.props().count() * 64
     }
 }

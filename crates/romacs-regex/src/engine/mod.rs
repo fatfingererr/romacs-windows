@@ -101,3 +101,7 @@ mod linear_tests;
 #[cfg(test)]
 #[path = "tests/required_literals_test.rs"]
 mod required_literals_tests;
+
+#[cfg(test)]
+#[path = "tests/horizon_test.rs"]
+mod horizon_tests;

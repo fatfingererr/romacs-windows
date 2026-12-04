@@ -1007,6 +1007,41 @@ impl<'a> Cursor<'a> {
         self.ensure_chunk(b).map(|(c, start)| (c.as_slice(), start))
     }
 
+    /// Borrow the GNU internal bytes of the chunk holding byte B with its start
+    /// offset, without UTF-8 re-validation. Returns `None` at EOF or on an
+    /// expanded multibyte raw chunk.
+    #[inline]
+    pub fn internal_bytes_at(&mut self, b: usize) -> Option<(&'a [u8], usize)> {
+        let (c, start) = self.ensure_chunk(b)?;
+        Some((c.internal_bytes()?, start))
+    }
+
+    /// Stream GNU internal byte slices of `range` in one in-order walk without
+    /// UTF-8 re-validation. Returns `Ok(true)` when finished, `Ok(false)` if
+    /// `f` stops early, or `Err(pos)` at the first expanded multibyte raw chunk.
+    pub fn visit_internal_bytes(&mut self, range: Range<usize>, mut f: impl FnMut(&'a [u8]) -> bool) -> Result<bool, usize> {
+        let end = range.end.min(self.text.len_bytes());
+        let mut at = range.start.min(end);
+        if at >= end { return Ok(true); }
+        if let Some((c, s)) = self.cached && at >= s && at < s + c.gnu_len() {
+            let raw = c.internal_bytes().ok_or(at)?;
+            let hi = (s + raw.len()).min(end);
+            if !f(&raw[at - s..hi - s]) { return Ok(false); }
+            at = hi;
+            if at >= end { return Ok(true); }
+        }
+        for (c, s) in self.text.tree.iter_from(at) {
+            if s >= end { break; }
+            self.cached = Some((c, s));
+            let raw = c.internal_bytes().ok_or(at)?;
+            let (lo, hi) = (at.saturating_sub(s), raw.len().min(end - s));
+            if lo < hi && !f(&raw[lo..hi]) { return Ok(false); }
+            at = s + hi;
+            if at >= end { break; }
+        }
+        Ok(true)
+    }
+
     /// Forward iterator of `(Slice, byte_offset)` over `range`, skipping `check_range`.
     #[inline]
     pub fn chunks_in(&mut self, range: Range<usize>) -> ChunksFrom<'_, 'a> {

@@ -288,5 +288,33 @@ browser buffers."
             (should (equal (romacs-browser-paths-tests--browsers) before))))
       (delete-directory dir t))))
 
+(ert-deftest romacs-browser-paths-default-cef-path-includes-user-local ()
+  "`romacs-browser-cef-path''s default includes system CEF directories and
+the user-local `$XDG_DATA_HOME/romacs/cef' (falling back to
+`~/.local/share/romacs/cef' when it is unset, empty or relative), and `romacs-browser-cef-runtime' discovers
+a split runtime placed there."
+  (require 'romacs-browser)
+  (let* ((expr (car (get 'romacs-browser-cef-path 'standard-value)))
+         (dir (make-temp-file "romacs-xdg-data" t))
+         (user-cef (expand-file-name "romacs/cef" dir)))
+    (unwind-protect
+        (progn
+          (let* ((process-environment (cons (concat "XDG_DATA_HOME=" dir) process-environment))
+                 (paths (eval expr t)))
+            (should (equal paths (list "/usr/lib/cef" "/usr/lib64/cef" "/usr/local/lib/cef" user-cef))))
+          (dolist (value '("" "relative/data" "~/data"))
+            (let* ((process-environment (cons (concat "XDG_DATA_HOME=" value)
+                                              process-environment))
+                   (paths (eval expr t)))
+              (should (equal paths (list "/usr/lib/cef" "/usr/lib64/cef" "/usr/local/lib/cef"
+                                         (expand-file-name "romacs/cef" "~/.local/share"))))))
+          (make-directory (expand-file-name "Release" user-cef) t)
+          (make-directory (expand-file-name "Resources" user-cef) t)
+          (write-region "" nil (expand-file-name "Release/libcef.so" user-cef) nil 'silent)
+          (write-region "" nil (expand-file-name "Resources/icudtl.dat" user-cef) nil 'silent)
+          (let ((romacs-browser-cef-path (list (expand-file-name "missing" dir) user-cef)))
+            (should (equal (romacs-browser-cef-runtime) (expand-file-name "Release" user-cef)))))
+      (delete-directory dir t))))
+
 (provide 'romacs-browser-paths-tests)
 ;;; romacs-browser-paths-tests.el ends here

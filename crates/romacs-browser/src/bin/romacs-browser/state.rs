@@ -59,6 +59,23 @@ pub struct Page {
     pub blocked_count: Arc<AtomicU64>,
     /// Per-page cosmetic & scriptlet registration state.
     pub cosmetics: PageCosmetics,
+    /// True while the two-step blank bootstrap is active before the
+    /// real target URL begins loading.
+    pub bootstrap_blank: bool,
+    /// Target URL waiting for bootstrap document-start scripts to be acked.
+    pub bootstrap_url: Option<String>,
+    /// Number of bootstrap CDP script registrations awaiting their reply.
+    pub bootstrap_pending: u32,
+    /// True once `Close` or `Shutdown` asked CEF to close this page.
+    pub closing: bool,
+}
+
+impl Page {
+    /// Whether `url` is the temporary blank bootstrap document.
+    #[must_use]
+    pub fn is_bootstrap_blank(&self, url: &str) -> bool {
+        self.bootstrap_blank && (url.is_empty() || url == "about:blank")
+    }
 }
 
 pub struct Helper {
@@ -91,7 +108,7 @@ pub fn install(control: Sender, frames: Option<Frames>) {
         pages: HashMap::new(),
         calls: HashMap::new(),
         internal_calls: HashMap::new(),
-        blocker: Arc::new(Blocker::new()),
+        blocker: Arc::new(Blocker::with_on_publish(Arc::new(crate::adblock_cef::post_reprepare_all))),
         next_call: 0,
         flush_posted: false,
         ending: false,
@@ -158,7 +175,10 @@ impl Helper {
     /// start (CEF's `chrome-error:` URL) is no request's.
     pub fn load_started(&mut self, page: u64, url: &str) {
         let Some(entry) = self.pages.get_mut(&page) else { return };
-        if url.starts_with("chrome-error:") { return }
+        if entry.is_bootstrap_blank(url) || url.starts_with("chrome-error:") { return }
+        entry.bootstrap_blank = false;
+        entry.bootstrap_url = None;
+        entry.bootstrap_pending = 0;
         if !entry.requested.is_empty() {
             entry.started = entry.requested.remove(0).0;
         }
@@ -174,7 +194,8 @@ impl Helper {
     /// after it shows) takes no request, nor does `chrome-error:`.
     pub fn load_failed(&mut self, page: u64, url: &str, code: i64, aborted: bool) {
         let Some(entry) = self.pages.get_mut(&page) else { return };
-        if url.starts_with("chrome-error:") { return }
+        if entry.is_bootstrap_blank(url) || url.starts_with("chrome-error:") { return }
+        entry.bootstrap_blank = false;
         let by_url = entry.requested.iter().position(|(_, asked)| asked.as_deref() == Some(url));
         let replaced = entry.requested.len() > 1;
         let Some(at) = by_url.or_else(|| (!entry.requested.is_empty() && (!aborted || replaced)).then_some(0)) else { return };
@@ -199,6 +220,7 @@ impl Helper {
     /// event says so, as CEF's own word comes after it.
     pub fn load_finished(&mut self, page: u64, url: &str, status: i64) {
         let Some(entry) = self.pages.get_mut(&page) else { return };
+        if entry.is_bootstrap_blank(url) { return }
         let error_end = status == 0 && entry.error_end.as_deref() == Some(url);
         let failed = entry.failed.as_ref().filter(|(_, failed)| failed == url || url.starts_with("chrome-error:")).map(|&(load, _)| load);
         if error_end || failed.is_some() { entry.error_end = None; }
@@ -224,6 +246,7 @@ impl Helper {
     /// request ends here.
     pub fn address_changed(&mut self, page: u64, url: &str) {
         let Some(entry) = self.pages.get_mut(&page) else { return };
+        if entry.is_bootstrap_blank(url) { return }
         let document = |url: &str| url.split_once('#').map_or(url, |(document, _)| document).to_owned();
         let within = url.contains('#') && document(url) == document(&entry.state.url);
         entry.dirty |= entry.state.url != url;
@@ -239,11 +262,84 @@ impl Helper {
         self.event(page, PageEvent::LoadFinished, 0);
     }
 
+    /// Mark PAGE as closing and cancel any pending bootstrap navigation so
+    /// teardown callbacks never navigate a closing browser.
+    pub fn begin_close(&mut self, page: u64) {
+        if let Some(entry) = self.pages.get_mut(&page) {
+            entry.closing = true;
+            entry.bootstrap_url = None;
+            entry.bootstrap_pending = 0;
+        }
+    }
+
+    /// Record a session `Navigate` request; returns `true` when the page is
+    /// still awaiting bootstrap CDP acks so the new URL supersedes the
+    /// unstarted initial URL and will be launched once bootstrap finishes.
+    pub fn navigate_requested(&mut self, page: u64, load: u32, url: &str) -> bool {
+        let Some(entry) = self.pages.get_mut(&page) else { return false };
+        if entry.bootstrap_url.is_some() {
+            if entry.latest != load {
+                entry.requested.clear();
+                entry.latest = load;
+                entry.failed = None;
+                entry.requested.push((load, Some(url.to_owned())));
+            }
+            entry.bootstrap_url = Some(url.to_owned());
+            entry.dirty |= entry.state.url != url;
+            url.clone_into(&mut entry.state.url);
+            return true;
+        }
+        self.load_requested(page, load, Some(url));
+        false
+    }
+
+    /// Record a session `Go` request; returns `true` when handled against a
+    /// pending bootstrap (so CEF must not act on the temporary blank page).
+    pub fn go_requested(&mut self, page: u64, go: romacs_browser_proto::Go, load: u32) -> bool {
+        let Some(entry) = self.pages.get_mut(&page) else { return false };
+        if entry.bootstrap_url.is_none() {
+            self.load_requested(page, load, None);
+            return false;
+        }
+        match go {
+            romacs_browser_proto::Go::Reload => {
+                if entry.latest != load {
+                    entry.requested.clear();
+                    entry.latest = load;
+                    entry.failed = None;
+                    entry.requested.push((load, entry.bootstrap_url.clone()));
+                }
+                true
+            }
+            romacs_browser_proto::Go::Stop => {
+                let stopped = entry.requested.last().map_or(entry.latest, |&(serial, _)| serial);
+                entry.bootstrap_url = None;
+                entry.bootstrap_pending = 0;
+                entry.requested.clear();
+                entry.dirty |= std::mem::replace(&mut entry.state.loading, false);
+                self.event_of(
+                    page,
+                    PageEvent::LoadFailed,
+                    i64::from(cef::sys::cef_errorcode_t::ERR_ABORTED as i32),
+                    stopped,
+                );
+                true
+            }
+            romacs_browser_proto::Go::Back | romacs_browser_proto::Go::Forward => {
+                self.load_requested(page, load, None);
+                false
+            }
+        }
+    }
+
     /// The session asked PAGE for a load with serial LOAD, of URL when it
     /// named one; the last failure is behind it. A request that keeps the
     /// serial (a stop) starts none.
     pub fn load_requested(&mut self, page: u64, load: u32, url: Option<&str>) {
         let Some(entry) = self.pages.get_mut(&page).filter(|entry| entry.latest != load) else { return };
+        if url == Some("about:blank") {
+            entry.bootstrap_blank = false;
+        }
         entry.latest = load;
         entry.failed = None;
         entry.requested.push((load, url.map(str::to_owned)));

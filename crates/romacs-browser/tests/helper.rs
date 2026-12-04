@@ -12,17 +12,18 @@
 mod formats;
 
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use romacs_browser_proto::stage::{self, Runtime};
-use romacs_browser_proto::{FRAME_CLASS, PageEvent, PageState, Push, Request, Viewport, exit, frame};
+use romacs_browser_proto::{FRAME_CLASS, Go, PageEvent, PageState, Push, Request, Viewport, exit, frame};
 use romacs_infra::display::DisplaySession;
 use romacs_record::{Decoder, Hello};
 
@@ -596,5 +597,160 @@ fn the_web_store_cannot_prompt_an_install() {
     session.send(&Request::Shutdown);
     let (code, stderr) = wait(&mut child);
     println!("exit {code:?}: {stderr}");
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+#[test]
+fn text_commits_into_password_and_text_inputs() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("text-commit");
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (mut child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+
+    let html = "<!doctype html><title>Inputs</title>\
+                <input id=pw type=password><input id=txt type=text>\
+                <textarea id=ta></textarea><div id=ce contenteditable=true></div>";
+    let path = dir.join("inputs.html");
+    std::fs::write(&path, html).expect("fixture");
+    let url = format!("file://{}", path.display());
+    session.send(&Request::Open { page: 1, url, viewport: viewport(), hidden: false, load: 1 });
+    session.until("inputs loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+
+    let mut req = 10u64;
+    let mut expect_text = |session: &mut Session, setup: &str, blur_host: bool, text: &str, read: &str| {
+        req += 1;
+        assert_eq!(session.evaluate(req, setup), Some(serde_json::json!(true)), "{setup}");
+        if blur_host {
+            session.send(&Request::Focus { page: 1, focused: false });
+            req += 1;
+            let _ = session.evaluate(req, "true");
+        }
+        session.send(&Request::Text { page: 1, text: text.into() });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            req += 1;
+            let got = session.evaluate(req, read);
+            if got == Some(serde_json::json!(text)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{read}: expected {text:?}, got {got:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    expect_text(&mut session, "pw.focus(); true", true, "s3cr3t!λ", "pw.value");
+    expect_text(&mut session, "txt.focus(); true", false, "hello ünï", "txt.value");
+    expect_text(&mut session, "ta.focus(); true", true, "line1\nline2", "ta.value");
+    expect_text(&mut session, "ce.focus(); true", false, "rich text", "ce.textContent");
+
+    session.send(&Request::Close { page: 1 });
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// A minimal single-response loopback HTTP server counting GET hits until `stop` is set.
+fn http_server(body: &'static str) -> (String, Arc<AtomicUsize>, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (hits_bg, stop_bg) = (Arc::clone(&hits), Arc::clone(&stop));
+    std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let _ = stream.read(&mut buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (format!("http://127.0.0.1:{port}/"), hits, stop)
+}
+
+#[test]
+fn close_during_bootstrap_keeps_helper_alive() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("bootstrap-close");
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (url, _hits, stop) = http_server("<!doctype html><title>Fast</title><p>ok</p>");
+    let (mut child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+
+    for page in 1..=5u64 {
+        session.send(&Request::Open { page, url: url.clone(), viewport: viewport(), hidden: false, load: 1 });
+        session.send(&Request::Close { page });
+        session.until("Closed", |push| matches!(push, Push::Closed { page: p } if *p == page));
+    }
+    session.send(&Request::Open { page: 1, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
+    session.until("blank loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    assert_eq!(session.evaluate(10, "1+1"), Some(serde_json::json!(2)));
+    session.send(&Request::Close { page: 1 });
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    stop.store(true, Ordering::Release);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+#[test]
+fn reload_stop_and_history_during_bootstrap() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("bootstrap-go-history");
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (url, hits, stop) = http_server("<!doctype html><title>Boot</title><p>ok</p>");
+    let (mut child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+
+    // B2: Open(load=1) -> immediate Go(Reload, load=2) must settle serial 2.
+    session.send(&Request::Open { page: 1, url: url.clone(), viewport: viewport(), hidden: false, load: 1 });
+    session.send(&Request::Go { page: 1, go: Go::Reload, load: 2 });
+    session.until("reload settled", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 2, .. }));
+
+    // B3: Fresh HTTP open has exactly 1 navigation history entry (no about:blank) and can_go_back == false.
+    session.send(&Request::Call { page: 1, request: 20, method: "Page.getNavigationHistory".into(), params: "{}".into() });
+    let Push::Reply { ok, result, .. } = session.until("history", |push| matches!(push, Push::Reply { request: 20, .. })) else { unreachable!() };
+    assert!(ok, "{result}");
+    let hist: serde_json::Value = serde_json::from_str(&result).expect("history json");
+    assert_eq!(hist["currentIndex"], 0, "{hist}");
+    assert_eq!(hist["entries"].as_array().map(Vec::len), Some(1), "{hist}");
+    assert_eq!(hist["entries"][0]["url"], url, "{hist}");
+    session.send(&Request::Close { page: 1 });
+    session.until("Closed 1", |push| matches!(push, Push::Closed { page: 1 }));
+
+    // B2: Open(load=1) -> immediate Go(Stop) settles and never contacts the HTTP server.
+    hits.store(0, Ordering::SeqCst);
+    session.send(&Request::Open { page: 2, url: url.clone(), viewport: viewport(), hidden: false, load: 1 });
+    session.send(&Request::Go { page: 2, go: Go::Stop, load: 1 });
+    session.until("stop settled", |push| matches!(push, Push::Event { page: 2, event: PageEvent::LoadFailed, load: 1, .. }));
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "stopped bootstrap must not hit the HTTP server");
+    session.send(&Request::Close { page: 2 });
+    session.until("Closed 2", |push| matches!(push, Push::Closed { page: 2 }));
+
+    // Direct about:blank open still settles serial 1 cleanly.
+    session.send(&Request::Open { page: 3, url: "about:blank".into(), viewport: viewport(), hidden: false, load: 1 });
+    session.until("blank settled", |push| matches!(push, Push::Event { page: 3, event: PageEvent::LoadFinished, load: 1, .. }));
+    session.send(&Request::Close { page: 3 });
+    session.until("Closed 3", |push| matches!(push, Push::Closed { page: 3 }));
+
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    stop.store(true, Ordering::Release);
     assert_eq!(code, Some(0), "{stderr}");
 }
