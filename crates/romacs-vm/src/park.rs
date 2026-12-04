@@ -38,6 +38,9 @@ impl Vm {
     /// Its uncaught signal; or no turn ID waits, or it waits on no poll.
     pub fn resume_turn(&mut self, id: TurnId, woke: Woke) -> Result<Step> {
         self.between_turns(id)?;
+        if let Woke::Claimed(_) = woke {
+            return Err("a turn parks on a poll only, until buffers are claimed".into());
+        }
         let turn = self.owner_turns.waiting.remove(&id).ok_or("no turn waits with that id")?;
         self.put_turn(turn);
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
@@ -47,7 +50,7 @@ impl Vm {
                 self.set_var(self.known_captured(Known::QuitFlag), Value::TRUE);
                 vec![0; parked.wait.fds.len()]
             }
-            Woke::Claimed(_) => unreachable!("a turn parks on a poll only, until claims"),
+            Woke::Claimed(_) => unreachable!("refused above"),
         };
         // REENTRY(resume_parked, clean): the parked engine's Values are its turn's registers and suspended record
         let outcome = self.parkable(|vm| threaded::resume_parked(vm, parked, Ok(events)));
@@ -77,6 +80,10 @@ impl Vm {
     /// A run's end: turn ID ended, or its engine parked and the turn goes
     /// out of the Vm to wait, a fresh turn's state in its place.
     fn settle_turn(&mut self, id: TurnId, outcome: Result<Value>) -> Result<Step> {
+        debug_assert!(self.mutator.entries == 0 && self.mutator.running_engines == 0 && self.mutator.eval_depth == 0,
+            "a turn settles with no engine running");
+        debug_assert_eq!(self.mutator_rest.suspended.len(), usize::from(self.mutator_rest.parked_engine.is_some()),
+            "only a parked engine stays suspended");
         let Some(parked) = &self.mutator_rest.parked_engine else {
             // REENTRY(finish_request, collector): the turn ended and its value is not kept
             return self.finish_request(outcome).map(|_| Step::Done);

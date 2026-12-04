@@ -4374,11 +4374,29 @@ fn park_or_block(e: Eng<'_, '_>) -> Value {
     orchestrate(e, (), block_parked, continue_at)
 }
 /// The wait a parked step blocks on in place, its continuation (`K_CODE[1]`)
-/// then run on what woke it.
+/// then run on what woke it. As around a reading primitive's body
+/// (`read_body`): the wait may run nested turns, which see this engine's
+/// depth, may define functions, and may leave an escape for it.
 #[inline(never)]
 fn block_parked<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Continue<'static> {
+    let saved_depth = m.leaf((), |e, ()| {
+        e.vm.mutator.propagated_escape = None;
+        e.vm.mutator.propagated_escape_hooked = false;
+        e.vm.mutator.propagated_eval_depth = None;
+        e.swap_eval_depth()
+    });
     let woke = lend::block_engine(&mut m, gc.by_ref());
-    m.leaf(woke, |e, woke| {
+    m.leaf((woke, saved_depth), |e, (woke, saved_depth)| {
+        if e.vm.attention != 0 { attend(e); }
+        e.vm.mutator.eval_depth = saved_depth;
+        e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+        e.code.resize_with(e.vm.functions.len(), Code::none);
+        if let Some(escape) = e.vm.mutator.propagated_escape.take() {
+            e.escape = Some(escape);
+            e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
+            e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
+            return Continue::Stop;
+        }
         let value = crate::park::woke_value(e.vm, woke);
         e.set_reg(K_RES, value);
         step_at(e, Pc::k_code(1))

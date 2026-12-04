@@ -61,8 +61,41 @@ fn turns_park_at_their_waits_and_resume_in_any_order() {
         finish(&mut vm, b, parked_b);
         finish(&mut vm, a, parked_a);
         assert_eq!(text(&mut vm, "(list t-a t-b s1-special)"), "((a (kept)) b outer)", "{moving} {verify} {stress}");
-        assert!(vm.resume_turn(a, Woke::Polled(Vec::new())).is_err(), "an ended turn waits no more");
+        let ended = vm.resume_turn(a, Woke::Polled(Vec::new())).unwrap_err();
+        assert!(ended.to_string().contains("no turn waits"), "{ended}");
     }
+}
+
+#[test]
+fn a_turn_woken_early_parks_again_from_its_continuation() {
+    let mut vm = bootstrap(true, true, 0);
+    let id = TurnId(5);
+    let mut step = vm.run_turn(id, "(setq t-e (progn (sleep-for 2) 'slept))").unwrap();
+    // Woken with nothing ready long before its deadline: the wait's next
+    // round parks again from the continuation's own activation.
+    for _ in 0..3 {
+        text(&mut vm, "(garbage-collect)");
+        let Step::Waiting(Wait::Poll { fds, .. }) = &step else { panic!("{step:?}") };
+        step = vm.resume_turn(id, Woke::Polled(vec![0; fds.len()])).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+    }
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "t-e"), "slept");
+}
+
+#[test]
+fn a_turn_parks_through_the_calls_commands_wait_under() {
+    let mut vm = bootstrap(true, true, 3);
+    text(&mut vm, "(progn (defvar t-hook nil) (add-hook 't-hook (lambda () (sleep-for 0.01))))");
+    let id = TurnId(6);
+    let step = vm.run_turn(id, r#"(setq t-w (with-timeout (5 'timed-out)
+                                  (run-hooks 't-hook)
+                                  (mapc (lambda (s) (apply #'sleep-for (list s))) '(0.01 0.01))
+                                  (funcall (lambda () (accept-process-output nil 0.01)))
+                                  'done))"#).unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "t-w"), "done");
 }
 
 #[test]
@@ -90,6 +123,7 @@ fn an_error_after_a_resume_ends_the_turn_with_it() {
         }
     };
     assert!(error.to_string().contains("After the wait"), "{error}");
+    assert!(vm.resume_turn(id, Woke::Claimed(romacs_core::BufferId(1))).is_err(), "no claims yet");
     assert_eq!(text(&mut vm, "s1-special"), "outer");
     assert!(matches!(vm.run_turn(id, "(sleep-for 0.01)").unwrap(), Step::Waiting(_)), "its id is free again");
 }

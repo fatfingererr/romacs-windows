@@ -174,6 +174,20 @@ fn an_independent_pumping_wait_finishes_above_an_outer_wait() {
 }
 
 #[test]
+fn functions_defined_by_a_nested_turn_run_in_the_waiting_one() {
+    let mut vm = pumping_waits();
+    text(&mut vm, r#"(global-set-key [f8] (lambda () (interactive)
+      (defun s1-nested-new () 'nested)
+      (push (s1-nested-new) s1-events)))"#);
+    queue(&mut vm, &["f8"]);
+    let got = vm.run_owner_form("turn-A", r#"(progn (accept-process-output s1-pa 1)
+                                               (defun s1-outer-new () 'outer)
+                                               (list (s1-nested-new) (s1-outer-new) s1-events))"#).unwrap();
+    assert_eq!(got, "(nested outer (nested))");
+    assert_eq!(vm.owner_turn_counts().0, 1, "the key ran in the wait");
+}
+
+#[test]
 fn the_inner_pump_credits_output_to_the_restored_wait() {
     let mut vm = pumping_waits();
     text(&mut vm, r#"(global-set-key [f8] (lambda () (interactive)
