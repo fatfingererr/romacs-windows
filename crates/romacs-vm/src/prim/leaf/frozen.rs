@@ -20,9 +20,9 @@ impl Leaf<'_> {
         self.vm.seed_build(roots, table, limit).map_err(Fault::Error)
     }
     pub(crate) fn request_code_counts(&mut self) -> Value {
-        let (functions, caches) = self.vm.request_code_counts();
-        let counts = [functions, caches].map(|n| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).unwrap_or(Value::NIL));
-        self.vm.list_value(&counts)
+        let functions = self.vm.request_code_counts();
+        let count = Value::integer(i64::try_from(functions).unwrap_or(i64::MAX)).unwrap_or(Value::NIL);
+        self.vm.list_value(&[count])
     }
     pub(crate) fn frozen_p(&self, object: Value) -> bool {
         Vm::frozen(object)

@@ -56,14 +56,13 @@ pub(super) struct Encoder<'a> {
     function_of: HashMap<usize, usize>,
     functions: Vec<Option<Vec<u8>>>,
     pending_functions: Vec<(usize, usize)>,
-    caches: HashMap<usize, usize>,
 }
 
 impl<'a> Encoder<'a> {
     pub(super) fn new(vm: &'a mut Vm, names: &'a mut Names) -> Self {
         Encoder { vm, names, uninterned: HashMap::default(), uninterned_names: vec![], node_of: HashMap::default(),
                   nodes: vec![], pending: vec![], function_of: HashMap::default(), functions: vec![],
-                  pending_functions: vec![], caches: HashMap::default() }
+                  pending_functions: vec![] }
     }
     /// The unit whose entry is the function ENTRY.
     pub(super) fn unit(mut self, entry: usize, out: &mut Writer) -> Result<()> {
@@ -92,7 +91,6 @@ impl<'a> Encoder<'a> {
             out.raw(function.as_ref().expect("every function encoded"));
         }
         out.n(entry);
-        out.n(self.caches.len());
         Ok(())
     }
     fn function(&mut self, id: usize) -> Result<usize> {
@@ -343,10 +341,6 @@ impl CodeRefs for Encoder<'_> {
     fn function(&mut self, id: usize) -> Result<usize> {
         Encoder::function(self, id)
     }
-    fn cache(&mut self, cache: usize) -> usize {
-        let next = self.caches.len();
-        *self.caches.entry(cache).or_insert(next)
-    }
 }
 
 fn object_kind(o: &Object) -> &'static str {
@@ -449,12 +443,8 @@ impl Install<'_> {
             .map(|_| function_codec::read_function(r, self.bytes, symbols, vm).map(|(f, l)| (f, Some(l))))
             .collect::<Result<Vec<_>>>()?.into_iter().unzip();
         let entry = r.n()?;
-        let caches = r.n()?;
-        if caches > 1_000_000 {
-            return Err("compiled Lisp artifact: too many caches".into());
-        }
-        validate(&headers, &refs, &nodes, entry, caches)?;
-        let (ids, _) = function_codec::install(vm, headers, refs, caches, self.bytes, self.slots, |vm, ids| {
+        validate(&headers, &refs, &nodes, entry)?;
+        let (ids, _) = function_codec::install(vm, headers, refs, self.bytes, self.slots, |vm, ids| {
             let values = materialise(vm, &nodes, ids, self.slots, &uninterned)?;
             Ok(move |r| resolve_ref(r, &values, self.slots, &uninterned))
         })?;
@@ -474,7 +464,7 @@ fn unserialisable(what: &str) -> String {
 /// A unit's bounds that hold without its bodies: its functions
 /// (`function_codec::validate`), closures among the nodes, the objects its
 /// headers name, and the entry's signature.
-fn validate(functions: &[Function], refs: &[Option<BodyRefs>], nodes: &[Node], entry: usize, caches: usize) -> Result<()> {
+fn validate(functions: &[Function], refs: &[Option<BodyRefs>], nodes: &[Node], entry: usize) -> Result<()> {
     let bad = |what: &str| -> Result<()> { Err(format!("compiled Lisp artifact: invalid {what}")) };
     if entry >= functions.len() {
         return bad("entry");
@@ -489,7 +479,7 @@ fn validate(functions: &[Function], refs: &[Option<BodyRefs>], nodes: &[Node], e
     if refs.iter().flatten().flat_map(|l| &l.objects).any(|r| matches!(*r, Ref::Node(i) if i >= nodes.len())) {
         return bad("header object");
     }
-    function_codec::validate(functions, refs, caches)?;
+    function_codec::validate(functions, refs)?;
     let f = &functions[entry];
     if f.captures != 0 || f.arity != 0 || f.rest {
         return bad("entry signature");

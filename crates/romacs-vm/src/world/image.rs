@@ -55,7 +55,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 39] = [
+        let checks: [(&str, bool); 38] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -99,7 +99,6 @@ impl Vm {
             ("unwinding", self.mutator.unwinding == 0),
             ("rooted_write", !self.mutator.rooted_write),
             ("deferred_writes", self.mutator.deferred_writes.is_empty()),
-            ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
             // What laying a window out found is this process's: derived,
             // never carried (`DisplayState::laid_empty`).
             ("laid", self.display_state.laid_empty()),
@@ -505,18 +504,7 @@ mod tests {
         assert!(not_captured(|vm| vm.mutator.gc_holds = 1).contains("gc_holds"));
         assert!(not_captured(|vm| vm.mutator.rooted_write = true).contains("rooted_write"));
         assert!(not_captured(|vm| vm.mutator.deferred_writes.push((crate::watchers::NativeWrite::set(0, crate::Value::NIL), crate::Value::NIL))).contains("deferred_writes"));
-        // A cache slot a builder reserved that no installed code owns.
-        assert!(not_captured(|vm| { vm.install_cache(); }).contains("unclaimed_caches"));
         // A window's layout record, derived display state.
         assert!(not_captured(|vm| vm.display_state.record_laid_for_test()).contains("laid"));
-    }
-
-    #[test]
-    fn a_collection_reclaims_an_unclaimed_cache_and_the_vm_is_at_rest_again() {
-        let mut vm = Vm::new();
-        vm.install_cache();
-        assert!(vm.world_quiescent().unwrap_err().contains("unclaimed_caches"));
-        vm.collect(&mut []);
-        assert_eq!(vm.world_quiescent(), Ok(()));
     }
 }

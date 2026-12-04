@@ -559,7 +559,7 @@ fn inline_body(vm: &Vm, function: usize) -> Option<InlineBody> {
                     }
                 }
             }
-            Op::Direct(dst, slot, _, start, argc)
+            Op::Direct(dst, slot, start, argc)
             | Op::Sealed(dst, slot, start, argc) if body.is_none() => {
                 let sealed = matches!(*op, Op::Sealed(..));
                 let target = if sealed { sealed::target(&vm.symbol_names[slot], argc)? } else { vm.slots[slot].function };
@@ -1111,7 +1111,7 @@ fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
             (*r.add(K_F), K_SAVED + saved, argc)
         } else {
             match (*(after as *const Inst).sub(1)).op {
-                Op::Direct(_, slot, _, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
+                Op::Direct(_, slot, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
                 Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
                 Op::MapCall(_, function, start, _) => (*r.add(function), start, 1),
                 _ => return None,
@@ -2259,11 +2259,10 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.c = code::narrow(c);
             i.d = d;
         }
-        Op::Direct(a, b, c, d, e) => {
+        Op::Direct(a, b, d, e) => {
             i.handler = direct;
             i.a = a;
             i.b = b;
-            i.c = code::narrow(c);
             i.d = d;
             i.e = code::narrow(e);
             // A kernel serves the primitive the cell holds now; `direct_kernel`
@@ -4064,7 +4063,7 @@ unsafe fn apply_leaf(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, start: 
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             let (apply_start, apply_argc) = match (*pc).op {
-                Op::Direct(_, _, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
+                Op::Direct(_, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
                 Op::MapCall(_, _, start, _) => (start, 1),
                 _ => unreachable!("apply at a call site"),
             };
@@ -6791,7 +6790,7 @@ mod register_tests {
             } else {
                 2
             };
-            let direct = lower(&vm, Op::Direct(0, slot, 0, 1, argc));
+            let direct = lower(&vm, Op::Direct(0, slot, 1, argc));
             assert!(
                 std::ptr::fn_addr_eq(direct.handler, direct_kernel as Handler),
                 "{name} still uses generic dispatch"
