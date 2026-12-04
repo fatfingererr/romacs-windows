@@ -143,18 +143,25 @@ impl<V> Default for PropSet<V> {
 }
 
 impl<V: Value> crate::runs::DiffMasked for PropSet<V> {
+    #[inline]
     fn diff_mask(&self, other: &Self) -> u64 {
+        self.diff_mask_excluding(other, 0)
+    }
+
+    #[inline]
+    fn diff_mask_excluding(&self, other: &Self, already: u64) -> u64 {
         if <Self as crate::runs::Masked>::same_repr(self, other) {
             return 0;
         }
-        let mut diff = self.mask ^ other.mask;
-        let shared = self.mask & other.mask;
+        let mut diff = (self.mask ^ other.mask) & !already;
+        let shared = (self.mask & other.mask) & !already;
         if shared == 0 {
             return diff;
         }
+        let skip = already | diff;
         for p in self.props() {
             let bit = key_bit(p.key);
-            if (diff & bit) != 0 {
+            if (skip & bit) != 0 || (diff & bit) != 0 {
                 continue;
             }
             if other.get(p.key).is_none_or(|q| q.value != p.value) {
@@ -165,7 +172,7 @@ impl<V: Value> crate::runs::DiffMasked for PropSet<V> {
             for q in other.props() {
                 if !key_is_exact_bit(q.key) {
                     let bit = key_bit(q.key);
-                    if (diff & bit) == 0 && self.get(q.key).is_none() {
+                    if ((already | diff) & bit) == 0 && self.get(q.key).is_none() {
                         diff |= bit;
                     }
                 }
@@ -299,21 +306,32 @@ impl<V: Value> PropSet<V> {
         {
             return self.clone();
         }
-        let mut props = self.props().to_vec();
-        if let Some(p) = props.iter_mut().find(|p| p.key == key) {
-            p.value = value.clone();
-            p.typed = typed.clone();
-        } else {
-            props.insert(
-                0,
-                Prop {
-                    key,
-                    value: value.clone(),
-                    typed: typed.clone(),
-                },
-            );
+        let prop = Prop {
+            key,
+            value: value.clone(),
+            typed: typed.clone(),
+        };
+        let mask = self.mask | key_bit(key);
+        let old = self.props();
+        if old.is_empty() {
+            let slice: Arc<[Prop<V>]> = Arc::new([prop]);
+            return Self { props: Some(slice), mask };
         }
-        Self::of(props)
+        if old.len() == 1 && old[0].key != key {
+            let slice: Arc<[Prop<V>]> = Arc::new([prop, old[0].clone()]);
+            return Self { props: Some(slice), mask };
+        }
+        let mut props = Vec::with_capacity(old.len() + 1);
+        if old.iter().any(|p| p.key == key) {
+            props.extend_from_slice(old);
+            if let Some(p) = props.iter_mut().find(|p| p.key == key) {
+                *p = prop;
+            }
+        } else {
+            props.push(prop);
+            props.extend_from_slice(old);
+        }
+        Self { props: Some(Arc::from(props)), mask }
     }
 
     /// The set with every `(key, value, typed)` in PAIRS applied in order,

@@ -492,13 +492,15 @@ impl Text {
     }
 
     #[must_use]
+    #[inline]
     pub fn len_bytes(&self) -> usize {
         self.tree.len()
     }
 
     #[must_use]
+    #[inline]
     pub fn len_chars(&self) -> usize {
-        self.tree.summary().chars
+        self.tree.summary_ref().map_or(0, |s| s.chars)
     }
 
     /// Lines: newlines plus one.
@@ -516,8 +518,9 @@ impl Text {
 
     /// Whether every character is ASCII (`< 0x80`).
     #[must_use]
+    #[inline]
     pub fn is_ascii(&self) -> bool {
-        !self.tree.summary().non_ascii
+        !self.tree.summary_ref().is_some_and(|s| s.non_ascii)
     }
 
     /// Whether any chunk holds raw bytes (`>= 0x80`).

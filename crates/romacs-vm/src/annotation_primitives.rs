@@ -1503,14 +1503,13 @@ impl Vm {
         {
             return None;
         }
-        let mut iter = store.props().iter(bytes.start.0..bytes.end.0);
-        let (r0, s0) = iter.next()?;
+        let ((s0, r0), next) = store.props().at_with_next(bytes.start.0)?;
         if r0.end >= bytes.end.0 {
             return None;
         }
         let pool = &self.store_pool;
         let want = s0.get(sk).map_or(Value::NIL, |p| pool.resolve(&p.value));
-        let (r1, s1) = iter.next()?;
+        let (s1, r1) = next?;
         if s1.get(sk).map_or(Value::NIL, |p| pool.resolve(&p.value)) != want {
             return Some(r1.start);
         }

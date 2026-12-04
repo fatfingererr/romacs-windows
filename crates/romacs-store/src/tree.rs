@@ -43,6 +43,7 @@ impl MonoidSummary for usize {
 /// holders of [`Tree`] need not bound their value type).
 pub(crate) trait Summarized {
     type Summary: Summary;
+    fn item_len(&self) -> usize;
 }
 
 /// A splittable, cloneable item of a [`Tree`]: it covers `summary().len()`
@@ -52,6 +53,23 @@ where
     Self::Summary: MonoidSummary,
 {
     fn summary(&self) -> Self::Summary;
+    /// Recompute DST in place from LEFT, SELF, and RIGHT without temporary clones.
+    fn fix_summary(
+        &self,
+        dst: &mut Self::Summary,
+        left: Option<&Self::Summary>,
+        right: Option<&Self::Summary>,
+    ) {
+        let mid = self.summary();
+        let with_left = match left {
+            Some(l) => l.add(&mid),
+            None => mid,
+        };
+        *dst = match right {
+            Some(r) => with_left.add(r),
+            None => with_left,
+        };
+    }
     /// The item cut at AT, 0 < AT < `summary().len()`: before and after.
     fn split(&self, at: usize) -> (Self, Self);
 }
@@ -83,17 +101,17 @@ where
 
 type Link<T> = Option<Arc<Node<T>>>;
 
-#[inline]
+#[inline(always)]
 fn total<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.summary.len())
 }
 
-#[inline]
+#[inline(always)]
 fn item_len<T: Summarized>(n: &Node<T>) -> usize {
-    n.summary.len() - total(n.left.as_ref()) - total(n.right.as_ref())
+    n.item.item_len()
 }
 
-#[inline]
+#[inline(always)]
 fn count<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.count)
 }
@@ -102,16 +120,13 @@ impl<T: Item> Node<T>
 where
     T::Summary: MonoidSummary,
 {
+    #[inline]
     fn fix(&mut self) {
-        let mid = self.item.summary();
-        let with_left = match &self.left {
-            Some(l) => l.summary.add(&mid),
-            None => mid,
-        };
-        self.summary = match &self.right {
-            Some(r) => with_left.add(&r.summary),
-            None => with_left,
-        };
+        self.item.fix_summary(
+            &mut self.summary,
+            self.left.as_deref().map(|n| &n.summary),
+            self.right.as_deref().map(|n| &n.summary),
+        );
         self.count = count(self.left.as_ref()) + 1 + count(self.right.as_ref());
     }
 }
@@ -172,6 +187,19 @@ fn split<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>)
 where
     T::Summary: MonoidSummary,
 {
+    split_with_prio(link, at, next_prio())
+}
+
+fn split_with_prio<T: Item>(link: Link<T>, at: usize, split_prio: u32) -> (Link<T>, Link<T>)
+where
+    T::Summary: MonoidSummary,
+{
+    if at == 0 {
+        return (None, link);
+    }
+    if at >= total(link.as_ref()) {
+        return (link, None);
+    }
     let Some(mut node) = link else {
         return (None, None);
     };
@@ -179,21 +207,63 @@ where
     let before = total(n.left.as_ref());
     let len = item_len(n);
     if at <= before {
-        let (a, b) = split(n.left.take(), at);
+        let (a, b) = split_with_prio(n.left.take(), at, split_prio);
         n.left = b;
         n.fix();
         (a, Some(node))
     } else if at >= before + len {
-        let (a, b) = split(n.right.take(), at - before - len);
+        let (a, b) = split_with_prio(n.right.take(), at - before - len, split_prio);
         n.right = a;
         n.fix();
         (Some(node), b)
     } else {
         let (x, y) = n.item.split(at - before);
-        let (left, right) = (n.left.take(), n.right.take());
-        let low = merge(left, Some(single(x, n.prio)));
-        (low, merge(Some(single(y, next_prio())), right))
+        let right = n.right.take();
+        n.item = x;
+        n.fix();
+        (Some(node), merge(Some(single(y, split_prio)), right))
     }
+}
+
+/// Replace `at..at+len` strictly inside a single existing item (`run.start < at && at + len < run.end`),
+/// touching only the tiny subtree where `p1.max(p2)` lands and updating ancestors in O(1) each.
+#[expect(clippy::too_many_arguments, reason = "Internal treap recursion carrying pre-rolled priorities")]
+fn insert_interior<T: Item>(
+    link: &mut Link<T>,
+    at: usize,
+    len: usize,
+    now: T,
+    p1: u32,
+    p2: u32,
+    shrink: &impl Fn(&mut T),
+    update: &impl Fn(&mut T::Summary),
+) where
+    T::Summary: MonoidSummary,
+{
+    let Some(node) = link.as_mut() else { return };
+    if node.prio < p1.max(p2) {
+        let (left, mut rest) = split_with_prio(link.take(), at, p2);
+        shrink_first(&mut rest, -(len as isize), shrink);
+        let with_now = merge(Some(single(now, p1)), rest);
+        *link = merge(left, with_now);
+        return;
+    }
+    let n = Arc::make_mut(node);
+    let before = total(n.left.as_ref());
+    let ilen = item_len(n);
+    if at < before {
+        insert_interior(&mut n.left, at, len, now, p1, p2, shrink, update);
+    } else if at >= before + ilen {
+        insert_interior(&mut n.right, at - before - ilen, len, now, p1, p2, shrink, update);
+    } else {
+        let (left_part, mut tail) = n.item.split(at - before);
+        shrink(&mut tail);
+        n.item = left_part;
+        let pair = merge(Some(single(now, p1)), Some(single(tail, p2)));
+        n.right = merge(pair, n.right.take());
+    }
+    n.count += 2;
+    update(&mut n.summary);
 }
 
 /// Mutate the item holding offset AT (its end included when it is last).
@@ -282,6 +352,21 @@ fn update_len_unique<T: Item>(
         f(&mut n.item);
     } else {
         update_len_unique(&mut n.right, at - before - len, delta, f);
+    }
+    n.summary.add_len(delta);
+}
+
+/// Adjust ONLY the length of the leftmost item in place without calling `fix()`.
+fn shrink_first<T: Item>(link: &mut Link<T>, delta: isize, f: impl FnOnce(&mut T))
+where
+    T::Summary: MonoidSummary,
+{
+    let Some(node) = link.as_mut() else { return };
+    let n = Arc::make_mut(node);
+    if n.left.is_some() {
+        shrink_first(&mut n.left, delta, f);
+    } else {
+        f(&mut n.item);
     }
     n.summary.add_len(delta);
 }
@@ -484,12 +569,12 @@ impl<T: Summarized> Default for Tree<T> {
 
 impl<T: Summarized> Tree<T> {
     /// Borrow the root summary without cloning.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn summary_ref(&self) -> Option<&T::Summary> {
         self.root.as_ref().map(|n| &n.summary)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn len(&self) -> usize {
         self.root.as_ref().map_or(0, |n| n.summary.len())
     }
@@ -613,6 +698,37 @@ impl<T: Summarized> Tree<T> {
         None
     }
 
+    /// The item holding offset AT and its in-order successor, in one descent
+    /// with zero stack array allocation.
+    pub(crate) fn seek_pair(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+        let mut link = &self.root;
+        let mut base = 0usize;
+        let mut next_anc: Option<(&Node<T>, usize)> = None;
+        while let Some(n) = link {
+            let before = base + total(n.left.as_ref());
+            if at < before {
+                next_anc = Some((n, before));
+                link = &n.left;
+            } else {
+                let after = before + item_len(n);
+                if at < after || n.right.is_none() {
+                    let next = if let Some(mut r) = n.right.as_deref() {
+                        while let Some(l) = r.left.as_deref() {
+                            r = l;
+                        }
+                        Some((&r.item, after))
+                    } else {
+                        next_anc.map(|(p, p_start)| (&p.item, p_start))
+                    };
+                    return Some(((&n.item, before), next));
+                }
+                base = after;
+                link = &n.right;
+            }
+        }
+        None
+    }
+
     /// The items from the one holding AT on, each with its start.
     pub(crate) fn iter_from(&self, at: usize) -> Iter<'_, T> {
         let mut iter = Iter::new();
@@ -695,6 +811,23 @@ where
     /// Append ITEM with a fresh priority.
     pub(crate) fn push(&mut self, item: T) {
         self.root = merge(self.root.take(), Some(single(item, next_prio())));
+    }
+
+    /// Prepend ITEM with a fresh priority.
+    pub(crate) fn push_front(&mut self, item: T) {
+        self.root = merge(Some(single(item, next_prio())), self.root.take());
+    }
+
+    /// Replace `at..at+len` strictly inside one existing item with NOW.
+    pub(crate) fn insert_interior(
+        &mut self,
+        at: usize,
+        len: usize,
+        now: T,
+        shrink: impl Fn(&mut T),
+        update: impl Fn(&mut T::Summary),
+    ) {
+        insert_interior(&mut self.root, at, len, now, next_prio(), next_prio(), &shrink, &update);
     }
 
     /// The tree cut at AT: this keeps what is before AT, the result the rest.
@@ -827,6 +960,9 @@ mod tests {
     struct Span(usize, char);
     impl Summarized for Span {
         type Summary = usize;
+        fn item_len(&self) -> usize {
+            self.0
+        }
     }
     impl Item for Span {
         fn summary(&self) -> usize {

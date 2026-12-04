@@ -816,6 +816,10 @@ impl Chunk {
 
 impl Summarized for Chunk {
     type Summary = TextSummary;
+    #[inline(always)]
+    fn item_len(&self) -> usize {
+        self.gnu_len()
+    }
 }
 
 impl Item for Chunk {

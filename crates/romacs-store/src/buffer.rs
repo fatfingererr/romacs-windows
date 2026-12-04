@@ -132,12 +132,14 @@ impl<V: Value> Buffer<V> {
     }
 
     #[must_use]
+    #[inline]
     pub fn text(&self) -> &Text {
         &self.text
     }
 
     /// The underlying property runs.
     #[must_use]
+    #[inline]
     pub fn props(&self) -> &Runs<PropSet<V>> {
         &self.props
     }
@@ -159,6 +161,7 @@ impl<V: Value> Buffer<V> {
     /// Whether any byte in the buffer carries KEY.
     /// O(1) for keys with exact mask bits (`key.0 < 32`) or when absent; O(log r) otherwise.
     #[must_use]
+    #[inline]
     pub fn has_prop_key(&self, key: Key) -> bool {
         let bit = props::key_bit(key);
         if (self.props.summary_mask() & bit) == 0 {
@@ -194,15 +197,14 @@ impl<V: Value> Buffer<V> {
         if (self.props.summary_mask() & bit) == 0 || (self.props.summary_changed_mask() & bit) == 0 {
             return (limit, 0);
         }
-        let mut iter = self.props.iter(at..limit);
-        let Some((r0, s0)) = iter.next() else {
+        let Some(((s0, r0), next)) = self.props.at_with_next(at) else {
             return (limit, 0);
         };
         if r0.end >= limit {
             return (limit, 0);
         }
         let want = s0.get(key).map(|p| &p.value);
-        let Some((r1, s1)) = iter.next() else {
+        let Some((s1, r1)) = next else {
             return (limit, 0);
         };
         if s1.get(key).map(|p| &p.value) != want {
@@ -873,7 +875,7 @@ fn classify_key_unlike<V: Value>(
         };
     }
     if (summary.changed_mask & bit) == 0 {
-        let ok = summary.first.as_ref().is_none_or(|f| pred(f.get(key)));
+        let ok = pred(summary.first.get(key));
         return if ok {
             SubtreeDecision::Skip
         } else {
@@ -1055,5 +1057,35 @@ mod tests {
         assert!(snap.props_at(102).get(k2).is_none());
         assert_eq!(buf.props_at(47).get(k2).map(|p| &p.value), Some(&V::N(99)));
         assert_eq!(buf.props_at(102).get(k2).map(|p| &p.value), Some(&V::N(99)));
+    }
+
+    #[test]
+    fn interior_split_preserves_monoid_summary_and_snapshots() {
+        use super::{Buffer, Piece};
+        use crate::props::{Key, Typed, tests::V};
+        let face = Key(2);
+        let fontified = Key(6);
+        let len = 4_000usize;
+        let mut buf: Buffer<V> = Buffer::new(&Piece::plain(&"a".repeat(len)), true);
+        assert!(buf.put_prop(0..len, fontified, &V::N(1), &Typed::None));
+        let mut snap_at_half = None;
+        for i in 0..500 {
+            let start = i * 7 + 2;
+            let end = start + 3;
+            assert!(buf.put_prop(start..end, face, &V::N((i % 11) as u32), &Typed::None));
+            if i == 250 {
+                snap_at_half = Some(buf.clone());
+            }
+        }
+        assert_eq!(buf.next_single_prop_change_counted(0, fontified, len), (len, 0));
+        assert_eq!(buf.next_single_prop_change(0, face, len), 2);
+        assert_eq!(buf.next_single_prop_change(2, face, len), 5);
+        assert_eq!(buf.next_single_prop_change(5, face, len), 9);
+        assert_eq!(buf.previous_single_prop_change(len, face, 0), 499 * 7 + 5);
+
+        let snap = snap_at_half.expect("snapshot taken");
+        assert!(snap.props_at(300 * 7 + 3).get(face).is_none());
+        assert_eq!(buf.props_at(300 * 7 + 3).get(face).map(|p| &p.value), Some(&V::N(300 % 11)));
+        assert_eq!(snap.next_single_prop_change_counted(0, fontified, len), (len, 0));
     }
 }
