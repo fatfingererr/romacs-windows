@@ -35,49 +35,67 @@ buffers are killed after."
        (unwind-protect (progn ,@body)
          (mapc #'kill-buffer made)))))
 
+(defun romacs-agent-switch-tests--read (command &optional buffers)
+  "What COMMAND, run among BUFFERS (`buffer-list') when non-nil, offers:
+\(NAMES METADATA), METADATA an alist of its category and annotation
+function as the completion UI reads them.  It chooses the first name
+and switches nowhere."
+  (let (offered)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt names &rest _)
+                 (let ((metadata (completion-metadata "" names nil)))
+                   (setq offered (list names (mapcar (lambda (key) (cons key (completion-metadata-get metadata key)))
+                                                     '(category annotation-function)))))
+                 (car names)))
+              ((symbol-function 'switch-to-buffer) #'ignore))
+      (if buffers
+          (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) buffers)))
+            (funcall command))
+        (funcall command)))
+    offered))
+
 (ert-deftest romacs-agent-switch-chats-in-order-current-last ()
   (romacs-agent-switch-tests--with
     (let* ((a (chat "*agent: a*" nil)) (b (chat "*agent: b*" nil))
            (other (generate-new-buffer "*not a chat*")))
       (unwind-protect
           (progn
-            (should (equal (romacs-agent-switch--chats (list b other a) other) (list b a)))
-            (should (equal (romacs-agent-switch--chats (list b other a) b) (list a b)))
-            (should (null (romacs-agent-switch--chats (list other) other))))
+            (with-current-buffer other
+              (should (equal (car (romacs-agent-switch-tests--read #'romacs-agent-switch (list b other a)))
+                             '("*agent: b*" "*agent: a*"))))
+            (with-current-buffer b
+              (should (equal (car (romacs-agent-switch-tests--read #'romacs-agent-switch (list b other a)))
+                             '("*agent: a*" "*agent: b*")))))
         (kill-buffer other)))))
 
 (ert-deftest romacs-agent-switch-annotation-says-state-instance-project ()
   (romacs-agent-switch-tests--with
     (let ((text (romacs-agent-switch--annotation
                  (romacs-agent-summary (romacs-agent-id (session "s1" 'running :model "claude-opus-5-5"))))))
-      (should (equal (substring-no-properties text) "  Working claude · opus-5-5 romacs"))
-      (should (eq (get-text-property 2 'face text) 'romacs-agent-running))
+      (should (equal (substring-no-properties text) "Working claude · opus-5-5 romacs"))
+      (should (eq (get-text-property 0 'face text) 'romacs-agent-running))
       (should (eq (get-text-property (string-search "claude" text) 'face text) 'romacs-agent-model))
       (should (eq (get-text-property (string-search "romacs" text) 'face text) 'romacs-agent-dim)))
     (should (equal (substring-no-properties
                     (romacs-agent-switch--annotation (romacs-agent-summary (romacs-agent-id (session "s2" 'idle)))))
-                   "  Idle claude romacs"))
-    (should (equal (romacs-agent-switch--annotation nil) ""))))
+                   "Idle claude romacs"))
+    (should-not (romacs-agent-switch--annotation nil))))
 
-(ert-deftest romacs-agent-switch-properties-say-category-and-state ()
+(ert-deftest romacs-agent-switch-reads-buffers-with-their-state ()
+  ;; Category `buffer': the completion UI draws each chat's icon beside
+  ;; its session's state.
   (romacs-agent-switch-tests--with
     (let* ((chats (list (chat "*agent: z*" (session "z" 'running)) (chat "*agent: a*" (session "a" 'idle))))
-           (properties (romacs-agent-switch--properties chats)))
-      (should (eq (plist-get properties :category) 'romacs-agent-chat))
-      (let ((annotate (plist-get properties :annotation-function)))
-        (should (equal (substring-no-properties (funcall annotate "*agent: z*")) "  Working claude romacs"))
-        (should (equal (substring-no-properties (funcall annotate "*agent: a*")) "  Idle claude romacs")))))
-  (romacs-agent-switch-tests--with
-    (let* ((properties (romacs-agent-switch--properties (list (chat "*agent: z*" (session "z" 'idle))
-                                                              (chat "*agent: longer*" (session "l" 'idle)))))
-           (annotate (plist-get properties :annotation-function)))
-      (should (equal (+ (string-width "*agent: z*") (length (funcall annotate "*agent: z*")))
-                     (+ (string-width "*agent: longer*") (length (funcall annotate "*agent: longer*"))))))))
+           (metadata (cadr (romacs-agent-switch-tests--read #'romacs-agent-switch chats)))
+           (annotate (alist-get 'annotation-function metadata)))
+      (should (eq (alist-get 'category metadata) 'buffer))
+      (should (equal (substring-no-properties (funcall annotate "*agent: z*")) "  Working claude romacs"))
+      (should (equal (substring-no-properties (funcall annotate "*agent: a*")) "  Idle claude romacs")))))
 
 (ert-deftest romacs-agent-switch-says-what-the-chats-header-says ()
   (romacs-agent-switch-tests--with
     (let ((session (session "w" 'waiting-approval)))
-      (should (string-prefix-p (concat "  " (nth 2 (romacs-agent-ui--state-of (romacs-agent-ui--state-key session))))
+      (should (string-prefix-p (nth 2 (romacs-agent-ui--state-of (romacs-agent-ui--state-key session)))
                                (substring-no-properties
                                 (romacs-agent-switch--annotation (romacs-agent-summary (romacs-agent-id session)))))))))
 
@@ -90,15 +108,6 @@ buffers are killed after."
         (romacs-agent-switch))
       (should (equal shown (list a t))))))
 
-(ert-deftest romacs-agent-switch-names-its-own-buffer-before-case-folded ()
-  (romacs-agent-switch-tests--with
-    (let* ((upper (chat "*agent: Build*" nil)) (lower (chat "*agent: build*" nil))
-           (named (list (cons (buffer-name upper) upper) (cons (buffer-name lower) lower))))
-      (should (eq (romacs-agent-switch--named "*agent: build*" named) lower))
-      (should (eq (romacs-agent-switch--named "*agent: Build*" named) upper))
-      (should-not (romacs-agent-switch--named "*agent: BUILD*" named))
-      (should (eq (romacs-agent-switch--named "*AGENT: BUILD*" (list (cons (buffer-name lower) lower))) lower)))))
-
 (ert-deftest romacs-agent-switch-refuses-a-chat-gone-while-asked ()
   (romacs-agent-switch-tests--with
     (let ((a (chat "*agent: a*" (session "a" 'idle))) (before (length (buffer-list))))
@@ -107,19 +116,9 @@ buffers are killed after."
       (should-not (get-buffer "*agent: a*"))
       (should (= (length (buffer-list)) (1- before))))))
 
-(ert-deftest romacs-agent-switch-aligns-annotations-at-most-so-far ()
-  (romacs-agent-switch-tests--with
-    (let* ((long (make-string 70 ?x))
-           (annotate (plist-get (romacs-agent-switch--properties
-                                 (list (chat "*agent: z*" (session "z" 'idle)) (chat long (session "l" 'idle))))
-                                :annotation-function)))
-      (should (= (+ (string-width "*agent: z*") (length (funcall annotate "*agent: z*")))
-                 (+ romacs-agent-switch--column (length "  Idle claude romacs"))))
-      (should (equal (substring-no-properties (funcall annotate long)) "  Idle claude romacs")))))
-
 (ert-deftest romacs-agent-switch-no-chats-offers-the-board ()
   (let ((asked nil) (board nil))
-    (cl-letf (((symbol-function 'romacs-agent-switch--chats) (lambda (&rest _) nil))
+    (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) nil))
               ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) t))
               ((symbol-function 'romacs-agents) (lambda () (setq board t))))
       (romacs-agent-switch))
@@ -130,16 +129,10 @@ buffers are killed after."
   (romacs-agent-switch-tests--with
     (let* ((lead (chat "*agent: lead*" (session "lead" 'idle)))
            (worker (chat "*subagent: worker*" (session "worker" 'idle :options '(:parent "lead")))))
-      (should (equal (romacs-agent-switch--chats (list worker lead) nil) (list lead)))
-      (should (equal (romacs-agent-switch--chats (list worker lead) nil t) (list worker lead)))
-      (let ((offered nil))
-        (cl-letf (((symbol-function 'completing-read)
-                   (lambda (_prompt table &rest _) (setq offered (all-completions "" table)) "*agent: lead*"))
-                  ((symbol-function 'switch-to-buffer) #'ignore))
-          (romacs-agent-switch)
-          (should (equal offered '("*agent: lead*")))
-          (romacs-agent-switch-all)
-          (should (equal (sort offered #'string<) '("*agent: lead*" "*subagent: worker*")))))
+      (should (equal (car (romacs-agent-switch-tests--read #'romacs-agent-switch (list worker lead)))
+                     '("*agent: lead*")))
+      (should (equal (car (romacs-agent-switch-tests--read #'romacs-agent-switch-all (list worker lead)))
+                     '("*subagent: worker*" "*agent: lead*")))
       ;; Subagents' chats alone: the switch says where they are.
       (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list worker))))
         (should (string-match-p "Only subagents"
@@ -155,8 +148,10 @@ buffers are killed after."
   (should (eq (symbol-function 'romacs-agent-switch) (indirect-function 'romacs-agent-switch)))
   (should-not (eq (indirect-function 'romacs-agent-switch) (indirect-function 'romacs-agents)))
   (should-not (fboundp 'romacs-agent-switch-chat))
-  (should (eq (lookup-key romacs-agents-map "s") #'romacs-agent-switch))
-  (should (eq (lookup-key romacs-agents-map "S") #'romacs-agent-switch-all))
+  (should (eq (lookup-key romacs-agents-map "b") #'romacs-agent-switch))
+  (should (eq (lookup-key romacs-agents-map "B") #'romacs-agent-switch-all))
+  (should-not (lookup-key romacs-agents-map "s"))
+  (should-not (lookup-key romacs-agents-map "S"))
   (should (eq (lookup-key romacs-agents-map "a") #'romacs-agents)))
 
 ;;; romacs-agent-switch-tests.el ends here
