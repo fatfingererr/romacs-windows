@@ -42,7 +42,8 @@ its row in WINDOW; or (window-bottom WINDOW): at the bottom left of its text."
     (child-frame-border-width . 1) (undecorated . t) (unsplittable . t)
     (no-other-frame . t) (cursor-type . nil) (desktop-dont-save . t)
     (menu-bar-lines . 0) (tool-bar-lines . 0) (tab-bar-lines . 0)
-    (left-fringe . 0) (right-fringe . 0) (vertical-scroll-bars . nil))
+    (left-fringe . 0) (right-fringe . 0) (vertical-scroll-bars . nil)
+    (alpha-background . 100))
   "Frame parameters of a layer's child frame."
   :type '(alist :key-type symbol :value-type sexp))
 
