@@ -1155,6 +1155,16 @@ fn loadup_report(exprs: Vec<String>) -> Result<(), String> {
         Ok(())
     })?.join().map_err(|_| "evaluator panicked".to_owned())?
 }
+/// A command's end: its bell, and under diagnostics its reply, a harness
+/// protocol (a daily session's log keeps no record of its commands, signals
+/// or messages).
+fn report_command(outcome: romacs_vm::CommandOutcome, presentation: u64) -> Result<(), String> {
+    if outcome.bell { eprint!("\x07"); }
+    if !diagnostics() { return Ok(()); }
+    if let Some(message) = &outcome.message { eprintln!("{message}"); }
+    reply(json!({"native_command":outcome.command,"signal":outcome.signal.map(|s|json!({"condition":s.condition,"data":s.data})),
+        "bell":outcome.bell,"message":outcome.message,"presentation":presentation}))
+}
 fn reply(value: Json) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     writeln!(out, "{value}").map_err(|e| e.to_string())?;
@@ -1817,7 +1827,7 @@ fn evaluate(
                 let (outcome, closed) = lent.run(&host, |live| live.resume_command_turn(&mut vm, id, woke, &mut turn_waits));
                 leave_evaluator_busy(&mut vm, sender);
                 match outcome {
-                    Ok(Some(outcome)) => if outcome.bell { eprint!("\x07"); },
+                    Ok(Some(outcome)) => report_command(outcome, last_presentation())?,
                     Ok(None) => {}
                     Err(error) => echo::show(&mut vm, &error)?,
                 }
@@ -1977,17 +1987,9 @@ fn evaluate(
                 let mut reply_ns = 0;
                 match outcome {
                     Ok(Some(outcome)) => {
-                        if outcome.bell { eprint!("\x07"); }
-                        // Each command's reply is a harness protocol: a daily
-                        // session's log keeps no record of its commands,
-                        // signals or messages.
-                        if diagnostics() {
-                            if let Some(message) = &outcome.message { eprintln!("{message}"); }
-                            let reply_start = diagnostic_start.map(|_| Instant::now());
-                            reply(json!({"native_command":outcome.command,"signal":outcome.signal.map(|s|json!({"condition":s.condition,"data":s.data})),
-                                "bell":outcome.bell,"message":outcome.message,"presentation":last_presentation()}))?;
-                            reply_ns = reply_start.map(|start| start.elapsed().as_nanos()).unwrap_or(0);
-                        }
+                        let reply_start = diagnostic_start.map(|_| Instant::now());
+                        report_command(outcome, last_presentation())?;
+                        reply_ns = reply_start.map(|start| start.elapsed().as_nanos()).unwrap_or(0);
                     }
                     Ok(None) => {},
                     Err(error) => {
