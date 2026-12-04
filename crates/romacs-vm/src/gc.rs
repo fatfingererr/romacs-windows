@@ -25,8 +25,6 @@ pub(crate) struct RootFrame {
     len: usize,
     /// Only compared, to refuse a frame of another VM.
     vm: *const Vm,
-    #[cfg(debug_assertions)]
-    turn: usize,
 }
 // SAFETY: a frame holds indices into its VM's traced `external_roots`, never a
 // Value; every read, write and release checks the VM is the frame's.
@@ -653,27 +651,21 @@ impl Vm {
     pub(crate) fn root_frame(&mut self, values: &[Value]) -> RootFrame {
         let base = self.mutator.external_roots.len();
         self.mutator.external_roots.extend_from_slice(values);
-        RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self),
-            #[cfg(debug_assertions)]
-            turn: self.active_turn_id(),
-        }
+        RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self) }
     }
     pub(crate) fn rooted(&self, frame: &RootFrame, i: usize) -> Value {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(frame);
         assert!(i < frame.len, "root frame index");
         self.mutator.external_roots[frame.base + i]
     }
     pub(crate) fn set_rooted(&mut self, frame: &RootFrame, i: usize, value: Value) {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(frame);
         assert!(i < frame.len, "root frame index");
         self.mutator.external_roots[frame.base + i] = value;
     }
     /// FRAME's values, forwarded.
     pub(crate) fn rooted_values(&self, frame: &RootFrame) -> &[Value] {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(frame);
         &self.mutator.external_roots[frame.base..frame.base + frame.len]
     }
     /// Release FRAME, returning its forwarded values.
@@ -685,14 +677,8 @@ impl Vm {
     }
     pub(crate) fn drop_frame(&mut self, frame: RootFrame) {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(&frame);
         assert_eq!(self.mutator.external_roots.len(), frame.base + frame.len, "root frames are released in reverse order");
         self.mutator.external_roots.truncate(frame.base);
-    }
-    #[inline(always)]
-    fn check_root_turn(&self, _frame: &RootFrame) {
-        #[cfg(debug_assertions)]
-        assert_eq!(_frame.turn, self.active_turn_id(), "a root frame of another turn");
     }
     /// GNU's `garbage_collection_inhibited`, derived from its owners: a
     /// collection may run only when no frame keeps heap Values in untraced
@@ -707,42 +693,6 @@ impl Vm {
     pub(crate) fn may_collect(&self, own: usize) -> bool {
         self.mutator.gc_holds == 0 && self.mutator.deferred_writes.is_empty()
             && self.mutator.running_engines.saturating_sub(self.mutator_rest.suspended.len()) == own
-    }
-    /// What still holds the VM on this turn at a proposed lend, if anything.
-    pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
-        // A nested turn could rewrite a buffer this turn is part way through
-        // changing, so lends wait for `romacs-owner-turns'.
-        if self.owner_turns.host_parks { return Err("host-parks"); }
-        let enabled = self.slot("romacs-owner-turns");
-        if self.variable_value(enabled).map_or(true, |value| matches!(value, Value::NIL | Value::UNBOUND)) {
-            return Err("owner-turns-off");
-        }
-        if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
-        if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
-        if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
-        if self.aftermath_held() || self.mutator.quit_unwinding { return Err("cleanup-or-aftermath"); }
-        if !self.reads.idle() { return Err("keyboard-read"); }
-        if self.known_slot_peek(crate::known::Known::ExecutingKbdMacro)
-            .is_some_and(|slot| self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND)))
-        {
-            return Err("keyboard-macro");
-        }
-        if self.display_state.turn_switch_blocked() { return Err("redisplay"); }
-        if !self.mutator.retrap.is_empty() || self.mutator.rooted_write || self.mutator_rest.site_leaf != (0, 0) {
-            return Err("native-write");
-        }
-        if self.tracking.is_some() || crate::world::arena::routes_save_allocations() { return Err("world-build-or-copy"); }
-        if self.mutator.backtrace.observing() || self.profiler.held != 0 || self.profiler.active || self.profiler.debug_call {
-            return Err("debugger-or-profiler");
-        }
-        if self.deferred_escapes_slot().is_some_and(|slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND)) {
-            return Err("deferred-escape");
-        }
-        if crate::host::mode() != crate::host::Mode::Off { return Err("host-recording"); }
-        if crate::gap_probe::recording() { return Err("safepoint-gap-probe"); }
-        if crate::regexp::search_armed() { return Err("regexp-search"); }
-        if self.ui_switch_blocked() { return Err("host-ui"); }
-        Ok(())
     }
     /// Set the register stack aside (`Registers::suspend`).
     pub(crate) fn suspend_stack(&mut self) {

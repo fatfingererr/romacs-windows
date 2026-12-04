@@ -37,7 +37,6 @@ pub(crate) use idle::idle_round;
 pub(crate) use dispatch::native as native_command;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
-pub(crate) use idle::special as special_host_key;
 pub(crate) use step::{command_loop_read, command_loop_step, command_turn, finish, reset};
 pub(crate) use turn::{command_loop_prologue, command_loop_recover};
 pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
@@ -146,12 +145,6 @@ impl Vm {
         let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
         self.streams_idle()?;
         Ok(std::mem::replace(&mut self.mutator.current_stream, id).number())
-    }
-}
-
-impl Vm {
-    pub(crate) fn unread_before_owner_input(&mut self) -> bool {
-        self.deferred_event.is_some() || read_char::unread_p(self)
     }
 }
 

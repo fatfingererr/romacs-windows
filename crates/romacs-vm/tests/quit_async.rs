@@ -803,9 +803,9 @@ fn non_command_runaway_quits_on_second_press_even_with_inhibit_quit() {
         let signal = signal.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let first = signal.interrupt_from_host();
+            let first = signal.interrupt();
             std::thread::sleep(Duration::from_millis(60));
-            let second = signal.interrupt_from_host();
+            let second = signal.interrupt();
             (first, second)
         })
     };
@@ -833,7 +833,7 @@ fn key_read_hook_is_not_busy_for_cg() {
         let saw_taken = saw_taken.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
-            saw_taken.store(signal.interrupt_from_host(), std::sync::atomic::Ordering::Release);
+            saw_taken.store(signal.interrupt(), std::sync::atomic::Ordering::Release);
         })
     };
     let got = eval(&mut vm, "(let ((romacs--key-read-functions (list (lambda (k) (when (eq k 3) (let ((end (+ (float-time) 0.2))) (while (< (float-time) end))))))) (unread-command-events '(3 7))) (read-key-sequence-vector nil))");
@@ -855,9 +855,9 @@ fn looping_key_read_hook_quits_on_second_press() {
         let signal = signal.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let first = signal.interrupt_from_host();
+            let first = signal.interrupt();
             std::thread::sleep(Duration::from_millis(60));
-            let second = signal.interrupt_from_host();
+            let second = signal.interrupt();
             (first, second)
         })
     };
@@ -907,7 +907,7 @@ fn timer_inside_read_event_during_command_defers_first_cg() {
         let keys = keys.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let taken = signal.interrupt_from_host();
+            let taken = signal.interrupt();
             if !taken { keys.lock().unwrap().push_back(7); }
             taken
         })
@@ -939,9 +939,9 @@ fn non_command_loop_with_nested_read_still_quits_on_second_press() {
         let signal = signal.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let first = signal.interrupt_from_host();
+            let first = signal.interrupt();
             std::thread::sleep(Duration::from_millis(60));
-            let second = signal.interrupt_from_host();
+            let second = signal.interrupt();
             (first, second)
         })
     };

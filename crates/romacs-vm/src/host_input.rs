@@ -77,15 +77,6 @@ pub enum HostEvent {
     Document { id: u32, event: romacs_display_protocol::document::DocumentEvent },
 }
 
-/// The physical input already queued for the normal reader. A barrier
-/// cannot be resolved without the reader, and a close ends the session.
-#[derive(Default)]
-pub struct PendingInput {
-    pub keys: Vec<CommandEvent>,
-    pub barrier: bool,
-    pub closed: bool,
-}
-
 /// The embedder's keyboard, screen, and optional native clipboard.
 pub trait HostInput {
     /// True when an event is already queued. GNU's `read_char' does not
@@ -96,11 +87,6 @@ pub trait HostInput {
     /// cannot tell keys from other events answers whether any is queued.
     fn key_pending(&mut self) -> bool {
         self.input_pending()
-    }
-    /// Look at the pending physical keys in stream order, without taking them.
-    /// Hosts without lookahead keep pending input for the ordinary reader.
-    fn peek_input(&mut self) -> PendingInput {
-        PendingInput { barrier: self.key_pending(), ..PendingInput::default() }
     }
     /// Paint `frame`; return the layout's window ends to commit
     /// (`Vm::display_apply_layout').
@@ -120,16 +106,6 @@ pub trait HostInput {
     /// one ready ends it with `Process'.  A host that cannot wait on them
     /// ignores them, and process output waits for Lisp's own waits.
     fn watch_processes(&mut self, _fds: &[(std::os::fd::RawFd, i16)]) {}
-    /// Wait for host input, a mailbox wake, FDS or TIMEOUT without taking a key.
-    /// False when the host only supports waiting inside a keyboard read.
-    fn wait_turn_input(&mut self, _timeout: Option<std::time::Duration>, _fds: &[(std::os::fd::RawFd, i16)]) -> bool {
-        false
-    }
-    /// As `wait_turn_input`, but wait for an arrival even when an incomplete
-    /// prefix is already in the stream. Pending keys remain unread.
-    fn wait_turn_arrival(&mut self, timeout: Option<std::time::Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool {
-        self.wait_turn_input(timeout, fds)
-    }
     /// Whether the last paint left images to send and was drawn: paint
     /// again before waiting for input.
     fn images_behind(&mut self) -> bool { false }
@@ -203,20 +179,6 @@ pub enum NativeWindow {
 pub(crate) const HOST_INPUT_VARIABLE: &str = "romacs--host-input";
 
 impl Vm {
-    /// Present a nested input command using the same frame and host path as
-    /// a keyboard read, with the host still attached.
-    pub(super) fn redisplay_nested_input(&mut self) -> Result<()> {
-        if !self.has_host_input() || self.redisplay_inhibited()? { return Ok(()); }
-        if !self.echo_current() {
-            // REENTRY(call_prepared_source_propagating, clean): parked caller roots are in their pair; the echo holds no native values
-            self.call_prepared_source_propagating(ECHO_SYNC, &[])?;
-        }
-        // REENTRY(freeze_host_frame, clean): the caller's turn is parked and the host takes an owned snapshot.
-        let (started, frame) = self.freeze_host_frame();
-        paint_with(self, started, frame, |vm, frame| {
-            vm.with_host_input(|host| host.redisplay(frame)).unwrap_or_else(|| Ok(Vec::new()))
-        })
-    }
 
     /// Attach (Some) or detach (None) the host keyboard. While attached,
     /// `read-from-minibuffer' outside a keyboard macro reads its keys here.
@@ -230,7 +192,6 @@ impl Vm {
     /// and renderer notifications queued on the host.
     pub(crate) fn discard_host_input(&mut self) {
         self.deferred_event = None;
-        self.discard_owner_input();
         if self.with_host_input(HostInput::discard_input).is_none() {
             self.ui(|ui| {
                 if let Some(wait) = ui.host_wait.as_mut() { wait.host.discard_input(); }
@@ -726,16 +687,9 @@ fn hand_typing(vm: &mut Vm) {
 /// (the redisplay's) stays quittable, as GNU's is. A resize to apply, and
 /// whether the wait is over, its event in `HostWait::event`.
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, bool)> {
-    if vm.yield_unadmitted_owner_read() { return Ok((None, ended(vm, HostEvent::Timeout))); }
     let deadline = with_waiting(vm, |wait| wait.deadline);
-    let mut timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-    let mut fds = vm.process_wait_fds();
-    if let Some(wait) = vm.idle_wait_record() {
-        fds.extend_from_slice(&wait.fds);
-        // Also notice a quit or a descriptor becoming ready on hosts without watches.
-        let left = wait.left().unwrap_or(crate::quit::QUIT_SLICE).min(crate::quit::QUIT_SLICE);
-        timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
-    }
+    let timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
+    let fds = vm.process_wait_fds();
     with_waiting(vm, |wait| wait.host.watch_processes(&fds));
     let busy = vm.mutator.quit.busy_state();
     if busy != crate::quit::BusyState::Idle {
@@ -755,9 +709,6 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         vm.mutator.quit.set_busy_state(busy);
     }
     let event = event?;
-    if matches!(event, HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Focus(_) | HostEvent::Model { .. } | HostEvent::Document { .. }) {
-        vm.take_admitted_owner_key();
-    }
     Ok(match event {
         HostEvent::Resize { width, height } => (Some((frame, width, height)), false),
         // A completed background command ends the wait as a timeout does:

@@ -1873,7 +1873,7 @@ impl Vm {
 
     pub(super) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
         std::iter::once(&mut self.mutator_rest)
-            .chain(self.owner_turns.parked.iter_mut().chain(self.owner_turns.waiting.values_mut()).map(|turn| &mut turn.rest))
+            .chain(self.owner_turns.waiting.values_mut().map(|turn| &mut turn.rest))
             .chain(&mut self.owner_turns.spare)
             .flat_map(|rest| std::iter::once(&mut rest.execution).chain(&mut rest.spare_programs))
     }
@@ -2716,18 +2716,8 @@ fn polled<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, collect)
     if let Some(runner) = runner && !aftermath(&mut m, gc.by_ref(), runner) {
         return Continue::Stop;
     }
-    use crate::quit::{INPUT_PENDING, TURN_ATTENTION};
-    let word = m.leaf((), |e, ()| e.vm.turn_poll_word());
+    let word = m.leaf((), |e, ()| e.vm.mutator.quit.poll_word());
     if m.leaf(word, poll_quit) { return Continue::Stop; }
-    if word & TURN_ATTENTION == INPUT_PENDING && m.leaf((), |e, ()| e.vm.owner_quantum_elapsed()) {
-        if let Err(error) = lend::nested_input(&mut m) {
-            m.leaf(error, |e, error| e.error = Some(error));
-            return Continue::Stop;
-        }
-        if m.leaf((), |e, ()| { let word = e.vm.turn_poll_word(); poll_quit(e, word) }) {
-            return Continue::Stop;
-        }
-    }
     Continue::At(pc)
 }
 
@@ -4473,8 +4463,7 @@ fn park_or_block(e: Eng<'_, '_>) -> Value {
 }
 /// The wait a parked step blocks on in place, its continuation (`K_CODE[1]`)
 /// then run on what woke it. As around a reading primitive's body
-/// (`read_body`): the wait may run nested turns, which see this engine's
-/// depth, may define functions, and may leave an escape for it.
+/// (`read_body`): an escape the wait left is this engine's.
 #[inline(never)]
 fn block_parked<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Continue<'static> {
     let saved_depth = m.leaf((), |e, ()| {

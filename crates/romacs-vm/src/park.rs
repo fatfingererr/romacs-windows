@@ -84,7 +84,7 @@ impl Vm {
     }
 
     /// Opt in (ON) to host commands that park at their waits
-    /// (`run_command_turn`). The lend's nested turns are off then.
+    /// (`run_command_turn`).
     pub fn set_host_parking(&mut self, on: bool) {
         self.owner_turns.host_parks = on;
     }
@@ -126,6 +126,7 @@ impl Vm {
     /// # Errors
     /// As `resume_turn`'s, and as the command's end (`host_command`).
     pub fn resume_command_turn(&mut self, id: TurnId, woke: Woke) -> Result<CommandStep> {
+        // REENTRY(resume_parked, clean): the host holds no Value; the turn's are in its parked state
         let (outer, outcome) = self.resume_parked(id, woke)?;
         let ran = host_outcome(self, (), outcome);
         self.settle_command(id, outer, ran)
@@ -156,6 +157,7 @@ impl Vm {
     /// # Errors
     /// Its uncaught signal; or no turn ID waits, or it waits on no poll.
     pub fn resume_turn(&mut self, id: TurnId, woke: Woke) -> Result<Step> {
+        // REENTRY(resume_parked, clean): the host holds no Value; the turn's are in its parked state
         let (outer, outcome) = self.resume_parked(id, woke)?;
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Step::Waiting(wait)),
@@ -207,7 +209,6 @@ impl Vm {
         if self.mutator_rest.parked_engine.is_some() {
             return Err("a parked turn is in place".into());
         }
-        debug_assert!(self.owner_turns.parked.is_empty(), "no lend is open between turns");
         let _ = id;
         Ok(())
     }

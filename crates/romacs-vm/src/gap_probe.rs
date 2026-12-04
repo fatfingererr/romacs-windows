@@ -127,10 +127,6 @@ mod on {
         static PROBE: RefCell<Probe> = RefCell::new(Probe::new());
     }
 
-    pub(crate) fn recording() -> bool {
-        PROBE.with(|probe| probe.try_borrow().map_or(true, |probe| probe.out.is_some()))
-    }
-
     fn frames(vm: Option<&crate::Vm>) -> String {
         let Some(vm) = vm else { return "(no-vm)".into() };
         let names: Vec<&str> = vm.backtrace_functions().take(4)
@@ -171,10 +167,7 @@ mod on {
 }
 
 #[cfg(feature = "safepoint-gap-probe")]
-pub(crate) use on::{enter, exit, recording, safepoint};
-
-#[cfg(not(feature = "safepoint-gap-probe"))]
-pub(crate) fn recording() -> bool { false }
+pub(crate) use on::{enter, exit, safepoint};
 
 #[cfg(not(feature = "safepoint-gap-probe"))]
 #[inline]

@@ -66,7 +66,6 @@ pub(crate) fn command_loop_read(call: ReadCall<'_, '_, '_, '_>) -> bool {
         super::ensure_lisp_half(m, gc.by_ref(), at)?;
         reading(m, gc, |m, gc| super::keyseq::read(m, gc, at, (false, true, true), out))
     });
-    m.leaf((), |vm, ()| vm.clear_owner_key_admission());
     m.leaf((out, outcome), |vm, (out, outcome)| {
         let keys = vm.rooted(out, 0);
         landed(vm, out, outcome.map(|()| keys))
@@ -167,7 +166,6 @@ fn bind_unwatched(vm: &mut Vm) -> Option<Done<()>> {
 /// ran during the read, keyboard.c:1488), and the command with the buffer
 /// and its modification count as it begins.
 fn resolve(vm: &mut Vm, keys: Value) -> Result<Option<(Value, Value, Value)>, Fault> {
-    vm.owner_idle_read_finished();
     window_buffer_current(vm).map_err(Fault::Error)?;
     let count = get(vm, Known::NumInputKeys).integer_value().unwrap_or(0) + 1;
     put(vm, Known::NumInputKeys, Value::integer(count).map_err(Fault::Error)?)?;
@@ -180,10 +178,9 @@ fn resolve(vm: &mut Vm, keys: Value) -> Result<Option<(Value, Value, Value)>, Fa
     let remapped = get(vm, Known::RomacsKeySequenceRemapped);
     let command = if remapped == Value::NIL { binding } else { remapped };
     let buffer = Leaf::new(vm).current_buffer()?;
-    if vm.route_parked_quit(buffer, last) || vm.route_waiting_quit(buffer, last) { return Ok(None); }
+    if vm.route_waiting_quit(buffer, last) { return Ok(None); }
     // A waiting turn's buffer takes commands: one that writes it parks on
     // its claim (`turn_claims.rs`).
-    if vm.parked_buffer(buffer).is_some() && !vm.busy_owner_command_allowed(command) { return Ok(None); }
     vm.note_command_owner(buffer);
     Ok(Some((command, buffer, modified_tick(vm)?)))
 }
@@ -222,16 +219,10 @@ pub(crate) fn command_turn(cx: &mut Leaf<'_>, command: Value, buffer: Value, tic
     run_hook(cx, Known::PreCommandHook, dispatch, &[buffer, tick])
 }
 
-/// After `pre-command-hook`: the command, unless the selected owner
-/// declines it (`this-command` cleared then); `undefined` for none.
+/// After `pre-command-hook`: the command; `undefined` for none.
 fn dispatch(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let vm = cx.vm_mut();
     let command = get(vm, Known::ThisCommand);
-    if !vm.selected_owner_accepts_command(command) {
-        put(vm, Known::ThisCommand, Value::NIL)?;
-        put(vm, Known::RealThisCommand, Value::NIL)?;
-        return Ok(Step::Done(Value::NIL));
-    }
     if command == Value::NIL {
         let f = cx.known_symbol(Known::Undefined);
         return Ok(Step::Call { f, args: Vec::new(), then: commanded, saved: cx.step_vec(saved) });

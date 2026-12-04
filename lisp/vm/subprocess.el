@@ -901,9 +901,6 @@ Finternal_default_process_sentinel."
 (defun romacs--process-error (err context)
   "read_process_output_error_handler: cmd_error_internal on ERR with
 CONTEXT through `command-error-function', then the pause."
-  (when (and (eq (car-safe err) 'no-catch)
-             (fboundp 'romacs--note-owner-callback-no-catch))
-    (romacs--note-owner-callback-no-catch))
   (let ((inhibit-quit t))
     (if command-error-function
         (funcall command-error-function err context nil)))

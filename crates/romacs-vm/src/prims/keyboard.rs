@@ -199,13 +199,6 @@ fn host_finish(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 defsubr! { name = "romacs--run-transport-command", gnu = "romacs:keyboard", effect = Global,
 fn run_transport_command(cx) -> Step { enter(cx, "romacs--transport-command", vec![]) }}
 
-// Count a callback's no-catch error when another owner turn is parked.
-defsubr! { name = "romacs--note-owner-callback-no-catch", gnu = "romacs:keyboard", effect = Global,
-fn note_owner_callback_no_catch(cx) {
-    cx.note_owner_callback_no_catch();
-    Ok(Value::NIL)
-}}
-
 // read_char's special events (focus-in, focus-out), for an embedder's loop:
 // `romacs--special-event' of the Lisp half runs the event's binding.
 defsubr! { name = "romacs--run-special-event", gnu = "keyboard.c:3113", effect = Global,

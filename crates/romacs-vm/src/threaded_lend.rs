@@ -314,13 +314,11 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
     vm.mutator.rooted_write = rooted;
     out
 }
-/// WAIT at a lend (`Vm::block`): the one way a turn blocks where other turns
-/// may run and the collector with them. Its caller has rooted every Value it
-/// holds and its engine is suspended. The poll's events, one per descriptor,
-/// or its errno.
+/// WAIT blocked on where it is (`Vm::block`), a wait that could not park.
+/// Its caller has rooted every Value it holds and its engine is suspended.
+/// The poll's events, one per descriptor, or its errno.
 pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
-    // REENTRY(block_at_turn_lend, suspended): the wait carries descriptors and the requester's heap roots stay in its suspended pair
-    m.request(&EngineKey, gc, |vm| vm.block_at_turn_lend(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
+    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
 }
 
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
@@ -456,13 +454,7 @@ pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: 
 pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std::result::Result<Vec<i16>, i32> {
     let e = m.raw(&EngineKey);
     let wait = e.park.take().expect("a parked step's wait");
-    // REENTRY(block_at_turn_lend, suspended): the engine's code is suspended and its continuation's Values are in registers; the wait carries descriptors
-    e.code_suspended(|vm| vm.block_at_turn_lend(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
-}
-
-pub(super) fn nested_input(m: &mut Orch<'_, '_, '_>) -> Result<()> {
-    // REENTRY(run_nested_input, suspended): the lend stores this engine's code and live roots in the parked pair
-    m.raw(&EngineKey).code_suspended(|vm| vm.run_nested_input(None))
+    e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.

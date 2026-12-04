@@ -200,10 +200,6 @@ impl Keys {
 impl romacs_vm::HostInput for Keys {
     fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
 
-    fn peek_input(&mut self) -> romacs_vm::PendingInput {
-        romacs_vm::PendingInput { keys: self.0.lock().unwrap().iter().cloned().collect(), ..Default::default() }
-    }
-
     fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(Vec::new()) }
 
     fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
@@ -379,4 +375,44 @@ fn a_window_change_hook_writing_a_held_buffer_waits_for_it() {
     assert_eq!(vm.take_handed_turns(), vec![(TurnId(10), a)]);
     assert_eq!(vm.resume_turn(TurnId(10), Woke::Claimed(a)).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(with-current-buffer \"t-A\" (buffer-string))"), "\"!Wxyz\"");
+}
+
+/// notmuch-hello's shape: a command erases a buffer and redraws it around a
+/// wait; a redraw of the same buffer typed during the wait waits
+/// for the command's claim, so the buffer holds one copy.
+#[test]
+fn a_redraw_during_a_parked_wait_leaves_one_copy() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let mut vm = bootstrap(true, false, 0);
+    vm.share_quit_signal(std::sync::Arc::new(romacs_vm::QuitSignal::new()));
+    vm.set_host_parking(true);
+    let keys = Keys::default();
+    vm.set_host_input(Some(Box::new(keys.clone())));
+    text(&mut vm, r#"(progn
+      (setq t-events nil command-error-function #'ignore)
+      (global-set-key [f8] (lambda () (interactive)
+        (with-current-buffer (get-buffer-create "t-hello")
+          (erase-buffer)
+          (insert "Welcome. You have ")
+          (insert (progn (sleep-for 0.2) "7 messages.\n"))
+          (insert "searches\n"))
+        (push 'waiter t-events)))
+      (global-set-key [f10] (lambda () (interactive)
+        (with-current-buffer (get-buffer-create "t-hello")
+          (erase-buffer)
+          (insert "Welcome. You have 7 messages.\nsearches\n"))
+        (push 'redraw t-events))))"#);
+    keys.press(CommandEvent::Named("f8".into()));
+    let mut step = vm.run_command_turn(TurnId(1)).unwrap();
+    assert!(matches!(step, CommandStep::Waiting(Wait::Poll { .. })), "the command's wait parked it");
+    let hello = key_turn(&mut vm, &keys, 2, CommandEvent::Named("f10".into())).expect("the redraw waits for the buffer");
+    while let CommandStep::Waiting(wait) = &step {
+        let woke = host_wait(&Step::Waiting(wait.clone()));
+        step = vm.resume_command_turn(TurnId(1), woke).unwrap();
+    }
+    assert!(matches!(step, CommandStep::Ended(_)));
+    assert_eq!(vm.take_handed_turns(), vec![(TurnId(2), hello)]);
+    assert!(matches!(vm.resume_command_turn(TurnId(2), Woke::Claimed(hello)).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, r#"(list t-events (with-current-buffer "t-hello" (buffer-string)))"#),
+        r#"((redraw waiter) "Welcome. You have 7 messages.\nsearches\n")"#);
 }

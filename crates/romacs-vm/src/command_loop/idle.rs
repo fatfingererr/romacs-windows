@@ -351,7 +351,7 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
         let mut event = vm.rooted(own, EVENT);
         let quit = event.integer_value() == Some(7);
         let mut recorded = false;
-        if event == Value::NIL && !sit && !vm.owner_reader_yielded()
+        if event == Value::NIL && !sit
             && let unread = var(vm, Known::UnreadCommandEvents)
             && let Some((head, rest)) = Leaf::new(vm).pair(unread) {
             event = head;
@@ -416,13 +416,6 @@ fn duration(seconds: f64) -> Duration {
 /// idle seconds with no input, it auto-saves once and waits on. A VM
 /// without the process prelude runs no timers.
 fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>) -> Done<()> {
-    if m.leaf((), |vm, ()| vm.owner_key_admitted()) {
-        // This chord is already in the host stream. No intervening
-        // timer or process callback can change the maps before its read.
-        event(m, gc.by_ref(), own, Some(0.0), true)?;
-        if dispatch_host_special(m, gc, own)? { m.leaf((), |vm, ()| vm.yield_owner_reader()); }
-        return Ok(());
-    }
     let timers = m.leaf(own, |vm, own| {
         vm.set_rooted(own, EVENT, Value::NIL);
         fboundp_at(vm, Known::RomacsTimerRun)
@@ -504,7 +497,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // what the binding changed. It quits as the read's caller does, as
         // GNU runs it outside the wait.
         if dispatch_host_special(m, gc.by_ref(), own)? { shown = None; }
-        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL || vm.owner_idle_ready()) { return Ok(()); }
+        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL) { return Ok(()); }
     }
 }
 

@@ -109,13 +109,6 @@ fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static s
     m.leaf(frame, Vm::drop_frame);
     ran
 }
-/// The keyboard boundary runs a normal host command, or resolves an
-/// already rooted lookahead without entering Lisp or taking input.
-fn keyboard_request<'b>(m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: Option<&'static str>)
-    -> Result<Option<HostRan>> {
-    if let Some(entry) = entry { return run_host_command(m, gc, entry).map(Some); }
-    crate::command_loop::keyseq::run_preview(m, gc).then_some(None).ok_or_else(|| "invalid keyboard lookahead".into())
-}
 
 /// `romacs--host-command`'s (COMMAND . ERROR) as text: COMMAND nil for a
 /// key that ran no command, ERROR nil or (CONDITION . DATA). A run whose
@@ -359,17 +352,9 @@ impl Vm {
         // REENTRY(run_command_step, boundary): the host request holds no Lisp value
         self.run_command_step("romacs--run-host-command")
     }
-    fn keyboard_request(&mut self, entry: Option<&'static str>) -> Result<Option<HostRan>> {
-        threaded::toplevel(self, entry, keyboard_request)
-    }
-
-    pub(crate) fn resolve_keyboard_preview(&mut self) -> bool {
-        self.keyboard_request(None).is_ok()
-    }
-
     pub(super) fn run_command_step(&mut self, entry: &'static str) -> Result<CommandOutcome> {
         let owns_owner = self.owner_turns.owner.is_none();
-        let ran = self.keyboard_request(Some(entry)).and_then(|command| command.ok_or_else(|| "host command did not run".into()));
+        let ran = threaded::toplevel(self, entry, run_host_command);
         self.end_command(ran, owns_owner)
     }
     /// A host command's end, RAN what it came to: the owner it set cleared

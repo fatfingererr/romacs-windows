@@ -1,10 +1,8 @@
 //! A primitive's side of the native quit poll (`Vm::native_poll`): which
 //! primitives' loops may quit, and the poll their loops call.
-use crate::{Value, prim::{Fault, Leaf}};
+use crate::prim::{Fault, Leaf};
 
 impl Leaf<'_> {
-    pub(crate) fn note_owner_callback_no_catch(&mut self) { self.vm.note_owner_callback_no_catch(); }
-
 
     /// BODY, a primitive's work Lisp called, whose native loops stop
     /// consistently at their polls: a C-g there quits, leaving what the loop

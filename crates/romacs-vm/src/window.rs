@@ -267,13 +267,8 @@ impl Vm {
         match name { ROOT => f.root, SELECTED => f.selected, MINI => f.minibuffer, _ => unreachable!() }
     }
 
-    pub(crate) fn selected_window_buffer_peek(&self) -> Option<Value> {
-        self.window(self.window_root_peek(SELECTED)).ok().filter(|window| window.live()).map(|window| window.buffer)
-    }
-
     pub(super) fn set_frame_window_selection(&mut self, frame: Value, window: Value) -> Result<()> {
         self.frame_mut(frame)?.selected = window;
-        self.sync_owner_quit_target();
         Ok(())
     }
 
@@ -359,7 +354,6 @@ impl Vm {
     pub(crate) fn show_in_window(&mut self, v: Value, buffer: Value) -> Result<()> {
         self.window_mut(v)?.show(buffer);
         self.note_window_named(buffer);
-        if self.window_root_peek(SELECTED) == v { self.sync_owner_quit_target(); }
         Ok(())
     }
     pub(super) fn allocate_window(&mut self, buffer: Value) -> Result<Value> {

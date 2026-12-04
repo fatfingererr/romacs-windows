@@ -151,7 +151,7 @@ pub(crate) enum Step {
     /// Wait for WAIT, then run `then` with what it woke with (`park::woke`)
     /// and `saved`. At an entry that may park (`Vm::may_park`), the engine
     /// leaves without unwinding and its turn waits off the native stack
-    /// (`park.rs`); anywhere else it blocks in place, as a lend would.
+    /// (`park.rs`); anywhere else it blocks in place.
     Park {
         /// Boxed: every step moves by value (`a_step_is_no_larger_than_a_call`).
         wait: Box<crate::quit::WaitRecord>,

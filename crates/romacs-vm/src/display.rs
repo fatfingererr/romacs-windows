@@ -443,12 +443,6 @@ pub(super) struct DisplayState {
     check_told: std::collections::BTreeMap<u64, u16>,
 }
 
-impl DisplayState {
-    pub(super) fn turn_switch_blocked(&self) -> bool {
-        self.stats.cycle_open() || self.converting.is_some() || self.building_band
-    }
-}
-
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
