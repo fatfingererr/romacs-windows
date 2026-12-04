@@ -38,13 +38,15 @@
         "/usr/local/lib/cef"
         (expand-file-name "romacs/cef"
                           (let ((data (getenv "XDG_DATA_HOME")))
-                            (if (and data (not (equal data "")))
+                            ;; XDG: a relative value is invalid and ignored.
+                            (if (and data (string-prefix-p "/" data))
                                 data
                               "~/.local/share"))))
   "Directories to look for a CEF runtime in, in order.
 Each holds `libcef.so' beside `icudtl.dat', or CEF's own `Release/' and
 `Resources/' directories.  Includes `$XDG_DATA_HOME/romacs/cef' (falling
-back to `~/.local/share/romacs/cef') for user-local installs.  The first
+back to `~/.local/share/romacs/cef' when unset or relative) for
+user-local installs.  The first
 whose helper starts is used."
   :type '(repeat directory))
 

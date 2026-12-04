@@ -2,6 +2,8 @@
 removal, refusals, multi-distro package selection, terminal styling, and
 CEF runtime setup under a private HOME."""
 import hashlib
+import fcntl
+import io
 import os
 from pathlib import Path
 import pty
@@ -9,6 +11,7 @@ import select
 import subprocess
 import tarfile
 import tempfile
+import termios
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'install.sh'
@@ -74,6 +77,34 @@ def cef_archive(root, layout='split', name='cef_mock.tar.gz'):
     return archive, digest
 
 
+def truncated_cef_tar(root):
+    """An uncompressed CEF tarball cut inside its last member: tar fails
+    after a valid runtime is already on disk.  Return (path, sha256)."""
+    archive = root / 'cef-truncated.tar'
+    top = 'cef_binary_truncated'
+
+    def add(tar, name, data=None):
+        info = tarfile.TarInfo(name)
+        if data is None:
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            tar.addfile(info)
+        else:
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    with tarfile.open(archive, 'w', format=tarfile.GNU_FORMAT) as tar:
+        add(tar, top)
+        add(tar, f'{top}/Release')
+        add(tar, f'{top}/Release/libcef.so', b'fake-libcef')
+        add(tar, f'{top}/Resources')
+        add(tar, f'{top}/Resources/icudtl.dat', b'fake-icu')
+        add(tar, f'{top}/filler', os.urandom(256 * 1024))
+    data = archive.read_bytes()
+    archive.write_bytes(data[:len(data) - 128 * 1024])
+    return archive, hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
 def make_ldconfig_stub(path, present_libs):
     """Write an executable ldconfig stub that prints PRESENT_LIBS for -p."""
     lines = '\n'.join(f'\t{lib} (libc6,x86-64) => /usr/lib/{lib}' for lib in present_libs)
@@ -105,11 +136,15 @@ class InstallTests(unittest.TestCase):
         }
         if env_extra:
             environment.update(env_extra)
+        # A new session has no controlling terminal, so no prompt can
+        # reach the runner's /dev/tty.
         return subprocess.run(
             ['bash', '-s', '--', *args],
             input=SCRIPT.read_bytes(),
             env=environment,
             capture_output=True,
+            cwd=self.root,
+            start_new_session=True,
         )
 
     def run_script_pty(self, *args, env_extra=None):
@@ -131,6 +166,8 @@ class InstallTests(unittest.TestCase):
             stderr=slave,
             env=environment,
             close_fds=True,
+            cwd=self.root,
+            start_new_session=True,
         )
         os.close(slave)
         chunks = []
@@ -419,7 +456,9 @@ class InstallTests(unittest.TestCase):
                 'ROMACS_CEF_SHA256': '0' * 64,
             },
         )
-        self.assertEqual(run.returncode, 1)
+        # CEF is optional: Romacs stays installed, nothing is published.
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((self.prefix / 'bin/romacs').is_file())
         self.assertIn(b'SHA-256', run.stderr)
         self.assertIn(b'CEF was not installed', run.stderr)
         self.assertFalse(cef_target.exists())
@@ -550,6 +589,180 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(sudo_log.read_text().strip(), 'pacman -S --needed cef')
         self.assertIn(b'CEF runtime installed via pacman', run.stdout)
+
+    def cef_env(self, xdg, archive, sha, **extra):
+        """Environment for a user-local CEF install under XDG."""
+        ldconfig = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+        os_rel = make_os_release(self.root / 'os-deb', 'ID=debian\nPRETTY_NAME="Debian 13"\n')
+        return {
+            'XDG_DATA_HOME': str(xdg),
+            'ROMACS_OS_RELEASE': str(os_rel),
+            'ROMACS_LDCONFIG': str(ldconfig),
+            'ROMACS_CEF_SEARCH_PATH': str(xdg / 'romacs/cef'),
+            'ROMACS_CEF_URL': f'file://{archive}',
+            'ROMACS_CEF_SHA256': sha,
+            **extra,
+        }
+
+    def cef_leftovers(self, parent):
+        return sorted(p.name for p in parent.glob('.cef-*')) if parent.exists() else []
+
+    def test_a_truncated_cef_archive_publishes_nothing(self):
+        archive, sha = truncated_cef_tar(self.root)
+        xdg = self.root / 'xdg-trunc'
+        run = self.run_script('--with-cef', env_extra=self.cef_env(xdg, archive, sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'CEF was not installed', run.stderr)
+        self.assertFalse((xdg / 'romacs/cef').exists())
+        self.assertEqual(self.cef_leftovers(xdg / 'romacs'), [])
+
+    def test_replacing_a_cef_dir_never_nests_and_restores_on_failure(self):
+        archive, sha = cef_archive(self.root, layout='split', name='cef-replace.tar.gz')
+        xdg = self.root / 'xdg-replace'
+        cef = xdg / 'romacs/cef'
+
+        def stale():
+            cef.mkdir(parents=True, exist_ok=True)
+            (cef / 'stale').write_text('old\n')
+
+        # A cef dir reappearing between move-aside and publish (another
+        # install) must be replaced, never gain a nested `ready'.
+        stubs = self.root / 'mv-recreate'
+        stubs.mkdir()
+        (stubs / 'mv').write_text(
+            '#!/bin/sh\n'
+            'command -p mv "$@" || exit\n'
+            'src= prev=\n'
+            'for arg; do src=$prev; prev=$arg; done\n'
+            'case $src in */romacs/cef) mkdir -p "$src" ;; esac\n'
+        )
+        (stubs / 'mv').chmod(0o755)
+        stale()
+        run = self.run_script('--with-cef', path=f'{stubs}:{os.environ["PATH"]}',
+                              env_extra=self.cef_env(xdg, archive, sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse((cef / 'ready').exists())
+        self.assertFalse((cef / 'stale').exists())
+        self.assertTrue((cef / 'Release/libcef.so').is_file())
+        self.assertEqual(self.cef_leftovers(xdg / 'romacs'), [])
+
+        # A failed publish puts the old directory back.
+        stubs = self.root / 'mv-fail'
+        stubs.mkdir()
+        (stubs / 'mv').write_text(
+            '#!/bin/sh\n'
+            'for last; do :; done\n'
+            'case $last in */romacs/cef) case $* in *ready*) exit 1 ;; esac ;; esac\n'
+            'command -p mv "$@"\n'
+        )
+        (stubs / 'mv').chmod(0o755)
+        for child in cef.iterdir():
+            subprocess.run(['rm', '-rf', str(child)], check=True)
+        stale()
+        run = self.run_script('--with-cef', path=f'{stubs}:{os.environ["PATH"]}',
+                              env_extra=self.cef_env(xdg, archive, sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'CEF was not installed', run.stderr)
+        self.assertEqual(sorted(p.name for p in cef.iterdir()), ['stale'])
+        self.assertEqual(self.cef_leftovers(xdg / 'romacs'), [])
+
+    def test_arch_yes_passes_noconfirm_to_pacman(self):
+        ldconfig = make_ldconfig_stub(self.root / 'ldconfig-none', ())
+        os_rel = make_os_release(self.root / 'os-arch', 'ID=arch\nPRETTY_NAME="Arch Linux"\n')
+        stubs = self.root / 'arch-yes-stubs'
+        stubs.mkdir()
+        sudo_log = self.root / 'arch-yes-calls'
+        (stubs / 'pacman').write_text('#!/bin/sh\n[ "$1" = "-Si" ] && [ "$2" = "cef" ] && exit 0\nexit 1\n')
+        (stubs / 'pacman').chmod(0o755)
+        (stubs / 'sudo').write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{sudo_log}"\n')
+        (stubs / 'sudo').chmod(0o755)
+        run = self.run_script(
+            '--yes',
+            path=f'{stubs}:{os.environ["PATH"]}',
+            env_extra={
+                'ROMACS_OS_RELEASE': str(os_rel),
+                'ROMACS_LDCONFIG': str(ldconfig),
+                'ROMACS_CEF_SEARCH_PATH': str(self.root / 'no-cef'),
+            },
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        calls = sudo_log.read_text().splitlines()
+        self.assertTrue(calls[0].startswith('pacman -S --needed --noconfirm fontconfig '), calls)
+        self.assertIn('pacman -S --needed --noconfirm cef', calls)
+        self.assertTrue(all('--noconfirm' in call for call in calls if call.startswith('pacman -S')), calls)
+
+    def test_prompts_reach_the_terminal_when_stdout_is_piped(self):
+        ldconfig = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+        xdg = self.root / 'xdg-tee'
+        master, slave = pty.openpty()
+
+        def controlling_tty():
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+        environment = {
+            'HOME': str(self.home),
+            'PATH': os.environ['PATH'],
+            'TMPDIR': str(self.root),
+            'ROMACS_RELEASES': f'file://{self.good}',
+            'XDG_DATA_HOME': str(xdg),
+            'ROMACS_LDCONFIG': str(ldconfig),
+            'ROMACS_CEF_SEARCH_PATH': str(xdg / 'romacs/cef'),
+            'ROMACS_CEF_URL': 'file:///nonexistent/should-not-download.tar.gz',
+        }
+        os.write(master, b'n\n')
+        proc = subprocess.Popen(
+            ['bash', str(SCRIPT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=environment, cwd=self.root, start_new_session=True,
+            pass_fds=(slave,), preexec_fn=controlling_tty,
+        )
+        os.close(slave)
+        out, err = proc.communicate(timeout=30)
+        terminal = b''
+        while select.select([master], [], [], 0.2)[0]:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            terminal += chunk
+        os.close(master)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn(b'Install CEF runtime for the built-in browser (C-x w)? [Y/n]', terminal)
+        self.assertNotIn(b'non-interactive', out)
+        self.assertFalse((xdg / 'romacs/cef').exists())
+
+    def test_a_relative_xdg_data_home_is_ignored(self):
+        archive, sha = cef_archive(self.root, layout='split', name='cef-xdg.tar.gz')
+        default_cef = self.home / '.local/share/romacs/cef'
+        env = self.cef_env(Path('relative-data'), archive, sha,
+                           ROMACS_CEF_SEARCH_PATH=str(default_cef))
+        run = self.run_script('--with-cef', env_extra=env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((default_cef / 'Release/libcef.so').is_file())
+        self.assertFalse((self.root / 'relative-data').exists())
+
+    def test_uninstall_removes_only_installer_managed_cef(self):
+        archive, sha = cef_archive(self.root, layout='split', name='cef-uninstall.tar.gz')
+        xdg = self.root / 'xdg-managed'
+        cef = xdg / 'romacs/cef'
+        env = self.cef_env(xdg, archive, sha)
+        self.assertEqual(self.run_script('--with-cef', env_extra=env).returncode, 0)
+        self.assertTrue((cef / 'Release/libcef.so').is_file())
+        run = self.run_script('--uninstall', env_extra={'XDG_DATA_HOME': str(xdg)})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(cef.exists())
+        self.assertTrue((xdg / 'romacs').is_dir())
+
+        manual = self.root / 'xdg-manual'
+        manual_cef = manual / 'romacs/cef'
+        manual_cef.mkdir(parents=True)
+        (manual_cef / 'libcef.so').write_bytes(b'lib')
+        (manual_cef / 'icudtl.dat').write_bytes(b'icu')
+        run = self.run_script('--uninstall', env_extra={'XDG_DATA_HOME': str(manual)})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((manual_cef / 'libcef.so').is_file())
 
 
 if __name__ == '__main__':

@@ -40,11 +40,17 @@ opt=$HOME/.local/opt
 prefix=$opt/$name
 bin=$HOME/.local/bin
 share=$HOME/.local/share
-data_home=${XDG_DATA_HOME:-$HOME/.local/share}
+# XDG: a relative XDG_DATA_HOME is invalid and ignored.
+case ${XDG_DATA_HOME:-} in
+    /*) data_home=$XDG_DATA_HOME ;;
+    *)  data_home=$HOME/.local/share ;;
+esac
 cef_dir=$data_home/romacs/cef
+cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
 staging=''
 cef_staging=''
+cef_old=''
 work=''
 min_glibc=2.39
 
@@ -220,12 +226,26 @@ sudo_package_command() {
     esac
 }
 
+# True when the controlling terminal can be opened, whatever stdout is.
+have_tty() {
+    { : </dev/tty; } 2>/dev/null
+}
+
 run_sudo() {
-    if [ -z "${ROMACS_TTY:-}" ] && [ -t 1 ] && { : </dev/tty; } 2>/dev/null; then
+    if [ -z "${ROMACS_TTY:-}" ] && have_tty; then
         sudo "$@" </dev/tty
     else
         sudo "$@"
     fi
+}
+
+# Install pacman packages "$@", unattended under --yes.
+pacman_install() {
+    local -a flags=(-S --needed)
+    if [ "$auto_yes" -eq 1 ]; then
+        flags+=(--noconfirm)
+    fi
+    run_sudo pacman "${flags[@]}" "$@"
 }
 
 run_package_install() {
@@ -235,7 +255,7 @@ run_package_install() {
     [ -n "$pkgs" ] || return 1
     read -r -a pkg_list <<<"$pkgs"
     case $family in
-        arch)     run_sudo pacman -S --needed "${pkg_list[@]}" ;;
+        arch)     pacman_install "${pkg_list[@]}" ;;
         debian)   run_sudo apt-get update && run_sudo apt-get install -y "${pkg_list[@]}" ;;
         fedora)   run_sudo dnf install -y "${pkg_list[@]}" ;;
         opensuse) run_sudo zypper --non-interactive install "${pkg_list[@]}" ;;
@@ -249,7 +269,7 @@ is_interactive() {
         [ -r "$ROMACS_TTY" ]
         return
     fi
-    [ -t 1 ] && { : </dev/tty; } 2>/dev/null
+    have_tty
 }
 
 read_prompt() {
@@ -425,8 +445,61 @@ check_cef_libraries() {
     fi
 }
 
+# Publish the CEF runtime of archive $1 at $cef_dir.  Every step is
+# checked: the caller's `||' turns off `set -e' here.  A failure leaves
+# any earlier $cef_dir in place.
+place_cef() {
+    local archive=$1 parent=${cef_dir%/*} unpack root='' candidate
+    mkdir -p -- "$parent" || return 1
+    # One installer at a time places CEF; the lock goes with the process.
+    exec 8<"$parent" && flock -w 600 8 || { warn "couldn't lock $parent for the CEF runtime"; return 1; }
+    cef_staging=$(mktemp -d "$parent/.cef-new.XXXXXX") || return 1
+    unpack=$cef_staging/unpack
+    mkdir -- "$unpack" || return 1
+    tar -xf "$archive" -C "$unpack" || { warn "couldn't unpack the CEF archive"; return 1; }
+    if cef_dir_valid "$unpack"; then
+        root=$unpack
+    else
+        for candidate in "$unpack"/*; do
+            if [ -d "$candidate" ] && cef_dir_valid "$candidate"; then
+                root=$candidate
+                break
+            fi
+        done
+    fi
+    [ -n "$root" ] || { warn "the CEF archive holds no valid runtime (libcef.so and icudtl.dat)"; return 1; }
+    if [ -f "$root/Release/libcef.so" ] && [ -f "$root/Resources/icudtl.dat" ]; then
+        mkdir -- "$cef_staging/ready" &&
+            mv -- "$root/Release" "$root/Resources" "$cef_staging/ready/" || return 1
+        if [ -f "$root/LICENSE.txt" ]; then
+            mv -- "$root/LICENSE.txt" "$cef_staging/ready/" || return 1
+        fi
+    else
+        mv -T -- "$root" "$cef_staging/ready" || return 1
+    fi
+    : >"$cef_staging/ready/$cef_marker" || return 1
+    if [ -e "$cef_dir" ] || [ -L "$cef_dir" ]; then
+        cef_old=$parent/.cef-old.${cef_staging##*.}
+        mv -T -- "$cef_dir" "$cef_old" || { cef_old=''; return 1; }
+    fi
+    mv -T -- "$cef_staging/ready" "$cef_dir" || { restore_cef; return 1; }
+    if [ -n "$cef_old" ]; then
+        rm -rf -- "$cef_old"
+        cef_old=''
+    fi
+    exec 8<&-
+}
+
+# Put the CEF runtime moved aside by `place_cef' back, if none replaced it.
+restore_cef() {
+    if [ -n "$cef_old" ] && [ ! -e "$cef_dir" ] && [ ! -L "$cef_dir" ]; then
+        mv -T -- "$cef_old" "$cef_dir" && cef_old=''
+    fi
+}
+
+# Download, verify and place the pinned (or overridden) CEF runtime.
 install_cef_tarball() {
-    local work_dir=$1 url sha256 archive root='' candidate
+    local work_dir=$1 url sha256 archive
     url=${ROMACS_CEF_URL:-$default_cef_url}
     sha256=${ROMACS_CEF_SHA256:-$default_cef_sha256}
     case $url in
@@ -443,36 +516,10 @@ install_cef_tarball() {
     else
         say "Downloading CEF browser runtime (${default_cef_version})"
     fi
-    curl_download "$archive" "$url"
+    curl_download "$archive" "$url" || { warn "couldn't download the CEF runtime"; return 1; }
     printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --quiet - >/dev/null 2>&1 ||
-        die "the CEF download doesn't match its SHA-256; CEF was not installed."
-    mkdir -p "${cef_dir%/*}"
-    cef_staging=$(mktemp -d "${cef_dir%/*}/.cef-new.XXXXXX")
-    mkdir -p "$cef_staging/unpack"
-    tar -xf "$archive" -C "$cef_staging/unpack"
-    if cef_dir_valid "$cef_staging/unpack"; then
-        root=$cef_staging/unpack
-    else
-        for candidate in "$cef_staging/unpack"/*; do
-            if [ -d "$candidate" ] && cef_dir_valid "$candidate"; then
-                root=$candidate
-                break
-            fi
-        done
-    fi
-    [ -n "$root" ] || die "the CEF archive holds no valid runtime (libcef.so and icudtl.dat); CEF was not installed."
-    if [ -f "$root/Release/libcef.so" ] && [ -f "$root/Resources/icudtl.dat" ]; then
-        mkdir -p "$cef_staging/ready"
-        mv -- "$root/Release" "$root/Resources" "$cef_staging/ready/"
-        [ ! -f "$root/LICENSE.txt" ] || mv -- "$root/LICENSE.txt" "$cef_staging/ready/"
-    else
-        mv -- "$root" "$cef_staging/ready"
-    fi
-    [ ! -e "$cef_dir" ] || mv -- "$cef_dir" "$cef_staging/old"
-    if ! mv -- "$cef_staging/ready" "$cef_dir"; then
-        [ ! -e "$cef_staging/old" ] || mv -- "$cef_staging/old" "$cef_dir"
-        die "couldn't place the CEF runtime; CEF was not installed."
-    fi
+        { warn "the CEF download doesn't match its SHA-256"; return 1; }
+    place_cef "$archive" || return 1
     ok "CEF runtime installed at $cef_dir"
 }
 
@@ -508,7 +555,7 @@ setup_cef() {
     if [ -z "${ROMACS_CEF_URL:-}" ] && [ "$distro_family" = arch ] &&
        command -v pacman >/dev/null 2>&1 && pacman -Si cef >/dev/null 2>&1; then
         if confirm_no "Run 'sudo pacman -S --needed cef'?"; then
-            if run_sudo pacman -S --needed cef; then
+            if pacman_install cef; then
                 ok "CEF runtime installed via pacman"
                 check_cef_libraries
                 return 0
@@ -516,7 +563,10 @@ setup_cef() {
             warn "pacman could not install cef; falling back to user-local CEF runtime."
         fi
     fi
-    install_cef_tarball "$work_dir" || return 0
+    if ! install_cef_tarball "$work_dir"; then
+        warn "CEF was not installed; the built-in browser needs it."
+        return 0
+    fi
     check_cef_libraries
 }
 
@@ -590,7 +640,16 @@ uninstall() {
     if launcher_is_ours; then rm -f -- "$launcher"; fi
     rm -rf -- "$prefix"
     rm -f -- "$share/applications/romacs.desktop" "$share/icons/hicolor/scalable/apps/romacs.svg"
+    # Only a CEF runtime this installer placed; never a hand-installed one.
+    if [ -f "$cef_dir/$cef_marker" ]; then
+        rm -rf -- "$cef_dir"
+    fi
     ok 'Removed Romacs; your init and data stay where they were.'
+}
+
+cleanup() {
+    restore_cef
+    rm -rf -- "$work" "$staging" "$cef_staging"
 }
 
 main() {
@@ -623,7 +682,8 @@ main() {
     print_summary
     install_libraries
     work=$(mktemp -d)
-    trap 'rm -rf -- "$work" "$staging" "$cef_staging"' EXIT
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM HUP
     fetch_release "$channel" "$work"
     place_release "$work/$name.tar.gz"
     migrate_agents
