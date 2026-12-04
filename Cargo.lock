@@ -3428,6 +3428,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-core"
+version = "0.0.22"
+dependencies = [
+ "romacs-store",
+ "unicode-bidi",
+]
+
+[[package]]
 name = "romacs-display-protocol"
 version = "0.0.22"
 dependencies = [
@@ -3878,6 +3886,7 @@ dependencies = [
  "romacs-agent-log",
  "romacs-allocator",
  "romacs-brand",
+ "romacs-core",
  "romacs-display-protocol",
  "romacs-face",
  "romacs-grammars",
@@ -3906,7 +3915,6 @@ dependencies = [
  "tree-sitter-language",
  "trybuild",
  "twox-hash",
- "unicode-bidi",
  "unicode-segmentation",
  "writeable",
  "zeroize",

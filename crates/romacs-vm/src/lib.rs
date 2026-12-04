@@ -55,7 +55,6 @@ pub use quit::QuitSignal;
 pub use hash::declaration_stores;
 #[cfg(feature = "test-hooks")]
 pub use treesit::query_memo::SharedGraphsCheck;
-mod bidi;
 mod layout_host;
 mod layout_view;
 mod display_host;
