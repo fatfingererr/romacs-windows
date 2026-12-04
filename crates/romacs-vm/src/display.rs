@@ -2973,10 +2973,8 @@ impl Vm {
     fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<Vec<Value>> {
         let mut scrolled = Vec::new();
         for v in self.leaf_windows()? {
-            // Lisp one window's visibility runs may delete a later one.
-            if !matches!(self.object_if(v), Some(Object::Window(w)) if w.live()) { continue; }
             let w = self.window(v)?;
-            if w.mini || w.height == 0 { continue; }
+            if !w.live() || w.mini || w.height == 0 { continue; }
             let [_, below] = self.window_dividers(v)?;
             let height = self.window(v)?.height.saturating_sub(below);
             // As redisplay_window_inner: less the mode and header lines.
@@ -3013,7 +3011,7 @@ impl Vm {
     fn run_window_scroll_functions_for(&mut self, root: usize) {
         let window = self.var(root);
         // REENTRY(call_prepared_source_propagating, clean): window is rooted in ROOT; callers re-read it from ROOT after
-        let _ = self.call_prepared_source_propagating("(lambda (w) (run-window-scroll-functions w))", &[window]);
+        let _ = self.call_prepared_source_propagating("(lambda (w) (romacs--redisplay-scroll-functions w))", &[window]);
     }
     /// GNU `redisplay_window` order for one window: make its buffer current,
     /// keep point visible, then `display_mode_line` (`src/xdisp.c:28200`)

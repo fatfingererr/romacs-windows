@@ -481,7 +481,7 @@ fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, mut remaining: &[Value]) -
     while let Some((&window, rest)) = remaining.split_first() {
         remaining = rest;
         if !cx.window_is_live(window) { continue; }
-        let f = cx.intern("run-window-scroll-functions");
+        let f = cx.intern("romacs--redisplay-scroll-functions");
         return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
     }
     Ok(Step::Done(Value::TRUE))
