@@ -530,11 +530,11 @@ impl Text {
     #[must_use]
     pub fn is_boundary(&self, b: usize) -> bool {
         let len = self.len_bytes();
-        if b == len {
-            return true;
-        }
         if b > len {
             return false;
+        }
+        if b == len || !self.multibyte || !self.tree.summary().non_ascii {
+            return true;
         }
         self.tree
             .seek(b)

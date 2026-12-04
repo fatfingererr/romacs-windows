@@ -15,6 +15,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Anchor origin reserved for `save-match-data` pins.
 pub(crate) const PIN_ORIGIN: u32 = 1;
 
+/// Whether ID is a `save-match-data` pin (either an explicit `PIN_ORIGIN`
+/// anchor or an odd-tagged direct-slot anchor).
+#[inline(always)]
+pub(crate) fn is_pin(id: AnchorId) -> bool {
+    id.origin == PIN_ORIGIN
+        || (romacs_store::anchors::is_direct_origin(id.origin) && (id.origin & 1) == 1)
+}
+
 /// The next save's id, unique across VMs.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -108,23 +116,31 @@ impl Vm {
     /// to the whole text as `set-marker` clamps them; returns how many pins were added.
     fn pin_groups(&mut self, buffer: Value, saved: std::ops::Range<usize>) -> Result<usize> {
         let mut count = 0;
-        for at in saved {
-            let Some((start, end)) = self.mutator.match_saves.groups[at] else { continue };
+        let index = buffer.index(0)? - 1;
+        let obj = self.objects.entry_mut(index);
+        let mut text = crate::text_access::TextMut::of(obj)?;
+        let z = text.read().len_chars();
+        let groups = &self.mutator.match_saves.groups[saved];
+        let pins = &mut self.mutator.match_saves.pins;
+        for group in groups {
+            let Some((start, end)) = *group else { continue };
             for position in [start, end] {
-                let byte = self.match_byte(buffer, position)?;
-                let anchor = self.create_buffer_marker(buffer, PIN_ORIGIN, byte, Bias::Left)?;
-                self.mutator.match_saves.pins.push(anchor);
+                let clamped = (position as i64).clamp(1, z as i64 + 1) as usize - 1;
+                let byte = text.read().byte_of_char(CharOffset(clamped))?.0;
+                let serial = self.next_anchor_serial;
+                self.next_anchor_serial = serial.wrapping_add(1).max(1);
+                let anchor = if serial <= romacs_store::anchors::DIRECT_TAG_MAX / 2 {
+                    text.alloc_marker((serial << 1) | 1, byte, Bias::Left)?
+                } else {
+                    let id = AnchorId { origin: PIN_ORIGIN, serial };
+                    text.set_marker(id, byte, Bias::Left)?;
+                    id
+                };
+                pins.push(anchor);
                 count += 1;
             }
         }
         Ok(count)
-    }
-
-    /// The byte offset in BUFFER of one-based position AT, clamped to 1..=Z.
-    fn match_byte(&self, buffer: Value, at: usize) -> Result<usize> {
-        let clamped = |z: usize| (at as i64).clamp(1, z as i64 + 1) as usize - 1;
-        let text = self.text(buffer)?;
-        Ok(text.byte_of_char(CharOffset(clamped(text.len_chars())))?.0)
     }
 
     /// `save-match-data` ends: the match data the save SAVED (its id) held,
@@ -133,10 +149,16 @@ impl Vm {
     pub(crate) fn match_data_restore(&mut self, saved: Value, buffer: Value) -> Result<()> {
         let id = u64::try_from(saved.as_integer()?).map_err(|_| "match data save id")?;
         let Some(saved) = self.mutator.match_saves.take(id) else { return Ok(()) };
-        let pins: Vec<AnchorId> = self.mutator.match_saves.pins.drain(saved.pin_start..).collect();
+        let mut pins = std::mem::take(&mut self.mutator.match_saves.pins);
         let mut taken = std::mem::take(&mut self.mutator.match_saves.taken);
         taken.clear();
-        let found = if saved.held == Held::Pinned { self.take_pins(buffer, &pins, &mut taken) } else { None };
+        let found = if saved.held == Held::Pinned {
+            self.take_pins(buffer, &pins[saved.pin_start..], &mut taken)
+        } else {
+            None
+        };
+        pins.truncate(saved.pin_start);
+        self.mutator.match_saves.pins = pins;
         match found {
             Some(at) => self.match_positions(at, &mut taken)?,
             None => taken.clear(),
@@ -149,19 +171,25 @@ impl Vm {
     /// Resolve and remove PINS from BUFFER's store, or wherever `buffer-swap-text`
     /// moved it: returns the live buffer they were found in, or None.
     fn take_pins(&mut self, buffer: Value, pins: &[AnchorId], out: &mut Vec<u32>) -> Option<Value> {
-        let Some(&first) = pins.first() else {
+        let Some((&first, rest)) = pins.split_first() else {
             return self.live_buffer_value(buffer).then_some(buffer);
         };
-        let owner = if self.marker_anchors(buffer).is_ok_and(|a| a.resolve(first).is_some()) {
-            Some(buffer)
-        } else {
-            let live: Vec<Value> = self.buffer_order.iter().collect();
-            live.into_iter().find(|&other| self.marker_anchors(other).is_ok_and(|a| a.resolve(first).is_some()))
-        }?;
-        for &pin in pins {
-            let pos = self.marker_anchors(owner).ok().and_then(|a| a.resolve(pin))?;
+        if let Ok(mut text) = self.text_mut(buffer)
+            && let Some(pos) = text.remove_marker(first)
+        {
             out.push(pos as u32);
-            let _ = self.remove_buffer_marker(owner, pin);
+            for &pin in rest {
+                out.push(text.remove_marker(pin)? as u32);
+            }
+            return self.live_buffer_value(buffer).then_some(buffer);
+        }
+        let live: Vec<Value> = self.buffer_order.iter().collect();
+        let owner = live
+            .into_iter()
+            .find(|&other| self.marker_anchors(other).is_ok_and(|a| a.resolve(first).is_some()))?;
+        let mut text = self.text_mut(owner).ok()?;
+        for &pin in pins {
+            out.push(text.remove_marker(pin)? as u32);
         }
         self.live_buffer_value(owner).then_some(owner)
     }

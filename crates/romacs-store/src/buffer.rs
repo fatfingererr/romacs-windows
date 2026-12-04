@@ -211,6 +211,44 @@ impl<V: Value> Buffer<V> {
         Ok(())
     }
 
+    /// Allocate a fresh marker directly without logging to the op log (as
+    /// `park`/`unpark` bypass it: neither undo, snapshots, nor display reads
+    /// marker history from the log). Returns a direct-slot id tagged with TAG.
+    ///
+    /// # Errors
+    /// `Error::Position` when POS is out of bounds or off a character boundary.
+    pub fn alloc_marker(&mut self, tag: u32, pos: usize, bias: Bias) -> Result<AnchorId, Error> {
+        self.check_pos(pos)?;
+        Ok(Arc::make_mut(&mut self.markers).alloc_anchor(tag, pos, bias))
+    }
+
+    /// Detach a marker directly without logging to the op log, returning its
+    /// last byte position when it was present.
+    pub fn remove_marker(&mut self, id: AnchorId) -> Option<usize> {
+        Arc::make_mut(&mut self.markers).remove_with_pos(id)
+    }
+
+    /// Place, move, or detach a marker directly without logging to the op log.
+    ///
+    /// # Errors
+    /// `Error::Position` when POS is out of bounds or off a character boundary.
+    pub fn set_marker(
+        &mut self,
+        id: AnchorId,
+        at: Option<(usize, Bias)>,
+    ) -> Result<(), Error> {
+        match at {
+            Some((pos, bias)) => {
+                self.check_pos(pos)?;
+                Arc::make_mut(&mut self.markers).create(id, pos, bias);
+            }
+            None => {
+                Arc::make_mut(&mut self.markers).remove(id);
+            }
+        }
+        Ok(())
+    }
+
     /// Park PLACE under KEY while its buffer is not current and other
     /// buffers edit the text: point, BEGV and ZV become anchors (left, left,
     /// right) that edits move. Only a text with more than one buffer parks.

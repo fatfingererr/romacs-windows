@@ -339,19 +339,26 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => &mut b.state,
         }
     }
-    /// Place or move marker ID at byte POS with BIAS.
+    /// Place or move marker ID at byte POS with BIAS in this buffer's store.
     pub(crate) fn set_marker(&mut self, id: romacs_store::AnchorId, pos: usize, bias: romacs_store::Bias) -> Result<()> {
         match self {
             Self::Multibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, Some((pos, bias))),
             Self::Unibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, Some((pos, bias))),
         }
     }
-    /// Detach marker ID from this buffer's store.
-    pub(crate) fn remove_marker(&mut self, id: romacs_store::AnchorId) {
-        let _ = match self {
-            Self::Multibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, None),
-            Self::Unibyte(b) => crate::text::apply_store_marker(b.store_mut(), id, None),
-        };
+    /// Allocate a fresh direct-slot marker at byte POS with BIAS in this buffer's store.
+    pub(crate) fn alloc_marker(&mut self, tag: u32, pos: usize, bias: romacs_store::Bias) -> Result<romacs_store::AnchorId> {
+        match self {
+            Self::Multibyte(b) => crate::text::alloc_store_marker(b.store_mut(), tag, pos, bias),
+            Self::Unibyte(b) => crate::text::alloc_store_marker(b.store_mut(), tag, pos, bias),
+        }
+    }
+    /// Detach marker ID from this buffer's store, returning its last byte offset.
+    pub(crate) fn remove_marker(&mut self, id: romacs_store::AnchorId) -> Option<usize> {
+        match self {
+            Self::Multibyte(b) => b.store_mut().remove_marker(id),
+            Self::Unibyte(b) => b.store_mut().remove_marker(id),
+        }
     }
     /// Replace byte range R with INSERTED (GNU internal bytes for multibyte,
     /// raw octets for unibyte).

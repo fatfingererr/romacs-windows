@@ -278,6 +278,10 @@ impl Vm {
         self.text_mut(buffer)?.set_marker(id, pos, bias)
     }
     /// Allocate a fresh marker anchor at byte POS with BIAS in BUFFER.
+    /// Origin 0 (even tag) and `PIN_ORIGIN` (odd tag) use the store's
+    /// direct-slot allocator with a VM-unique tag (no `PMap` overhead, unique
+    /// across `buffer-swap-text`); other origins (`HOLD_ORIGIN`) keep their
+    /// explicit `(origin, serial)` id.
     pub(crate) fn create_buffer_marker(
         &mut self,
         buffer: Value,
@@ -286,18 +290,33 @@ impl Vm {
         bias: romacs_store::Bias,
     ) -> Result<romacs_store::AnchorId> {
         let id = self.alloc_anchor_id(origin);
+        if (origin == 0 || origin == crate::match_save::PIN_ORIGIN)
+            && id.serial <= romacs_store::anchors::DIRECT_TAG_MAX / 2
+        {
+            let tag = (id.serial << 1) | u32::from(origin == crate::match_save::PIN_ORIGIN);
+            return self.text_mut(buffer)?.alloc_marker(tag, pos, bias);
+        }
         self.set_buffer_marker(buffer, id, pos, bias)?;
         Ok(id)
     }
-    /// Detach marker ID from BUFFER.
-    pub(crate) fn remove_buffer_marker(&mut self, buffer: Value, id: romacs_store::AnchorId) -> Result<()> {
-        self.text_mut(buffer)?.remove_marker(id);
-        Ok(())
+    /// Detach marker ID from BUFFER and return its last character position (1-based).
+    fn remove_buffer_marker_position(&mut self, buffer: Value, id: romacs_store::AnchorId) -> Result<Option<i64>> {
+        let Some(pos) = self.text_mut(buffer)?.remove_marker(id) else {
+            return Ok(None);
+        };
+        match self.object(buffer)? {
+            Object::Buffer(b) => Ok(Some((b.char_of_byte(ByteOffset(pos))?.0 + 1) as i64)),
+            _ => Ok(Some(pos as i64 + 1)),
+        }
     }
     /// The byte offset MARKER points at in its buffer, or None if it points nowhere.
     pub(crate) fn marker_byte(&self, marker: &Marker) -> Result<Option<usize>> {
         let Some(anchor) = marker.anchor else { return Ok(None) };
-        Ok(Some(self.marker_anchors(marker.buffer)?.resolve(anchor).ok_or("invalid marker anchor")?))
+        Ok(Some(
+            self.marker_anchors(marker.buffer)?
+                .resolve(anchor)
+                .ok_or("invalid marker anchor")?,
+        ))
     }
     pub(super) fn marker(&self, v: Value) -> Result<&Marker> {
         match self.object(v)? {
@@ -327,7 +346,10 @@ impl Vm {
     pub(super) fn set_marker_bias(&mut self, x: Value, b: Bias) -> Result<()> {
         let m = self.marker(x)?.clone();
         if let Some(a) = m.anchor {
-            let pos = self.marker_anchors(m.buffer)?.resolve(a).ok_or("invalid marker anchor")?;
+            let pos = self
+                .marker_anchors(m.buffer)?
+                .resolve(a)
+                .ok_or("invalid marker anchor")?;
             self.set_buffer_marker(m.buffer, a, pos, b)?;
         }
         let Object::Marker(m) = self.object_mut(x)? else {
@@ -414,10 +436,10 @@ impl Vm {
             self.set_buffer_marker(buffer, a, p as usize, m.bias)?;
             return Ok(v);
         }
-        let last_position = self.marker_position_value(v)?.integer_value();
-        if let Some(a) = m.anchor {
-            self.remove_buffer_marker(m.buffer, a)?;
-        }
+        let last_position = match m.anchor {
+            Some(a) => self.remove_buffer_marker_position(m.buffer, a)?,
+            None => None,
+        };
         let anchor = match destination {
             Some(p) => Some(self.create_buffer_marker(buffer, 0, p as usize, m.bias)?),
             None => None,

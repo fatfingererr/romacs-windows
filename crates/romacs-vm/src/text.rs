@@ -280,17 +280,27 @@ pub(crate) fn apply_store_overwrite(store: &mut StoreBuffer<()>, r: Range<usize>
     Ok(())
 }
 
-/// Place or detach a marker in STORE.
+/// Place or detach a marker in STORE directly (unlogged, like `park`/`unpark`).
 pub(crate) fn apply_store_marker(
     store: &mut StoreBuffer<()>,
     id: romacs_store::AnchorId,
     at: Option<(usize, romacs_store::Bias)>,
 ) -> Result<()> {
-    let mut place = Place::whole(store.text().len_bytes());
     store
-        .apply(Op::Marker { id, at }, &mut place)
-        .map_err(|_| "position out of range".to_owned())?;
-    Ok(())
+        .set_marker(id, at)
+        .map_err(|_| "position out of range".to_owned())
+}
+
+/// Allocate a fresh direct-slot marker in STORE directly (unlogged).
+pub(crate) fn alloc_store_marker(
+    store: &mut StoreBuffer<()>,
+    tag: u32,
+    pos: usize,
+    bias: romacs_store::Bias,
+) -> Result<romacs_store::AnchorId> {
+    store
+        .alloc_marker(tag, pos, bias)
+        .map_err(|_| "position out of range".to_owned())
 }
 
 /// Apply an overlay edit to STORE; returns any overlay IDs evaporated by it.

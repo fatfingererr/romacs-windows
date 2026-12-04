@@ -223,7 +223,7 @@ impl Leaf<'_> {
         };
         let mut out = Vec::new();
         for (id, byte, _) in markers.between(0, len) {
-            if id.origin == crate::match_save::PIN_ORIGIN {
+            if crate::match_save::is_pin(id) {
                 let at = char_at(byte)?;
                 if at >= s1 && at < e2 {
                     out.push((id, at));
