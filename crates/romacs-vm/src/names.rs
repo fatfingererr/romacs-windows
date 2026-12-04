@@ -120,6 +120,7 @@ impl Names {
     }
     /// Make the name with key text NAME name SLOT: the slot it named before,
     /// as `HashMap::insert`.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, name: &str, slot: usize) -> Option<usize> {
         self.insert_key(text_key(name), slot)
     }
@@ -137,10 +138,6 @@ impl Names {
     pub(crate) fn take_slots(&mut self) -> Vec<usize> {
         self.escaped = false;
         self.slots.drain().map(|(_, slot)| slot).collect()
-    }
-    pub(crate) fn clear(&mut self) {
-        self.escaped = false;
-        self.slots.clear();
     }
     pub(crate) fn len(&self) -> usize {
         self.slots.len()

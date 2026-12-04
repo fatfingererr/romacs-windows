@@ -38,11 +38,13 @@
 //! live, attachment signals `(error "Too many frozen regions" N)`.
 use super::*;
 use crate::data::Object;
-use crate::image::IMAGE;
 use std::sync::Arc;
 
 mod code;
 mod seed;
+
+/// Tag bit distinguishing frozen-region values from private heap indices.
+pub(crate) const IMAGE: usize = 1 << 60;
 
 /// Region id bits of a frozen payload: above the 48-bit index, below `IMAGE`.
 pub(crate) const REGION_SHIFT: u32 = 48;
@@ -71,17 +73,10 @@ const STRING_MULTIBYTE: u8 = 1;
 const STRING_OBJECT: u8 = 2;
 pub(crate) const READ_ONLY: &str = "Attempt to modify read-only object";
 
-/// The region id of a frozen payload (0 for the executable image).
+/// The region id of a frozen payload (0 is unused).
 #[inline(always)]
 pub(crate) fn region_of(payload: usize) -> usize {
     (payload >> REGION_SHIFT) & (MAX_REGIONS - 1)
-}
-
-/// Whether an image value's PAYLOAD is the executable image's (region 0),
-/// not a frozen region's.
-#[inline]
-pub(crate) fn executable_image(payload: u64) -> bool {
-    (payload >> REGION_SHIFT) & ((1 << REGION_BITS) - 1) == 0
 }
 
 /// The encoded bytes a region was made from, kept for forwarding.
@@ -1175,11 +1170,11 @@ impl Vm {
         }
     }
     /// How the closure V holds its body: `eager`, `pending` (a
-    /// compiled-Lisp body), `mapped` (a code image's) or `lazy`.
+    /// compiled-Lisp body) or `lazy`.
     pub(crate) fn function_body_kind(&self, v: Value) -> Result<&'static str> {
         let closure = v.index_if(4).and_then(|i| self.closures.get(i)).ok_or("not a closure")?;
         let f = self.functions.get(closure.function).ok_or("invalid function")?;
-        Ok(if f.lazy.is_some() { "lazy" } else if f.pending.is_some() { "pending" } else if f.mapped_code.is_some() { "mapped" } else { "eager" })
+        Ok(if f.lazy.is_some() { "lazy" } else if f.pending.is_some() { "pending" } else { "eager" })
     }
 }
 

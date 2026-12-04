@@ -9,7 +9,3 @@ note: constructor is not visible here due to private fields
   |
   | pub struct Fixed(Value);
   |                  ^^^^^ private field
-help: you might have meant to use the `image` associated function
-  |
-4 |     let _ = romacs_vm::Fixed::image(8);
-  |                             +++++++

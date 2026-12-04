@@ -529,13 +529,6 @@ impl Vm {
                 None => Shape::Opaque,
             },
             0 if v == Value::NIL => Shape::Atom,
-            0 if Self::image_string(v) => match self.string_value(v) {
-                Ok(s) => Shape::Text {
-                    bytes: s.as_bytes(),
-                    chars: s.chars().count(),
-                },
-                Err(_) => Shape::Opaque,
-            },
             0 => match self.object_if(v) {
                 Some(data::Object::Float(f)) => Shape::Float(f.to_bits()),
                 Some(data::Object::Bignum(n)) => Shape::Bignum(n),

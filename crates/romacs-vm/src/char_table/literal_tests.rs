@@ -159,16 +159,6 @@ fn a_refused_write_changes_nothing() {
     assert_eq!(node(&vm, middle).slots[0].get(), Some(integer(7)));
 }
 
-#[test]
-fn literal_image_publication_explicitly_refuses_native_graph() {
-    let mut vm = Vm::new();
-    let entry = vm.compile(&Form::Int(0)).unwrap();
-    sub(&mut vm, 3, 0, Value::NIL);
-    let path = std::path::Path::new("/unused-native-table-image");
-    assert_eq!(vm.publish_code_image(path, entry, [0; 32]).unwrap_err(),
-        "code image cannot publish character tables; native graph serialization is not supported");
-}
-
 fn bind(vm: &mut Vm, name: &str, value: Value) {
     let slot = vm.slot(name);
     vm.set_var(slot, value);

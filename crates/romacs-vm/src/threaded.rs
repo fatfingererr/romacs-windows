@@ -1924,7 +1924,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         vm.mutator.propagate_next = propagate;
         forced?;
     }
-    if let Err(error) = vm.materialize_image_function(function) {
+    if let Err(error) = vm.materialize_pending_function(function) {
         vm.mutator.execution_fatal = true;
         return Err(error);
     }
@@ -2109,7 +2109,7 @@ fn lower_function(
     // suspended at a write, with no resize after it.
     if id >= code.len() { code.resize_with(vm.functions.len().max(id + 1), Code::none); }
     if code[id].is_none() {
-        vm.materialize_image_function(id)?;
+        vm.materialize_pending_function(id)?;
         let ops = &vm.functions[id].code;
         // One more for the terminator: building the code moves nothing.
         let mut body = Vec::with_capacity(ops.len() + 1);
@@ -3149,7 +3149,8 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
                 return enter_speculated(e, r, pc, entry);
             }
             if entry.simple_arity == LEAF_ENTRY + argc {
-                return leaf_call(e, r, pc, entry.target, i.d, argc);
+                crate::stall_sample::set_leaf(entry.target.0);
+                return leaf_call(e, r, pc, entry.function, i.d, argc);
             }
             if entry.simple_arity == PRIMITIVE_ENTRY {
                 return cached_primitive(e, r, pc, entry.target, i.d, argc);
@@ -3295,44 +3296,50 @@ unsafe fn invoke(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
-        let target = if target.tag_is(4) { target } else {
-            let entry = *en.entries.get_unchecked((*pc).site);
-            if entry.target == target {
-                if entry.primitive.is_some() {
-                    return cached_primitive(e, r, pc, target, start, argc);
-                }
-                if entry.simple_arity == LEAF_ENTRY + argc {
-                    return leaf_call(e, r, pc, target, start, argc);
-                }
-                if entry.simple_arity == GENERATED_ENTRY {
-                    #[cfg(test)]
-                    {
-                        en.vm.generated_hits += 1;
+        let (callee, function, simple_arity) = 'enter: {
+            if !target.tag_is(4) {
+                let entry = *en.entries.get_unchecked((*pc).site);
+                if entry.target == target {
+                    if entry.world_version == en.vm.world_version {
+                        if entry.simple_arity == argc {
+                            break 'enter (Value::UNBOUND, entry.function, argc);
+                        }
+                        if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                            crate::stall_sample::set_leaf(en.vm.slots.get_unchecked(target.payload() as usize - 1).function.0);
+                            return leaf_call(e, r, pc, entry.function, start, argc);
+                        }
+                        if entry.lowered {
+                            let callee = en.vm.slots.get_unchecked(target.payload() as usize - 1).function;
+                            return enter_closure_slow(e, r, pc, callee, start, argc);
+                        }
                     }
-                    return enter_generated(e, r, pc, target, start, argc);
+                    if entry.primitive.is_some() { return cached_primitive(e, r, pc, target, start, argc); }
+                    if entry.simple_arity == LEAF_ENTRY + argc {
+                        crate::stall_sample::set_leaf(target.0);
+                        return leaf_call(e, r, pc, entry.function, start, argc);
+                    }
+                    if entry.simple_arity == GENERATED_ENTRY {
+                        #[cfg(test)]
+                        {
+                            en.vm.generated_hits += 1;
+                        }
+                        return enter_generated(e, r, pc, target, start, argc);
+                    }
                 }
-            }
-            let Some(callee) = remembered_closure(en.vm, &entry, target) else {
                 return resolve_entry(e, r, pc, target, start, argc);
+            }
+            let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
+                return fail(en, "invalid closure reference");
             };
-            if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
-                return leaf_call(e, r, pc, callee, start, argc);
-            }
-            if !callee.tag_is(4) {
+            let function = closure.function;
+            let entry = *en.entries.get_unchecked((*pc).site);
+            if entry.function != function || !entry.lowered {
                 return resolve_entry(e, r, pc, target, start, argc);
             }
-            callee
+            (target, function, entry.simple_arity)
         };
-        let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
-            return fail(en, "invalid closure reference");
-        };
-        let function = closure.function;
-        let entry = *en.entries.get_unchecked((*pc).site);
-        if entry.function != function || !entry.lowered {
-            return resolve_entry(e, r, pc, target, start, argc);
-        }
         let width = en.vm.functions.get_unchecked(en.function).regs.max(1);
-        enter_closure(e, r, pc, target, function, entry.simple_arity, width, start, argc)
+        enter_closure(e, r, pc, callee, function, simple_arity, width, start, argc)
     }
 }
 /// Whether a frame ending END slots past R fits in depth, `used_limit`, and
@@ -3473,17 +3480,19 @@ unsafe fn enter_closure_slow(
         };
         let new = r.add(width);
         if simple {
-            move_args(r.add(start), new, argc);
+            if argc != 0 { std::ptr::copy(r.add(start), new, argc); }
         } else {
             let (dst, positional) = (new.add(captures), argc.min(arity));
             let rest = if has_rest && argc > positional && en.code.get_unchecked(function).reads_rest() {
                 rest_list(en.vm, std::slice::from_raw_parts(r.add(start + positional), argc - positional))
             } else { Value::NIL };
-            move_args(r.add(start), dst, positional);
-            if captures != 0 {
-                let closure = &en.vm.closures[target.payload() as usize];
-                std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, closure.captures.len());
+            match positional {
+                0 => {}
+                1 => *dst = *r.add(start),
+                2 => { let s = r.add(start); let (a, b) = (*s, *s.add(1)); (*dst, *dst.add(1)) = (a, b); }
+                n => std::ptr::copy(r.add(start), dst, n),
             }
+            if captures != 0 { let c = &en.vm.closures[target.payload() as usize].captures; std::ptr::copy_nonoverlapping(c.as_ptr(), new, c.len()); }
             for i in positional..arity { *dst.add(i) = Value::NIL; }
             if has_rest { *dst.add(arity) = rest; }
         }
@@ -3535,30 +3544,6 @@ fn push_frame_slow(
 /// (`enter_closure`): F's, when it has no captures, optionals or `&rest`.
 fn simple_arity(f: &Function) -> usize {
     if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY }
-}
-/// Move N arguments from SRC to DST, which may overlap it (`apply`'s spread
-/// lies where a frame goes): the common counts read all before writing, so
-/// no call to `memmove`.
-/// # Safety
-/// SRC and DST each name N slots of the running engine's register file.
-#[inline(always)]
-unsafe fn move_args(src: *const Value, dst: *mut Value, n: usize) {
-    // SAFETY: SRC and DST as the function's contract (`# Safety`).
-    unsafe {
-        match n {
-            0 => {}
-            1 => *dst = *src,
-            2 => {
-                let (a, b) = (*src, *src.add(1));
-                (*dst, *dst.add(1)) = (a, b);
-            }
-            3 => {
-                let (a, b, c) = (*src, *src.add(1), *src.add(2));
-                (*dst, *dst.add(1), *dst.add(2)) = (a, b, c);
-            }
-            n => std::ptr::copy(src, dst, n),
-        }
-    }
 }
 /// The list of ARGS, a `&rest` binding. Out of line, as a dispatching
 /// handler keeps no allocation inline. Allocation does not collect, so
@@ -3645,8 +3630,9 @@ unsafe fn resolve_entry(
                 simple_arity: if leaf.is_some() { LEAF_ENTRY + argc } else { GENERATED_ENTRY },
                 primitive: None,
             };
-            if leaf.is_some() {
-                return leaf_call(e, r, pc, target, start, argc);
+            if let Some(leaf) = leaf {
+                crate::stall_sample::set_leaf(target.0);
+                return leaf_call(e, r, pc, leaf as usize, start, argc);
             }
             return enter_generated(e, r, pc, target, start, argc);
         }
@@ -3725,8 +3711,9 @@ unsafe fn invoke_full(
         if symbol_entry(function) && matches!((*pc).op, Op::Call(..) | Op::MapCall(..)) {
             if target.tag_is(4) {
                 remember_symbol(&mut e, (*pc).site, function, target);
-            } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
-                return leaf_call(e, r, pc, target, start, argc);
+            } else if let Some(leaf) = remember_leaf(&mut e, (*pc).site, function, target, argc) {
+                crate::stall_sample::set_leaf(target.0);
+                return leaf_call(e, r, pc, leaf, start, argc);
             }
         }
         if target == Value::reference(Primitive::Apply as usize, 6) {
@@ -4662,15 +4649,29 @@ fn unprotect(e: &mut Engine<'_>) {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
+#[cfg_attr(not(test), expect(unused_mut, reason = "test counter writes e.vm.k_entry_hits"))]
 unsafe fn t2_call(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let saved = k_count(*r.add(K_SAVED_N));
         let argc = k_count(*r.add(K_ARGS_N));
         let target = *r.add(K_F);
-        if let Some((closure, function, simple_arity)) = k_remembered(&mut e, target) {
-            let width = K_SAVED + saved + argc;
-            return enter_closure(e, r, pc, closure, function, simple_arity, width, K_SAVED + saved, argc);
+        if let Some((slot, entry)) = remembered_slot(&e, target) {
+            if entry.function != NO_FUNCTION {
+                if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                    crate::stall_sample::set_leaf(e.vm.slots.get_unchecked(slot).function.0);
+                    return leaf_call(e, r, pc, entry.function, K_SAVED + saved, argc);
+                }
+                if entry.simple_arity < SYMBOL_LEAF_ENTRY || entry.simple_arity == GENERAL_ENTRY {
+                    #[cfg(test)]
+                    {
+                        e.vm.k_entry_hits += 1;
+                    }
+                    let closure = e.vm.slots.get_unchecked(slot).function;
+                    let width = K_SAVED + saved + argc;
+                    return enter_closure(e, r, pc, closure, entry.function, entry.simple_arity, width, K_SAVED + saved, argc);
+                }
+            }
         }
         t2_dispatch(e, r, pc, target, K_SAVED + saved, argc)
     }
@@ -4704,21 +4705,15 @@ fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<(usize, SymbolEntry)
     let current = |entry: &SymbolEntry| entry.slot == slot && entry.world_version == e.vm.world_version;
     e.symbol_entries[set..set + 2].iter().find(|entry| current(entry)).map(|&entry| (slot, entry))
 }
-/// The closure TARGET's cell holds, its function and entry arity, when a
-/// `SymbolEntry` remembers them.
-#[inline(always)]
-fn k_remembered(e: &mut Engine<'_>, target: Value) -> Option<(Value, usize, usize)> {
-    let (slot, entry) = remembered_slot(e, target)?;
-    let closure = e.vm.slots.get(slot)?.function;
-    let function = closure.index_if(4).and_then(|i| e.vm.closures.get(i))?.function;
-    if function != entry.function {
-        return None;
+/// Remember a continuation call's generated leaf in `SymbolEntry` and return
+/// its `LeafBody` address. Out of line to keep `t2_dispatch` free of escaping locals.
+#[inline(never)]
+fn t2_remember_leaf(e: &mut Engine<'_>, function: Value, target: Value, argc: usize) -> Option<usize> {
+    let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
+    if symbol_entry(function) && !e.vm.profiler.next_call {
+        remember_symbol_entry(e, function, target, leaf as usize, SYMBOL_LEAF_ENTRY + argc);
     }
-    #[cfg(test)]
-    {
-        e.vm.k_entry_hits += 1;
-    }
-    Some((closure, function, entry.simple_arity))
+    Some(leaf as usize)
 }
 /// TARGET with its symbol function indirections followed: a remembered
 /// symbol's cell, else `t2_resolve`'s walk, remembered for the next call.
@@ -4806,29 +4801,33 @@ unsafe fn t2_dispatch(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let function = target;
-        let Some(target) = resolve_function(&mut e, target) else {
-            return Value::UNBOUND;
-        };
+        let Some(target) = resolve_function(&mut e, target) else { return Value::UNBOUND; };
         // A closure is neither an autoload nor a lambda list, `lend_target''s
         // two cases, both conses.
-        if target.tag_is(4) {
-            return t2_enter_closure(e, r, pc, target, start, argc);
-        }
-        match lend_target(&mut e, r, pc, (function, target), (start, argc), true) {
-            Slow::Autoload(retry) => return orchestrate(e, retry, autoload_call, continue_at),
-            Slow::Lambda(retry) => return orchestrate(e, retry, lambda_call, continue_at),
-            Slow::Raise(raised) => return orchestrate(e, raised, lambda_list_raise, continue_at),
-            Slow::Done => {}
+        if target.tag_is(4) { return t2_enter_closure(e, r, pc, target, start, argc); }
+        if target.tag_is(3) {
+            match lend_target(&mut e, r, pc, (function, target), (start, argc), true) {
+                Slow::Autoload(retry) => return orchestrate(e, retry, autoload_call, continue_at),
+                Slow::Lambda(retry) => return orchestrate(e, retry, lambda_call, continue_at),
+                Slow::Raise(raised) => return orchestrate(e, raised, lambda_list_raise, continue_at),
+                Slow::Done => {}
+            }
         }
         if prim::generated(target).is_some() {
+            // Only ordinary continuation calls (callee in `K_F`, args in the `K_F`
+            // window, nothing watching) may enter `leaf_call`; watched or spread
+            // calls (`apply` via `run-hook-wrapped`) go straight to `enter_generated`.
+            if (e.call_flags | e.vm.call_flags) == 0 && e.vm.tracking.is_none() {
+                debug_assert_eq!(function, *r.add(K_F));
+                if let Some(leaf) = t2_remember_leaf(&mut e, function, target, argc) {
+                    crate::stall_sample::set_leaf(target.0);
+                    return leaf_call(e, r, pc, leaf, start, argc);
+                }
+            }
             return enter_generated(e, r, pc, target, start, argc);
         }
-        if !target.tag_is(6) {
-            return raise_uncallable(&mut e, function, target);
-        }
-        let Some(p) = prim::legacy(target) else {
-            return fail(&mut e, "invalid primitive reference");
-        };
+        if !target.tag_is(6) { return raise_uncallable(&mut e, function, target); }
+        let Some(p) = prim::legacy(target) else { return fail(&mut e, "invalid primitive reference"); };
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         match p {
             Primitive::Apply => {
@@ -4836,9 +4835,7 @@ unsafe fn t2_dispatch(
                 // A continuation's callee starts after its own layout.
                 let at = base + k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
                 let (r, offset) = t2_prepare_apply(&mut e, r, base + start, argc, at);
-                if r.is_null() {
-                    return Value::UNBOUND;
-                }
+                if r.is_null() { return Value::UNBOUND; }
                 let (target, count) = (e.apply_function.expect("the spread's function"), e.spread_end - offset);
                 t2_dispatch(e, r, pc, target, offset - base, count)
             }
@@ -4848,9 +4845,7 @@ unsafe fn t2_dispatch(
             }
             _ => {
                 enter_native::<false>(&mut e, r, pc, target, start, argc);
-                let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, crate::prim_call::legacy_call(p)) else {
-                    return Value::UNBOUND;
-                };
+                let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, crate::prim_call::legacy_call(p)) else { return Value::UNBOUND; };
                 leave_native(&mut e);
                 *r.add((*pc).a) = value;
                 if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) }
@@ -4867,16 +4862,6 @@ unsafe fn t2_dispatch(
 #[inline]
 fn symbol_entry(target: Value) -> bool {
     target.tag_is(7) && target != Value::UNBOUND
-}
-/// The closure a call site's ENTRY remembered for the symbol TARGET, no
-/// function cell written since (`remember_symbol`): the symbol's cell holds
-/// it still.
-#[inline]
-fn remembered_closure(vm: &Vm, entry: &EntryCache, target: Value) -> Option<Value> {
-    if entry.target != target || entry.world_version != vm.world_version || !symbol_entry(target) {
-        return None;
-    }
-    target.index_if(7).and_then(|i| vm.slots.get(i.wrapping_sub(1))).map(|cell| cell.function)
 }
 /// Remember at the generic call SITE (`Op::Call`) that SYMBOL's function is
 /// CLOSURE, so `invoke` enters it without resolving SYMBOL again for as long
@@ -4908,18 +4893,18 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
 /// TARGET, which the site may run with ARGC arguments (`prim::site_leaf`), as
 /// `remember_symbol' remembers a closure and on the same terms: a `funcall'
 /// or `mapcar' of a primitive's symbol then calls its leaf without resolving
-/// the symbol again. Whether it did.
+/// the symbol again. Returns the leaf's body address when remembered.
 #[inline(never)]
-fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, argc: usize) -> bool {
-    let Some(leaf) = prim::generated(target).and_then(|d| prim::site_leaf(d, argc)) else { return false };
-    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return false };
+fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, argc: usize) -> Option<usize> {
+    let leaf = prim::generated(target).and_then(|d| prim::site_leaf(d, argc))?;
+    let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
     if e.vm.profiler.next_call
         || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
         || e.vm.macros.contains(&slot)
         || e.vm.own_symbol_names.contains_key(&slot)
         || site >= e.entries.len()
     {
-        return false;
+        return None;
     }
     e.inline_bodies[site] = None;
     e.entries[site] = EntryCache {
@@ -4930,7 +4915,7 @@ fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, 
         simple_arity: SYMBOL_LEAF_ENTRY + argc,
         primitive: None,
     };
-    true
+    Some(leaf as usize)
 }
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
@@ -5242,31 +5227,53 @@ fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64
         0
     }
 }
-/// A leaf through its site: no activation unless it fails, as nothing can see
-/// one while it runs. Whatever watches calls keeps the full path. Six
-/// register arguments, for the reason `cached_primitive' gives.
+/// Resolve the primitive `Value` a `leaf_call` runs for cold paths
+/// (`watched`, `gap_probe`, `leaf_failed`): `K_F` for `K_CODE[0]` (`site == MAX`),
+/// else `entries[site].target`, following any symbol cells.
+#[cold]
+#[inline(never)]
+fn leaf_target(vm: &Vm, entries: &[EntryCache], site: usize, k_f: Value) -> Value {
+    let mut v = if site == usize::MAX { k_f } else { entries[site].target };
+    while v.tag_is(7) && v != Value::UNBOUND {
+        v = vm.slots[v.payload() as usize - 1].function;
+    }
+    v
+}
+/// A leaf through its site or continuation (`K_CODE[0]`): no activation unless
+/// it fails, as nothing can see one while it runs. Whatever watches calls keeps
+/// the full path. Six register arguments (`LEAF` is the `prim::LeafBody`
+/// address), for the reason `cached_primitive' gives.
 /// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
+/// R is the running engine's current frame (`Engine::regs`), PC an instruction
+/// of the function running in it (or `&K_CODE[0]`), and LEAF a valid
+/// `prim::LeafBody` for ARGC arguments at `R + START`.
 unsafe fn leaf_call(
     mut e: Eng<'_, '_>,
     r: *mut Value,
     pc: *const Inst,
-    target: Value,
+    leaf: usize,
     start: usize,
     argc: usize,
 ) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
+    // SAFETY: R, PC and LEAF as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
         if watched(en) {
+            crate::stall_sample::clear_leaf();
+            let site = (*pc).site;
+            let k_f = if site == usize::MAX { *r.add(K_F) } else { Value::NIL };
+            let target = leaf_target(en.vm, &en.entries, site, k_f);
             return enter_generated(e, r, pc, target, start, argc);
         }
-        let leaf: prim::LeafBody = std::mem::transmute(en.entries.get_unchecked((*pc).site).function);
+        let leaf: prim::LeafBody = std::mem::transmute(leaf);
         en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
-        crate::stall_sample::set_leaf(target.0);
-        crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
+        #[cfg(feature = "safepoint-gap-probe")]
+        {
+            let site = (*pc).site;
+            let k_f = if site == usize::MAX { *r.add(K_F) } else { Value::NIL };
+            let target = leaf_target(en.vm, &en.entries, site, k_f);
+            crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
+        }
         // SAFETY: the leaf reads its arguments in place: R + START holds ARGC live
         // registers (`# Safety`), which nothing writes while it runs
         // (`Vm::leaf_value`).
@@ -5276,6 +5283,9 @@ unsafe fn leaf_call(
         crate::stall_sample::clear_leaf();
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
+            let site = (*pc).site;
+            let k_f = if site == usize::MAX { *r.add(K_F) } else { Value::NIL };
+            let target = leaf_target(en.vm, &en.entries, site, k_f);
             return leaf_failed(e, r, pc, target, start, argc);
         }
         if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
@@ -5332,8 +5342,7 @@ unsafe fn leaf_failed(
 /// activation: `leaf_call' and a `NO_ACTIVATION' primitive take the full path.
 #[inline(always)]
 fn watched(e: &Engine<'_>) -> bool {
-    e.native_mark.is_some() || e.apply_mark.is_some() || e.vm.profiler.active
-        || e.vm.mutator.backtrace.observing() || e.vm.tracking.is_some()
+    ((e.call_flags & (CF_NATIVE | CF_APPLY_MARK)) | e.vm.call_flags) != 0 || e.vm.tracking.is_some()
 }
 /// A primitive through the site's entry cache, which holds its call. Six
 /// register arguments: a seventh on the stack would stop every caller from
