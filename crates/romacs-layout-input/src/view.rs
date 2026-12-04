@@ -298,6 +298,8 @@ pub struct PlacedPos {
     pub vpos: usize,
     /// Cursor/glyph rectangle `[x, y, width, height]` from text-area top-left.
     pub rect: [f32; 4],
+    /// Row-local text-relative x in pixels (excluding gutter and hscroll).
+    pub text_x: f32,
     /// Position is scrolled off the left edge of its truncated row.
     pub left_hidden: bool,
     /// Position lies past the truncated right edge of its row.

@@ -903,6 +903,8 @@ struct Shown {
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
     /// pair is held, so a fresh view's pair is never taken for it.
     picture: Option<PanePicture>,
+    /// The last `window-start` reported to `window-scroll-functions` (or painted).
+    reported_start: i64,
     /// The pair and the picture the last snapshot was built with: named
     /// once a submitted frame carries this window (`Vm::display_acceptance').
     built: Option<PanePicture>,
@@ -2142,7 +2144,8 @@ impl Vm {
         let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        let reported_start = key.start;
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), reported_start, built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2806,7 +2809,7 @@ impl Vm {
             return Ok(None);
         };
         let key = self.shown_key(window, width, height)?;
-        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) || !self.read_as_published(id) {
+        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key || s.reported_start != key.start) || !self.read_as_published(id) {
             return Ok(None);
         }
         let point = self.window_point_value(window)?.as_integer()?;
@@ -2955,8 +2958,8 @@ impl Vm {
     /// once the command ends: isearch's lazy highlighting, after `sit-for',
     /// highlights the window the match scrolled into view. Only once a host
     /// lays the frame out; nothing is painted.
-    pub(crate) fn redisplay_point_visibility_now(&mut self) -> Result<()> {
-        if !self.redisplays() { return Ok(()); }
+    pub(crate) fn redisplay_point_visibility_now(&mut self) -> Result<Vec<Value>> {
+        if !self.redisplays() { return Ok(Vec::new()); }
         let root = self.slot("#:vm2-redisplay-window");
         let saved = self.slot("#:vm2-redisplay-saved-buffer");
         self.set_var(saved, self.buffer_cell());
@@ -2968,7 +2971,8 @@ impl Vm {
         self.set_var(root, Value::UNBOUND);
         outcome
     }
-    fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<()> {
+    fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<Vec<Value>> {
+        let mut scrolled = Vec::new();
         for v in self.leaf_windows()? {
             // Lisp one window's visibility runs may delete a later one.
             if !matches!(self.object_if(v), Some(Object::Window(w)) if w.live()) { continue; }
@@ -2982,24 +2986,33 @@ impl Vm {
             let bands = self.window_state.line * (u32::from(format.is_some()) + u32::from(header != Value::NIL));
             self.set_var(root, v);
             self.set_buffer_cell(self.window(v)?.buffer);
-            if self.keep_point_visible(self.var(root), height.saturating_sub(bands))? {
-                self.run_window_scroll_functions_for(root)?;
+            let moved = self.keep_point_visible(self.var(root), height.saturating_sub(bands))?;
+            if self.window_scroll_changed(self.var(root), moved)? {
+                scrolled.push(self.var(root));
             }
         }
-        Ok(())
+        Ok(scrolled)
     }
-    /// Run `window-scroll-functions` for the window rooted at ROOT when the
-    /// hook is non-nil in its buffer and `run-hook-with-args` is defined.
+    /// Check and record a distinct `window-start` change for WINDOW in
+    /// `DisplayState::shown`; returns whether `window-scroll-functions` should fire.
+    fn window_scroll_changed(&mut self, window: Value, moved: bool) -> Result<bool> {
+        let Ok(w) = self.window(window) else { return Ok(false) };
+        if !w.live() { return Ok(false); }
+        let (id, buffer, start_marker) = (w.id, w.buffer, w.start);
+        let cur = self.marker_position_value(start_marker)?.integer_value().unwrap_or(1);
+        let changed = match self.display_state.shown.get_mut(&id) {
+            Some(shown) if shown.reported_start != cur => { shown.reported_start = cur; true }
+            Some(_) => false,
+            None => moved,
+        };
+        if !changed { return Ok(false); }
+        let rha = self.slot("run-hook-with-args");
+        Ok(self.buffer_known(buffer, crate::known::Known::WindowScrollFunctions)? != Value::NIL
+            && !matches!(self.slots[rha].function, Value::UNBOUND | Value::NIL))
+    }
+    /// Run `window-scroll-functions` for the window rooted at ROOT (host/paint path).
     fn run_window_scroll_functions_for(&mut self, root: usize) -> Result<()> {
         let window = self.var(root);
-        let Ok(w) = self.window(window) else { return Ok(()) };
-        if !w.live() { return Ok(()); }
-        let buffer = w.buffer;
-        if self.buffer_known(buffer, crate::known::Known::WindowScrollFunctions)? == Value::NIL {
-            return Ok(());
-        }
-        let rha = self.slot("run-hook-with-args");
-        if matches!(self.slots[rha].function, Value::UNBOUND | Value::NIL) { return Ok(()); }
         // REENTRY(call_prepared_source_propagating, clean): window is rooted in ROOT; callers re-read it from ROOT after
         let _ = self.call_prepared_source_propagating("(lambda (w) (run-window-scroll-functions w))", &[window]);
         Ok(())
@@ -3046,11 +3059,8 @@ impl Vm {
             let plan = self.fontify_plan(root, buffer_slot)?;
             let ahead = match plan { Some(Plain::No) => self.fontify_ahead(root, buffer_slot)?, _ => Ahead::Not };
             if matches!(ahead, Ahead::Gone) { return Ok(Bands::default()); }
-            let id = self.window(self.var(root))?.id;
-            let prev_start = self.display_state.shown.get(&id).map(|s| s.key.start);
             let moved = self.keep_point_visible(self.var(root), text_height)?;
-            let cur_start = self.marker_position_value(self.window(self.var(root))?.start)?.integer_value().unwrap_or(1);
-            if moved || prev_start.is_some_and(|prev| prev != cur_start) {
+            if self.window_scroll_changed(self.var(root), moved)? {
                 self.run_window_scroll_functions_for(root)?;
                 if !self.window(self.var(root)).is_ok_and(window::Window::live) { return Ok(Bands::default()); }
                 let buf = self.window(self.var(root))?.buffer;

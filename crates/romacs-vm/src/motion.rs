@@ -191,7 +191,7 @@ impl Vm {
         })
     }
 
-    fn rows_held(&mut self, window: Value, body: u32) -> Result<usize> {
+    pub(crate) fn rows_held(&mut self, window: Value, body: u32) -> Result<usize> {
         let faces = self.window_faces(window)?;
         Ok(usize::try_from(body / self.row_floor_of(&faces).max(1)).unwrap_or(usize::MAX))
     }
@@ -256,7 +256,7 @@ impl Vm {
         })
     }
 
-    fn shown_span_around(
+    pub(crate) fn shown_span_around(
         &mut self, window: Value, buffer: Value, anchor: usize, pos: usize, up_need: usize, down_need: usize,
     ) -> Result<(usize, usize, ShownText)> {
         let (begv, zv) = { let r = self.shown_text(buffer)?.accessible(); (r.start.0, r.end.0) };

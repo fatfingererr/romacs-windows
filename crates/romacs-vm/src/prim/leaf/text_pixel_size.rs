@@ -261,9 +261,9 @@ impl Leaf<'_> {
     /// (`Vm::redisplay_point_visibility_now'), and record the end that
     /// layout will show, so `window-end' without UPDATE (isearch's
     /// `window-group-end') answers the new display too.
-    pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<(), Fault> {
-        if !self.vm.redisplays() { return Ok(()); }
-        self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
+    pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<Vec<Value>, Fault> {
+        if !self.vm.redisplays() { return Ok(Vec::new()); }
+        let scrolled = self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
         for w in self.vm.leaf_windows().map_err(Fault::Error)? {
             let shown = matches!(self.vm.object_if(w), Some(Object::Window(x)) if x.live() && !x.mini && x.height > 0);
             if !shown { continue; }
@@ -283,7 +283,11 @@ impl Leaf<'_> {
             if let Object::Window(x) = self.vm.objects.entry_mut(index) { x.end_distance = distance; }
             if laid.is_some() { self.vm.record_end_laid(w).map_err(Fault::Error)?; }
         }
-        Ok(())
+        Ok(scrolled)
+    }
+
+    pub(crate) fn window_is_live(&self, window: Value) -> bool {
+        self.vm.window(window).is_ok_and(crate::window::Window::live)
     }
 
     /// Whether WINDOW's buffer bytes FROM..TO show other glyphs than their

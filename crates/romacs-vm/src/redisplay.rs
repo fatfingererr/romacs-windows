@@ -428,7 +428,7 @@ impl Vm {
             return Ok((v, x as f32));
         }
         let (vpos, gx) = if let Some(p) = self.scroll_visible_place(window, buffer, start, point, body_px)? {
-            (i64::try_from(p.vpos).unwrap_or(0), p.rect[0].max(0.0))
+            (i64::try_from(p.vpos).unwrap_or(0), p.text_x)
         } else {
             let b = self.shown_text(buffer)?;
             let begv = b.accessible().start.0;
@@ -442,15 +442,17 @@ impl Vm {
     }
 
     fn scroll_visible_place(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<Option<romacs_layout_input::PlacedPos>> {
-        if !self.has_layout_host() { return Ok(None); }
+        if !self.has_layout_host() || point < start { return Ok(None); }
         let vscroll = self.window(window)?.vscroll_px;
         let opts = crate::layout_view::QueryOpts { body_height: Some(crate::layout_view::px_f32(body_px)), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
         let q = romacs_layout_input::Query::Visible { start, pos: Some(point) };
         if self.is_plain_for_query(window, buffer)? {
             return Ok(match self.query_plain(window, buffer, opts, q)? { Some(romacs_layout_input::Reply::Visible(p)) => p, _ => None });
         }
-        let shown = self.window_text_kept(window, 0, Some(start..self.shown_text(buffer)?.accessible().end.0.min(point.saturating_add(4096))), true, Some(point))?;
-        let sq = romacs_layout_input::Query::Visible { start: shown.start_byte(), pos: Some(shown.point_byte) };
+        let screen_rows = self.rows_held(window, body_px.saturating_add(vscroll))?.saturating_add(2);
+        let (_, to, shown) = self.shown_span_around(window, buffer, start, point, 0, screen_rows)?;
+        if point >= shown.range.end && to < self.shown_text(buffer)?.accessible().end.0 { return Ok(None); }
+        let sq = romacs_layout_input::Query::Visible { start: shown.display_byte(start), pos: Some(shown.point_byte) };
         Ok(match self.query_shown(window, buffer, &shown, crate::layout_view::QueryOpts { point_byte: Some(shown.point_byte), ..opts }, sq)? {
             Some(romacs_layout_input::Reply::Visible(p)) => p,
             _ => None,

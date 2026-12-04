@@ -701,7 +701,7 @@ fn visible<'v>(
     if pos.is_some() { return Ok(found); }
     Ok(last_vis.map(|(vpos, row_start, row_y, row_height)| PlacedPos {
         byte: row_start, row_start, row_y, row_height, vpos,
-        rect: [0.0, row_y, 0.0, row_height], left_hidden: false, right_hidden: false,
+        rect: [0.0, row_y, 0.0, row_height], text_x: 0.0, left_hidden: false, right_hidden: false,
     }))
 }
 
@@ -734,20 +734,21 @@ fn place_on_row(
     let clip = (vis.y < 0.0).then_some(Clip { y: vis.y, body });
     let (probed_row, pointed) = handle.probe(&vis.row.restart, probe_local, clip, kept);
     let shift = f64::from(handle.context().shift);
-    let (mut rect, left_hidden, right_hidden) = match pointed {
+    let (mut rect, text_x, left_hidden, right_hidden) = match pointed {
         Some(p) => {
             let (dy, h) = probed_row.settled.map_or((0.0, p.rect.2), |ascent| settled_cursor(p.rect, ascent, probed_row.height));
             let left = place_truncated_left(p.place, shift);
             let right = cut_past || place_truncated_right(p.place, shift);
             let rx = if left { (f64::from(p.place.line_x) - shift) as f32 } else { p.rect.0 };
-            ([rx, vis.y + dy, p.rect.1, h], left, right)
+            let tx = (p.place.line_x - vis.row.restart.continued - p.place.gutter).max(0.0);
+            ([rx, vis.y + dy, p.rect.1, h], tx, left, right)
         }
-        None => ([0.0, vis.y, 0.0, probed_row.height], false, cut_past),
+        None => ([0.0, vis.y, 0.0, probed_row.height], 0.0, false, cut_past),
     };
     if cut_past { rect[0] = rect[0].max(0.0); }
     PlacedPos {
         byte: target, row_start, row_y: vis.y, row_height: probed_row.height,
-        vpos: vis.vpos, rect, left_hidden, right_hidden,
+        vpos: vis.vpos, rect, text_x, left_hidden, right_hidden,
     }
 }
 

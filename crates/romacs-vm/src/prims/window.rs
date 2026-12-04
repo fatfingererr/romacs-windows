@@ -474,7 +474,16 @@ fn redisplay_hooks_ran(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next
     redisplay_settled(cx, value, saved)
 }
 fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    cx.redisplay_point_visibility_now()?;
+    let scrolled = cx.redisplay_point_visibility_now()?;
+    redisplay_scroll_next(cx, Value::NIL, &scrolled)
+}
+fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, mut remaining: &[Value]) -> Next {
+    while let Some((&window, rest)) = remaining.split_first() {
+        remaining = rest;
+        if !cx.window_is_live(window) { continue; }
+        let f = cx.intern("run-window-scroll-functions");
+        return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
+    }
     Ok(Step::Done(Value::TRUE))
 }
 
