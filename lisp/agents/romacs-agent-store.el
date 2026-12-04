@@ -185,10 +185,11 @@ driver sources, and the long wait for the store's lock."
 
 (defun romacs-agent-store--row-of (row)
   "The `romacs-agent' record constructed from 23-element ROW alone."
-  (pcase-let ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
-                 ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
-               row))
-    (romacs-agent--make :id id :dir dir :harness (intern harness) :provider provider :model model
+  (pcase-let* ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
+                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
+                row)
+               (harness (intern (if (and (stringp harness) (not (string-empty-p harness))) harness "unknown"))))
+    (romacs-agent--make :id id :dir dir :harness harness :provider provider :model model
                         :title title :cwd cwd
                         :options (append (and parent (list :parent parent)) (and effort (list :effort effort))
                                          (and (eql plan 1) (list :plan t)) (and resume (list :resume-at resume)))
