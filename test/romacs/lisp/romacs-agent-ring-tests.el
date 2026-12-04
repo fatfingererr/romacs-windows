@@ -129,6 +129,11 @@ def command(action):
         emit({'type': 'control_request', 'request_id': 'pending-question',
               'request': {'subtype': 'can_use_tool', 'tool_name': 'Bash',
                           'input': {'command': 'echo fixture'}}})
+    elif action == 'overflow-before-log':
+        delta(' ' + 'x' * 10000 + ' missed-wire-tail')
+    elif action == 'gap-log-late':
+        ans = assistant('m-live-gap', [{'type': 'text', 'text': 'seen-prefix until recovered-late'}], current)
+        append_lines([pending['gap'][0], ans])
     elif action == 'overflow':
         ans = assistant('m-live-gap', [{'type': 'text', 'text': 'seen-prefix until recovered-suffix'}], current)
         append_lines([pending['gap'][0], ans])
@@ -178,8 +183,14 @@ def prompt(obj):
         emit(t_rec)
         emit(a_rec)
         return
-    reply = assistant('m-' + text, [{'type': 'text', 'text': 'reply-' + text}], current)
+    reply_text = 'reply-' + text
+    if text.startswith('medium'):
+        reply_text += ' ' + ('m' * 1300)
+    reply = assistant('m-' + text, [{'type': 'text', 'text': reply_text}], current)
     pending[text] = [user, reply]
+    if text == 'race':
+        append_lines([user, reply])
+        (control / 'race-prompt.done').touch()
     emit(reply)
 
 emit({'type': 'system', 'subtype': 'init', 'session_id': native, 'model': 'claude-test'})
@@ -256,6 +267,7 @@ while True:
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (romacs-agent-approval-policy 'ask)
          (romacs-agent-events-store nil)
          (romacs-agent-writer-queued nil)
          (romacs-agent-store--db nil)
@@ -770,6 +782,180 @@ while True:
        (setq session (romacs-agent--load dir))
        (should (eq (romacs-agent-state session) 'ended))))))
 
+(ert-deftest romacs-agent-ring-idle-snapshot-bounds-concurrent-append ()
+  "LR3-01: Idle snapshot returns an exact byte logEnd so concurrent appends never duplicate."
+  (romacs-agent-ring-tests--with-live
+   nil
+   (lambda (ctx)
+     (let* ((session (plist-get ctx :session))
+            (control (plist-get ctx :control))
+            (id (plist-get ctx :id))
+            (fill (symbol-function 'romacs-agent-log--fill-ring))
+            (fired nil)
+            (chat
+             (cl-letf (((symbol-function 'romacs-agent-log--fill-ring)
+                        (lambda (s snap)
+                          (unless fired
+                            (setq fired t)
+                            (should (integerp (gethash "logEnd" (plist-get snap :meta))))
+                            (should (stringp (gethash "logPath" (plist-get snap :meta))))
+                            (romacs-agent-ring-tests--send-prompt s "race")
+                            ;; Wait for independent disk append without pumping primary attachment.
+                            (let ((until (+ (float-time) 5.0))
+                                  (done (expand-file-name "race-prompt.done" control)))
+                              (while (and (not (file-exists-p done)) (< (float-time) until)))
+                              (should (file-exists-p done))))
+                          (funcall fill s snap))))
+               (romacs-agent-ring-tests--board-open id))))
+       (should fired)
+       (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-race")) 5 "wire")
+       (let ((seq (gethash "seq" (plist-get (romacs-agent--fetch-ring session) :meta))))
+         (romacs-agent-ring-tests--wait (lambda () (with-current-buffer chat (>= romacs-agent-log--seq seq))) 5 "drawn"))
+       (romacs-agent-ring-tests--assert-once-in-order
+        (romacs-agent-ring-tests--chat-text chat)
+        '("known prior reply" "reply-race"))))))
+
+(ert-deftest romacs-agent-ring-pressure-keeps-gap-boundary-and-refills-on-flush ()
+  "LR3-02: Cap pressure turns an unevidenced finished turn into a gap turn and refills on flush."
+  (romacs-agent-ring-tests--with-live
+   2400
+   (lambda (ctx)
+     (let* ((session (plist-get ctx :session))
+            (control (plist-get ctx :control))
+            (id (plist-get ctx :id))
+            (prior-end (file-attribute-size (file-attributes (plist-get ctx :log)))))
+       (romacs-agent-ring-tests--send-prompt session "medium-first")
+       (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-medium-first")) 5 "t1")
+       (romacs-agent-ring-tests--action control "result")
+       (romacs-agent-ring-tests--wait
+        (lambda () (equal (gethash "state" (plist-get (romacs-agent--fetch-ring session) :meta)) "idle")) 5 "idle")
+       (romacs-agent-ring-tests--send-prompt session "medium-second")
+       (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-medium-second")) 5 "t2")
+       (let* ((snap (romacs-agent--fetch-ring session))
+              (meta (plist-get snap :meta))
+              (chat (romacs-agent-ring-tests--board-open id)))
+         (should (eq (gethash "gap" meta) t))
+         (should (equal (gethash "boundaryUuid" meta) "u-medium-first"))
+         (should (= (gethash "logEnd" meta) prior-end))
+         ;; Flush turn 1 while idle/active with no extra wire records: host polls and emits refill.
+         (romacs-agent-ring-tests--action control "flush-medium-first")
+         (romacs-agent-ring-tests--wait
+          (lambda () (string-search "reply-medium-first" (romacs-agent-ring-tests--chat-text chat)))
+          5 "auto refill after flush")
+         (romacs-agent-ring-tests--assert-once-in-order
+          (romacs-agent-ring-tests--chat-text chat)
+          '("known prior reply" "reply-medium-first" "reply-medium-second"))
+         (let ((after (plist-get (romacs-agent--fetch-ring session) :meta)))
+           (should (eq (gethash "gap" after) :false))
+           (should (equal (gethash "boundaryUuid" after) "u-medium-second"))))))))
+
+(ert-deftest romacs-agent-ring-reattach-during-gap-catches-late-flush ()
+  "LR3-03: Reattach during a gap refills again when the turn's log lands before or after result."
+  (dolist (result-first '(nil t))
+    (romacs-agent-ring-tests--with-live
+     4096
+     (lambda (ctx)
+       (let ((session (plist-get ctx :session))
+             (control (plist-get ctx :control))
+             (id (plist-get ctx :id)))
+         (romacs-agent-ring-tests--send-prompt session "gap")
+         (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "seen-prefix")) 5 "prefix")
+         (let ((chat (romacs-agent-ring-tests--board-open id)))
+           (should (string-search "seen-prefix" (romacs-agent-ring-tests--chat-text chat)))
+           (romacs-agent-ring-tests--drop session)
+           (romacs-agent-ring-tests--action control "overflow-before-log")
+           (romacs-agent-ring-tests--wait
+            (lambda () (eq (gethash "gap" (plist-get (romacs-agent--fetch-ring session) :meta)) t)) 5 "gap")
+           (romacs-agent--connect session 0 t)
+           (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "reattach before log")
+           (if result-first
+               (progn
+                 (romacs-agent-ring-tests--action control "result")
+                 (romacs-agent-ring-tests--wait
+                  (lambda () (equal (gethash "state" (plist-get (romacs-agent--fetch-ring session) :meta)) "idle")) 5 "idle")
+                 (romacs-agent-ring-tests--action control "gap-log-late"))
+             (romacs-agent-ring-tests--action control "gap-log-late")
+             (romacs-agent-ring-tests--action control "result"))
+           (romacs-agent-ring-tests--wait
+            (lambda () (string-search "recovered-late" (romacs-agent-ring-tests--chat-text chat)))
+            5 "late gap refill")
+           (romacs-agent-ring-tests--assert-once-in-order
+            (romacs-agent-ring-tests--chat-text chat)
+            '("known prior reply" "recovered-late"))))))))
+
+(ert-deftest romacs-agent-ring-missing-active-log-keeps-older-segment ()
+  "LR3-04: A missing active log bounds only itself and leaves earlier readable segments whole."
+  (romacs-agent-ring-tests--with-live
+   nil
+   (lambda (ctx)
+     (let* ((session (plist-get ctx :session))
+            (cfg (plist-get ctx :cfg))
+            (id (plist-get ctx :id))
+            (native (plist-get ctx :native))
+            (older-id "a6173300-1111-4111-8111-111111111111")
+            (older (expand-file-name (concat "projects/-test/" older-id ".jsonl") cfg)))
+       (delete-file (plist-get ctx :log))
+       (romacs-agent-ring-tests--write-claude-log older '(("older" "older prompt" "m-older" "readable older reply")))
+       (romacs-agent--set-segments
+        session (list (list :harness 'claude :config-dir cfg :id older-id)
+                      (list :harness 'claude :config-dir cfg :id native)))
+       (romacs-agent-ring-tests--send-prompt session "first")
+       (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-first")) 5 "active")
+       (let ((chat (romacs-agent-ring-tests--board-open id)))
+         (romacs-agent-ring-tests--assert-once-in-order
+          (romacs-agent-ring-tests--chat-text chat)
+          '("readable older reply" "reply-first"))
+         (should-not (string-search "log missing" (romacs-agent-ring-tests--chat-text chat))))))))
+
+(ert-deftest romacs-agent-ring-non-ring-host-never-receives-snapshot-probe ()
+  "LR3-05: Opening a non-ring host never sends `{\"ring\":true}' over its socket."
+  (skip-unless (romacs-agent-ring-tests--host))
+  (let* ((host (romacs-agent-ring-tests--host))
+         (root (make-temp-file "romacs-non-ring-" t))
+         (run (romacs-test-socket-directory "non-ring"))
+         (process-environment (append (list (concat "HOME=" root)
+                                            (concat "XDG_STATE_HOME=" root "/state")
+                                            (concat "XDG_RUNTIME_DIR=" run))
+                                      process-environment))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (romacs-agent--folding (make-hash-table :test #'equal))
+         (romacs-agent-events-store nil)
+         (romacs-agent-fold-bytes 64)
+         (romacs-agent-board-source romacs-agent-log-local)
+         (id "a6179999-1111-4111-8111-111111111111")
+         (dir (expand-file-name id (romacs-agent--state-root)))
+         (sock (romacs-agent--host-socket id))
+         (probed nil) (proc nil) (chat nil))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (make-directory (file-name-directory sock) t)
+          (romacs-agent--write-json
+           (expand-file-name "manifest.json" dir)
+           (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" root
+                               "configDir" root "title" "old-host" "argv" [] "options" (romacs-mcp--object)))
+          (with-temp-file (expand-file-name "journal.jsonl" dir)
+            (insert "{\"seq\":1,\"t\":1.0,\"note\":{\"type\":\"run\",\"harness\":\"claude\"}}\n"
+                    "{\"seq\":2,\"t\":1.0,\"in\":{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"old sentinel\"}}}\n"))
+          ;; Start a non-ring host (no --ring flag): host.json has no "ring": true.
+          (setq proc (romacs-agent-ring-tests--start-host host dir sock nil (list "cat")))
+          (romacs-agent-ring-tests--wait (lambda () (file-exists-p sock)) 5 "socket")
+          (romacs-agent-ring-tests--wait (lambda () (file-exists-p (expand-file-name "host.json" dir))) 5 "host.json")
+          (let ((parse (symbol-function 'romacs-agent--parse-ring-snapshot)))
+            (cl-letf (((symbol-function 'romacs-agent--fold-next) #'ignore)
+                      ((symbol-function 'romacs-agent--parse-ring-snapshot)
+                       (lambda (text) (setq probed text) (funcall parse text))))
+              (let ((romacs-agent--fold-queue nil))
+                (setq chat (romacs-agent-ring-tests--board-open id))
+                (should (> (hash-table-count romacs-agent--folding) 0))
+                (should-not probed)
+                (should-not (romacs-agent--fetch-ring (romacs-agent-loaded id)))))))
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (when (process-live-p proc) (delete-process proc))
+      (delete-directory root t)
+      (delete-directory run t))))
+
 ;;; Seeded interleaving invariant suite (DESIGN §13.22)
 
 (defconst romacs-agent-ring-tests--interleave-script
@@ -793,7 +979,19 @@ def append_recs(recs):
         if r.get('uuid'):
             past = r['uuid']
 
+def append_split_head(recs):
+    global past
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if len(recs) > 1:
+        append_recs(recs[:-1])
+    raw = (json.dumps(recs[-1], separators=(',', ':')) + '\\n').encode('utf-8')
+    mid = len(raw) // 2
+    with log.open('ab') as f:
+        f.write(raw[:mid])
+    return raw[mid:]
+
 def handle(spec):
+    global past
     op = spec['op']
     k = spec.get('k')
     if op == 'begin':
@@ -807,6 +1005,11 @@ def handle(spec):
             a = {'type': 'assistant', 'uuid': f'a-{k}', 'parentUuid': u,
                  'message': {'id': f'm-{k}', 'role': 'assistant',
                              'content': [{'type': 'text', 'text': f'T{k}-TEXT'}]}}
+            recs.append(a)
+        elif shape == 'medium':
+            a = {'type': 'assistant', 'uuid': f'a-{k}', 'parentUuid': u,
+                 'message': {'id': f'm-{k}', 'role': 'assistant',
+                             'content': [{'type': 'text', 'text': f'T{k}-MED ' + ('m' * 1100)}]}}
             recs.append(a)
         elif shape == 'thinking':
             th = {'type': 'assistant', 'uuid': f'th-{k}', 'parentUuid': u,
@@ -822,23 +1025,47 @@ def handle(spec):
                              'content': [{'type': 'text', 'text': f'T{k}-B1'},
                                          {'type': 'text', 'text': f'T{k}-B2'}]}}
             recs.append(a)
+        elif shape == 'tool-ask':
+            tu = {'type': 'assistant', 'uuid': f'tu-{k}', 'parentUuid': u,
+                  'message': {'id': f'mt-{k}', 'role': 'assistant',
+                              'content': [{'type': 'tool_use', 'id': f'tool-{k}', 'name': 'Bash',
+                                           'input': {'command': f'echo TOOL{k}'}}]}}
+            tr = {'type': 'user', 'uuid': f'tr-{k}', 'parentUuid': f'tu-{k}',
+                  'message': {'role': 'user',
+                              'content': [{'type': 'tool_result', 'tool_use_id': f'tool-{k}',
+                                           'content': f'OUT{k}'}]}}
+            a = {'type': 'assistant', 'uuid': f'a-{k}', 'parentUuid': f'tr-{k}',
+                 'message': {'id': f'm-{k}', 'role': 'assistant',
+                             'content': [{'type': 'text', 'text': f'T{k}-AFTERTOOL'}]}}
+            recs.extend([tu, tr, a])
         elif shape == 'overflow':
             a = {'type': 'assistant', 'uuid': f'a-{k}', 'parentUuid': u,
                  'message': {'id': f'm-{k}', 'role': 'assistant',
                              'content': [{'type': 'text', 'text': f'T{k}-OV1'},
                                          {'type': 'text', 'text': f'T{k}-OV2'}]}}
             recs.append(a)
-        turns[k] = {'shape': shape, 'recs': recs, 'flushed': 0}
+        turns[k] = {'shape': shape, 'recs': recs, 'flushed': 0, 'split_tail': None}
         if shape == 'overflow' and not spec.get('attached', False):
             emit({'type': 'stream_event', 'event': {'type': 'message_start', 'message': {'id': f'm-{k}'}}})
             emit({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'index': 0,
                   'delta': {'type': 'text_delta', 'text': f'T{k}-PRE'}}})
+        elif shape == 'tool-ask':
+            emit(recs[1])
+            emit({'type': 'control_request', 'request_id': f'ask-{k}',
+                  'request': {'subtype': 'can_use_tool', 'tool_name': 'Bash',
+                              'input': {'command': f'echo TOOL{k}'}}})
         else:
             for r in recs[1:]:
                 emit(r)
+            if spec.get('flush_now'):
+                append_recs(recs)
+                turns[k]['flushed'] = len(recs)
+    elif op == 'tool-finish':
+        t = turns[k]
+        for r in t['recs'][2:]:
+            emit(r)
     elif op == 'flush-prefix':
         t = turns[k]
-        # Write user + first block only (or partial prefix) without the final record.
         if t['flushed'] == 0:
             if t['shape'] == 'thinking':
                 append_recs(t['recs'][:2])
@@ -848,18 +1075,39 @@ def handle(spec):
                 t['flushed'] = 1
     elif op == 'overflow-fire':
         t = turns[k]
-        rem = t['recs'][t['flushed']:]
-        if rem:
-            append_recs(rem)
-            t['flushed'] = len(t['recs'])
+        if not spec.get('defer_log', False):
+            rem = t['recs'][t['flushed']:]
+            if rem:
+                append_recs(rem)
+                t['flushed'] = len(t['recs'])
         emit({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'index': 0,
               'delta': {'type': 'text_delta', 'text': ' ' + ('Z' * 4096)}}})
-    elif op == 'flush-all':
+    elif op == 'flush-split-head':
         t = turns[k]
         rem = t['recs'][t['flushed']:]
-        if rem:
-            append_recs(rem)
+        if rem and t['split_tail'] is None:
+            t['split_tail'] = append_split_head(rem)
+    elif op == 'flush-split-tail':
+        t = turns[k]
+        if t['split_tail'] is not None:
+            with log.open('ab') as f:
+                f.write(t['split_tail'])
+            t['split_tail'] = None
             t['flushed'] = len(t['recs'])
+            if t['recs'][-1].get('uuid'):
+                past = t['recs'][-1]['uuid']
+    elif op == 'flush-all':
+        t = turns[k]
+        if t['split_tail'] is not None:
+            with log.open('ab') as f:
+                f.write(t['split_tail'])
+            t['split_tail'] = None
+            t['flushed'] = len(t['recs'])
+        else:
+            rem = t['recs'][t['flushed']:]
+            if rem:
+                append_recs(rem)
+                t['flushed'] = len(t['recs'])
     elif op == 'result':
         emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'ok'})
 
@@ -876,27 +1124,56 @@ while True:
             break
 "
   "Seeded interleaving harness for late, prefix, thinking, multi-block,
-and overflow turns.")
+medium pressure, tool/approval, split JSONL, and overflow turns.")
 
 (defun romacs-agent-ring-tests--rand (cell bound)
   "Advance LCG state in CELL and return integer in [0, BOUND)."
   (setcar cell (mod (+ (* 1103515245 (car cell)) 12345) 2147483648))
   (mod (/ (car cell) 65536) bound))
 
+(defun romacs-agent-ring-tests--write-cmd (control stem spec)
+  "Atomically write JSON command SPEC as STEM.json into CONTROL."
+  (let ((tmp (expand-file-name (concat stem ".tmp") control))
+        (dst (expand-file-name (concat stem ".json") control)))
+    (write-region (json-serialize spec) nil tmp nil 'silent)
+    (rename-file tmp dst t)))
+
 (defun romacs-agent-ring-tests--cmd (control seq spec)
   "Send JSON command SPEC to interleaving harness CONTROL with sequence SEQ."
   (let* ((stem (format "c%04d" seq))
          (done (expand-file-name (concat stem ".done") control)))
-    (write-region (json-serialize spec) nil (expand-file-name (concat stem ".json") control) nil 'silent)
+    (romacs-agent-ring-tests--write-cmd control stem spec)
     (romacs-agent-ring-tests--wait (lambda () (file-exists-p done)) 5 stem)))
 
 (defun romacs-agent-ring-tests--expected-tokens (k shape)
   "Expected rendered tokens for turn K of SHAPE."
   (pcase shape
     ("simple" (list (format "P%d" k) (format "T%d-TEXT" k)))
+    ("medium" (list (format "P%d" k) (format "T%d-MED" k)))
     ("thinking" (list (format "P%d" k) (format "T%d-THINK" k) (format "T%d-TEXT" k)))
     ("multiblock" (list (format "P%d" k) (format "T%d-B1" k) (format "T%d-B2" k)))
+    ("tool-ask" (list (format "P%d" k) (format "T%d-AFTERTOOL" k)))
     ("overflow" (list (format "P%d" k) (format "T%d-OV1" k) (format "T%d-OV2" k)))))
+
+(defun romacs-agent-ring-tests--flush-turn (control cmd-seq-cell k split-p)
+  "Flush turn K on CONTROL, optionally splitting the final JSONL record."
+  (if split-p
+      (progn
+        (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq-cell))
+                                      (romacs-mcp--object "op" "flush-split-head" "k" k))
+        (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq-cell))
+                                      (romacs-mcp--object "op" "flush-split-tail" "k" k)))
+    (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq-cell))
+                                  (romacs-mcp--object "op" "flush-all" "k" k))))
+
+(defun romacs-agent-ring-tests--flush-up-to (control cmd-seq-cell unflushed-cell limit split-p)
+  "Flush pending turns older than LIMIT in strict monotonic turn order."
+  (let ((to-flush nil) (keep nil))
+    (dolist (old (nreverse (car unflushed-cell)))
+      (if (< old limit) (push old to-flush) (push old keep)))
+    (setcar unflushed-cell keep)
+    (dolist (old (nreverse to-flush))
+      (romacs-agent-ring-tests--flush-turn control cmd-seq-cell old split-p))))
 
 (defun romacs-agent-ring-tests--run-seed (seed)
   "Run one deterministic interleaving schedule for SEED against a real ring host."
@@ -909,20 +1186,28 @@ and overflow turns.")
          (script (expand-file-name "inter.py" root))
          (id (format "a617%04d-1111-4111-8111-111111111111" seed))
          (native (format "b617%04d-1111-4111-8111-111111111111" seed))
+         (older-id (format "c617%04d-1111-4111-8111-111111111111" seed))
          (log (expand-file-name (concat "projects/-s/" native ".jsonl") cfg))
+         (older-log (expand-file-name (concat "projects/-s/" older-id ".jsonl") cfg))
+         (mixed (= (mod seed 2) 0))
+         (missing-active (and mixed (= (mod seed 4) 0)))
          (process-environment (append (list (concat "HOME=" root)
                                             (concat "XDG_STATE_HOME=" root "/state")
                                             (concat "XDG_RUNTIME_DIR=" run))
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (romacs-agent-approval-policy 'ask)
          (romacs-agent-events-store nil)
          (romacs-agent-writer-queued nil)
          (romacs-agent-board-source romacs-agent-log-local)
          (dir (expand-file-name id (romacs-agent--state-root)))
          (sock (romacs-agent--host-socket id))
-         (shapes ["simple" "thinking" "multiblock" "overflow"])
-         (cmd-seq 0) (expected (list "PRIOR-REPLY")) (unflushed nil) (proc nil) (chat nil))
+         (shapes ["simple" "medium" "thinking" "multiblock" "tool-ask" "overflow"])
+         (cmd-seq (list 0))
+         (expected (unless missing-active (list "PRIOR-REPLY")))
+         (earlier-expected (when mixed (list "OLDER-SEG-REPLY" "on Codex: open the journal view")))
+         (unflushed (list nil)) (proc nil) (chat nil))
     (unwind-protect
         (progn
           (make-directory dir t)
@@ -930,75 +1215,124 @@ and overflow turns.")
           (make-directory (file-name-directory sock) t)
           (romacs-agent-ring-tests--write-harness script (concat "#!/usr/bin/env python3\n"
                                                                  romacs-agent-ring-tests--interleave-script))
-          (romacs-agent-ring-tests--write-claude-log log '(("prior" "PRIOR-Q" "m-prior" "PRIOR-REPLY")))
+          (when mixed
+            (romacs-agent-ring-tests--write-claude-log older-log '(("old-u" "OLD-Q" "m-old" "OLDER-SEG-REPLY"))))
+          (unless missing-active
+            (romacs-agent-ring-tests--write-claude-log log '(("prior" "PRIOR-Q" "m-prior" "PRIOR-REPLY"))))
           (romacs-agent--write-json
            (expand-file-name "manifest.json" dir)
-           (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" root
-                               "configDir" cfg "title" (format "seed-%d" seed) "titleAuto" :false
-                               "harnessSession" native
-                               "segments" (vector (romacs-mcp--object "harness" "claude" "configDir" cfg "id" native))
-                               "argv" [] "options" (romacs-mcp--object)))
+           (romacs-mcp--object
+            "id" id "harness" "claude" "provider" "claude" "cwd" root
+            "configDir" cfg "title" (format "seed-%d" seed) "titleAuto" :false
+            "harnessSession" native
+            "segments" (if mixed
+                           (vector (romacs-mcp--object "harness" "claude" "configDir" cfg "id" older-id)
+                                   (romacs-mcp--object "harness" "codex" "configDir" cfg "id" "codex-mid")
+                                   (romacs-mcp--object "harness" "claude" "configDir" cfg "id" native))
+                         (vector (romacs-mcp--object "harness" "claude" "configDir" cfg "id" native)))
+            "argv" [] "options" (romacs-mcp--object)))
           (setq proc (romacs-agent-ring-tests--start-host
-                      host dir sock (list "--ring" "--log" log "--ring-cap" "2048")
+                      host dir sock (list "--ring" "--log" log "--ring-cap" "2200")
                       (list "python3" script log control native)))
           (romacs-agent-ring-tests--wait (lambda () (file-exists-p sock)) 5 "socket")
           (let ((session (romacs-agent--load dir)))
             (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "attach")
             (setq chat (romacs-agent-ring-tests--board-open id))
-            (dotimes (idx 4)
+            (when missing-active
+              (romacs-agent-ring-tests--assert-once-in-order
+               (romacs-agent-ring-tests--chat-text chat) earlier-expected))
+            (dotimes (idx 5)
               (let* ((k (1+ idx))
-                     (shape (aref shapes (romacs-agent-ring-tests--rand rng 4)))
-                     (flush-mode (romacs-agent-ring-tests--rand rng 4))
-                     (do-detach (= (romacs-agent-ring-tests--rand rng 2) 1))
+                     (shape (cond ((and (= seed 1) (< idx 2)) "medium")
+                                  ((and (= seed 2) (= idx 1)) "overflow")
+                                  ((and (= seed 3) (= idx 1)) "tool-ask")
+                                  (t (aref shapes (romacs-agent-ring-tests--rand rng (length shapes))))))
+                     (flush-mode (if (and (= seed 1) (< idx 2)) 3
+                                   (romacs-agent-ring-tests--rand rng 4)))
+                     (do-detach (cond ((and (= seed 2) (= idx 1)) t)
+                                      ((equal shape "tool-ask") nil)
+                                      (t (= (romacs-agent-ring-tests--rand rng 2) 1))))
+                     (defer-overflow-log (and (equal shape "overflow") do-detach
+                                              (or (= seed 2) (= (romacs-agent-ring-tests--rand rng 2) 1))))
+                     (split-flush (= (romacs-agent-ring-tests--rand rng 2) 1))
                      (uuid (format "u-%d-%d" seed k))
                      (prompt-txt (format "P%d" k)))
+                ;; Keep up to 2 unevidenced turns competing under cap before flushing the oldest.
+                (when (> (length (car unflushed)) 1)
+                  (let ((oldest (car (last (car unflushed)))))
+                    (setcar unflushed (butlast (car unflushed)))
+                    (romacs-agent-ring-tests--flush-turn control cmd-seq oldest split-flush)))
                 (romacs-agent-ring-tests--send-prompt session prompt-txt uuid)
                 (romacs-agent-ring-tests--wait
                  (lambda () (romacs-agent-ring-tests--snap-has session uuid)) 5 "prompt in ring")
-                ;; Flush any prior turn scheduled for late-next-turn while turn k runs.
-                (dolist (old (prog1 (nreverse unflushed) (setq unflushed nil)))
-                  (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
-                                                (romacs-mcp--object "op" "flush-all" "k" old)))
                 (when (and do-detach (not (equal shape "overflow")))
                   (romacs-agent-ring-tests--drop session))
-                (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
+                (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq))
                                               (romacs-mcp--object "op" "begin" "k" k "uuid" uuid
                                                                   "prompt" prompt-txt "shape" shape
                                                                   "attached" (if do-detach :false t)))
+                (when (equal shape "tool-ask")
+                  (let ((ask-id (format "ask-%d" k)))
+                    (romacs-agent-ring-tests--wait
+                     (lambda () (gethash ask-id (romacs-agent-approvals session))) 5 "tool ask")
+                    (romacs-agent-respond session ask-id t)
+                    (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq))
+                                                  (romacs-mcp--object "op" "tool-finish" "k" k))))
                 (when (and do-detach (equal shape "overflow"))
                   (romacs-agent-ring-tests--wait
                    (lambda () (string-search (format "T%d-PRE" k) (romacs-agent-ring-tests--chat-text chat)))
                    5 "partial stream drawn")
                   (romacs-agent-ring-tests--drop session))
-                (when (= flush-mode 0)
-                  (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
+                (when (and (not (equal shape "overflow")) (= flush-mode 0))
+                  (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed k split-flush)
+                  (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq))
                                                 (romacs-mcp--object "op" "flush-prefix" "k" k)))
                 (if (equal shape "overflow")
                     (progn
-                      (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
-                                                    (romacs-mcp--object "op" "overflow-fire" "k" k))
+                      (unless defer-overflow-log
+                        (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed k split-flush))
+                      (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq))
+                                                    (romacs-mcp--object "op" "overflow-fire" "k" k
+                                                                        "defer_log" (if defer-overflow-log t :false)))
                       (romacs-agent-ring-tests--wait
                        (lambda () (eq (gethash "gap" (plist-get (romacs-agent--fetch-ring session) :meta)) t)) 5 "gap"))
                   (when (= flush-mode 1)
-                    (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
-                                                  (romacs-mcp--object "op" "flush-all" "k" k))))
-                (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq) (romacs-mcp--object "op" "result" "k" k))
-                (romacs-agent-ring-tests--wait
-                 (lambda () (equal (gethash "state" (plist-get (romacs-agent--fetch-ring session) :meta)) "idle")) 5 "idle")
-                (when (and (not (equal shape "overflow")) (= flush-mode 2))
-                  (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
-                                                (romacs-mcp--object "op" "flush-all" "k" k)))
-                (when (and (not (equal shape "overflow")) (memq flush-mode '(0 3)))
-                  (push k unflushed))
-                (setq expected (append expected (romacs-agent-ring-tests--expected-tokens k shape)))
-                (if do-detach
+                    (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed k split-flush)
+                    (romacs-agent-ring-tests--flush-turn control cmd-seq k split-flush)))
+                (if defer-overflow-log
                     (progn
+                      ;; Reattach BEFORE overflow log bytes land, then flush + result.
                       (romacs-agent--connect session 0 t)
-                      (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "reattach"))
-                  (let ((target-seq (gethash "seq" (plist-get (romacs-agent--fetch-ring session) :meta))))
-                    (romacs-agent-ring-tests--wait
-                     (lambda () (with-current-buffer chat (>= romacs-agent-log--seq target-seq))) 5 "live caught up")))
-                ;; Check invariant on existing open chat AND on a fresh reopen.
+                      (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "reattach pre-log")
+                      (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq)) (romacs-mcp--object "op" "result" "k" k))
+                      (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed k split-flush)
+                      (romacs-agent-ring-tests--flush-turn control cmd-seq k split-flush))
+                  (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq)) (romacs-mcp--object "op" "result" "k" k))
+                  (romacs-agent-ring-tests--wait
+                   (lambda () (equal (gethash "state" (plist-get (romacs-agent--fetch-ring session) :meta)) "idle")) 5 "idle")
+                  (when (and (not (equal shape "overflow")) (= flush-mode 2))
+                    (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed k split-flush)
+                    (romacs-agent-ring-tests--flush-turn control cmd-seq k split-flush))
+                  (when (and (not (equal shape "overflow")) (memq flush-mode '(0 3)))
+                    (push k (car unflushed)))
+                  (if do-detach
+                      (progn
+                        (romacs-agent--connect session 0 t)
+                        (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "reattach"))
+                    (let ((target-seq (gethash "seq" (plist-get (romacs-agent--fetch-ring session) :meta))))
+                      (romacs-agent-ring-tests--wait
+                       (lambda () (with-current-buffer chat (>= romacs-agent-log--seq target-seq))) 5 "live caught up"))))
+                (setq expected (append expected (romacs-agent-ring-tests--expected-tokens k shape)))
+                ;; If any older turn was evicted to a gap turn under pressure (or deferred overflow),
+                ;; flush any pending turns when a gap exists so refill brings every token home.
+                (when (or defer-overflow-log
+                          (eq (gethash "gap" (plist-get (romacs-agent--fetch-ring session) :meta)) t))
+                  (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed (1+ k) split-flush)
+                  (romacs-agent-ring-tests--wait
+                   (lambda ()
+                     (and (eq (gethash "gap" (plist-get (romacs-agent--fetch-ring session) :meta)) :false)
+                          (string-search (car (last expected)) (romacs-agent-ring-tests--chat-text chat))))
+                   5 "gap refill caught up"))
                 (romacs-agent-ring-tests--assert-once-in-order (romacs-agent-ring-tests--chat-text chat) expected)
                 (when (and do-detach (equal shape "overflow"))
                   (should-not (string-search (format "T%d-PRE" k) (romacs-agent-ring-tests--chat-text chat))))
@@ -1006,13 +1340,56 @@ and overflow turns.")
                   (kill-buffer chat)
                   (setq chat (romacs-agent-ring-tests--board-open id))
                   (romacs-agent-ring-tests--assert-once-in-order (romacs-agent-ring-tests--chat-text chat) expected))))
-            ;; Flush any remaining late turns and re-verify fresh open.
-            (dolist (old (nreverse unflushed))
-              (romacs-agent-ring-tests--cmd control (cl-incf cmd-seq)
-                                            (romacs-mcp--object "op" "flush-all" "k" old)))
+            ;; Flush any remaining late turns, then exercise idle-snapshot-vs-concurrent-append race!
+            (romacs-agent-ring-tests--flush-up-to control cmd-seq unflushed 99 t)
+            (romacs-agent-ring-tests--wait
+             (lambda ()
+               (let ((snap (romacs-agent--fetch-ring session)))
+                 (and (null (plist-get snap :records))
+                      (eq (gethash "gap" (plist-get snap :meta)) :false))))
+             5 "ring drained idle")
             (kill-buffer chat)
-            (setq chat (romacs-agent-ring-tests--board-open id))
-            (romacs-agent-ring-tests--assert-once-in-order (romacs-agent-ring-tests--chat-text chat) expected)))
+            (let* ((fill (symbol-function 'romacs-agent-log--fill-ring))
+                   (race-fired nil)
+                   (race-k 99)
+                   (race-uuid (format "u-%d-race" seed)))
+              (setq chat
+                    (cl-letf (((symbol-function 'romacs-agent-log--fill-ring)
+                               (lambda (s snap)
+                                 (unless race-fired
+                                   (setq race-fired t)
+                                   (should (integerp (gethash "logEnd" (plist-get snap :meta))))
+                                   (romacs-agent-ring-tests--send-prompt s (format "P%d" race-k) race-uuid)
+                                   (let ((stem (format "c%04d" (cl-incf (car cmd-seq)))))
+                                     (romacs-agent-ring-tests--write-cmd
+                                      control stem
+                                      (romacs-mcp--object "op" "begin" "k" race-k "uuid" race-uuid
+                                                          "prompt" (format "P%d" race-k) "shape" "simple"
+                                                          "flush_now" t))
+                                     (let ((until (+ (float-time) 5.0))
+                                           (done (expand-file-name (concat stem ".done") control)))
+                                       (while (and (not (file-exists-p done)) (< (float-time) until)))
+                                       (should (file-exists-p done)))))
+                                 (funcall fill s snap))))
+                      (romacs-agent-ring-tests--board-open id)))
+              (romacs-agent-ring-tests--cmd control (cl-incf (car cmd-seq))
+                                            (romacs-mcp--object "op" "result" "k" race-k))
+              (romacs-agent-ring-tests--wait
+               (lambda ()
+                 (and (string-search (format "T%d-TEXT" race-k) (romacs-agent-ring-tests--chat-text chat))
+                      (let ((seq (gethash "seq" (plist-get (romacs-agent--fetch-ring session) :meta))))
+                        (with-current-buffer chat (>= romacs-agent-log--seq seq)))))
+               5 "race drawn")
+              (setq expected (append expected (romacs-agent-ring-tests--expected-tokens race-k "simple")))
+              (romacs-agent-ring-tests--assert-once-in-order (romacs-agent-ring-tests--chat-text chat) expected)
+              (when earlier-expected
+                (with-current-buffer chat
+                  (let ((pages 0))
+                    (while (and romacs-agent-log--from (< (cl-incf pages) 20))
+                      (romacs-agent-log-earlier))))
+                (romacs-agent-ring-tests--assert-once-in-order
+                 (romacs-agent-ring-tests--chat-text chat)
+                 (append earlier-expected expected))))))
       (when (buffer-live-p chat) (kill-buffer chat))
       (when-let* ((s (romacs-agent-loaded id)) (p (romacs-agent-connection s)))
         (when (process-live-p p) (delete-process p)))
