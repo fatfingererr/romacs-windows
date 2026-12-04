@@ -28,6 +28,7 @@
 
 (require 'cl-lib)
 (require 'romacs-agent)
+(require 'romacs-agent-store)
 (require 'romacs-agent-index)
 
 (declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
@@ -140,12 +141,12 @@ made from it: no MAKE."
   (list (romacs-agent-id session) session known))
 
 (defun romacs-agent-summary--row-entry (row known)
-  "Disk ROW as an entry (`romacs-agent-summary--entries'), stamped by
+  "Session ROW as an entry (`romacs-agent-summary--entries'), stamped by
 itself and whether its supervisor is gone
-\(`romacs-agent-index--unsupervised-p'), its record made from it alone
-\(`romacs-agent-index--session')."
-  (cl-list* (car row) (cons (romacs-agent-index--unsupervised-p row) row) known
-            (lambda () (romacs-agent-index--session row))))
+\(`romacs-agent-store--row-unsupervised-p'), its record made from it alone
+\(`romacs-agent-store--row-of')."
+  (cl-list* (car row) (cons (romacs-agent-store--row-unsupervised-p row) row) known
+            (lambda () (romacs-agent-store--row-of row))))
 
 (defun romacs-agent-summary--parent-known (parent)
   "Whether session PARENT is known, loaded or by its row, as
@@ -163,7 +164,7 @@ itself and whether its supervisor is gone
                          session (known (plist-get (romacs-agent-options session) :parent))))
                       sessions)
               (mapcar (lambda (row)
-                        (romacs-agent-summary--row-entry row (known (romacs-agent-index-parent row))))
+                        (romacs-agent-summary--row-entry row (known (romacs-agent-store-row-parent row))))
                       rows)))))
 
 (defvar romacs-agent-summary--window-more 0
@@ -180,7 +181,7 @@ unloaded root sessions via `romacs-agent-index-window'."
                  session (romacs-agent-summary--parent-known (plist-get (romacs-agent-options session) :parent))))
         (and-let* ((row (romacs-agent-index-one id)))
           (list (romacs-agent-summary--row-entry
-                 row (romacs-agent-summary--parent-known (romacs-agent-index-parent row))))))
+                 row (romacs-agent-summary--parent-known (romacs-agent-store-row-parent row))))))
     (let* ((sessions (hash-table-values romacs-agent--sessions))
            (rows (if (and (integerp window) (> window 0))
                      (let ((res (romacs-agent-index-window window nil nil)))

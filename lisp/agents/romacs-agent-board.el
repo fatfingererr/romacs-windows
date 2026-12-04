@@ -52,8 +52,11 @@ Set nil to read every session on disk at open."
 (defvar-local romacs-agent-board--words nil "Filter terms every thread shown matches, or nil.")
 (defvar-local romacs-agent-board--folds nil "Session id -> `open' or `closed', as the user left it.")
 (defvar-local romacs-agent-board--all-history nil "Every project's transcripts show, not its newest few.")
-(defvar-local romacs-agent-board--all-sessions nil "Non-nil: load all sessions on disk, not just the visible window.")
+(defvar-local romacs-agent-board--window-size nil "Current unloaded root window size, growing as the user scrolls.")
 (defvar-local romacs-agent-board--more-sessions 0 "Unscanned older sessions beyond the current board window.")
+(defvar-local romacs-agent-board--growing nil "Non-nil while auto-growing the board window.")
+(defconst romacs-agent-board--scroll-margin 8
+  "Lines from the end of the board at which the next window loads automatically.")
 (defvar-local romacs-agent-board--project nil
   "The project whose threads the board shows, its directory; nil: every
 project with threads or transcripts, a line each.  The board's level
@@ -65,7 +68,6 @@ project with threads or transcripts, a line each.  The board's level
         :folds (or romacs-agent-board--folds (setq romacs-agent-board--folds (make-hash-table :test #'equal)))
         :project romacs-agent-board--project
         :all-history romacs-agent-board--all-history
-        :more-sessions romacs-agent-board--more-sessions
         ;; No transcript listed yet, their first scan under way.
         :reading (and (null romacs-agent-history--listing) (romacs-agent-history-indexing-p))))
 
@@ -107,7 +109,7 @@ first: none, as of a source here."
   nil)
 
 (cl-defmethod romacs-agent-board-source-history ((_source romacs-agent-log-local-source))
-  (when (or romacs-agent-board--settled romacs-agent-history--listing)
+  (when romacs-agent-board--settled
     (romacs-agent-history-items)))
 
 (defun romacs-agent-board--project (cwd)
@@ -306,11 +308,7 @@ transcripts; with one, its threads and transcripts when it is that project."
                   (and (not settled-view) (+ (gethash cwd settled 0) (length transcripts))))))
              (nreverse order))
      (when (and settled-view (null (car archive)) (plist-get view :reading))
-       (list (list :kind 'reading :id 'reading)))
-     (when-let* ((more (plist-get view :more-sessions))
-                 ((and (integerp more) (> more 0) (not settled-view)
-                       (null (plist-get view :words)) (null (plist-get view :project)))))
-       (list (list :kind 'more-sessions :id 'more-sessions :count more))))))
+       (list (list :kind 'reading :id 'reading))))))
 
 (defun romacs-agent-board-rows (sessions history view)
   "The board's rows for SESSIONS, their summaries (`romacs-agent-summary'),
@@ -464,10 +462,6 @@ wide as the wider mark, so rows line up whichever they show."
     ('more (romacs-key-hint (format "  %s %d more  (\\<romacs-agent-board-mode-map>\\[romacs-agent-board-history] shows all)" (romacs-agent-glyph 'board-history)
                                     (plist-get row :count))
                             'romacs-agent-dim))
-    ('more-sessions
-     (romacs-key-hint (format "  %s %d older sessions  (\\<romacs-agent-board-mode-map>\\[romacs-agent-board-open] loads all)"
-                              (romacs-agent-glyph 'board-threads) (plist-get row :count))
-                      'romacs-agent-dim))
     ('reading (propertize (romacs-truncate (concat "  " (romacs-agent-glyph 'board-history) " Reading harness transcripts…") width) 'face 'romacs-agent-dim))))
 
 (defun romacs-agent-board--project-count (row)
@@ -523,12 +517,11 @@ work), dim when none presses; then its folder."
                    'romacs-agent-dim))
 
 (defvar-local romacs-agent-board--listing nil
-  "The board's prepared listing as (SOURCE PARTIAL . DATA).")
+  "The board's prepared listing as (SOURCE LOADED-LIMIT . DATA).")
 
 (defun romacs-agent-board--full-needed-p (source)
   "Whether the current board view requires reading every session on disk."
-  (or romacs-agent-board--all-sessions
-      romacs-agent-board--words
+  (or romacs-agent-board--words
       romacs-agent-board--project
       romacs-agent-board--settled
       (null romacs-agent-board-window-limit)
@@ -536,22 +529,48 @@ work), dim when none presses; then its folder."
 
 (defun romacs-agent-board--listing (source)
   "Return the current listing from SOURCE, reading it once after a change.
-Unfiltered top-level opens read only `romacs-agent-board-window-limit' rows;
-filtering, searching, entering a project, or showing settled upgrades to full."
+Unfiltered top-level opens read `romacs-agent-board--window-size' (default
+`romacs-agent-board-window-limit') rows; filtering, entering a project, or
+showing settled upgrades to full."
   (let* ((full (romacs-agent-board--full-needed-p source))
+         (target (unless full (or romacs-agent-board--window-size romacs-agent-board-window-limit)))
          (cached romacs-agent-board--listing)
-         (usable (and cached (eq (car cached) source) (not (and full (cadr cached))))))
+         (loaded (and cached (cadr cached)))
+         (usable (and cached (eq (car cached) source)
+                      (or (null loaded) (and (not full) (integerp loaded) (<= target loaded))))))
     (unless usable
-      (let* ((window (unless full romacs-agent-board-window-limit))
-             (romacs-agent-summary--window-more 0)
-             (summaries (if window
-                            (romacs-agent-summary nil source window)
+      (let* ((romacs-agent-summary--window-more 0)
+             (summaries (if target
+                            (romacs-agent-summary nil source target)
                           (romacs-agent-summary nil source)))
-             (more (if window romacs-agent-summary--window-more 0))
+             (more (if target romacs-agent-summary--window-more 0))
              (prepared (romacs-agent-board--prepare summaries (romacs-agent-board-source-history source))))
         (setq romacs-agent-board--more-sessions more
-              romacs-agent-board--listing (cl-list* source (> more 0) prepared))))
+              romacs-agent-board--listing (cl-list* source (and (> more 0) target) prepared))))
     (cddr romacs-agent-board--listing)))
+
+(defun romacs-agent-board--near-end-p (pos)
+  "Whether buffer position POS is near `point-max' for auto-growing the window."
+  (let* ((total (count-lines (point-min) (point-max)))
+         (margin (min romacs-agent-board--scroll-margin (max 2 (/ total 3)))))
+    (<= (count-lines pos (point-max)) margin)))
+
+(defun romacs-agent-board--maybe-grow (&optional window start)
+  "Load the next board window when point or WINDOW nears the end of loaded rows."
+  (when (and (not romacs-agent-board--growing)
+             (> romacs-agent-board--more-sessions 0)
+             (integerp romacs-agent-board-window-limit)
+             (not (romacs-agent-board--full-needed-p romacs-agent-board-source))
+             (if window
+                 (and (> start (point-min))
+                      (romacs-agent-board--near-end-p (window-end window t)))
+               (and (not (memq this-command '(romacs-agents revert-buffer)))
+                    (> (point) (point-min))
+                    (romacs-agent-board--near-end-p (point)))))
+    (let ((romacs-agent-board--growing t)
+          (base (or romacs-agent-board--window-size romacs-agent-board-window-limit)))
+      (setq romacs-agent-board--window-size (* 2 (max base 1)))
+      (romacs-agent-board--redraw))))
 
 (defun romacs-agent-board--render (buffer &optional columns)
   "Draw BUFFER's board COLUMNS wide, by default as wide as its windows
@@ -660,10 +679,7 @@ its threads, or on its heading among them, its newest thread; on
   (pcase (plist-get row :kind)
     ('thread (romacs-agent-board--show-chat (romacs-agent-board--live (plist-get row :summary))))
     ('history (romacs-agent-history-open (plist-get row :item) romacs-agent-board--here))
-    ('more (romacs-agent-board-history))
-    ('more-sessions
-     (setq romacs-agent-board--all-sessions t)
-     (romacs-agent-board--redraw t))))
+    ('more (romacs-agent-board-history))))
 
 (defun romacs-agent-board--live (summary)
   "The session of SUMMARY as it is now, to act on, unless no longer known:
@@ -870,7 +886,7 @@ A parent:ID term matches the threads directly delegated by session ID."
         (heading (eq (plist-get (romacs-list-row) :kind) 'project)))
     (setq romacs-agent-board--settled (not romacs-agent-board--settled))
     (when romacs-agent-board--settled (romacs-agent-history-list))
-    (romacs-agent-board--redraw)
+    (romacs-agent-board--redraw t)
     (if-let* ((at (romacs-list--find project)))
         (progn
           (goto-char at)
@@ -887,12 +903,12 @@ Settled section, which shows, with every one, when the board is off it."
       (setq romacs-agent-board--all-history (not romacs-agent-board--all-history))
     (setq romacs-agent-board--settled t romacs-agent-board--all-history t))
   (romacs-agent-history-list)
-  (romacs-agent-board--redraw))
+  (romacs-agent-board--redraw t))
 
 (defun romacs-agent-board--revert (&rest _)
-  "Draw the board again, the harnesses' transcripts listed anew: its
-`revert-buffer-function'."
-  (romacs-agent-history-list)
+  "Draw the board again, resetting its window; list transcripts when Settled."
+  (setq romacs-agent-board--window-size nil)
+  (when romacs-agent-board--settled (romacs-agent-history-list))
   (romacs-agent-board--redraw t))
 
 (defvar-keymap romacs-agent-board-mode-map
@@ -933,7 +949,9 @@ Settled section, which shows, with every one, when the board is off it."
               romacs-list-banner t
               romacs-list-live-function #'romacs-agent-board--live-p
               romacs-list-fresh-function #'romacs-agent-board--fresh
-              romacs-list-level-variable 'romacs-agent-board--project))
+              romacs-list-level-variable 'romacs-agent-board--project)
+  (add-hook 'post-command-hook #'romacs-agent-board--maybe-grow nil t)
+  (add-hook 'window-scroll-functions #'romacs-agent-board--maybe-grow nil t))
 
 (defun romacs-agent-board--buffer ()
   (or (get-buffer romacs-agent-board--name)
@@ -960,6 +978,7 @@ keys act on the thread at point.
   (romacs-agent-know-sessions)
   (let ((buffer (romacs-agent-board--buffer)))
     (with-current-buffer buffer
+      (setq romacs-agent-board--window-size nil)
       (when romacs-agent-board--settled (romacs-agent-history-list))
       ;; Drawn first: a window sized to its text fits it.
       (romacs-agent-board--redraw t))
