@@ -140,7 +140,7 @@ fn wait(call: ReadCall<'_, '_, '_, '_>, devtools: bool) -> bool {
         };
         let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
         let quit = if quittable { Quit::Due } else { Quit::Never };
-        let record = WaitRecord::child(vec![(ticket.1.as_raw_fd(), libc::POLLIN)], left, quit, quittable);
+        let record = WaitRecord::child(vec![(ticket.1.as_raw_fd(), libc::POLLIN)], left, quit, quittable).at("browser");
         if let Err(errno) = block(m, gc.by_ref(), &record) {
             return m.leaf((&ask, ticket.0, errno, out), |vm, (ask, id, errno, out)| {
                 retire(vm, ask, id, true);

@@ -477,7 +477,7 @@ fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optio
 
 /// The select's wait on FDS until DEADLINE.
 pub(super) fn select_wait(fds: Vec<(std::os::fd::RawFd, i16)>, deadline: Option<std::time::Instant>) -> WaitRecord {
-    WaitRecord { fds, deadline, quit: Quit::Pressed, debug_events: true, buffer: None }
+    WaitRecord { fds, deadline, quit: Quit::Pressed, debug_events: true, buffer: None, site: "process" }
 }
 
 /// The select's WAIT made in place, no lend, and its answer for ARGS.

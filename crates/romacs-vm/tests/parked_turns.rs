@@ -416,3 +416,52 @@ fn a_redraw_during_a_parked_wait_leaves_one_copy() {
     assert_eq!(text(&mut vm, r#"(list t-events (with-current-buffer "t-hello" (buffer-string)))"#),
         r#"((redraw waiter) "Welcome. You have 7 messages.\nsearches\n")"#);
 }
+
+/// A host whose reads wait out their timeout when no key is queued, as a
+/// real keyboard does.
+#[derive(Clone, Default)]
+struct Patient(std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<romacs_vm::CommandEvent>>>);
+
+impl romacs_vm::HostInput for Patient {
+    fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
+
+    fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(Vec::new()) }
+
+    fn next_event(&mut self, timeout: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
+        if let Some(key) = self.0.lock().unwrap().pop_front() { return Ok(romacs_vm::HostEvent::Key(key)); }
+        std::thread::sleep(timeout.unwrap_or(std::time::Duration::from_millis(50)));
+        Ok(romacs_vm::HostEvent::Timeout)
+    }
+}
+
+/// A read inside a command turn cannot park: it blocks in place, counted by
+/// site (a timed read, as `sit-for' makes), and a waiting turn whose wait ends under
+/// it stays buried until the host resumes it, the time counted; a turn the
+/// host resumes as its wait ends was buried for none of it.
+#[test]
+fn a_turn_ready_under_a_blocked_read_counts_its_burial() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let mut vm = bootstrap(true, false, 0);
+    vm.share_quit_signal(std::sync::Arc::new(romacs_vm::QuitSignal::new()));
+    vm.set_host_parking(true);
+    let keys = Patient::default();
+    vm.set_host_input(Some(Box::new(keys.clone())));
+    text(&mut vm, "(progn (setq command-error-function #'ignore)
+                     (global-set-key [f12] (lambda () (interactive) (sleep-for 0.1)))
+                     (global-set-key [f11] (lambda () (interactive) (read-event nil nil 0.4))))");
+    let press = |vm: &mut Vm, id, key: &str| {
+        keys.0.lock().unwrap().push_back(CommandEvent::Named(key.into()));
+        vm.run_command_turn(TurnId(id)).unwrap()
+    };
+    let CommandStep::Waiting(Wait::Poll { deadline: Some(end), .. }) = press(&mut vm, 1, "f12") else { panic!("the sleep parks") };
+    std::thread::sleep(end.saturating_duration_since(Instant::now()));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(car (romacs-turn-buried))"), "0", "resumed as its wait ended: not buried");
+
+    assert!(matches!(press(&mut vm, 2, "f12"), CommandStep::Waiting(_)));
+    assert!(matches!(press(&mut vm, 3, "f11"), CommandStep::Ended(_)), "the timed read blocked in place");
+    assert!(matches!(vm.resume_command_turn(TurnId(2), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(assq 'read-timed (romacs-turn-blocks))"), "(read-timed . 1)");
+    assert_eq!(text(&mut vm, "(let ((b (romacs-turn-buried))) (list (car b) (< 0.2 (nth 1 b) 0.6)))"), "(1 t)",
+        "ready at 0.1 s, resumed after the 0.4 s read");
+}

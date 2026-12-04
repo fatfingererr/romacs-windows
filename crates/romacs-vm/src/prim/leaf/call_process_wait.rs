@@ -206,7 +206,7 @@ pub(crate) fn call_process_stop(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Owne
             break;
         }
         let timeout = match (tick, left) { (Some(tick), Some(left)) => Some(tick.min(left)), (tick, left) => tick.or(left) };
-        if cx.block(&WaitRecord::child(fds.clone(), timeout, Quit::Due, false)).is_err() {
+        if cx.block(&WaitRecord::child(fds.clone(), timeout, Quit::Due, false).at("call-process-reap")).is_err() {
             if deadline.is_some() { kill(libc::SIGKILL); }
             break;
         }
@@ -229,7 +229,7 @@ pub(crate) fn call_process_reap(cx: &mut Leaf<'_>, pid: i32, fds: &[(RawFd, i16)
     while !sp::exited(pid) {
         let left = end.saturating_duration_since(crate::host::monotonic());
         if left.is_zero() { break; }
-        let _ = cx.block(&WaitRecord::child(fds.to_vec(), Some(left.min(CHILD_TICK)), Quit::Never, false));
+        let _ = cx.block(&WaitRecord::child(fds.to_vec(), Some(left.min(CHILD_TICK)), Quit::Never, false).at("call-process-reap"));
     }
     if sp::exited(pid) {
         // Dead, or no child of ours any more: nothing left to own.

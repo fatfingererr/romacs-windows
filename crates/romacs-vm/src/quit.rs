@@ -72,6 +72,9 @@ pub(crate) struct WaitRecord {
     /// A claim's wait: until the buffer is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
     pub(crate) buffer: Option<romacs_core::BufferId>,
+    /// What waits, for the count of waits a host turn blocked on in place
+    /// (`Vm::turn_blocks`).
+    pub(crate) site: &'static str,
 }
 
 /// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
@@ -91,16 +94,20 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, site: "process" }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, site: "call-process" }
     }
     /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
     pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
-        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer) }
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), site: "claim" }
+    }
+    /// The same wait, counted as SITE's.
+    pub(crate) fn at(self, site: &'static str) -> Self {
+        Self { site, ..self }
     }
     /// The time left until its deadline (None, for ever).
     pub(super) fn left(&self) -> Option<Duration> {
@@ -936,15 +943,12 @@ impl Vm {
     /// (`worker_quit') or dispatch them; a press or debug event returns no
     /// events, for the caller's next look at the quit. It never signals.
     /// In an owner the wait answers its spawner's pings (`poll_answering`).
-    /// A wait that can block, reached where the collector may not run
-    /// (anywhere but a lend, `threaded::block'), is counted
-    /// ([`Vm::unswitchable_waits`]).
+    /// Under a host that parks turns a wait that can block is a fallback,
+    /// counted by its site (`Vm::turn_blocks`).
     pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
         if self.session_stopping_at_wait() { return Ok(vec![0; wait.fds.len()]); }
         let left = wait.left();
-        if left.is_none_or(|left| !left.is_zero()) && !self.may_collect(0) {
-            self.unswitchable_waits += 1;
-        }
+        if left.is_none_or(|left| !left.is_zero()) { self.count_turn_block(wait.site); }
         let fds = &wait.fds;
         let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
@@ -986,12 +990,6 @@ impl Vm {
                 return Ok(revents);
             }
         }
-    }
-
-    /// How many waits that could block were reached where no other turn
-    /// could run meanwhile: outside a lend, or under a hold.
-    pub fn unswitchable_waits(&self) -> u64 {
-        self.unswitchable_waits
     }
 
     /// `subprocess::poll_retrying` of SET for at most TIMEOUT. In an owner it

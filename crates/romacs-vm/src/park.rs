@@ -181,8 +181,8 @@ impl Vm {
         self.mutator.quit.set_waiting_owner(id.0, 0);
         let outer = self.mutator.quit.busy_state();
         let busy = turn.busy.take();
-        // The one quit signal goes back to the turn, in place before its
-        // state is (`put_turn` publishes busy owners on it).
+        self.record_buried(&turn);
+        // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }

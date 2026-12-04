@@ -1611,7 +1611,6 @@ pub struct Vm {
     deferred_escapes: i64,
     /// Blocking waits reached where no other turn could run (`Vm::block`).
     // GC_CLASS(Free)
-    unswitchable_waits: u64,
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
@@ -2010,7 +2009,6 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
-            unswitchable_waits: 0,
             face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),

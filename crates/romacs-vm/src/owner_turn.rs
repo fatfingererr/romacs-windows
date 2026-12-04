@@ -24,6 +24,11 @@ pub(super) struct Turns {
     pub(super) redisplay_hosted: bool,
     /// The terminal closed under the running turn, which stops at its wait.
     closed: bool,
+    /// Waits a host turn blocked on in place, by site (`Vm::turn_blocks`).
+    blocks: std::collections::BTreeMap<&'static str, u64>,
+    /// Waiting turns resumed after a fallback block saw them ready: how many,
+    /// and the total and longest time from ready to resumed.
+    buried: (u64, std::time::Duration, std::time::Duration),
 }
 
 impl Turns {
@@ -56,6 +61,9 @@ pub(super) struct ParkedTurn {
     quit_flag: Value,
     force_quit_count: u8,
     wait: Option<WaitRecord>,
+    /// When a fallback block saw its wait ready, which it then stayed buried
+    /// under until resumed (`Vm::watch_buried`).
+    ready_at: Option<std::time::Instant>,
     /// A turn parked at a wait (`park.rs`): the quit signal's busy state it
     /// ran in, which the host's own replaces until it resumes.
     pub(super) busy: Option<crate::quit::BusyState>,
@@ -87,6 +95,7 @@ impl Vm {
             quit_flag: self.var(self.known_captured(Known::QuitFlag)),
             force_quit_count: std::mem::take(&mut self.force_quit_count),
             wait: wait.cloned(),
+            ready_at: None,
             busy: None,
         }
     }
@@ -177,6 +186,56 @@ impl Vm {
 
     pub(super) fn finish_turn_exit(&mut self) {
         if std::mem::take(&mut self.owner_turns.closed) { self.mutator.quit.clear_turn_exit(); }
+    }
+
+    /// A host turn blocks on a wait at SITE in place, where it could not
+    /// park: a fallback block, which no other turn runs beside.
+    pub(crate) fn count_turn_block(&mut self, site: &'static str) {
+        if self.owner_turns.host_parks { *self.owner_turns.blocks.entry(site).or_default() += 1; }
+    }
+
+    /// The fallback blocks so far, by site.
+    pub(crate) fn turn_blocks(&self) -> Vec<(&'static str, u64)> {
+        self.owner_turns.blocks.iter().map(|(&site, &n)| (site, n)).collect()
+    }
+
+    /// What a fallback block also watches, to see waiting turns become ready
+    /// beneath it: the descriptors and the nearest deadline of each not yet
+    /// seen ready. A claim's wait ends only between turns.
+    pub(crate) fn watch_buried(&self) -> (Vec<(std::os::fd::RawFd, i16)>, Option<std::time::Instant>) {
+        let unseen = self.owner_turns.all().filter(|turn| turn.ready_at.is_none())
+            .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.buffer.is_none()));
+        unseen.fold((Vec::new(), None), |(mut fds, deadline), wait| {
+            fds.extend_from_slice(&wait.fds);
+            (fds, deadline.into_iter().chain(wait.deadline).min())
+        })
+    }
+
+    /// Stamp each waiting turn whose wait is ready now, unseen so far.
+    pub(crate) fn see_buried_ready(&mut self) {
+        let now = crate::host::monotonic();
+        for turn in self.owner_turns.all_mut().filter(|turn| turn.ready_at.is_none()) {
+            let Some(wait) = turn.wait.as_ref().filter(|wait| wait.buffer.is_none()) else { continue };
+            let due = wait.deadline.filter(|&end| end <= now);
+            let polled = crate::subprocess::poll_now(&wait.fds).is_ok_and(|events| events.iter().any(|&event| event != 0));
+            if due.is_some() || polled { turn.ready_at = Some(due.unwrap_or(now)); }
+        }
+    }
+
+    /// TURN resumes: the time a fallback block kept it buried, if one saw it ready.
+    pub(super) fn record_buried(&mut self, turn: &ParkedTurn) {
+        let Some(ready) = turn.ready_at else { return };
+        let buried = crate::host::monotonic().saturating_duration_since(ready);
+        let (count, total, longest) = &mut self.owner_turns.buried;
+        *count += 1;
+        *total += buried;
+        *longest = (*longest).max(buried);
+    }
+
+    /// Waiting turns kept buried by a fallback block: how many, and the
+    /// total and longest time from ready to resumed.
+    pub(crate) fn turns_buried(&self) -> (u64, std::time::Duration, std::time::Duration) {
+        self.owner_turns.buried
     }
 }
 

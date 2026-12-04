@@ -688,8 +688,18 @@ fn hand_typing(vm: &mut Vm) {
 /// whether the wait is over, its event in `HostWait::event`.
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, bool)> {
     let deadline = with_waiting(vm, |wait| wait.deadline);
-    let timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-    let fds = vm.process_wait_fds();
+    let mut timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
+    let mut fds = vm.process_wait_fds();
+    let own = fds.len();
+    // A waiting turn's wait ending meanwhile is stamped (`Vm::see_buried_ready`)
+    // and the read goes on.
+    let (buried, buried_deadline) = vm.watch_buried();
+    let watching = !buried.is_empty() || buried_deadline.is_some();
+    fds.extend(buried);
+    if let Some(end) = buried_deadline {
+        let left = end.saturating_duration_since(crate::host::monotonic());
+        timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
+    }
     with_waiting(vm, |wait| wait.host.watch_processes(&fds));
     let busy = vm.mutator.quit.busy_state();
     if busy != crate::quit::BusyState::Idle {
@@ -709,6 +719,14 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         vm.mutator.quit.set_busy_state(busy);
     }
     let event = event?;
+    if watching {
+        vm.see_buried_ready();
+        let own_ready = crate::subprocess::poll_now(&fds[..own]).is_ok_and(|events| events.iter().any(|&event| event != 0));
+        let own_due = deadline.is_some_and(|end| end <= crate::host::monotonic());
+        if matches!(event, HostEvent::Process) && !own_ready || matches!(event, HostEvent::Timeout) && !own_due {
+            return Ok((None, false));
+        }
+    }
     Ok(match event {
         HostEvent::Resize { width, height } => (Some((frame, width, height)), false),
         // A completed background command ends the wait as a timeout does:
