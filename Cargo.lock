@@ -3636,6 +3636,7 @@ dependencies = [
 name = "romacs-layout-input"
 version = "0.0.22"
 dependencies = [
+ "memchr",
  "romacs-snapshot",
 ]
 
