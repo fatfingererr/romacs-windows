@@ -787,6 +787,16 @@ not as it may be by now.  Say when its delegated tasks are still at work."
                         (romacs-agent-summary-children-rows summary)))
       (message "Delegated tasks are still at work. Their results will wait until you bring this thread back."))))
 
+(declare-function romacs-agent-adopt "romacs-agent-tools" (child parent &optional steal))
+(declare-function romacs-agent-read-adoption "romacs-agent-tools" (&optional child))
+
+(defun romacs-agent-board-adopt ()
+  "Move this thread under another thread, read, as its parent
+\(`romacs-agent-adopt')."
+  (interactive nil romacs-agent-board-mode)
+  (apply #'romacs-agent-adopt (romacs-agent-read-adoption (romacs-agent-id (romacs-agent-board--session))))
+  (romacs-agent-board--redraw t))
+
 (defun romacs-agent-board--finished (rows)
   "The ids of the threads of ROWS (top-level and delegated) with nothing
 going on."
@@ -919,6 +929,7 @@ Settled section, which shows, with every one, when the board is off it."
   "DEL" #'romacs-agent-board-projects
   "RET" #'romacs-agent-board-open
   "a" #'romacs-agent-board-approve
+  "A" #'romacs-agent-board-adopt
   "i" #'romacs-agent-board-interrupt
   "k" #'romacs-agent-board-stop
   "r" #'romacs-agent-board-resume
