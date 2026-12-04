@@ -67,6 +67,7 @@ mod terminal_keys;
 mod browser_keys;
 mod process_jobs;
 mod subprocess;
+mod file_watch;
 mod framing;
 mod tls;
 mod html;
@@ -1535,14 +1536,6 @@ pub struct Vm {
     // A dead string's box, holding no Value; emptied before a capture.
     // GC_CLASS(Free)
     string_pool: data::KeptStrings,
-    /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
-    /// the expander's forms, by variable slot, while the value is the same
-    /// object: dropped when that value dies, rewritten when it moves.
-    #[snapshot(at_rest)]
-    // An entry goes when the value it was converted from dies (gc.rs), and
-    // a moving collection rewrites that value.
-    // GC_CLASS(Cache)
-    mode_line_forms: std::collections::HashMap<usize, (Value, Form)>,
     /// GNU's image caches (graphics.rs): facts of the images frames have
     /// loaded, their pixels the display host's.
     #[snapshot(at_rest)]
@@ -1552,8 +1545,7 @@ pub struct Vm {
     /// by the list object (`Vm::lambda_list_closure`): an ephemeron, each
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
-    // An ephemeron table: unlike `mode_line_forms`, whose entries keep
-    // nothing alive, an entry here is traced while its list, the key, lives
+    // An ephemeron table: each entry is traced while its list, the key, lives
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
@@ -1715,6 +1707,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
+    /// Native file watcher for `filenotify.el` and `autorevert.el`
+    /// (`file_watch/`, `prim/leaf/file_watch.rs`).
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    file_watch: file_watch::FileWatch,
     /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
     /// this process's files.
     #[snapshot(at_rest)]
@@ -2071,7 +2068,6 @@ impl Vm {
             store_pool: store_val::StorePool::default(),
             next_anchor_serial: 1,
             payload_settled: 0,
-            mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_parts: None,
@@ -2110,6 +2106,7 @@ impl Vm {
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
+            file_watch: file_watch::FileWatch::default(),
             agent_logs: prim::AgentLogs::default(),
             buffer_slot: 0,
             hold_slot: 0,

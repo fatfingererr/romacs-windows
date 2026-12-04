@@ -23,20 +23,8 @@
 use super::*;
 use crate::prim::leaf::Kind;
 use crate::forwarded::VisitedModtime;
+use crate::prim::leaf::{metadata_modtime, visited_modtime_matches};
 use super::insert_coding;
-
-fn metadata_modtime(meta: &std::fs::Metadata) -> VisitedModtime {
-    use std::os::unix::fs::MetadataExt;
-    VisitedModtime::Known { seconds: meta.mtime(), nanos: meta.mtime_nsec(), size: Some(meta.len()) }
-}
-
-fn stat_modtime(path: &std::path::Path) -> VisitedModtime {
-    match crate::host::metadata(path) {
-        Ok(meta) => metadata_modtime(&meta),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => VisitedModtime::Missing,
-        Err(_) => VisitedModtime::Unknown,
-    }
-}
 
 defsubr! { name = "visited-file-modtime", gnu = "fileio.c:6165", effect = Global,
 fn visited_file_modtime(cx) {
@@ -67,12 +55,7 @@ fn verify_visited_file_modtime(cx; optional buffer: Value) -> Step {
     let Some(name) = name else { return Ok(Step::Done(Value::TRUE)) };
     if state == VisitedModtime::Unknown { return Ok(Step::Done(Value::TRUE)) }
     if let Some(call) = handler(cx, name, "verify-visited-file-modtime", vec![buffer])? { return call; }
-    let actual = stat_modtime(&file_name_path(cx, name)?);
-    let equal = match (state, actual) {
-        (VisitedModtime::Known { seconds: s, nanos: n, size }, VisitedModtime::Known { seconds, nanos, size: actual_size }) =>
-            s == seconds && n == nanos && (size.is_none() || size == actual_size),
-        _ => state == actual,
-    };
+    let equal = visited_modtime_matches(state, &file_name_path(cx, name)?);
     Ok(Step::Done(if equal { Value::TRUE } else { Value::NIL }))
 }}
 
@@ -635,13 +618,25 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     // fileio.c:5583 save_restriction_save holds from here through the coding
     // choice and the write, across its Lisp calls and non-local exits. The
     // arguments reach the body live, not quoted: `eval' copies constants.
-    let source = format!("(lambda (romacs--s romacs--e romacs--n romacs--a romacs--v romacs--l romacs--m romacs--f)
-                            (save-restriction {}
-                              (romacs--write-region-body romacs--s romacs--e romacs--n romacs--a
-                                                         romacs--v romacs--l romacs--m romacs--f)))",
-                         if widen { "(widen)" } else { "" });
+    let (wrap_name, source) = if widen {
+        (
+            "romacs--write-region-wrap-widen",
+            "(lambda (romacs--s romacs--e romacs--n romacs--a romacs--v romacs--l romacs--m romacs--f)
+               (save-restriction (widen)
+                 (romacs--write-region-body romacs--s romacs--e romacs--n romacs--a
+                                            romacs--v romacs--l romacs--m romacs--f)))",
+        )
+    } else {
+        (
+            "romacs--write-region-wrap",
+            "(lambda (romacs--s romacs--e romacs--n romacs--a romacs--v romacs--l romacs--m romacs--f)
+               (save-restriction
+                 (romacs--write-region-body romacs--s romacs--e romacs--n romacs--a
+                                            romacs--v romacs--l romacs--m romacs--f)))",
+        )
+    };
     let args = vec![start, end, name, append, visit, lock, mustbenew, visit_file];
-    insert_coding::closure_then(cx, &source, write_closure, args)
+    insert_coding::cached_closure_then(cx, wrap_name, source, write_closure, args)
 }
 
 /// fileio.c:5567-5574: a handler wrote; a visit (SAVED: VISIT VISIT-FILE)

@@ -238,7 +238,9 @@ fn resolve_source(
     fallback_url.to_owned()
 }
 
-fn send_internal(host: &BrowserHost, method: &str, params: &Value, call: InternalCall) {
+/// Send METHOD with PARAMS to HOST's page as the helper's own call: its
+/// result goes to CALL, never to the session.
+pub fn send_internal(host: &BrowserHost, method: &str, params: &Value, call: InternalCall) {
     let Some(id) = state::with(state::Helper::call_id) else { return };
     let Ok(message) = romacs_browser::cdp::message(id, method, &params.to_string()) else { return };
     state::with(|helper| {

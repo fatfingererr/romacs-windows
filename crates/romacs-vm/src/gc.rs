@@ -1627,7 +1627,6 @@ impl Vm {
         for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
         self.charsets.rewrite(&rewrite);
         self.rewrite_bindings(&mut |v| rewrite(v));
-        for (known, _) in self.mode_line_forms.values_mut() { rewrite(known); }
         // Keyed by the list's bits, which move with it.
         self.lambda_lists = std::mem::take(&mut self.lambda_lists).into_iter().map(|(list, mut entry)| {
             let mut list = Value(list);
@@ -1768,14 +1767,8 @@ impl Vm {
             }
         }
         // A cache entry goes when what it is keyed by dies: a list's
-        // compiled closure with the list (`weak_round`), a segment's form
-        // with the value it was converted from, which the slot can never
-        // hold again.
+        // compiled closure with the list (`weak_round`).
         for list in untraced_lists { self.lambda_lists.remove(&list); }
-        let dead: Vec<usize> = self.mode_line_forms.iter()
-            .filter(|&(_, &(known, _))| !self.survives(symbols, regions, known))
-            .map(|(&slot, _)| slot).collect();
-        for slot in dead { self.mode_line_forms.remove(&slot); }
     }
     /// The dead markers of DEAD leave their buffers.
     fn unanchor(&mut self, dead: &[u32]) {
