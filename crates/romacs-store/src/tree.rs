@@ -224,6 +224,65 @@ fn walk_new<T: Summarized>(link: Option<&Arc<Node<T>>>, seen: &mut Seen, f: &mut
     }
 }
 
+fn find_first_matching_node<'a, T: Summarized>(
+    link: Option<&'a Arc<Node<T>>>,
+    base: usize,
+    start: usize,
+    end: usize,
+    summary_ok: &impl Fn(T::Summary) -> bool,
+    item_ok: &impl Fn(&T) -> bool,
+) -> Option<(&'a T, usize)> {
+    let n = link?;
+    if base + n.summary.len() <= start || base >= end || !summary_ok(n.summary) {
+        return None;
+    }
+    let left_len = total(n.left.as_ref());
+    if start < base + left_len
+        && let Some(hit) = find_first_matching_node(n.left.as_ref(), base, start, end, summary_ok, item_ok)
+    {
+        return Some(hit);
+    }
+    let item_start = base + left_len;
+    let item_end = item_start + n.item.summary().len();
+    if item_end > start && item_start < end && item_ok(&n.item) {
+        return Some((&n.item, item_start));
+    }
+    if item_end < end {
+        find_first_matching_node(n.right.as_ref(), item_end, start, end, summary_ok, item_ok)
+    } else {
+        None
+    }
+}
+
+fn find_last_matching_node<'a, T: Summarized>(
+    link: Option<&'a Arc<Node<T>>>,
+    base: usize,
+    start: usize,
+    end: usize,
+    summary_ok: &impl Fn(T::Summary) -> bool,
+    item_ok: &impl Fn(&T) -> bool,
+) -> Option<(&'a T, usize)> {
+    let n = link?;
+    if base + n.summary.len() <= start || base >= end || !summary_ok(n.summary) {
+        return None;
+    }
+    let item_start = base + total(n.left.as_ref());
+    let item_end = item_start + n.item.summary().len();
+    if item_end < end
+        && let Some(hit) = find_last_matching_node(n.right.as_ref(), item_end, start, end, summary_ok, item_ok)
+    {
+        return Some(hit);
+    }
+    if item_end > start && item_start < end && item_ok(&n.item) {
+        return Some((&n.item, item_start));
+    }
+    if start < item_start {
+        find_last_matching_node(n.left.as_ref(), base, start, end, summary_ok, item_ok)
+    } else {
+        None
+    }
+}
+
 /// A persistent sequence of items, addressed by offset or summary.
 pub(crate) struct Tree<T: Summarized> {
     root: Link<T>,
@@ -325,6 +384,36 @@ impl<T: Item> Tree<T> {
     /// uniquely owned and F returns true.
     pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
         try_update_unique(&mut self.root, at, f)
+    }
+
+    /// The first item overlapping START..END matching `item_ok`, skipping
+    /// subtrees whose summary fails `summary_ok`.
+    pub(crate) fn find_first_matching(
+        &self,
+        start: usize,
+        end: usize,
+        summary_ok: impl Fn(T::Summary) -> bool,
+        item_ok: impl Fn(&T) -> bool,
+    ) -> Option<(&T, usize)> {
+        if start >= end {
+            return None;
+        }
+        find_first_matching_node(self.root.as_ref(), 0, start, end, &summary_ok, &item_ok)
+    }
+
+    /// The last item overlapping START..END matching `item_ok`, skipping
+    /// subtrees whose summary fails `summary_ok`.
+    pub(crate) fn find_last_matching(
+        &self,
+        start: usize,
+        end: usize,
+        summary_ok: impl Fn(T::Summary) -> bool,
+        item_ok: impl Fn(&T) -> bool,
+    ) -> Option<(&T, usize)> {
+        if start >= end {
+            return None;
+        }
+        find_last_matching_node(self.root.as_ref(), 0, start, end, &summary_ok, &item_ok)
     }
 
     /// The first item whose cumulative summary satisfies `reached` (or the

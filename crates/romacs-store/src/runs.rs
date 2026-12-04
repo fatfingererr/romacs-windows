@@ -5,8 +5,35 @@
 
 #[cfg(test)]
 use crate::live::Seen;
-use crate::tree::{Item, Summarized, Tree};
+use crate::tree::{Item, Summarized, Summary, Tree};
 use std::ops::Range;
+
+/// 64-bit presence mask for values stored in [`Runs`].
+pub trait Masked {
+    fn mask(&self) -> u64 {
+        0
+    }
+}
+
+impl Masked for char {}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RunSummary {
+    pub(crate) len: usize,
+    pub(crate) mask: u64,
+}
+
+impl Summary for RunSummary {
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        Self { len: self.len + other.len, mask: self.mask | other.mask }
+    }
+
+    #[inline]
+    fn len(self) -> usize {
+        self.len
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Run<V> {
@@ -14,14 +41,15 @@ struct Run<V> {
     value: V,
 }
 
-impl<V> Summarized for Run<V> {
-    type Summary = usize;
-    fn summary(&self) -> usize {
-        self.len
+impl<V: Masked> Summarized for Run<V> {
+    type Summary = RunSummary;
+    #[inline]
+    fn summary(&self) -> RunSummary {
+        RunSummary { len: self.len, mask: self.value.mask() }
     }
 }
 
-impl<V: Clone> Item for Run<V> {
+impl<V: Clone + Masked> Item for Run<V> {
     fn split(&self, at: usize) -> (Self, Self) {
         (
             Run {
@@ -38,11 +66,11 @@ impl<V: Clone> Item for Run<V> {
 
 /// Values over a length of text, in maximal runs.
 #[derive(Clone)]
-pub struct Runs<V> {
+pub struct Runs<V: Masked> {
     tree: Tree<Run<V>>,
 }
 
-impl<V: Clone + PartialEq> Runs<V> {
+impl<V: Clone + PartialEq + Masked> Runs<V> {
     /// LEN bytes of VALUE (none when LEN is 0).
     pub fn new(len: usize, value: V) -> Self {
         let mut tree = Tree::default();
@@ -52,27 +80,29 @@ impl<V: Clone + PartialEq> Runs<V> {
         Self { tree }
     }
 
-    /// Runs from (length, value) pairs, merging equal neighbours.
+    /// Runs from (length, value) pairs, merging equal neighbours in O(k).
     pub fn from_runs(runs: impl IntoIterator<Item = (usize, V)>) -> Self {
-        let mut out = Self {
-            tree: Tree::default(),
-        };
+        let mut merged: Vec<Run<V>> = Vec::new();
         for (len, value) in runs {
-            out.push(len, value);
+            if len == 0 {
+                continue;
+            }
+            if let Some(last) = merged.last_mut()
+                && last.value == value
+            {
+                last.len += len;
+            } else {
+                merged.push(Run { len, value });
+            }
         }
-        out
+        Self { tree: Tree::from_items(merged) }
     }
 
-    fn push(&mut self, len: usize, value: V) {
-        if len == 0 {
-            return;
-        }
-        let end = self.len();
-        if end > 0 && self.at(end - 1).is_some_and(|(v, _)| *v == value) {
-            self.tree.update_at(end - 1, |r| r.len += len);
-        } else {
-            self.tree.push(Run { len, value });
-        }
+    /// Union of every run's mask in O(1).
+    #[must_use]
+    #[inline]
+    pub fn summary_mask(&self) -> u64 {
+        self.tree.summary().mask
     }
 
     /// The length covered.
@@ -144,17 +174,67 @@ impl<V: Clone + PartialEq> Runs<V> {
     }
 
     /// Map the values over RANGE through F, given each run's range clipped
-    /// to RANGE, merging runs that become equal.
-    pub fn map(&mut self, range: Range<usize>, mut f: impl FnMut(Range<usize>, &V) -> V) {
+    /// to RANGE, merging runs that become equal. Returns whether any run changed.
+    pub fn map_changed(&mut self, range: Range<usize>, mut f: impl FnMut(Range<usize>, &V) -> V) -> bool {
+        if range.is_empty() {
+            return false;
+        }
         let mut mid = self.tree.split_off(range.start);
         let rest = mid.split_off(range.end - range.start);
         let mut at = range.start;
+        let mut changed = false;
         let mapped = Runs::from_runs(mid.items().map(|run| {
+            let start = at;
             at += run.len;
-            (run.len, f(at - run.len..at, &run.value))
+            let now = f(start..at, &run.value);
+            if now != run.value {
+                changed = true;
+            }
+            (run.len, now)
         }));
         self.join(mapped);
         self.join(Runs { tree: rest });
+        changed
+    }
+
+    /// The first run overlapping RANGE whose mask intersects MASK and satisfies PRED,
+    /// clipped to RANGE. Skips entire subtrees whose summary mask misses MASK.
+    pub fn find_first_in(
+        &self,
+        range: Range<usize>,
+        mask: u64,
+        pred: impl Fn(&V) -> bool,
+    ) -> Option<(Range<usize>, &V)> {
+        let (run, start) = self.tree.find_first_matching(
+            range.start,
+            range.end,
+            |s| (s.mask & mask) != 0,
+            |r| (r.value.mask() & mask) != 0 && pred(&r.value),
+        )?;
+        Some((start.max(range.start)..(start + run.len).min(range.end), &run.value))
+    }
+
+    /// The last run overlapping RANGE whose mask intersects MASK and satisfies PRED,
+    /// clipped to RANGE. Skips entire subtrees whose summary mask misses MASK.
+    pub fn find_last_in(
+        &self,
+        range: Range<usize>,
+        mask: u64,
+        pred: impl Fn(&V) -> bool,
+    ) -> Option<(Range<usize>, &V)> {
+        let (run, start) = self.tree.find_last_matching(
+            range.start,
+            range.end,
+            |s| (s.mask & mask) != 0,
+            |r| (r.value.mask() & mask) != 0 && pred(&r.value),
+        )?;
+        Some((start.max(range.start)..(start + run.len).min(range.end), &run.value))
+    }
+
+    /// Map the values over RANGE through F, given each run's range clipped
+    /// to RANGE, merging runs that become equal.
+    pub fn map(&mut self, range: Range<usize>, f: impl FnMut(Range<usize>, &V) -> V) {
+        let _ = self.map_changed(range, f);
     }
 
     /// Append OTHER, merging the runs that meet when they are equal.

@@ -9,7 +9,7 @@ use crate::internal::Unheld;
 use crate::oplog::{Chunk, OpLog};
 use crate::ops::{Change, Insert, Op};
 use crate::overlays::{OverlayId, Overlays};
-use crate::props::{self, Inherit, PropSet, Value};
+use crate::props::{self, Inherit, Key, PropSet, Value};
 use crate::runs::Runs;
 use crate::text::{Piece, Text};
 use std::ops::Range;
@@ -134,6 +134,224 @@ impl<V: Value> Buffer<V> {
     #[must_use]
     pub fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// The underlying property runs.
+    #[must_use]
+    pub fn props(&self) -> &Runs<PropSet<V>> {
+        &self.props
+    }
+
+    /// Whether no byte in the buffer has any text property, in O(1).
+    #[must_use]
+    #[inline]
+    pub fn props_is_empty(&self) -> bool {
+        self.props.summary_mask() == 0
+    }
+
+    /// Borrow the property set at byte AT and its enclosing run, without cloning.
+    #[must_use]
+    #[inline]
+    pub fn props_ref_at(&self, at: usize) -> Option<(&PropSet<V>, Range<usize>)> {
+        self.props.at(at)
+    }
+
+    /// Whether any byte in the buffer carries KEY.
+    /// O(1) for keys with exact mask bits (`key.0 < 32`) or when absent; O(log r) otherwise.
+    #[must_use]
+    pub fn has_prop_key(&self, key: Key) -> bool {
+        let bit = props::key_bit(key);
+        if (self.props.summary_mask() & bit) == 0 {
+            return false;
+        }
+        if props::key_is_exact_bit(key) {
+            return true;
+        }
+        self.props
+            .find_first_in(0..self.text.len_bytes(), bit, |s| s.get(key).is_some())
+            .is_some()
+    }
+
+    /// The first byte after AT (up to LIMIT) where KEY's value differs from AT's.
+    #[must_use]
+    pub fn next_single_prop_change(&self, at: usize, key: Key, limit: usize) -> usize {
+        if at >= limit {
+            return limit;
+        }
+        let Some((set, run)) = self.props.at(at) else {
+            return limit;
+        };
+        if run.end >= limit {
+            return limit;
+        }
+        let Some(want) = set.get(key).map(|p| &p.value) else {
+            let bit = props::key_bit(key);
+            return self
+                .props
+                .find_first_in(run.end..limit, bit, |s| s.get(key).is_some())
+                .map_or(limit, |(r, _)| r.start);
+        };
+        for (r, s) in self.props.iter(run.end..limit) {
+            if s.get(key).map(|p| &p.value) != Some(want) {
+                return r.start;
+            }
+        }
+        limit
+    }
+
+    /// The last byte before AT (down to LIMIT) where KEY's value before it differs from AT-1's.
+    #[must_use]
+    pub fn previous_single_prop_change(&self, at: usize, key: Key, limit: usize) -> usize {
+        if at <= limit {
+            return limit;
+        }
+        let Some((set, run)) = self.props.at(at - 1) else {
+            return limit;
+        };
+        if run.start <= limit {
+            return limit;
+        }
+        let Some(want) = set.get(key).map(|p| &p.value) else {
+            let bit = props::key_bit(key);
+            return self
+                .props
+                .find_last_in(limit..run.start, bit, |s| s.get(key).is_some())
+                .map_or(limit, |(r, _)| r.end);
+        };
+        let mut cur = run.start;
+        while cur > limit {
+            let Some((s, r)) = self.props.at(cur - 1) else {
+                break;
+            };
+            if s.get(key).map(|p| &p.value) != Some(want) {
+                return cur;
+            }
+            cur = r.start;
+        }
+        limit
+    }
+
+    /// The first byte in RANGE where KEY's value differs from VALUE (None means absent).
+    #[must_use]
+    pub fn first_prop_unlike(&self, range: Range<usize>, key: Key, value: Option<&V>) -> Option<usize> {
+        if range.is_empty() {
+            return None;
+        }
+        if value.is_none() {
+            let bit = props::key_bit(key);
+            return self
+                .props
+                .find_first_in(range, bit, |s| s.get(key).is_some())
+                .map(|(r, _)| r.start);
+        }
+        self.props
+            .iter(range)
+            .find(|(_, s)| s.get(key).map(|p| &p.value) != value)
+            .map(|(r, _)| r.start)
+    }
+
+    /// The first run overlapping RANGE carrying any key in KEYS, clipped to RANGE.
+    #[must_use]
+    pub fn first_prop_with_any_key(
+        &self,
+        range: Range<usize>,
+        keys: &[Key],
+    ) -> Option<(Range<usize>, &PropSet<V>)> {
+        let mask = props::keys_mask(keys);
+        if mask == 0 {
+            return None;
+        }
+        self.props
+            .find_first_in(range, mask, |s| keys.iter().any(|&k| s.get(k).is_some()))
+    }
+
+    /// Put one property over RANGE without op-log retention; returns whether anything changed.
+    pub fn put_prop(&mut self, range: Range<usize>, key: Key, value: &V, typed: &props::Typed) -> bool {
+        let changed = self.props.map_changed(range, |_, set| set.put(key, value, typed));
+        if changed {
+            self.modiff += 1;
+        }
+        changed
+    }
+
+    /// Put all PAIRS over RANGE in one pass without op-log retention; returns whether anything changed.
+    pub fn put_props(&mut self, range: Range<usize>, pairs: &[(Key, V, props::Typed)]) -> bool {
+        if pairs.is_empty() {
+            return false;
+        }
+        let changed = self.props.map_changed(range, |_, set| set.put_many(pairs));
+        if changed {
+            self.modiff += 1;
+        }
+        changed
+    }
+
+    /// Remove KEYS over RANGE without op-log retention; returns whether anything changed.
+    pub fn remove_props(&mut self, range: Range<usize>, keys: &[Key]) -> bool {
+        let mask = props::keys_mask(keys);
+        if range.is_empty() || mask == 0 || (self.props.summary_mask() & mask) == 0 {
+            return false;
+        }
+        let changed = self.props.map_changed(range, |_, set| set.without(keys));
+        if changed {
+            self.modiff += 1;
+        }
+        changed
+    }
+
+    /// Replace RANGE with a uniform property SET without op-log retention.
+    pub fn set_prop_set(&mut self, range: Range<usize>, set: PropSet<V>) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        let same = self.props.at(range.start).is_some_and(|(cur, r)| r.end >= range.end && *cur == set);
+        if same {
+            return false;
+        }
+        let len = range.len();
+        self.props.splice(range, Runs::new(len, set));
+        self.modiff += 1;
+        true
+    }
+
+    /// Clear all properties in RANGE without op-log retention.
+    pub fn clear_props(&mut self, range: Range<usize>) -> bool {
+        if range.is_empty() || self.props_is_empty() {
+            return false;
+        }
+        self.set_prop_set(range, PropSet::default())
+    }
+
+    /// Splice pre-built RUNS (whose length must equal `range.len()`) over RANGE without op-log retention.
+    pub fn splice_props(&mut self, range: Range<usize>, runs: Runs<PropSet<V>>) {
+        debug_assert_eq!(runs.len(), range.len());
+        if range.is_empty() {
+            return;
+        }
+        self.props.splice(range, runs);
+        self.modiff += 1;
+    }
+
+    /// Clear every property in the buffer in O(1) without op-log retention.
+    pub fn reset_props(&mut self) {
+        if self.props_is_empty() {
+            return;
+        }
+        self.props = Runs::new(self.text.len_bytes(), PropSet::default());
+        self.modiff += 1;
+    }
+
+    /// Map each property run over RANGE without op-log retention; returns whether anything changed.
+    pub fn map_props_direct(
+        &mut self,
+        range: Range<usize>,
+        f: impl FnMut(Range<usize>, &PropSet<V>) -> PropSet<V>,
+    ) -> bool {
+        let changed = self.props.map_changed(range, f);
+        if changed {
+            self.modiff += 1;
+        }
+        changed
     }
 
     /// The properties of the character at byte AT (empty past the end).
@@ -597,5 +815,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn key_mask_skips_unrelated_runs_and_direct_edits_track_changes() {
+        use super::{Buffer, Piece};
+        use crate::props::{Key, PropSet, Typed, tests::V};
+        let mut buf: Buffer<V> = Buffer::new(&Piece::plain(&"a".repeat(20_000)), true);
+        assert!(buf.props_is_empty());
+        let face = Key(2);
+        let syntax = Key(4);
+        let custom = Key(100);
+        for i in (0..20_000).step_by(2) {
+            assert!(buf.put_prop(i..i + 1, face, &V::N(i as u32), &Typed::None));
+        }
+        assert!(!buf.props_is_empty());
+        assert!(buf.has_prop_key(face));
+        assert!(!buf.has_prop_key(syntax));
+        assert!(!buf.has_prop_key(custom));
+        assert_eq!(buf.next_single_prop_change(0, syntax, 20_000), 20_000);
+        assert_eq!(buf.previous_single_prop_change(20_000, syntax, 0), 0);
+        assert_eq!(buf.first_prop_unlike(0..20_000, syntax, None), None);
+
+        assert!(buf.put_prop(12_345..12_350, syntax, &V::N(7), &Typed::None));
+        assert!(buf.put_prop(18_000..18_010, custom, &V::N(9), &Typed::None));
+        assert!(buf.has_prop_key(syntax));
+        assert!(buf.has_prop_key(custom));
+        assert_eq!(buf.next_single_prop_change(0, syntax, 20_000), 12_345);
+        assert_eq!(buf.next_single_prop_change(12_345, syntax, 20_000), 12_350);
+        assert_eq!(buf.previous_single_prop_change(20_000, syntax, 0), 12_350);
+        assert_eq!(buf.previous_single_prop_change(12_350, syntax, 0), 12_345);
+        assert_eq!(buf.first_prop_unlike(0..20_000, custom, None), Some(18_000));
+        assert_eq!(buf.first_prop_unlike(12_345..12_350, syntax, Some(&V::N(7))), None);
+        assert_eq!(buf.first_prop_unlike(12_345..12_351, syntax, Some(&V::N(7))), Some(12_350));
+
+        assert!(!buf.remove_props(0..20_000, &[Key(999)]));
+        assert!(buf.remove_props(0..20_000, &[syntax, custom]));
+        assert!(!buf.has_prop_key(syntax));
+        assert!(!buf.has_prop_key(custom));
+        assert!(buf.set_prop_set(10..20, PropSet::from_pairs(&[(syntax, V::N(1), Typed::None)])));
+        assert!(!buf.set_prop_set(10..20, PropSet::from_pairs(&[(syntax, V::N(1), Typed::None)])));
+        buf.reset_props();
+        assert!(buf.props_is_empty());
     }
 }
