@@ -1225,7 +1225,8 @@ mod tests {
         let mut engine = LayoutEngine::cells(10, 10);
         let hold = CtxHold::new();
         // 50 lines of 4 bytes each ("L00\n" .. "L49\n"), body 10 rows (100px).
-        let text: String = (0..50).map(|i| format!("L{i:02}\n")).collect();
+        let mut text = String::with_capacity(200);
+        for i in 0..50 { let _ = std::fmt::Write::write_fmt(&mut text, format_args!("L{i:02}\n")); }
         let slice = plain_slice(&text);
         let view = SliceView::new(&slice);
         let ctx = hold.ctx(100, 100.0, LineWrap::Window, Hscroll::default());

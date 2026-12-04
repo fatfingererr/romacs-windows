@@ -3052,7 +3052,7 @@ impl Vm {
             let cur_start = self.marker_position_value(self.window(self.var(root))?.start)?.integer_value().unwrap_or(1);
             if moved || prev_start.is_some_and(|prev| prev != cur_start) {
                 self.run_window_scroll_functions_for(root)?;
-                if !self.window(self.var(root)).is_ok_and(|w| w.live()) { return Ok(Bands::default()); }
+                if !self.window(self.var(root)).is_ok_and(window::Window::live) { return Ok(Bands::default()); }
                 let buf = self.window(self.var(root))?.buffer;
                 self.set_var(buffer_slot, buf);
                 self.set_buffer_cell(buf);

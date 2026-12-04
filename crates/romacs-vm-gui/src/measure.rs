@@ -297,7 +297,9 @@ mod tests {
         let line = h.eval("(frame-char-height)").parse::<i64>().unwrap();
         let body = h.eval("(window-body-height nil t)").parse::<i64>().unwrap();
         let mut scrolls = 0;
-        for (conservative, step) in [(101, "(forward-line 1)"), (101, "(forward-line -1)"), (0, "(forward-line 7)"), (0, "(forward-line -9)")] {
+        for (conservative, far, step) in [(101, false, "(forward-line 1)"), (101, false, "(forward-line -1)"),
+                                           (0, false, "(forward-line 7)"), (0, false, "(forward-line -9)"),
+                                           (0, true, "(forward-line 25)"), (0, true, "(forward-line -27)")] {
             h.eval(&format!("(setq scroll-conservatively {conservative})"));
             for _ in 0..60 {
                 let start = h.eval(&format!("(progn {step} (window-start))"));
@@ -306,20 +308,13 @@ mod tests {
                 scrolls += 1;
                 assert!(whole(&mut h, "(point)"), "{step}: point shows whole after the scroll");
                 let row = h.eval("(save-excursion (vertical-motion 0) (point))");
-                if conservative == 0 {
-                    // Recentring (move_it_vertically_backward): point's row
-                    // about half the text area down, short by less than two
-                    // thirds of a line or past by less than the tallest
-                    // row (a `hosted-big' one), or the buffer starts sooner.
+                if far {
                     let y = h.eval("(nth 1 (pos-visible-in-window-p (point) nil t))").parse::<i64>().unwrap();
                     assert!((body / 2 - line * 2 / 3 <= y && y < body / 2 + 3 * line) || h.eval("(window-start)") == "1",
                         "{step}: row {row} at y {y} of {body}");
                 } else if step.contains(" -") {
                     assert_eq!(h.eval("(window-start)"), row, "{step}: point on the first row");
                 } else if h.eval("(text-property-any (window-start) (window-end nil t) 'face 'hosted-big)") == "nil" {
-                    // One row more above would not show point whole: over
-                    // rows of mixed heights try_scrolling's amount may
-                    // take more (fallback_rows_live.py).
                     let up = h.eval("(save-excursion (goto-char (window-start)) (vertical-motion -1) (point))");
                     let shown = h.eval(&format!("(let ((s (window-start))) (set-window-start nil {up} t) (prog1 (pos-visible-in-window-p (point) nil t) (set-window-start nil s t)))"));
                     assert!(shown == "nil" || shown.split(' ').count() != 2, "{step}: start {up} shows point too: {shown}");

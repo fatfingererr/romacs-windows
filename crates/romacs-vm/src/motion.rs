@@ -210,18 +210,24 @@ impl Vm {
             Ok(vm.shown_vertical_motion(window, buffer, from, n, None, false)?.map(|(b, _)| b))
         })
     }
+}
 
+/// Result of [`Vm::window_centre`]: unhosted (no layout host), keep current start, or move to byte.
+#[derive(Clone, Copy)]
+pub(crate) enum Centered { Unhosted, Keep, At(usize) }
+
+impl Vm {
     /// Pure `centre`: window start putting `pos` on visual `row` (or middle
-    /// when `None`), respecting `margin` px. `Some(None)` keeps the start;
-    /// `None` without a layout host.
-    pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<Option<usize>>> {
-        if !self.has_layout_host() { return Ok(None); }
+    /// when `None`), respecting `margin` px.
+    pub(crate) fn window_centre(&mut self, window: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Centered> {
+        if !self.has_layout_host() { return Ok(Centered::Unhosted); }
         self.with_window_buffer(window, |vm, buffer| {
             let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
             if vm.is_plain_for_query(window, buffer)? {
                 return Ok(match vm.query_plain(window, buffer, opts, Query::Centre { pos, row, margin })? {
-                    Some(Reply::Centre(opt)) => Some(opt),
-                    _ => None,
+                    Some(Reply::Centre(Some(b))) => Centered::At(b),
+                    Some(Reply::Centre(None)) => Centered::Keep,
+                    _ => Centered::Unhosted,
                 });
             }
             vm.shown_centre(window, buffer, pos, row, body, margin)
@@ -271,7 +277,7 @@ impl Vm {
                 };
                 (from, to)
             };
-            let from = if up == 0 && anchor != pos { from } else { self.visible_line_start(window, buffer, from)? };
+            let from = if up > 0 || anchor == pos { self.visible_line_start(window, buffer, from)? } else { from };
             let to = self.visible_line_end(window, buffer, to, zv)?;
             let shown = self.window_text_kept(window, 0, Some(from..to), true, Some(pos))?;
             let anchor_off = shown.display_byte(anchor);
@@ -286,15 +292,15 @@ impl Vm {
         }
     }
 
-    fn shown_centre(&mut self, window: Value, buffer: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Option<Option<usize>>> {
+    fn shown_centre(&mut self, window: Value, buffer: Value, pos: usize, row: Option<i64>, body: u32, margin: f32) -> Result<Centered> {
         let up_need = match row { Some(k) if k >= 0 => usize::try_from(k).unwrap_or(0) + 2, _ => self.rows_held(window, body)? + 2 };
         let down_need = match row { Some(k) if k < 0 => usize::try_from(k.saturating_neg()).unwrap_or(0) + 2, _ => 0 };
         let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, up_need, down_need)?;
         let opts = QueryOpts { body_height: Some(px_f32(body)), ..ZERO_VSCROLL };
         let q = Query::Centre { pos: shown.point_byte, row, margin };
-        let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
+        let Some(Reply::Centre(opt)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(Centered::Unhosted) };
         let b = self.shown_text(buffer)?;
-        Ok(Some(opt.map(|off| shown_row_start(&shown, b, from, off))))
+        Ok(match opt { Some(off) => Centered::At(shown_row_start(&shown, b, from, off)), None => Centered::Keep })
     }
 
     #[expect(clippy::too_many_arguments, reason = "ShownText fallback for window_just_visible")]
@@ -334,7 +340,7 @@ impl Vm {
                 let Some(Reply::JustVisible(v2)) = self.query_shown(window, buffer, &shown2, opts2, q2)? else { return Ok(None) };
                 return Ok(Some(Visibility { start: shown_row_start(&shown2, self.shown_text(buffer)?, from2, v2.start), point: pos, clear_vscroll: true }));
             }
-            let new_start = self.shown_centre(window, buffer, pos, None, body, 0.0)?.flatten().unwrap_or(pos);
+            let new_start = match self.shown_centre(window, buffer, pos, None, body, 0.0)? { Centered::At(b) => b, _ => pos };
             return Ok(Some(Visibility { start: new_start, point: pos, clear_vscroll: true }));
         }
         let (from_p, _, shown_p) = self.shown_span_around(window, buffer, pos, pos, body_rows, 0)?;
@@ -365,7 +371,7 @@ impl Vm {
             }
         };
         if !near {
-            let new_start = self.shown_centre(window, buffer, pos, None, body, 0.0)?.flatten().unwrap_or(pos);
+            let new_start = match self.shown_centre(window, buffer, pos, None, body, 0.0)? { Centered::At(b) => b, _ => pos };
             return Ok(Some(Visibility { start: new_start, point: pos, clear_vscroll: true }));
         }
         let (from, _, shown) = self.shown_span_around(window, buffer, pos, pos, margin_rows, 0)?;
