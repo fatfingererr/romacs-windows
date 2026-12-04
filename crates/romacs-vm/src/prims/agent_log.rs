@@ -91,20 +91,27 @@ fn agent_rows_requested(cx, root: Value, parent: Value, request: Value, exclude:
     cx.agent_rows_requested(root, parent, request, exclude)
 }}
 
-// (romacs--agent-rows-known-native ROOT EXCLUDE): return (IMPORTED-PATHS .
-// NATIVE-KEYS) extracted from unloaded session manifests under ROOT, where
-// NATIVE-KEYS are (HARNESS CONFIG-DIR HARNESS-SESSION) lists.
-defsubr! { name = "romacs--agent-rows-known-native", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_known_native(cx, root: Value, exclude: Value) {
-    cx.agent_rows_known_native(root, exclude)
+// (romacs--agent-owner-lock ROOT ACTION): manage exclusive ownership of
+// ROOT/owner.lock: ACTION is `acquire' (returns t if owned or newly locked,
+// nil if another process holds it), `held' (t if held by this VM), or
+// `release' (drops this VM's lock and returns t).
+defsubr! { name = "romacs--agent-owner-lock", gnu = "romacs:agent-log", effect = Global,
+fn agent_owner_lock(cx, root: Value, action: Value) {
+    cx.agent_owner_lock(root, action)
+}}
+
+// (romacs--agent-transcript-describe PATH SIZE HARNESS): incrementally read up
+// to 1 MiB of Claude/Codex transcript PATH and return (:unreadable BOOL :id ID
+// :cwd CWD :prompt PROMPT).
+defsubr! { name = "romacs--agent-transcript-describe", gnu = "romacs:agent-log", effect = Global,
+fn agent_transcript_describe(cx, path: Value, size: Integer, harness: Value) {
+    cx.agent_transcript_describe(path, size.0, harness)
 }}
 
 // (romacs--agent-transcripts-scan PLACES LIMIT CACHE): scan PLACES (list of
 // (DIR HARNESS PROVIDER CONFIG-DIR) for `claude' and `codex'), up to LIMIT
 // newest transcripts per place. CACHE is a list of (PATH SIZE MTIME) entries
-// already described so unchanged files are not opened. Returns a list of
-// plists (:cached BOOL :path P :size S :mtime M :harness H :provider PR
-// :config-dir CD :id ID :cwd CWD :prompt PROMPT).
+// already described so unchanged files are not opened.
 defsubr! { name = "romacs--agent-transcripts-scan", gnu = "romacs:agent-log", effect = Global,
 fn agent_transcripts_scan(cx, places: Value, limit: Integer, cache: Value) {
     cx.agent_transcripts_scan(places, limit.0, cache)

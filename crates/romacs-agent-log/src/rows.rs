@@ -9,7 +9,6 @@
 //! directly from `manifest.json`, markers, and `journal.jsonl` mtime.
 
 use rustix::fd::OwnedFd;
-use serde::Deserialize;
 use serde_json::Value as Json;
 use std::collections::HashSet;
 use std::fs::File;
@@ -60,6 +59,9 @@ pub struct SessionRow {
     pub failed: bool,
     pub plan_offer: Option<i64>,
     pub request: Option<String>,
+    pub config_dir: Option<String>,
+    pub harness_session: Option<String>,
+    pub imported_path: Option<String>,
 }
 
 /// Result of an ID-only candidate selection scan (`read_candidates`).
@@ -369,23 +371,8 @@ fn scan_candidates<S: BuildHasher + Sync>(
     filter: CandidateFilter,
 ) -> io::Result<(usize, Vec<CandidateEntry>)> {
     let names = dir_names(root)?;
-    if names.len() < 256 {
-        return Ok(scan_chunk(root_fd, &names, exclude, filter));
-    }
-    // HOST(available_parallelism, pure): size scoped worker pool for parallel directory scan
-    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(8);
-    let chunk_size = names.len().div_ceil(workers);
-    let results: Vec<(usize, Vec<CandidateEntry>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = names
-            .chunks(chunk_size)
-            // HOST(pure): spawn pure data-parallel read-only worker over independent session chunks
-            .map(|chunk| scope.spawn(move || scan_chunk(root_fd, chunk, exclude, filter)))
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
-    let mut total = 0usize;
-    let mut out = Vec::new();
-    for (n, chunk) in results {
+    let (mut total, mut out) = (0usize, Vec::new());
+    for (n, chunk) in crate::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter)) {
         total += n;
         out.extend(chunk);
     }
@@ -519,6 +506,9 @@ fn build_row(
         failed: status.is_some_and(|s| matches!(s.get("failed"), Some(Json::String(_) | Json::Bool(true)))),
         plan_offer: status.and_then(|s| json_i64(s, "planOffer")),
         request: options.and_then(|o| json_str(o, "request")),
+        config_dir: json_str(manifest, "configDir"),
+        harness_session: json_str(manifest, "harnessSession"),
+        imported_path: manifest.get("imported").and_then(|v| v.get("path")).and_then(Json::as_str).map(str::to_owned),
     })
 }
 
@@ -612,18 +602,21 @@ pub fn read_candidates<S: BuildHasher + Sync>(
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_all<S: BuildHasher>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
+pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
     let Some(root_fd) = open_root(root)? else { return Ok(Vec::new()) };
     let names = dir_names(root)?;
-    let (mut rows, mut rel, mut buf) = (Vec::with_capacity(if parent.is_some() { 16 } else { names.len() }), String::with_capacity(64), Vec::with_capacity(4096));
-    for id in &names {
-        if exclude.contains(id) { continue; }
-        if let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
-            && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
-        {
-            rows.push(row);
+    let mut rows: Vec<SessionRow> = crate::par_map_chunks(&names, 256, |chunk| {
+        let (mut out, mut rel, mut buf) = (Vec::new(), String::with_capacity(64), Vec::with_capacity(4096));
+        for id in chunk {
+            if !exclude.contains(id)
+                && let Some(row) = read_dir_row(root, &root_fd, id, parent, &mut rel, &mut buf)
+                && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
+            {
+                out.push(row);
+            }
         }
-    }
+        out
+    }).into_iter().flatten().collect();
     sort_rows_desc(&mut rows);
     Ok(rows)
 }
@@ -744,87 +737,24 @@ pub fn find_requested<S: BuildHasher>(
     Ok(None)
 }
 
-/// Imported transcript paths and native conversation keys extracted from
-/// unloaded session manifests under an agent state root.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct KnownNative {
-    pub imported_paths: Vec<String>,
-    pub native_keys: Vec<(String, Option<String>, String)>,
-}
-
-#[derive(Deserialize)]
-struct ManifestNative {
-    harness: Option<Json>,
-    #[serde(rename = "configDir")]
-    config_dir: Option<Json>,
-    #[serde(rename = "harnessSession")]
-    harness_session: Option<Json>,
-    imported: Option<Json>,
-}
-
-fn scan_native_chunk<S: BuildHasher>(root_fd: &OwnedFd, ids: &[String], exclude: &HashSet<String, S>) -> KnownNative {
-    let mut out = KnownNative::default();
-    let mut rel = String::with_capacity(64);
-    let mut buf = Vec::with_capacity(4096);
-    for id in ids {
-        if exclude.contains(id) {
-            continue;
-        }
-        if !read_bytes_at(root_fd, rel_path(&mut rel, id, "/manifest.json"), &mut buf) {
-            continue;
-        }
-        if memchr::memmem::find(&buf, b"imported").is_none()
-            && memchr::memmem::find(&buf, b"harnessSession").is_none()
-        {
-            continue;
-        }
-        let Ok(rec) = serde_json::from_slice::<ManifestNative>(&buf) else {
-            continue;
-        };
-        if let Some(path) = rec.imported.as_ref().and_then(|v| v.get("path")).and_then(Json::as_str) {
-            out.imported_paths.push(path.to_owned());
-        }
-        if let (Some(harness), Some(native)) = (
-            rec.harness.as_ref().and_then(Json::as_str),
-            rec.harness_session.as_ref().and_then(Json::as_str),
-        ) {
-            let config_dir = rec.config_dir.as_ref().and_then(Json::as_str).map(str::to_owned);
-            out.native_keys.push((harness.to_owned(), config_dir, native.to_owned()));
-        }
-    }
-    out
-}
-
-/// Extract imported transcript paths and `(harness, configDir, harnessSession)`
-/// keys from unloaded session manifests under `root`, data-parallel when large.
+/// Acquire a non-blocking exclusive `flock` on `root/owner.lock` (`0o600`).
+/// Returns `Ok(Some(file))` when acquired, or `Ok(None)` when another process holds it.
 ///
 /// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_known_native<S: BuildHasher + Sync>(root: &Path, exclude: &HashSet<String, S>) -> io::Result<KnownNative> {
-    let Some(root_fd) = open_root(root)? else {
-        return Ok(KnownNative::default());
-    };
-    let names = dir_names(root)?;
-    if names.len() < 256 {
-        return Ok(scan_native_chunk(&root_fd, &names, exclude));
+/// Returns an I/O error if `root` cannot be created or `owner.lock` cannot be opened.
+pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
+    // HOST(std::fs, escape): ensure agents state root exists before opening owner.lock
+    std::fs::create_dir_all(root)?;
+    let lock_path = root.join("owner.lock");
+    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::CLOEXEC;
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    // HOST(rustix::file, acquisition): open agents state root owner.lock for exclusive flock
+    let fd = rustix::fs::open(&lock_path, flags, mode).map_err(io::Error::from)?;
+    match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(File::from(fd))),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(err) => Err(io::Error::from(err)),
     }
-    // HOST(available_parallelism, pure): query CPU parallelism for bounded data-parallel manifest native-key scan
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
-    let chunk_size = names.len().div_ceil(threads).max(1);
-    let parts: Vec<KnownNative> = std::thread::scope(|scope| {
-        let handles: Vec<_> = names
-            .chunks(chunk_size)
-            // HOST(pure): spawn pure data-parallel read-only worker over independent session manifest chunks
-            .map(|chunk| scope.spawn(|| scan_native_chunk(&root_fd, chunk, exclude)))
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
-    let mut out = KnownNative::default();
-    for part in parts {
-        out.imported_paths.extend(part.imported_paths);
-        out.native_keys.extend(part.native_keys);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1124,32 +1054,23 @@ mod tests {
     }
 
     #[test]
-    fn read_known_native_extracts_imported_and_native_keys_excluding_loaded() {
+    fn row_projects_native_identity_and_owner_lock_excludes_second_open() {
         let tmp = TempDir::new().unwrap();
         let d1 = tmp.path().join("aa000001");
-        let d2 = tmp.path().join("aa000002");
-        let d3 = tmp.path().join("aa000003");
         std::fs::create_dir_all(&d1).unwrap();
-        std::fs::create_dir_all(&d2).unwrap();
-        std::fs::create_dir_all(&d3).unwrap();
         std::fs::write(
             d1.join("manifest.json"),
             json!({"id": "aa000001", "harness": "claude", "configDir": "/c", "harnessSession": "nat-1", "imported": {"path": "/p/1.jsonl"}}).to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            d2.join("manifest.json"),
-            json!({"id": "aa000002", "harness": "codex", "harnessSession": "nat-2"}).to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            d3.join("manifest.json"),
-            json!({"id": "aa000003", "harness": "claude", "title": "plain"}).to_string(),
-        )
-        .unwrap();
-        let exclude: HashSet<String> = ["aa000002".to_owned()].into_iter().collect();
-        let known = read_known_native(tmp.path(), &exclude).unwrap();
-        assert_eq!(known.imported_paths, vec!["/p/1.jsonl"]);
-        assert_eq!(known.native_keys, vec![("claude".to_owned(), Some("/c".to_owned()), "nat-1".to_owned())]);
+        ).unwrap();
+        let row = read_one(tmp.path(), "aa000001").unwrap().unwrap();
+        assert_eq!(row.config_dir.as_deref(), Some("/c"));
+        assert_eq!(row.harness_session.as_deref(), Some("nat-1"));
+        assert_eq!(row.imported_path.as_deref(), Some("/p/1.jsonl"));
+
+        let lock1 = try_lock_owner(tmp.path()).unwrap();
+        assert!(lock1.is_some());
+        assert!(try_lock_owner(tmp.path()).unwrap().is_none());
+        drop(lock1);
+        assert!(try_lock_owner(tmp.path()).unwrap().is_some());
     }
 }

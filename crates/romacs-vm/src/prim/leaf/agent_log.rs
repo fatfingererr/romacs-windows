@@ -24,6 +24,8 @@ pub(crate) struct AgentLogs {
     /// The last handle given, 0 before the first.
     last: i64,
     open: HashMap<i64, Transcript>,
+    /// Exclusive `owner.lock` handles held by this process, keyed by state root.
+    owner_locks: HashMap<PathBuf, std::fs::File>,
 }
 
 /// The crate's ERROR as Lisp's `error`.
@@ -193,6 +195,9 @@ impl Leaf<'_> {
             opt_f(row.resume_time, self),
             Value::integer(i64::from(row.failed)).map_err(Fault::Error)?,
             opt_i(row.plan_offer)?,
+            opt_s(&row.config_dir, self),
+            opt_s(&row.harness_session, self),
+            opt_s(&row.imported_path, self),
         ];
         Ok(self.vm.list_value(&fields))
     }
@@ -336,24 +341,56 @@ impl Leaf<'_> {
         }
     }
 
-    /// Return `(IMPORTED-PATHS . NATIVE-KEYS)` for unloaded sessions under ROOT.
-    pub(crate) fn agent_rows_known_native(&mut self, root: Value, exclude: Value) -> Out {
+    /// Manage exclusive `owner.lock` ownership for an agents state root.
+    pub(crate) fn agent_owner_lock(&mut self, root: Value, action: Value) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
-        let exclude = self.agent_rows_exclude(exclude)?;
-        let known = rows::read_known_native(&root, &exclude)
-            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
-        let paths: Vec<Value> = known.imported_paths.iter().map(|p| self.string(p)).collect();
-        let mut keys = Vec::with_capacity(known.native_keys.len());
-        for (harness, config_dir, native) in &known.native_keys {
-            let h = self.intern(harness);
-            let cd = config_dir.as_deref().map_or(Value::NIL, |s| self.string(s));
-            let n = self.string(native);
-            keys.push(self.vm.list_value(&[h, cd, n]));
+        // HOST(std::fs, pure): normalize agents state root path for owner-lock key
+        let key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        match self.symbol_name_ref(action)? {
+            "held" => Ok(flag(self.vm.agent_logs.owner_locks.contains_key(&key))),
+            "release" => {
+                self.vm.agent_logs.owner_locks.remove(&key);
+                Ok(Value::TRUE)
+            }
+            "acquire" => {
+                if self.vm.agent_logs.owner_locks.contains_key(&key) {
+                    return Ok(Value::TRUE);
+                }
+                match rows::try_lock_owner(&root).map_err(|e| Fault::Error(format!("Agent owner lock: {e}")))? {
+                    Some(file) => {
+                        // HOST(std::fs, pure): normalize newly created state root path for owner-lock key
+                        let key = std::fs::canonicalize(&root).unwrap_or(root);
+                        self.vm.agent_logs.owner_locks.insert(key, file);
+                        Ok(Value::TRUE)
+                    }
+                    None => Ok(Value::NIL),
+                }
+            }
+            other => Err(Fault::Error(format!("Unknown owner lock action: {other}"))),
         }
-        let paths_v = self.vm.list_value(&paths);
-        let keys_v = self.vm.list_value(&keys);
-        Ok(self.cons(paths_v, keys_v))
+    }
+
+    fn parse_transcript_harness(&self, value: Value) -> Result<TranscriptHarness> {
+        match self.symbol_name_ref(value)? {
+            "claude" => Ok(TranscriptHarness::Claude),
+            "codex" => Ok(TranscriptHarness::Codex),
+            other => Err(Fault::Error(format!("Unsupported native transcript harness: {other}"))),
+        }
+    }
+
+    fn opt_str(&mut self, s: &Option<String>) -> Value {
+        s.as_deref().map_or(Value::NIL, |t| self.string(t))
+    }
+
+    /// Incrementally describe one Claude/Codex transcript file up to 1 MiB.
+    pub(crate) fn agent_transcript_describe(&mut self, path: Value, size: i64, harness: Value) -> Out {
+        gated()?;
+        let path = self.agent_rows_root(path)?;
+        let size = u64::try_from(size.max(0)).unwrap_or(0);
+        let head = transcripts::describe_file(&path, size, self.parse_transcript_harness(harness)?);
+        let (id, cwd, prompt) = (self.opt_str(&head.id), self.opt_str(&head.cwd), self.opt_str(&head.prompt));
+        Ok(self.plist(&[(":unreadable", flag(head.unreadable)), (":id", id), (":cwd", cwd), (":prompt", prompt)]))
     }
 
     fn decode_transcript_places(&self, places: Value) -> Result<Vec<TranscriptPlace>> {
@@ -364,62 +401,42 @@ impl Leaf<'_> {
             if parts.len() < 4 {
                 return Err(Fault::Error("Transcript place must be (DIR HARNESS PROVIDER CONFIG-DIR)".into()));
             }
-            let dir = self.agent_rows_root(parts[0])?;
-            let harness = match self.symbol_name_ref(parts[1])? {
-                "claude" => TranscriptHarness::Claude,
-                "codex" => TranscriptHarness::Codex,
-                other => return Err(Fault::Error(format!("Unsupported native transcript harness: {other}"))),
-            };
-            let provider = self.string_text(parts[2])?;
-            let config_dir = self.agent_rows_opt_str(parts[3])?;
-            out.push(TranscriptPlace { dir, harness, provider, config_dir });
+            out.push(TranscriptPlace {
+                dir: self.agent_rows_root(parts[0])?,
+                harness: self.parse_transcript_harness(parts[1])?,
+                provider: self.string_text(parts[2])?,
+                config_dir: self.agent_rows_opt_str(parts[3])?,
+            });
         }
         Ok(out)
     }
 
     fn decode_transcript_cache(&self, cache: Value) -> Result<HashMap<String, (u64, f64)>> {
-        if cache == Value::NIL {
-            return Ok(HashMap::new());
-        }
+        if cache == Value::NIL { return Ok(HashMap::new()); }
         let items = self.vm.list_values(cache).map_err(|_| Fault::Wrong("listp", cache))?;
         let mut out = HashMap::with_capacity(items.len());
         for entry in items {
             let parts = self.vm.list_values(entry).map_err(|_| Fault::Wrong("listp", entry))?;
-            if parts.len() < 3 {
-                continue;
+            if parts.len() >= 3
+                && let Some(size) = parts[1].as_integer().ok().and_then(|n| u64::try_from(n).ok())
+                && let Some(mtime) = self.number_value(parts[2])
+            {
+                out.insert(self.string_text(parts[0])?, (size, mtime));
             }
-            let path = self.string_text(parts[0])?;
-            let Some(size) = parts[1].as_integer().ok().and_then(|n| u64::try_from(n).ok()) else {
-                continue;
-            };
-            let Some(mtime) = self.number_value(parts[2]) else {
-                continue;
-            };
-            out.insert(path, (size, mtime));
         }
         Ok(out)
     }
 
     fn encode_scanned_transcript(&mut self, item: &ScannedTranscript) -> Out {
-        let opt_s = |s: &Option<String>, cx: &mut Self| s.as_deref().map_or(Value::NIL, |t| cx.string(t));
         let fields = [
-            (":cached", flag(item.cached)),
-            (":path", self.string(&item.path)),
-            (":size", number(item.size)?),
-            (":mtime", self.float(item.mtime)),
-            (":harness", self.intern(item.harness.as_str())),
-            (":provider", self.string(&item.provider)),
-            (":config-dir", opt_s(&item.config_dir, self)),
-            (":id", opt_s(&item.id, self)),
-            (":cwd", opt_s(&item.cwd, self)),
-            (":prompt", opt_s(&item.prompt, self)),
+            (":cached", flag(item.cached)), (":unreadable", flag(item.unreadable)),
+            (":path", self.string(&item.path)), (":size", number(item.size)?),
+            (":mtime", self.float(item.mtime)), (":harness", self.intern(item.harness.as_str())),
+            (":provider", self.string(&item.provider)), (":config-dir", self.opt_str(&item.config_dir)),
+            (":id", self.opt_str(&item.id)), (":cwd", self.opt_str(&item.cwd)),
+            (":prompt", self.opt_str(&item.prompt)),
         ];
-        let mut plist = Vec::with_capacity(fields.len() * 2);
-        for (k, v) in fields {
-            plist.push(self.intern(k));
-            plist.push(v);
-        }
-        Ok(self.vm.list_value(&plist))
+        Ok(self.plist(&fields))
     }
 
     /// Scan configured Claude/Codex transcript places up to LIMIT newest per place.
