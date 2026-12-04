@@ -27,10 +27,11 @@ import restart_live
 import transcript_fixture
 
 COUNTS = (250, 2500)
+PROFILES = (('ring', 250), ('ring', 2500), ('legacy', 2500))
 PROJECTS = 15
 BASE_TIME = 1700000000.0
 SCHEMA_VERSION = 7
-FIXTURE_VERSION = 2
+FIXTURE_VERSION = 3
 INIT = restart_live.INIT.format(extra='', probe=parity_live.lisp_string(str(parity_live.PROBE)))
 
 SCHEMA = (
@@ -72,9 +73,14 @@ def session_id(index):
     return f'{index:08x}-b0a7-4000-8000-{index:012x}'
 
 
-def session_spec(index, count):
+def session_spec(index, count, profile='ring'):
     mod = index % 10
-    harness = 'claude' if mod < 7 else ('codex' if mod < 9 else 'agy')
+    if profile == 'ring':
+        harness = 'claude'
+    elif profile == 'legacy':
+        harness = 'codex' if mod < 7 else 'agy'
+    else:
+        harness = 'claude' if mod < 7 else ('codex' if mod < 9 else 'agy')
     model = {'claude': 'claude-sonnet-4-6', 'codex': 'gpt-5.4', 'agy': 'gemini-2.5-pro'}[harness]
     parent = session_id(index - 1) if index > 0 and mod in (3, 6, 9) else None
     settled = -1 if index < count // 2 else None
@@ -91,7 +97,7 @@ def session_spec(index, count):
         'settled': settled,
         'state': state,
         'mtime': mtime,
-        'ring': harness == 'claude',
+        'ring': profile == 'ring' or (profile == 'mixed' and harness == 'claude'),
     }
 
 
@@ -120,11 +126,14 @@ def write_session_files(agents_dir, spec):
     os.utime(mpath, (spec['mtime'], spec['mtime']))
     if spec['ring']:
         host_state = 'exited' if spec['state'] == 'ended' else 'idle'
+        host_run = f"1-{spec['id'][:8]}"
         status = {
             'state': host_state,
+            'harness': spec['harness'],
+            'hostRun': host_run,
             'seq': 4,
             'seqReserved': 64,
-            'turnSeq': None,
+            'turnSeq': 4,
             'doneSeq': 4,
             'attention': 0,
             'asksBytes': 0,
@@ -136,7 +145,7 @@ def write_session_files(agents_dir, spec):
         spath.write_text(json.dumps(status) + '\n')
         os.utime(spath, (spec['mtime'], spec['mtime']))
         hpath = sdir / 'host.json'
-        hpath.write_text(json.dumps({'ring': True}) + '\n')
+        hpath.write_text(json.dumps({'ring': True, 'hostRun': host_run}) + '\n')
         os.utime(hpath, (spec['mtime'], spec['mtime']))
     else:
         jpath = sdir / 'journal.jsonl'
@@ -170,7 +179,7 @@ def populate_sqlite(agents_dir, rows):
     return db_path.stat().st_size
 
 
-def build_fixture(target, count):
+def build_fixture(target, count, profile='ring'):
     tmp = target.with_name(target.name + '.tmp')
     if tmp.exists():
         shutil.rmtree(tmp)
@@ -181,7 +190,7 @@ def build_fixture(target, count):
     rows = []
     counts = {'claude': 0, 'codex': 0, 'agy': 0, 'children': 0, 'settled': 0}
     for i in range(count):
-        spec = session_spec(i, count)
+        spec = session_spec(i, count, profile)
         sdir = write_session_files(agents, spec)
         counts[spec['harness']] += 1
         if spec['parent']:
@@ -199,6 +208,7 @@ def build_fixture(target, count):
     db_bytes = populate_sqlite(agents, rows)
     meta = {
         'version': FIXTURE_VERSION,
+        'profile': profile,
         'count': count,
         'projects': PROJECTS,
         'harnesses': {k: counts[k] for k in ('claude', 'codex', 'agy')},
@@ -213,17 +223,17 @@ def build_fixture(target, count):
     return target
 
 
-def ensure(cache, counts=COUNTS):
-    """{label: fixture HOME}: 250-session and 2,500-session fixtures in CACHE."""
+def ensure(cache, profiles=PROFILES):
+    """{label: fixture HOME}: all-ring (250, 2500) and all-legacy (2500) fixtures."""
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     out = {}
-    for count in counts:
-        target = cache / str(count)
+    for profile, count in profiles:
+        target = cache / f'{profile}-{count}'
         done = target / '.done'
         if not (done.is_file() and json.loads(done.read_text()).get('version') == FIXTURE_VERSION):
-            build_fixture(target, count)
-        out[f'{count} sessions'] = target
+            build_fixture(target, count, profile)
+        out[f'{count} {profile}'] = target
     return out
 
 
@@ -293,8 +303,9 @@ PREPARE = '''(progn
   (when (fboundp 'romacs--agent-rows-all)
     (advice-add 'romacs--agent-rows-all :filter-return
                 (lambda (res)
-                  (when (listp res)
-                    (setq scoreboard--scanned-files (+ scoreboard--scanned-files (length res))))
+                  (let ((rows (if (keywordp (car-safe res)) (plist-get res :rows) res)))
+                    (when (listp rows)
+                      (setq scoreboard--scanned-files (+ scoreboard--scanned-files (length rows)))))
                   res)
                 '((name . scoreboard--scanned-all))))
   (romacs-usage-log-flush)
