@@ -8,10 +8,19 @@ use crate::live::Seen;
 use crate::tree::{Item, Summarized, Summary, Tree};
 use std::ops::Range;
 
-/// 64-bit presence mask for values stored in [`Runs`].
+/// 64-bit presence mask and fast representation-identity check for [`Runs`].
 pub trait Masked {
     fn mask(&self) -> u64 {
         0
+    }
+
+    /// True only when two values have the exact same internal representation
+    /// (including plist key order), allowing single-run `map_changed` to skip writing.
+    fn same_repr(&self, other: &Self) -> bool
+    where
+        Self: PartialEq,
+    {
+        self == other
     }
 }
 
@@ -183,12 +192,13 @@ impl<V: Clone + PartialEq + Masked> Runs<V> {
             && run.end >= range.end
         {
             let now = f(range.clone(), cur);
-            if now == *cur {
+            if now.same_repr(cur) {
                 return false;
             }
+            let changed = now != *cur;
             let len = range.len();
             self.splice(range, Runs::new(len, now));
-            return true;
+            return changed;
         }
         let mut mid = self.tree.split_off(range.start);
         let rest = mid.split_off(range.end - range.start);

@@ -147,6 +147,15 @@ impl<V> crate::runs::Masked for PropSet<V> {
     fn mask(&self) -> u64 {
         self.mask
     }
+
+    #[inline]
+    fn same_repr(&self, other: &Self) -> bool {
+        match (&self.props, &other.props) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 impl<V: Value> PartialEq for PropSet<V> {
