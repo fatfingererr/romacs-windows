@@ -35,6 +35,15 @@ fn chain_entry(link: &std::path::Path, report: &serde_json::Value, from: usize, 
     entry
 }
 
+/// A VM that records its load steps, for the report, in GNU's census
+/// oracle's regime: `--batch`, as the ERT runner's is.
+fn census_vm() -> Vm {
+    let mut vm = Vm::new();
+    vm.record_load_steps(true);
+    vm.eval_source("(setq noninteractive t)").unwrap();
+    vm
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut preload = Vec::new();
@@ -62,9 +71,7 @@ fn main() {
     let warm = !preload.is_empty();
     // HOST(std::fs, pure): bin adapter that builds no worlds
     let file = std::fs::canonicalize(&args[0]).unwrap();
-    let mut vm = Vm::new();
-    // GNU's census oracle runs `--batch`, as the ERT runner's regime does.
-    vm.eval_source("(setq noninteractive t)").unwrap();
+    let mut vm = census_vm();
     let paths = args[1..].iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
     vm.set_load_path(&paths).unwrap();
     let mut chain = Vec::new();

@@ -239,6 +239,7 @@ fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
 fn subr_cold_frontier_is_pinned() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
     vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();

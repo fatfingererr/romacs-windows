@@ -6,9 +6,8 @@ impl Leaf<'_> {
     /// Each step the loader has entered and not finished, outermost first,
     /// as (FILE LINE ORDINAL BYTE).
     pub(crate) fn loads_in_progress(&mut self) -> Out {
-        let entered: Vec<(String, usize, usize, usize)> = self.vm.load_steps().iter()
-            .filter(|step| step.status == crate::loader::StepStatus::Entered)
-            .map(|step| (self.vm.load_step_file(step).to_string_lossy().into_owned(), step.line, step.ordinal, step.byte))
+        let entered: Vec<(String, usize, usize, usize)> = self.vm.loads_entered()
+            .map(|(file, line, ordinal, byte)| (file.to_string_lossy().into_owned(), line, ordinal, byte))
             .collect();
         let mut loads = Vec::with_capacity(entered.len());
         for (file, line, ordinal, byte) in entered {

@@ -9,6 +9,7 @@ use source_only_bootstrap::SourceOnlyEmacsLisp;
 fn prepared(source_only: Option<&SourceOnlyEmacsLisp>) -> (Vm, PathBuf) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     let emacs_lisp = source_only.map_or_else(|| root.join("lisp/emacs-lisp"), |f| f.path().to_owned());
     vm.set_load_path(&[root.join("lisp"), emacs_lisp]).unwrap();

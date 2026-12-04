@@ -360,7 +360,7 @@ pub fn drive(vm: &mut Vm, dir: &Path) -> Result<Loadup, String> {
     let begun = std::time::Instant::now();
     let dir = dir.canonicalize().map_err(|e| format!("GNU lisp directory {}: {e}", dir.display()))?;
     vm.set_load_path(std::slice::from_ref(&dir))?;
-    let mut loadup = run(vm, &dir.join("loadup.el"), std::slice::from_ref(&dir), true)?;
+    let mut loadup = run_recorded(vm, &dir.join("loadup.el"), std::slice::from_ref(&dir), true)?;
     // normal-top-level's subdirs loop, the one step of it the drive keeps.
     let (path, applied, subdirs_skipped) = apply_subdirs(load_path(vm)?, &dir);
     vm.set_load_path(&path.iter().map(PathBuf::from).collect::<Vec<_>>())?;
@@ -393,7 +393,7 @@ pub fn installed_load_path(dir: &Path) -> Result<Vec<PathBuf>, String> {
 pub fn drive_bootstrap(vm: &mut Vm, bootstrap: &Path, load_path: &[PathBuf]) -> Result<Loadup, String> {
     let begun = std::time::Instant::now();
     vm.set_load_path(load_path)?;
-    let mut loadup = run(vm, bootstrap, load_path, false)?;
+    let mut loadup = run_recorded(vm, bootstrap, load_path, false)?;
     loadup.load_path_len = load_path.len();
     loadup.seconds = begun.elapsed().as_secs_f64();
     Ok(loadup)
@@ -405,6 +405,16 @@ pub fn drive_bootstrap(vm: &mut Vm, bootstrap: &Path, load_path: &[PathBuf]) -> 
 fn starts_session(vm: &mut Vm, form: &str) -> bool {
     let test = format!("(let ((f (quote {form}\n))) (and (eq (car-safe f) 'eval) (eq (car-safe (cdr f)) 'top-level) (null (nthcdr 3 f))))");
     vm.eval_source(&test).is_ok_and(|answer| answer != romacs_vm::Fixed::NIL)
+}
+
+/// `run`, with the loader's steps its report reads recorded for the run
+/// only: the session after it keeps no record of them.
+fn run_recorded(vm: &mut Vm, file: &Path, search: &[PathBuf], adapt: bool) -> Result<Loadup, String> {
+    let recording = vm.recording_load_steps();
+    vm.record_load_steps(true);
+    let loadup = run(vm, file, search, adapt);
+    vm.record_load_steps(recording);
+    loadup
 }
 
 /// Every top-level form of `file` in order, its load sites through the

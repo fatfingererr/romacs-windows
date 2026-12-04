@@ -4,6 +4,7 @@ use romacs_vm::Vm;
 fn custom_loads_and_files_frontier_is_pinned() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
     for (relative, expected) in [("lisp/emacs-lisp/byte-run.el", 56), ("lisp/subr.el", 524), ("lisp/emacs-lisp/macroexp.el", 50), ("lisp/emacs-lisp/pcase.el", 53), ("lisp/custom.el", 92), ("lisp/files.el", 49)] {

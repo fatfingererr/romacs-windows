@@ -40,6 +40,7 @@ fn measure_buffer_local_target_frontiers() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     for target in ["simple.el", "files.el"] {
         let mut vm = Vm::new();
+        vm.record_load_steps(true);
         vm.install_lisp_prelude().unwrap();
         vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")])
             .unwrap();

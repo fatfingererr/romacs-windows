@@ -6,6 +6,7 @@ fn macroexp_cold_frontier_advances_past_cadr_without_preloading_subr() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let path = root.join("lisp/emacs-lisp/macroexp.el").canonicalize().unwrap();
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
     let failure = vm.load_file(&path).unwrap_err();
     let report = vm.load_report();
