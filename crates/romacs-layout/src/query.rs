@@ -552,7 +552,8 @@ fn first_line_rows<'v>(
 ) -> Result<(LineHandle, usize), String> {
     let zv = view.bounds().end;
     if env.geom.truncate {
-        return Ok((env.read_line(view, kept, start, zv, false, None)?, 0));
+        let on_pt = env.point_line.is_some_and(|pl| pl == start || (pl < start && line_start(view, start) == pl));
+        return Ok((env.read_line(view, kept, start, zv, on_pt, None)?, 0));
     }
     let line = line_start(view, start);
     if start == line {
@@ -562,10 +563,13 @@ fn first_line_rows<'v>(
     let at = start - line;
     let mut i = 0;
     while let Some(row) = handle.row(i, kept) {
-        if !row.continued || row.end > at { return Ok((handle, i)); }
+        if !row.continued || row.end > at {
+            if row.restart.at == at { return Ok((handle, i)); }
+            break;
+        }
         i += 1;
     }
-    Ok((handle, 0))
+    Ok((env.read_line(view, kept, start, zv, false, None)?, 0))
 }
 
 /// Walk visible window rows from `start`, invoking `visit` on each row until

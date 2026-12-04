@@ -33,7 +33,8 @@ impl Vm {
         let (begv, start) = self.motion_bounds(window, buffer)?;
         let (mut at, moved) = if !from_row && self.window_line_wrap(window, buffer)? == LineWrap::Truncate {
             let line = crate::window::line_start(self.shown_text(buffer)?, begv, pt);
-            if lines == 0 { (line, 0) } else { self.line_motion(buffer, if lines > 0 { line } else { pt }, lines)? }
+            let anchor = if line < start && start <= pt { start } else { line };
+            if lines == 0 { (anchor, 0) } else { self.line_motion(buffer, if lines > 0 { anchor } else { pt }, lines)? }
         } else {
             let (mut at, mut moved) = (pt, 0i64);
             loop {
@@ -196,22 +197,33 @@ impl Vm {
     }
 
     fn shows_whole(&mut self, window: Value, top: usize, point: usize, body: u32) -> Result<bool> {
-        if point < top || !self.has_layout_host() { return Ok(false); }
+        if point < top || body == 0 || !self.has_layout_host() { return Ok(false); }
         self.with_window_buffer(window, |vm, buffer| {
             let vscroll = vm.window(window)?.vscroll_px;
             let limit = px_f32(body);
             let opts = QueryOpts { body_height: Some(limit), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
-            let reply = if vm.is_plain_for_query(window, buffer)? {
-                vm.query_plain(window, buffer, opts, Query::Visible { start: top, pos: Some(point) })?
-            } else {
-                let wanted = vm.rows_held(window, body.saturating_add(vscroll))?.saturating_add(1);
-                let zv = vm.shown_text(buffer)?.accessible().end.0;
+            if vm.is_plain_for_query(window, buffer)? {
+                let reply = vm.query_plain(window, buffer, opts, Query::Visible { start: top, pos: Some(point) })?;
+                return Ok(matches!(reply, Some(Reply::Visible(Some(p))) if p.row_y >= 0.0 && p.row_y + p.row_height <= limit));
+            }
+            let zv = vm.shown_text(buffer)?.accessible().end.0;
+            let mut wanted = vm.rows_held(window, body.saturating_add(vscroll))?.saturating_add(1);
+            loop {
                 let to = { let b = vm.shown_text(buffer)?; let f = b.newlines_after(top, zv, wanted); f.last.filter(|_| f.count == wanted).map_or(zv, |nl| nl + 1) };
                 let shown = vm.window_text_kept(window, 0, Some(top..to), true, Some(point))?;
-                if point < shown.range.start || point > shown.range.end { return Ok(false); }
-                vm.query_shown(window, buffer, &shown, QueryOpts { point_byte: Some(shown.point_byte), ..opts }, Query::Visible { start: shown.start_byte(), pos: Some(shown.point_byte) })?
-            };
-            Ok(matches!(reply, Some(Reply::Visible(Some(p))) if p.row_y >= 0.0 && p.row_y + p.row_height <= limit))
+                if point >= shown.range.start && (point < shown.range.end || to >= zv) {
+                    let reply = vm.query_shown(window, buffer, &shown, QueryOpts { point_byte: Some(shown.point_byte), ..opts }, Query::Visible { start: shown.start_byte(), pos: Some(shown.point_byte) })?;
+                    return Ok(matches!(reply, Some(Reply::Visible(Some(p))) if p.row_y >= 0.0 && p.row_y + p.row_height <= limit));
+                }
+                if to >= zv { return Ok(false); }
+                if let Some(Reply::Visible(Some(last))) = vm.query_shown(window, buffer, &shown, opts, Query::Visible { start: shown.start_byte(), pos: None })?
+                    && last.row_y + last.row_height >= limit
+                {
+                    return Ok(false);
+                }
+                vm.native_poll_text()?;
+                wanted = wanted.saturating_mul(2);
+            }
         })
     }
 

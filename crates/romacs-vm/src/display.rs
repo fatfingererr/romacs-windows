@@ -155,7 +155,7 @@ pub(crate) struct ShownText {
     start_byte: usize,
     pub(crate) point_byte: usize,
     faces: WindowFaces,
-    base: usize,
+    pub(crate) base: usize,
     /// Buffer byte range published into TEXT (including leading/trailing invisible text).
     pub(crate) range: std::ops::Range<usize>,
     /// TEXT reaches the end of the accessible text, not only the last row

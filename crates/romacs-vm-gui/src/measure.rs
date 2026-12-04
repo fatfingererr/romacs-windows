@@ -1867,4 +1867,52 @@ mod tests {
         assert_eq!(h.eval(&format!("(list (nth 4 (posn-at-x-y {} {})) (nth 7 (posn-at-x-y {} {})))", ds_left + 2, ds_top + 100, left + 10, ds_top + 100)),
                    "(nil nil)", "posn-at-x-y below last row");
     }
+
+    #[test]
+    fn posn_at_xy_ignores_blank_strip_above_short_image() {
+        let mut h = hosted();
+        h.vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        assert!(h.vm.open_display());
+        let svg = r#"(image :type svg :data "<svg xmlns='http://www.w3.org/2000/svg' width='12' height='10'><rect width='12' height='10'/></svg>")"#;
+        h.eval(&format!(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert (propertize "BIG" 'face 'hosted-big) (propertize "p" 'display '{svg}) "end\n")
+          (goto-char 1) (set-window-start nil 1))"#));
+        h.paint();
+        let left: i64 = h.eval("(car (nth 2 (posn-at-point 4)))").parse().unwrap();
+        let top: i64 = h.eval("(cdr (nth 2 (posn-at-point 4)))").parse().unwrap();
+        assert!(top > 4, "short image should sit below row top: top={top}");
+        assert_eq!(h.eval(&format!("(nth 7 (posn-at-x-y {} {}))", left + 5, 1)), "nil", "click above short image");
+        assert_eq!(h.eval(&format!("(car (nth 7 (posn-at-x-y {} {})))", left + 5, top + 5)), "image", "click inside short image");
+    }
+
+    #[test]
+    fn window_start_mid_row_anchors_visible_posn_and_motion() {
+        let mut h = hosted();
+        // Wrapped line: 200 chars -> set window-start mid-row at pos 15.
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil)
+          (insert (make-string 200 ?a) "\n") (set-window-start nil 15) (goto-char 15))"#);
+        h.paint();
+        assert_eq!(h.eval("(pos-visible-in-window-p 15 nil t)"), "(0 0)");
+        assert_eq!(h.eval("(nth 6 (posn-at-point 15))"), "(0 . 0)");
+        assert_eq!(h.eval("(nth 1 (posn-at-x-y 0 0))"), "15");
+        // Truncated line: mid-line window-start anchors (vertical-motion 0).
+        h.eval(r#"(progn (setq truncate-lines t) (set-window-start nil 15) (goto-char 30) (vertical-motion 0))"#);
+        assert_eq!(h.eval("(point)"), "15");
+    }
+
+    #[test]
+    fn shows_whole_keeps_start_across_invisible_fold_taller_than_window() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert "header\n")
+          (let ((s (point)))
+            (dotimes (i 50) (insert (format "hidden %d\n" i)))
+            (put-text-property s (point) 'invisible t))
+          (insert "after fold\n")
+          (set-window-start nil 1)
+          (goto-char (1- (point-max))))"#);
+        h.paint();
+        assert_eq!(h.eval("(window-start)"), "1");
+        assert_eq!(h.eval("(pos-visible-in-window-p (point))"), "t");
+    }
 }

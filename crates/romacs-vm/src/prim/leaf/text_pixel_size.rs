@@ -512,7 +512,10 @@ impl Leaf<'_> {
         let (_, height) = self.vm.window_body_size(w).map_err(Fault::Error)?;
         let shown = self.vm.window_text_kept(w, height, None, true, at).map_err(|e| self.rows_fault(e))?;
         if at.is_some_and(|at| at < shown.range.start || at > shown.range.end) { return Ok(None); }
-        let opts = QueryOpts { body_height: Some(body), point_byte: Some(shown.point_byte), ..QueryOpts::default() };
+        let pt = self.byte_of(buffer, point)?;
+        let pt_byte = if at.is_none() || at == Some(pt) { Some(shown.point_byte) }
+            else if !shown.has_segments() { pt.checked_sub(shown.base).filter(|&b| b <= shown.text.utf8.len()) } else { None };
+        let opts = QueryOpts { body_height: Some(body), point_byte: pt_byte, ..QueryOpts::default() };
         let p = extract(self.vm.query_shown(w, buffer, &shown, opts, make_query(shown.start_byte(), at.map(|_| shown.point_byte))).map_err(|e| self.rows_fault(e))?);
         Ok(p.map(|p| (p, Some(shown))))
     }
@@ -617,7 +620,7 @@ impl Leaf<'_> {
         let (dx, dy) = (if placed.left_hidden { x } else { x - placed.rect[0] }, y - placed.rect[1]);
         let object = match shown.as_ref() {
             Some(s) if !placed.left_hidden && dx >= 0 && y >= placed.row.0 && y < placed.row.0 + placed.row.1 =>
-                self.posn_object(window, buffer, pos, dx < placed.rect[2], Some((hit.byte, buf_byte, s)))?,
+                self.posn_object(window, buffer, pos, dx < placed.rect[2] && dy >= 0 && dy < placed.rect[3], Some((hit.byte, buf_byte, s)))?,
             _ => None,
         };
         Ok(Posn { pos, col: placed.col, row: placed.vpos, dx, dy, width: placed.rect[2], height: placed.rect[3], object })
