@@ -715,8 +715,8 @@ mod tests {
                     foreground: [255; 3], background: [0; 3], family: "monospace".into(),
                     pixel_size: 16.0, weight: 400, italic: false, width: 5, decor: Default::default(),
                 }],
-                alts: Default::default(), fontsets: Arc::new(Default::default()),
-                no_font: Default::default(), line_numbers: None,
+                alts: FontAlternativeState::default(), fontsets: Arc::new(FontsetState::default()),
+                no_font: NoFont::default(), line_numbers: None,
             }
         }
         fn ctx(&self, width: u32, body_height: f32, wrap: LineWrap, hscroll: Hscroll) -> WindowCtx<'_> {
@@ -775,23 +775,23 @@ mod tests {
         assert_eq!(raw, vec![1, 4]);
     }
 
-    fn q_rows(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, from: usize, n: i64) -> MotionRows {
-        match e.query(v, c, &OneColumn, Query::Rows { from, n, anchor: None, row_start: false }).unwrap() { Reply::Rows(r) => r, _ => panic!() }
+    fn q_rows(eng: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, from: usize, n: i64) -> MotionRows {
+        match eng.query(view, ctx, &OneColumn, Query::Rows { from, n, anchor: None, row_start: false }).unwrap() { Reply::Rows(r) => r, _ => panic!() }
     }
-    fn q_span(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, from: usize, to: usize) -> SpanRows {
-        match e.query(v, c, &OneColumn, Query::RowsBetween { from, to, y_limit: None }).unwrap() { Reply::RowsBetween(s) => s, _ => panic!() }
+    fn q_span(eng: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, from: usize, to: usize) -> SpanRows {
+        match eng.query(view, ctx, &OneColumn, Query::RowsBetween { from, to, y_limit: None }).unwrap() { Reply::RowsBetween(s) => s, _ => panic!() }
     }
-    fn q_pos(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, row_start: usize, goal: Goal) -> usize {
-        match e.query(v, c, &OneColumn, Query::PositionAt { row_start, goal }).unwrap() { Reply::PositionAt(b) => b, _ => panic!() }
+    fn q_pos(eng: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, row_start: usize, goal: Goal) -> usize {
+        match eng.query(view, ctx, &OneColumn, Query::PositionAt { row_start, goal }).unwrap() { Reply::PositionAt(b) => b, _ => panic!() }
     }
-    fn q_x(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, pos: usize) -> PointPlace {
-        match e.query(v, c, &OneColumn, Query::XOf { pos }).unwrap() { Reply::XOf(p) => p, _ => panic!() }
+    fn q_x(eng: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, pos: usize) -> PointPlace {
+        match eng.query(view, ctx, &OneColumn, Query::XOf { pos }).unwrap() { Reply::XOf(p) => p, _ => panic!() }
     }
-    fn q_vis(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, start: usize, pos: Option<usize>) -> Option<PlacedPos> {
-        match e.query(v, c, &OneColumn, Query::Visible { start, pos }).unwrap() { Reply::Visible(p) => p, _ => panic!() }
+    fn q_vis(eng: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, start: usize, pos: Option<usize>) -> Option<PlacedPos> {
+        match eng.query(view, ctx, &OneColumn, Query::Visible { start, pos }).unwrap() { Reply::Visible(p) => p, _ => panic!() }
     }
-    fn q_xy(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, win_start: usize, x: f32, y: f32) -> Option<PlacedPos> {
-        match e.query(v, c, &OneColumn, Query::PositionAtXy { win_start, x, y }).unwrap() { Reply::PositionAtXy(p) => p, _ => panic!() }
+    fn q_xy(eng: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, win_start: usize, x: f32, y: f32) -> Option<PlacedPos> {
+        match eng.query(view, ctx, &OneColumn, Query::PositionAtXy { win_start, x, y }).unwrap() { Reply::PositionAtXy(p) => p, _ => panic!() }
     }
 
     #[test]

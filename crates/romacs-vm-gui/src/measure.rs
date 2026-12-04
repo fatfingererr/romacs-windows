@@ -1896,7 +1896,7 @@ mod tests {
         assert_eq!(h.eval("(nth 6 (posn-at-point 15))"), "(0 . 0)");
         assert_eq!(h.eval("(nth 1 (posn-at-x-y 0 0))"), "15");
         // Truncated line: mid-line window-start anchors (vertical-motion 0).
-        h.eval(r#"(progn (setq truncate-lines t) (set-window-start nil 15) (goto-char 30) (vertical-motion 0))"#);
+        h.eval("(progn (setq truncate-lines t) (set-window-start nil 15) (goto-char 30) (vertical-motion 0))");
         assert_eq!(h.eval("(point)"), "15");
     }
 
