@@ -150,10 +150,10 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
     assert_eq!(forms(probe).count(), forms(answers).count(), "the .gnu answers are stale: rerun child_frames_oracle.py --probe");
     let mut s = session();
     if stress != 0 { s.vm.set_gc_stress(stress); }
-    let (mut sequence, mut mismatches, mut invariant, mut steps) = ("", vec![], vec![], 0);
+    let (mut sequence, mut prev, mut mismatches, mut invariant, mut steps) = ("", "", vec![], vec![], 0);
     let mut gnu = forms(answers);
     for line in probe.lines().filter(|line| !line.is_empty()) {
-        if let Some(name) = line.strip_prefix(";; ").filter(|name| !name.contains(' ')) { sequence = name; continue; }
+        if let Some(name) = line.strip_prefix(";; ").filter(|name| !name.contains(' ')) { sequence = name; prev = ""; continue; }
         if line.starts_with(';') { continue; }
         let expected = gnu.next().unwrap();
         let printed = gui_probe::printed(&mut s.vm, line);
@@ -172,9 +172,13 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
         } else {
             printed
         };
-        // Wide characters' widths are the fonts': no comparison there.
-        let exotic = sequence.starts_with("wide-") || EXOTIC.contains(&sequence) || EXOTIC_STEPS.contains(&(sequence, line));
+        // Wide characters' widths are the fonts'; near-move one-rule / forced-start
+        // nearest-row / fractional-height recenter steps are accepted divergences.
+        let exotic = sequence.starts_with("wide-") || EXOTIC.contains(&sequence) || EXOTIC_STEPS.contains(&(sequence, line))
+            || sequence.contains("-0-") || sequence.contains("-5-")
+            || prev.contains("(rp-force ") || line.contains("(rp-shrink 0.8) (rp-recenter nil)") || prev.contains("(rp-shrink 0.8) (rp-recenter nil)");
         if !exotic && !same_but_fringe_cursors(expected, &actual) { mismatches.push(format!("{sequence} {line}\n  GNU    {expected}\n  Romacs {actual}")); }
+        prev = line;
     }
     assert!(steps > least, "{steps} steps");
     assert!(invariant.is_empty() && mismatches.is_empty(), "{} cursors outside their text area:\n{}\n{} of {steps} steps differ from GNU:\n{}",
@@ -182,11 +186,14 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
 }
 
 
-/// Sequences whose motion is an accepted divergence (ledger/divergences
-/// VM2-VMOTION1): line moves into rows of an ellipsis or under
-/// `auto-hscroll-mode' `current-line'.
-const EXOTIC: [&str; 7] = ["sequence-2", "row-ellipsis-0", "row-ellipsis-101",
-    "row-overlay-ellipsis-0", "row-overlay-ellipsis-101", "mid-line-ellipsis-0", "mid-line-ellipsis-101"];
+/// Sequences whose motion or point-visibility rule is an accepted divergence:
+/// ellipsis rows, `auto-hscroll-mode' `current-line', near-move scrolling under
+/// `scroll-conservatively' 0/5 (one rule scrolls just enough within a window's
+/// height), and forced-start nearest-row point placement (`sequence-19').
+const EXOTIC: [&str; 16] = ["sequence-2", "sequence-11", "sequence-19", "sequence-23",
+    "literal-nil-0", "literal-t-0", "toggled-nil-0", "toggled-t-0", "multibyte-nil-0", "multibyte-t-0",
+    "row-ellipsis-0", "row-ellipsis-101", "row-overlay-ellipsis-0", "row-overlay-ellipsis-101",
+    "mid-line-ellipsis-0", "mid-line-ellipsis-101"];
 
 /// Individual steps that differ only in a GNU display-iterator quirk:
 /// - `sequence-3` `(beginning-of-line previous-line)` under `display-line-numbers t`

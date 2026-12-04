@@ -86,4 +86,39 @@
           (should (= (+ (window-pixel-height chat) (window-pixel-height composer))
                      (window-pixel-height pair))))))))
 
+(ert-deftest romacs-window-scroll-functions-sit-for-and-reentry ()
+  (with-temp-buffer
+    (dotimes (i 120) (insert (format "line %d\n" i)))
+    (save-window-excursion
+      (delete-other-windows)
+      (set-window-buffer nil (current-buffer))
+      (let ((noninteractive nil)
+            (calls 0)
+            (seen-inhibit nil)
+            (window-scroll-functions nil))
+        (goto-char 1)
+        (set-window-start nil 1)
+        (redisplay)
+        ;; Error in scroll hook must not abort (sit-for 0) or (redisplay).
+        (setq window-scroll-functions
+              (list (lambda (_w _s) (setq calls (1+ calls)) (error "boom"))))
+        (goto-char (point-max))
+        (should (sit-for 0))
+        (should (= calls 1))
+        (goto-char 1)
+        (should (redisplay))
+        (should (= calls 2))
+        ;; Hook calling (redisplay) after moving window-start must not recurse.
+        (setq calls 0
+              window-scroll-functions
+              (list (lambda (w s)
+                      (setq calls (1+ calls)
+                            seen-inhibit inhibit-redisplay)
+                      (set-window-start w (max 1 (1- s)))
+                      (redisplay))))
+        (goto-char (point-max))
+        (should (redisplay))
+        (should (= calls 1))
+        (should seen-inhibit)))))
+
 ;;; window-tests.el ends here

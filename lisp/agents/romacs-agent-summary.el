@@ -167,6 +167,9 @@ itself, its record made from it alone (`romacs-agent-store--row-of')."
 (defvar romacs-agent-summary--window-more 0
   "Unread older sessions remaining from the last windowed `romacs-agent-summary'.")
 
+(defvar romacs-agent-summary--unloaded-rows :unbound
+  "When bound to nil around a full `romacs-agent-summary', holds unloaded rows.")
+
 (defun romacs-agent-summary--own (id &optional window)
   "This editor's own entries (`romacs-agent-summary--entries'), the loaded
 ones first, as the registry holds them, then those not loaded, from disk.
@@ -185,7 +188,10 @@ unloaded root sessions via `romacs-agent-index-window'."
                        (setq romacs-agent-summary--window-more (or (plist-get res :more) 0))
                        (plist-get res :rows))
                    (setq romacs-agent-summary--window-more 0)
-                   (romacs-agent-index-unloaded))))
+                   (let ((all (romacs-agent-index-unloaded)))
+                     (unless (eq romacs-agent-summary--unloaded-rows :unbound)
+                       (setq romacs-agent-summary--unloaded-rows all))
+                     all))))
       (romacs-agent-summary--entries-of sessions rows))))
 
 (cl-defmethod romacs-agent-summary--entries (_source id)

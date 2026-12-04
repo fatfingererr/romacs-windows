@@ -66,7 +66,7 @@ batch process's answer."
 
 (defvar romacs-agent-writer-features
   '(romacs-agent romacs-agent-events romacs-agent-turns
-                 romacs-agent-store romacs-agent-history romacs-agent-writer cl-extra help-mode)
+                 romacs-agent-store romacs-agent-writer cl-extra help-mode)
   "The features the writer loads: those defining what it is asked to run.
 Registered harness driver features (`romacs-agent--driver-features') are
 added when the writer spawns.")

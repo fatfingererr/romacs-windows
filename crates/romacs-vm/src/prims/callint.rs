@@ -237,7 +237,6 @@ fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
         "forward-word" => "^p",
         // Lisp in GNU (window.el), with a native twin here.
         "other-window" => "p\ni\np", "keyboard-quit" => "",
-        "scroll-up-command" | "scroll-down-command" => "^P",
         "upcase-word" | "downcase-word" | "capitalize-word" => "p",
         "search-backward" => "MSearch backward: ",
         "posix-search-forward" => "sPosix search: ",

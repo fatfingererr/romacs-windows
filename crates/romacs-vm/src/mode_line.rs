@@ -8,11 +8,6 @@ use crate::width_rule::WidthRule;
 use crate::*;
 use std::ops::Range;
 
-#[path = "mode_line_pieces.rs"]
-mod pieces;
-pub(super) use pieces::Piece;
-use pieces::Read;
-
 /// GNU's `mode_line_target`: the band a window paints, or the string
 /// `format-mode-line' returns, with face properties or without.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,19 +15,14 @@ pub(super) enum Target { Display, String, NoProp }
 
 /// The text properties a mode line projects besides faces (VM2-G1B): a
 /// string element's own, else an enclosing `:propertize''s. A
-/// `format-mode-line' string carries them all, and so does the status bar
-/// (`BandMarks' and its clicks read them, VM2-STATUS-BAR); a window's band
-/// none.
-const PROJECTED: [&str; 8] = ["local-map", "keymap", "help-echo", "romacs-segment", "romacs-icon", "romacs-pill", "romacs-pill-text", "romacs-pill-modified"];
+/// `format-mode-line' string carries them, and so does the status bar,
+/// whose clicks read them (VM2-STATUS-BAR); a window's band none.
+const PROJECTED: [&str; 3] = ["local-map", "keymap", "help-echo"];
 
 /// The properties a window's header or mode line projects: a string's
 /// `display', whose `(space ...)' the band shows as a stretch, as GNU's
 /// display of a mode-line string does (VM2-MODE-LINE-STRETCH).
 const BAND: [&str; 1] = ["display"];
-
-/// The `:propertize' properties that make a construct one of the status
-/// bar's segments, which owns all it expands to (`Band::segments').
-const SEGMENT: [&str; 5] = ["romacs-segment", "romacs-pill", "romacs-pill-text", "romacs-pill-modified", "romacs-priority"];
 
 /// A piece's projected properties, by name.
 /// Each value is shared (`Arc', immutable, so a band is `Send'): a `:propertize''s values reach every piece
@@ -55,13 +45,8 @@ struct Own {
     projected: Projected,
 }
 
-impl Band {
-    /// Whether this is the status bar's band, which reads segments.
-    fn marks(&self) -> bool { self.projected.contains(&"romacs-segment") }
-}
-
 /// `Send`, as a `Vm` moving to another thread needs its status bar's
-/// last band (`Vm::status_bar_line`) to be.
+/// parts (`Vm::status_bar_parts`) to be.
 const _: fn() = || { fn send<T: Send>() {} send::<Band>(); };
 
 /// One expanded mode line: text plus face-name runs over its bytes.
@@ -71,12 +56,9 @@ pub(super) struct Band {
     pub runs: Vec<(Range<usize>, String)>,
     /// A string's projected properties over its bytes.
     pub props: Vec<(Range<usize>, Projected)>,
-    /// For the status bar, each `:propertize' construct's segment
-    /// properties over all the bytes it expanded to, in expansion order.
-    pub segments: Vec<(Range<usize>, Projected)>,
     /// The properties projected: all for a string, the painted ones for
     /// the status bar, none for a window's band.
-    projected: &'static [&'static str],
+    pub(super) projected: &'static [&'static str],
     pub target: Target,
     /// GNU's `mode_line_elt_no` for a string: the count of elements entered
     /// so far, and the count each piece was stored under, its
@@ -96,14 +78,6 @@ pub(super) struct Band {
     max_cols: usize,
     /// How many columns a character takes (width_rule.rs), read once.
     pub(super) rule: WidthRule,
-    /// The columns built in all, which `cols' restarts at an aligned
-    /// zone, and whether anything was cut at `max_cols': a piece of the
-    /// status bar spliced beside others is the band's only if nothing was
-    /// (`pieces').
-    width: usize,
-    clipped: bool,
-    /// While a piece of the status bar is expanded, what it reads.
-    reads: Option<Vec<Read>>,
 }
 
 /// What `decode_mode_spec` reads from the window and its buffer, taken once
@@ -124,10 +98,6 @@ pub(super) struct SpecState {
     /// The status bar's columns, which its `%-' fills; a painted band is
     /// clipped at four times them, or at `4 * frame_cols'.
     pub clip: Option<usize>,
-    /// Whether a painted band is the status bar's: it projects the
-    /// properties its painter reads (`BandMarks') and those a click reads
-    /// (`local-map', `keymap', `help-echo').
-    pub marks: bool,
 }
 
 /// Field widths and precisions, after GNU's C `int` wrap, are clamped here:
@@ -171,7 +141,7 @@ fn pint2str(width: i64, d: i64) -> String {
 }
 
 /// GNU `pint2hrstr` (`xdisp.c:29234`): 1.7k style, right-justified.
-fn pint2hrstr(width: i64, d: i64) -> String {
+pub(super) fn pint2hrstr(width: i64, d: i64) -> String {
     const POWER: [&str; 11] = ["", "k", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"];
     let (mut quotient, mut remainder, mut tenths, mut exponent) = (d.max(0), 0i64, -1i64, 0usize);
     if quotient >= 1000 {
@@ -208,7 +178,7 @@ fn pint2hrstr(width: i64, d: i64) -> String {
 }
 
 /// GNU `percent99`.
-fn percent99(n: usize, d: usize) -> usize {
+pub(super) fn percent99(n: usize, d: usize) -> usize {
     (((d as f64 - 1.0 + 100.0 * n as f64) / d as f64) as usize).min(99)
 }
 
@@ -258,22 +228,21 @@ fn propertize_of(plist: &Form, names: &'static [&'static str]) -> Option<std::sy
     (face.is_some() || !projected.is_empty()).then(|| std::sync::Arc::new(Propertize { face, projected: std::sync::Arc::new(projected) }))
 }
 
-/// Whether a `:propertize' PLIST has the property NAME.
-fn plist_has(plist: &Form, name: &str) -> bool {
-    matches!(plist, Form::List(items) if items.chunks(2).any(|pair| matches!(&pair[0], Form::Sym(n) if n == name)))
-}
-
-/// OUTER's projected properties over OWN's: an enclosing `:propertize'
-/// wins (display_mode_element), else the string's own show.
-fn merged(outer: Option<&Propertize>, own: Option<&Own>) -> Option<Projected> {
-    let outer = outer.map(|o| &o.projected).filter(|p| !p.is_empty());
-    let own = own.map(|o| &o.projected).filter(|p| !p.is_empty());
+fn merge_projected(outer: Option<&Projected>, own: Option<&Projected>) -> Option<Projected> {
+    let outer = outer.filter(|p| !p.is_empty());
+    let own = own.filter(|p| !p.is_empty());
     match (outer, own) {
         (None, None) => None,
         (Some(p), None) | (None, Some(p)) => Some(p.clone()),
         (Some(outer), Some(own)) => Some(std::sync::Arc::new(outer.iter().cloned()
             .chain(own.iter().filter(|(name, _)| !outer.iter().any(|(o, _)| o == name)).cloned()).collect())),
     }
+}
+
+/// OUTER's projected properties over OWN's: an enclosing `:propertize'
+/// wins (display_mode_element), else the string's own show.
+fn merged(outer: Option<&Propertize>, own: Option<&Own>) -> Option<Projected> {
+    merge_projected(outer.map(|o| &o.projected), own.map(|o| &o.projected))
 }
 
 /// The `face` of a `:propertize` plist: a face symbol, or the first symbol of
@@ -293,50 +262,14 @@ fn face_of(props: &Form) -> Option<String> {
 
 impl Band {
     /// An empty band for TARGET, projecting PROJECTED, at most MAX_COLS wide.
-    fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
-        Band { text: String::new(), runs: vec![], props: vec![], segments: vec![], projected, target, elt: 0, elts: vec![],
-               element_starts: vec![], cols: 0, max_cols, rule, width: 0, clipped: false, reads: None }
-    }
-    /// Note READ while a piece is expanded.
-    fn note(&mut self, read: Read) {
-        if let Some(reads) = &mut self.reads { reads.push(read); }
-    }
-    /// The band without the bytes of DROP, disjoint ranges in order: its
-    /// text, and every range over it moved to the text left, a range
-    /// left empty gone.
-    pub(super) fn drop_ranges(&mut self, drop: &[Range<usize>]) {
-        // Bytes dropped before each range, to move a position by one search.
-        let mut before = Vec::with_capacity(drop.len());
-        let mut total = 0;
-        for range in drop { before.push(total); total += range.len(); }
-        let moved = |at: usize| {
-            let k = drop.partition_point(|r| r.start < at);
-            if k == 0 { return at; }
-            let last = &drop[k - 1];
-            at - before[k - 1] - (at.min(last.end) - last.start)
-        };
-        let mut text = String::with_capacity(self.text.len());
-        let mut next = 0;
-        for (at, ch) in self.text.char_indices() {
-            while next < drop.len() && drop[next].end <= at { next += 1; }
-            if drop.get(next).is_some_and(|r| r.contains(&at)) { continue; }
-            text.push(ch);
-        }
-        fn remap<T>(ranges: &mut Vec<(Range<usize>, T)>, moved: &dyn Fn(usize) -> usize) {
-            for (range, _) in ranges.iter_mut() { *range = moved(range.start)..moved(range.end); }
-            ranges.retain(|(range, _)| !range.is_empty());
-        }
-        remap(&mut self.runs, &moved);
-        remap(&mut self.props, &moved);
-        remap(&mut self.segments, &moved);
-        remap(&mut self.elts, &moved);
-        self.text = text;
+    pub(super) fn new(target: Target, projected: &'static [&'static str], max_cols: usize, rule: WidthRule) -> Band {
+        Band { text: String::new(), runs: vec![], props: vec![], projected, target, elt: 0, elts: vec![],
+               element_starts: vec![], cols: 0, max_cols, rule }
     }
     /// `n` columns of padding, never more than can still be shown.
     fn pad(&mut self, n: i64, face: Option<&String>) {
         let n = usize::try_from(n).unwrap_or(0);
         let room = self.max_cols.saturating_sub(self.cols);
-        if n > room { self.clipped = true; }
         self.push(&" ".repeat(n.min(room)), face, None);
     }
 
@@ -366,6 +299,13 @@ impl Band {
         self.push(s, face, merged(outer, own).as_ref());
     }
 
+    /// Append pre-rendered text S with FACE and OWN_PROPS directly into the
+    /// band without re-parsing `%`-constructs (e.g. Ediff wrapping the native bar).
+    pub(super) fn push_spliced(&mut self, s: &str, outer: Option<&Propertize>, face: Option<&String>, own_props: Option<&Projected>) {
+        let face = outer.and_then(|o| o.face.as_ref()).or(face);
+        self.push(s, face, merge_projected(outer.map(|o| &o.projected), own_props).as_ref());
+    }
+
     /// Append S, the characters from START of a string whose own
     /// properties are OWN (`ml_own_props'), each run in its own.
     fn push_own(&mut self, s: &str, own: &[(usize, Own)], start: usize, outer: Option<&Propertize>) {
@@ -390,11 +330,9 @@ impl Band {
             };
             if self.cols + w > self.max_cols {
                 self.cols = self.max_cols;
-                self.clipped = true;
                 break;
             }
             self.cols += w;
-            self.width += w;
             self.text.extend(shown.into_iter().flatten());
         }
     }
@@ -406,9 +344,8 @@ fn own_at(own: &[(usize, Own)], k: usize) -> Option<&Own> {
 }
 
 impl Vm {
-    /// SYMBOL's value as a form, None while it is void; the read noted in
-    /// BAND (`Band::note').
-    fn ml_form_symbol_value(&mut self, band: &mut Band, symbol: &Form) -> Result<Option<Form>> {
+    /// SYMBOL's value as a form, None while it is void.
+    fn ml_form_symbol_value(&mut self, symbol: &Form) -> Result<Option<Form>> {
         let (slot, own) = match symbol {
             Form::Sym(name) if is_constant(name) => return Ok(Some(Form::Sym(name.clone()))),
             Form::Sym(name) => (self.slot(name), name.starts_with("romacs-mode-line-")),
@@ -416,11 +353,10 @@ impl Vm {
             _ => return Ok(None),
         };
         let value = self.variable_value(slot)?;
-        band.note(Read::Var(slot, value.0));
         Ok((value != Value::UNBOUND).then(|| self.ml_slot_form(slot, value, own)))
     }
 
-    fn ml_symbol_value(&mut self, name: &str) -> Result<Option<Form>> {
+    pub(super) fn ml_symbol_value(&mut self, name: &str) -> Result<Option<Form>> {
         if is_constant(name) {
             return Ok(Some(Form::Sym(name.into())));
         }
@@ -457,6 +393,14 @@ impl Vm {
     /// Preserve executable object constants in collector-traced handles.
     pub(super) fn mode_line_form(&self, value: Value) -> Form {
         self.expansion_form(value, 0).unwrap_or(Form::Vector(vec![]))
+    }
+
+    /// Whether EXPR is `romacs-mode-line-format''s status-bar marker eval.
+    fn is_status_bar_marker_eval(&self, expr: &Form) -> Result<bool> {
+        let is_call = |f: &Form| matches!(f, Form::List(xs) if xs.len() == 1 && matches!(&xs[0], Form::Sym(s) if s == "romacs--status-bar-text"));
+        Ok(is_call(expr) || matches!(expr, Form::List(xs) if xs.len() == 3
+            && matches!(&xs[0], Form::Sym(s) if s == "or") && is_call(&xs[1])
+            && self.ml_string(&xs[2])?.is_some_and(|s| s.is_empty())))
     }
 
     /// A string element's text. A string with text properties reaches the
@@ -571,13 +515,22 @@ impl Vm {
         self.mode_line_expand(format, state, Target::Display)
     }
 
+    /// Expand FORMAT for the status bar's custom-format / compatibility cache,
+    /// keeping click properties (`PROJECTED`) and display clipping.
+    pub(super) fn mode_line_bar_band(&mut self, format: &Form, state: &SpecState) -> Result<Band> {
+        self.display_state.stats.bands += 1;
+        let max_cols = 4 * state.clip.unwrap_or(state.frame_cols);
+        let mut band = Band::new(Target::Display, &PROJECTED, max_cols, self.width_rule()?);
+        self.mode_line_element(&mut band, state, 0, 0, 0, format.clone(), None, false)?;
+        Ok(band)
+    }
+
     pub(super) fn mode_line_expand(&mut self, format: &Form, state: &SpecState, target: Target) -> Result<Band> {
         // The status bar's painter clips what it shows (a right side shows
         // whole), so its text is clipped where a window band's is.
         let max_cols = if target == Target::Display { 4 * state.clip.unwrap_or(state.frame_cols) } else { usize::MAX };
         let projected: &'static [&'static str] = match target {
             Target::String => &PROJECTED,
-            Target::Display if state.marks => &PROJECTED,
             Target::Display => &BAND,
             Target::NoProp => &[],
         };
@@ -671,15 +624,11 @@ impl Vm {
                     let Some(c) = rest.chars().next() else { break };
                     rest = &rest[c.len_utf8()..];
                     if c == 'M' {
-                        let value = self.ml_form_symbol_value(band, &Form::Sym("global-mode-string".into()))?.unwrap_or(Form::Sym("nil".into()));
+                        let value = self.ml_form_symbol_value(&Form::Sym("global-mode-string".into()))?.unwrap_or(Form::Sym("nil".into()));
                         n += self.mode_line_element(band, state, depth, field, prec, value, props.clone(), risky)?;
                         continue;
                     }
                     let spec = self.decode_mode_spec(state, c, field, band.target)?;
-                    if band.reads.is_some() {
-                        // `%s' and `%@' run Lisp, which no read set covers.
-                        band.note(if matches!(c, 's' | '@') { Read::Untracked } else { Read::Spec(c, field, spec.clone()) });
-                    }
                     let shown = if prec > 0 { char_prefix(&spec, prec as usize) } else { spec.as_str() };
                     let mut written = chars(shown);
                     band.push_piece(shown, props.as_deref(), at);
@@ -698,7 +647,7 @@ impl Vm {
                     if !risky && !self.ml_risky_marked(&symbol) {
                         risky = true;
                     }
-                    let Some(value) = self.ml_form_symbol_value(band, &symbol)? else { break };
+                    let Some(value) = self.ml_form_symbol_value(&symbol)? else { break };
                     if self.ml_string(&value)?.is_some() {
                         literal = true;
                     }
@@ -716,7 +665,10 @@ impl Vm {
                                 break;
                             }
                             if let Some((expression, _)) = split(cdr) {
-                                band.note(Read::Untracked);
+                                if self.is_status_bar_marker_eval(&expression)? {
+                                    n += self.splice_native_bar(band, state, precision - n, props.as_deref())?;
+                                    break;
+                                }
                                 // GNU `dsafe_eval`: an error displays as nil.
                                 self.ml_elt_restarted();
                                 self.display_state.mode_line_evals += 1;
@@ -738,28 +690,12 @@ impl Vm {
                                 break;
                             }
                             if let Some((inner, plist)) = split(cdr) {
-                                let start = band.text.len();
-                                // In the status bar a construct naming a segment
-                                // owns all it expands to (`Band::segments').
-                                let segment = (band.target == Target::Display && band.marks()
-                                               && plist_has(&plist, "romacs-segment"))
-                                    .then(|| propertize_of(&plist, &SEGMENT)).flatten().map(|p| p.projected.clone());
-                                // The bar's painter lays out the zone a `centre-align'
-                                // or `right-align' marker starts on its own and
-                                // shows it whole: it gets its own columns, however
-                                // long the zone before it ran.
-                                if segment.as_ref().is_some_and(|s| s.iter().any(|(name, v)| *name == "romacs-segment" && matches!(&**v, Form::Sym(v) if v == "right-align" || v == "centre-align"))) {
-                                    band.cols = 0;
-                                }
                                 n += self.mode_line_element(band, state, depth, field_width - n, precision - n, inner, propertize_of(&plist, band.projected), risky)?;
-                                if let Some(projected) = segment && band.text.len() > start {
-                                    band.segments.push((start..band.text.len(), projected));
-                                }
                             }
                             break;
                         }
                         Head::Symbol => {
-                            let truthy = self.ml_form_symbol_value(band, &car)?.is_some_and(|v| !is_nil(&v));
+                            let truthy = self.ml_form_symbol_value(&car)?.is_some_and(|v| !is_nil(&v));
                             let Some((then, rest)) = split(cdr) else {
                                 elt = Form::String("*invalid*".into());
                                 continue;

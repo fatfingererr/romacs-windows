@@ -1576,23 +1576,16 @@ pub struct Vm {
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's last fitted line, kept for a click to read
-    /// (`Vm::status_bar_target'); its object constants are traced handles.
+    /// The status bar's plan and its parts as last drawn (`Vm::bar_drawn'),
+    /// which a click reads (`Vm::status_bar_target').
     #[snapshot(at_rest)]
-    // A `Band`: its object constants are `Rooted` handles, and its `rule` keeps
-    // a `CharTableView` no root list reads. Inert: those Values reach only
-    // `== NIL` and `integer_value()` (width_rule.rs), so a stale one changes
-    // nothing.
+    // Its plan's forms and its parts' bands hold object constants as
+    // `Rooted` handles, and their `rule`s keep a `CharTableView` no root list
+    // reads. Inert: those Values reach only `== NIL` and `integer_value()`
+    // (width_rule.rs). Read sets and the plan's source hold value bits only
+    // to compare, under keys that every collection changes.
     // GC_CLASS(Cache)
-    status_bar_line: Option<display::BarLine>,
-    /// The pieces of the status bar's last line (`Vm::mode_line_spliced'):
-    /// the bands of its format's elements, as `status_bar_line' is one.
-    #[snapshot(at_rest)]
-    // Bands, as `status_bar_line' holds: their object constants are
-    // `Rooted` handles, and their `rule`s inert. Their read sets hold value
-    // bits only to compare, under a key that every collection changes.
-    // GC_CLASS(Cache)
-    status_bar_pieces: Option<display::BarPieces>,
+    status_bar_parts: Option<display::BarParts>,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)
@@ -2106,8 +2099,7 @@ impl Vm {
             mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
-            status_bar_line: None,
-            status_bar_pieces: None,
+            status_bar_parts: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),

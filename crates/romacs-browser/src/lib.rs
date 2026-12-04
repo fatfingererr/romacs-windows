@@ -7,6 +7,7 @@
 //! is what links libcef and drives it.
 
 pub mod abi;
+pub mod adblock;
 pub mod args;
 pub mod cdp;
 pub mod control;

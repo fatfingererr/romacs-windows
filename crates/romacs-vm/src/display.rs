@@ -5,13 +5,8 @@ use crate::{coordinates::ByteOffset, data::Object, overlay_order::SortItem, prop
 mod tests;
 #[path = "mode_line.rs"]
 mod mode_line;
-/// The status bar's last fitted band, kept for a click to read
-/// (`Vm::status_bar_line`, `status_bar_target`).
-#[derive(Clone)]
-pub(crate) struct BarLine(mode_line::Band);
-/// The pieces of the status bar's last line, and the key they were
-/// expanded under less what only `%'-specs read (`BarKey::stable').
-pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
+/// The status bar's compiled spec, caches and last click state (`status_bar_render.rs`).
+pub(crate) struct BarParts(status_bar::BarState);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -288,6 +283,23 @@ impl ShownText {
         romacs_layout_input::SliceView::with_elements(&self.text, &self.stretches, &self.images, &self.wrap_flips)
     }
     pub(crate) fn start_byte(&self) -> usize { self.start_byte }
+    /// The display byte where buffer byte `buffer` begins in this `ShownText`.
+    pub(crate) fn display_byte(&self, buffer: usize) -> usize {
+        let len = self.text.utf8.len();
+        let Some(segs) = self.segments.as_deref() else {
+            return buffer.saturating_sub(self.base).min(len);
+        };
+        for s in segs {
+            if s.string {
+                if s.buffer >= buffer { return s.display; }
+            } else if buffer < s.buffer {
+                return s.display;
+            } else if buffer < s.buffer + s.len {
+                return s.display + (buffer - s.buffer);
+            }
+        }
+        len
+    }
     pub(crate) fn line_numbers(&self) -> Option<&romacs_layout_input::LineNumbers> { self.line_numbers.as_ref() }
     pub(crate) fn published_faces(&self, vm: &Vm) -> Vec<Face> { self.faces.published(vm.face_table(&self.table)) }
     pub(crate) fn has_segments(&self) -> bool { self.segments.is_some() }
@@ -373,13 +385,14 @@ pub(super) struct DisplayState {
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
-    /// The status bar's row height for its faces, for a face revision.
-    pub(super) bar_fit: Option<(u64, Vec<Face>, u32)>,
+    /// The status bar's row height for `(face_revision, table_id, used_mask)`.
+    pub(super) bar_fit: Option<(u64, u64, u64, u32)>,
     /// The status bar's last line as fitted (`Vm::status_bar_target'):
     /// its characters, and its window's id.
     bar_line: Option<(usize, u64)>,
     /// The bar's last expansion and what it depended on (`Vm::bar_key').
     pub(super) bar_cache: Option<(status_bar::BarKey, StatusBarSnapshot)>,
+    pub(super) bar_expanded: Option<status_bar::BarKey>,
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
     /// GNU's `update_mode_lines'; the bar's segment cache is dropped.
     pub(crate) mode_line_epoch: u64,
@@ -401,6 +414,7 @@ pub(super) struct DisplayState {
     pub(super) width: u32,
     pub(super) height: u32,
     building_band: bool,
+    pub(super) formatting_band: u32,
     // CELL(Plain)
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
@@ -435,10 +449,6 @@ impl DisplayState {
 
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
-
-/// A row a row question answers (`Vm::rows_between`): the buffer byte it
-/// starts at, its height, and the first byte it shows.
-pub(crate) type SpanRow = (usize, f32, usize);
 
 impl DisplayState {
     /// A face changed: what faces realize may differ.
@@ -538,6 +548,7 @@ impl DisplayState {
     pub(crate) fn forget_status_bar(&mut self) {
         self.bar_line = None;
         self.bar_cache = None;
+        self.bar_expanded = None;
     }
     /// Forget a deleted window's last publication. Ids are monotonic and never
     /// reused, so without this the map grows for the life of the VM.
@@ -628,6 +639,7 @@ impl DisplayState {
             bar_fit: None,
             bar_line: None,
             bar_cache: None,
+            bar_expanded: None,
             mode_line_epoch: 0,
             frame_revision: 0,
             invalidations: 0,
@@ -637,6 +649,7 @@ impl DisplayState {
             width: 0,
             height: 0,
             building_band: false,
+            formatting_band: 0,
             diagnostics: Default::default(),
             mode_line_evals: 0,
             string_writes: 0,
@@ -657,7 +670,7 @@ fn plain_bytes(chunk: &[u8]) -> bool {
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
-const DISPLAY_VARIABLES: [&str; 40] = [
+const DISPLAY_VARIABLES: [&str; 39] = [
     "mode-line-format", "header-line-format", "truncate-lines", "word-wrap", "tab-width",
     // HOST(delayed-variable): the window record's display variables, read through variable_value,
     // which checks the fence
@@ -666,7 +679,7 @@ const DISPLAY_VARIABLES: [&str; 40] = [
     "cursor-type", "show-trailing-whitespace", "buffer-display-table", "fontification-functions",
     "display-line-numbers", "display-line-numbers-width", "display-line-numbers-current-absolute",
     "fringe-indicator-alist", "indicate-empty-lines", "indicate-buffer-boundaries", "auto-hscroll-mode",
-    "hscroll-margin", "maximum-scroll-margin",
+    "hscroll-margin",
     // Where underlines go (`buffer_underline_rules').
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
     // What the iterator shows a character as (`Look`) and what text reads its
@@ -890,6 +903,8 @@ struct Shown {
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
     /// pair is held, so a fresh view's pair is never taken for it.
     picture: Option<PanePicture>,
+    /// The last `window-start` reported to `window-scroll-functions` (or painted).
+    reported_start: i64,
     /// The pair and the picture the last snapshot was built with: named
     /// once a submitted frame carries this window (`Vm::display_acceptance').
     built: Option<PanePicture>,
@@ -2129,7 +2144,7 @@ impl Vm {
         let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), reported_start: key.start, key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2330,65 +2345,15 @@ impl Vm {
         let crop = (row.y + row.height - body).max(0.0);
         list(self, [(row.height + row.y.min(0.0) - crop) as i64, at as i64, row.y as i64, crop as i64])
     }
-    /// GNU's window_scroll_margin in pixels for WINDOW, whose text area is
-    /// BODY pixels tall: `scroll-margin' lines of the frame's, at most a
-    /// `maximum-scroll-margin' fraction of the window's lines and less
-    /// than half of them.
-    pub(crate) fn scroll_margin_px(&mut self, window: Value, body: f32) -> Result<f32> {
+    /// Effective `scroll-margin` in rows for WINDOW, whose text area is BODY
+    /// pixels tall: capped at a quarter of the window (and less than half).
+    pub(crate) fn scroll_margin_rows(&mut self, window: Value, body: u32) -> Result<i64> {
         let buffer = self.window(window)?.buffer;
-        let margin = self.buffer_variable(buffer, "scroll-margin")?.integer_value().unwrap_or(0);
-        if margin <= 0 { return Ok(0.0); }
-        let line = self.window_state.line.max(1);
-        let lines = (body.max(0.0) as u32 / line) as i64;
-        let ratio = self.buffer_variable(buffer, "maximum-scroll-margin")?;
-        let ratio = match self.object(ratio) { Ok(Object::Float(f)) => f.clamp(0.0, 0.5), _ => 0.25 };
-        let most = ((lines - 1) / 2).min((lines as f64 * ratio) as i64);
-        Ok((margin.clamp(0, most.max(0)) * i64::from(line)) as f32)
-    }
-    /// The buffer bytes point may take in WINDOW without leaving its scroll
-    /// margins, at the rows painting lays out from its start (try_window's
-    /// and try_cursor_movement's check): from the first row below the top
-    /// margin, unless the window starts at BEGV (GNU has no exception for
-    /// a window that shows ZV), through the
-    /// last row whose top is above the bottom margin, which a partly shown
-    /// last row moves up. None without a margin or a layout.
-    pub(crate) fn margin_bounds(&mut self, window: Value) -> Result<Option<(usize, usize)>> {
-        // Most windows have none: say so before laying anything out.
-        let buffer = self.window(window)?.buffer;
-        if self.buffer_variable(buffer, "scroll-margin")?.integer_value().is_none_or(|m| m <= 0) { return Ok(None); }
-        let Some((end, shown)) = self.lay_out_window(window)? else { return Ok(None) };
-        let margin = self.scroll_margin_px(window, end.body_height)?;
-        if margin == 0.0 { return Ok(None); }
-        let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-        let begv = b.accessible().start.0;
-        let at_bob = shown.buffer_byte(shown.start_byte) <= begv;
-        let body = end.body_height;
-        let partial = end.rows.iter().find(|r| r.y < body && r.y + r.height > body).map_or(0.0, |r| body - r.y);
-        let byte = |row: Option<&romacs_layout_input::Row>| row.map_or(usize::MAX, |r| shown.buffer_byte(r.start));
-        let top = if at_bob { 0 } else { byte(end.rows.iter().find(|r| r.y >= margin)) };
-        let bottom = byte(end.rows.iter().find(|r| r.y > body - partial - margin - 1.0));
-        Ok(Some((top, bottom)))
-    }
-    /// The rows WINDOW's buffer shows from byte FROM through the end of byte
-    /// TO's line via `Query::RowsBetween`: each row's buffer byte, height, and
-    /// first shown byte. None with no layout host.
-    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize, y_limit: Option<f32>) -> Result<Option<Vec<SpanRow>>> {
-        if !self.has_layout_host() { return Ok(None); }
-        let buffer = self.window(window)?.buffer;
-        let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
-        let zv = b.accessible().end.0;
-        let to = if to < zv { b.newline_after(to, zv).map_or(zv, |nl| nl + 1) } else { zv };
-        let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), ..Default::default() };
-        if self.is_plain_for_query(window, buffer)? {
-            let q = romacs_layout_input::Query::RowsBetween { from, to, y_limit };
-            let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_plain(window, buffer, opts, q)? else { return Ok(None) };
-            return Ok(Some(span.rows.into_iter().map(|r| (r.start, r.height, r.start)).collect()));
-        }
-        let shown = self.window_text_kept(window, 0, Some(from..to), true, None)?;
-        let q = romacs_layout_input::Query::RowsBetween { from: 0, to: shown.text.utf8.len(), y_limit };
-        let Some(romacs_layout_input::Reply::RowsBetween(span)) = self.query_shown(window, buffer, &shown, opts, q)? else { return Ok(None) };
-        let b = self.shown_text(buffer)?;
-        Ok(Some(span.rows.into_iter().map(|r| (crate::motion::shown_row_start(&shown, b, from, r.start), r.height, shown.buffer_byte(r.start))).collect()))
+        let margin = self.buffer_known(buffer, crate::known::Known::ScrollMargin)?.integer_value().unwrap_or(0);
+        if margin <= 0 { return Ok(0); }
+        let lines = i64::from(body / self.window_state.line.max(1));
+        let most = ((lines - 1) / 2).min(lines / 4).max(0);
+        Ok(margin.min(most))
     }
     /// Where point shows on its line in WINDOW via `Query::XOf`.
     /// None without a layout host.
@@ -2848,7 +2813,7 @@ impl Vm {
             return Ok(None);
         };
         let key = self.shown_key(window, width, height)?;
-        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) || !self.read_as_published(id) {
+        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key || s.reported_start != key.start) || !self.read_as_published(id) {
             return Ok(None);
         }
         let point = self.window_point_value(window)?.as_integer()?;
@@ -2997,8 +2962,8 @@ impl Vm {
     /// once the command ends: isearch's lazy highlighting, after `sit-for',
     /// highlights the window the match scrolled into view. Only once a host
     /// lays the frame out; nothing is painted.
-    pub(crate) fn redisplay_point_visibility_now(&mut self) -> Result<()> {
-        if !self.redisplays() { return Ok(()); }
+    pub(crate) fn redisplay_point_visibility_now(&mut self) -> Result<Vec<Value>> {
+        if !self.redisplays() { return Ok(Vec::new()); }
         let root = self.slot("#:vm2-redisplay-window");
         let saved = self.slot("#:vm2-redisplay-saved-buffer");
         self.set_var(saved, self.buffer_cell());
@@ -3010,12 +2975,11 @@ impl Vm {
         self.set_var(root, Value::UNBOUND);
         outcome
     }
-    fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<()> {
+    fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<Vec<Value>> {
+        let mut scrolled = Vec::new();
         for v in self.leaf_windows()? {
-            // Lisp one window's visibility runs may delete a later one.
-            if !matches!(self.object_if(v), Some(Object::Window(w)) if w.live()) { continue; }
             let w = self.window(v)?;
-            if w.mini || w.height == 0 { continue; }
+            if !w.live() || w.mini || w.height == 0 { continue; }
             let [_, below] = self.window_dividers(v)?;
             let height = self.window(v)?.height.saturating_sub(below);
             // As redisplay_window_inner: less the mode and header lines.
@@ -3024,9 +2988,35 @@ impl Vm {
             let bands = self.window_state.line * (u32::from(format.is_some()) + u32::from(header != Value::NIL));
             self.set_var(root, v);
             self.set_buffer_cell(self.window(v)?.buffer);
-            self.keep_point_visible(v, height.saturating_sub(bands))?;
+            let moved = self.keep_point_visible(self.var(root), height.saturating_sub(bands))?;
+            if self.window_scroll_changed(self.var(root), moved)? {
+                scrolled.push(self.var(root));
+            }
         }
-        Ok(())
+        Ok(scrolled)
+    }
+    /// Check and record a distinct `window-start` change for WINDOW in
+    /// `DisplayState::shown`; returns whether `window-scroll-functions` should fire.
+    fn window_scroll_changed(&mut self, window: Value, moved: bool) -> Result<bool> {
+        let Ok(w) = self.window(window) else { return Ok(false) };
+        if !w.live() { return Ok(false); }
+        let (id, buffer, start_marker) = (w.id, w.buffer, w.start);
+        let cur = self.marker_position_value(start_marker)?.integer_value().unwrap_or(1);
+        let changed = match self.display_state.shown.get_mut(&id) {
+            Some(shown) if shown.reported_start != cur => { shown.reported_start = cur; true }
+            Some(_) => false,
+            None => moved,
+        };
+        if !changed { return Ok(false); }
+        let rha = self.slot("run-hook-with-args");
+        Ok(self.buffer_known(buffer, crate::known::Known::WindowScrollFunctions)? != Value::NIL
+            && !matches!(self.slots[rha].function, Value::UNBOUND | Value::NIL))
+    }
+    /// Run `window-scroll-functions` for the window rooted at ROOT (host/paint path).
+    fn run_window_scroll_functions_for(&mut self, root: usize) {
+        let window = self.var(root);
+        // REENTRY(call_prepared_source_propagating, clean): window is rooted in ROOT; callers re-read it from ROOT after
+        let _ = self.call_prepared_source_propagating("(lambda (w) (romacs--redisplay-scroll-functions w))", &[window]);
     }
     /// GNU `redisplay_window` order for one window: make its buffer current,
     /// keep point visible, then `display_mode_line` (`src/xdisp.c:28200`)
@@ -3037,9 +3027,7 @@ impl Vm {
         let saved = self.slot("#:vm2-band-saved-current-buffer");
         self.set_var(saved, self.buffer_cell());
         self.set_buffer_cell(self.var(buffer_slot));
-        self.display_state.building_band = true;
         let outcome = self.redisplay_window_inner(root, buffer_slot, height, layout);
-        self.display_state.building_band = false;
         if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
             self.set_buffer_cell(self.var(saved));
         }
@@ -3072,15 +3060,27 @@ impl Vm {
             let plan = self.fontify_plan(root, buffer_slot)?;
             let ahead = match plan { Some(Plain::No) => self.fontify_ahead(root, buffer_slot)?, _ => Ahead::Not };
             if matches!(ahead, Ahead::Gone) { return Ok(Bands::default()); }
-            self.keep_point_visible(self.var(root), text_height)?;
+            let moved = self.keep_point_visible(self.var(root), text_height)?;
+            if self.window_scroll_changed(self.var(root), moved)? {
+                self.run_window_scroll_functions_for(root);
+                if !self.window(self.var(root)).is_ok_and(window::Window::live) { return Ok(Bands::default()); }
+                let buf = self.window(self.var(root))?.buffer;
+                self.set_var(buffer_slot, buf);
+                self.set_buffer_cell(buf);
+            }
             if !self.redisplay_window_fontify(root, buffer_slot, text_height, plan, ahead)? {
                 return Ok(Bands::default());
             }
         }
         if format.is_none() && header.is_none() { return Ok(Bands::default()); }
-        let state = self.mode_line_state(root, buffer_slot, text_height)?;
-        let [header_line, mode_line] = self.expand_bands(root, buffer_slot, &state, [header.as_ref(), format.as_ref()])?;
-        Ok(Bands { header_line, mode_line })
+        self.display_state.building_band = true;
+        let outcome = (|| {
+            let state = self.mode_line_state(root, buffer_slot, text_height)?;
+            let [header_line, mode_line] = self.expand_bands(root, buffer_slot, &state, [header.as_ref(), format.as_ref()])?;
+            Ok(Bands { header_line, mode_line })
+        })();
+        self.display_state.building_band = false;
+        outcome
     }
     /// The mode-line FORMS (header line, mode line) of the window in ROOT
     /// showing the buffer in BUFFER_SLOT, the current one, expanded over
@@ -3117,10 +3117,12 @@ impl Vm {
         self.set_var(saved, real_selected);
         self.frame_mut(self.frame_value_peek())?.selected = self.var(root);
         // display_mode_lines builds the header line before the mode line.
+        self.display_state.formatting_band += 1;
         let outcome = (|| Ok([
             forms[0].map(|form| self.mode_line_band(form, state)).transpose()?,
             forms[1].map(|form| self.mode_line_band(form, state)).transpose()?,
         ]))();
+        self.display_state.formatting_band -= 1;
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
@@ -3608,6 +3610,7 @@ impl Vm {
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
             self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
+        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
@@ -3617,6 +3620,7 @@ impl Vm {
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
+        self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then
         // the old current buffer.
         let old = self.var(saved_window);
@@ -3774,11 +3778,13 @@ impl Vm {
     }
     /// The window and buffer facts `decode_mode_spec` reads, after scrolling.
     fn mode_line_state(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<mode_line::SpecState> {
-        let buffer = self.var(buffer_slot);
+        let (window, buffer) = (self.var(root), self.var(buffer_slot));
+        self.mode_line_state_values(window, buffer, text_height)
+    }
+    fn mode_line_state_values(&mut self, window: Value, buffer: Value, text_height: u32) -> Result<mode_line::SpecState> {
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let window = self.var(root);
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
@@ -3823,7 +3829,6 @@ impl Vm {
             frame_cols,
             command_loop_level,
             clip: None,
-            marks: false,
         })
     }
     /// GNU's `CURRENT_MODE_LINE_ACTIVE_FACE_ID`: the selected window

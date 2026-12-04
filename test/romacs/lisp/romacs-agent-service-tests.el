@@ -1593,11 +1593,10 @@ a state root of its own, and a service of its own on `socket'."
           ;; Kept in the store: a service started again names the same one.
           (clrhash romacs-agent-service--commands)
           (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first)))
-          ;; Found by the writer as it is admitted, the reader seeing none:
-          ;; a repeat all the same.
+          ;; Found on disk after restart (in-memory table cleared): a repeat all the same.
           (clrhash romacs-agent-service--commands)
-          (cl-letf (((symbol-function 'romacs-agent-store-command) #'ignore))
-            (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first))))
+          (setq romacs-agent-service--commands-root nil)
+          (should (equal (gethash "id" (car (funcall ask "agents/start" params))) (gethash "id" first)))
           (should (= (length launched) 1))
           (should (plist-get (car launched) :tracked))
           (should (equal (romacs-agent-title (romacs-agent-loaded (gethash "id" first))) "far start")))
@@ -1760,3 +1759,172 @@ a state root of its own, and a service of its own on `socket'."
       (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex")) '("codex" nil nil)))
       (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex" "model" "c"))
                      '("codex" "c" nil))))))
+
+(ert-deftest romacs-agent-service-commands-survive-restart-without-sqlite ()
+  ;; Service command idempotency persists in `service-commands.json' with zero
+  ;; SQLite, survives restarts, prunes expired/excess entries, and refuses on
+  ;; write failure.
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--command-most 2)
+         (calls 0))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
+              ((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be opened")))
+              ((symbol-function 'sqlite-select) (lambda (&rest _) (error "SQLite must not be queried"))))
+      (unwind-protect
+          (let* ((run (lambda (key digests effect)
+                        (let ((reply nil))
+                          (romacs-agent-service--command-admit key digests effect (lambda (r) (setq reply r)))
+                          reply)))
+                 (r1 (funcall run "u c1" '("d1") (lambda () (cl-incf calls) (romacs-agent-rpc-object "state" "written")))))
+            (should (equal (gethash "state" r1) "written"))
+            (should (= calls 1))
+            (should (file-exists-p (romacs-agent-service--commands-file)))
+            ;; Simulate service restart: clear in-memory table; repeat returns kept outcome.
+            (clrhash romacs-agent-service--commands)
+            (let ((kept (romacs-agent-service--kept "u c1")))
+              (should kept)
+              (should (equal (car kept) "d1"))
+              (should (equal (gethash "state" (romacs-agent-service--kept-result (cddr kept))) "written")))
+            ;; Even if fast lookup misses, admit discovers the disk entry and does not re-run.
+            (clrhash romacs-agent-service--commands)
+            (let ((r2 (funcall run "u c1" '("d1") (lambda () (cl-incf calls) (romacs-agent-rpc-object "state" "dup")))))
+              (should (equal (gethash "state" r2) "written"))
+              (should (= calls 1)))
+            ;; Different digest on same cid -> cid-conflict.
+            (clrhash romacs-agent-service--commands)
+            (let ((conflict (funcall run "u c1" '("d-other") (lambda () (cl-incf calls) nil))))
+              (should (equal (nth 2 conflict) "cid-conflict"))
+              (should (= calls 1)))
+            ;; Cap at `romacs-agent-service--command-most' keeps only the newest 2 on disk.
+            (let ((now (float-time)))
+              (romacs-agent-service--command-put "u old" "do" "{\"state\":\"ok\"}" (+ now 10))
+              (romacs-agent-service--command-put "u mid" "dm" "{\"state\":\"ok\"}" (+ now 20))
+              (romacs-agent-service--command-put "u new" "dn" "{\"state\":\"ok\"}" (+ now 30))
+              (let ((disk (romacs-agent--read-json (romacs-agent-service--commands-file))))
+                (should (= (hash-table-count disk) 2))
+                (should-not (gethash "u c1" disk))
+                (should-not (gethash "u old" disk))
+                (should (gethash "u mid" disk))
+                (should (gethash "u new" disk))))
+            ;; Write failure on admit refuses before running effect.
+            (cl-letf (((symbol-function 'romacs-agent--write-json) (lambda (&rest _) (error "disk full"))))
+              (let ((failed (funcall run "u c-fail" '("df") (lambda () (cl-incf calls) nil))))
+                (should (eq (car failed) 'error))
+                (should (= (nth 1 failed) -32603))
+                (should (= calls 1)))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-commands-migrate-legacy-sqlite-once ()
+  ;; S5B-03: when `service-commands.json' is missing and legacy SQLite
+  ;; `commands' exists, unexpired rows move once into `service-commands.json'
+  ;; while leaving SQLite untouched.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-mig-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-json (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-root nil)
+         (romacs-agent-service--commands-empty nil)
+         (romacs-agent-store--db nil))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
+      (unwind-protect
+          (let* ((db-file (romacs-agent-store--file))
+                 (now (float-time))
+                 (old (- now (* 48 60 60)))
+                 (db (sqlite-open db-file)))
+            (unwind-protect
+                (progn
+                  (sqlite-execute db "create table commands (key text primary key, digest text not null, outcome text not null, at real not null)")
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)" (list "u live" "d1" "{\"state\":\"applied\"}" now))
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)" (list "u stale" "d0" "{\"state\":\"old\"}" old)))
+              (sqlite-close db))
+            (should-not (file-exists-p (romacs-agent-service--commands-file)))
+            ;; First load moves unexpired row and persists `service-commands.json'.
+            (let ((kept (romacs-agent-service--kept "u live")))
+              (should kept)
+              (should (equal (car kept) "d1"))
+              (should (equal (gethash "state" (romacs-agent-service--kept-result (cddr kept))) "applied"))
+              (should-not (romacs-agent-service--kept "u stale"))
+              (should (file-exists-p (romacs-agent-service--commands-file))))
+            ;; Reloading never touches SQLite again.
+            (clrhash romacs-agent-service--commands)
+            (setq romacs-agent-service--commands-root nil)
+            (cl-letf (((symbol-function 'sqlite-open) (lambda (&rest _) (error "SQLite must not be re-opened"))))
+              (should (equal (car (romacs-agent-service--kept "u live")) "d1")))
+            ;; Legacy SQLite `commands' table was left untouched.
+            (let ((db (sqlite-open db-file t)))
+              (unwind-protect
+                  (should (= (caar (sqlite-select db "select count(*) from commands")) 2))
+                (sqlite-close db))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-unreadable-legacy-commands-refuse-and-retry ()
+  ;; S5B-03: if legacy `sessions.sqlite' cannot be read, commands stay unloaded,
+  ;; admission refuses without running the effect, and migration retries once readable.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)
+                    (fboundp 'set-file-modes) (not (eql (user-uid) 0))))
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-cmds-unr-" t)))
+         (romacs-agent-service--commands (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-json (make-hash-table :test #'equal))
+         (romacs-agent-service--commands-root nil)
+         (romacs-agent-service--commands-empty nil)
+         (romacs-agent-store--db nil)
+         (rpc (romacs-agent-rpc-make nil (romacs-agent-service--peer-make
+                                          :instance "r" :identity (romacs-agent-rpc-object "login" "u"))))
+         (params (romacs-agent-rpc-object "cid" "c1" "cwd" "/x"))
+         (key (concat (romacs-agent-service--peer-key (romacs-agent-rpc-data rpc)) " c1"))
+         (digest (car (romacs-agent-service--command-digests "agents/start" params)))
+         (runs 0))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
+      (unwind-protect
+          (let* ((db-file (romacs-agent-store--file))
+                 (db (sqlite-open db-file))
+                 (call (lambda ()
+                         (let* ((reply (romacs-agent-service--command
+                                        rpc "agents/start" params
+                                        (lambda () (cl-incf runs) (romacs-agent-rpc-object "state" "new"))))
+                                (out nil))
+                           (if (functionp reply) (progn (funcall reply (lambda (v) (setq out v))) out) reply)))))
+            (unwind-protect
+                (progn
+                  (sqlite-execute db "create table commands (key text primary key, digest text not null, outcome text not null, at real not null)")
+                  (sqlite-execute db "insert into commands values (?, ?, ?, ?)"
+                                  (list key digest "{\"state\":\"running\",\"id\":\"old-host\"}" (float-time))))
+              (sqlite-close db))
+            (set-file-modes db-file #o000)
+            (unwind-protect
+                (let ((refused (funcall call)))
+                  (should (eq (car refused) 'error))
+                  (should (= (nth 1 refused) -32603))
+                  (should (= runs 0))
+                  (should-not romacs-agent-service--commands-root)
+                  (should-not (file-exists-p (romacs-agent-service--commands-file))))
+              (set-file-modes db-file #o600))
+            ;; Once readable again, legacy migration retries and replays the old outcome.
+            (let ((replayed (funcall call)))
+              (should (equal (gethash "id" replayed) "old-host"))
+              (should (= runs 0))
+              (should (file-exists-p (romacs-agent-service--commands-file)))))
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-stop-keeps-owner-lock-until-exit ()
+  ;; S5B-08: once acquired, `STATE-ROOT/owner.lock' stays held across
+  ;; `romacs-agent-service-stop' until process exit.
+  (let* ((root (file-name-as-directory (make-temp-file "rsv-stop-lock-" t)))
+         (socket (expand-file-name "service/s.sock" root))
+         (romacs-agent-service--listeners nil)
+         (romacs-agent-service--commands-root nil))
+    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
+              ((symbol-function 'romacs-agent--runtime-root) (lambda () root)))
+      (unwind-protect
+          (progn
+            (romacs-agent-service-start socket)
+            (should (romacs--agent-owner-lock root 'held))
+            (romacs-agent-service-stop)
+            (should (romacs--agent-owner-lock root 'held)))
+        (romacs-agent-service-stop)
+        (romacs-agent-store--release-owner)
+        (delete-directory root t)))))

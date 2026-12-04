@@ -2,7 +2,7 @@
 use crate::{data::Object, *};
 #[path = "redisplay.rs"]
 mod redisplay;
-pub(crate) use redisplay::{line_start, newlines, shown_bytes, Recentred};
+pub(crate) use redisplay::{line_start, newlines, shown_bytes};
 #[path = "window_config.rs"]
 mod config;
 #[path = "window_change.rs"]
@@ -2327,7 +2327,7 @@ impl<'a> Windows<'a> {
     /// the column of the bar right of a window that is not rightmost
     /// (window_body_width, window.c:1095; window_box_width keeps it); or
     /// its height less its mode and header lines and bottom divider.
-    fn text_area_pixels(&mut self, w: Value, width: bool, border: bool) -> std::result::Result<i64, Fault> {
+    pub(crate) fn text_area_pixels(&mut self, w: Value, width: bool, border: bool) -> std::result::Result<i64, Fault> {
         let column = i64::from(self.vm.window_state.column);
         Ok(if width {
             let (right, margins, pixels) = {
@@ -2931,18 +2931,6 @@ impl<'a> Windows<'a> {
     }
     pub(crate) fn selected_window(&mut self) -> Out {
         self.vm.selected_window_value().map_err(Fault::Error)
-    }
-    /// The buffer live WINDOW shows.
-    pub(crate) fn buffer(&mut self, window: Value) -> Out {
-        let window = self.live(window)?;
-        Ok(self.get(window)?.buffer)
-    }
-    /// `set-window-start' of live WINDOW to POSITION, forced.
-    pub(crate) fn set_start(&mut self, window: Value, position: i64) -> std::result::Result<(), Fault> {
-        let window = self.live(window)?;
-        let position = Value::integer(position).map_err(Fault::Error)?;
-        self.vm.set_window_start(window, position, false).map_err(Fault::Error)?;
-        Ok(())
     }
     /// `window-parameter' of WINDOW, a window, for KEY: nil when unset.
     pub(crate) fn parameter(&mut self, window: Value, key: Value) -> Out {
