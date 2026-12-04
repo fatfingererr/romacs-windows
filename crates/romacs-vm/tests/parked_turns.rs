@@ -251,3 +251,92 @@ fn a_waiting_command_s_buffer_is_busy_and_its_c_g_quits_it() {
     assert_eq!(text(&mut vm, "t-ran"), "nil");
     assert!(signal.busy_owners().is_empty(), "its buffer is free again");
 }
+
+/// A host whose command turn waits in buffer A, holding A's claim.
+fn waiting_in_a(wait: &str) -> (Vm, Keys, std::sync::Arc<romacs_vm::QuitSignal>) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let mut vm = bootstrap(true, false, 0);
+    let signal = std::sync::Arc::new(romacs_vm::QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
+    vm.set_host_parking(true);
+    let keys = Keys::default();
+    vm.set_host_input(Some(Box::new(keys.clone())));
+    text(&mut vm, &format!("(progn (defun t-wait () (interactive) {wait} (insert \"!\"))
+                     (defun t-other () (interactive) (setq t-other (buffer-name)))
+                     (global-set-key [f12] 't-wait) (global-set-key [f11] 't-other)
+                     (setq t-other nil command-error-function #'ignore)
+                     (switch-to-buffer (get-buffer-create \"t-A\"))
+                     (insert \"xyz\") (goto-char (point-min)))"));
+    keys.press(CommandEvent::Named("f12".into()));
+    assert!(matches!(vm.run_command_turn(TurnId(1)).unwrap(), CommandStep::Waiting(Wait::Poll { .. })),
+        "the command's wait parked it");
+    (vm, keys, signal)
+}
+
+/// Run the next key as turn ID: the claim it waits for, if it parked on one.
+fn key_turn(vm: &mut Vm, keys: &Keys, id: u64, key: romacs_vm::CommandEvent) -> Option<romacs_core::BufferId> {
+    keys.press(key);
+    match vm.run_command_turn(TurnId(id)).unwrap() {
+        romacs_vm::CommandStep::Waiting(Wait::Buffer(buffer)) => Some(buffer),
+        romacs_vm::CommandStep::Waiting(wait) => panic!("turn {id} waits on {wait:?}"),
+        romacs_vm::CommandStep::Ended(_) => None,
+    }
+}
+
+/// Letters typed in a waiting command's buffer wait for its claim, queued
+/// in the order typed, and land after the command, in that order; a
+/// collection between a claim's park and its retry keeps the retried call.
+/// A command there that moves point waits too, one that writes nothing of
+/// the buffer runs at once.
+#[test]
+fn keys_in_a_waiting_command_s_buffer_wait_for_its_claim_in_order() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, signal) = waiting_in_a("(sleep-for 0.2)");
+    let a = key_turn(&mut vm, &keys, 2, CommandEvent::Character(i64::from(b'a'))).expect("the letter waits for A");
+    assert_eq!(key_turn(&mut vm, &keys, 3, CommandEvent::Character(i64::from(b'b'))), Some(a));
+    assert_eq!(key_turn(&mut vm, &keys, 4, CommandEvent::Character(6)), Some(a), "C-f moves A's point: it waits");
+    assert_eq!(key_turn(&mut vm, &keys, 5, CommandEvent::Named("f11".into())), None, "a command writing nothing runs");
+    assert_eq!(text(&mut vm, "(list t-other (buffer-string) (point))"), "(\"t-A\" \"xyz\" 1)", "nothing landed yet");
+    assert_eq!(signal.busy_owners().len(), 1, "A is busy while its turns wait");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    for next in [2, 3, 4] {
+        assert_eq!(vm.take_handed_turns(), vec![(TurnId(next), a)], "the claim goes to the next key in order");
+        text(&mut vm, "(garbage-collect)");
+        assert!(matches!(vm.resume_command_turn(TurnId(next), Woke::Claimed(a)).unwrap(), CommandStep::Ended(_)));
+    }
+    assert!(vm.take_handed_turns().is_empty());
+    assert_eq!(text(&mut vm, "(list (buffer-string) (point))"), "(\"!abxyz\" 5)");
+    assert!(signal.busy_owners().is_empty(), "A is free again");
+    assert_eq!(text(&mut vm, "(romacs-turn-claim-throughs)"), "nil", "every write waited");
+}
+
+/// C-g in the buffer quits the command holding it, not the keys queued
+/// behind it, which then run (GNU's `cmd_error' keeps type-ahead); a
+/// queued key quit leaves the queue.
+#[test]
+fn a_quit_ends_the_holder_and_a_quit_queued_key_leaves_the_queue() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _signal) = waiting_in_a("(sleep-for 30)");
+    let a = key_turn(&mut vm, &keys, 2, CommandEvent::Character(i64::from(b'a'))).unwrap();
+    assert_eq!(key_turn(&mut vm, &keys, 3, CommandEvent::Character(i64::from(b'b'))), Some(a));
+    let CommandStep::Ended(outcome) = vm.resume_command_turn(TurnId(2), Woke::Quit).unwrap() else { panic!("a quit ends it") };
+    assert_eq!(outcome.signal.map(|signal| signal.condition).as_deref(), Some("quit"));
+    assert_eq!(key_turn(&mut vm, &keys, 4, CommandEvent::Character(romacs_vm::QUIT_CHAR)), None);
+    assert_eq!(vm.take_turn_quits(), vec![TurnId(1)], "C-g goes to the command holding A");
+    let CommandStep::Ended(outcome) = vm.resume_command_turn(TurnId(1), Woke::Quit).unwrap() else { panic!("a quit ends it") };
+    assert_eq!(outcome.signal.map(|signal| signal.condition).as_deref(), Some("quit"));
+    assert_eq!(vm.take_handed_turns(), vec![(TurnId(3), a)], "the quit key left the queue");
+    assert!(matches!(vm.resume_command_turn(TurnId(3), Woke::Claimed(a)).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(buffer-string)"), "\"bxyz\"");
+}
+
+/// A write into a held buffer from outside any host turn cannot wait: it
+/// goes through, counted by its site.
+#[test]
+fn a_write_outside_the_turns_goes_through_and_is_counted() {
+    let (mut vm, _keys, _signal) = waiting_in_a("(sleep-for 30)");
+    text(&mut vm, "(with-current-buffer \"t-A\" (insert \"n\") (goto-char (point-max)))");
+    assert_eq!(text(&mut vm, "(romacs-turn-claim-throughs)"), "((point . 1) (text . 1))");
+    assert_eq!(text(&mut vm, "(with-current-buffer \"t-A\" (buffer-string))"), "\"nxyz\"");
+}

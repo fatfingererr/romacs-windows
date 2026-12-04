@@ -31,6 +31,7 @@ impl Vm {
     pub fn run_turn(&mut self, id: TurnId, source: &str) -> Result<Step> {
         self.between_turns(id)?;
         let outer = self.mutator.quit.busy_state();
+        self.claims_run(id);
         let outcome = self.run_parkable(source);
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Step::Waiting(wait)),
@@ -55,6 +56,7 @@ impl Vm {
         self.between_turns(id)?;
         let outer = self.mutator.quit.busy_state();
         // As `host_command`'s run, its engine outermost so that it may park.
+        self.claims_run(id);
         let outcome = self.run_parkable("(romacs--run-host-command)");
         let ran = host_outcome(self, (), outcome);
         self.settle_command(id, outer, ran)
@@ -98,7 +100,7 @@ impl Vm {
     /// Whether a waiting turn is due a wake the host has not taken: its
     /// loop must not block on input then.
     pub fn turn_wakes_pending(&self) -> bool {
-        !self.owner_turns.quits.is_empty()
+        !self.owner_turns.quits.is_empty() || self.claims_handed_pending()
     }
 
     /// Resume turn ID, parked at its wait, with what woke it: a C-g quits it
@@ -119,10 +121,14 @@ impl Vm {
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
         self.between_turns(id)?;
-        if let Woke::Claimed(_) = woke {
-            return Err("a turn parks on a poll only, until buffers are claimed".into());
+        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_buffer();
+        match (&woke, buffer) {
+            (Woke::Claimed(claimed), Some(buffer)) if *claimed == buffer => {}
+            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that buffer".into()),
+            (Woke::Polled(_), Some(_)) => return Err("the turn waits on a claim, not a poll".into()),
+            _ => {}
         }
-        let mut turn = self.owner_turns.waiting.remove(&id).ok_or("no turn waits with that id")?;
+        let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
         self.mutator.quit.set_waiting_owner(id.0, 0);
         let outer = self.mutator.quit.busy_state();
         let busy = turn.busy.take();
@@ -138,8 +144,9 @@ impl Vm {
                 self.set_var(self.known_captured(Known::QuitFlag), Value::TRUE);
                 vec![0; parked.wait.fds.len()]
             }
-            Woke::Claimed(_) => unreachable!("refused above"),
+            Woke::Claimed(_) => Vec::new(),
         };
+        self.claims_run(id);
         // REENTRY(resume_parked, clean): the parked engine's Values are its turn's registers and suspended record
         let outcome = self.parkable(|vm| threaded::resume_parked(vm, parked, Ok(events)));
         Ok((outer, outcome))
@@ -176,7 +183,10 @@ impl Vm {
             "only a parked engine stays suspended");
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
-        let Some(parked) = &self.mutator_rest.parked_engine else { return Ok(None) };
+        let Some(parked) = &self.mutator_rest.parked_engine else {
+            self.claims_end(id);
+            return Ok(None);
+        };
         let record = parked.wait.clone();
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
@@ -192,9 +202,13 @@ impl Vm {
         if let Some(owner) = turn.owner().and_then(|owner| self.assign_busy_buffer_id(owner)) {
             self.mutator.quit.set_waiting_owner(id.0, owner);
         }
+        self.claims_park(id, turn.owner());
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
-        Ok(Some(Wait::Poll { fds: record.fds, deadline: record.deadline }))
+        Ok(Some(match record.buffer {
+            Some(buffer) => Wait::Buffer(buffer),
+            None => Wait::Poll { fds: record.fds, deadline: record.deadline },
+        }))
     }
 }
 

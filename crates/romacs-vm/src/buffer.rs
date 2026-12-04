@@ -647,11 +647,20 @@ impl Vm {
 
     /// Publish an identity on the first parked turn in BUFFER.
     pub(super) fn assign_busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
-        if let Some(id) = self.busy_buffer_id(buffer) { return Some(id); }
+        self.buffer_id_at(buffer.index(0).ok()?.checked_sub(1)?)
+    }
+
+    /// The buffer at INDEX's published identity, assigned on first use:
+    /// stable across moving collections.
+    pub(super) fn buffer_id_at(&mut self, index: usize) -> Option<u64> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let state = self.buffer_state_mut(buffer).ok()?;
-        state.display_id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let state = match self.objects.get_entry_mut(index)? {
+            Object::Buffer(b) => &mut b.state,
+            Object::ByteBuffer(b) => &mut b.state,
+            _ => return None,
+        };
+        if state.display_id == 0 { state.display_id = NEXT.fetch_add(1, Ordering::Relaxed); }
         Some(state.display_id)
     }
 

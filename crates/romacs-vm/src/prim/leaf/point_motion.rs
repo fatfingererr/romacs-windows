@@ -10,13 +10,14 @@ impl Leaf<'_> {
     /// `end-of-buffer' with point left there.
     pub fn move_point_chars(&mut self, count: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-        let read = text.read();
-        let point = read.pt().map_err(Fault::Error)?;
-        let (low, high) = read.bounds().map_err(Fault::Error)?;
-        let target = point.saturating_add(count);
-        let to = read.byte_of_char(CharOffset((target.clamp(low, high) - 1) as usize)).map_err(Fault::Error)?;
-        text.set_point(to);
+        let (to, target, low, high) = {
+            let read = self.vm.text_at(index).map_err(Fault::Error)?;
+            let point = read.pt().map_err(Fault::Error)?;
+            let (low, high) = read.bounds().map_err(Fault::Error)?;
+            let target = point.saturating_add(count);
+            (read.byte_of_char(CharOffset((target.clamp(low, high) - 1) as usize)).map_err(Fault::Error)?, target, low, high)
+        };
+        self.vm.put_point(index, to)?;
         match edge(target, low, high) {
             Some(condition) => Err(Fault::Signal(self.intern(condition), Value::NIL)),
             None => Ok(()),
@@ -32,10 +33,7 @@ impl Leaf<'_> {
             let range = text.accessible();
             crate::prim::line_motion(&text, range.start.0..range.end.0, text.point().0, count)
         };
-        self.vm
-            .text_at_mut(index)
-            .map_err(Fault::Error)?
-            .set_point(ByteOffset(to));
+        self.vm.put_point(index, ByteOffset(to))?;
         Ok(short)
     }
 }

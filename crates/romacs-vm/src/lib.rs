@@ -42,6 +42,7 @@ mod command;
 mod command_loop;
 mod owner_turn;
 mod park;
+mod turn_claims;
 mod interpreted_closure;
 use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
@@ -1495,6 +1496,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     owner_turns: owner_turn::Turns,
+    /// The host turns' buffer write claims (`turn_claims.rs`).
+    #[snapshot(at_rest)]
+    // Turn and buffer serials: no Value.
+    // GC_CLASS(Free)
+    turn_claims: turn_claims::TurnClaims,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
@@ -1977,6 +1983,7 @@ impl Vm {
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
+            turn_claims: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),

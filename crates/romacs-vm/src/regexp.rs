@@ -1442,7 +1442,8 @@ impl Vm {
                 return Ok(Value::NIL);
             }
         }
-        self.text_at_mut(index)?.set_point(ByteOffset(point));
+        // A legacy primitive, entered with no park: its claim goes through.
+        self.put_point(index, ByteOffset(point)).map_err(|_| Fault::Internal("point".into()))?;
         match value {
             Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
             None => Ok(Value::NIL),

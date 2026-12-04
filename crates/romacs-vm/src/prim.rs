@@ -80,6 +80,10 @@ pub(crate) enum Fault {
     /// `propagated_escape': the engine resumes it rather than signalling
     /// again, so handlers run once.
     Escape,
+    /// Another turn holds this buffer (`turn_claims.rs`): the running turn,
+    /// queued for it, parks at its primitive's entry and calls it again
+    /// once the claim is its own (`Vm::call_generated`).
+    Claim(u64),
 }
 pub(crate) type Out = std::result::Result<Value, Fault>;
 
@@ -2838,6 +2842,7 @@ impl Vm {
             heap = self.mutator.stack[start..start + argc].to_vec();
             &heap
         };
+        self.turn_claims.enter();
         let step = crate::gap_probe::within(self, move || d.name, |vm| no_collection(vm, |vm| {
             let mut cx = Leaf::new(vm);
             match d.body {
@@ -2846,7 +2851,16 @@ impl Vm {
                 Body::Reader(_) => unreachable!("a reading primitive is lent from its engine (`read_body`)"),
             }
         }));
-        step.map_err(|fault| self.step_fault(fault))
+        self.turn_claims.parks = false;
+        self.entry_step(step, target, args)
+    }
+    /// A primitive TARGET's outcome at its entry with ARGS: a refused claim
+    /// parks to call it again (`turn_claims::park_for_claim`).
+    fn entry_step(&mut self, step: std::result::Result<Step, Fault>, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
+        match step {
+            Err(Fault::Claim(buffer)) => Ok(crate::turn_claims::park_for_claim(buffer, target, args)),
+            step => step.map_err(|fault| self.step_fault(fault)),
+        }
     }
     /// The arity error D, the generated primitive TARGET, raises for ARGC
     /// arguments, if it does.
@@ -2871,7 +2885,10 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn leaf_value(&mut self, f: LeafBody, args: &[Value], fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), args)) {
+        self.turn_claims.enter();
+        let value = no_collection(self, |vm| f(&mut Leaf::new(vm), args));
+        self.turn_claims.parks = false;
+        match value {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
@@ -2879,9 +2896,9 @@ impl Vm {
             }
         }
     }
-    /// A leaf's fault, as `call_generated' reports one.
-    pub(crate) fn leaf_step(&mut self, fault: Fault) -> std::result::Result<Step, Option<(Value, Value)>> {
-        Err(self.step_fault(fault))
+    /// A leaf TARGET's fault with ARGS, as `call_generated' reports one.
+    pub(crate) fn leaf_step(&mut self, fault: Fault, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
+        self.entry_step(Err(fault), target, args)
     }
     /// Run a T2 continuation with the callback's value and the saved registers.
     pub(crate) fn resume_generated(
@@ -2910,6 +2927,12 @@ impl Vm {
                     self.condition("error", &[text])
                 }
             },
+            // Raised only where it parks (`claim_write`'s `parks`).
+            Fault::Claim(_) => {
+                debug_assert!(false, "a refused claim reached no primitive's entry");
+                let text = self.make_lisp_string(b"Buffer is busy".to_vec(), false);
+                self.condition("error", &[text])
+            }
             Fault::Wrong(pred, v) => {
                 let p = self.intern(pred);
                 self.condition("wrong-type-argument", &[p, v])

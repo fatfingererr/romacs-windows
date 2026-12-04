@@ -38,6 +38,23 @@ impl Claims {
         })
     }
 
+    /// Claim BUFFER for TURN only when it is free or already TURN's: a
+    /// refusal queues nothing, for a write that goes on regardless or a
+    /// claim a turn need not wait for.
+    pub fn grant(&mut self, buffer: BufferId, turn: TurnId) -> bool {
+        let claim = self.held.entry(buffer).or_insert_with(|| Claim {
+            holder: turn,
+            queued: VecDeque::new(),
+        });
+        claim.holder == turn
+    }
+
+    /// Whether no buffer is claimed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
     /// The turn writing BUFFER, if any.
     #[must_use]
     pub fn holder(&self, buffer: BufferId) -> Option<TurnId> {
@@ -85,6 +102,17 @@ mod tests {
         assert_eq!(claims.release(TurnId(3)), [(A, TurnId(2))]);
         assert_eq!(claims.release(TurnId(2)), []);
         assert_eq!((claims.holder(A), claims.holder(B)), (None, None));
+    }
+
+    #[test]
+    fn a_grant_takes_a_free_buffer_and_queues_nothing() {
+        let mut claims = Claims::default();
+        assert!(claims.is_empty());
+        assert!(claims.grant(A, TurnId(1)));
+        assert!(claims.grant(A, TurnId(1)));
+        assert!(!claims.grant(A, TurnId(2)));
+        assert_eq!(claims.release(TurnId(1)), [], "the refused grant queued no turn");
+        assert!(claims.is_empty());
     }
 
     #[test]

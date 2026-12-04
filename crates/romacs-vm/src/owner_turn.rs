@@ -512,10 +512,15 @@ impl Vm {
     }
 
     /// C-g in BUFFER, a waiting command turn's (LAST its key): the host
-    /// resumes that turn with `Woke::Quit` (`Vm::take_turn_quits`).
+    /// resumes with `Woke::Quit` (`Vm::take_turn_quits`) the turn writing
+    /// it, else the first waiting for it. The keys queued behind it run
+    /// after, as GNU's `cmd_error' leaves type-ahead alone (keyboard.c).
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
         if last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
-        let Some(id) = self.waiting_turn_of(buffer) else { return false };
+        let holder = buffer.index(0).ok().and_then(|index| index.checked_sub(1))
+            .and_then(|index| self.claim_holder(index))
+            .filter(|holder| self.owner_turns.waiting.contains_key(holder));
+        let Some(id) = holder.or_else(|| self.waiting_turn_of(buffer)) else { return false };
         if !self.owner_turns.quits.contains(&id) { self.owner_turns.quits.push(id); }
         true
     }
@@ -558,9 +563,9 @@ impl Vm {
     }
 
     pub(crate) fn selected_owner_accepts_command(&mut self, command: Value) -> bool {
-        if self.owner_turns.none_parked() { return true; }
-        let busy = self.selected_window_buffer_peek()
-            .is_some_and(|buffer| self.parked_buffer(buffer).is_some() || self.waiting_turn_of(buffer).is_some());
+        // A waiting turn's buffer takes commands, which wait on its claim.
+        if self.owner_turns.parked.is_empty() { return true; }
+        let busy = self.selected_window_buffer_peek().is_some_and(|buffer| self.parked_buffer(buffer).is_some());
         !busy || self.busy_owner_command_allowed(command)
     }
 
@@ -680,6 +685,11 @@ impl ParkedTurn {
     /// The buffer its command runs for, if a command's.
     pub(super) fn owner(&self) -> Option<Value> {
         self.owner
+    }
+
+    /// The buffer whose claim it waits for, if it parked on one.
+    pub(super) fn wait_buffer(&self) -> Option<romacs_core::BufferId> {
+        self.wait.as_ref().and_then(|wait| wait.buffer)
     }
 
     fn buffer_owner(&self) -> Value {

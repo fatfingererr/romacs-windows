@@ -1,0 +1,187 @@
+//! Buffer write claims of the turns a host parks (`romacs_core::Claims`,
+//! `Vm::set_host_parking`): a turn's first write of a buffer's text or
+//! point claims it until the turn ends, so a turn parked at a wait keeps
+//! its buffers as it left them. Another turn's write there parks it on the
+//! buffer, queued in the order the turns asked, before anything of the
+//! write has run; the host resumes it when the claim is handed on, and the
+//! write's primitive runs again. A write that cannot park (no host turn, a
+//! nested engine, a continuation) goes through, counted by its site.
+use std::collections::BTreeMap;
+
+use romacs_core::claims::Claims;
+use romacs_core::{BufferId, TurnId};
+
+use crate::data::Object;
+use crate::prim::{Fault, Leaf, Next, Step};
+use crate::{Value, Vm};
+
+#[derive(Default)]
+pub(crate) struct TurnClaims {
+    claims: Claims,
+    /// The host turn running now, whose writes claim.
+    running: Option<TurnId>,
+    /// The running turn's last claimed buffer: the gate's one compare.
+    granted: Option<BufferId>,
+    /// Whether a refused claim may park the running turn: inside a
+    /// primitive's body entered from a call, until its first claimed write
+    /// (`Vm::call_generated`), whose retry would repeat that write.
+    pub(crate) parks: bool,
+    /// Turns handed a buffer by a release, for the host to resume.
+    handed: Vec<(TurnId, BufferId)>,
+    /// Writes into a buffer another turn holds that went through, by site.
+    through: BTreeMap<&'static str, u64>,
+    /// Whether the primitive running now has counted its write through:
+    /// one count a call, however many gates its write passes.
+    counted: bool,
+}
+
+impl TurnClaims {
+    /// A primitive's body begins, at a call: it may park until it writes.
+    pub(crate) fn enter(&mut self) {
+        self.parks = true;
+        self.counted = false;
+    }
+
+    fn count(&mut self, site: &'static str) {
+        if !std::mem::replace(&mut self.counted, true) {
+            *self.through.entry(site).or_default() += 1;
+        }
+    }
+}
+
+impl Vm {
+    /// Gate a write of the buffer at INDEX, by SITE: claimed for the running
+    /// turn, or parked on its holder (`Fault::Claim`, at a primitive's entry
+    /// only), or let through and counted.
+    pub(crate) fn claim_write(&mut self, index: usize, site: &'static str) -> Result<(), Fault> {
+        let Some(turn) = self.turn_claims.running else {
+            if !self.turn_claims.claims.is_empty() { self.count_through(index, site); }
+            return Ok(());
+        };
+        let Some(buffer) = self.claim_id(index) else { return Ok(()) };
+        if self.turn_claims.granted == Some(buffer) { return Ok(()); }
+        let claims = &mut self.turn_claims;
+        if claims.claims.grant(buffer, turn) {
+            claims.granted = Some(buffer);
+            claims.parks = false;
+            return Ok(());
+        }
+        if claims.parks && self.may_park() {
+            let _ = self.turn_claims.claims.claim(buffer, turn);
+            return Err(Fault::Claim(buffer.0));
+        }
+        self.turn_claims.count(site);
+        Ok(())
+    }
+
+    /// A write of the buffer at INDEX on a path that cannot park or count
+    /// (an in-place or quiet case): claimed and true, or false when another
+    /// turn holds it, for the general path, which parks or counts.
+    pub(crate) fn claim_free(&mut self, index: usize) -> bool {
+        if self.turn_claims.claims.is_empty() && self.turn_claims.running.is_none() { return true; }
+        let Some(buffer) = self.claim_id(index) else { return true };
+        let Some(turn) = self.turn_claims.running else { return self.turn_claims.claims.holder(buffer).is_none() };
+        if self.turn_claims.granted == Some(buffer) { return true; }
+        let granted = self.turn_claims.claims.grant(buffer, turn);
+        if granted { self.turn_claims.granted = Some(buffer); }
+        granted
+    }
+
+    /// A write of point in the buffer at INDEX: claimed as `claim_write`'s
+    /// when it MOVED point, and nothing when it leaves it where it was.
+    pub(crate) fn claim_point(&mut self, index: usize, moved: bool) -> Result<(), Fault> {
+        if moved { self.claim_write(index, "point") } else { Ok(()) }
+    }
+
+    /// Put point of the buffer at INDEX at AT, which the caller has checked:
+    /// claimed for the running turn when it moves.
+    pub(crate) fn put_point(&mut self, index: usize, at: crate::coordinates::ByteOffset) -> Result<(), Fault> {
+        let moved = self.text_at(index).map_err(Fault::Error)?.point() != at;
+        self.claim_point(index, moved)?;
+        self.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
+        Ok(())
+    }
+
+    fn count_through(&mut self, index: usize, site: &'static str) {
+        let Some(buffer) = self.claim_id(index) else { return };
+        if self.turn_claims.claims.holder(buffer).is_some_and(|holder| Some(holder) != self.turn_claims.running) {
+            self.turn_claims.count(site);
+        }
+    }
+
+    /// The claim key of the buffer at INDEX: its base's, for an indirect
+    /// buffer, which shares the base's text.
+    fn claim_id(&mut self, index: usize) -> Option<BufferId> {
+        let index = match self.objects.get(index)? {
+            Object::Buffer(b) if b.base != Value::NIL => b.base.index(0).ok()?.checked_sub(1)?,
+            Object::Buffer(_) | Object::ByteBuffer(_) => index,
+            _ => return None,
+        };
+        self.buffer_id_at(index).map(BufferId)
+    }
+
+    /// Turn ID runs: its writes claim.
+    pub(crate) fn claims_run(&mut self, id: TurnId) {
+        self.turn_claims.running = Some(id);
+        self.turn_claims.granted = None;
+    }
+
+    /// Turn ID parked: it keeps its claims, and claims OWNER, the buffer it
+    /// runs for, when free (the type-ahead in that buffer waits for it).
+    pub(crate) fn claims_park(&mut self, id: TurnId, owner: Option<Value>) {
+        if let Some(index) = owner.and_then(|owner| owner.index(0).ok()?.checked_sub(1))
+            && let Some(buffer) = self.claim_id(index) {
+            self.turn_claims.claims.grant(buffer, id);
+        }
+        self.turn_claims.running = None;
+        self.turn_claims.granted = None;
+    }
+
+    /// Turn ID ended: its buffers go to the turns queued for them.
+    pub(crate) fn claims_end(&mut self, id: TurnId) {
+        let handed = self.turn_claims.claims.release(id);
+        self.turn_claims.handed.extend(handed.into_iter().map(|(buffer, turn)| (turn, buffer)));
+        self.turn_claims.running = None;
+        self.turn_claims.granted = None;
+    }
+
+    /// The turn writing the buffer at INDEX, if any.
+    pub(crate) fn claim_holder(&mut self, index: usize) -> Option<TurnId> {
+        let buffer = self.claim_id(index)?;
+        self.turn_claims.claims.holder(buffer)
+    }
+
+    /// The waiting turns handed a buffer since the last look, each with it:
+    /// the host resumes each with `Woke::Claimed`, in this order.
+    pub fn take_handed_turns(&mut self) -> Vec<(TurnId, BufferId)> {
+        std::mem::take(&mut self.turn_claims.handed)
+    }
+
+    pub(crate) fn claims_handed_pending(&self) -> bool {
+        !self.turn_claims.handed.is_empty()
+    }
+
+    /// Writes into a buffer another turn held that went through, by site.
+    pub(crate) fn claim_throughs(&self) -> Vec<(&'static str, u64)> {
+        self.turn_claims.through.iter().map(|(&site, &n)| (site, n)).collect()
+    }
+}
+
+/// A primitive's refused claim of BUFFER (`Fault::Claim`) as its step: park
+/// on the buffer, then call TARGET with ARGS again.
+pub(crate) fn park_for_claim(buffer: u64, target: Value, args: &[Value]) -> Step {
+    let mut saved = Vec::with_capacity(args.len() + 1);
+    saved.push(target);
+    saved.extend_from_slice(args);
+    Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(BufferId(buffer))), then: claimed, saved }
+}
+
+/// The claim is the turn's, or a C-g quits it: the primitive runs again.
+fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    if cx.vm_mut().poll_quit().is_err() { return Err(Fault::Escape); }
+    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: retried, saved: Vec::new() })
+}
+
+fn retried(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(value))
+}

@@ -86,6 +86,9 @@ pub(crate) struct WaitRecord {
     /// The wait of `accept-process-output''s loop, whose Lisp runs the
     /// timers, filters and sentinels around it.
     pub(crate) pumps: bool,
+    /// A claim's wait: until the buffer is handed to the turn
+    /// (`turn_claims.rs`), with no descriptors.
+    pub(crate) buffer: Option<romacs_core::BufferId>,
 }
 
 /// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
@@ -105,12 +108,16 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, pumps: false }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, pumps: false, buffer: None }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false, buffer: None }
+    }
+    /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
+    pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, pumps: false, buffer: Some(buffer) }
     }
     /// The time left until its deadline (None, for ever).
     pub(super) fn left(&self) -> Option<Duration> {
@@ -274,6 +281,9 @@ impl QuitSignal {
         if let Ok(waiting) = self.waiting_owners.lock() {
             owners.extend(waiting.values().copied());
         }
+        // Several turns wait in one buffer: a key's and the command it waits for.
+        owners.sort_unstable();
+        owners.dedup();
         owners
     }
 

@@ -1821,8 +1821,8 @@ fn evaluate(
                 return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
             }
             // Parked commands whose waits ended, or a C-g in their buffers quit.
-            let quits = vm.take_turn_quits();
-            for (id, woke) in turn_waits.take_ready(Instant::now(), &quits) {
+            let (quits, handed) = (vm.take_turn_quits(), vm.take_handed_turns());
+            for (id, woke) in turn_waits.take_ready(Instant::now(), &quits, &handed) {
                 let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
                 let (outcome, closed) = lent.run(&host, |live| live.resume_command_turn(&mut vm, id, woke, &mut turn_waits));
                 leave_evaluator_busy(&mut vm, sender);
@@ -2103,7 +2103,8 @@ fn evaluate(
                 // (`input-pending-p', an idle collection giving way to a
                 // key) is queued here now: read it rather than wait.
                 if !queue(&host).is_empty() { continue; }
-                // A C-g typed in a waiting command's buffer resumes it at the top.
+                // A C-g typed in a waiting command's buffer, or a claim handed
+                // to one, resumes it at the top.
                 if vm.turn_wakes_pending() { continue; }
                 // read_char's wait_reading_process_output also selects on
                 // the processes: one ready wakes the loop to read it.

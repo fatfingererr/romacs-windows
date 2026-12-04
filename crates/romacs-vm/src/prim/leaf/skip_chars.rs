@@ -209,9 +209,8 @@ impl Leaf<'_> {
             if ended { break; }
             self.native_poll()?;
         }
-        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-        let point = text.read().byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
-        text.set_point(point);
+        let point = self.vm.text_at(index).map_err(Fault::Error)?.byte_of_char(CharOffset(at)).map_err(Fault::Error)?;
+        self.vm.put_point(index, point)?;
         Value::integer(at as i64 - start as i64).map_err(Fault::Error)
     }
 }

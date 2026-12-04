@@ -5625,7 +5625,9 @@ unsafe fn leaf_failed_step(
     unsafe {
         enter_native::<false>(e, r, pc, target, start, argc);
         let fault = e.leaf_fault.take().expect("a failed leaf's fault");
-        let step = e.vm.leaf_step(fault);
+        // The leaf read its arguments in place, where they still are.
+        let args = std::slice::from_raw_parts(r.add(start), argc).to_vec();
+        let step = e.vm.leaf_step(fault, target, &args);
         take_step(e, r, pc, target, step)
     }
 }
