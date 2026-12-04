@@ -206,13 +206,24 @@ impl Leaf<'_> {
             encode_internal_plain(source.bytes, self.coding_eol_mode(system), &mut bytes, pass);
             return Ok(if pass.stopped { Conversion::Stopped } else { Conversion::plain(system.name, bytes, false) });
         }
+        let bom = self.vector_get(system.attrs, num(24))?;
+        let category = self.vector_get(system.attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+        let wants_detect = !encode && (kind == self.intern("undecided")
+            || (self.pair(bom).is_some() && matches!(category, CATEGORY_UTF_8_AUTO | CATEGORY_UTF_16_AUTO)));
+        if wants_detect && !source.is_multibyte()
+            && let Some(found) = self.coding_detected_system(system.spec, system.attrs, source.bytes)?
+        {
+            return Ok(Conversion::Detected(found));
+        }
+        if !encode && !source.is_multibyte() && (kind == self.intern("raw-text") || kind == self.intern("undecided")) {
+            self.coding_plain_required(system.attrs)?;
+            return self.decode_raw_fast(system, source.bytes, pass);
+        }
         let tokens = if encode && utf8 && !source.is_multibyte() {
             coding_encode_unibyte(source.bytes)
         } else { coding_source_tokens(source, pass) };
         if pass.stopped { return Ok(Conversion::Stopped); }
-        let bom = self.vector_get(system.attrs, num(24))?;
-        let category = self.vector_get(system.attrs, num(14))?.integer_value().unwrap_or(0) as usize;
-        if !encode && (kind == self.intern("undecided") || (self.pair(bom).is_some() && matches!(category, CATEGORY_UTF_8_AUTO | CATEGORY_UTF_16_AUTO)))
+        if wants_detect && source.is_multibyte()
             && let Some(found) = self.coding_detected_system(system.spec, system.attrs, &coding_detection_bytes(&tokens))? {
             return Ok(Conversion::Detected(found));
         }
@@ -220,6 +231,20 @@ impl Leaf<'_> {
         self.coding_plain_required(system.attrs)?;
         if encode { self.coding_encode_tokens(system, codec, bom, tokens, pass) }
         else { self.coding_decode_tokens(system, codec, bom, tokens, pass) }
+    }
+
+    fn decode_raw_fast(&mut self, system: StringCoding, source: &[u8], pass: &mut Pass) -> ConversionResult {
+        let detected = if !system.inhibit_eol && self.kind(system.eol) == Kind::Vector {
+            coding_eol_bytes(source)
+        } else {
+            None
+        };
+        let mode = detected.map_or_else(|| self.coding_eol_mode(system), usize::from);
+        let precise = if let Some(m) = detected { self.vector_get(system.eol, num(i64::from(m)))? } else { system.name };
+        let for_unibyte = self.vector_get(system.attrs, num(12))? != Value::NIL;
+        let bytes = decode_raw_bytes(source, mode, for_unibyte, pass);
+        if pass.stopped { return Ok(Conversion::Stopped); }
+        Ok(Conversion::plain(precise, bytes, !for_unibyte))
     }
 
     fn coding_encode_tokens(&mut self, system: StringCoding, codec: Codec, bom: Value, tokens: Vec<CodingToken>, pass: &mut Pass) -> ConversionResult {
@@ -533,6 +558,90 @@ fn coding_eol(tokens: &[CodingToken]) -> Option<usize> {
     if crlf { Some(1) } else if cr { Some(2) } else { None }
 }
 
+/// Same line-end detection as [`coding_eol`], directly over raw unibyte input.
+fn coding_eol_bytes(bytes: &[u8]) -> Option<u8> {
+    let (mut cr, mut crlf) = (false, false);
+    for (at, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if at == 0 || bytes[at - 1] != b'\r' { return Some(0); }
+            crlf = true;
+        } else if b == b'\r' {
+            cr = true;
+        }
+    }
+    if crlf { Some(1) } else if cr { Some(2) } else { None }
+}
+
+/// Decode unibyte raw-text/no-conversion input directly into internal bytes
+/// (or unibyte bytes when `for_unibyte`), avoiding the `CodingToken` pipeline.
+fn decode_raw_bytes(bytes: &[u8], mode: usize, for_unibyte: bool, pass: &mut Pass) -> Vec<u8> {
+    if for_unibyte {
+        return decode_raw_unibyte(bytes, mode, pass);
+    }
+    let extra = bytes.iter().filter(|&&b| b >= 0x80).count();
+    let mut out = Vec::with_capacity(bytes.len() + extra);
+    if mode == 0 {
+        for chunk in bytes.chunks(CHUNK) {
+            for &b in chunk {
+                if b < 0x80 {
+                    out.push(b);
+                } else {
+                    out.push(0xC0 | ((b >> 6) & 1));
+                    out.push(0x80 | (b & 0x3F));
+                }
+            }
+            if !pass.check() { break; }
+        }
+        return out;
+    }
+    let (mut at, mut next) = (0, CHUNK);
+    while at < bytes.len() {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { break; }
+        }
+        let b = bytes[at];
+        if b == b'\r' {
+            if mode == 2 { out.push(b'\n'); at += 1; continue; }
+            if mode == 1 && bytes.get(at + 1) == Some(&b'\n') { out.push(b'\n'); at += 2; continue; }
+        }
+        if b < 0x80 {
+            out.push(b);
+        } else {
+            out.push(0xC0 | ((b >> 6) & 1));
+            out.push(0x80 | (b & 0x3F));
+        }
+        at += 1;
+    }
+    out
+}
+
+fn decode_raw_unibyte(bytes: &[u8], mode: usize, pass: &mut Pass) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    if mode == 0 {
+        for chunk in bytes.chunks(CHUNK) {
+            out.extend_from_slice(chunk);
+            if !pass.check() { break; }
+        }
+        return out;
+    }
+    let (mut at, mut next) = (0, CHUNK);
+    while at < bytes.len() {
+        if at >= next {
+            next = at + CHUNK;
+            if !pass.check() { break; }
+        }
+        let b = bytes[at];
+        if b == b'\r' {
+            if mode == 2 { out.push(b'\n'); at += 1; continue; }
+            if mode == 1 && bytes.get(at + 1) == Some(&b'\n') { out.push(b'\n'); at += 2; continue; }
+        }
+        out.push(b);
+        at += 1;
+    }
+    out
+}
+
 /// consume_chars's line ends: LF becomes CRLF (MODE 1) or CR (MODE 2).
 /// Items a conversion's pass takes between two looks at the quit probe.
 const CHUNK: usize = 1 << 14;
@@ -794,6 +903,84 @@ fn external_utf8_byte8_forms_preserve_internal_canonical_validation() {
         assert_eq!(coding_external_utf8(&bytes), Some(code));
         assert_eq!(crate::lstring::decode_char(&bytes), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn coding_eol_bytes_matches_coding_eol() {
+    let cases: &[&[u8]] = &[
+        b"",
+        b"plain ascii",
+        b"\n",
+        b"a\nb\n",
+        b"a\r\nb\r\n",
+        b"a\rb\r",
+        b"a\r\nb\n",
+        b"a\rb\r\n",
+        b"\r",
+        b"\x80\xff\r\n\x00",
+    ];
+    for &bytes in cases {
+        let tokens: Vec<CodingToken> = bytes.iter().map(|&b| CodingToken::Byte(b)).collect();
+        assert_eq!(coding_eol_bytes(bytes).map(usize::from), coding_eol(&tokens), "mismatch on {bytes:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn decode_raw_bytes_matches_token_pipeline() {
+    let mut sample: Vec<u8> = (0u8..=255).collect();
+    sample.extend_from_slice(b"\r\n\r\r\n\n\x80\r\n\xff\r");
+    // Place a CRLF split right across a CHUNK boundary.
+    let mut long = vec![b'a'; CHUNK - 1];
+    long.extend_from_slice(b"\r\n\x80\xff\r\n");
+    for input in [&sample[..], &long[..]] {
+        let src = crate::lstring::StrView { bytes: input, chars: input.len(), multibyte: false };
+        for mode in [0usize, 1, 2] {
+            for for_unibyte in [false, true] {
+                let mut p_fast = Pass::new(crate::quit::NativeStop::never());
+                let fast = decode_raw_bytes(input, mode, for_unibyte, &mut p_fast);
+                let mut p_tok = Pass::new(crate::quit::NativeStop::never());
+                let tokens = coding_source_tokens(src, &mut p_tok);
+                let tokens = coding_decode_eol(tokens, mode, &mut p_tok);
+                let expected = coding_decoded_bytes(&tokens, for_unibyte, &mut p_tok);
+                assert_eq!(fast, expected, "mode={mode} for_unibyte={for_unibyte} len={}", input.len());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn decode_coding_string_unibyte_raw_and_undecided() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source_raw(
+        "(progn
+           (define-coding-system-internal 'raw-text ?t 'raw-text nil t nil nil nil nil 0 nil nil nil)
+           (define-coding-system-internal 'no-conversion ?= 'raw-text nil t nil nil nil nil 0 t nil 'unix))",
+    )
+    .unwrap();
+    let sample = b"%PDF-1.5\n\x00\x80\xfe\xff\r\n";
+    let unibyte = vm.allocate_object(crate::data::string_object(
+        crate::data::LispString::from_bytes(sample.to_vec(), false),
+    ));
+    let slot = vm.slot("sample-bytes");
+    vm.set_var(slot, unibyte);
+    let check = "(list
+      (let ((s (decode-coding-string sample-bytes 'no-conversion)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used))
+      (let ((s (decode-coding-string sample-bytes 'raw-text)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used))
+      (let ((s (decode-coding-string sample-bytes 'raw-text-dos)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used))
+      (let ((s (decode-coding-string sample-bytes 'undecided)))
+        (list (multibyte-string-p s) (length s) (aref s 10) (aref s 12) last-coding-system-used)))";
+    let out = vm.eval_source_raw(check).unwrap();
+    assert_eq!(
+        vm.display(out).unwrap(),
+        "((nil 15 128 255 no-conversion) (t 15 4194176 4194303 raw-text-unix) (t 14 4194176 4194303 raw-text-dos) (nil 15 128 255 no-conversion))"
+    );
 }
 
 fn coding_flush_utf8(tokens: &[CodingToken], chars: &mut Vec<i32>) {
