@@ -429,7 +429,9 @@ impl Push {
     }
 }
 
-/// The frame socket's records.
+/// The frame socket's records. A page's popup widget (an open `<select>`
+/// list, a picker) paints the same way as its view, at its place in the
+/// view, and says when it closed.
 pub mod frame {
     use romacs_record::{Error, Reader, Writer};
 
@@ -439,6 +441,12 @@ pub mod frame {
     /// Display runtime: the paint SEQ was copied out; the helper may return
     /// CEF's buffer.
     pub const ACK: u16 = 2;
+    /// Helper: one accelerated paint of a page's popup widget (an open
+    /// `<select>` list, a date picker), a [`PopupPaint`], acked as a paint.
+    /// Its plane descriptors ride beside it.
+    pub const POPUP_PAINT: u16 = 3;
+    /// Helper: a page's popup widget closed, [`hide`]; nothing answers it.
+    pub const POPUP_HIDE: u16 = 4;
 
     /// One plane of a DMA-BUF, as `cef_accelerated_paint_info_t` gives it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -488,6 +496,63 @@ pub mod frame {
             Ok(Self { page, seq, width, height, format, modifier, planes })
         }
     }
+
+    /// A paint of a page's popup widget, whose top-left corner is at X, Y
+    /// device pixels in the page's view; it may reach past the view.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct PopupPaint {
+        pub x: i32,
+        pub y: i32,
+        pub paint: Paint,
+    }
+
+    impl PopupPaint {
+        #[must_use]
+        pub fn encode(&self) -> Vec<u8> {
+            let mut bytes = Writer::default().u32(self.x.cast_unsigned()).u32(self.y.cast_unsigned()).finish();
+            bytes.extend(self.paint.encode());
+            bytes
+        }
+
+        /// # Errors
+        /// As [`Paint::decode`], or the payload is shorter than the origin.
+        pub fn decode(payload: &[u8]) -> Result<Self, Error> {
+            let mut r = Reader(payload);
+            let (x, y) = (r.u32()?.cast_signed(), r.u32()?.cast_signed());
+            Ok(Self { x, y, paint: Paint::decode(r.0)? })
+        }
+    }
+
+    /// Which part of a popup lands in its view: the rectangle SIZE at
+    /// SOURCE in the popup goes to TARGET in the view.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Clip {
+        pub source: (u32, u32),
+        pub target: (u32, u32),
+        pub size: (u32, u32),
+    }
+
+    /// The part of a POPUP (width, height) at ORIGIN that lies in a VIEW
+    /// (width, height); `None` when none does.
+    #[must_use]
+    pub fn clip(origin: (i32, i32), popup: (u32, u32), view: (u32, u32)) -> Option<Clip> {
+        let axis = |at: i32, length: u32, limit: u32| {
+            let (start, end) = (i64::from(at).max(0), (i64::from(at) + i64::from(length)).min(i64::from(limit)));
+            let source = u32::try_from(start - i64::from(at)).ok()?;
+            Some((source, u32::try_from(start).ok()?, u32::try_from(end - start).ok().filter(|&n| n > 0)?))
+        };
+        let (sx, tx, width) = axis(origin.0, popup.0, view.0)?;
+        let (sy, ty, height) = axis(origin.1, popup.1, view.1)?;
+        Some(Clip { source: (sx, sy), target: (tx, ty), size: (width, height) })
+    }
+
+    /// The payload of PAGE's [`POPUP_HIDE`].
+    #[must_use]
+    pub fn hide(page: u64) -> Vec<u8> { Writer::default().u64(page).finish() }
+
+    /// # Errors
+    /// The payload is shorter than a hide.
+    pub fn read_hide(payload: &[u8]) -> Result<u64, Error> { Reader(payload).u64() }
 
     #[must_use]
     pub fn ack(page: u64, seq: u64) -> Vec<u8> { Writer::default().u64(page).u64(seq).finish() }

@@ -68,6 +68,9 @@ pub struct Page {
     pub bootstrap_pending: u32,
     /// True once `Close` or `Shutdown` asked CEF to close this page.
     pub closing: bool,
+    /// The page's popup widget (an open `<select>` list), while it shows:
+    /// where in the view, in device pixels.
+    pub popup: Option<romacs_browser::view::DeviceRect>,
 }
 
 impl Page {

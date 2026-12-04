@@ -73,6 +73,38 @@ fn a_paint_reads_back_and_refuses_too_many_planes() {
     assert_eq!(frame::read_ack(&frame::ack(3, 41)), Ok((3, 41)));
 }
 
+fn a_paint() -> frame::Paint {
+    frame::Paint { page: 3, seq: 9, width: 120, height: 80, format: 0x3432_5241, modifier: 0, planes: vec![frame::Plane { stride: 480, offset: 0, size: 38_400 }] }
+}
+
+#[test]
+fn a_popup_paint_and_a_hide_read_back() {
+    for (x, y) in [(10, 20), (-5, -7), (i32::MIN, i32::MAX)] {
+        let popup = frame::PopupPaint { x, y, paint: a_paint() };
+        assert_eq!(frame::PopupPaint::decode(&popup.encode()), Ok(popup));
+    }
+    let bytes = frame::PopupPaint { x: 1, y: 2, paint: a_paint() }.encode();
+    assert_eq!(frame::PopupPaint::decode(&bytes[..bytes.len() - 1]), Err(Error::Truncated));
+    assert_eq!(frame::PopupPaint::decode(&bytes[..6]), Err(Error::Truncated));
+    assert_eq!(frame::read_hide(&frame::hide(77)), Ok(77));
+    assert_eq!(frame::read_hide(&[1, 2]), Err(Error::Truncated));
+}
+
+#[test]
+fn a_popup_is_clipped_to_its_view() {
+    let clip = |origin, popup| frame::clip(origin, popup, (800, 600));
+    let whole = frame::Clip { source: (0, 0), target: (100, 50), size: (200, 300) };
+    assert_eq!(clip((100, 50), (200, 300)), Some(whole), "inside: all of it");
+    assert_eq!(clip((-30, -10), (200, 300)), Some(frame::Clip { source: (30, 10), target: (0, 0), size: (170, 290) }), "above and left");
+    assert_eq!(clip((700, 500), (200, 300)), Some(frame::Clip { source: (0, 0), target: (700, 500), size: (100, 100) }), "past right and bottom");
+    assert_eq!(clip((-10, -10), (2000, 2000)), Some(frame::Clip { source: (10, 10), target: (0, 0), size: (800, 600) }), "larger than the view");
+    assert_eq!(clip((800, 0), (10, 10)), None, "just right of the view");
+    assert_eq!(clip((0, -10), (10, 10)), None, "just above the view");
+    assert_eq!(clip((5, 5), (0, 10)), None, "empty");
+    assert_eq!(clip((i32::MAX, i32::MAX), (u32::MAX, u32::MAX)), None, "far off");
+    assert_eq!(clip((i32::MIN, i32::MIN), (u32::MAX, u32::MAX)), Some(frame::Clip { source: (1 << 31, 1 << 31), target: (0, 0), size: (800, 600) }));
+}
+
 mod stage {
     use crate::stage::{HELPER, Runtime, find, stage};
     use std::path::Path;

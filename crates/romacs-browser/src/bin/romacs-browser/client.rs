@@ -203,14 +203,28 @@ wrap_render_handler! {
                 crate::requests::painted(self.page);
             }
         }
-        /// Paints come as shared textures, and only to a framed helper.
+        /// Paints come as shared textures, and only to a framed helper. A
+        /// popup widget's paint goes where its rect last placed it.
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType,
                                 _dirty_rects: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
-            if *type_.as_ref() != sys::cef_paint_element_type_t::PET_VIEW {
-                crate::paint::popup();
-            } else if let Some(info) = info {
+            let Some(info) = info else { return };
+            if *type_.as_ref() == sys::cef_paint_element_type_t::PET_VIEW {
                 crate::paint::send(self.page, info);
                 crate::requests::painted(self.page);
+            } else {
+                crate::paint::send_popup(self.page, info);
+            }
+        }
+        /// A popup widget shows once CEF sizes it; when it hides, the
+        /// display drops it at once, before any new paint of the view.
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+            if show == 0 {
+                crate::paint::hide_popup(self.page);
+            }
+        }
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                crate::paint::place_popup(self.page, (rect.x, rect.y, rect.width, rect.height));
             }
         }
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
