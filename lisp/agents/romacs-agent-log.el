@@ -2277,10 +2277,11 @@ When KEEP-STREAM is non-nil, leave any open streaming block unclosed."
           (set-window-start win (romacs-agent-log--resolve-anchor ws-anchor) t)
           (set-window-point win pt))))))
 
-(defun romacs-agent-log--fill-ring (session snap)
+(defun romacs-agent-log--fill-ring (session snap &optional depth)
   "Fill the current chat for live ring SESSION from one atomic SNAP.
 Reads `logPath' strictly up to SNAP's exact `logEnd' (earlier segments
-whole), then replays SNAP's ring records with no overlap."
+whole), then replays SNAP's ring records with no overlap.  If the primary
+attachment advanced past SNAP's seq during the fill, refreshes up to twice."
   (let* ((meta (plist-get snap :meta))
          (records (plist-get snap :records))
          (state (gethash "state" meta))
@@ -2301,7 +2302,12 @@ whole), then replays SNAP's ring records with no overlap."
     (setq romacs-agent-log--seq (max romacs-agent-log--seq seq)
           romacs-agent-log--ring-gap gap
           romacs-agent-log--refill-epoch (max romacs-agent-log--refill-epoch epoch))
-    (romacs-agent-log--sync-asks session)))
+    (if (and (< (or depth 0) 2)
+             (> (romacs-agent-seq session) romacs-agent-log--seq))
+        (when-let* ((fresh (romacs-agent--fetch-ring session)))
+          (romacs-agent-log--clear)
+          (romacs-agent-log--fill-ring session fresh (1+ (or depth 0))))
+      (romacs-agent-log--sync-asks session))))
 
 (defun romacs-agent-log--refill-ring (session)
   "Re-fill the current chat for live ring SESSION from one atomic host snapshot.

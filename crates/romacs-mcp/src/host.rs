@@ -611,7 +611,16 @@ impl Shared {
 /// records and metadata without disturbing the active server attachment.
 fn serve_ring(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
     if stream.set_write_timeout(Some(ATTACHED_WRITE)).is_err() { return; }
-    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot();
+    let snapshot = {
+        let mut guard = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snap = guard.store.chat_snapshot();
+        if let Some(epoch) = guard.store.take_refill()
+            && guard.attached.is_some()
+        {
+            guard.send(&json!({"refill": epoch}).to_string());
+        }
+        snap
+    };
     match snapshot {
         Some((lines, meta)) => {
             for line in &lines {

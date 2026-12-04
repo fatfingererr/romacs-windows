@@ -204,12 +204,11 @@ impl RingStore {
     }
 
     pub fn poll_gap_evidence(&mut self) -> Option<u64> {
-        if !self.has_gap_turn() {
-            return None;
-        }
-        self.sync_log_evidence();
-        if self.prune_evidenced_turns() {
-            let _ = self.write_status();
+        if self.has_gap_turn() {
+            self.sync_log_evidence();
+            if self.prune_evidenced_turns() {
+                let _ = self.write_status();
+            }
         }
         self.take_refill()
     }
