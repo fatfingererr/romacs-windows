@@ -242,13 +242,13 @@ impl Vm {
         let w = self.window(window)?;
         if w.mini || w.display_table != Value::NIL { return Ok(false); }
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
-        let (is_ascii, has_raw, props_empty) = (b.is_ascii(), b.has_raw(), b.properties.is_empty());
+        let (is_ascii, has_raw, props_empty) = (b.is_ascii(), b.has_raw(), b.store().props_is_empty());
         if !props_empty {
             let syms = [Known::Display, Known::Invisible, Known::Category, Known::Face].map(|k| self.known_symbol(k));
             let b = self.shown_text(buffer)?;
-            if syms.into_iter().filter_map(Key::of).any(|k| b.properties.has_key(k)) { return Ok(false); }
+            if syms.into_iter().filter_map(Key::of).any(|k| b.store().has_prop_key(crate::store_val::store_key(k))) { return Ok(false); }
         }
-        if self.overlay_store(buffer).is_some_and(|s| s.intervals.storage_bytes(true) != 0) { return Ok(false); }
+        if self.overlay_store(buffer).is_some_and(|s| !s.overlay_values.is_empty()) { return Ok(false); }
         if self.terminal_bindings.iter().any(|tb| tb.contains_buffer(buffer)) { return Ok(false); }
         let (aliases, defaults) = self.textget_variables();
         if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }

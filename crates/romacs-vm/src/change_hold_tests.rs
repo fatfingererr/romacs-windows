@@ -4,10 +4,10 @@ use crate::{Value, Vm};
 
 #[test]
 fn an_anchor_fits_a_fixnum_both_ways() {
-    let anchor = crate::anchors::Anchor::from_bits((((1u64 << 30) - 1) << 32) | u64::from(u32::MAX));
-    let bits = anchor.bits() as i64 - crate::change_hold::FIXNUM_OFFSET;
-    assert!(Value::integer(bits).is_ok());
-    assert_eq!(crate::anchors::Anchor::from_bits((bits + crate::change_hold::FIXNUM_OFFSET) as u64), anchor);
+    let anchor = romacs_store::AnchorId { origin: crate::change_hold::HOLD_ORIGIN, serial: u32::MAX };
+    let v = Value::integer(i64::from(anchor.serial)).unwrap();
+    let serial = u32::try_from(v.as_integer().unwrap()).unwrap();
+    assert_eq!(romacs_store::AnchorId { origin: crate::change_hold::HOLD_ORIGIN, serial }, anchor);
 }
 
 #[test]

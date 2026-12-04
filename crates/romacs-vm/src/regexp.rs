@@ -1172,13 +1172,13 @@ impl Vm {
                     if start < accessible.start || end > accessible.end {
                         return Err(fail());
                     }
-                    self.string_object(t.lisp_string(start..end)?)
+                    self.string_object(t.lisp_string(start..end, &self.store_pool)?)
                 }
                 Object::ByteBuffer(t) => {
                     if start < t.restriction.start.0 || end > t.restriction.end.0 {
                         return Err(fail());
                     }
-                    t.text_object(ByteOffset(start)..ByteOffset(end))
+                    t.text_object(ByteOffset(start)..ByteOffset(end), &self.store_pool)
                 }
                 _ => unreachable!("buffer_index validates"),
             }
@@ -1221,7 +1221,7 @@ impl Vm {
                             self.allocate_object(Object::Marker(Box::new(annotations::Marker {
                                 buffer: Value::NIL,
                                 anchor: None,
-                                bias: anchors::Bias::Left, last_position: 0
+                                bias: romacs_store::Bias::Left, last_position: 0
                             })));
                         self.set_marker_object(
                             m,

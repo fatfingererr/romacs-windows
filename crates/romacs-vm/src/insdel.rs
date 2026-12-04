@@ -319,7 +319,7 @@ impl Vm {
     fn insertion_reads_properties(&self, buffer: Value) -> bool {
         let Some(Object::Buffer(b)) = self.object_if(buffer) else { return true };
         let keys = [Key::READ_ONLY, Key::CATEGORY, Key::INSERT_BEHIND_HOOKS, Key::INSERT_IN_FRONT_HOOKS];
-        keys.iter().any(|&key| b.properties.has_key(key)) || self.textget_variables() != (Value::NIL, Value::NIL)
+        keys.iter().any(|&key| b.store().has_prop_key(crate::store_val::store_key(key))) || self.textget_variables() != (Value::NIL, Value::NIL)
     }
     fn verify_insertion(&mut self, buffer: Value, position: i64, at: ByteOffset) -> Faulty<(Value, Value)> {
         if !self.insertion_reads_properties(buffer) { return Ok((Value::NIL, Value::NIL)); }
@@ -370,8 +370,8 @@ impl Vm {
 
     pub(crate) fn buffer_has_overlays(&self, index: usize) -> bool {
         match &self.objects[index] {
-            Object::Buffer(b) => !b.intervals.is_empty(),
-            Object::ByteBuffer(b) => b.shown().is_some_and(|text| !text.intervals.is_empty()),
+            Object::Buffer(b) => !b.overlay_values.is_empty(),
+            Object::ByteBuffer(b) => b.shown().is_some_and(|text| !text.overlay_values.is_empty()),
             _ => false,
         }
     }
@@ -446,7 +446,7 @@ impl Vm {
     /// the change overlaps it, in ascending overlay order.
     pub(crate) fn overlay_change_hooks(&mut self, buffer: Value, start: ByteOffset, end: ByteOffset) -> Faulty<Vec<(Value, Value)>> {
         let Some(b) = self.overlay_store(buffer) else { return Ok(Vec::new()) };
-        if b.intervals.is_empty() {
+        if b.overlay_values.is_empty() {
             return Ok(Vec::new());
         }
         // A unibyte buffer's offsets are its characters.
@@ -512,7 +512,7 @@ impl Vm {
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
-        if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
+        if b.has_intervals() || !b.overlay_values.is_empty() { return None; }
         // An edit of shared text moves the other buffers' positions: the
         // general call does that. Decided here, before any twin runs.
         if b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live { return None; }
@@ -681,8 +681,8 @@ impl Vm {
         };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(b) = &self.objects[index] else { return Ok(false) };
-        let propertied = b.properties.has_intervals();
-        if (propertied && (inherit || before_markers)) || !b.intervals.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
+        let propertied = b.has_intervals();
+        if (propertied && (inherit || before_markers)) || !b.overlay_values.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
             return Ok(false);
         }
         let unmodified = !b.state.modified();
@@ -724,8 +724,12 @@ impl Vm {
             let mut target = vm.text_at_mut(index)?;
             let at = target.read().point();
             target.replace_with_bias(at..at, text, before)?;
-            if let Object::Buffer(t) = vm.objects.entry_mut(index) {
-                t.properties.graft(at, text.len(), layers);
+            if !layers.is_empty() {
+                let uninterned = layers.iter().any(|(k, _)| vm.is_uninterned_key(*k));
+                let runs = crate::store_val::layers_to_store_runs(&mut vm.store_pool, text.len(), layers);
+                if let Object::Buffer(t) = vm.objects.entry_mut(index) {
+                    t.prop_splice(at.0..at.0 + text.len(), runs, uninterned);
+                }
             }
             vm.display_state.version += 1;
             Ok(Value::NIL)
@@ -801,8 +805,12 @@ impl Vm {
             // ByteBuffer::replace moves the saved positions as
             // adjust_markers_for_replace does.
             let (a, z) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
-            self.text_at_mut(index).map_err(Fault::Error)?.replace(a..z, &bytes).map_err(Fault::Error)?;
-            self.evaporate_unibyte(buffer, a..ByteOffset(a.0 + bytes.len())).map_err(Fault::Error)?;
+            let emptied = self
+                .text_at_mut(index)
+                .map_err(Fault::Error)?
+                .replace_emptied(a..z, &bytes)
+                .map_err(Fault::Error)?;
+            self.evaporate_overlays(buffer, emptied).map_err(Fault::Error)?;
             self.display_state.version += 1;
         } else {
             self.replace_text(buffer, from, to, text, inserted)?;
@@ -877,14 +885,15 @@ impl Vm {
     /// listed, so only what is listed is gathered.
     pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
         let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
-        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0 as u32, b.byte_of_char(CharOffset((to - 1) as usize))?.0 as u32);
-        if !b.anchors.any_between(a, z) {
+        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0, b.byte_of_char(CharOffset((to - 1) as usize))?.0);
+        if !b.store().markers().any_between(a, z) {
             return Ok(Vec::new());
         }
         let (one, shared) = ([index], self.text_family(index));
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
         self.referrers();
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
+        let markers = b.store().markers();
         // (birth, marker, byte, advances). A marker that moved between the
         // family's buffers is in each chain, so each chain gives only its
         // own buffer's; a chain may still list one twice.
@@ -894,11 +903,10 @@ impl Vm {
             for &i in self.referrer_chain(owner) {
                 let Some(Object::Marker(m)) = self.objects.get(i) else { continue };
                 if m.buffer != buffer { continue; }
-                let Some(at) = m.anchor.and_then(|anchor| b.anchors.resolve(anchor).map(|at| (anchor, at))) else { continue };
-                let (anchor, at) = at;
-                let advances = m.bias == anchors::Bias::Right;
+                let Some((anchor, at)) = m.anchor.and_then(|anchor| markers.resolve(anchor).map(|at| (anchor, at))) else { continue };
+                let advances = m.bias == romacs_store::Bias::Right;
                 if at < a || at > z || at == if advances { z } else { a } { continue; }
-                moved.push((b.anchors.birth(anchor), Value::reference(i + 1, 0), at, advances));
+                moved.push((markers.birth(anchor).unwrap_or(0), Value::reference(i + 1, 0), at, advances));
             }
         }
         // An edit's holds are GNU's temporary markers (`change_hold'), in
@@ -906,13 +914,13 @@ impl Vm {
         // moves is recorded as a marker in no buffer.
         let mut held = Vec::new();
         for anchor in self.held_anchors(family) {
-            if let Some(at) = b.anchors.resolve(anchor) && at > a && at <= z {
-                held.push((b.anchors.birth(anchor), at));
+            if let Some(at) = markers.resolve(anchor) && at > a && at <= z {
+                held.push((markers.birth(anchor).unwrap_or(0), at));
             }
         }
         for (birth, at) in held {
             let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
-                buffer: Value::NIL, anchor: None, bias: anchors::Bias::Left, last_position: 0,
+                buffer: Value::NIL, anchor: None, bias: romacs_store::Bias::Left, last_position: 0,
             })));
             moved.push((birth, marker, at, false));
         }
@@ -923,7 +931,7 @@ impl Vm {
         moved.dedup_by_key(|&mut (_, marker, ..)| marker);
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
         moved.into_iter().map(|(_, marker, at, advances)| {
-            let position = b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1;
+            let position = b.char_of_byte(ByteOffset(at))?.0 as i64 + 1;
             Ok((marker, if advances { to } else { from } - position))
         }).collect()
     }

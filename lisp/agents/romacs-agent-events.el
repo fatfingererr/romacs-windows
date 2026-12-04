@@ -798,7 +798,7 @@ It moves no session's records to SQLite: the editor alone does."
   "Make what the installer staged the sessions' own once the editor is
 idle (`romacs-agent-events--migrate-start'), with the store on."
   (when (and romacs-agent-events-store (not noninteractive) (fboundp 'isolate-spawn) (isolate-main-p)
-             (romacs-agent-events--db))
+             (sqlite-available-p))
     (run-with-idle-timer 5 nil #'romacs-agent-events--migrate-start)))
 
 (defun romacs-agent-events-migrate-batch ()
@@ -809,7 +809,6 @@ and `failed ID: WHY' as it goes, then `migrated N' and `rows filled N';
 exits 1 when one failed."
   (let ((report (romacs-agent-events-migrate (lambda (line) (princ (concat line "\n"))))))
     (princ (format "migrated %d\n" (plist-get report :migrated)))
-    (princ (format "rows filled %d\n" (romacs-agent-store-fill)))
     (kill-emacs (if (plist-get report :failed) 1 0))))
 
 (defun romacs-agent-events-migrate (&optional say)

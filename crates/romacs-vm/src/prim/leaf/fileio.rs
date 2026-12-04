@@ -42,6 +42,24 @@ pub(crate) struct BufferShape {
     pub z: i64,
 }
 
+/// Move all byte-0 markers between empty buffers when toggling multibyte mode.
+fn move_empty_markers(
+    from: &mut crate::text::StoreBuf,
+    to: &mut crate::text::StoreBuf,
+    remove: bool,
+) -> std::result::Result<(), Fault> {
+    let markers: Vec<_> = from.markers().in_range(0, 0).into_iter()
+        .filter_map(|id| Some((id, from.markers().bias(id)?)))
+        .collect();
+    for (id, bias) in markers {
+        if remove {
+            let _ = crate::text::apply_store_marker(from, id, None);
+        }
+        crate::text::apply_store_marker(to, id, Some((0, bias))).map_err(Fault::Error)?;
+    }
+    Ok(())
+}
+
 impl Leaf<'_> {
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
@@ -169,8 +187,11 @@ impl Leaf<'_> {
     fn fileio_text_property(&mut self, at: ByteOffset, key: Key) -> std::result::Result<Value, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(t) = &self.vm.objects[index] else { return Ok(Value::NIL) };
-        let direct = t.properties.get_property(at, key);
-        let category = t.properties.get_property(at, Key::CATEGORY).unwrap_or(Value::NIL);
+        let props_at = t.store().props_ref_at(at.0).map(|(s, _)| s);
+        let direct = props_at.and_then(|s| s.get(crate::store_val::store_key(key))).map(|p| self.vm.store_pool.resolve(&p.value));
+        let category = props_at
+            .and_then(|s| s.get(crate::store_val::store_key(Key::CATEGORY)))
+            .map_or(Value::NIL, |p| self.vm.store_pool.resolve(&p.value));
         if let Some(value) = direct { return Ok(value) }
         let symbol = key.symbol();
         if self.kind(category) == Kind::Symbol {
@@ -198,8 +219,11 @@ impl Leaf<'_> {
                 let Some(alias) = Key::of(alias) else { continue };
                 let index = self.vm.buffer_index().map_err(Fault::Error)?;
                 if let data::Object::Buffer(t) = &self.vm.objects[index]
-                    && let Some(value) = t.properties.get_property(at, alias)
-                    && value != Value::NIL { return Ok(value) }
+                    && let Some(p) = t.store().props_ref_at(at.0).and_then(|(s, _)| s.get(crate::store_val::store_key(alias)))
+                {
+                    let value = self.vm.store_pool.resolve(&p.value);
+                    if value != Value::NIL { return Ok(value) }
+                }
             }
             break;
         }
@@ -250,7 +274,11 @@ impl Leaf<'_> {
             };
             let index = self.vm.buffer_index().map_err(Fault::Error)?;
             let data::Object::Buffer(t) = &self.vm.objects[index] else { unreachable!() };
-            let direct = t.properties.get_property(pos, Key::READ_ONLY).unwrap_or(Value::NIL);
+            let direct = t
+                .store()
+                .props_ref_at(pos.0)
+                .and_then(|(s, _)| s.get(crate::store_val::store_key(Key::READ_ONLY)))
+                .map_or(Value::NIL, |p| self.vm.store_pool.resolve(&p.value));
             let sticks = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
             if front == sticks {
                 let condition = self.intern("text-read-only");
@@ -388,16 +416,14 @@ impl Leaf<'_> {
     pub fn fileio_copy_string_properties(&mut self, string: Value) -> std::result::Result<(), Fault> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) else { return Ok(()) };
         if s.properties.is_empty() { return Ok(()) }
-        let runs = s.properties.runs(ByteOffset(0)..ByteOffset(s.bytes().len()));
+        let len = s.bytes().len();
+        let props = s.properties.clone();
+        let uninterned = props.keys().any(|k| self.vm.is_uninterned_key(k));
+        let runs = crate::store_val::properties_to_store_runs(&mut self.vm.store_pool, &props, len);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(t) = self.vm.objects.entry_mut(index) else { return Ok(()) };
         let at = t.point.0;
-        for (range, values) in runs {
-            // The newest is written last, to stay first.
-            for (key, value) in values.into_iter().rev() {
-                t.properties.put(ByteOffset(at + range.start.0)..ByteOffset(at + range.end.0), key, value);
-            }
-        }
+        t.prop_splice(at..at + len, runs, uninterned);
         Ok(())
     }
 
@@ -427,7 +453,7 @@ impl Leaf<'_> {
                 // aside would keep alive what a local then dropped.
                 let mut held = t.clone();
                 b.per_buffer = std::mem::take(&mut held.per_buffer);
-                b.anchors = std::mem::replace(&mut *held.anchors, crate::anchors::AnchorTree::new(0));
+                move_empty_markers(held.store_mut(), b.store_mut(), true)?;
                 b.held = Some(held);
                 data::Object::ByteBuffer(Box::new(b))
             }
@@ -440,7 +466,8 @@ impl Leaf<'_> {
                     // The buffer is empty: nothing grows.
                     None => crate::text::Text::decode_binary(b).map_err(Fault::Error)?.0.into(),
                 };
-                *a.anchors = b.anchors.clone();
+                let mut from = b.store().clone();
+                move_empty_markers(&mut from, a.store_mut(), false)?;
                 a.state = b.state.clone();
                 a.per_buffer = b.per_buffer.clone();
                 a.case_tables = b.case_tables;

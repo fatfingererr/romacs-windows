@@ -478,7 +478,7 @@ all of them.")
   "Catch the rows of the sessions IDS names (all of them, with none) up with
 their records in a batch process of this build, off the editor; while one
 runs, once it ends."
-  (when (and (not noninteractive) (romacs-agent-turns--db))
+  (when (and (not noninteractive) (sqlite-available-p) (file-exists-p (romacs-agent-store--file)))
     (if (process-live-p romacs-agent-turns--filling)
         (setq romacs-agent-turns--waiting
               (if (or (null ids) (eq romacs-agent-turns--waiting t)) t

@@ -10,7 +10,6 @@
 //! `zv_marker` move: [`Vm::family_record`] gives each other member's
 //! positions anchors before the edit and [`Vm::family_fetch`] reads them
 //! back after it.
-use crate::anchors::{Anchor, Bias};
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 use crate::{Result, Value, Vm};
@@ -119,10 +118,9 @@ fn arena(value: Value) -> Result<usize> {
     value.index(0)?.checked_sub(1).ok_or_else(|| "buffer required".into())
 }
 
-/// Other members' point and narrowing across an edit of their shared text:
-/// for each, anchors at its BEGV, PT and ZV, of GNU's `begv_marker`,
-/// `pt_marker` and `zv_marker` insertion types.
-pub(crate) struct FamilyMarks(Vec<(usize, [Anchor; 3])>);
+/// Other members' point and narrowing across an edit of their shared text,
+/// parked in the shared store (`Buffer::park`).
+pub(crate) struct FamilyMarks(Vec<usize>);
 
 impl Vm {
     /// The arena indexes of the buffers sharing buffer INDEX's text, its
@@ -137,8 +135,8 @@ impl Vm {
         std::iter::once(base).chain(base_buffer.indirect.iter().map(|&v| arena(v).expect("indirect buffer"))).collect()
     }
 
-    /// Before an edit of buffer INDEX's text: anchors for the positions of
-    /// every other buffer sharing it, or None when no other does.
+    /// Before an edit of buffer INDEX's text: park the positions of every
+    /// other buffer sharing it in the shared store, or None when no other does.
     pub(crate) fn family_record(&mut self, index: usize) -> Option<FamilyMarks> {
         let family = self.text_family(index);
         if family.is_empty() {
@@ -148,29 +146,21 @@ impl Vm {
         for member in family.into_iter().filter(|&m| m != index) {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
             let (r, pt) = (b.accessible(), b.point);
-            let mut at = |p: ByteOffset, bias| b.anchors.create(p.0 as u32, bias).expect("position in shared text");
-            marks.push((member, [at(r.start, Bias::Left), at(pt, Bias::Left), at(r.end, Bias::Right)]));
+            let place = romacs_store::Place { point: pt.0, begv: r.start.0, zv: r.end.0 };
+            b.store_mut().park(member as u32, &place);
+            marks.push(member);
         }
         Some(FamilyMarks(marks))
     }
 
     /// After the edit `family_record` prepared: each other member's point
-    /// and narrowing where the edit moved their anchors.
+    /// and narrowing where the edit moved their parked places.
     pub(crate) fn family_fetch(&mut self, marks: Option<FamilyMarks>) {
         let Some(FamilyMarks(marks)) = marks else { return };
-        for (member, handles) in marks {
+        for member in marks {
             let Object::Buffer(b) = self.objects.entry_mut(member) else { continue };
-            let [begv, pt, zv] = handles.map(|h| ByteOffset(b.anchors.resolve(h).expect("family mark") as usize));
-            for h in handles {
-                b.anchors.remove(h);
-            }
-            b.set_view(begv..zv, pt);
-            // An insertion that kept a member's turned-over overlay in place
-            // moved the overlays around it: reorder that member's index too.
-            let starts: Vec<Anchor> = b.reversed_pairs.keys().copied().collect();
-            for start in starts {
-                b.intervals.refresh(start, &b.anchors);
-            }
+            let Some(place) = b.store_mut().unpark(member as u32) else { continue };
+            b.set_view(ByteOffset(place.begv)..ByteOffset(place.zv), ByteOffset(place.point));
         }
     }
 
@@ -187,6 +177,17 @@ impl Vm {
         };
         let Object::Buffer(b) = &self.objects[arena(base)?] else { unreachable!("base buffer") };
         let mut buffer = b.share_text();
+        let mut used_owners = vec![b.overlay_owner];
+        for &ind in &b.indirect {
+            if let Some(Object::Buffer(ib)) = self.objects.get(arena(ind)?) {
+                used_owners.push(ib.overlay_owner);
+            }
+        }
+        while used_owners.contains(&buffer.overlay_owner)
+            || b.store().overlays().owner_len(buffer.overlay_owner) > 0
+        {
+            buffer.overlay_owner = crate::annotations::next_overlay_owner();
+        }
         buffer.base = base;
         buffer.state.inhibit_buffer_hooks = inhibit_hooks;
         let slot = self.buffer_name_slot_made(name);
@@ -207,14 +208,13 @@ impl Vm {
         let (keymap, cases, syntax, category) = (from.local_keymap, from.case_tables, from.syntax_table, from.category_table);
         // copy_overlays walks the overlays in tree order: ascending start,
         // equal starts latest inserted first (overlay_order::tree_order).
-        let mut overlays: Vec<(Value, u32, u32, u64)> = self.objects.iter().enumerate().filter_map(|(i, object)| match object {
-            Object::Overlay(o) if o.buffer == base => Some((
-                Value::reference(i + 1, 0),
-                from.anchors.resolve(o.start?)?,
-                from.anchors.resolve(o.end?)?,
-                o.inserted,
-            )),
-            _ => None,
+        let mut overlays: Vec<(Value, u32, u32, u64)> = from.overlay_values.iter().filter_map(|(&id, &v)| {
+            let r = from.store().overlays().range(id)?;
+            let inserted = match self.object_if(v) {
+                Some(Object::Overlay(o)) => o.inserted,
+                _ => 0,
+            };
+            Some((v, r.start as u32, r.end as u32, inserted))
         }).collect();
         overlays.sort_by_key(|&(_, start, _, inserted)| (start, std::cmp::Reverse(inserted)));
         per_buffer.reset_visit();
@@ -243,7 +243,7 @@ impl Vm {
         {
             let (bias, at) = (m.bias, self.marker_anchors(base)?.resolve(anchor).ok_or("invalid mark")?);
             let copy = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker { buffer, anchor: None, bias, last_position: 0 })));
-            let anchor = self.marker_anchors_mut(buffer)?.create(at, bias).ok_or("invalid mark")?;
+            let anchor = self.create_buffer_marker(buffer, 0, at, bias)?;
             let Object::Marker(m) = self.objects.entry_mut(arena(copy)?) else { unreachable!("new marker") };
             m.anchor = Some(anchor);
             let Object::Buffer(to) = self.objects.entry_mut(arena(buffer)?) else { unreachable!("indirect buffer") };
@@ -260,25 +260,16 @@ impl Vm {
     /// property list.
     fn copy_overlay(&mut self, overlay: Value, start: u32, end: u32, buffer: Value) -> Result<()> {
         let source = self.overlay(overlay)?.clone();
-        let (Some(a), Some(z)) = (source.start, source.end) else { return Ok(()) };
-        let evaporates = matches!(self.object(source.buffer)?, Object::Buffer(b) if b.evaporating.contains_key(&a));
-        let anchors = self.marker_anchors_mut(buffer)?;
-        let (front, rear) = (anchors.bias(a).ok_or("invalid overlay")?, anchors.bias(z).ok_or("invalid overlay")?);
-        let start = anchors.create(start, front).ok_or("invalid overlay")?;
-        let end = anchors.create(end, rear).ok_or("invalid overlay")?;
+        if source.id.is_none() { return Ok(()); }
         let copy = self.allocate_object(Object::Overlay(Box::new(crate::annotations::Overlay {
-            buffer, start: Some(start), end: Some(end), front: source.front, rear: source.rear, properties: source.properties.clone(),
+            buffer: Value::NIL,
+            id: None,
+            front: source.front,
+            rear: source.rear,
+            properties: source.properties,
             inserted: 0,
         })));
-        let Object::Buffer(b) = self.objects.entry_mut(arena(buffer)?) else { unreachable!("indirect buffer") };
-        // The turned-over overlays are the shared text's, of every member.
-        if b.reversed_pairs.contains_key(&a) {
-            b.reversed_pairs.insert(start, end);
-        }
-        if evaporates {
-            b.evaporating.insert(start, copy);
-        }
-        b.intervals.insert(copy, start, end, &b.anchors);
+        self.attach_overlay(copy, buffer, start, end)?;
         self.note_overlay_insertion(buffer, copy)?;
         self.overlay_changed(copy)
     }
@@ -323,7 +314,7 @@ impl Vm {
         }
         let Object::Buffer(b) = self.objects.entry_mut(index) else { unreachable!("indirect buffer") };
         for anchor in markers {
-            b.anchors.remove(anchor);
+            let _ = crate::text::apply_store_marker(b.store_mut(), anchor, None);
         }
         Ok(())
     }
@@ -354,9 +345,10 @@ mod tests {
         let leaf = vm.allocate_object(Object::String(Box::new(crate::data::LispString::new("λ"))));
         let vector = vm.allocate_object(Object::Vector(vec![leaf, Value::integer(7).unwrap()]));
         let key = vm.intern_property_key("probe");
+        let sv = vm.intern_store_val(vector);
         let Object::Buffer(b) = vm.objects.entry_mut(arena(base).unwrap()) else { panic!() };
         assert!(b.replace(ByteOffset(0)..ByteOffset(0), "aλЖz".as_bytes()).is_ok());
-        b.properties.put(ByteOffset(1)..ByteOffset(5), key, vector);
+        b.prop_put(1..5, key, sv, false);
         let indirect = vm.make_indirect_buffer(base, "gc-indirect", false).unwrap();
         unlist(&mut vm, "gc-base");
         unlist(&mut vm, "gc-indirect");
@@ -367,7 +359,8 @@ mod tests {
         let Object::Buffer(b) = vm.object(base).unwrap() else { panic!("base buffer reclaimed") };
         assert!(b.shares_body(i) && b.indirect == [roots[0]]);
         // The shared properties were rewritten once, from the base.
-        let probe = i.properties.get_property(ByteOffset(1), key).unwrap();
+        let sk = crate::store_val::store_key(key);
+        let probe = vm.store_pool.resolve(&i.store().props_ref_at(1).unwrap().0.get(sk).unwrap().value);
         let Object::Vector(v) = vm.object(probe).unwrap() else { panic!("property value lost") };
         assert!(matches!(vm.object(v[0]).unwrap(), Object::String(s) if s.as_str() == "λ"));
         assert_eq!(v[1], Value::integer(7).unwrap());
@@ -406,6 +399,6 @@ mod tests {
         let Object::Buffer(i) = &vm.objects[ii] else { panic!() };
         assert_eq!((i.accessible(), i.point), (ByteOffset(1)..ByteOffset(1), ByteOffset(1)));
         // The marks are gone from the shared text.
-        assert!(i.anchors.is_empty());
+        assert!(i.store().markers().is_empty());
     }
 }

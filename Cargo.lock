@@ -3298,6 +3298,7 @@ name = "romacs-agent-log"
 version = "0.0.22"
 dependencies = [
  "memchr",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

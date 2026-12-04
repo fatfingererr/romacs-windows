@@ -1,30 +1,29 @@
 //! Lisp annotation resolution. Raw per-key presence remains a storage concern.
-use crate::{coordinates::*, data::Object, properties::{Key, Plist}, *};
-use crate::indirect::Shared;
+use crate::{coordinates::*, data::Object, properties::{Key, Plist}, store_val::{StorePool, StoreVal, key_from_store, store_key}, *};
 
 /// Where one character's properties are: nowhere (text that keeps none), in
-/// a store's runs, or in a unibyte buffer's map for its byte.
+/// a string's `Properties` runs, or in a buffer's store `PropSet`.
 pub(super) enum Place<'a> {
     Plain,
     Runs(properties::At<'a>),
-    Byte(Option<&'a properties::Values>),
+    Store(Option<&'a romacs_store::PropSet<StoreVal>>, &'a StorePool),
 }
 impl Place<'_> {
     /// The character's properties, newest first.
     fn pairs(&self) -> Vec<(Key, Value)> {
         match self {
-            Self::Plain | Self::Byte(None) => vec![],
+            Self::Plain | Self::Store(None, _) => vec![],
             Self::Runs(properties::At(properties, at)) => properties.properties_at(*at),
-            Self::Byte(Some(values)) => values.iter().map(|(k, v)| (*k, *v)).collect(),
+            Self::Store(Some(set), pool) => set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect(),
         }
     }
 }
 impl Plist for Place<'_> {
     fn property(&self, key: Key) -> Option<Value> {
         match self {
-            Self::Plain | Self::Byte(None) => None,
+            Self::Plain | Self::Store(None, _) => None,
             Self::Runs(at) => at.property(key),
-            Self::Byte(Some(values)) => values.get(key).copied(),
+            Self::Store(Some(set), pool) => set.get(store_key(key)).map(|p| pool.resolve(&p.value)),
         }
     }
 }
@@ -372,7 +371,7 @@ impl Vm {
                     return Err("index out of range".into());
                 }
                 while at < limit {
-                    at = t.properties.next_change(at, limit);
+                    at = ByteOffset(t.store().next_prop_change(at.0, limit.0));
                     if at < limit
                         && self.annotation_resolve(
                             &self.annotation_raw(object, t.char_of_byte(at)?.0 + 1)?,
@@ -408,6 +407,12 @@ impl Vm {
                 } else {
                     vec![]
                 };
+                let category_uninterned = category.iter().any(|&(k, _)| self.is_uninterned_key(k));
+                let category_sv: Vec<(Key, StoreVal)> = category
+                    .into_iter()
+                    .map(|(k, v)| (k, self.intern_store_val(v)))
+                    .collect();
+                let face_sv = (p == YankFontLockFace).then(|| self.intern_store_val(value));
                 let index = self.buffer_index()?;
                 let Object::Buffer(t) = self.objects.entry_mut(index) else {
                     return Err("text buffer required".into());
@@ -426,26 +431,12 @@ impl Vm {
                 if range.start < t.accessible().start || range.end > t.accessible().end {
                     return Err("index out of range".into());
                 }
-                if p == YankFontLockFace {
-                    t.put_property(range, Key::FACE, value);
-                } else {
-                    let mut at = range.start;
-                    while at < range.end {
-                        let end = t.properties.next_change(at, range.end);
-                        let raw = t.properties.properties_at(at);
-                        let mut merged = properties::Properties::new();
-                        let span = ByteOffset(0)..ByteOffset(end.0 - at.0);
-                        for (key, value) in category.iter().rev() {
-                            merged.put(span.clone(), *key, *value);
-                        }
-                        for (key, value) in &raw {
-                            merged.put(span.clone(), *key, *value);
-                        }
-                        t.properties.clear(at..end);
-                        t.properties.copy_into(at, &merged);
-                        if raw != t.properties.properties_at(at) { t.state.record_change(false); }
-                        at = end;
+                if let Some(sv) = face_sv {
+                    if t.prop_put(range.start.0..range.end.0, Key::FACE, sv, false) {
+                        t.state.record_change(false);
                     }
+                } else if t.prop_merge_defaults(range.start.0..range.end.0, &category_sv, category_uninterned) {
+                    t.state.record_change(false);
                 }
                 Ok(Value::NIL)
             }
@@ -472,6 +463,7 @@ impl Vm {
                 } else {
                     Some(YANK_EXCLUDED.iter().filter_map(|name| self.property_key(name)).collect())
                 };
+                let true_sv = self.intern_store_val(Value::TRUE);
                 let index = self.buffer_index()?;
                 let Object::Buffer(t) = self.objects.entry_mut(index) else {
                     return Err("text buffer required".into());
@@ -488,21 +480,20 @@ impl Vm {
                 let b = t.byte_of_char(offset(self.mutator.stack[start + 1])?)?;
                 let range = a.min(b)..a.max(b);
                 if !noexclude {
-                    if let Some(keys) = excluded {
-                        for key in keys {
-                            t.remove_property(range.clone(), key);
-                        }
-                    } else {
-                        let keys: Vec<_> = t.properties.slice(range.clone()).keys().collect();
-                        for key in keys {
-                            t.remove_property(range.clone(), key);
-                        }
+                    let changed = match excluded {
+                        Some(keys) => t.prop_remove(range.start.0..range.end.0, &keys),
+                        None => t.prop_set(range.start.0..range.end.0, romacs_store::PropSet::default(), false),
+                    };
+                    if changed {
+                        t.state.record_change(false);
                     }
                 }
                 if b > a {
                     let last = t.byte_of_char(CharOffset(t.char_of_byte(b)?.0 - 1))?;
-                    if !t.properties.properties_at(last).is_empty() {
-                        t.put_property(last..b, Key::REAR_NONSTICKY, Value::TRUE);
+                    if t.store().props_ref_at(last.0).is_some_and(|(s, _)| !s.is_empty())
+                        && t.prop_put(last.0..b.0, Key::REAR_NONSTICKY, true_sv, false)
+                    {
+                        t.state.record_change(false);
                     }
                 }
                 if self.annotation_variable("yank-undo-function") == Value::TRUE {
@@ -644,56 +635,43 @@ impl Vm {
     /// sticky properties around it, before the markers there with BEFORE.
     pub(crate) fn annotation_insert_inherit(&mut self, start: usize, n: usize, before: bool) -> Result<Value> {
         let index = self.buffer_index()?;
-        if matches!(self.objects[index], Object::ByteBuffer(_)) {
-            return self.unibyte_insert_inherit(index, start, n, before);
-        }
-        let Object::Buffer(t) = &self.objects[index] else {
-            return Err("text buffer required".into());
+        let (at, left, right, same_run) = {
+            let store_pairs = |store: &crate::text::StoreBuf, pos: usize| -> Vec<(Key, Value)> {
+                store.props_ref_at(pos).map_or_else(Vec::new, |(s, _)| {
+                    s.props().iter().map(|p| (key_from_store(p.key), self.store_pool.resolve(&p.value))).collect()
+                })
+            };
+            let (store, at, len) = match &self.objects[index] {
+                Object::Buffer(t) => (t.store(), t.point.0, t.len_bytes()),
+                Object::ByteBuffer(b) => (b.store(), b.point.0, b.len_bytes()),
+                _ => return Err("text buffer required".into()),
+            };
+            // The neighbours are the whole text's, a narrowing's edges included.
+            let same_run = at > 0 && at < len && store.props_ref_at(at - 1).map(|(s, _)| s) == store.props_ref_at(at).map(|(s, _)| s);
+            let left = if at > 0 { store_pairs(store, at - 1) } else { vec![] };
+            let right = if at < len { store_pairs(store, at) } else { vec![] };
+            (at, left, right, same_run)
         };
-        // The neighbours are the whole text's, a narrowing's edges
-        // included, as offset_intervals sees them.
-        let at = t.point;
-        let end = ByteOffset(t.len_bytes());
-        let same_run = at.0 > 0 && at < end && t.properties.same_run_state(ByteOffset(at.0 - 1), at);
-        let left = if at.0 > 0 {
-            let before = t.byte_of_char(CharOffset(t.char_of_byte(at)?.0 - 1))?;
-            t.properties.properties_at(before)
-        } else {
-            vec![]
-        };
-        let right = if at < end { t.properties.properties_at(at) } else { vec![] };
         // No property on either side: nothing to inherit.
         let inherited = if left.is_empty() && right.is_empty() {
             vec![]
         } else {
             self.annotation_inherited(left, right, same_run)?
         };
+        let uninterned = inherited.iter().any(|&(k, _)| self.is_uninterned_key(k));
+        let inherited_sv: Vec<(Key, StoreVal)> = inherited.into_iter().map(|(k, v)| (k, self.intern_store_val(v))).collect();
         self.buffer_primitive(if before { Primitive::InsertBeforeMarkers } else { Primitive::Insert }, start, n)?;
-        let Object::Buffer(t) = self.objects.entry_mut(index) else {
-            unreachable!()
-        };
-        let end = t.point;
-        t.properties.inherit_inserted(at..end, &inherited);
-        Ok(Value::NIL)
-    }
-    /// annotation_insert_inherit in unibyte buffer INDEX, whose bytes are
-    /// its characters: the sticky properties of the bytes around point
-    /// win over the inserted strings' own.
-    fn unibyte_insert_inherit(&mut self, index: usize, start: usize, n: usize, before: bool) -> Result<Value> {
-        let Object::ByteBuffer(b) = &self.objects[index] else { unreachable!("unibyte buffer") };
-        // The neighbours are the whole text's, a narrowing's edges included.
-        let (at, end) = (b.point, b.len_bytes());
-        let same_run = at.0 > 0 && at.0 < end && b.properties.get(&ByteOffset(at.0 - 1)) == b.properties.get(&at);
-        let pairs = |p: usize| b.properties.get(&ByteOffset(p)).map(|m| m.iter().map(|(&k, &v)| (k, v)).collect()).unwrap_or_default();
-        let left: Vec<(Key, Value)> = if at.0 > 0 { pairs(at.0 - 1) } else { vec![] };
-        let right: Vec<(Key, Value)> = if at.0 < end { pairs(at.0) } else { vec![] };
-        let inherited = self.annotation_inherited(left, right, same_run)?;
-        self.buffer_primitive(if before { Primitive::InsertBeforeMarkers } else { Primitive::Insert }, start, n)?;
-        let Object::ByteBuffer(b) = self.objects.entry_mut(index) else { unreachable!("unibyte buffer") };
-        if !inherited.is_empty() {
-            for p in at.0..b.point.0 {
-                let values = b.properties.entry(ByteOffset(p)).or_default();
-                *values = properties::Values::inheriting(&inherited, values);
+        if !inherited_sv.is_empty() {
+            match self.objects.entry_mut(index) {
+                Object::Buffer(t) => {
+                    let end = t.point.0;
+                    t.prop_inherit(at..end, &inherited_sv, uninterned);
+                }
+                Object::ByteBuffer(b) => {
+                    let end = b.point.0;
+                    b.prop_inherit(at..end, &inherited_sv, uninterned);
+                }
+                _ => unreachable!(),
             }
         }
         Ok(Value::NIL)
@@ -900,6 +878,16 @@ impl Vm {
                 .map(|(run, values)| Ok((char_of(run.start.0)?, char_of(run.end.0)?, values)))
                 .collect::<Result<Vec<_>>>().map(Some)
         }
+        fn store_runs(store: &crate::text::StoreBuf, pool: &StorePool, had: bool, len: usize, char_of: impl Fn(usize) -> Result<usize>)
+            -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
+            if !(had || !store.props_is_empty()) || len == 0 { return Ok(None); }
+            store.prop_runs(0..len)
+                .map(|(r, set)| {
+                    let pairs = set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect();
+                    Ok((char_of(r.start)?, char_of(r.end)?, pairs))
+                })
+                .collect::<Result<Vec<_>>>().map(Some)
+        }
         if Self::image_string(object) { return Ok(None); }
         match self.object(object)? {
             Object::String(s) | Object::RawString(s) => {
@@ -907,13 +895,8 @@ impl Vm {
                 runs(&s.properties, s.bytes().len(), |b| Ok(offsets.partition_point(|&o| o < b)))
             }
             Object::Bytes(_) => Ok(None),
-            Object::Buffer(t) => runs(&t.properties, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
-            Object::ByteBuffer(t) => {
-                if t.had_intervals && t.properties.is_empty() && !t.is_empty() {
-                    return Ok(Some(vec![(0, t.len_bytes(), Vec::new())]));
-                }
-                runs(&crate::properties::Properties::from_map(&t.properties), t.len_bytes(), Ok)
-            }
+            Object::Buffer(t) => store_runs(t.store(), &self.store_pool, t.had_intervals, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
+            Object::ByteBuffer(t) => store_runs(t.store(), &self.store_pool, t.had_intervals, t.len_bytes(), Ok),
             _ => Err("buffer-or-string-p".into()),
         }
     }
@@ -934,10 +917,10 @@ impl Vm {
             }
             return Ok(Place::Plain);
         }
-        Self::annotation_place_in(self.object(object)?, at)
+        Self::annotation_place_in(self.object(object)?, &self.store_pool, at)
     }
     /// `annotation_place` in TEXT, the object itself.
-    fn annotation_place_in(text: &Object, at: usize) -> Result<Place<'_>> {
+    fn annotation_place_in<'a>(text: &'a Object, pool: &'a StorePool, at: usize) -> Result<Place<'a>> {
         Ok(match text {
             Object::String(s) | Object::RawString(s) => {
                 let b = s.byte_offset(CharOffset(at)).ok_or("index out of range")?;
@@ -956,26 +939,26 @@ impl Vm {
                 if b < r.start || b > r.end {
                     return Err("index out of range".into());
                 }
-                Place::Runs(properties::At(&t.properties, b))
+                Place::Store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
             }
             Object::ByteBuffer(t) => {
                 let b = ByteOffset(at.checked_sub(1).ok_or("index out of range")?);
                 if b < t.restriction.start || b > t.restriction.end {
                     return Err("index out of range".into());
                 }
-                Place::Byte(t.properties.get(&b))
+                Place::Store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
             }
             _ => return Err("buffer or string required".into()),
         })
     }
     /// `annotation_place` of the character at byte AT of TEXT, a multibyte
     /// buffer's, read in its runs with no position converted.
-    pub(super) fn annotation_place_at_byte(text: &AnnotatedBuffer, at: ByteOffset) -> Result<Place<'_>> {
+    pub(super) fn annotation_place_at_byte<'a>(text: &'a AnnotatedBuffer, pool: &'a StorePool, at: ByteOffset) -> Result<Place<'a>> {
         let r = text.accessible();
         if at < r.start || at > r.end {
             return Err("index out of range".into());
         }
-        Ok(Place::Runs(properties::At(&text.properties, at)))
+        Ok(Place::Store(text.store().props_ref_at(at.0).map(|(s, _)| s), pool))
     }
     pub(super) fn annotation_raw(&self, object: Value, at: usize) -> Result<Vec<(Key, Value)>> {
         Ok(self.annotation_place(object, at)?.pairs())
@@ -999,7 +982,7 @@ impl Vm {
     }
     /// KEY's aliases in ALIST, `char-property-alias-alist`: the rest of its
     /// `assq` entry, found without copying anything of the others.
-    fn annotation_alias_tail(&self, alist: Value, key: Value) -> Result<Value> {
+    pub(super) fn annotation_alias_tail(&self, alist: Value, key: Value) -> Result<Value> {
         let mut tail = alist;
         for _ in 0..=self.list_limit() {
             if tail == Value::NIL {
@@ -1019,7 +1002,7 @@ impl Vm {
     }
     /// LIST's length, refused as `list_values` refuses a list that is
     /// improper or circular.
-    fn annotation_list_length(&self, list: Value) -> Result<usize> {
+    pub(super) fn annotation_list_length(&self, list: Value) -> Result<usize> {
         let (mut tail, mut length, limit) = (list, 0, self.list_limit());
         while tail != Value::NIL {
             tail = self.cons_pair(tail)?.1;
@@ -1141,7 +1124,7 @@ impl Vm {
         let at =
             usize::try_from(self.scalar_position(self.mutator.stack[start])?).map_err(|_| "index out of range")?;
         let place = match current {
-            Some(index) => Self::annotation_place_in(&self.objects[index], at)?,
+            Some(index) => Self::annotation_place_in(&self.objects[index], &self.store_pool, at)?,
             None => self.annotation_place(object, at)?,
         };
         if raw_query {
@@ -1228,27 +1211,35 @@ mod tests {
 }
 
 use crate::{
-    anchors::{Anchor, AnchorTree, Bias},
     coordinates::ByteOffset,
     text::Text,
 };
 use std::ops::{Deref, DerefMut, Range};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT_OVERLAY_OWNER: AtomicU32 = AtomicU32::new(1);
+
+/// Allocate a non-zero per-buffer overlay owner ID for `store.overlays`.
+pub(crate) fn next_overlay_owner() -> u32 {
+    loop {
+        let id = NEXT_OVERLAY_OWNER.fetch_add(1, Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: buffer accessors
 pub(crate) struct AnnotatedBuffer {
     pub(crate) text: Text,
-    /// The markers and overlay ends of the text, shared with the buffer's
-    /// indirect buffers as GNU's marker chain is (`BUF_MARKERS`).
-    // CELL(Plain)
-    pub anchors: Shared<AnchorTree>,
-    pub intervals: crate::intervals::IntervalIndex,
-    /// Overlay starts whose overlay would turn over at an insertion, of
-    /// every buffer sharing the text: GNU adjusts every member's overlays
-    /// for an insertion in any (`adjust_overlays_for_insert`).
-    // CELL(Plain)
-    pub reversed_pairs: Shared<std::collections::HashMap<Anchor, Anchor>>,
-    pub evaporating: std::collections::HashMap<Anchor, Value>,
+    /// Stable per-buffer owner ID in `text.store().overlays()`. Distinct
+    /// across a base buffer and its indirect buffers, and stable across GC
+    /// compaction and `buffer-swap-text`.
+    pub(crate) overlay_owner: u32,
+    /// Live overlay Lisp values owned by this buffer, keyed by store `OverlayId`.
+    pub(crate) overlay_values: crate::HashMap<romacs_store::overlays::OverlayId, Value>,
     pub local_keymap: Value,
     pub(crate) case_tables: [Value; 4],
     /// GNU's per-buffer variable slots (`struct buffer`, forwarded.rs).
@@ -1269,14 +1260,10 @@ pub(crate) struct AnnotatedBuffer {
 }
 impl From<Text> for AnnotatedBuffer {
     fn from(text: Text) -> Self {
-        let extent =
-            u32::try_from(text.len_bytes()).expect("buffer exceeds anchor coordinate limit");
         Self {
             text,
-            anchors: Shared::new(AnchorTree::new(extent)),
-            intervals: Default::default(),
-            reversed_pairs: Default::default(),
-            evaporating: Default::default(),
+            overlay_owner: next_overlay_owner(),
+            overlay_values: Default::default(),
             local_keymap: Value::NIL,
             case_tables: [Value::NIL; 4],
             per_buffer: Default::default(),
@@ -1315,10 +1302,8 @@ impl AnnotatedBuffer {
         self.text.clear();
         // HOST(pure): the buffer's own state, not a process
         self.text.state.kill();
-        if self.anchors.is_unique() { *self.anchors = AnchorTree::new(0); } else { self.anchors = Shared::new(AnchorTree::new(0)); }
-        if self.reversed_pairs.is_unique() { self.reversed_pairs.clear(); } else { self.reversed_pairs = Default::default(); }
-        self.intervals = Default::default();
-        self.evaporating = Default::default();
+        self.overlay_values.clear();
+        self.overlay_values.shrink_to_fit();
         self.local_keymap = Value::NIL;
         self.case_tables = [Value::NIL; 4];
         self.per_buffer = per_buffer;
@@ -1330,37 +1315,23 @@ impl AnnotatedBuffer {
     /// counts (Fmake_indirect_buffer), at its point and narrowing; all else
     /// is a new buffer's.
     pub(crate) fn share_text(&self) -> Self {
-        Self {
-            anchors: self.anchors.share(),
-            reversed_pairs: self.reversed_pairs.share(),
-            ..Self::from(self.text.share())
-        }
-    }
-    pub(crate) fn put_property(&mut self, range: Range<ByteOffset>, key: Key, value: Value) {
-        let changed = self.properties.first_unlike(range.clone(), key, Some(value)).is_some();
-        self.properties.put(range, key, value);
-        if changed { self.state.record_change(false); }
-    }
-    pub(crate) fn remove_property(&mut self, range: Range<ByteOffset>, key: Key) {
-        let changed = self.properties.first_unlike(range.clone(), key, None).is_some();
-        self.properties.remove(range, key);
-        if changed { self.state.record_change(false); }
+        Self::from(self.text.share())
     }
     pub fn replace(&mut self, range: Range<ByteOffset>, bytes: &[u8]) -> Result<()> {
         self.replace_with_bias(range, bytes, false)
     }
-    /// `Text::rewrite_unanchored' with the anchors: those at its start
-    /// stay and those after it follow the new text.
+    /// Replace RANGE with BYTES, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_emptied(
+        &mut self,
+        range: Range<ByteOffset>,
+        bytes: &[u8],
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        self.replace_with_bias_emptied(range, bytes, false)
+    }
+    /// `Text::rewrite_unanchored' with the store's markers and overlays:
+    /// those at its start stay and those after it follow the new text.
     pub(crate) fn rewrite_character(&mut self, range: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
-        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
-        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
-        let len = u32::try_from(replacement.len()).map_err(|_| "buffer too large")?;
-        self.anchors.extent().checked_sub(b.checked_sub(a).ok_or("invalid range")?)
-            .and_then(|n| n.checked_add(len)).ok_or("buffer too large")?;
-        self.text.rewrite_unanchored(range, replacement)?;
-        self.insert_anchors(b, len, true);
-        assert!(self.anchors.delete(a, b));
-        Ok(())
+        self.text.rewrite_unanchored(range, replacement)
     }
     pub fn replace_with_bias(
         &mut self,
@@ -1368,19 +1339,16 @@ impl AnnotatedBuffer {
         bytes: &[u8],
         before: bool,
     ) -> Result<()> {
-        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
-        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
-        let len = u32::try_from(bytes.len()).map_err(|_| "buffer too large")?;
-        self.anchors
-            .extent()
-            .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
-            .and_then(|n| n.checked_add(len))
-            .ok_or("buffer too large")?;
-        self.text.replace(range, bytes)?;
-        assert!(self.anchors.delete(a, b));
-        self.insert_anchors(a, len, before);
-
-        Ok(())
+        self.text.replace_with_bias(range, bytes, before)
+    }
+    /// Replace RANGE with BYTES and explicit bias, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        range: Range<ByteOffset>,
+        bytes: &[u8],
+        before: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        self.text.replace_with_bias_emptied(range, bytes, before)
     }
     /// Replace RANGE with a pre-built multibyte store PIECE.
     pub(crate) fn replace_piece_with_bias(
@@ -1389,40 +1357,7 @@ impl AnnotatedBuffer {
         piece: romacs_store::Piece,
         before: bool,
     ) -> Result<()> {
-        let a = u32::try_from(range.start.0).map_err(|_| "buffer too large")?;
-        let b = u32::try_from(range.end.0).map_err(|_| "buffer too large")?;
-        let len = u32::try_from(piece.len()).map_err(|_| "buffer too large")?;
-        self.anchors
-            .extent()
-            .checked_sub(b.checked_sub(a).ok_or("invalid range")?)
-            .and_then(|n| n.checked_add(len))
-            .ok_or("buffer too large")?;
-        self.text.replace_piece(range, piece)?;
-        assert!(self.anchors.delete(a, b));
-        self.insert_anchors(a, len, before);
-        Ok(())
-    }
-    fn insert_anchors(&mut self, pos: u32, len: u32, before: bool) {
-        let adjust = !before && len != 0 && !self.reversed_pairs.is_empty();
-        if adjust {
-            while let Some(h) = self.anchors.find_at(pos, Bias::Right, |h, t| {
-                self.reversed_pairs
-                    .get(&h)
-                    .is_some_and(|&end| t.resolve(end) == Some(pos))
-            }) {
-                assert!(self.anchors.set(h, pos, Bias::Left));
-            }
-        }
-        assert!(self.anchors.insert(pos, len, before));
-        if adjust {
-            while let Some(h) = self
-                .anchors
-                .find_at(pos, Bias::Left, |h, _| self.reversed_pairs.contains_key(&h))
-            {
-                assert!(self.anchors.set(h, pos, Bias::Right));
-                self.intervals.refresh(h, &self.anchors);
-            }
-        }
+        self.text.replace_piece_with_bias(range, piece, before)
     }
     /// The quiet insertion of S at point (`threaded::quiet_insert`): an
     /// append at the end, else the general kernel's replacement of the
@@ -1453,30 +1388,11 @@ impl AnnotatedBuffer {
         self.append_utf8_biased(s, false)
     }
     fn append_utf8_biased(&mut self, s: &str, before: bool) -> bool {
-        if !self.state.live { return false; }
-        let pos = self.anchors.extent();
-        let Ok(len) = u32::try_from(s.len()) else {
-            return false;
-        };
-        let Some(extent) = pos.checked_add(len) else {
-            return false;
-        };
-        if !self.text.append_utf8(s) {
-            return false;
-        }
-        // Before markers, the pins at the end (`save-match-data''s) move
-        // past the text, which no marker's absence lets the shortcut skip.
-        if self.anchors.is_empty() && !before {
-            self.anchors.extend_empty(extent);
-        } else {
-            self.insert_anchors(self.anchors.extent(), len, before);
-        }
-        true
+        self.state.live && self.text.append_utf8_with_bias(s, before)
     }
-    /// Every Value the buffer holds; of its text's properties, what READING
-    /// says (`BodyProperties`).
-    pub(crate) fn visit_values(&mut self, reading: crate::properties::Reading, f: &mut impl FnMut(&mut Value)) {
-        self.visit_values_but(reading, None, f);
+    /// Every Value the buffer holds (properties live in `StorePool`; uninterned keys are visited via `text`).
+    pub(crate) fn visit_values(&mut self, f: &mut impl FnMut(&mut Value)) {
+        self.visit_values_but(None, f);
     }
     /// A live buffer's undo list is weak, unless it is its base's and so not in
     /// its slot; a dead buffer's is held like the rest of it (`mark_buffer`).
@@ -1484,23 +1400,16 @@ impl AnnotatedBuffer {
         self.state.live && self.base == Value::NIL
     }
     /// `visit_values`, passing over per-buffer slot SKIP (`Vm::undo_round`).
-    pub(crate) fn visit_values_but(&mut self, reading: crate::properties::Reading, skip: Option<u16>, f: &mut impl FnMut(&mut Value)) {
+    pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, f: &mut impl FnMut(&mut Value)) {
         f(&mut self.local_keymap);
         for root in &mut self.case_tables { f(root); }
         self.per_buffer.visit_values_but(skip, f);
         self.text.visit_view_values(f);
-        // An indirect buffer holds its base alive; the text they share is
-        // the base's to visit, once, as collection rewrites what it visits.
-        // A minor rewrites nothing, and reads of the text only what was
-        // stored since the last collection: a store through an indirect
-        // buffer marks that buffer's entry alone, so each buffer the minor
-        // reads reads the text too. (Making or killing an indirect buffer
-        // marks its base's entry.)
+        // An indirect buffer holds its base alive; the shared text is the base's to visit once.
         f(&mut self.base);
         for buffer in &mut self.indirect { f(buffer); }
-        if self.base == Value::NIL || !reading.whole { self.text.visit_values(reading, f); }
-        self.intervals.visit_values(f);
-        for v in self.evaporating.values_mut() {
+        if self.base == Value::NIL { self.text.visit_values(f); }
+        for v in self.overlay_values.values_mut() {
             f(v);
         }
     }
@@ -1508,32 +1417,24 @@ impl AnnotatedBuffer {
         // The shared text is charged to its base buffer alone.
         let shared = if self.base != Value::NIL { 0 } else {
             self.text.storage_bytes(capacity)
-                + self.anchors.storage_bytes(capacity)
-                + (if capacity {
-                    self.reversed_pairs.capacity() * 2
-                } else {
-                    self.reversed_pairs.len()
-                }) * (size_of::<(Anchor, Anchor)>() + 1)
         };
         shared
             + self.text.state.storage_bytes(capacity)
             + self.per_buffer.locals_storage_bytes(capacity)
             + self.indirect.capacity() * size_of::<Value>()
-            + self.intervals.storage_bytes(capacity)
             + (if capacity {
-                self.evaporating.capacity()
+                self.overlay_values.capacity()
             } else {
-                self.evaporating.len()
-            }) * (size_of::<(Anchor, Value)>() + 1)
-                * 2
+                self.overlay_values.len()
+            }) * (size_of::<(romacs_store::overlays::OverlayId, Value)>() + 1)
     }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: marker accessors
 pub(crate) struct Marker {
     pub buffer: Value,
-    pub anchor: Option<Anchor>,
-    pub bias: Bias,
+    pub anchor: Option<romacs_store::AnchorId>,
+    pub bias: romacs_store::Bias,
     /// GNU's charpos where a marker left its buffer: what
     /// `marker-last-position' answers; 0 for one never placed.
     pub last_position: i64,
@@ -1542,10 +1443,9 @@ pub(crate) struct Marker {
 // GC_PUBLIC: overlay accessors
 pub(crate) struct Overlay {
     pub buffer: Value,
-    pub start: Option<Anchor>,
-    pub end: Option<Anchor>,
-    pub front: Bias,
-    pub rear: Bias,
+    pub id: Option<romacs_store::overlays::OverlayId>,
+    pub front: romacs_store::Bias,
+    pub rear: romacs_store::Bias,
     pub properties: Vec<(Value, Value)>,
     /// When it last entered its buffer's overlay tree, by that buffer's
     /// count: GNU's itree puts a node before those with an equal start.

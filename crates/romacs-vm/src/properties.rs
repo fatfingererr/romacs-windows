@@ -86,10 +86,6 @@ builtin_keys! {
 #[cfg(test)]
 #[path = "properties_tests.rs"]
 mod tests;
-mod body;
-mod values;
-pub(crate) use body::{BodyProperties, Reading, Store};
-pub(crate) use values::Values;
 
 /// PAIRS of a character, each with its write's stamp, as a plist reads
 /// them: the newest first.
@@ -511,128 +507,6 @@ impl Tree {
             }
         }
     }
-    /// Small edits entirely within one leaf reuse its allocation and its tree
-    /// path. The generic split/concat path handles cross-leaf or growing edits.
-    fn edit_local(&mut self, start: usize, end: usize, inserted: usize, work: &mut usize) -> bool {
-        *work += 1;
-        match self {
-            Self::Leaf(runs, len, present, uniform) => {
-                if inserted > u32::MAX as usize {
-                    return false;
-                }
-                // Edits contained in one absent run change only its length.
-                // Likewise deletion inside a present run retains its value.
-                // This is a per-key semantic fast path, not an anchor/cache.
-                let mut base = 0;
-                for r in runs.iter_mut() {
-                    let boundary = base + r.len as usize;
-                    if start < boundary {
-                        if end > boundary {
-                            break;
-                        }
-                        let resized = r.len as usize - (end - start) + inserted;
-                        if (r.stamp == 0 || inserted == 0)
-                            && resized > 0
-                            && resized <= u32::MAX as usize
-                        {
-                            *len = *len - (end - start) + inserted;
-                            if r.stamp != 0 {
-                                *present -= end - start;
-                            }
-                            r.len = resized as u32;
-                            return true;
-                        }
-                        break;
-                    }
-                    base = boundary;
-                }
-                let mut output = [Run {
-                    len: 0,
-                    stamp: 0,
-                    value: Value::NIL,
-                }; LEAF + 3];
-                let mut count = 0;
-                let mut push = |run: Run| {
-                    if run.len == 0 {
-                        return;
-                    }
-                    if count > 0
-                        && output[count - 1].same(run)
-                        && output[count - 1].len.checked_add(run.len).is_some()
-                    {
-                        output[count - 1].len += run.len;
-                    } else {
-                        output[count] = run;
-                        count += 1;
-                    }
-                };
-                let mut at = 0;
-                for r in runs.iter() {
-                    let limit = at + r.len as usize;
-                    if at < start {
-                        push(Run {
-                            len: (limit.min(start) - at) as u32,
-                            ..*r
-                        });
-                    }
-                    at = limit;
-                }
-                push(Run {
-                    len: inserted as u32,
-                    stamp: 0,
-                    value: Value::NIL,
-                });
-                at = 0;
-                for r in runs.iter() {
-                    let limit = at + r.len as usize;
-                    if limit > end {
-                        push(Run {
-                            len: (limit - at.max(end)) as u32,
-                            ..*r
-                        });
-                    }
-                    at = limit;
-                }
-                if count == 0 || count > LEAF {
-                    return false;
-                }
-                runs.clear();
-                runs.extend_from_slice(&output[..count]);
-                *len = runs.iter().map(|r| r.len as usize).sum();
-                *present = runs
-                    .iter()
-                    .filter(|r| r.stamp != 0)
-                    .map(|r| r.len as usize)
-                    .sum();
-                *uniform = Self::runs_uniform(runs);
-                true
-            }
-            Self::Branch {
-                left,
-                right,
-                len,
-                present,
-                uniform,
-                height,
-            } => {
-                let boundary = left.len();
-                let changed = if end <= boundary {
-                    left.edit_local(start, end, inserted, work)
-                } else if start >= boundary {
-                    right.edit_local(start - boundary, end - boundary, inserted, work)
-                } else {
-                    false
-                };
-                if changed {
-                    *len = left.len() + right.len();
-                    *present = left.present() + right.present();
-                    *uniform = Self::joined_uniform(left, right);
-                    *height = Self::packed_height(*height & !COMPACT_SUBTREE, left, right);
-                }
-                changed
-            }
-        }
-    }
     fn edge(&self, last: bool) -> Run {
         match self {
             Self::Leaf(v, ..) => {
@@ -960,27 +834,6 @@ impl Plist for At<'_> {
     }
 }
 
-/// A property lookup and the first boundary of any key it actually read.
-pub(crate) struct RunAt<'a> {
-    store: &'a Properties,
-    byte: ByteOffset,
-    // CELL(Plain): The byte limit of this borrowed lookup holds no Lisp value.
-    end: std::cell::Cell<usize>,
-}
-impl<'a> RunAt<'a> {
-    pub fn new(store: &'a Properties, at: ByteOffset, end: usize) -> Self {
-        Self { store, byte: at, end: std::cell::Cell::new(end) }
-    }
-    pub fn end(&self) -> usize { self.end.get() }
-}
-impl Plist for RunAt<'_> {
-    fn property(&self, key: Key) -> Option<Value> {
-        let (value, next) = self.store.tree(key)?.value_through(self.byte, ByteOffset(self.end.get()));
-        self.end.set(next.0);
-        value
-    }
-}
-
 /// One key's values for many reads: [`Properties::get_property`] without
 /// the key's lookup, remembering the run it read last.
 pub(crate) struct KeyReader<'a> {
@@ -1004,16 +857,6 @@ impl KeyReader<'_> {
         };
         self.run.set(read);
         read.2
-    }
-    /// The end of a stretch from AT over which the key has no value: AT
-    /// itself when it has one there, `usize::MAX` when none follows the
-    /// key's last run.  The stretch may end before the next value.
-    pub fn unset_until(&self, at: ByteOffset) -> usize {
-        if self.get(at).is_some() {
-            return at.0;
-        }
-        let (start, end, _) = self.run.get();
-        if start <= at.0 && at.0 < end { end } else { usize::MAX }
     }
 }
 
@@ -1091,17 +934,13 @@ impl Runs {
             }
         }
     }
-    /// The values put, one a run.
-    pub(crate) fn values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.runs.iter().filter_map(|run| run.observed())
-    }
-    /// The ranges put, equal neighbours joined.
-    fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+    /// Present runs as `(range, rank, value)` in ascending byte order.
+    pub(crate) fn present_runs(&self) -> impl Iterator<Item = (Range<usize>, u32, Value)> + '_ {
         let mut at = 0;
         self.runs.iter().filter_map(move |run| {
             let range = at..at + run.len as usize;
             at = range.end;
-            (run.stamp != 0).then_some(range)
+            (run.stamp != 0).then_some((range, run.stamp, run.value))
         })
     }
     /// One more than the highest rank.
@@ -1132,11 +971,6 @@ pub(crate) struct Properties {
     /// Each key's runs.  A key no text has has no layer.
     layers: BTreeMap<Key, Box<Tree>>,
     stamp: u32,
-    /// Where `syntax-table' changed since the text's parse-state summaries
-    /// last took the changes (`crate::syntax_index`). Boxed, and made by the
-    /// first such change, so that a string, which never has summaries,
-    /// pays one word.
-    syntax_changes: Option<Box<SyntaxChanges>>,
 }
 
 /// Byte ranges where the `syntax-table' property changed, as the text's
@@ -1155,7 +989,7 @@ impl SyntaxChanges {
     const KEPT: usize = 64;
     /// Note RANGE in SLOT, making the log there if it has none. A range
     /// that starts where the last one ends continues it.
-    fn note(slot: &mut Option<Box<Self>>, range: Range<usize>) {
+    pub(crate) fn note(slot: &mut Option<Box<Self>>, range: Range<usize>) {
         let Self { ranges, all: false, hull } = &mut **slot.get_or_insert_default() else { return };
         let join = |a: &Range<usize>, b: &Range<usize>| a.start.min(b.start)..a.end.max(b.end);
         match ranges.last_mut() {
@@ -1168,40 +1002,12 @@ impl SyntaxChanges {
             *hull = true;
         }
     }
-    /// Note in SLOT the runs of ROOT's RANGE whose value CHANGED picks, a
-    /// run past ROOT's end, or of no ROOT, having none.
-    fn note_runs(slot: &mut Option<Box<Self>>, root: Option<&Tree>, range: Range<usize>, changed: impl Fn(Option<Value>) -> bool) {
-        let mut at = range.start;
-        while at < range.end {
-            let (end, had) = match root.and_then(|root| root.run_at(at)) {
-                Some((base, run)) => ((base + run.len as usize).min(range.end), run.observed()),
-                None => (range.end, None),
-            };
-            if changed(had) {
-                Self::note(slot, at..end);
-            }
-            at = end;
-        }
-    }
 }
 
 impl Properties {
-    /// Whether the log holds a change.
-    pub(crate) fn has_syntax_changes(&self) -> bool {
-        self.syntax_changes.is_some()
-    }
-    /// The log since the last take.
-    pub(crate) fn take_syntax_changes(&mut self) -> SyntaxChanges {
-        self.syntax_changes.take().map(|changes| *changes).unwrap_or_default()
-    }
-    /// No properties at all, as a new store, the change noted.
+    /// No properties at all, as a new store.
     pub(crate) fn reset(&mut self) {
-        let changes = if self.has_key(Key::SYNTAX_TABLE) {
-            Some(Box::new(SyntaxChanges { all: true, ..SyntaxChanges::default() }))
-        } else {
-            self.syntax_changes.take()
-        };
-        *self = Self { syntax_changes: changes, ..Self::new() };
+        *self = Self::new();
     }
     fn tree(&self, key: Key) -> Option<&Tree> {
         self.layers.get(&key).map(|root| &**root)
@@ -1237,14 +1043,6 @@ impl Properties {
         let layers = keys.into_iter().filter_map(|key| Some((key, self.tree(key)?))).collect();
         KeyRuns { layers, at: range.start, end: range.end }
     }
-    /// Every value the text holds, once a run: what storing all of it stores.
-    pub(crate) fn stored_values(&self) -> Vec<Value> {
-        let mut values = Vec::new();
-        for tree in self.trees() {
-            tree.walk(0, &mut |_, run| values.extend(run.observed()));
-        }
-        values
-    }
     /// Whether any text has the property KEY.
     pub fn has_key(&self, key: Key) -> bool {
         self.layers.contains_key(&key)
@@ -1257,13 +1055,10 @@ impl Properties {
     pub fn has_intervals(&self) -> bool {
         self.stamp != 0 || !self.layers.is_empty()
     }
-    /// Note that the text has had properties (a unibyte buffer's map).
-    pub fn mark_intervals(&mut self) {
-        self.stamp = self.stamp.max(1);
-    }
     pub const fn new() -> Self {
-        Self { layers: BTreeMap::new(), stamp: 0, syntax_changes: None }
+        Self { layers: BTreeMap::new(), stamp: 0 }
     }
+    #[cfg(test)]
     pub fn same_run_state(&self, a: ByteOffset, b: ByteOffset) -> bool {
         self.trees().all(|root| {
             let state = |at| {
@@ -1328,15 +1123,9 @@ impl Properties {
         first
     }
     /// Replacement preserves the insertion stamp at already-present positions.
-    /// A `syntax-table' put is a change where a run had another value (as
-    /// `eq') or none.
     pub fn put(&mut self, range: Range<ByteOffset>, key: Key, value: Value) {
         if range.start >= range.end {
             return;
-        }
-        if key == Key::SYNTAX_TABLE {
-            let root = self.layers.get(&key).map(|root| &**root);
-            SyntaxChanges::note_runs(&mut self.syntax_changes, root, range.start.0..range.end.0, |had| had != Some(value));
         }
         let stamp = self.next_stamp();
         let (start, end) = (range.start.0, range.end.0);
@@ -1367,11 +1156,6 @@ impl Properties {
         let first = self.next_stamps(ranks);
         for (key, runs) in layers {
             debug_assert!(runs.len <= len && self.first_unlike(at..ByteOffset(at.0 + len), key, None).is_none());
-            if key == Key::SYNTAX_TABLE {
-                for range in runs.ranges() {
-                    SyntaxChanges::note(&mut self.syntax_changes, at.0 + range.start..at.0 + range.end);
-                }
-            }
             let grafted = runs.len;
             let Some(tree) = runs.tree(first) else { continue };
             let mut work = 0;
@@ -1405,9 +1189,6 @@ impl Properties {
         if start >= end {
             return;
         }
-        if key == Key::SYNTAX_TABLE {
-            SyntaxChanges::note_runs(&mut self.syntax_changes, Some(root), start..end, |had| had.is_some());
-        }
         Tree::rewrite(root, start, end, &|r| Run::absent(r.len));
         if root.present() == 0 {
             self.layers.remove(&key);
@@ -1435,78 +1216,9 @@ impl Properties {
     pub fn previous_change(&self, at: ByteOffset, limit: ByteOffset) -> ByteOffset {
         self.trees().fold(limit, |previous, root| previous.max(root.change_before(at, previous)))
     }
-    /// [`Self::previous_change`] of `key` alone.
-    pub fn previous_single_change(&self, at: ByteOffset, key: Key, limit: ByteOffset) -> ByteOffset {
-        self.tree(key).map_or(limit, |root| root.change_before(at, limit))
-    }
     /// [`Self::next_change`] of `key` alone.
     pub fn next_single_change(&self, at: ByteOffset, key: Key, limit: ByteOffset) -> ByteOffset {
         self.tree(key).map_or(limit, |root| root.change_after(at, limit))
-    }
-    /// Plain insertion inherits nothing. Suffix boundaries move by sums.
-    pub fn replace(&mut self, range: Range<ByteOffset>, inserted: usize) -> usize {
-        let mut work = 0;
-        self.layers.retain(|_, root| {
-            let len = root.len();
-            if range.start.0 < len {
-                if range.end.0 <= len && root.edit_local(range.start.0, range.end.0, inserted, &mut work) {
-                    return root.present() != 0;
-                }
-                let whole = std::mem::replace(root, Box::new(Tree::Leaf(Vec::new(), 0, 0, true)));
-                let (a, b) = Tree::split(Some(whole), range.start.0, &mut work);
-                let (_, c) = Tree::split(b, range.end.0.min(len) - range.start.0, &mut work);
-                let edited = Tree::concat(
-                    Tree::concat(
-                        a,
-                        Tree::uniform(inserted, 0, Value::NIL, &mut work),
-                        &mut work,
-                    ),
-                    c,
-                    &mut work,
-                );
-                match edited {
-                    Some(edited) => *root = edited,
-                    None => return false,
-                }
-            }
-            root.present() != 0
-        });
-        work
-    }
-    /// Legacy adapter, outside hot paths: expands runs into a byte map,
-    /// each byte's properties in their plist order.
-    pub fn to_map(&self) -> BTreeMap<ByteOffset, Values> {
-        let mut stamped: BTreeMap<ByteOffset, Vec<(u32, Key, Value)>> = BTreeMap::new();
-        for (key, root) in &self.layers {
-            root.walk(0, &mut |at, r| {
-                if r.stamp != 0 {
-                    for p in at..at + r.len as usize {
-                        stamped.entry(ByteOffset(p)).or_default().push((r.stamp, *key, r.value));
-                    }
-                }
-            });
-        }
-        stamped.into_iter().map(|(at, pairs)| (at, newest_first(pairs).into_iter().collect())).collect()
-    }
-    /// Legacy one-byte fixture adapter. Production writes use whole ranges.
-    /// The byte's properties become VALUES, in their order.
-    pub fn insert(&mut self, at: ByteOffset, values: Values) -> Option<Values> {
-        let old: Values = self.properties_at(at).into_iter().collect();
-        for key in old.keys() {
-            self.remove(at..ByteOffset(at.0 + 1), *key);
-        }
-        // The newest is written last.
-        for (k, v) in values.into_iter().rev() {
-            self.put(at..ByteOffset(at.0 + 1), k, v);
-        }
-        (!old.is_empty()).then_some(old)
-    }
-    pub fn from_map(map: &BTreeMap<ByteOffset, Values>) -> Self {
-        let mut out = Self::new();
-        for (at, values) in map {
-            out.insert(*at, values.clone());
-        }
-        out
     }
     /// Character replacement changes UTF-8 width, not that character's properties.
     pub fn resize_character(&mut self, range: Range<ByteOffset>, inserted: usize) {
@@ -1531,28 +1243,6 @@ impl Properties {
             )
             .expect("a character keeps a width");
         }
-    }
-    /// GNU insert-and-inherit keeps inherited keys (including nil) and prepends
-    /// missing string keys in plist traversal order.
-    pub fn inherit_inserted(&mut self, range: Range<ByteOffset>, inherited: &[(Key, Value)]) {
-        if range.is_empty() || inherited.is_empty() {
-            return;
-        }
-        let mut source = self.slice(range.clone());
-        for (key, _) in inherited {
-            source.remove(ByteOffset(0)..ByteOffset(range.end.0 - range.start.0), *key);
-        }
-        let mut merged = Self::new();
-        for (key, value) in inherited.iter().rev() {
-            merged.put(
-                ByteOffset(0)..ByteOffset(range.end.0 - range.start.0),
-                *key,
-                *value,
-            );
-        }
-        merged.copy_in_order(ByteOffset(0), &source, true);
-        self.clear(range.clone());
-        self.copy_into(range.start, &merged);
     }
     /// Copy a relative subtree range without expanding runs into characters.
     pub fn slice(&self, range: Range<ByteOffset>) -> Self {
@@ -1602,9 +1292,6 @@ impl Properties {
     /// Graft present runs into an already inserted span. Sorted source stamps
     /// preserve per-position key order; Values are copied by identity.
     pub fn copy_into(&mut self, at: ByteOffset, source: &Self) {
-        self.copy_in_order(at, source, false);
-    }
-    fn copy_in_order(&mut self, at: ByteOffset, source: &Self, reverse: bool) {
         let mut runs = vec![];
         for (key, root) in &source.layers {
             root.walk(0, &mut |start, r| {
@@ -1614,9 +1301,6 @@ impl Properties {
             });
         }
         runs.sort_unstable_by_key(|(stamp, _, start, _, _)| (*stamp, *start));
-        if reverse {
-            runs.reverse();
-        }
         for (_, key, start, len, value) in runs {
             self.put(
                 ByteOffset(at.0 + start)..ByteOffset(at.0 + start + len),
@@ -1636,8 +1320,5 @@ impl Properties {
         // Conservative BTree node reservation: up to one 11-slot node per key.
         self.layers.len() * 11 * (size_of::<Key>() + size_of::<Box<Tree>>())
             + self.trees().map(Tree::storage).sum::<usize>()
-            + self.syntax_changes.as_ref().map_or(0, |changes| {
-                size_of::<SyntaxChanges>() + changes.ranges.capacity() * size_of::<Range<usize>>()
-            })
     }
 }

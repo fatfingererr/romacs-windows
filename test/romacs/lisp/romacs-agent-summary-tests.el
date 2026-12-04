@@ -212,17 +212,14 @@
 
 (ert-deftest romacs-agent-summary-unloaded-row ()
   (romacs-agent-test-with-store
-    (should (sqlite-available-p))
     (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
            (session (romacs-agent-summary-tests--session (expand-file-name "row-only" (getenv "XDG_STATE_HOME"))))
            (id (romacs-agent-id session)))
       (setf (romacs-agent-failed session) t)
-      (should (romacs-agent-store--writer-open))
-      (should (romacs-agent-store--put session nil))
-      (let ((row (romacs-agent-store-row-session id)))
+      (romacs-agent-test-write-row session)
+      (let ((row (romacs-agent-index-session id)))
         (should row)
         (should (romacs-agent-failed row))
-        (should-not (file-exists-p (romacs-agent-dir row)))
         (romacs-agent-summary-tests--check-row (romacs-agent-summary-tests--get id) row)
         (should-not (gethash id romacs-agent--sessions))))))
 

@@ -303,15 +303,15 @@ impl Vm {
     }
     /// How text inserted at a window's point moves its old point:
     /// `window-point-insertion-type' in the window's BUFFER.
-    pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<anchors::Bias> {
+    pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<romacs_store::Bias> {
         let slot = self.known_slot(Known::WindowPointInsertionType);
-        Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { anchors::Bias::Left } else { anchors::Bias::Right })
+        Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { romacs_store::Bias::Left } else { romacs_store::Bias::Right })
     }
     fn window_marker(&mut self, buffer: Value, position: Value) -> Result<Value> {
         let v = self.allocate_object(Object::Marker(Box::new(annotations::Marker {
             buffer: Value::NIL,
             anchor: None,
-            bias: anchors::Bias::Left, last_position: 0
+            bias: romacs_store::Bias::Left, last_position: 0
         })));
         self.set_marker_object(v, position, buffer)?;
         Ok(v)

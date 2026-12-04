@@ -29,7 +29,7 @@
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
 (declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end begin))
-(declare-function romacs-agent-store-row-session "romacs-agent-store" (id))
+(declare-function romacs-agent-index-session "romacs-agent-index" (id))
 
 ;;; A session's state, kept
 
@@ -666,7 +666,7 @@ once, and loads on once its kept state is written."
         ;; The plan it offered as its row says it, its kept state's or its
         ;; records' word over it once read.
         (setf (romacs-agent-plan-offer session)
-              (and-let* ((row (romacs-agent-store-row-session (romacs-agent-id session))))
+              (and-let* ((row (romacs-agent-index-session (romacs-agent-id session))))
                 (romacs-agent-plan-offer row)))
         (puthash (romacs-agent-id session) session romacs-agent--sessions)
         (romacs-agent--index session)

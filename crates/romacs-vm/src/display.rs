@@ -2561,9 +2561,14 @@ impl Vm {
         let high = b.char_end_at(shown.end);
         let around = ByteOffset(low)..ByteOffset(high);
         for name in names {
-            if b.properties.is_empty() { break; }
+            if b.store().props_is_empty() { break; }
             let Some(key) = crate::properties::Key::of(name) else { continue };
-            if b.properties.get_property(at, key).is_some() || b.properties.next_single_change(at, key, end) < end { return Ok(true); }
+            let sk = crate::store_val::store_key(key);
+            if b.store().props_ref_at(at.0).is_some_and(|(s, _)| s.get(sk).is_some())
+                || b.store().next_single_prop_change(at.0, sk, end.0) < end.0
+            {
+                return Ok(true);
+            }
         }
         let (aliases, defaults) = self.textget_variables();
         for entry in self.list_values(aliases)? {
@@ -4177,9 +4182,10 @@ impl Vm {
             let (mut layers, mut next) = sources.layers_at(at);
             // Only keys consulted for this face can end its run.
             let text_face = if at < sources.end {
-                use crate::properties::{Plist, RunAt};
+                use crate::properties::Plist;
+                use crate::store_val::StoreRunAt;
                 let b = self.shown_text(sources.buffer)?;
-                let raw = RunAt::new(&b.properties, ByteOffset(at), next);
+                let raw = StoreRunAt::new(b.store(), &self.store_pool, at, next);
                 let face = if sources.plain && raw.property(Key::CATEGORY).is_none() {
                     raw.property(Key::FACE).unwrap_or(Value::NIL)
                 } else { self.annotation_resolve(&raw, sources.face)? };

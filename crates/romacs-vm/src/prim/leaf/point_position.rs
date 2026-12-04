@@ -70,7 +70,7 @@ impl Leaf<'_> {
                 let gone = || Fault::Error("Marker does not point anywhere".into());
                 let anchor = marker.anchor.ok_or_else(gone)?;
                 let owner = self.vm.marker_anchors(marker.buffer).map_err(|_| gone())?;
-                Some(owner.resolve(anchor).ok_or_else(gone)? as usize)
+                Some(owner.resolve(anchor).ok_or_else(gone)?)
             }
             _ => None,
         };
