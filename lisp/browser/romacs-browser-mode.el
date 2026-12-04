@@ -29,6 +29,7 @@
 
 (require 'romacs-browser)
 (require 'romacs-browser-adblock)
+(require 'romacs-browser-dark)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-view)
@@ -89,6 +90,7 @@
                ("C-q" . romacs-browser-send-next-key)
                ("C-c C-j" . romacs-browser-passthrough)
                ("C-c C-a" . romacs-browser-toggle-adblock)
+               ("C-c C-d" . romacs-browser-toggle-dark-mode)
                ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
@@ -284,6 +286,7 @@ in place of the page."
   "React to the event TYPE with PLIST of the page this buffer shows, as
 `romacs-browser--on-event' says."
   (romacs-browser-adblock--on-event romacs-browser-page type plist)
+  (romacs-browser-dark--on-event romacs-browser-page type plist)
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
