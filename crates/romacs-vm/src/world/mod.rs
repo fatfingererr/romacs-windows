@@ -166,7 +166,7 @@ impl Vm {
         self.lambda_lists.clear();
         // An escape deferred in the builder is that session's own.
         self.drop_deferred_escapes();
-        self.status_bar_line = None;
+        self.status_bar_parts = None;
         self.idle_since = None;
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): clears the
         // environment lists before a world capture; restore rebuilds them

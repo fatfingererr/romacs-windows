@@ -5,13 +5,8 @@ use crate::{coordinates::ByteOffset, data::Object, overlay_order::SortItem, prop
 mod tests;
 #[path = "mode_line.rs"]
 mod mode_line;
-/// The status bar's last fitted band, kept for a click to read
-/// (`Vm::status_bar_line`, `status_bar_target`).
-#[derive(Clone)]
-pub(crate) struct BarLine(mode_line::Band);
-/// The pieces of the status bar's last line, and the key they were
-/// expanded under less what only `%'-specs read (`BarKey::stable').
-pub(crate) struct BarPieces(status_bar::BarKey, Vec<mode_line::Piece>);
+/// The status bar's compiled spec, caches and last click state (`status_bar_render.rs`).
+pub(crate) struct BarParts(status_bar::BarState);
 #[path = "status_bar.rs"]
 mod status_bar;
 #[path = "mini_window.rs"]
@@ -390,13 +385,14 @@ pub(super) struct DisplayState {
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
-    /// The status bar's row height for its faces, for a face revision.
-    pub(super) bar_fit: Option<(u64, Vec<Face>, u32)>,
+    /// The status bar's row height for `(face_revision, table_id, used_mask)`.
+    pub(super) bar_fit: Option<(u64, u64, u64, u32)>,
     /// The status bar's last line as fitted (`Vm::status_bar_target'):
     /// its characters, and its window's id.
     bar_line: Option<(usize, u64)>,
     /// The bar's last expansion and what it depended on (`Vm::bar_key').
     pub(super) bar_cache: Option<(status_bar::BarKey, StatusBarSnapshot)>,
+    pub(super) bar_expanded: Option<status_bar::BarKey>,
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
     /// GNU's `update_mode_lines'; the bar's segment cache is dropped.
     pub(crate) mode_line_epoch: u64,
@@ -418,6 +414,7 @@ pub(super) struct DisplayState {
     pub(super) width: u32,
     pub(super) height: u32,
     building_band: bool,
+    pub(super) formatting_band: u32,
     // CELL(Plain)
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
@@ -551,6 +548,7 @@ impl DisplayState {
     pub(crate) fn forget_status_bar(&mut self) {
         self.bar_line = None;
         self.bar_cache = None;
+        self.bar_expanded = None;
     }
     /// Forget a deleted window's last publication. Ids are monotonic and never
     /// reused, so without this the map grows for the life of the VM.
@@ -641,6 +639,7 @@ impl DisplayState {
             bar_fit: None,
             bar_line: None,
             bar_cache: None,
+            bar_expanded: None,
             mode_line_epoch: 0,
             frame_revision: 0,
             invalidations: 0,
@@ -650,6 +649,7 @@ impl DisplayState {
             width: 0,
             height: 0,
             building_band: false,
+            formatting_band: 0,
             diagnostics: Default::default(),
             mode_line_evals: 0,
             string_writes: 0,
@@ -3117,10 +3117,12 @@ impl Vm {
         self.set_var(saved, real_selected);
         self.frame_mut(self.frame_value_peek())?.selected = self.var(root);
         // display_mode_lines builds the header line before the mode line.
+        self.display_state.formatting_band += 1;
         let outcome = (|| Ok([
             forms[0].map(|form| self.mode_line_band(form, state)).transpose()?,
             forms[1].map(|form| self.mode_line_band(form, state)).transpose()?,
         ]))();
+        self.display_state.formatting_band -= 1;
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
@@ -3608,6 +3610,7 @@ impl Vm {
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
             self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
+        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
@@ -3617,6 +3620,7 @@ impl Vm {
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
+        self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then
         // the old current buffer.
         let old = self.var(saved_window);
@@ -3769,11 +3773,13 @@ impl Vm {
     }
     /// The window and buffer facts `decode_mode_spec` reads, after scrolling.
     fn mode_line_state(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<mode_line::SpecState> {
-        let buffer = self.var(buffer_slot);
+        let (window, buffer) = (self.var(root), self.var(buffer_slot));
+        self.mode_line_state_values(window, buffer, text_height)
+    }
+    fn mode_line_state_values(&mut self, window: Value, buffer: Value, text_height: u32) -> Result<mode_line::SpecState> {
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let window = self.var(root);
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
@@ -3818,7 +3824,6 @@ impl Vm {
             frame_cols,
             command_loop_level,
             clip: None,
-            marks: false,
         })
     }
     /// GNU's `CURRENT_MODE_LINE_ACTIVE_FACE_ID`: the selected window
