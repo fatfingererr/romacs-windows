@@ -2609,7 +2609,7 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn bind_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        if e.vm.slot_is_special_now((*pc).a) { return cold(e, r, pc); }
+        if e.vm.slot_is_special((*pc).a) { return cold(e, r, pc); }
         advance(e, r, pc)
     }
 }
@@ -6556,7 +6556,7 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 // A late binding (Op::BindLate): dynamic when its symbol is
                 // special now, its cell then forwarding to the dynamic value.
                 Op::BindLate(slot, cell) => {
-                    if e.vm.slot_is_special_now(slot) {
+                    if e.vm.slot_is_special(slot) {
                         let Some(outcome) = bind_special_now(e, slot, late_get(e, *r.add(cell))) else {
                             lent = true;
                             return Ok(());

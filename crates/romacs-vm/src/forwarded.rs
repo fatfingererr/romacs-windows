@@ -1451,7 +1451,7 @@ impl Vm {
         };
         self.set_var(slot, value);
         if !NOT_SPECIAL.contains(&name) {
-            self.specials.insert(name.to_owned());
+            self.declare_special_slot(slot, true);
         }
         // GNU's syms_of_* call Fmake_variable_buffer_local on these.
         if AUTOMATICALLY_LOCAL.contains(&name) {
@@ -2156,7 +2156,7 @@ impl Vm {
         self.declare_special_raw("post-self-insert-hook", Value::NIL);
         self.declare_special_raw("undo-inhibit-record-point", Value::NIL);
         for (name, _gnu) in FILEIO_SPECIALS {
-            if !self.specials.contains(name) {
+            if !self.special_name(name) {
                 self.declare_special_raw(name, Value::NIL);
             }
         }

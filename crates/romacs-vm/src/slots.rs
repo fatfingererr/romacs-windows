@@ -32,7 +32,8 @@ pub(crate) struct Slot {
     /// Whether and how the variable may have buffer-local values, which
     /// each buffer keeps in its own store (`local_vars.rs`).
     pub(crate) localness: crate::Localness,
-    /// Object-owned declaration flag for uninterned symbols.
+    /// GNU `u.s.declared_special`: `special-variable-p`, and a `let` of the
+    /// variable binds it dynamically.
     pub(crate) declared_special: bool,
     pub(crate) written_since_restore: bool,
     /// Whether `function` holds a macro expander rather than a callable.
@@ -217,6 +218,11 @@ impl Slots {
     pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
         self.cards[i / CARD] = 1;
         &mut self.list[i]
+    }
+    /// Slot I's symbol declared special or not by the VM itself: no value,
+    /// so no card, and no Lisp write.
+    pub(crate) fn set_special(&mut self, i: usize, special: bool) {
+        self.list[i].declared_special = special;
     }
     /// Slot I's obarray: no value, so no card, and no Lisp write.
     pub(crate) fn set_home(&mut self, i: usize, home: Home) {

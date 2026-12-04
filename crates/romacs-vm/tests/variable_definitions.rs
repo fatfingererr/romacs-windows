@@ -112,3 +112,18 @@ fn variable_definition_forms_reject_malformed_shapes() {
         assert!(vm.eval_source(source).is_err(), "must reject {source}");
     }
 }
+
+/// A declaration belongs to the symbol, not its name: once a `defvar`ed
+/// symbol is uninterned, the old symbol stays special and the one interned
+/// by the same name afresh is not, as in the pinned GNU.
+#[test]
+fn a_symbol_interned_again_after_unintern_is_not_special_as_in_gnu() {
+    let expression = "(progn (defvar c12-fresh 1) (let ((old 'c12-fresh)) (unintern \"c12-fresh\" obarray) (list (special-variable-p old) (special-variable-p (intern \"c12-fresh\")) (eq old (intern \"c12-fresh\")))))";
+    let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
+    let output = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {expression})")])
+        .env("LANG", "C.UTF-8").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let gnu = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(gnu, "(t nil nil)");
+    assert_eq!(answer(&mut Vm::new(), expression), gnu);
+}

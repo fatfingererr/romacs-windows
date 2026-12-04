@@ -1227,14 +1227,14 @@ impl Leaf<'_> {
         if self.vm.var(slot) != Value::UNBOUND {
             return Ok(());
         }
-        self.vm.specials.insert("inhibit-redisplay".into());
+        self.vm.declare_special_name("inhibit-redisplay");
         let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::None, 65);
         let cell_value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
         self.vm.set_var(slot, cell_value);
         for name in ["coding-system-list", "coding-system-alist"] {
             let slot = self.vm.slot(name);
             self.vm.set_var(slot, Value::NIL);
-            self.vm.specials.insert(name.into());
+            self.vm.declare_special_slot(slot, true);
         }
         // The existing native condition catalog owns coding-system-error.
         // Do not overwrite user changes to its property list here.
@@ -1257,7 +1257,7 @@ impl Leaf<'_> {
         let list = self.coding_list(&categories);
         let slot = self.vm.slot("coding-category-list");
         self.vm.set_var(slot, list);
-        self.vm.specials.insert("coding-category-list".into());
+        self.vm.declare_special_name("coding-category-list");
         // Exactly the two syms_of_coding definitions, before mule-conf.el.
         let mut args = [Value::NIL; 16];
         args[0] = no_conversion;

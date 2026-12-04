@@ -1786,17 +1786,16 @@ pub struct Vm {
     generated_slots: HashMap<usize, GeneratedName>,
     // GC_CLASS(Root)
     slots: slots::Slots,
+    /// The names declared special before their symbols are made (the C
+    /// variables, special from the start): `new_slot` takes a name's
+    /// declaration onto its slot, so a symbol made again after `unintern`
+    /// is not special.
     // GC_CLASS(Free)
-    specials: NameSet<String>,
-    /// Bumped whenever a symbol stops being special or an uninterned one's
-    /// declaration changes: with the size of `specials', which an insertion
-    /// that matters grows, it keys `special_cache'.
+    unmade_specials: NameSet<String>,
+    /// Bumped whenever a declaration changes or a name stops naming its
+    /// symbol: it keys `kept_memo` and the display's variable slots.
     // GC_CLASS(Free)
     special_changes: u64,
-    /// Per slot, `slot_is_special''s last answer and the key it held under
-    /// (`Vm::special_key'), for the late bindings' check at each `let'.
-    // GC_CLASS(Free)
-    special_cache: Vec<u64>,
     /// `Vm::kept_specials`'s last answer (local_specials.rs).
     // GC_CLASS(Free)
     kept_memo: local_specials::KeptMemo,
@@ -1926,7 +1925,7 @@ impl Vm {
         self.declare_special_raw("default-text-properties", Value::NIL);
         self.declare_special_raw("char-property-alias-alist", Value::NIL);
         for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
-            self.specials.insert(name.into());
+            self.declare_special_name(name);
         }
     }
 
@@ -2023,9 +2022,8 @@ impl Vm {
             generated_symbols: HashMap::default(),
             generated_slots: HashMap::default(),
             slots: slots::Slots::default(),
-            specials: NameSet::default(),
+            unmade_specials: NameSet::default(),
             special_changes: 0,
-            special_cache: Vec::new(),
             kept_memo: Default::default(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
@@ -2082,11 +2080,12 @@ impl Vm {
         vm.declare_fileio_specials();
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): declares the
         // environment specials by name; reads no slot
-        vm.specials.extend(["process-environment".into(), "initial-environment".into(), "exec-path".into()]);
+        for name in ["process-environment", "initial-environment", "exec-path"] { vm.declare_special_name(name); }
         // C specials are special before their symbols are first interned, so
         // already-read forms compile their bindings dynamically.
-        vm.specials.extend(forwarded::C_SPECIALS.iter().map(|v| v.name)
-            .filter(|name| !forwarded::NOT_SPECIAL.contains(name)).map(str::to_owned));
+        for name in forwarded::C_SPECIALS.iter().map(|v| v.name).filter(|name| !forwarded::NOT_SPECIAL.contains(name)) {
+            vm.declare_special_name(name);
+        }
         vm.capture_symbol_slots();
         vm.declare_special_raw("inhibit-eol-conversion", Value::NIL);
         vm.declare_special_raw("text-quoting-style", Value::NIL);
@@ -2151,10 +2150,10 @@ impl Vm {
         vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
         vm.declare_special_raw("macroexp--dynvars", Value::NIL);
         vm.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
-        vm.specials.insert("major-mode".into());
+        vm.declare_special_name("major-mode");
         // GNU's DEFVAR macros mark every built-in variable special.
         for name in forwarded::Forwarded::names() {
-            vm.specials.insert(name.into());
+            vm.declare_special_name(name);
         }
         vm.json_defaults = [":null", ":false"].map(|name| {
             let slot = vm.slot(name);
@@ -2260,10 +2259,9 @@ impl Vm {
     fn new_slot(&mut self, name: &str, key: Box<[u8]>) -> usize {
         let i = self.slots.len();
         self.names.insert_key(key, i);
-        // A reused slot names another symbol now (Vm::special_cache).
-        self.special_changes += 1;
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::with_home(slots::Home::Initial));
+        if self.unmade_specials.remove(name) { self.slots.set_special(i, true); }
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
@@ -2279,7 +2277,7 @@ impl Vm {
             self.known_slots[known::Known::Obarray as usize] = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
-            self.specials.insert(name.to_owned());
+            self.slots.set_special(i, true);
         }
         i
     }
@@ -2301,7 +2299,7 @@ impl Vm {
     /// dynamically, a file-local one only `let`, VM2-VD1), so a cache key must
     /// tell them apart.
     pub(crate) fn special_kind(&self, name: &str) -> SpecialKind {
-        if self.specials.contains(name) {
+        if self.special_name(name) {
             SpecialKind::Global
         } else if self.mutator.file_specials.contains(name) {
             SpecialKind::FileLocal
@@ -2311,8 +2309,8 @@ impl Vm {
     }
     /// Declare before compilation; only these names get dynamic let bindings.
     pub(crate) fn declare_special_raw(&mut self, name: &str, value: Value) {
-        self.specials.insert(name.to_owned());
         let i = self.slot(name);
+        self.declare_special_slot(i, true);
         self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
@@ -3179,7 +3177,7 @@ impl Vm {
     fn binds_dynamically(&self, b: &Builder, name: &Name, local: bool) -> bool {
         match name {
             Name::Generated(id) => self.mutator.dynamic_scope && self.generated_symbols.contains_key(id),
-            Name::Source(n) => self.mutator.dynamic_scope || self.specials.contains(n.as_str()) || self.mutator.pending_specials.contains(n.as_str())
+            Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n) || self.mutator.pending_specials.contains(n.as_str())
                 || (local && b.local_specials.contains(n.as_str())),
         }
     }

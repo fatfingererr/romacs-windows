@@ -1584,34 +1584,20 @@ mod leaf {
         /// their value cells. Compiled lexical bindings, unlike interpreter
         /// environments, are not visible to GNU's lexbound_p.
         pub fn declare_variable_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
-            let name = self.symbol_name(symbol)?;
-            // `make-symbol` preserves its spelling, not obarray identity.
-            if symbol == Value::NIL || symbol == Value::TRUE {
-                self.vm.specials.insert(name);
-            } else {
-                let slot = self.symbol_slot(symbol)?;
-                if !self.vm.slots[slot].declared_special {
-                    self.vm.slots[slot].declared_special = true;
-                    self.vm.special_changes += 1;
-                }
-                if self.vm.names.get(&name) == Some(&slot) {
-                    self.vm.specials.insert(name);
-                }
-            }
-            Ok(())
+            self.set_declared_special(symbol, true)
         }
         /// Clear the symbol's declaration without following a variable alias.
         pub fn make_variable_non_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
-            let name = self.symbol_name(symbol)?;
-            self.vm.special_changes += 1;
-            if symbol == Value::NIL || symbol == Value::TRUE {
-                self.vm.specials.remove(&name);
-            } else {
-                let slot = self.symbol_slot(symbol)?;
-                self.vm.slots[slot].declared_special = false;
-                if self.vm.names.get(&name) == Some(&slot) {
-                    self.vm.specials.remove(&name);
-                }
+            self.set_declared_special(symbol, false)
+        }
+        /// SYMBOL's own declaration, a Lisp write of it: nil and t are
+        /// special whatever is declared (`special-variable-p`).
+        fn set_declared_special(&mut self, symbol: Value, special: bool) -> std::result::Result<(), Fault> {
+            if symbol == Value::NIL || symbol == Value::TRUE { return Ok(()); }
+            let slot = self.symbol_slot(symbol)?;
+            if self.vm.slots[slot].declared_special != special {
+                self.vm.slots[slot].declared_special = special;
+                self.vm.special_changes += 1;
             }
             Ok(())
         }
