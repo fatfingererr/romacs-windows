@@ -629,6 +629,24 @@ fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, for
     Ok(None)
 }
 
+/// The ripe timers, each a turn of its own that may wait in WAITS
+/// (`Vm::run_timer_turn`), at most `TIMER_TURNS` a pass so that input is
+/// read between them: whether any ran.
+fn timer_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
+    const TIMER_TURNS: usize = 16;
+    let mut ran = false;
+    for _ in 0..TIMER_TURNS {
+        let id = waits.next_id();
+        match vm.run_timer_turn(id)? {
+            None => break,
+            Some(romacs_core::Step::Waiting(wait)) => waits.park_lisp(id, wait),
+            Some(romacs_core::Step::Done) => {}
+        }
+        ran = true;
+    }
+    Ok(ran)
+}
+
 fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
     let snapshot = snapshot(vm, g1, width, height)?;
     snapshot_dump::dump(&snapshot);
@@ -2079,7 +2097,10 @@ fn evaluate(
                 // while the same pass is still running force-quits it.
                 let (idle, closed) = lent.run(&host, |_| {
                     vm.enter_non_command_busy();
-                    let idle = timers::idle(&mut vm, auto_save);
+                    let idle = timers::idle(&mut vm, auto_save).and_then(|idle| {
+                        let ran = timer_turns(&mut vm, &mut turn_waits)?;
+                        Ok(timers::Idle { ran: idle.ran || ran, ..idle })
+                    });
                     leave_evaluator_busy(&mut vm, sender);
                     idle
                 });

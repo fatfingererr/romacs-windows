@@ -40,10 +40,32 @@ impl Vm {
         }
     }
 
+    /// Run one ripe timer as turn ID, as a command runs: None when none is
+    /// ripe, else whether it ended or parked (a write of a buffer another
+    /// turn holds waits for it). The host runs ripe ones until none is.
+    ///
+    /// # Errors
+    /// As `run_turn`'s.
+    pub fn run_timer_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        self.between_turns(id)?;
+        let outer = self.mutator.quit.busy_state();
+        self.claims_run(id);
+        let outcome = self.run_parkable("(romacs--timer-run-ripe)");
+        match self.settle_turn(id, outer)? {
+            Some(wait) => Ok(Some(Step::Waiting(wait))),
+            // REENTRY(finish_request, collector): t or nil, plain
+            None => Ok((self.finish_request(outcome)? != Value::NIL).then_some(Step::Done)),
+        }
+    }
+
     /// Opt in (ON) to host commands that park at their waits
     /// (`run_command_turn`). The lend's nested turns are off then.
     pub fn set_host_parking(&mut self, on: bool) {
         self.owner_turns.host_parks = on;
+    }
+
+    pub(crate) fn host_parks(&self) -> bool {
+        self.owner_turns.host_parks
     }
 
     /// Run the next host command, `host_command`'s, as turn ID, until it

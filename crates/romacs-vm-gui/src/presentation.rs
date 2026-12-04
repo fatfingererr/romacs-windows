@@ -110,6 +110,11 @@ impl Presentation {
     pub fn resume_command_turn(&mut self, vm: &mut romacs_vm::Vm, id: romacs_core::TurnId, woke: romacs_core::Woke,
                                waits: &mut crate::turn_waits::TurnWaits) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         self.changed();
+        if waits.take_lisp(id) {
+            if let romacs_core::Step::Waiting(wait) = vm.resume_turn(id, woke)? { waits.park_lisp(id, wait); }
+            crate::echo::show_current_message(vm)?;
+            return Ok(None);
+        }
         let outcome = match vm.resume_command_turn(id, woke)? {
             romacs_vm::CommandStep::Ended(outcome) => Some(outcome),
             romacs_vm::CommandStep::Waiting(wait) => { waits.park(id, wait); None }

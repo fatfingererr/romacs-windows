@@ -340,3 +340,24 @@ fn a_write_outside_the_turns_goes_through_and_is_counted() {
     assert_eq!(text(&mut vm, "(romacs-turn-claim-throughs)"), "((point . 1) (text . 1))");
     assert_eq!(text(&mut vm, "(with-current-buffer \"t-A\" (buffer-string))"), "\"nxyz\"");
 }
+
+/// Each ripe timer runs as a host turn of its own: one that writes a buffer
+/// a waiting command holds waits for it, and the next ripe timer runs
+/// meanwhile; none ripe, none runs.
+#[test]
+fn a_timer_turn_writing_a_held_buffer_waits_for_it() {
+    use romacs_vm::CommandStep;
+    let (mut vm, _keys, _signal) = waiting_in_a("(sleep-for 0.2)");
+    text(&mut vm, "(progn (setq t-timer nil)
+                     (run-at-time 0 nil (lambda () (with-current-buffer \"t-A\" (insert \"T\"))))
+                     (run-at-time 0 nil (lambda () (setq t-timer 'ran))))");
+    let Some(Step::Waiting(Wait::Buffer(a))) = vm.run_timer_turn(TurnId(10)).unwrap() else { panic!("the write waits for A") };
+    assert_eq!(vm.run_timer_turn(TurnId(11)).unwrap(), Some(Step::Done), "the next timer runs meanwhile");
+    assert_eq!(vm.run_timer_turn(TurnId(12)).unwrap(), None, "none is ripe");
+    assert_eq!(text(&mut vm, "(list t-timer (with-current-buffer \"t-A\" (buffer-string)))"), "(ran \"xyz\")");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(vm.take_handed_turns(), vec![(TurnId(10), a)]);
+    assert_eq!(vm.resume_turn(TurnId(10), Woke::Claimed(a)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(with-current-buffer \"t-A\" (buffer-string))"), "\"!Txyz\"");
+}

@@ -225,6 +225,9 @@ fn timers<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, start: boo
         }
     }
     let due = m.leaf((), |vm, ()| vm.next_timer_deadline().map(|due| due.map(|left| left.as_secs_f64())).map_err(|error| escape(vm, error)))?;
+    // A host that parks turns runs each ripe timer as a turn of its own
+    // (`Vm::run_timer_turn`): the pass only answers when the next is due.
+    if m.leaf((), |vm, ()| vm.host_parks()) { return Ok((false, due.map(|left| left.max(0.0)))); }
     match due {
         Some(left) if left <= 0.0 => {
             call_quiet(m, gc, own, Known::RomacsTimerCheck, quiet)?;

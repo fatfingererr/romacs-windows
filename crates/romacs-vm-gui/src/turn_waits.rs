@@ -11,6 +11,9 @@ use romacs_core::{BufferId, TurnId, Wait, Woke};
 pub struct TurnWaits {
     next: u64,
     waits: BTreeMap<TurnId, Wait>,
+    /// The waiting turns that are not commands (timers): resumed as Lisp
+    /// turns, with no command's end.
+    lisp: std::collections::BTreeSet<TurnId>,
 }
 
 impl TurnWaits {
@@ -23,6 +26,17 @@ impl TurnWaits {
     /// Turn ID parked at WAIT.
     pub fn park(&mut self, id: TurnId, wait: Wait) {
         self.waits.insert(id, wait);
+    }
+
+    /// Turn ID, not a command, parked at WAIT.
+    pub fn park_lisp(&mut self, id: TurnId, wait: Wait) {
+        self.lisp.insert(id);
+        self.park(id, wait);
+    }
+
+    /// Whether ID, taken out ready, is a Lisp turn rather than a command.
+    pub fn take_lisp(&mut self, id: TurnId) -> bool {
+        self.lisp.remove(&id)
     }
 
     pub fn is_empty(&self) -> bool {
