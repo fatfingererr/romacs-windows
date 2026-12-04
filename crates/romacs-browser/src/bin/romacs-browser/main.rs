@@ -15,6 +15,7 @@
 
 #![expect(clippy::transmute_ptr_to_ptr, reason = "cef-rs's wrap macros transmute the reference to their base")]
 
+mod adblock_cef;
 mod client;
 mod ffi;
 mod gui;
