@@ -14,6 +14,8 @@ use std::fs::File;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 /// Maximum bytes read from a single session metadata JSON file.
 const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
@@ -247,21 +249,64 @@ fn sniff_status_at(root_fd: &OwnedFd, id: &str, rel: &mut String, check_host: bo
     Some((stamp, maybe, host_ok))
 }
 
-fn scan_ring_candidates(root: &Path, root_fd: &OwnedFd, sniff: bool, check_host: bool) -> io::Result<(Vec<RingEntry>, usize)> {
-    let names = dir_names(root)?;
-    let (mut ring, mut legacy, mut rel) = (Vec::with_capacity(names.len()), 0usize, String::with_capacity(64));
-    for id in names {
+fn scan_chunk(
+    root_fd: &OwnedFd,
+    ids: &[String],
+    sniff: bool,
+    check_host: bool,
+    found_legacy: &AtomicBool,
+) -> (Vec<RingEntry>, usize) {
+    let (mut ring, mut legacy, mut rel) = (Vec::with_capacity(ids.len()), 0usize, String::with_capacity(64));
+    for id in ids {
+        let do_host = check_host && !found_legacy.load(Ordering::Relaxed);
         let found = if sniff {
-            sniff_status_at(root_fd, &id, &mut rel, check_host && legacy == 0)
+            sniff_status_at(root_fd, id, &mut rel, do_host)
         } else {
-            statx_mtime(root_fd, rel_path(&mut rel, &id, "/status.json")).map(|s| (s, false, true))
+            statx_mtime(root_fd, rel_path(&mut rel, id, "/status.json")).map(|s| (s, false, true))
         };
         match found {
-            Some((stamp, maybe_attention, true)) => ring.push(RingEntry { id, stamp, maybe_attention }),
-            Some((_, _, false)) => legacy += 1,
-            None if statx_exists(root_fd, rel_path(&mut rel, &id, "/manifest.json")) => legacy += 1,
+            Some((stamp, maybe_attention, true)) => ring.push(RingEntry { id: id.clone(), stamp, maybe_attention }),
+            Some((_, _, false)) => {
+                found_legacy.store(true, Ordering::Relaxed);
+                legacy += 1;
+            }
+            None if statx_exists(root_fd, rel_path(&mut rel, id, "/manifest.json")) => {
+                found_legacy.store(true, Ordering::Relaxed);
+                legacy += 1;
+            }
             None => {}
         }
+    }
+    (ring, legacy)
+}
+
+fn scan_ring_candidates(root: &Path, root_fd: &OwnedFd, sniff: bool, check_host: bool) -> io::Result<(Vec<RingEntry>, usize)> {
+    let names = dir_names(root)?;
+    let found_legacy = AtomicBool::new(false);
+    let workers = if names.len() >= 256 {
+        // HOST(available_parallelism, pure): size the directory-scan worker pool.
+        thread::available_parallelism().map_or(1, usize::from).min(8)
+    } else {
+        1
+    };
+    if workers <= 1 {
+        return Ok(scan_chunk(root_fd, &names, sniff, check_host, &found_legacy));
+    }
+    let chunk_size = names.len().div_ceil(workers);
+    let parts = thread::scope(|s| {
+        let handles: Vec<_> = names
+            .chunks(chunk_size)
+            .map(|chunk| {
+                // HOST(acquisition): spawn scoped worker threads for independent directory stats.
+                s.spawn(|| scan_chunk(root_fd, chunk, sniff, check_host, &found_legacy))
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<_>>()
+    });
+    let (mut ring, mut legacy) = (Vec::with_capacity(names.len()), 0usize);
+    for (mut r, l) in parts {
+        ring.append(&mut r);
+        legacy += l;
     }
     Ok((ring, legacy))
 }
