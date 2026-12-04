@@ -23,6 +23,7 @@ const COLUMN: u32 = 10;
 /// `line 1` .. `line 200`, one per line, exactly as the GNU probe inserts.
 fn long_buffer(text_rows: u32) -> Vm {
     let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
     // Frame = text rows + one mode-line row + the one-line minibuffer.
     let height = (text_rows + 2) * LINE;
     vm.set_frame_geometry(80 * COLUMN, height, LINE, COLUMN).unwrap();
