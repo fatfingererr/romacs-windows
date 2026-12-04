@@ -130,8 +130,8 @@
     (cons rows (if (or disk-buf (> disk-more 0) sql-buf sql-more) 1 0))))
 
 (defun romacs-agent-index-window (limit &optional include-children include-settled)
-  "Read attention rows (plus ancestors) and LIMIT visible newest roots through
-the single keyed resolver `romacs-agent-index-one'.  Return (:rows :more :total)."
+  "Read attention rows (plus ancestors) and LIMIT visible newest roots via
+`romacs-agent-index-one'.  Return (:rows :more :total)."
   (let* ((root (romacs-agent--state-root))
          (loaded (romacs-agent-index--loaded-ids))
          (batch (max (* limit 2) 32))
