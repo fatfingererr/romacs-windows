@@ -16,6 +16,10 @@
 //! A page is named by the id the session gave it when it opened it. Both
 //! sides are built from one tree, so each speaks exactly [`VERSION`].
 //!
+//! What a page asks the user (a dialog, a file, a permission, credentials,
+//! a download's path) is one seam, [`prompt`]: a [`Push::Prompt`] the
+//! session answers with a [`Request::PromptReply`].
+//!
 //! Each request that may start a load (open, navigate, a move in history)
 //! carries the page's load serial, which the session raises per page. The
 //! helper notes the latest serial asked for, takes it as the serial of the
@@ -24,7 +28,10 @@
 //! began before it asked.
 
 pub mod endpoint;
+pub mod prompt;
 pub mod stage;
+
+pub use prompt::{Ask, Dialog, Download, DownloadAction, DownloadStatus, FileMode};
 
 use romacs_record::{ClassRange, Error, Reader, Writer};
 
@@ -33,7 +40,7 @@ pub const NAME: &str = "browser";
 pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 #[must_use]
 pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
@@ -132,6 +139,12 @@ pub enum Request {
     /// The pointer did ACTION at (X, Y) of the page's view, in CSS pixels,
     /// with MODS its [`modifier`] bits.
     Mouse { page: u64, action: Mouse, x: i32, y: i32, mods: u8 },
+    /// The answer to [`Push::Prompt`] PROMPT: OK with VALUES, or not
+    /// (cancel, deny), as [`prompt`] says. An answer to a prompt the helper
+    /// no longer holds is dropped.
+    PromptReply { prompt: u64, ok: bool, values: Vec<String> },
+    /// Do ACTION to download DOWNLOAD.
+    Download { download: u32, action: DownloadAction },
 }
 
 /// A mouse button, as CEF numbers them.
@@ -234,6 +247,10 @@ pub mod kind {
     /// and clicks u8, 3 wheel with dx u32 and dy u32, 4 leave), x u32,
     /// y u32 (both two's complement), mods u8.
     pub const MOUSE: u16 = 13;
+    /// prompt u64, ok u8, count u16, then count × str.
+    pub const PROMPT_REPLY: u16 = 14;
+    /// download u32, action u8 (0 cancel, 1 pause, 2 resume).
+    pub const DOWNLOAD: u16 = 15;
 
     /// Helper: cef version str, chromium version str, api version u32.
     /// Sent once, after libcef initialised.
@@ -246,6 +263,12 @@ pub mod kind {
     pub const REPLY: u16 = 23;
     /// Helper: page u64. The page is gone; its id is free.
     pub const CLOSED: u16 = 24;
+    /// Helper: page u64, prompt u64, then [`super::Ask`] (tag u8 and its fields).
+    pub const PROMPT: u16 = 25;
+    /// Helper: page u64, prompt u64. The page no longer waits on it.
+    pub const PROMPT_GONE: u16 = 26;
+    /// Helper: page u64, then [`super::Download`].
+    pub const DOWNLOAD_STATE: u16 = 27;
 }
 
 impl Request {
@@ -277,6 +300,8 @@ impl Request {
             Request::Mouse { page, action, x, y, mods } => {
                 (kind::MOUSE, action.write(w.u64(*page)).u32(x.cast_unsigned()).u32(y.cast_unsigned()).u8(*mods))
             }
+            Request::PromptReply { prompt, ok, values } => (kind::PROMPT_REPLY, prompt::write_values(w.u64(*prompt).u8(u8::from(*ok)), values)),
+            Request::Download { download, action } => (kind::DOWNLOAD, w.u32(*download).u8(action.code())),
         };
         (kind, w.finish())
     }
@@ -316,6 +341,8 @@ impl Request {
             kind::MOUSE => Request::Mouse {
                 page: r.u64()?, action: Mouse::read(&mut r)?, x: r.u32()?.cast_signed(), y: r.u32()?.cast_signed(), mods: r.u8()?,
             },
+            kind::PROMPT_REPLY => Request::PromptReply { prompt: r.u64()?, ok: r.u8()? != 0, values: prompt::read_values(&mut r)? },
+            kind::DOWNLOAD => Request::Download { download: r.u32()?, action: DownloadAction::of(r.u8()?)? },
             _ => return Ok(None),
         }))
     }
@@ -391,6 +418,12 @@ pub enum Push {
     /// or not with the error's message.
     Reply { request: u64, ok: bool, result: String },
     Closed { page: u64 },
+    /// PAGE asks ASK and waits for the answer to PROMPT, a helper-wide id.
+    Prompt { page: u64, prompt: u64, ask: Ask },
+    /// PAGE no longer waits on PROMPT: it closed, moved on or crashed.
+    PromptGone { page: u64, prompt: u64 },
+    /// A download of PAGE changed.
+    Download { page: u64, download: Download },
 }
 
 impl Push {
@@ -403,6 +436,9 @@ impl Push {
             Push::Event { page, event, status, load } => (kind::EVENT, w.u64(*page).u8(event.code()).i64(*status).u32(*load)),
             Push::Reply { request, ok, result } => (kind::REPLY, w.u64(*request).u8(u8::from(*ok)).str(result)),
             Push::Closed { page } => (kind::CLOSED, w.u64(*page)),
+            Push::Prompt { page, prompt, ask } => (kind::PROMPT, ask.write(w.u64(*page).u64(*prompt))),
+            Push::PromptGone { page, prompt } => (kind::PROMPT_GONE, w.u64(*page).u64(*prompt)),
+            Push::Download { page, download } => (kind::DOWNLOAD_STATE, download.write(w.u64(*page))),
         };
         (kind, w.finish())
     }
@@ -424,6 +460,9 @@ impl Push {
             }
             kind::REPLY => Push::Reply { request: r.u64()?, ok: r.u8()? != 0, result: r.str()?.to_owned() },
             kind::CLOSED => Push::Closed { page: r.u64()? },
+            kind::PROMPT => Push::Prompt { page: r.u64()?, prompt: r.u64()?, ask: Ask::read(&mut r)? },
+            kind::PROMPT_GONE => Push::PromptGone { page: r.u64()?, prompt: r.u64()? },
+            kind::DOWNLOAD_STATE => Push::Download { page: r.u64()?, download: Download::read(&mut r)? },
             _ => return Ok(None),
         }))
     }

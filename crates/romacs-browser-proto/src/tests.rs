@@ -24,6 +24,10 @@ fn every_request_reads_back() {
         Request::Mouse { page: 11, action: Mouse::Up { button: Button::Right, clicks: 1 }, x: 5, y: 6, mods: 0 },
         Request::Mouse { page: 11, action: Mouse::Wheel { dx: 0, dy: -120 }, x: 1, y: 2, mods: modifier::CONTROL },
         Request::Mouse { page: 11, action: Mouse::Leave, x: 0, y: 0, mods: 0 },
+        Request::PromptReply { prompt: 3, ok: true, values: vec!["ann".into(), "s3cr3t λ".into()] },
+        Request::PromptReply { prompt: 4, ok: false, values: vec![] },
+        Request::Download { download: 7, action: DownloadAction::Cancel },
+        Request::Download { download: 7, action: DownloadAction::Resume },
     ];
     for request in requests {
         let (kind, payload) = request.encode();
@@ -40,6 +44,14 @@ fn every_push_reads_back() {
         Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 4 },
         Push::Reply { request: 4, ok: false, result: "no such node".into() },
         Push::Closed { page: 1 },
+        Push::Prompt { page: 1, prompt: 2, ask: Ask::Script { dialog: Dialog::Prompt, origin: "file://".into(), message: "Name?".into(), default: "λ".into() } },
+        Push::Prompt { page: 1, prompt: 3, ask: Ask::Unload { message: String::new(), reload: true } },
+        Push::Prompt { page: 1, prompt: 4, ask: Ask::File { mode: FileMode::OpenMultiple, title: String::new(), default: "/tmp".into(), accept: vec![".png".into(), "image/*".into()] } },
+        Push::Prompt { page: 1, prompt: 5, ask: Ask::Permission { origin: "https://a.example".into(), permissions: vec!["camera".into(), "microphone".into()] } },
+        Push::Prompt { page: 1, prompt: 6, ask: Ask::Auth { origin: "http://h/".into(), host: "h".into(), port: 8080, realm: "r".into(), scheme: "basic".into(), proxy: false } },
+        Push::Prompt { page: 1, prompt: 7, ask: Ask::Download { download: 9, url: "http://h/f.zip".into(), name: "f.zip".into(), mime: "application/zip".into(), total: -1 } },
+        Push::PromptGone { page: 1, prompt: 7 },
+        Push::Download { page: 1, download: Download { id: 9, url: "http://h/f.zip".into(), path: "/tmp/f.zip".into(), received: 10, total: 20, speed: 5, status: DownloadStatus::Progress } },
     ];
     for push in pushes {
         let (kind, payload) = push.encode();
@@ -155,4 +167,12 @@ mod stage {
         assert_eq!(std::fs::read_link(staged.join("extra.pak")).unwrap(), split.join("Release/extra.pak"));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn a_prompts_text_is_bounded_at_a_character() {
+    let long = "é".repeat(prompt::MAX_TEXT);
+    let cut = prompt::bounded(&long);
+    assert!(cut.len() <= prompt::MAX_TEXT && cut.chars().all(|c| c == 'é'));
+    assert_eq!(prompt::bounded("short"), "short");
 }

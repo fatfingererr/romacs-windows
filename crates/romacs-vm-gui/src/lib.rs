@@ -16,6 +16,7 @@ mod browser_link;
 mod browser_log;
 mod browser_mirror;
 mod browser_mouse;
+mod browser_prompts;
 pub mod browser_service;
 mod browser_start;
 pub mod presentation;

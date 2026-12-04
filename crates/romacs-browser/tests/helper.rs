@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use romacs_browser_proto::stage::{self, Runtime};
-use romacs_browser_proto::{FRAME_CLASS, Go, PageEvent, PageState, Push, Request, Viewport, exit, frame};
+use romacs_browser_proto::{Ask, Dialog, DownloadStatus, FRAME_CLASS, FileMode, Go, PageEvent, PageState, Push, Request, Viewport, exit, frame};
 use romacs_infra::display::DisplaySession;
 use romacs_record::{Decoder, Hello};
 
@@ -753,4 +753,249 @@ fn reload_stop_and_history_during_bootstrap() {
     let (code, stderr) = wait(&mut child);
     stop.store(true, Ordering::Release);
     assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// A loopback HTTP server that answers each request with what RESPOND
+/// makes of its head, until `stop` is set.
+fn http_serve(respond: fn(&str) -> String) -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        while !stopped.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let count = stream.read(&mut buf).unwrap_or(0);
+                    let _ = stream.write_all(respond(&String::from_utf8_lossy(&buf[..count])).as_bytes());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
+            }
+        }
+    });
+    (format!("http://127.0.0.1:{port}/"), stop)
+}
+
+fn http_response(status: &str, headers: &str, body: &str) -> String {
+    format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+}
+
+/// Page 1 of a fresh helper in DIR, open at a document with BODY, loaded.
+fn page_with(dir: &Path, runtime: &Runtime, body: &str) -> (Child, Session) {
+    let staged = staged(runtime, &dir.join("staged"));
+    let (child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+    let path = dir.join("page.html");
+    std::fs::write(&path, format!("<!doctype html><title>Asks</title>{body}")).expect("fixture");
+    session.send(&Request::Open { page: 1, url: format!("file://{}", path.display()), viewport: viewport(), hidden: false, load: 1 });
+    session.until("the page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    (child, session)
+}
+
+fn evaluate_call(session: &mut Session, request: u64, expression: &str) {
+    let params = serde_json::json!({ "expression": expression, "returnByValue": true, "userGesture": true }).to_string();
+    session.send(&Request::Call { page: 1, request, method: "Runtime.evaluate".into(), params });
+}
+
+/// The next prompt of page 1: its id and what it asks.
+fn next_prompt(session: &mut Session) -> (u64, Ask) {
+    let Push::Prompt { prompt, ask, .. } = session.until("a prompt", |push| matches!(push, Push::Prompt { page: 1, .. })) else { unreachable!() };
+    (prompt, ask)
+}
+
+/// EXPRESSION's value as call REQUEST, its one prompt answered OK with VALUES;
+/// what the prompt asked, and the value.
+fn answered(session: &mut Session, request: u64, expression: &str, ok: bool, values: &[&str]) -> (Ask, serde_json::Value) {
+    evaluate_call(session, request, expression);
+    let (prompt, ask) = next_prompt(session);
+    session.send(&Request::PromptReply { prompt, ok, values: values.iter().map(|v| (*v).to_owned()).collect() });
+    let Push::Reply { ok, result, .. } = session.until("the reply", |push| matches!(push, Push::Reply { request: r, .. } if *r == request)) else { unreachable!() };
+    assert!(ok, "{result}");
+    let value: serde_json::Value = serde_json::from_str(&result).expect("JSON");
+    (ask, value["result"]["value"].clone())
+}
+
+fn shut(mut child: Child, mut session: Session) {
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+#[test]
+fn script_dialogs_wait_for_the_sessions_answer() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("script-dialogs");
+    let (child, mut session) = page_with(&dir, &runtime, "<p>dialogs");
+    let (ask, value) = answered(&mut session, 11, "confirm('Sure?')", true, &[]);
+    assert!(matches!(&ask, Ask::Script { dialog: Dialog::Confirm, message, .. } if message == "Sure?"), "{ask:?}");
+    assert_eq!(value, serde_json::json!(true));
+    assert_eq!(answered(&mut session, 12, "confirm('Again?')", false, &[]).1, serde_json::json!(false));
+    let (ask, value) = answered(&mut session, 13, "prompt('Name?', 'λ')", true, &["Ann"]);
+    assert!(matches!(&ask, Ask::Script { dialog: Dialog::Prompt, default, .. } if default == "λ"), "{ask:?}");
+    assert_eq!(value, serde_json::json!("Ann"));
+    assert_eq!(answered(&mut session, 14, "prompt('Name?')", false, &[]).1, serde_json::Value::Null);
+    let (ask, _) = answered(&mut session, 15, "alert('Hi'); 1", true, &[]);
+    assert!(matches!(ask, Ask::Script { dialog: Dialog::Alert, .. }));
+
+    // A reply to a prompt no longer held changes nothing.
+    session.send(&Request::PromptReply { prompt: 1, ok: true, values: vec![] });
+    assert_eq!(session.evaluate(16, "1+1"), Some(serde_json::json!(2)));
+    shut(child, session);
+}
+
+#[test]
+fn a_closing_page_drops_its_prompts() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("prompt-close");
+    let (child, mut session) = page_with(&dir, &runtime, "<p>close");
+    evaluate_call(&mut session, 11, "confirm('Stay?')");
+    let (prompt, _) = next_prompt(&mut session);
+    session.send(&Request::Close { page: 1 });
+    session.until("the prompt gone", |push| matches!(push, Push::PromptGone { page: 1, prompt: p } if *p == prompt));
+    session.until("Closed", |push| matches!(push, Push::Closed { page: 1 }));
+    shut(child, session);
+}
+
+#[test]
+fn moving_on_drops_the_pages_dialogs() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("prompt-navigate");
+    let (child, mut session) = page_with(&dir, &runtime, "<p>stay");
+    evaluate_call(&mut session, 11, "confirm('Stay?')");
+    let (prompt, _) = next_prompt(&mut session);
+    let next = fixture(&dir, "next.html", "Next");
+    session.send(&Request::Navigate { page: 1, url: next, load: 2 });
+    session.until("the dialog gone", |push| matches!(push, Push::PromptGone { page: 1, prompt: p } if *p == prompt));
+    session.until("the next page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 2, .. }));
+    assert_eq!(session.evaluate(12, "document.title"), Some(serde_json::json!("Next")));
+    shut(child, session);
+}
+
+#[test]
+fn a_file_chooser_takes_the_paths_chosen() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("file-chooser");
+    let (child, mut session) = page_with(&dir, &runtime, "<input id=f type=file multiple accept='.txt'>");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&a, "a").expect("a");
+    std::fs::write(&b, "b").expect("b");
+    evaluate_call(&mut session, 11, "f.click(); true");
+    let (prompt, ask) = next_prompt(&mut session);
+    assert!(matches!(&ask, Ask::File { mode: FileMode::OpenMultiple, accept, .. } if accept.iter().any(|f| f == ".txt")), "{ask:?}");
+    let paths = vec![a.display().to_string(), b.display().to_string()];
+    session.send(&Request::PromptReply { prompt, ok: true, values: paths });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut request = 20;
+    loop {
+        request += 1;
+        let names = session.evaluate(request, "Array.from(f.files).map(f => f.name).join(',')");
+        if names == Some(serde_json::json!("a.txt,b.txt")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "files: {names:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    shut(child, session);
+}
+
+#[test]
+fn a_download_goes_where_the_session_says() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("download");
+    let (url, stop) = http_serve(|_| http_response("200 OK", "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"data.bin\"\r\n", "payload"));
+    let (child, mut session) = page_with(&dir, &runtime, "<p>download");
+    session.send(&Request::Navigate { page: 1, url: format!("{url}data.bin"), load: 2 });
+    let (prompt, ask) = next_prompt(&mut session);
+    assert!(matches!(&ask, Ask::Download { name, .. } if name == "data.bin"), "{ask:?}");
+    let target = dir.join("saved.bin");
+    session.send(&Request::PromptReply { prompt, ok: true, values: vec![target.display().to_string()] });
+    let done = session.until("the download's end", |push| matches!(push, Push::Download { page: 1, download } if download.status.ended()));
+    assert!(matches!(&done, Push::Download { download, .. } if download.status == DownloadStatus::Complete), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), Some("payload"));
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+#[test]
+fn a_refused_download_is_canceled() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("download-refused");
+    let (url, stop) = http_serve(|_| http_response("200 OK", "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"no.bin\"\r\n", "payload"));
+    let (child, mut session) = page_with(&dir, &runtime, "<p>refuse");
+    session.send(&Request::Navigate { page: 1, url: format!("{url}no.bin"), load: 2 });
+    let (prompt, _) = next_prompt(&mut session);
+    session.send(&Request::PromptReply { prompt, ok: false, values: vec![] });
+    let done = session.until("the download's end", |push| matches!(push, Push::Download { page: 1, download } if download.status.ended()));
+    assert!(matches!(&done, Push::Download { download, .. } if download.status == DownloadStatus::Canceled), "{done:?}");
+    assert_eq!(session.evaluate(12, "1+1"), Some(serde_json::json!(2)), "the page lives on");
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+#[test]
+fn moving_on_drops_a_credentials_question() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("auth-navigate");
+    let (url, stop) = http_serve(|_| http_response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"tests\"\r\n", "no"));
+    let (child, mut session) = page_with(&dir, &runtime, "<p>auth");
+    session.send(&Request::Navigate { page: 1, url, load: 2 });
+    let (prompt, ask) = next_prompt(&mut session);
+    assert!(matches!(ask, Ask::Auth { .. }), "{ask:?}");
+    let next = fixture(&dir, "next.html", "Next");
+    session.send(&Request::Navigate { page: 1, url: next, load: 3 });
+    session.until("the question gone", |push| matches!(push, Push::PromptGone { page: 1, prompt: p } if *p == prompt));
+    session.until("the next page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 3, .. }));
+    assert_eq!(session.evaluate(12, "document.title"), Some(serde_json::json!("Next")));
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+/// Media access is the one kind a windowless page asks: Chromium itself
+/// refuses notifications, geolocation and the clipboard there unasked.
+#[test]
+fn media_access_is_the_sessions_to_give() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("permission");
+    let (url, stop) = http_serve(|_| http_response("200 OK", "Content-Type: text/html\r\n", "<!doctype html><title>Media</title>"));
+    let (child, mut session) = page_with(&dir, &runtime, "<p>media");
+    session.send(&Request::Navigate { page: 1, url, load: 2 });
+    session.until("the served page", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 2, .. }));
+    let ask = "navigator.mediaDevices.getUserMedia({audio: true}).then(() => document.title = 'granted', e => document.title = e.name); true";
+    for (request, ok) in [(11, false), (12, true)] {
+        evaluate_call(&mut session, request, ask);
+        let (prompt, asked) = next_prompt(&mut session);
+        assert!(matches!(&asked, Ask::Permission { permissions, .. } if permissions == &["microphone"]), "{asked:?}");
+        session.send(&Request::PromptReply { prompt, ok, values: Vec::new() });
+        let refused = |title: &str| title == "NotAllowedError";
+        session.until("the page's answer", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } }
+            if title != "Media" && refused(title) != ok));
+        let _ = session.evaluate(request + 10, "document.title = 'Media'");
+    }
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}
+
+#[test]
+fn http_credentials_come_from_the_session() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("auth");
+    // "ann:pw" in base64.
+    let (url, stop) = http_serve(|head| if head.contains("Authorization: Basic YW5uOnB3") {
+        http_response("200 OK", "Content-Type: text/html\r\n", "<!doctype html><title>Authed</title>")
+    } else {
+        http_response("401 Unauthorized", "WWW-Authenticate: Basic realm=\"tests\"\r\nContent-Type: text/html\r\n", "no")
+    });
+    let (child, mut session) = page_with(&dir, &runtime, "<p>auth");
+    session.send(&Request::Navigate { page: 1, url, load: 2 });
+    let (prompt, ask) = next_prompt(&mut session);
+    assert!(matches!(&ask, Ask::Auth { realm, scheme, proxy: false, .. } if realm == "tests" && scheme == "basic"), "{ask:?}");
+    session.send(&Request::PromptReply { prompt, ok: true, values: vec!["ann".into(), "pw".into()] });
+    session.until("the authed title", |push| matches!(push, Push::State { page: 1, state: PageState { title, .. } } if title == "Authed"));
+    stop.store(true, Ordering::Release);
+    shut(child, session);
 }

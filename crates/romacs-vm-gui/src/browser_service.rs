@@ -501,7 +501,7 @@ impl BrowserHost for Service {
         let (ready, theirs) = eventfd()?;
         let id = self.next_request + 1;
         self.next_request = id;
-        self.shared.mirror().expect_reply(id, theirs);
+        self.shared.mirror().expect_reply(id, page, theirs);
         if let Err(error) = self.send(&Request::Call { page, request: id, method: method.to_owned(), params: params.to_owned() }) {
             self.shared.mirror().cancel(id);
             return Err(error);
@@ -512,6 +512,22 @@ impl BrowserHost for Service {
     fn take_reply(&mut self, id: u64) -> Option<Result<String, String>> { self.shared.mirror().take_reply(id) }
 
     fn cancel(&mut self, id: u64) { self.shared.mirror().cancel(id); }
+
+    fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String> {
+        let request = Request::PromptReply { prompt, ok, values: values.to_vec() };
+        wire(&request)?;
+        self.shared.mirror().answered(prompt)?;
+        self.send(&request)
+    }
+
+    fn download(&mut self, download: u32, action: romacs_vm::BrowserDownloadAction) -> Result<(), String> {
+        let action = match action {
+            romacs_vm::BrowserDownloadAction::Cancel => proto::DownloadAction::Cancel,
+            romacs_vm::BrowserDownloadAction::Pause => proto::DownloadAction::Pause,
+            romacs_vm::BrowserDownloadAction::Resume => proto::DownloadAction::Resume,
+        };
+        self.send(&Request::Download { download, action })
+    }
 
     fn watch(&mut self, page: u64) -> Result<BrowserTicket, String> {
         let (ready, theirs) = eventfd()?;

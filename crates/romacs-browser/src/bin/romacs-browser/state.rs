@@ -68,6 +68,8 @@ pub struct Page {
     pub bootstrap_pending: u32,
     /// True once `Close` or `Shutdown` asked CEF to close this page.
     pub closing: bool,
+    /// What the page asks and waits on the session for (`prompts.rs`).
+    pub prompts: Vec<crate::prompts::Pending>,
 }
 
 impl Page {
@@ -90,6 +92,10 @@ pub struct Helper {
     /// Shared lock-free ad-blocker and its background refresh worker.
     pub blocker: Arc<Blocker>,
     next_call: i32,
+    /// The last prompt id given: ids are the helper's, never reused.
+    pub next_prompt: u64,
+    /// The downloads under way (`downloads.rs`).
+    pub downloads: crate::downloads::Downloads,
     /// A flush of dirty pages is posted and not yet run.
     pub flush_posted: bool,
     /// The session asked the helper to end; it does once no page is left.
@@ -110,6 +116,8 @@ pub fn install(control: Sender, frames: Option<Frames>) {
         internal_calls: HashMap::new(),
         blocker: Arc::new(Blocker::with_on_publish(Arc::new(crate::adblock_cef::post_reprepare_all))),
         next_call: 0,
+        next_prompt: 0,
+        downloads: crate::downloads::Downloads::default(),
         flush_posted: false,
         ending: false,
     };
@@ -128,7 +136,11 @@ pub fn with<R>(f: impl FnOnce(&mut Helper) -> R) -> Option<R> {
 impl Helper {
     /// Push to the session. A session that is gone is noticed by the reader
     /// thread, which ends the helper; a push it misses is no loss.
-    pub fn push(&mut self, push: &Push) { let _ = self.control.send(push); }
+    pub fn push(&mut self, push: &Push) { let _ = self.send(push); }
+
+    /// Push to the session, saying whether it went: what waits on its
+    /// answer must not wait on a push that never left.
+    pub fn send(&mut self, push: &Push) -> std::io::Result<()> { self.control.send(push) }
 
     /// A fresh CDP message id.
     pub fn call_id(&mut self) -> i32 {
@@ -376,13 +388,14 @@ impl Helper {
         })
     }
 
-    /// Forget PAGE, now gone: fail its calls, and say it closed. The page
-    /// is returned so that the caller drops it, and its CEF references,
-    /// outside the borrow.
+    /// Forget PAGE, now gone: fail its calls, say its prompts are gone and
+    /// that it closed. The page is returned so that the caller refuses its
+    /// prompts and drops it, and its CEF references, outside the borrow.
     pub fn closed(&mut self, page: u64) -> Option<Page> {
         let entry = self.pages.remove(&page);
         self.fail_calls(page, &format!("page {page} closed"));
-        if entry.is_some() {
+        if let Some(entry) = &entry {
+            self.prompts_gone(page, &entry.prompts);
             self.push(&Push::Closed { page });
         }
         entry
