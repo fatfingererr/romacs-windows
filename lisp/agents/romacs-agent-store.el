@@ -40,6 +40,11 @@
        plan_offer integer)"
     "create index if not exists sessions_state on sessions (state)"
     "create index if not exists sessions_recent on sessions (last_time desc)"
+    "create index if not exists sessions_attention on sessions (id, state, attention, plan_offer)
+       where state in ('starting', 'running', 'waiting-approval') or attention = 1 or plan_offer is not null"
+    "create index if not exists sessions_recent_roots on sessions (parent, last_time desc, id desc, settled_seq)
+       where settled_seq is null or settled_seq != -1"
+    "create index if not exists sessions_recent_parent on sessions (parent, last_time desc, id desc)"
     "create index if not exists sessions_cwd on sessions (cwd)"
     "create index if not exists sessions_parent on sessions (parent, request)"
     "create table if not exists board_folds (project text primary key)"
@@ -742,65 +747,55 @@ header's facts too.  Nil with no row.  Acting on it loads it
     (or (eql settled romacs-agent--inactive-settlement)
         (>= settled (max (or (nth 11 row) 0) (or (nth 12 row) 0))))))
 
-(defun romacs-agent-store--window-ancestors (db rows seen skip-ids)
-  "Fetch SQLite ancestor rows in DB for ROWS, skipping loaded, SEEN, and SKIP-IDS."
-  (let (ancestors)
-    (dolist (row rows)
-      (let ((pid (romacs-agent-store-row-parent row)))
-        (while (and pid (not (gethash pid romacs-agent--sessions))
-                    (not (gethash pid seen))
-                    (not (and skip-ids (gethash pid skip-ids))))
-          (if-let* ((parent (car (romacs-agent-store--select
-                                  db (concat "select " romacs-agent-store--row-columns
-                                             " from sessions where id = ?")
-                                  (list pid)))))
-              (let ((parent (romacs-agent-store--as-asked parent)))
-                (puthash pid t seen)
-                (push parent ancestors)
-                (setq pid (romacs-agent-store-row-parent parent)))
-            (setq pid nil)))))
-    (nreverse ancestors)))
+(defun romacs-agent-store--window-db ()
+  "Open the store for window queries, signaling on strict unread checks."
+  (if romacs-agent-store--require-readable
+      (romacs-agent-store--readable 'sessions)
+    (romacs-agent-store--open)))
 
-(defun romacs-agent-store--window-keep-p (row seen skip-ids)
-  "Whether SQLite ROW should be kept given SEEN and SKIP-IDS."
-  (let ((id (car row)))
-    (and (not (gethash id romacs-agent--sessions))
-         (not (gethash id seen))
-         (not (and skip-ids (gethash id skip-ids))))))
+(defun romacs-agent-store-attention-ids ()
+  "Return session ids needing attention via the partial covering index."
+  (when-let* ((db (romacs-agent-store--window-db)))
+    (mapcar #'car
+            (romacs-agent-store--select
+             db (concat "select id from sessions"
+                        " where state in ('starting', 'running', 'waiting-approval')"
+                        "    or attention = 1 or plan_offer is not null")))))
+
+(defun romacs-agent-store-recent-ids (limit &optional include-children include-settled before-time before-id)
+  "Return (PAIRS . MORE-P) of up to LIMIT newest (ID . LAST-TIME) pairs via
+covering indexes, continuing strictly before (BEFORE-TIME . BEFORE-ID)."
+  (when-let* ((db (romacs-agent-store--window-db)))
+    (let* ((conds (append (unless include-children '("parent is null"))
+                          (unless include-settled
+                            '("(settled_seq is null or settled_seq != -1)"))
+                          (when before-time '("last_time <= ? and (last_time < ? or id < ?)"))))
+           (where (if conds (concat " where " (string-join conds " and ")) ""))
+           (order (if include-children " order by last_time desc" " order by last_time desc, id desc"))
+           (params (append (when before-time (list before-time before-time (or before-id "")))
+                           (list (1+ limit))))
+           (rows (romacs-agent-store--select
+                  db (concat "select id, last_time from sessions" where order " limit ?") params))
+           (more (> (length rows) limit))
+           (pairs (mapcar (lambda (r) (cons (car r) (or (cadr r) 0.0)))
+                          (if more (seq-take rows limit) rows))))
+      (cons pairs more))))
 
 (defun romacs-agent-store-window-rows (limit &optional skip-ids include-children include-settled)
-  "Read SQLite attention rows (plus ancestors) and up to LIMIT newest matching
-unloaded rows, skipping ids in hash table SKIP-IDS.  Return (ROWS . MORE-P)."
-  (when-let* ((db (if romacs-agent-store--require-readable (romacs-agent-store--readable 'sessions)
-                    (romacs-agent-store--open))))
+  "Read SQLite attention rows and up to LIMIT newest matching unloaded rows,
+skipping ids in hash table SKIP-IDS.  Return (ROWS . MORE-P)."
+  (when (romacs-agent-store--window-db)
     (let* ((seen (make-hash-table :test #'equal))
-           (attn-sql (concat "select " romacs-agent-store--row-columns " from sessions"
-                             " where (state in ('starting', 'running', 'waiting-approval')"
-                             "        or failed = 1 or plan_offer is not null)"
-                             "   and (settled_seq is null or settled_seq != ?)"))
-           (attn (cl-loop for row in (romacs-agent-store--select db attn-sql (list romacs-agent--inactive-settlement))
-                          when (romacs-agent-store--window-keep-p row seen skip-ids)
-                          do (puthash (car row) t seen)
-                          and collect (romacs-agent-store--as-asked row)))
-           (ancestors (romacs-agent-store--window-ancestors db attn seen skip-ids))
-           (fetch (+ limit (hash-table-count romacs-agent--sessions) (hash-table-count seen)
-                     (if skip-ids (hash-table-count skip-ids) 0)
-                     (hash-table-count romacs-agent-store--settlements) 1))
-           (recent-sql (concat "select " romacs-agent-store--row-columns " from sessions where 1=1"
-                               (unless include-children " and parent is null")
-                               (unless include-settled
-                                 " and (settled_seq is null or (settled_seq != ? and settled_seq < max(coalesce(input_seq, 0), coalesce(done_seq, 0))))")
-                               " order by last_time desc limit ?"))
-           (params (append (unless include-settled (list romacs-agent--inactive-settlement)) (list fetch)))
-           (recent nil) (count 0) (more nil))
-      (dolist (raw (romacs-agent-store--select db recent-sql params))
-        (when (romacs-agent-store--window-keep-p raw seen skip-ids)
-          (let ((row (romacs-agent-store--as-asked raw)))
-            (when (or include-settled (not (romacs-agent-store--row-settled-p row)))
-              (if (< count limit)
-                  (progn (puthash (car row) t seen) (push row recent) (cl-incf count))
-                (setq more t))))))
-      (cons (append attn ancestors (nreverse recent)) more))))
+           (rows nil)
+           (rec (romacs-agent-store-recent-ids limit include-children include-settled)))
+      (dolist (id (append (romacs-agent-store-attention-ids) (mapcar #'car (car rec))))
+        (unless (or (gethash id romacs-agent--sessions)
+                    (gethash id seen)
+                    (and skip-ids (gethash id skip-ids)))
+          (when-let* ((row (romacs-agent-store-row id)))
+            (puthash id t seen)
+            (push row rows))))
+      (cons (nreverse rows) (cdr rec)))))
 
 (defun romacs-agent-store-unloaded-rows (&optional parent)
   "The rows (`romacs-agent-store--row-columns') of the sessions not loaded,
