@@ -141,11 +141,27 @@ fn store_slice_bytes(slice: romacs_store::Slice<'_>, multibyte: bool) -> Vec<u8>
     }
 }
 
-fn store_chunks_buffer(
+fn copy_prop_set<V: romacs_store::Value + Schema>(
+    set: &romacs_store::PropSet<V>,
+    c: &mut Copier,
+) -> romacs_store::PropSet<V> {
+    if set.is_empty() {
+        return romacs_store::PropSet::default();
+    }
+    let pairs: Vec<_> = set
+        .props()
+        .iter()
+        .map(|p| (p.key, p.value.copy(c), p.typed.clone()))
+        .collect();
+    romacs_store::PropSet::from_pairs(&pairs)
+}
+
+fn store_chunks_buffer<V: romacs_store::Value + Schema>(
     chunks: Vec<Vec<u8>>,
     multibyte: bool,
-    src: &romacs_store::Buffer<()>,
-) -> romacs_store::Buffer<()> {
+    src: &romacs_store::Buffer<V>,
+    c: &mut Copier,
+) -> romacs_store::Buffer<V> {
     let piece = if chunks.is_empty() {
         romacs_store::Piece::default()
     } else if !multibyte {
@@ -155,18 +171,24 @@ fn store_chunks_buffer(
             .unwrap_or_else(|_| crate::copy::broken("store buffer held unrepresentable internal bytes"))
     };
     let mut buf = romacs_store::Buffer::new(&piece, multibyte);
-    let markers = src.markers();
     let len = buf.text().len_bytes();
-    let mut place = romacs_store::Place::whole(len);
+    if !src.props_is_empty() {
+        let runs = romacs_store::Runs::from_runs(
+            src.prop_runs(0..len).map(|(r, set)| (r.len(), copy_prop_set(set, c))),
+        );
+        buf.splice_props(0..len, runs);
+    }
+    let markers = src.markers();
     if !markers.is_empty() {
         for id in markers.in_range(0, len) {
             if let (Some(pos), Some(bias)) = (markers.resolve(id), markers.bias(id)) {
-                let _ = buf.apply(romacs_store::Op::Marker { id, at: Some((pos, bias)) }, &mut place);
+                let _ = buf.set_marker(id, Some((pos, bias)));
             }
         }
     }
     let overlays = src.overlays();
     if !overlays.is_empty() {
+        let mut place = romacs_store::Place::whole(len);
         for (id, range, ov) in overlays.all_entries() {
             let make = romacs_store::OverlayEdit::Make {
                 range,
@@ -194,25 +216,33 @@ fn store_chunks_buffer(
 
 /// A store buffer's clone shares its chunks: a copy rebuilds them freshly in
 /// the target allocator so no `Arc` points outside the world arena.
-impl Schema for romacs_store::Buffer<()> {
+impl<V: romacs_store::Value + Schema> Schema for romacs_store::Buffer<V> {
     fn walk(&self, w: &mut Walk<'_>) {
-        w.own(self.text().len_bytes());
+        let len = self.text().len_bytes();
+        w.own(len);
+        if !self.props_is_empty() {
+            for (_, set) in self.prop_runs(0..len) {
+                for p in set.props() {
+                    p.value.walk(w);
+                }
+            }
+        }
     }
     fn any(&self) -> Option<&dyn Any> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
-    fn copy(&self, _: &mut Copier) -> Self {
+    fn copy(&self, c: &mut Copier) -> Self {
         let text = self.text();
         let multibyte = text.is_multibyte();
         let iter = text
             .chunks(0..text.len_bytes())
             .unwrap_or_else(|_| crate::copy::broken("store buffer chunk boundary corrupted"));
         let chunks = iter.map(|(slice, _)| store_slice_bytes(slice, multibyte)).collect();
-        store_chunks_buffer(chunks, multibyte, self)
+        store_chunks_buffer(chunks, multibyte, self, c)
     }
     fn weigh(&self, budget: &mut usize) {
-        *budget = budget.saturating_sub(self.text().len_bytes() / 64);
+        *budget = budget.saturating_sub(self.text().len_bytes() / 64 + self.props().count());
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         let text = self.text();
@@ -233,7 +263,7 @@ impl Schema for romacs_store::Buffer<()> {
                 }
             }
         }
-        Some(store_chunks_buffer(chunks, multibyte, self))
+        Some(store_chunks_buffer(chunks, multibyte, self, c))
     }
 }
 
@@ -931,8 +961,8 @@ mod store_tests {
     fn store_buffer_copy_and_copy_step_preserve_both_kinds() {
         let mut raw = vec![0x80u8, b'a', 0xFF];
         raw.extend_from_slice(&romacs_store::internal::encode(0x110000).unwrap());
-        let mb = romacs_store::Buffer::new(&romacs_store::Piece::from_bytes(raw.clone(), true), true);
-        let ub = romacs_store::Buffer::new(&romacs_store::Piece::octets(&raw), false);
+        let mb: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::from_bytes(raw.clone(), true), true);
+        let ub: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::octets(&raw), false);
         let mut copier = Copier::new();
         for mut buf in [mb, ub] {
             let mut place = buf.whole();
@@ -970,9 +1000,41 @@ mod store_tests {
     }
 
     #[test]
+    fn store_buffer_copy_preserves_properties() {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct TestVal(u64);
+        impl romacs_store::Value for TestVal {
+            fn is_nil(&self) -> bool { self.0 == 0 }
+            fn key_list(_: &[romacs_store::Key]) -> Self { Self(0) }
+            fn fixnum(n: u64) -> Self { Self(n) }
+        }
+        impl Schema for TestVal {
+            fn walk(&self, _: &mut Walk<'_>) {}
+            fn any(&self) -> Option<&dyn Any> { Some(self) }
+            fn settle(&mut self, _: &mut Settle) {}
+            fn copy(&self, _: &mut Copier) -> Self { Self(self.0) }
+        }
+
+        let mut buf: romacs_store::Buffer<TestVal> =
+            romacs_store::Buffer::new(&romacs_store::Piece::plain("abcdef"), true);
+        let k1 = romacs_store::Key(2);
+        let k2 = romacs_store::Key(40);
+        assert!(buf.put_prop(0..3, k1, &TestVal(11), &romacs_store::Typed::None));
+        assert!(buf.put_prop(2..6, k2, &TestVal(22), &romacs_store::Typed::None));
+        let mut copier = Copier::new();
+        let copied = buf.copy(&mut copier);
+        assert_eq!(copied.props_at(0).get(k1).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(copied.props_at(2).get(k1).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(copied.props_at(2).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+        assert!(copied.props_at(5).get(k1).is_none());
+        assert_eq!(copied.props_at(5).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+    }
+
+    #[test]
     #[should_panic(expected = "store buffer held unrepresentable internal bytes")]
     fn store_chunks_buffer_rejects_unrepresentable_internal_bytes() {
-        let empty = romacs_store::Buffer::new(&romacs_store::Piece::default(), true);
-        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], true, &empty);
+        let empty: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::default(), true);
+        let mut copier = Copier::new();
+        let _ = store_chunks_buffer(vec![vec![0xF8, 0x88, 0x80, 0x80, 0x80]], true, &empty, &mut copier);
     }
 }

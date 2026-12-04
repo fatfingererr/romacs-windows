@@ -522,7 +522,9 @@ too big for one message, that it is stale, and they ask for what changed."
   "Refresh the kept rows before answering the first reader after a gap."
   (unless (romacs-agent-service--listening-p)
     (let ((place (and romacs-agent-rows-since
-                      (cdr (funcall romacs-agent-rows-since nil)))))
+                      (if romacs-agent-rows-place
+                          (funcall romacs-agent-rows-place)
+                        (cdr (funcall romacs-agent-rows-since nil))))))
       (romacs-agent-service--refresh t)
       (setq romacs-agent-service--store-place place))))
 
@@ -560,12 +562,12 @@ session's fold."
                       (loaded (gethash id romacs-agent--sessions)))
                  (unless (and kept
                               (eq (cddr kept) (car-safe (gethash id texts)))
-                              (if loaded (eq loaded stamp) (consp stamp)))
+                              (if loaded (eq loaded stamp)
+                                (and (consp stamp)
+                                     (not (member (nth 8 stamp) '("starting" "running" "waiting-approval"))))))
                    (push id dirty))))
              ids)
     (maphash (lambda (id _) (unless (gethash id ids) (push id dirty))) texts)
-    (maphash (lambda (id _) (when (gethash id ids) (push id dirty)))
-             romacs-agent-store--settlements)
     (setq romacs-agent-service--dirty (append dirty romacs-agent-service--dirty)
           romacs-agent-service--whole-at (float-time))
     (when romacs-agent-service--dirty (romacs-agent-service--refresh-soon))))

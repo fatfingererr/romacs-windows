@@ -809,7 +809,6 @@ and `failed ID: WHY' as it goes, then `migrated N' and `rows filled N';
 exits 1 when one failed."
   (let ((report (romacs-agent-events-migrate (lambda (line) (princ (concat line "\n"))))))
     (princ (format "migrated %d\n" (plist-get report :migrated)))
-    (princ (format "rows filled %d\n" (romacs-agent-store-fill)))
     (kill-emacs (if (plist-get report :failed) 1 0))))
 
 (defun romacs-agent-events-migrate (&optional say)

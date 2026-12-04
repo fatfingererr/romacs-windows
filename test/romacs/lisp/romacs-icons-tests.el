@@ -252,4 +252,25 @@
    ;; package.el installs no copy of it.
    (should (assq 'nerd-icons package--builtin-versions))))
 
+(ert-deftest romacs-icons-native-romacs-modes-have-icons ()
+  "Romacs's own major modes resolve to distinct Nerd Font glyphs."
+  (romacs-icons-tests--shown
+   (dolist (pair '((romacs-browser-mode . "nf-md-web")
+                   (romacs-agent-log-mode . "nf-md-robot")
+                   (romacs-agent-board-mode . "nf-md-view_dashboard_outline")
+                   (romacs-agent-composer-mode . "nf-md-pencil_outline")
+                   (romacs-agent-history-mode . "nf-md-history")
+                   (romacs-agent-limits-mode . "nf-md-gauge")
+                   (romacs-agent-ask-mode . "nf-md-help_circle_outline")
+                   (romacs-term-mode . "nf-md-console")
+                   (documents-mode . "nf-md-book_open_page_variant")
+                   (romacs-pass-menu-mode . "nf-md-shield_key_outline")
+                   (romacs-model-view-mode . "nf-md-cube_outline")
+                   (romacs-shader-playground-mode . "nf-fa-paint_brush")
+                   (romacs-live-ledger-mode . "nf-fa-bolt")
+                   (gnosis-dashboard-mode . "nf-md-brain")
+                   (gnosis-study-mode . "nf-md-cards_outline")))
+     (should (romacs-icons-tests--is (romacs-icons-for-mode (car pair)) (cdr pair))))
+   (should-not (assq 'eww-mode romacs-icons-modes))))
+
 ;;; romacs-icons-tests.el ends here

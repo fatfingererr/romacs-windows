@@ -65,12 +65,10 @@ LIVE_START = '''(progn (require 'romacs-agent) (defvar scoreboard--live nil)
 LIVE_STREAMING = "(and scoreboard--live (cl-every (lambda (s) (> (or (romacs-agent-seq s) 0) 200)) scoreboard--live))"
 
 # The session's start is over with the agents: their restore ended (its
-# tail ran), with FILL the store's fill (its batch process) too, and with
-# FLIP the installer's staged records made the sessions' own (at idle).
+# tail ran), and with FLIP the installer's staged records made the
+# sessions' own (at idle).
 SETTLED = '''(and (featurep 'romacs-agent-fold) (eq romacs-agent--restored romacs-agent--sessions)
      (not romacs-agent--restoring) (null romacs-agent--restore-pending)
-     (or (not {fill}) (and (bound-and-true-p romacs-agent-store--filled)
-                         (not (process-live-p romacs-agent-store--filling))))
      ;; With FLIP, what the installer staged is the sessions' own.
      (or (not {flip}) (not (fboundp 'romacs-agent-events--db)) (null (romacs-agent-events--db))
          (null (sqlite-select (romacs-agent-events--db) "select 1 from staged limit 1"))))'''

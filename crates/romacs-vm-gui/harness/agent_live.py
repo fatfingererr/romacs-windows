@@ -4224,14 +4224,10 @@ def board_keys(args, base):
         # its row before the key reaches it.
         section(False)
         enter('work')
-        hooks = "'(romacs-agent-ui-changed-hook romacs-agent-store-filled-hook romacs-agent-history-indexed-hook)"
+        hooks = "'(romacs-agent-ui-changed-hook romacs-agent-history-indexed-hook)"
         a.eval(f'(progn (dolist (hook {hooks}) (remove-hook hook (function romacs-agent-board--refresh))) t)')
         a.eval(f'(let ((id {lisp_text(sids[1])})) (delete-directory (romacs-agent-dir (romacs-agent-get id)) t) '
                '(remhash id romacs-agent--sessions) t)')
-        store = a.home / '.local/state/romacs/agents/sessions.sqlite'
-        if store.exists():
-            with sqlite3.connect(store, timeout=30) as db:
-                db.execute('delete from sessions where id = ?', (sids[1],))
         ret_on('say two')
         steps['gone'] = settled(lambda: [shown(), parity_live.read_sexp(a.eval('(current-message)'))],
                                 ['t', 'That thread is gone: the board is drawn again'])

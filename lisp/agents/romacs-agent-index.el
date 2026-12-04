@@ -1,19 +1,12 @@
-;;; romacs-agent-index.el --- Session summary rows from ring status and SQLite -*- lexical-binding: t; -*-
+;;; romacs-agent-index.el --- Disk-backed session summary rows -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; One keyed resolver (`romacs-agent-index-one') owns session row authority:
-;; - Validated ring sessions (`host.json' with `ring: true', non-`notesOnly',
-;;   matching `hostRun', and `status.json' harness matching `manifest.json')
-;;   come directly from disk with zero SQLite reads.
-;; - Every other session comes from its SQLite `sessions' row.
-;;
-;; Window selection (`romacs-agent-index-window') collects candidate IDs only
-;; (Rust `status.json' sniff + `statx' order, plus SQLite covering indexes when
-;; non-ring rows exist), resolves every ID through `romacs-agent-index-one',
-;; runs one ancestor walk in Lisp, and fills until LIMIT visible rows or
-;; exhaustion.
+;; Single-source disk session index backed by `crates/romacs-agent-log/src/rows.rs'.
+;; Every host (Claude, Codex, agy) writes `status.json' + `host.json' with a
+;; matching `hostRun' and `harness'; pre-ring or stale directories derive their
+;; row from `manifest.json', markers, and `journal.jsonl'.  Zero SQLite reads.
 
 ;;; Code:
 
@@ -22,7 +15,7 @@
 (require 'romacs-agent-store)
 
 (declare-function romacs--agent-rows-candidates "crates/romacs-vm/src/prims/agent_log.rs"
-                  (root exclude offset limit))
+                  (root exclude offset limit include-children include-settled))
 (declare-function romacs--agent-rows-all "crates/romacs-vm/src/prims/agent_log.rs"
                   (root parent exclude))
 (declare-function romacs--agent-rows-one "crates/romacs-vm/src/prims/agent_log.rs"
@@ -58,10 +51,8 @@
        (or include-settled (not (romacs-agent-store--row-settled-p row)))))
 
 (defun romacs-agent-index-one (id)
-  "Session ID's 23-element row: validated ring from disk, else SQLite."
-  (if-let* ((row (romacs--agent-rows-one (romacs-agent--state-root) id)))
-      (romacs-agent-store--as-asked row)
-    (romacs-agent-store-row id)))
+  "Session ID's 23-element row from disk, or nil."
+  (romacs--agent-rows-one (romacs-agent--state-root) id))
 
 (defun romacs-agent-index-session (id)
   "The `romacs-agent' record for unloaded session ID, or nil."
@@ -95,52 +86,37 @@
     (romacs-agent-index--add-ancestors parents seen rows)))
 
 (defun romacs-agent-index--window-fill (root loaded limit first include-children include-settled seen rows)
-  "Merge disk and SQLite recent ID streams until LIMIT visible rows or exhaustion."
-  (let* ((batch (max (* limit 2) 32))
-         (disk-buf (plist-get first :recent))
-         (disk-off (length disk-buf))
-         (disk-more (or (plist-get first :more) 0))
-         (use-sql (plist-get first :has-non-ring))
-         (sql-res (and use-sql (romacs-agent-store-recent-ids batch include-children include-settled)))
-         (sql-buf (car sql-res)) (sql-more (cdr sql-res))
-         (sql-last (car (last sql-buf)))
+  "Resolve filtered disk recent IDs until LIMIT visible rows or exhaustion."
+  (let* ((buf (plist-get first :recent))
+         (off (length buf))
+         (more (or (plist-get first :more) 0))
          (visible 0))
     (while (< visible limit)
-      (when (and (null disk-buf) (> disk-more 0))
-        (let ((next (romacs--agent-rows-candidates root loaded disk-off batch)))
-          (setq disk-buf (plist-get next :recent)
-                disk-off (+ disk-off (length disk-buf))
-                disk-more (or (plist-get next :more) 0))))
-      (when (and (null sql-buf) sql-more sql-last)
-        (let ((next (romacs-agent-store-recent-ids
-                     batch include-children include-settled (cdr sql-last) (car sql-last))))
-          (setq sql-buf (car next) sql-more (cdr next) sql-last (car (last sql-buf)))))
-      (let ((id (cond ((and disk-buf sql-buf)
-                       (if (>= (cdar disk-buf) (cdar sql-buf)) (car (pop disk-buf)) (car (pop sql-buf))))
-                      (disk-buf (car (pop disk-buf)))
-                      (sql-buf (car (pop sql-buf))))))
-        (if (null id)
-            (setq visible limit)
+      (when (and (null buf) (> more 0))
+        (let ((next (romacs--agent-rows-candidates root loaded off (max (- limit visible) 16)
+                                                   include-children include-settled)))
+          (setq buf (plist-get next :recent)
+                off (+ off (length buf))
+                more (or (plist-get next :more) 0))))
+      (if (null buf)
+          (setq visible limit)
+        (let ((id (car (pop buf))))
           (unless (or (gethash id romacs-agent--sessions) (gethash id seen))
             (puthash id t seen)
             (when-let* ((row (romacs-agent-index-one id))
                         ((romacs-agent-index--row-visible-p row include-children include-settled)))
               (push row rows)
               (cl-incf visible))))))
-    (cons rows (if (or disk-buf (> disk-more 0) sql-buf sql-more) 1 0))))
+    (cons rows (if (or buf (> more 0)) 1 0))))
 
 (defun romacs-agent-index-window (limit &optional include-children include-settled)
   "Read attention rows (plus ancestors) and LIMIT visible newest roots via
 `romacs-agent-index-one'.  Return (:rows :more :total)."
   (let* ((root (romacs-agent--state-root))
          (loaded (romacs-agent-index--loaded-ids))
-         (batch (max (* limit 2) 32))
-         (first (romacs--agent-rows-candidates root loaded 0 batch))
-         (seen (make-hash-table :test #'equal :size batch))
-         (attn-ids (append (plist-get first :attention)
-                           (when (plist-get first :has-non-ring)
-                             (romacs-agent-store-attention-ids))))
-         (attn-rows (romacs-agent-index--window-attention attn-ids seen)))
+         (first (romacs--agent-rows-candidates root loaded 0 limit include-children include-settled))
+         (seen (make-hash-table :test #'equal :size (max limit 32)))
+         (attn-rows (romacs-agent-index--window-attention (plist-get first :attention) seen)))
     (pcase-let ((`(,rows . ,more)
                  (romacs-agent-index--window-fill
                   root loaded limit first include-children include-settled seen attn-rows)))
@@ -150,22 +126,8 @@
 
 (defun romacs-agent-index-unloaded (&optional parent)
   "All unloaded session rows newest first; with PARENT, only its children."
-  (let* ((res (romacs--agent-rows-all (romacs-agent--state-root) parent
-                                      (romacs-agent-index--loaded-ids)))
-         (disk (mapcar #'romacs-agent-store--as-asked (plist-get res :rows)))
-         (legacy (or (plist-get res :legacy-count) 0)))
-    (if (eql legacy 0)
-        disk
-      (let ((seen (make-hash-table :test #'equal :size (length disk)))
-            (rows (nreverse disk)))
-        (dolist (row rows) (puthash (car row) t seen))
-        (dolist (row (romacs-agent-store-unloaded-rows parent))
-          (unless (gethash (car row) seen)
-            (puthash (car row) t seen)
-            (when-let* ((resolved (if parent (romacs-agent-index-one (car row)) row))
-                        ((or (null parent) (equal (romacs-agent-store-row-parent resolved) parent))))
-              (push resolved rows))))
-        (romacs-agent-index--sort-desc rows)))))
+  (romacs--agent-rows-all (romacs-agent--state-root) parent
+                          (romacs-agent-index--loaded-ids)))
 
 (defun romacs-agent-index-unloaded-sessions (&optional parent)
   "All unloaded `romacs-agent' records newest first; with PARENT, its children."
@@ -186,36 +148,14 @@
   "Recorded session ids on disk beginning with SHORT, using `statx' only."
   (romacs--agent-rows-ids (romacs-agent--state-root) short))
 
-(defun romacs-agent-index--sqlite-stamp ()
-  "Modification-time pair of `sessions.sqlite' and its WAL file, or nil."
-  (let* ((file (romacs-agent-store--file))
-         (a (file-attributes file))
-         (w (and a (file-attributes (concat file "-wal")))))
-    (when a
-      (cons (file-attribute-modification-time a)
-            (and w (file-attribute-modification-time w))))))
+(defun romacs-agent-index-now ()
+  "Wall-clock (SEC . NSEC) stamp one second before now for startup watermarks."
+  (let ((ns (car (time-convert nil 1000000000))))
+    (cons (1- (/ ns 1000000000)) (% ns 1000000000))))
 
 (defun romacs-agent-index-since (place)
-  "(IDS . NEXT-PLACE): ids whose disk files (`status.json', `manifest.json',
-`stopped', `cancelled') or SQLite row advanced past PLACE.
-Avoids opening `sessions.sqlite' unless it is already open or its mtime changed."
-  (let* ((disk-place (car place))
-         (sql-state (cdr place))
-         (disk-res (romacs--agent-rows-since (romacs-agent--state-root) disk-place))
-         (stamp (romacs-agent-index--sqlite-stamp))
-         (sql-res
-          (cond
-           ((null stamp) nil)
-           ((null place)
-            (when (cdr romacs-agent-store--db)
-              (romacs-agent-store-rows-since nil)))
-           ((equal stamp (car sql-state))
-            (cons nil (cdr sql-state)))
-           (t
-            (romacs-agent-store-rows-since (cdr sql-state)
-                                           (when (consp disk-place) (- (car disk-place) 2))))))
-         (ids (delete-dups (append (car disk-res) (car sql-res)))))
-    (cons ids (cons (cdr disk-res) (and stamp (cons stamp (cdr sql-res)))))))
+  "(IDS . NEXT-PLACE): ids whose disk files advanced past PLACE."
+  (romacs--agent-rows-since (romacs-agent--state-root) place))
 
 (defun romacs-agent-index-requested (parent request)
   "Id of the newest unloaded session matching PARENT and REQUEST, or nil."
@@ -223,23 +163,24 @@ Avoids opening `sessions.sqlite' unless it is already open or its mtime changed.
                                 (romacs-agent-index--loaded-ids)))
 
 (defun romacs-agent-index-quiet-p (dir)
-  "Whether DIR's session wants nothing now: `status.json' plus `manifest.json'
-for ring hosts (no SQLite), delegating to `romacs-agent-store-quiet-p' for
-non-ring sessions."
-  (let ((status (romacs-agent--dir-status dir)))
+  "Whether DIR's session wants nothing now from `status.json' and `manifest.json'."
+  (let ((status (romacs-agent--dir-status dir))
+        (manifest (romacs-agent--read-json (expand-file-name "manifest.json" dir))))
     (cond
-     ((and status (romacs-agent--status-active-p status)) nil)
+     ((and status (or (romacs-agent--status-active-p status)
+                      (romacs-agent--value (gethash "failed" status))))
+      nil)
      ((and status (equal (gethash "state" status) "idle"))
-      (let* ((manifest (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
-             (settled (and manifest (gethash "settledSeq" manifest))))
-        (if (eql settled romacs-agent--inactive-settlement)
-            'settled
-          (or (gethash "seq" status) 0))))
+      (if (eql (and manifest (gethash "settledSeq" manifest)) romacs-agent--inactive-settlement)
+          'settled
+        (or (gethash "seq" status) 0)))
      (status nil)
-     (t (romacs-agent-store-quiet-p dir)))))
+     ((eql (and manifest (gethash "settledSeq" manifest)) romacs-agent--inactive-settlement)
+      'settled))))
 
 (setq romacs-agent-listed-p #'romacs-agent-index-listed-p
       romacs-agent-prefixed-ids #'romacs-agent-index-prefixed-ids
+      romacs-agent-rows-place #'romacs-agent-index-now
       romacs-agent-rows-since #'romacs-agent-index-since
       romacs-agent-listed-ids #'romacs-agent-index-ids
       romacs-agent-quiet-p #'romacs-agent-index-quiet-p)

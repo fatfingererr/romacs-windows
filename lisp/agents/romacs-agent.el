@@ -2707,15 +2707,11 @@ Replay copies share a path with the recorded session and leave it alone."
         (cl-loop for (name value) on fields by #'cddr do (puthash name value manifest))
         (romacs-agent--write-json file manifest)))))
 
-(declare-function romacs-agent-store-title "romacs-agent-store" (id title &optional then again))
-
 (defun romacs-agent--update-manifest (session &optional then)
-  "Write SESSION's title back to its manifest, and to its row: a kept
-state rewrites no row for a rename.  THEN, when given, is called once
-the row is written (`romacs-agent-store-title')."
+  "Write SESSION's title back to its manifest.
+THEN, when given, is called once written."
   (romacs-agent--manifest-put session "title" (romacs-agent-title session) "titleAuto" :false)
-  (unless (or (romacs-agent--replay-copy-p session) (not (file-exists-p (romacs-agent-store--file))))
-    (romacs-agent-store-title (romacs-agent-id session) (romacs-agent-title session) then)))
+  (when then (funcall then)))
 
 (declare-function romacs-agent-ui--batch "romacs-agent-ui" ())
 
@@ -2769,19 +2765,16 @@ caught up with counts as seen, not news."
   (unless (romacs-agent-seen-seq session) (romacs-agent-mark-seen session)))
 
 (defun romacs-agent--keep-settlement (session undo)
-  "Keep SESSION's settlement in its manifest and record, also for a row."
+  "Keep SESSION's settlement in its manifest and record."
   (let ((seen (romacs-agent-done-seq session))
         (settled (unless undo romacs-agent--inactive-settlement))
         (copy (romacs-agent--replay-copy-p session)))
-    (when (and (not copy) (file-exists-p (romacs-agent-store--file)))
-      (romacs-agent-mark (romacs-agent-id session) 'settlement t))
     (apply #'romacs-agent--manifest-put session "seenSeq" seen "settledSeq" (or settled :null)
            (when settled (list "resumeAt" :null "switch" :null)))
     (setf (romacs-agent-seen-seq session) seen
           (romacs-agent-settled-seq session) settled)
     (when (and settled (not copy)) (romacs-agent-mark (romacs-agent-id session) 'resume nil))))
 
-(declare-function romacs-agent-store-project-settlement "romacs-agent-store" (session &optional then))
 (defvar romacs-agent--quiet)
 
 (defun romacs-agent-settle (session &optional undo)
@@ -2795,8 +2788,6 @@ Settled, it no longer goes on from a usage limit: that message goes."
   (when (and (not undo) (not (eq (plist-get (romacs-agent-pending-selection session) :state) 'resuming)))
     (romacs-agent--cancel-select session)
     (setf (romacs-agent-pending-selection session) nil))
-  (when (and (not (romacs-agent--replay-copy-p session)) (file-exists-p (romacs-agent-store--file)))
-    (romacs-agent-store-project-settlement session))
   ;; Its views follow, as they follow its events.
   (romacs-agent--raise session (list :type 'settled)))
 
@@ -2811,13 +2802,9 @@ draw.  Return nil when the thread is gone."
       (if live (romacs-agent-settle live undo)
         (romacs-agent--keep-settlement session undo)
         (unless undo (remhash id romacs-agent--quiet))
-        (if (file-exists-p (romacs-agent-store--file))
-            (romacs-agent-store-project-settlement
-             session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
-                                          (romacs-agent--unloaded-p (romacs-agent-dir session))))))
-          (romacs-agent--raise session (list :type 'settled))
-          (when (and undo (not (gethash id romacs-agent--sessions)))
-            (romacs-agent--unloaded-p (romacs-agent-dir session)))))
+        (romacs-agent--raise session (list :type 'settled))
+        (when (and undo (not (gethash id romacs-agent--sessions)))
+          (romacs-agent--unloaded-p (romacs-agent-dir session))))
       t)))
 
 (defun romacs-agent--note-end (session)
@@ -4605,15 +4592,11 @@ come up."
                          romacs-agent-start-deadline)
          ran)))))
 
-(declare-function romacs-agent-store-put "romacs-agent-store" (session &optional state again))
-
 (defun romacs-agent--unstarted (session why &optional running)
   "End SESSION unstarted and failed, WHY its reason: shown in its view,
 logged (`romacs-agent-issues-record', the usage log), its held notes
 sent through another host, unless its supervisor is RUNNING."
   (romacs-agent--raise session (list :type 'unstarted :seq (1+ (romacs-agent-seq session)) :text why))
-  (when (romacs-agent-dir session)
-    (romacs-agent-store-put session))
   (when (fboundp 'romacs-usage-log-note)
     (romacs-usage-log-note "agent-unstarted" :session (romacs-agent-id session) :reason why))
   (unless running (romacs-agent--no-supervisor session)))
@@ -5442,8 +5425,7 @@ shows on a command line other users can read."
   (romacs-agent--end-notes-host session)
   ;; The process launching it attaches it: its relays lead here from the start.
   (romacs-agent-relay-claimed (romacs-agent-id session))
-  (when (romacs-agent--set-stopped session nil)
-    (romacs-agent-store-put session))
+  (romacs-agent--set-stopped session nil)
   ;; Its records move to SQLite before a supervisor writes any more of them.
   (romacs-agent-events-own session))
 
@@ -5972,9 +5954,7 @@ reads idle, and its next message resumes it."
     (unless (or reaped (process-live-p (romacs-agent-connection session))
                 (eq (romacs-agent-state session) 'starting))
       (setf (romacs-agent-state session) 'ended)
-      (romacs-agent--raise session (list :type 'status :text "stopped")))
-    (when (romacs-agent-dir session)
-      (romacs-agent-store-put session))))
+      (romacs-agent--raise session (list :type 'status :text "stopped")))))
 
 (defun romacs-agent--stop-harness (session)
   "Stop SESSION's current harness without changing its stop or watch records."

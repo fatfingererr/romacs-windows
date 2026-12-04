@@ -1,7 +1,7 @@
 //! Binary edge storage is not text and never validates or decodes UTF-8.
-use crate::{Result, Value, coordinates::ByteOffset};
-use romacs_store::{Buffer as StoreBuffer, Piece, Slice};
-use std::{borrow::Cow, collections::BTreeMap, ops::Range};
+use crate::{Result, Value, coordinates::ByteOffset, store_val::StorePool, text::StoreBuf};
+use romacs_store::{Piece, Slice};
+use std::{borrow::Cow, ops::Range};
 /// Non-Lisp buffer identity and modification state; contains no moving Values.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct BufferState {
@@ -63,7 +63,7 @@ impl std::ops::DerefMut for BufferState {
 // GC_PUBLIC: buffer accessors
 pub(crate) struct ByteBuffer {
     pub(crate) state: BufferState,
-    store: StoreBuffer<()>,
+    store: StoreBuf,
     #[snapshot(fresh)]
     search: crate::text::SearchView,
     pub syntax_table: Value,
@@ -74,9 +74,10 @@ pub(crate) struct ByteBuffer {
     pub local_keymap: Value,
     pub point: ByteOffset,
     pub restriction: Range<ByteOffset>,
-    pub properties: ByteProperties,
     /// GNU keeps a buffer's interval tree once it had a property.
     pub had_intervals: bool,
+    /// Whether an uninterned/private-obarray symbol has been stored as a property key.
+    pub(crate) has_uninterned_key: bool,
     /// GNU's per-buffer variable slots (`struct buffer`, forwarded.rs).
     pub per_buffer: crate::forwarded::PerBuffer,
     /// The empty multibyte buffer, with its markers and overlays, while
@@ -120,9 +121,6 @@ impl Mirror {
         self.text.replace_with_bias_emptied(range, b"", false)
     }
 }
-/// A unibyte buffer's or insertion's text properties, by byte.
-pub(crate) type ByteProperties = BTreeMap<ByteOffset, crate::properties::Values>;
-
 /// Borrow the raw bytes of a unibyte slice.
 fn slice_octets(slice: Slice<'_>) -> &[u8] {
     match slice {
@@ -145,44 +143,23 @@ fn single_unibyte_slice(text: &romacs_store::Text, r: Range<usize>) -> Option<&[
     }
 }
 
-/// Shift unibyte text properties after replacing R with INSERTED_LEN bytes.
-fn shift_properties_for_replace(
-    properties: ByteProperties,
-    r: Range<ByteOffset>,
-    inserted_len: usize,
-) -> ByteProperties {
-    let removed = r.end.0 - r.start.0;
-    properties
-        .into_iter()
-        .filter_map(|(p, v)| {
-            if r.contains(&p) {
-                None
-            } else {
-                Some((
-                    if p >= r.end {
-                        ByteOffset(p.0 - removed + inserted_len)
-                    } else {
-                        p
-                    },
-                    v,
-                ))
-            }
-        })
-        .collect()
-}
-
 impl ByteBuffer {
     /// Underlying store text.
     pub(crate) fn store_text(&self) -> &romacs_store::Text {
         self.store.text()
     }
     /// Underlying store buffer.
-    pub(crate) fn store(&self) -> &StoreBuffer<()> {
+    pub(crate) fn store(&self) -> &StoreBuf {
         &self.store
     }
     /// Mutable access to the underlying store buffer.
-    pub(crate) fn store_mut(&mut self) -> &mut StoreBuffer<()> {
+    pub(crate) fn store_mut(&mut self) -> &mut StoreBuf {
         &mut self.store
+    }
+    /// Whether this buffer ever had a text property interval.
+    #[inline]
+    pub(crate) fn has_intervals(&self) -> bool {
+        self.had_intervals || !self.store.props_is_empty()
     }
     /// Number of raw bytes stored.
     pub(crate) fn len_bytes(&self) -> usize {
@@ -252,6 +229,73 @@ impl ByteBuffer {
         let _ = crate::text::apply_store_replace(&mut self.store, r, piece, before_markers)?;
         Ok(())
     }
+    /// Merge inherited sticky pairs under any own properties already on RANGE.
+    pub(crate) fn prop_inherit(
+        &mut self,
+        range: Range<usize>,
+        inherited: &[(crate::properties::Key, crate::store_val::StoreVal)],
+        uninterned: bool,
+    ) {
+        if range.is_empty() || inherited.is_empty() {
+            return;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        crate::store_val::merge_sticky_props(&mut self.store, range, inherited);
+    }
+    /// Put one `(key, value)` pair over RANGE without allocating a temporary `Vec`.
+    pub(crate) fn prop_put(
+        &mut self,
+        range: Range<usize>,
+        key: crate::properties::Key,
+        val: crate::store_val::StoreVal,
+        uninterned: bool,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        self.store.put_prop(range, crate::store_val::store_key(key), &val, &romacs_store::Typed::None);
+    }
+    /// Put multiple `(key, value)` pairs over RANGE.
+    pub(crate) fn prop_put_many(
+        &mut self,
+        range: Range<usize>,
+        pairs: &[(crate::properties::Key, crate::store_val::StoreVal)],
+        uninterned: bool,
+    ) {
+        if range.is_empty() || pairs.is_empty() { return; }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        let store_pairs: Vec<_> = pairs
+            .iter()
+            .map(|(k, v)| (crate::store_val::store_key(*k), v.clone(), romacs_store::Typed::None))
+            .collect();
+        self.store.put_props(range, &store_pairs);
+    }
+    /// Remove KEYS over RANGE.
+    pub(crate) fn prop_remove(&mut self, range: Range<usize>, keys: &[crate::properties::Key]) {
+        if range.is_empty() || keys.is_empty() { return; }
+        if let [single] = keys {
+            self.store.remove_props(range, &[crate::store_val::store_key(*single)]);
+            return;
+        }
+        let sk: Vec<_> = keys.iter().map(|&k| crate::store_val::store_key(k)).collect();
+        self.store.remove_props(range, &sk);
+    }
+    /// Replace RANGE with a uniform property SET.
+    pub(crate) fn prop_set(
+        &mut self,
+        range: Range<usize>,
+        set: romacs_store::PropSet<crate::store_val::StoreVal>,
+        uninterned: bool,
+    ) {
+        if range.is_empty() { return; }
+        self.had_intervals = true;
+        self.has_uninterned_key |= uninterned;
+        self.store.set_prop_set(range, set);
+    }
     /// Bring the mirror to the bytes, narrowing and point now.
     pub(crate) fn mirror_now(&mut self) -> Result<()> {
         if self.mirror.is_none() {
@@ -269,32 +313,6 @@ impl ByteBuffer {
         let view = (byte(&mirror.text, restriction.start)?..byte(&mirror.text, restriction.end)?, byte(&mirror.text, point)?);
         mirror.text.set_view(view.0, view.1);
         Ok(())
-    }
-    /// The first byte after AT, at most END, whose properties differ from
-    /// AT's (`next_change' of a text buffer's).
-    pub(crate) fn next_property_change(&self, at: ByteOffset, end: ByteOffset) -> ByteOffset {
-        if at >= end { return end; }
-        let here = self.properties.get(&at);
-        let mut expected = at.0 + 1;
-        for (&p, values) in self.properties.range(ByteOffset(at.0 + 1)..end) {
-            if p.0 != expected && here.is_some() { return ByteOffset(expected); }
-            if Some(values) != here { return p; }
-            expected = p.0 + 1;
-        }
-        if here.is_some() { ByteOffset(expected).min(end) } else { end }
-    }
-    /// The last byte before AT, at least START, where the properties of the
-    /// byte before it differ from those of the byte before AT.
-    pub(crate) fn previous_property_change(&self, at: ByteOffset, start: ByteOffset) -> ByteOffset {
-        if at <= start { return start; }
-        let here = self.properties.get(&ByteOffset(at.0 - 1));
-        let mut expected = at.0 - 1;
-        for (&p, values) in self.properties.range(start..ByteOffset(at.0 - 1)).rev() {
-            if p.0 + 1 != expected && here.is_some() { return ByteOffset(expected); }
-            if Some(values) != here { return ByteOffset(p.0 + 1); }
-            expected = p.0;
-        }
-        if here.is_some() { ByteOffset(expected).max(start) } else { start }
     }
     /// The mirror, once a window has shown these bytes.
     pub(crate) fn shown(&self) -> Option<&crate::annotations::AnnotatedBuffer> {
@@ -373,21 +391,19 @@ impl ByteBuffer {
     pub(crate) fn fill(&mut self, bytes: &[u8]) -> Result<()> {
         self.fill_piece(Piece::octets(bytes))
     }
-    /// PROPERTIES, by offset from AT, onto the bytes just inserted there.
-    pub(crate) fn graft_properties(&mut self, at: ByteOffset, properties: ByteProperties) {
-        self.had_intervals |= !properties.is_empty();
-        self.properties.extend(properties.into_iter().map(|(p, values)| (ByteOffset(at.0 + p.0), values)));
-    }
     /// make_buffer_string_both with properties for R: its bytes, as a
     /// unibyte string holding R's text properties when it has any.
-    pub(crate) fn text_object(&self, r: Range<ByteOffset>) -> crate::data::Object {
+    pub(crate) fn text_object(&self, r: Range<ByteOffset>, pool: &StorePool) -> crate::data::Object {
         let bytes = self.store.text().bytes(r.start.0..r.end.0).into_owned();
-        let properties: ByteProperties = self.properties.range(r.clone())
-            .filter(|(_, values)| !values.is_empty())
-            .map(|(&at, values)| (ByteOffset(at.0 - r.start.0), values.clone())).collect();
-        if properties.is_empty() { return crate::data::unibyte_object(bytes); }
+        if self.store.props_is_empty() {
+            return crate::data::unibyte_object(bytes);
+        }
+        let props = crate::store_val::store_runs_to_properties(pool, &self.store, r.start.0..r.end.0);
+        if props.is_empty() {
+            return crate::data::unibyte_object(bytes);
+        }
         let mut string = crate::data::LispString::from_bytes(bytes, false);
-        string.properties.set(crate::properties::Properties::from_map(&properties));
+        string.properties.set(props);
         crate::data::string_object(string)
     }
     /// A unibyte buffer holding BYTES, with STATE and PER_BUFFER.
@@ -395,7 +411,7 @@ impl ByteBuffer {
         let len = bytes.len();
         ByteBuffer {
             state,
-            store: StoreBuffer::new(&Piece::octets(bytes), false),
+            store: StoreBuf::new(&Piece::octets(bytes), false),
             search: Default::default(),
             syntax_table: Value::NIL,
             category_table: Value::NIL,
@@ -403,8 +419,8 @@ impl ByteBuffer {
             local_keymap: Value::NIL,
             point: ByteOffset(0),
             restriction: ByteOffset(0)..ByteOffset(len),
-            properties: Default::default(),
             had_intervals: false,
+            has_uninterned_key: false,
             per_buffer,
             held: None,
             mirror: None,
@@ -469,10 +485,9 @@ impl ByteBuffer {
         if r.is_empty() {
             self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         } else {
-            crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece)?;
+            crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece, false)?;
         }
         let shift = |p: ByteOffset| ByteOffset(if p < r.start { p.0 } else if p <= r.end { r.start.0 + inserted_len } else { p.0 - (r.end.0 - r.start.0) + inserted_len });
-        self.properties = shift_properties_for_replace(std::mem::take(&mut self.properties), r.clone(), inserted_len);
         self.point = shift(self.point);
         let old = self.restriction.clone();
         self.restriction = (if old.start <= r.start { old.start } else { shift(old.start) })..shift(old.end);
@@ -510,40 +525,29 @@ impl ByteBuffer {
         let at = self.point;
         self.replace_with_bias(at..at, inserted, true)
     }
-    pub(crate) fn visit_values(&mut self, reading: crate::properties::Reading, visit: &mut impl FnMut(&mut Value)) {
-        self.visit_values_but(reading, None, visit);
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        self.visit_values_but(None, visit);
     }
     /// A live buffer's undo list is weak (`Vm::undo_round`).
     pub(crate) fn owns_undo_list(&self) -> bool {
         self.state.live
     }
     /// `visit_values`, passing over per-buffer slot SKIP.
-    pub(crate) fn visit_values_but(&mut self, reading: crate::properties::Reading, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
+    pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
         visit(&mut self.syntax_table);
         visit(&mut self.category_table);
         for root in &mut self.case_tables { visit(root); }
         visit(&mut self.local_keymap);
         self.per_buffer.visit_values_but(skip, visit);
-        if let Some(held) = &mut self.held { held.visit_values(reading, visit); }
-        if let Some(mirror) = &mut self.mirror { mirror.text.visit_values(reading, visit); }
-        for props in self.properties.values_mut() {
-            props.visit_values(visit);
-        }
+        if let Some(held) = &mut self.held { held.visit_values(visit); }
+        if let Some(mirror) = &mut self.mirror { mirror.text.visit_values(visit); }
     }
     pub fn storage_bytes(&self, capacity: bool) -> usize {
         self.state.storage_bytes(capacity)
             + self.per_buffer.locals_storage_bytes(capacity)
             + self.len_bytes()
             + self.search.storage_bytes(capacity)
-            + self
-                .properties
-                .values()
-                .map(|p| {
-                    size_of::<ByteOffset>()
-                        + size_of::<crate::properties::Values>()
-                        + p.len() * (size_of::<crate::properties::Key>() + size_of::<Value>())
-                })
-                .sum::<usize>()
+            + self.store.props().count() * 64
     }
 }
 

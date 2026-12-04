@@ -4,7 +4,7 @@
 //! past a fill's cap; a page's lines become Lisp strings only as it gives
 //! them.
 use super::*;
-use romacs_agent_log::rows::{self, SessionRow, Stamp};
+use romacs_agent_log::rows::{self, SessionRow, SincePlace};
 use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -205,20 +205,22 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&out))
     }
 
-    /// Select ring candidate IDs under ROOT (`offset`..`offset + limit`).
+    /// Select filtered candidate IDs under ROOT (`offset`..`offset + limit`).
     pub(crate) fn agent_rows_candidates(
         &mut self,
         root: Value,
         exclude: Value,
         offset: i64,
         limit: i64,
+        include_children: bool,
+        include_settled: bool,
     ) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
         let exclude = self.agent_rows_exclude(exclude)?;
         let offset = usize::try_from(offset.max(0)).unwrap_or(0);
         let limit = usize::try_from(limit.max(0)).unwrap_or(0);
-        let res = rows::read_candidates(&root, &exclude, offset, limit)
+        let res = rows::read_candidates(&root, &exclude, offset, limit, include_children, include_settled)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
         let attn_vals: Vec<Value> = res.attention.iter().map(|s| self.string(s)).collect();
         let attn = self.vm.list_value(&attn_vals);
@@ -234,7 +236,6 @@ impl Leaf<'_> {
             (":recent", recent),
             (":more", number(res.more as u64)?),
             (":total", number(res.total as u64)?),
-            (":has-non-ring", flag(res.has_non_ring)),
         ];
         let mut plist = Vec::with_capacity(fields.len() * 2);
         for (key, value) in fields {
@@ -244,25 +245,15 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&plist))
     }
 
-    /// Read every non-excluded ring row under ROOT (optionally matching PARENT).
+    /// Read every non-excluded session row under ROOT (optionally matching PARENT).
     pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let exclude = self.agent_rows_exclude(exclude)?;
-        let all = rows::read_all(&root, parent.as_deref(), &exclude)
+        let rows = rows::read_all(&root, parent.as_deref(), &exclude)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
-        let rows_val = self.agent_rows_list(&all.rows)?;
-        let fields = [
-            (":rows", rows_val),
-            (":legacy-count", number(all.legacy_count as u64)?),
-        ];
-        let mut plist = Vec::with_capacity(fields.len() * 2);
-        for (key, value) in fields {
-            plist.push(self.intern(key));
-            plist.push(value);
-        }
-        Ok(self.vm.list_value(&plist))
+        self.agent_rows_list(&rows)
     }
 
     /// Read one session row by ID under ROOT.
@@ -287,26 +278,46 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&vals))
     }
 
-    /// Return `(IDS . (SEC . NSEC))` for sessions changed since PLACE.
+    fn decode_since_place(&mut self, place: Value) -> Result<Option<SincePlace>> {
+        if place == Value::NIL {
+            return Ok(None);
+        }
+        let (sec_v, rest) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
+        let sec = sec_v.as_integer().map_err(|_| Fault::Wrong("integerp", sec_v))?;
+        if let Some((nsec_v, mut cursor)) = self.pair(rest) {
+            let nsec = nsec_v.as_integer().map_err(|_| Fault::Wrong("integerp", nsec_v))?;
+            let mut at_floor = Vec::new();
+            while let Some((head, tail)) = self.pair(cursor) {
+                at_floor.push(self.string_text(head)?);
+                cursor = tail;
+            }
+            Ok(Some(SincePlace { stamp: (sec, nsec), at_floor }))
+        } else {
+            let nsec = rest.as_integer().map_err(|_| Fault::Wrong("integerp", rest))?;
+            Ok(Some(SincePlace { stamp: (sec, nsec), at_floor: Vec::new() }))
+        }
+    }
+
+    /// Return `(IDS . NEXT-PLACE)` for sessions changed since PLACE.
     pub(crate) fn agent_rows_since(&mut self, root: Value, place: Value) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
-        let since: Option<Stamp> = if place == Value::NIL {
-            None
-        } else {
-            let (sec, nsec) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
-            let sec = sec.as_integer().map_err(|_| Fault::Wrong("integerp", sec))?;
-            let nsec = nsec.as_integer().map_err(|_| Fault::Wrong("integerp", nsec))?;
-            Some((sec, nsec))
-        };
-        let (ids, next) = rows::rows_since(&root, since)
+        let since = self.decode_since_place(place)?;
+        let (ids, next) = rows::rows_since(&root, since.as_ref())
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
         let id_vals: Vec<Value> = ids.iter().map(|s| self.string(s)).collect();
         let ids_list = self.vm.list_value(&id_vals);
-        let sec = Value::integer(next.0).map_err(Fault::Error)?;
-        let nsec = Value::integer(next.1).map_err(Fault::Error)?;
-        let next_cons = self.cons(sec, nsec);
-        Ok(self.cons(ids_list, next_cons))
+        let sec = Value::integer(next.stamp.0).map_err(Fault::Error)?;
+        let nsec = Value::integer(next.stamp.1).map_err(Fault::Error)?;
+        let next_place = if next.at_floor.is_empty() {
+            self.cons(sec, nsec)
+        } else {
+            let floor_vals: Vec<Value> = next.at_floor.iter().map(|s| self.string(s)).collect();
+            let floor_list = self.vm.list_value(&floor_vals);
+            let tail = self.cons(nsec, floor_list);
+            self.cons(sec, tail)
+        };
+        Ok(self.cons(ids_list, next_place))
     }
 
     /// Return the newest session ID matching PARENT and REQUEST under ROOT.
