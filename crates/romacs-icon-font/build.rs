@@ -5,9 +5,9 @@
 //! (`assets/icons/SymbolsNerdFontMono-Regular.ttf`, as Nerd Fonts released
 //! it) at its own codepoint in the Private Use Areas, and the R of Romacs's
 //! mark (`assets/icons/romacs.svg`) at `ROMACS`. The font is 1000 units per
-//! em, every advance 500, ascent 800 and descent 200: an icon is one column.
-//! Each upstream glyph is scaled whole and centred in its cell
-//! (build/glyphs.rs); the R keeps its size. `assets/icons/glyphnames.json`,
+//! em, every advance 500, ascent 800 and descent 200: an icon is one column,
+//! its ink a little wider. Each upstream glyph is scaled whole and centred
+//! in its cell (build/glyphs.rs); the R keeps its size. `assets/icons/glyphnames.json`,
 //! from the same release, names the glyphs: names.rs is its list sorted by
 //! name, for `romacs_icon_font::glyph`. `assets/icons/sources.txt` records
 //! both upstream files' SHA-256, and the build refuses any other file. The
