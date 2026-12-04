@@ -204,6 +204,17 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
         assert_all_tiers(pat, false, false, bb, &b32, bb.len(), bb.len(), 0, 32_765);
         assert_all_tiers(pat, true, false, bb, &b32, 32_760, bb.len(), 0, 32_765);
     }
+    // REGEX-01: earlier longer alternative straddling the seam vs later shorter prefix hit
+    // inside the chunk, ending exactly at the horizon, or surviving a longer near-miss.
+    let pat = "\\(abcdefghijklMNOP\\)\\|\\(cdefgh\\)";
+    for (pad, mid) in [(32_755, "abcdefghijklMNOP"), (32_760, "abcdefghijklMNOP"), (32_760, "abcdefghijklMNOx")] {
+        let s = format!("{}{mid}{}", "z".repeat(pad), "z".repeat(32_768));
+        let (sb, s32) = (s.as_bytes(), split_bounds(s.as_bytes(), || 32 * 1024));
+        for fold in [false, true] {
+            assert_all_tiers(pat, false, fold, sb, &s32, 0, sb.len(), 0, 0);
+            assert_all_tiers(pat, true, fold, sb, &s32, 0, sb.len(), 0, 0);
+        }
+    }
 }
 
 fn first_lisp_string(line: &str) -> Option<String> {

@@ -860,12 +860,8 @@ impl Vm {
         };
         Ok(byte.clamp(buffer.accessible.start, buffer.accessible.end))
     }
-    /// A run of the buffer at object INDEX that holds the bytes NEED and
-    /// lies within its accessible bytes, readable contiguously: for a
-    /// multibyte buffer, the window its text gives (`search_window`), read
-    /// through `&` while the flat text serves it.
     /// Whether `looking-at` at ORIGIN can be rejected by the compiled fastmap
-    /// without materializing the buffer's contiguous `SearchView`.
+    /// without entering the chunked matcher.
     fn looking_at_fastmap_rejects(&self, index: usize, id: PatternId, origin: usize, high: usize) -> SearchResult<bool> {
         let compiled = self.regexp_cached(id)?;
         let first = if origin >= high {

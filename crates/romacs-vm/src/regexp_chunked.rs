@@ -16,6 +16,14 @@ fn store_slice_bytes(slice: Slice<'_>, multibyte: bool) -> Option<&[u8]> {
     }
 }
 
+/// Borrow the non-expanded chunk holding AT clipped to `low..high`.
+#[inline]
+pub(crate) fn clipped_chunk<'a>(cur: &mut Cursor<'a>, low: usize, high: usize, at: usize) -> Option<(&'a [u8], usize, usize)> {
+    let (raw, start) = cur.internal_bytes_at(at)?;
+    let (lo, hi) = (start.max(low), (start + raw.len()).min(high));
+    Some((&raw[lo - start..hi - start], lo, hi))
+}
+
 /// Visit GNU internal byte segments of RANGE in order; stops early if F returns false.
 pub(crate) fn visit_internal(cur: &mut Cursor<'_>, range: Range<usize>, mb: bool, mut f: impl FnMut(&[u8]) -> bool) -> bool {
     match cur.visit_internal_bytes(range.clone(), &mut f) {
@@ -120,9 +128,7 @@ impl<'a> ChunkSearch<'a> {
 
     #[inline]
     fn chunk_bytes(&self, cur: &mut Cursor<'a>, at: usize) -> Option<(&'a [u8], usize, usize)> {
-        let (raw, c_start) = cur.internal_bytes_at(at)?;
-        let (ws, we) = (c_start.max(self.low), (c_start + raw.len()).min(self.high));
-        Some((&raw[ws - c_start..we - c_start], ws, we))
+        clipped_chunk(cur, self.low, self.high, at)
     }
 
     fn window_bytes<'b>(&'b mut self, cur: &mut Cursor<'a>, range: Range<usize>) -> &'b [u8] {

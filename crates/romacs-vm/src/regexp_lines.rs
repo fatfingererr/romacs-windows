@@ -74,9 +74,7 @@ impl LineScan {
     /// Search complete lines inside the current chunk zero-copy; stitch only
     /// a line that straddles a chunk seam into `self.scratch`.
     fn seek(&mut self, lines: &Lines<'_>, pattern: &regex::CompiledPattern) -> Result<Seek, Declined> {
-        if let Some((bytes, c_start, c_end)) = lines.chunk_slice(self.cursor) {
-            let w_start = c_start.max(self.begv);
-            let slice = &bytes[w_start - c_start..];
+        if let Some((slice, w_start, c_end)) = lines.chunk_slice(self.begv, self.cursor) {
             let has_left = self.cursor == self.begv || self.cursor > w_start;
             let stop_at = if c_end >= self.end && (self.end == lines.high || c_end > self.end) {
                 Some(self.end)

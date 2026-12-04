@@ -134,10 +134,10 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Searches between random edits read a window of the text that need not
-/// start or end where the accessible text does (text_gap.rs): every
-/// assertion at a window's edge, a bound, a narrowing, case folding, raw
-/// bytes and `syntax-table' properties answer as GNU's whole text does.
+/// Searches between random edits stream across store chunks (`regexp_chunked.rs`)
+/// whose seams need not align with the accessible bounds: every assertion at a
+/// seam, a bound, a narrowing, case folding, raw bytes and `syntax-table'
+/// properties answer as GNU's whole text does.
 /// Adjacent letters share a script: GNU's `\<' also stops between
 /// scripts, which the engine's word boundary does not model yet.
 #[test]
@@ -246,6 +246,22 @@ fn multi_chunk_seam_searches_match_pinned_gnu() {
         (f2 (and (search-forward "ghijk" nil t) (point)))
         (b1 (and (re-search-backward "a+bcdef" nil t) (point))))
     (list f1 f2 b1)))
+;;
+(let ((cases '((32755 . "abcdefghijklMNOP") (32760 . "abcdefghijklMNOP") (32760 . "abcdefghijklMNOx")))
+      (out nil))
+  (while cases
+    (let* ((c (car cases)) (pad (car c)) (mid (cdr c)))
+      (with-temp-buffer
+        (insert (make-string pad ?z) mid (make-string 32768 ?z))
+        (goto-char (point-min))
+        (let ((case-fold-search nil))
+          (re-search-forward "\\(abcdefghijklMNOP\\)\\|\\(cdefgh\\)")
+          (let ((regs (list (match-string 0) (match-beginning 0) (match-end 0)
+                            (match-beginning 1) (match-beginning 2))))
+            (replace-match "X" t t)
+            (setq out (cons (list regs (buffer-substring-no-properties (1+ pad) (+ pad 11))) out))))))
+    (setq cases (cdr cases)))
+  (nreverse out))
 "###;
     assert_matches_pinned_gnu(SEAMS.split("\n;;\n").map(str::trim));
 }

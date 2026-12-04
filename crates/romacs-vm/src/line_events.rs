@@ -155,10 +155,8 @@ impl<'a> Lines<'a> {
         self.text.bytes(span.clone())
     }
     /// Borrow the non-expanded chunk holding AT clipped to `low..high`.
-    pub(crate) fn chunk_slice(&self, at: usize) -> Option<(&'a [u8], usize, usize)> {
-        let (raw, start) = self.cursor.borrow_mut().internal_bytes_at(at)?;
-        let (lo, hi) = (start.max(self.low), (start + raw.len()).min(self.high));
-        Some((&raw[lo - start..hi - start], lo, hi))
+    pub(crate) fn chunk_slice(&self, low: usize, at: usize) -> Option<(&'a [u8], usize, usize)> {
+        crate::regexp::chunked::clipped_chunk(&mut self.cursor.borrow_mut(), low, self.high, at)
     }
     /// Compare SPAN's internal bytes against OTHER without allocating on common chunks.
     pub(crate) fn eq_bytes(&self, span: &Range<usize>, other: &[u8]) -> bool {

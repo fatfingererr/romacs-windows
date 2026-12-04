@@ -542,13 +542,13 @@ fn search_unchecked(
                 let prefilter = if !folds_exactly { None } else if long_span { pattern.literal_prefilter() } else { pattern.prefilter.get().and_then(Option::as_ref) };
                 if let Some(pref) = prefilter {
                     let off = pref.offset;
-                    let mut next_lit = start.saturating_add(off).min(text_len);
-                    let scan_end = last.saturating_add(1).min(text_len);
+                    let tail = if horizon { end.saturating_sub(off.saturating_add(pref.max_len.saturating_sub(1))).max(start) } else { last.saturating_add(1) };
+                    let (mut next_lit, scan_end) = (start.saturating_add(off).min(text_len), last.saturating_add(1).min(text_len));
                     while next_lit <= scan_end {
                         let Some(span) = pref.pf.find(text, Span { start: next_lit, end: scan_end }) else { break; };
                         let lit_at = span.start;
                         let cand = lit_at.saturating_sub(off);
-                        if cand > last { break; }
+                        if cand >= tail { break; }
                         next_lit = lit_at + 1;
                         if cand < start || (pattern.target_multibyte && cand < text_len && (text[cand] & 0xC0) == 0x80) { continue; }
                         if let Some(result) = try_candidate!(cand, end) {
@@ -556,7 +556,6 @@ fn search_unchecked(
                         }
                     }
                     if horizon {
-                        let tail = end.saturating_sub(pref.max_len.saturating_sub(1)).max(start);
                         for cand in tail..=last {
                             let b = text[cand];
                             if pattern.target_multibyte && (b & 0xC0) == 0x80 { continue; }
