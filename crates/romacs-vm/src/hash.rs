@@ -1260,7 +1260,7 @@ impl Vm {
         }
     }
     #[inline]
-    fn hash_get(&mut self, table: Value, key: Value, default: Value) -> Hashed<Value> {
+    pub(crate) fn hash_get(&mut self, table: Value, key: Value, default: Value) -> Hashed<Value> {
         let found = self.table_lookup(table, key, |t, slot| t.values[slot])?;
         Ok(found.found.unwrap_or(default))
     }
