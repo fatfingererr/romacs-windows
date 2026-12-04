@@ -266,6 +266,17 @@ C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
         (pass (cdr (romacs-browser--route-maps))))
     (should (eq (lookup-key romacs-browser-mode-map "f") 'romacs-browser-follow-hint))
     (should (eq (lookup-key romacs-browser-mode-map "o") 'romacs-browser-open))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-l")) 'romacs-browser-open))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "M-l")) 'romacs-browser-open-new-buffer))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-n")) 'romacs-browser-scroll-line-down))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-p")) 'romacs-browser-scroll-line-up))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-b")) 'romacs-browser-scroll-left))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-f")) 'romacs-browser-scroll-right))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-r")) 'romacs-browser-find-backward))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-c C-u")) 'romacs-browser-copy-url))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-c C-l")) 'romacs-browser-copy-hint-url))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-c C-i")) 'romacs-browser-insert))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-c C-r")) 'romacs-browser-reload))
     (should (eq (lookup-key romacs-browser-mode-map (kbd "C-q")) 'romacs-browser-send-next-key))
     (should (eq (lookup-key romacs-browser-mode-map [tab]) 'romacs-browser-send-key))
     (should (eq (lookup-key romacs-browser-mode-map [down]) 'romacs-browser-send-key))
@@ -312,6 +323,23 @@ blurring a hung page is interrupted with C-g, and bounds the blur wait."
       (should (eq romacs-browser-key-state 'normal))
       (should (eq (current-local-map) romacs-browser-mode-map))
       (should (and (numberp seen-timeout) (<= seen-timeout 0.5))))))
+
+(ert-deftest romacs-browser-find-forward-and-backward ()
+  "`romacs-browser-find' and `romacs-browser-find-backward' pass the
+expected direction flag to `window.find' and repeat the last query on
+empty input."
+  (with-temp-buffer
+    (romacs-browser-mode)
+    (let (calls)
+      (cl-letf (((symbol-function 'romacs-browser--eval)
+                 (lambda (expr &optional _timeout) (push expr calls) t)))
+        (romacs-browser-find "romacs")
+        (romacs-browser-find-backward "")
+        (romacs-browser-find ""))
+      (should (equal (nreverse calls)
+                     '("window.find(\"romacs\", false, false, true)"
+                       "window.find(\"romacs\", false, true, true)"
+                       "window.find(\"romacs\", false, false, true)"))))))
 
 ;;;; The page in its buffer, on the stand-in helper
 

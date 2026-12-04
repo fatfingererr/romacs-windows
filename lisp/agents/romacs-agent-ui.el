@@ -230,23 +230,6 @@ The agent board and chat headers follow.")
   (puthash session t romacs-agent-ui--children-changed)
   (romacs-agent-ui--batch))
 
-(defun romacs-agent-ui--store-filled ()
-  "Refresh retained worker snapshots that may depend on a repaired row."
-  (maphash
-   (lambda (_ session)
-     (when (seq-some (lambda (row)
-                       (when-let* (((memq (plist-get row :key) romacs-agent-ui--live-keys))
-                                   (child (plist-get row :session)))
-                         (not (eq child (gethash (romacs-agent-id child) romacs-agent--sessions)))))
-                     (romacs-agent-children-rows session))
-       (romacs-agent-ui--children-changed session)))
-   romacs-agent--sessions)
-  (dolist (id (hash-table-keys romacs-agent-ui--unloaded-waiting))
-    (when-let* ((parent (romacs-agent-get id t)))
-      (romacs-agent-ui--children-changed parent))))
-
-(add-hook 'romacs-agent-store-filled-hook #'romacs-agent-ui--store-filled)
-
 (defun romacs-agent-ui--children-flush ()
   (setq romacs-agent-ui--children-timer nil)
   (let ((sessions (hash-table-keys romacs-agent-ui--children-changed)))

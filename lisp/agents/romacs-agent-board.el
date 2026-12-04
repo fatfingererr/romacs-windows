@@ -620,9 +620,6 @@ showing settled upgrades to full."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-board--listing-event)
 (add-hook 'romacs-agent-ui-changed-hook #'romacs-agent-board--local-refresh)
-;; The sessions' rows made: those left unloaded show.
-(add-hook 'romacs-agent-store-filled-hook #'romacs-agent-board--local-refresh)
-(add-hook 'romacs-agent-store-settlement-hook #'romacs-agent-ui--batch)
 ;; The transcripts listed anew, aside: the board shows them.
 (add-hook 'romacs-agent-history-indexed-hook #'romacs-agent-board--local-refresh)
 

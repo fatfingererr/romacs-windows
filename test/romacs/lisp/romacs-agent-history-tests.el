@@ -71,13 +71,17 @@
                 (romacs-agent-history-list))
               (should (= asked 1))
               (should (= (length romacs-agent-history--listing) 1)))
-            ;; A session that goes on with it, kept as its row alone (quiet,
+            ;; A session that goes on with it, kept on disk alone (quiet,
             ;; or ended): not listed.
-            (let ((romacs-agent--sessions (make-hash-table :test #'equal)))
+            (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+                   (rdir (expand-file-name "00000001-1111-4111-8111-000000000001" (romacs-agent--state-root))))
               (should (romacs-agent-history-items))
-              (sqlite-execute (romacs-agent-store--open) "insert into sessions (id, dir, transcript) values ('row', '/r', ?)" (list path))
+              (make-directory rdir t)
+              (romacs-agent--write-json (expand-file-name "manifest.json" rdir)
+                                        (romacs-mcp--object "id" "00000001-1111-4111-8111-000000000001"
+                                                            "harness" "claude" "imported" (romacs-mcp--object "path" path)))
               (should-not (romacs-agent-history-items))
-              (sqlite-execute (romacs-agent-store--open) "delete from sessions where id = 'row'"))
+              (delete-directory rdir t))
             ;; Gone: its row too.
             (delete-file path)
             (should (= (romacs-agent-history-index) 0))

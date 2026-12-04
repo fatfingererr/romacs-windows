@@ -120,6 +120,7 @@ fn parse(args: Vec<String>) -> Result<Config, String> {
 struct Shared {
     seq: u64,
     store: Store,
+    status: Option<host_ring::StatusTracker>,
     attached: Option<(u64, UnixStream)>,
     next_attachment: u64,
     /// The harness's stdin, its own lock: a slow harness never holds up
@@ -339,8 +340,15 @@ impl Store {
         }
     }
 
-    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64, harness: String, host_run: String) -> Result<Store, String> {
-        host_ring::RingStore::open(dir, log, seq_floor, harness, host_run).map(Store::Ring)
+    fn open_ring(dir: &Path, log: Option<PathBuf>, seq_floor: u64, harness: String, host_run: String) -> Store {
+        Store::Ring(host_ring::RingStore::open_unwritten(dir, log, seq_floor, harness, host_run))
+    }
+
+    fn publish_status(&self) -> Result<(), String> {
+        match self {
+            Store::Ring(ring) => ring.publish_status(),
+            _ => Ok(()),
+        }
     }
 
     fn ack_json(&self, id: u64, harness: bool) -> Json {
@@ -436,6 +444,15 @@ impl Shared {
                     told = true;
                     self.send(&json!({"storage": "failing"}).to_string());
                 }
+            }
+        }
+        if let Some(status) = &mut self.status {
+            let batch: Vec<host_ring::RingRecord<'_>> = records
+                .iter()
+                .map(|r| host_ring::RingRecord { seq: r.seq, kind: r.kind, text: &r.text })
+                .collect();
+            if let Err(error) = status.keep(&batch) {
+                eprintln!("romacs-agent-host: status: {error}");
             }
         }
         if self.attached.is_some() { self.send_lines(&record_lines(records)); }
@@ -703,24 +720,38 @@ fn resolve_harness(config: &Config) -> String {
     "claude".to_owned()
 }
 
+fn proc_start_time(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = text.rsplit_once(')')?.1;
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
 fn open_store(config: &Config) -> Result<(Store, String), String> {
     let host_run = host_run_id();
     let store = if config.ring {
-        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor, resolve_harness(config), host_run.clone())?
+        Store::open_ring(&config.dir, config.log.clone(), config.seq_floor, resolve_harness(config), host_run.clone())
     } else {
         Store::open(&config.dir, config.store.as_deref())?
     };
     Ok((store, host_run))
 }
 
-fn write_host_json(config: &Config, harness_pid: u32, host_run: &str) -> Result<(), String> {
-    let mut meta = json!({"pid": std::process::id(), "harness": harness_pid,
+fn write_host_meta(config: &Config, harness_pid: u32, seq: u64, host_run: &str, store: &Store) -> Result<Option<host_ring::StatusTracker>, String> {
+    let pid = std::process::id();
+    let mut meta = json!({"pid": pid, "harness": harness_pid,
         "socket": config.socket, "started": now(), "argv": config.argv, "hostRun": host_run});
+    if let Some(start_time) = proc_start_time(pid) { meta["startTime"] = json!(start_time); }
     if config.ring {
         meta["ring"] = json!(true);
         if let Some(log) = &config.log { meta["log"] = json!(log); }
     }
-    write_atomic(&config.dir.join("host.json"), &meta.to_string())
+    write_atomic(&config.dir.join("host.json"), &meta.to_string())?;
+    if config.ring {
+        store.publish_status()?;
+        Ok(None)
+    } else {
+        Ok(Some(host_ring::StatusTracker::open(&config.dir, seq, resolve_harness(config), host_run.to_owned())?))
+    }
 }
 
 fn run(config: Config) -> Result<i32, String> {
@@ -741,10 +772,10 @@ fn run(config: Config) -> Result<i32, String> {
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr)
         .spawn().map_err(|e| format!("{}: {e}", config.argv[0]))?;
-    write_host_json(&config, child.id(), &host_run)?;
+    let status = write_host_meta(&config, child.id(), seq, &host_run, &store)?;
     let stdout = child.stdout.take().ok_or("harness stdout")?;
     let mut stdin = child.stdin.take();
-    let mut shared = Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
+    let mut shared = Shared { seq, store, status, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
     // The run's first record: its output is read only from here on.
     if let Some(note) = &config.note {
         shared.seq += 1;
@@ -823,7 +854,7 @@ fn run(config: Config) -> Result<i32, String> {
 fn run_notes(config: &Config, listener: UnixListener, store: Store, seq: u64) -> Result<i32, String> {
     write_atomic(&config.dir.join("host.json"), &json!({"pid": std::process::id(), "harness": null,
         "socket": config.socket, "started": now(), "argv": [], "notesOnly": true}).to_string())?;
-    let shared = Arc::new(Mutex::new(Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false }));
+    let shared = Arc::new(Mutex::new(Shared { seq, store, status: None, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false }));
     let accepting = shared.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
@@ -1037,7 +1068,7 @@ mod tests {
     }
 
     fn test_shared(store: Store) -> Shared {
-        Shared { seq: store.last_numbered(), store, attached: None, next_attachment: 0,
+        Shared { seq: store.last_numbered(), store, status: None, attached: None, next_attachment: 0,
                  stdin: Arc::new(Mutex::new(None)), closed: false }
     }
 
@@ -1425,7 +1456,7 @@ mod tests {
         let path = dir.join("journal.jsonl");
         std::fs::write(&path, format!("{}\n", record(1, "out", "a").text)).unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
-        let shared = Arc::new(Mutex::new(Shared { seq: 1, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
+        let shared = Arc::new(Mutex::new(Shared { seq: 1, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
         let request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":false}}"#).unwrap();
         let (server, ours) = UnixStream::pair().unwrap();
@@ -1450,7 +1481,7 @@ mod tests {
         let path = dir.join("journal.jsonl");
         std::fs::write(&path, "").unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
-        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
+        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
         let (server, mut ours) = UnixStream::pair().unwrap();
         let serving = std::thread::spawn(move || serve(shared, server, false));
@@ -1488,7 +1519,7 @@ mod tests {
         let path = dir.join("journal.jsonl");
         std::fs::write(&path, "").unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
-        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
+        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
         let attach_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":false}}"#).unwrap();
         let steal_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":true}}"#).unwrap();
@@ -1516,7 +1547,7 @@ mod tests {
         let path = dir.join("journal.jsonl");
         std::fs::write(&path, "").unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
-        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
+        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
         let request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":false}}"#).unwrap();
         let (server, ours) = UnixStream::pair().unwrap();
@@ -1573,7 +1604,7 @@ mod tests {
             let journal = OpenOptions::new().append(true).open(&path).unwrap();
             let mut child = harness.then(|| Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
             let stdin = child.as_mut().and_then(|child| child.stdin.take());
-            let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None,
+            let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None,
                                                       next_attachment: 0, stdin: Arc::new(Mutex::new(stdin)), closed: false }));
             let (server, mut ours) = UnixStream::pair().unwrap();
             let serving = std::thread::spawn(move || serve(shared, server, true));
@@ -1608,7 +1639,7 @@ mod tests {
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
         // A descendant still holding the harness's stdin: what reaches it is kept.
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(File::create(&received).unwrap()).spawn().unwrap();
-        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None,
+        let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None,
                                                   next_attachment: 0, stdin: Arc::new(Mutex::new(child.stdin.take())), closed: false }));
         let (server, mut ours) = UnixStream::pair().unwrap();
         let serving = { let shared = shared.clone(); std::thread::spawn(move || serve(shared, server, true)) };
@@ -1636,7 +1667,7 @@ mod tests {
         let path = dir.join("journal.jsonl");
         std::fs::write(&path, "").unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
-        let mut shared = Shared { seq: 1, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
+        let mut shared = Shared { seq: 1, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: None, next_attachment: 0,
                                   stdin: Arc::new(Mutex::new(None)), closed: false };
         shared.exit(0);
         // A late writer's acknowledgement: not journaled after the exit.
@@ -1655,7 +1686,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
         let (server, ours) = UnixStream::pair().unwrap();
-        let mut shared = Shared { seq: 4, store: Store::journal(journal, path.clone()).unwrap(), attached: Some((1, server)), next_attachment: 1,
+        let mut shared = Shared { seq: 4, store: Store::journal(journal, path.clone()).unwrap(), status: None, attached: Some((1, server)), next_attachment: 1,
                                   stdin: Arc::new(Mutex::new(None)), closed: false };
         let note = json!({"type": "selection"});
         assert!(shared.note(1, &note));
@@ -1693,7 +1724,7 @@ mod tests {
         let session = dir.join("aaaaaaaa-0000-4000-8000-000000000001");
         std::fs::create_dir_all(&session).unwrap();
         let database = dir.join("sessions.sqlite");
-        let mut shared = Shared { seq: 0, store: Store::open(&session, Some(&database)).unwrap(), attached: None,
+        let mut shared = Shared { seq: 0, store: Store::open(&session, Some(&database)).unwrap(), status: None, attached: None,
                                   next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
         shared.output(&[r#"{"type":"assistant","message":{"id":"m1"}}"#.to_owned()]);
         shared.output(&[r#"{"type":"system","subtype":"thinking_tokens","tokens":5}"#.to_owned()]);
@@ -1764,7 +1795,7 @@ mod tests {
         // The table gone: every insert fails until it is made again.
         rusqlite::Connection::open(&database).unwrap().execute_batch("drop table events").unwrap();
         let (server, mut client) = UnixStream::pair().unwrap();
-        let mut shared = Shared { seq: 0, store, attached: Some((1, server)), next_attachment: 1,
+        let mut shared = Shared { seq: 0, store, status: None, attached: Some((1, server)), next_attachment: 1,
                                   stdin: Arc::new(Mutex::new(None)), closed: false };
         let started = std::time::Instant::now();
         let fixer = { let database = database.clone(); std::thread::spawn(move || {
@@ -1795,7 +1826,7 @@ mod tests {
         for (database, kept) in [(None, 4), (Some(dir.join("sessions.sqlite")), 3)] {
             let store = Store::open(&session, database.as_deref()).unwrap();
             let (server, client) = UnixStream::pair().unwrap();
-            let mut shared = Shared { seq: 0, store, attached: Some((1, server)), next_attachment: 1,
+            let mut shared = Shared { seq: 0, store, status: None, attached: Some((1, server)), next_attachment: 1,
                                       stdin: Arc::new(Mutex::new(None)), closed: false };
             shared.output(&lines);
             assert_eq!(shared.store.last_seq(), kept);
@@ -1911,7 +1942,8 @@ mod tests {
         let dir = test_session("ring-socket");
         let log = dir.join("claude.jsonl");
         std::fs::write(&log, "{\"type\":\"user\"}\n").unwrap();
-        let store = Store::open_ring(&dir, Some(log), 0, "claude".into(), "run-test".into()).unwrap();
+        let store = Store::open_ring(&dir, Some(log), 0, "claude".into(), "run-test".into());
+        store.publish_status().unwrap();
         let mut shared = test_shared(store);
         let (server, client) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();

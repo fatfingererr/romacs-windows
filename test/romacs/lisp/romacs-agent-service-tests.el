@@ -33,8 +33,8 @@ and `wait' waiting until its form holds (5 s at most)."
           (romacs-agent-event-functions nil)
           (romacs-agent-client-rows-functions nil)
           (now (float-time)))
-     (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore)
-               ((symbol-function 'romacs-agent-store-row) #'ignore))
+     (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore)
+               ((symbol-function 'romacs-agent-index-one) #'ignore))
        (cl-flet ((mk (id state &rest fields)
                    (apply #'romacs-agent-service-tests--make id state now fields)))
          (unwind-protect
@@ -47,7 +47,7 @@ and `wait' waiting until its form holds (5 s at most)."
            (delete-directory root t))))))
 
 (defun romacs-agent-service-tests--row (id &optional parent done)
-  "A store row (`romacs-agent-store--row-columns') of an idle Claude
+  "A 23-element disk row (`romacs-agent-store--row-of') of an idle Claude
 session ID in /p/, delegated by PARENT, its turns done through DONE."
   (list id nil "claude" nil nil nil "/p/" parent "idle" nil nil nil (or done 0)
         nil nil nil 0 nil nil nil nil 0 nil))
@@ -612,8 +612,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (romacs-agent-service-tests--write-manifest "child" "kept")
     (romacs-agent-service-start socket)
     (let ((peer (romacs-agent-service-tests--lock-peer))
-          (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal))
-          (romacs-agent-store--settlements (make-hash-table :test #'equal)))
+          (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal)))
       (setq romacs-agent-service--peers (list peer))
       (romacs-agent-service--watch peer (romacs-agent-rpc-object))
       (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
@@ -631,13 +630,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
         (let ((rows (romacs-agent-service--list-rows romacs-agent-service--list)))
           (should-not (gethash "kept" rows))
           (should (gethash "new" rows))
-          (should (equal (gethash "key" (gethash "child" rows)) "waiting"))
-          (puthash "new" (list 4 romacs-agent--inactive-settlement nil) romacs-agent-store--settlements)
-          (romacs-agent-service--reconcile-ids)
-          (should (equal romacs-agent-service--dirty '("new")))
-          (romacs-agent-service--refresh)
-          (should (equal (gethash "key" (gethash "new" rows)) "settled"))
-          (should (= (gethash "seen_seq" (gethash "new" rows)) 4)))))))
+          (should (equal (gethash "key" (gethash "child" rows)) "waiting")))))))
 
 
 
@@ -681,7 +674,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
          (process-environment (cons (concat "XDG_RUNTIME_DIR=" root) process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore))
+        (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore))
           (make-directory (romacs-agent--runtime-root) t)
           (set-file-modes (romacs-agent--runtime-root) #o755)
           (should (equal (romacs-agent-service-start) (romacs-agent-service-socket)))
@@ -818,7 +811,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
 (ert-deftest romacs-agent-service-refuses-an-unknown-session ()
   (romacs-agent-service-tests--with
     (romacs-agent-service-start socket)
-    (cl-letf (((symbol-function 'romacs-agent-store-row-session) #'ignore))
+    (cl-letf (((symbol-function 'romacs-agent-index-session) #'ignore))
       (let ((client (romacs-agent-client-connect socket)) (answer nil))
         (should (wait (romacs-agent-client-revision client)))
         (romacs-agent-client-request client "agents/session.open" (romacs-agent-rpc-object "id" "nope")
@@ -1751,7 +1744,7 @@ a state root of its own, and a service of its own on `socket'."
       (should (equal (gethash "state" (funcall settle "c2" id :false)) "applied"))
       (should-not (romacs-agent-settled-seq (romacs-agent-get id)))
       (should-not (equal (funcall key) "settled"))
-      (cl-letf (((symbol-function 'romacs-agent-store-row-session) #'ignore))
+      (cl-letf (((symbol-function 'romacs-agent-index-session) #'ignore))
         (should (equal (gethash "state" (funcall settle "c3" "nope" t)) "unknown"))))))
 
 (ert-deftest romacs-agent-service-select-reads-what-is-named ()

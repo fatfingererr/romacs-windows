@@ -154,14 +154,9 @@
     (romacs-agent-plan-offer-tests--offer session 41)
     (romacs-agent-plan-offer-tests--offer session 43)
     (romacs-agent-test-write-row session)
-    (romacs-agent-store-put session)
     (romacs-agent-plan-offer-tests--close-store)
     (clrhash romacs-agent--sessions)
-    (let ((db (romacs-agent-store--open)))
-      (should (equal (sqlite-select db "select plan_offer from sessions where id = ?"
-                                    (list romacs-agent-plan-offer-tests--id))
-                     '((43))))
-      (should (equal (sqlite-select db "pragma user_version") '((7)))))
+    (should (eql (nth 22 (romacs-agent-index-one romacs-agent-plan-offer-tests--id)) 43))
     (should (= (romacs-agent-plan-offer-tests--current) 43))
     (should-not (gethash romacs-agent-plan-offer-tests--id romacs-agent--sessions))
     (should-error (funcall 'romacs-agent-proceed romacs-agent-plan-offer-tests--id 41) :type 'user-error)
@@ -174,36 +169,6 @@
     (funcall 'romacs-agent-proceed romacs-agent-plan-offer-tests--id 43)
     (should-not (romacs-agent-plan-offer-tests--current))
     (should (= (length notes) 1))))
-
-(defun romacs-agent-plan-offer-tests--v6-store ()
-  "Create a store with the v6 sessions columns independently of the reader."
-  (let ((db (sqlite-open (romacs-agent-store--file))))
-    (unwind-protect
-        (progn
-          (sqlite-execute db
-            "create table sessions (
-               id text primary key, dir text not null, harness text, provider text, model text,
-               title text, cwd text, parent text, state text, last_time real, cost real, transcript text,
-               input_seq integer, done_seq integer, seen_seq integer, settled_seq integer, attention integer,
-               effort text, plan integer, permission_mode text, context_used integer, context_window integer,
-               resume_time real, seq integer, request text, failed integer)")
-          (sqlite-execute db
-            "insert into sessions (id, dir, harness, title, state, plan) values (?, '/v6', 'codex', 'Kept', 'idle', 1)"
-            (list romacs-agent-plan-offer-tests--id))
-          (sqlite-pragma db "user_version = 6"))
-      (sqlite-close db))))
-
-(ert-deftest romacs-agent-plan-offer-migrates-v6 ()
-  (romacs-agent-plan-offer-tests--with
-    (remhash (romacs-agent-id session) romacs-agent--sessions)
-    (romacs-agent-plan-offer-tests--v6-store)
-    (let ((db (romacs-agent-store--open)))
-      (should (equal (sqlite-select db "pragma user_version") '((7))))
-      (should (equal (sqlite-select db "select title, plan, plan_offer from sessions")
-                     '(("Kept" 1 nil))))
-      (let ((migrated (romacs-agent-store-row-session romacs-agent-plan-offer-tests--id)))
-        (should (equal (romacs-agent-title migrated) "Kept"))
-        (should-not (romacs-agent-plan-offer migrated))))))
 
 (ert-deftest romacs-agent-plan-offer-chat-divider-and-header ()
   (romacs-agent-plan-offer-tests--with

@@ -130,12 +130,7 @@
                            "titleAuto" :false "argv" [] "options" (romacs-mcp--object "parent" parent "role" "reviewer")
                            "seenSeq" 0))
       (romacs-agent-task-summary-tests--journal dir)
-      ;; Its row, as a start leaves one: what the list shows of it.
-      (should (romacs-agent-store--put (romacs-agent--make :id id :dir dir :harness 'claude :provider "claude"
-                                                           :title "Finished" :cwd "/var/tmp/" :state 'idle
-                                                           :options (list :parent parent))
-                                       nil))
-      ;; The list reads rows alone, as before: a known limit.
+      ;; The list reads disk rows alone, as before: a known limit.
       (let ((row (aref (gethash "tasks" (romacs-agent-task-summary-tests--call "romacs_task_list")) 0)))
         (should (equal (gethash "taskId" row) id))
         (should (equal (gethash "status" row) "idle"))
@@ -330,10 +325,6 @@ ANNOTATED)."
                            "titleAuto" :false "argv" [] "seenSeq" 0
                            "options" (romacs-mcp--object "parent" romacs-agent-task-summary-tests--lead)))
       (romacs-agent-task-summary-tests--journal dir)
-      (should (romacs-agent-store--put (romacs-agent--make :id id :dir dir :harness 'claude :provider "claude"
-                                                           :title "Finished" :cwd "/var/tmp/" :state 'idle
-                                                           :options (list :parent romacs-agent-task-summary-tests--lead))
-                                       nil))
       (let ((answer (cl-letf (((symbol-function 'romacs-agent--fold-aside-p) (lambda (&rest _) t)))
                       (funcall handler (romacs-mcp--object "taskId" id)))))
         ;; Not its row's facts: an answer once its records are folded.
