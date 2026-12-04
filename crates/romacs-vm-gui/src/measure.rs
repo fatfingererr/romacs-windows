@@ -326,8 +326,8 @@ mod tests {
 
     /// A far jump under `scroll-conservatively` 101 puts point where GNU
     /// does, on the last whole row going down and the first going up, and
-    /// redisplay lays out a window's rows and GNU's search past its bottom
-    /// (`SCROLL_LIMIT`, 100 lines), not every line the jump passed over.
+    /// redisplay lays out only the rows near point (`just_visible`), not
+    /// every line the jump passed over.
     #[test]
     fn a_far_jump_lays_out_the_rows_near_point_only() {
         let mut h = hosted();
@@ -350,13 +350,12 @@ mod tests {
             h.paint();
             let lines = laid(&mut h);
             assert!(whole(&mut h), "line {target}: point shows whole");
-            // 20 rows and the 101-line search: 172 (2,552 when every line passed over was laid out).
+            // Bounded to the window's rows near point (not the 2,552 lines passed over).
             assert!(lines < 300, "line {target}: {lines} lines laid out to redisplay one jump");
             let row = h.eval("(save-excursion (vertical-motion 0) (point))");
             if down {
-                // One row more above would not show point whole (try_scrolling's
-                // amount, or past SCROLL_LIMIT the recentring that puts point
-                // on the last row).
+                // One row more above would not show point whole (`just_visible`
+                // puts point on the last row).
                 let up = h.eval("(save-excursion (goto-char (window-start)) (vertical-motion -1) (point))");
                 let shown = h.eval(&format!("(let ((s (window-start))) (set-window-start nil {up} t) (prog1 (pos-visible-in-window-p (point) nil t) (set-window-start nil s t)))"));
                 assert!(shown == "nil" || shown.split(' ').count() != 2, "line {target}: start {up} shows point too: {shown}");
@@ -1896,10 +1895,9 @@ mod tests {
     }
 
     #[test]
-    fn shows_whole_keeps_start_across_invisible_fold_taller_than_window() {
+    fn just_visible_keeps_start_across_invisible_fold_taller_than_window() {
         let mut h = hosted();
-        // Noforce start + non-zero vscroll bypasses `honour_forced_start`,
-        // `point_on_visible_rows`, and `start_from_rows` to reach `shows_whole`.
+        // Noforce start + non-zero vscroll reaches `shown_just_visible`.
         h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
           (insert "header\n")
           (let ((s (point)))
