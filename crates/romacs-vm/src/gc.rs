@@ -1006,9 +1006,11 @@ impl Vm {
     }
     /// Snapshot before constructing the result, just as GNU snapshots gcstat.
     /// Object arenas share spare storage: no typed free string/float/buffer pools.
+    /// Text properties are runs in the text's store, no interval objects, so
+    /// GNU's `intervals' row, which memory-report reads, counts none.
     pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
         let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.live_census();
-        let rows: [(&str, usize, usize, Option<usize>); 8] = [
+        let rows: [(&str, usize, usize, Option<usize>); 9] = [
             ("conses", size_of::<(Value, Value)>(), self.conses.live(), Some(self.conses.capacity() - self.conses.live())),
             ("symbols", size_of::<Slot>(), self.slots.len() - self.obarray_free_slots.len(), Some(self.obarray_free_slots.len())),
             ("strings", size_of::<data::Object>() + size_of::<data::LispString>(), strings, Some(0)),
@@ -1016,6 +1018,7 @@ impl Vm {
             ("vectors", size_of::<data::Object>(), vectors, None),
             ("vector-slots", size_of::<Value>(), vector_slots, Some(vector_free)),
             ("floats", size_of::<data::Object>(), floats, Some(0)),
+            ("intervals", 0, 0, Some(0)),
             ("buffers", size_of::<data::Object>(), buffers, None),
         ];
         let mut result = Value::NIL;
@@ -3233,7 +3236,7 @@ mod tests {
         assert_eq!(actual["vectors"][1], 1, "GC_REAL_VECTORS");
         assert_eq!(actual["vector-slots"][1], 7, "GC_REAL_VECTOR_SLOTS");
         assert_eq!(actual["floats"][1], 1, "GC_REAL_FLOATS");
-        assert!(!actual.contains_key("intervals"), "GC_NO_FABRICATED_INTERVAL_POOL");
+        assert_eq!(actual["intervals"], [0, 0, 0], "GC_NO_FABRICATED_INTERVALS");
     }
 
     #[test]
