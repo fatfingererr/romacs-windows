@@ -4224,7 +4224,7 @@ def board_keys(args, base):
         # its row before the key reaches it.
         section(False)
         enter('work')
-        hooks = "'(romacs-agent-ui-changed-hook romacs-agent-history-indexed-hook)"
+        hooks = "'(romacs-agent-ui-changed-hook)"
         a.eval(f'(progn (dolist (hook {hooks}) (remove-hook hook (function romacs-agent-board--refresh))) t)')
         a.eval(f'(let ((id {lisp_text(sids[1])})) (delete-directory (romacs-agent-dir (romacs-agent-get id)) t) '
                '(remhash id romacs-agent--sessions) t)')

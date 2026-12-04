@@ -67,9 +67,7 @@ project with threads or transcripts, a line each.  The board's level
   (list :settled romacs-agent-board--settled :words romacs-agent-board--words
         :folds (or romacs-agent-board--folds (setq romacs-agent-board--folds (make-hash-table :test #'equal)))
         :project romacs-agent-board--project
-        :all-history romacs-agent-board--all-history
-        ;; No transcript listed yet, their first scan under way.
-        :reading (and (null romacs-agent-history--listing) (romacs-agent-history-indexing-p))))
+        :all-history romacs-agent-board--all-history))
 
 ;;; Rows
 
@@ -620,8 +618,6 @@ showing settled upgrades to full."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-board--listing-event)
 (add-hook 'romacs-agent-ui-changed-hook #'romacs-agent-board--local-refresh)
-;; The transcripts listed anew, aside: the board shows them.
-(add-hook 'romacs-agent-history-indexed-hook #'romacs-agent-board--local-refresh)
 
 (defun romacs-agent-board--redraw (&optional listing-changed)
   "Draw the board, re-reading the listing when LISTING-CHANGED is non-nil."
