@@ -40,6 +40,32 @@ pub(crate) struct Slot {
     /// A built-in condition whose properties are not on `plist` yet
     /// (`Vm::observe_condition`).
     pub(crate) condition_pending: bool,
+    /// Which obarray holds the symbol, and so whether the collector may
+    /// reclaim it.
+    pub(crate) home: Home,
+}
+
+/// A symbol's obarray (GNU `SYMBOL_INTERNED_P`, with the initial obarray
+/// told apart): the first two are never reclaimed, the last two are once
+/// nothing reaches them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum Home {
+    /// Interned in the initial obarray.
+    Initial,
+    /// In no obarray, and kept: uninterned from the initial obarray, or a
+    /// compiler temporary.
+    Kept,
+    /// Made by `intern` into an obarray of its own, even once removed.
+    Custom,
+    /// Made by `make-symbol`.
+    Uninterned,
+}
+impl Home {
+    /// Whether the collector reclaims the symbol once unreached.
+    #[inline(always)]
+    pub(crate) fn reclaimable(self) -> bool {
+        matches!(self, Home::Custom | Home::Uninterned)
+    }
 }
 impl Slot {
     pub(crate) const fn new() -> Self {
@@ -53,7 +79,12 @@ impl Slot {
             written_since_restore: false,
             is_macro: false,
             condition_pending: false,
+            home: Home::Kept,
         }
+    }
+    /// A new slot whose symbol HOME holds.
+    pub(crate) const fn with_home(home: Home) -> Self {
+        Self { home, ..Self::new() }
     }
 }
 
@@ -182,6 +213,10 @@ impl Slots {
     pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
         self.cards[i / CARD] = 1;
         &mut self.list[i]
+    }
+    /// Slot I's obarray: no value, so no card, and no Lisp write.
+    pub(crate) fn set_home(&mut self, i: usize, home: Home) {
+        self.list[i].home = home;
     }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {

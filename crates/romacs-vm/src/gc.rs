@@ -1031,7 +1031,7 @@ impl Vm {
             3 => self.conses.marked(i),
             4 => self.closures.marked(i),
             5 => self.cells.marked(i),
-            7 if v != Value::UNBOUND && !symbols.all && self.own_symbol_names.contains_key(&(i - 1)) => symbols.contains(i - 1),
+            7 if v != Value::UNBOUND && !symbols.all && self.reclaimable(i - 1) => symbols.contains(i - 1),
             _ => true,
         }
     }
@@ -1318,7 +1318,6 @@ impl Vm {
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
             if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
-            self.uninterned_slots.remove(&slot);
             self.obarray_free_slots.push(slot);
         }
         self.own_symbol_names.retain(|slot, _| live.contains(slot));

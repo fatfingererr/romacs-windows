@@ -398,7 +398,7 @@ impl Imm {
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,
-            7 => value.payload() == 0 || !vm.own_symbol_names.contains_key(&(value.payload() as usize - 1)),
+            7 => value.payload() == 0 || !vm.reclaimable(value.payload() as usize - 1),
             _ => value == Value::NIL || value == Value::TRUE,
         };
         fixed.then_some(Imm(value))
@@ -1766,10 +1766,6 @@ pub struct Vm {
     /// The initial obarray's names, by their bytes (names.rs).
     // GC_CLASS(Free)
     names: names::Names,
-    /// By slot, whether `names' maps the slot's name to it: membership of
-    /// the initial obarray, answered without hashing the name.
-    // GC_CLASS(Free)
-    initial_obarray: Vec<bool>,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
     // The symbols the collector reclaims once unreached, by slot, with the
@@ -1777,9 +1773,6 @@ pub struct Vm {
     // uninterned. Read for the symbols marked, which these are only if reached.
     // GC_CLASS(Rescanned)
     own_symbol_names: HashMap<usize, Value>,
-    // Which of those are uninterned (`make-symbol'), in no obarray.
-    // GC_CLASS(Free)
-    uninterned_slots: HashSet<usize>,
     // The names interned symbols were made with: kept as long as they are.
     // GC_CLASS(Root)
     permanent_symbol_names: HashMap<u64, Value>,
@@ -2035,11 +2028,9 @@ impl Vm {
             gc_stress: gc::Stress::from_env(),
             allocation: Default::default(),
             names: names::Names::default(),
-            initial_obarray: Vec::new(),
             symbol_names: vec![],
             own_symbol_names: HashMap::default(),
             permanent_symbol_names: HashMap::default(),
-            uninterned_slots: HashSet::default(),
             native_case_serials: [0; 4],
             char_table_writes: 0,
             obarray_free_slots: Vec::new(),
@@ -2255,8 +2246,7 @@ impl Vm {
     }
     /// Record whether `names' maps SLOT's name to SLOT.
     fn set_initial_obarray(&mut self, slot: usize, interned: bool) {
-        if self.initial_obarray.len() <= slot { self.initial_obarray.resize(slot + 1, false); }
-        self.initial_obarray[slot] = interned;
+        self.slots.set_home(slot, if interned { slots::Home::Initial } else { slots::Home::Kept });
         // A void symbol's interning changes no command.
         if self.slots.get(slot).is_some_and(|s| !matches!(s.function, Value::NIL | Value::UNBOUND)) {
             self.command_set.changed(slot);
@@ -2264,8 +2254,14 @@ impl Vm {
     }
     /// Whether SLOT's symbol is interned in the initial obarray: whether
     /// SLOT's own name names it (`names`), found without hashing the name.
-    fn in_initial_obarray(&self, slot: usize) -> bool {
-        self.initial_obarray.get(slot).copied().unwrap_or(false)
+    pub(crate) fn in_initial_obarray(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|s| s.home == slots::Home::Initial)
+    }
+    /// Whether SLOT's symbol is one the collector reclaims once unreached:
+    /// of an obarray of its own, or uninterned.
+    #[inline(always)]
+    pub(crate) fn reclaimable(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|s| s.home.reclaimable())
     }
     fn slot(&mut self, name: &str) -> usize {
         match self.names.get(name) {
@@ -2280,9 +2276,8 @@ impl Vm {
         self.names.insert_key(key, i);
         // A reused slot names another symbol now (Vm::special_cache).
         self.special_changes += 1;
-        self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
-        self.slots.push(Slot::new());
+        self.slots.push(Slot::with_home(slots::Home::Initial));
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);

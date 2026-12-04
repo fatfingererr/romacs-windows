@@ -475,7 +475,7 @@ impl<'a> Walk<'a> {
             7 => {
                 if value == Value::UNBOUND || self.symbol_memo.contains_key(&value.0) { return Ok(Step::Seen); }
                 let slot = value.payload() as usize - 1;
-                let interned = self.vm.initial_obarray.get(slot).copied().unwrap_or(false);
+                let interned = self.vm.in_initial_obarray(slot);
                 let name = self.vm.symbol_names.get(slot).cloned().unwrap_or_default();
                 self.symbol_memo.insert(value.0, self.symbols.len());
                 self.symbols.push((name, interned));

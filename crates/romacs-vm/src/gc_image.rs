@@ -69,8 +69,7 @@ impl Vm {
         pending.extend(cells.into_iter().map(|i| Value::reference(i, 5)));
         pending.extend(objects.into_iter().map(|i| Value::reference(i + 1, 0)));
         pending.extend(self.cell_pairs.iter().filter(|&(i, _)| self.cells.permanent(i)).map(|(_, pair)| pair));
-        let symbols = &self.own_symbol_names;
-        pending.extend(self.world_image.obarray_symbols.iter().filter(|slot| symbols.contains_key(slot)).map(|&slot| Value::reference(slot + 1, 7)));
+        pending.extend(self.world_image.obarray_symbols.iter().filter(|&&slot| self.reclaimable(slot)).map(|&slot| Value::reference(slot + 1, 7)));
         for id in self.functions.image_untouched() {
             *code_marks[id].get_mut() = true;
             for program in std::iter::once(&self.mutator_rest.execution).chain(&self.mutator_rest.spare_programs) {

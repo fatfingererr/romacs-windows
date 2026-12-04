@@ -20,7 +20,7 @@ fn obarray_compiled_call_retains_symbol_slot() {
         vm.closures.push(Closure { function: id, captures: vec![], metadata: vec![], document: Value::NIL });
         let mut roots = [Value::reference(index, 4)];
         vm.collect(&mut roots);
-        assert!(vm.own_symbol_names.contains_key(&slot), "compiled custom-symbol operand retains its original slot: {kind}");
+        assert!(vm.reclaimable(slot), "compiled custom-symbol operand retains its original slot: {kind}");
         assert_eq!(vm.var(slot), Value::integer(42).unwrap());
     }
 }

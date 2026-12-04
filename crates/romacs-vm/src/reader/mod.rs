@@ -195,7 +195,7 @@ impl Vm {
                     && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
                     && self.symbol_names[slot] == "quote"
                     && !self.generated_slots.contains_key(&slot)
-                    && !self.own_symbol_names.contains_key(&slot)
+                    && !self.reclaimable(slot)
                     && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
                     && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new())
                 {

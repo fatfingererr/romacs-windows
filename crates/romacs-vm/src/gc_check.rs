@@ -168,7 +168,7 @@ impl Vm {
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
-            if self.own_symbol_names.contains_key(&slot) { continue; }
+            if s.home.reclaimable() { continue; }
             values.extend([s.function, s.plist, s.raw_value()]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
