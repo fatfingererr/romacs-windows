@@ -316,17 +316,17 @@ rows from `sessions.sqlite' once.  Signals `romacs-agent-store-unread' on error.
 
 (defun romacs-agent-store--queued-mutate (id fn &optional done)
   "Load session ID's queued items, transform via FN, and write atomically.
-Requires `STATE-ROOT/owner.lock'.  Calls DONE with `(ok t)' or `(error ERR)'."
+Requires `STATE-ROOT/owner.lock' before writing.  Calls DONE with `(ok t)'
+or `(error ERR)'."
   (let ((answer
          (condition-case err
-             (progn
-               (romacs-agent-store--require-owner)
-               (let* ((file (romacs-agent-store--queued-file id))
-                      (items (romacs-agent-store-queued id))
-                      (next (funcall fn items file)))
-                 (unless (eq next :skip)
-                   (romacs-agent-store--queued-write-file file next))
-                 '(ok t)))
+             (let* ((file (romacs-agent-store--queued-file id))
+                    (items (romacs-agent-store-queued id))
+                    (next (funcall fn items file)))
+               (unless (eq next :skip)
+                 (romacs-agent-store--require-owner)
+                 (romacs-agent-store--queued-write-file file next))
+               '(ok t))
            (error (list 'error err)))))
     (when done (funcall done answer))
     answer))
@@ -366,7 +366,7 @@ new position in `DIR/queued.json'."
    id
    (lambda (items file)
      (let ((remaining (cl-remove-if (lambda (row) (equal (romacs-agent-item-id row) item-id)) items)))
-       (if (or remaining (file-exists-p file)) remaining :skip)))
+       (if (or items (file-exists-p file)) remaining :skip)))
    done))
 
 (defun romacs-agent-store-queued-clear (id)
