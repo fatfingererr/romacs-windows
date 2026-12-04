@@ -16,6 +16,7 @@ pub enum Format {
     #[default]
     Claude,
     Codex,
+    Journal,
 }
 
 /// One log of a session: its file, and where to stop reading it (a size it
@@ -224,7 +225,12 @@ impl Transcript {
             // HOST(File::open, block): a harness log its caller names; an open by path, which a FIFO there would block
             let file = File::open(&log.path)?;
             // HOST(metadata, pure): the log's size, where its snapshot ends unless one is given
-            let size = file.metadata()?.len();
+            let meta = file.metadata()?;
+            // HOST(Path::is_dir, pure): already-fetched metadata check rejecting a directory path
+            if meta.is_dir() {
+                return Err(Error::Io(io::ErrorKind::IsADirectory, format!("{}: is a directory", log.path.display())));
+            }
+            let size = meta.len();
             let end = log.end.map_or(size, |end| end.min(size));
             let ended = ends_line(&file, end, &mut 0)?;
             segments.push(Segment { file, end, ended });
@@ -449,8 +455,11 @@ impl Edge {
     }
 
     /// Count a shown line of LEN bytes, the calls it WANTS and MEETS.
-    fn show(&mut self, len: u64, wants: &[String], meets: &[String]) {
-        self.shown += 1;
+    /// Streaming DELTA lines add bytes without consuming the turn-line budget.
+    fn show(&mut self, len: u64, delta: bool, wants: &[String], meets: &[String]) {
+        if !delta {
+            self.shown += 1;
+        }
         self.shown_bytes += len;
         for id in meets {
             self.open.remove(id);
@@ -575,7 +584,7 @@ impl Up {
         };
         self.meet(&rec);
         if rec.shown() {
-            self.edge.show(line.bytes.len() as u64, &rec.results, &rec.calls);
+            self.edge.show(line.bytes.len() as u64, rec.is_delta(), &rec.results, &rec.calls);
             self.push(shown_line(segment, line));
         }
         if rec.kind == Kind::Boundary {
@@ -598,7 +607,7 @@ impl Up {
         self.checks.clear();
         self.turn = false;
         if let Some(item) = large(self.format, segment, span, head) {
-            self.edge.show(0, &[], &[]);
+            self.edge.show(0, false, &[], &[]);
             self.push(Some(item));
         }
     }
@@ -676,7 +685,7 @@ impl Down {
             self.edge.open.clear();
         }
         if rec.shown() {
-            self.edge.show(line.bytes.len() as u64, &rec.calls, &rec.results);
+            self.edge.show(line.bytes.len() as u64, rec.is_delta(), &rec.calls, &rec.results);
             self.page.items.extend(shown_line(segment, line));
         }
     }
@@ -687,7 +696,7 @@ impl Down {
         self.edge.taken += 1;
         self.links = None;
         if let Some(item) = large(self.format, segment, span, head) {
-            self.edge.show(0, &[], &[]);
+            self.edge.show(0, false, &[], &[]);
             self.page.items.push(item);
         }
     }

@@ -294,109 +294,10 @@ by HARNESS's history, or nil."
   "Whether HARNESS's history reads its transcripts a page at a time."
   (and (romacs-agent-history--get harness :page-events) t))
 
-(defvar romacs-agent-history--rpc-servers (make-hash-table :test #'equal)
-  "Warm lazy history RPC servers, keyed by `(HARNESS . CONFIG-DIR)'.")
-
-(defvar romacs-agent-history--rpc-timeout 20
-  "Seconds to wait for one lazy history RPC call.")
-
-(defun romacs-agent-history--rpc-drop (entry)
-  "Terminate processes belonging to RPC server ENTRY."
-  (dolist (key '(:process :stderr))
-    (when-let* ((proc (plist-get entry key)) ((process-live-p proc)))
-      (delete-process proc))))
-
-(defun romacs-agent-history--rpc-stop (&optional key)
-  "Stop one warm history RPC server by KEY, or all of them when KEY is nil."
-  (if key
-      (when-let* ((entry (gethash key romacs-agent-history--rpc-servers)))
-        (remhash key romacs-agent-history--rpc-servers)
-        (romacs-agent-history--rpc-drop entry))
-    (maphash (lambda (_k entry) (romacs-agent-history--rpc-drop entry)) romacs-agent-history--rpc-servers)
-    (clrhash romacs-agent-history--rpc-servers)))
-
-(add-hook 'kill-emacs-hook #'romacs-agent-history--rpc-stop)
-
-(defun romacs-agent-history--rpc-filter (entry chunk)
-  "Buffer CHUNK from history RPC ENTRY and dispatch complete JSON-RPC lines."
-  (let ((buf (concat (plist-get entry :buf) chunk)) (pos 0))
-    (while (string-match "\n" buf pos)
-      (let* ((line (substring buf pos (match-beginning 0)))
-             (msg (ignore-errors
-                    (json-parse-string line :object-type 'hash-table :null-object :null :false-object :false))))
-        (setq pos (match-end 0))
-        (when (hash-table-p msg)
-          (let ((method (gethash "method" msg)) (id (gethash "id" msg :absent)))
-            (cond
-             ((and (null method) (equal id (plist-get entry :wait-id)))
-              (plist-put entry :reply msg))
-             ((and method (not (eq id :absent)))
-              (let ((proc (plist-get entry :process)))
-                (when (process-live-p proc)
-                  (process-send-string
-                   proc (concat (json-serialize
-                                 (romacs-mcp--object "jsonrpc" "2.0" "id" id
-                                                     "error" (romacs-mcp--object "code" -32601 "message" "not offered")))
-                                "\n")))))
-             (t (plist-put entry :notes (cons msg (plist-get entry :notes)))))))))
-    (plist-put entry :buf (substring buf pos))))
-
-(defun romacs-agent-history--rpc-call (entry method params &optional notify collect-notes)
-  "Send JSON-RPC METHOD with PARAMS to history server ENTRY.
-With NOTIFY, send a notification and return nil.  Otherwise wait for its
-reply and return `(REPLY . NOTES)' (NOTES non-nil only with COLLECT-NOTES)."
-  (let ((proc (plist-get entry :process)))
-    (when (and (process-live-p proc) (or notify (null (plist-get entry :wait-id))))
-      (let* ((id (unless notify (plist-put entry :next (1+ (plist-get entry :next))) (plist-get entry :next)))
-             (msg (romacs-mcp--object "jsonrpc" "2.0" "method" method "params" params)))
-        (when id (puthash "id" id msg))
-        (unless notify (plist-put entry :reply nil) (plist-put entry :notes nil) (plist-put entry :wait-id id))
-        (process-send-string proc (concat (json-serialize msg) "\n"))
-        (unless notify
-          (let ((deadline (+ (float-time) romacs-agent-history--rpc-timeout)))
-            (while (and (null (plist-get entry :reply)) (process-live-p proc) (< (float-time) deadline))
-              (accept-process-output proc 0.05 nil 1)))
-          (plist-put entry :wait-id nil)
-          (if (plist-get entry :reply)
-              (cons (plist-get entry :reply) (and collect-notes (nreverse (plist-get entry :notes))))
-            (when-let* ((key (plist-get entry :key))) (romacs-agent-history--rpc-stop key))
-            nil))))))
-
-(defun romacs-agent-history--rpc-server (harness config-dir)
-  "Return the warm lazy history RPC server for HARNESS and CONFIG-DIR, or nil."
-  (let* ((key (cons harness (or config-dir "")))
-         (existing (gethash key romacs-agent-history--rpc-servers)))
-    (if (and existing (process-live-p (plist-get existing :process)))
-        existing
-      (when-let* ((spec-fn (romacs-agent-history--get harness :rpc-spec))
-                  (spec (funcall spec-fn config-dir)))
-        (pcase-let* ((`(,argv ,env ,init-method ,init-params ,after-init) spec)
-                     (stderr (make-pipe-process :name (format "romacs-history-%s-err" harness)
-                                                :noquery t :filter #'ignore :sentinel #'ignore))
-                     (entry (list :key key :process nil :stderr stderr :buf "" :next 0 :reply nil :notes nil :wait-id nil))
-                     (process-environment (append env process-environment))
-                     (proc (condition-case nil
-                               (make-process :name (format "romacs-history-%s" harness)
-                                             :command argv :connection-type 'pipe :noquery t
-                                             :coding 'utf-8-unix :stderr stderr
-                                             :filter (lambda (_p chunk) (romacs-agent-history--rpc-filter entry chunk))
-                                             :sentinel #'ignore)
-                             (error nil))))
-          (plist-put entry :process proc)
-          (if (and proc (let ((reply (car (romacs-agent-history--rpc-call entry init-method init-params))))
-                          (and (hash-table-p reply) (not (gethash "error" reply)))))
-              (progn
-                (when after-init
-                  (romacs-agent-history--rpc-call entry (car after-init) (or (cadr after-init) (romacs-mcp--object)) t))
-                (puthash key entry romacs-agent-history--rpc-servers)
-                entry)
-            (romacs-agent-history--rpc-drop entry)
-            nil))))))
-
 (declare-function romacs-agent--record-answer "romacs-agent-record" (note))
 
-(defun romacs-agent-history--resolve-segment (session seg)
-  "Resolve manifest segment SEG of SESSION into a paged, rpc, or missing entry."
+(defun romacs-agent-history--resolve-segment (_session seg)
+  "Resolve manifest segment SEG into a `paged' or `missing' entry."
   (let* ((harness (plist-get seg :harness))
          (id (plist-get seg :id))
          (config-dir (plist-get seg :config-dir)))
@@ -406,10 +307,6 @@ reply and return `(REPLY . NOTES)' (NOTES non-nil only with COLLECT-NOTES)."
                  (path (and finder dir id (funcall finder dir id)))
                  (size (and path (file-readable-p path) (file-attribute-size (file-attributes path)))))
             (when size (list :kind 'paged :harness harness :path path :size size))))
-        (when-let* (((and id (romacs-agent-history--get harness :open-rpc)))
-                    (can-fn (romacs-agent-history--get harness :can-rpc))
-                    ((or (null can-fn) (funcall can-fn config-dir id))))
-          (list :kind 'rpc :harness harness :config-dir config-dir :id id :cwd (romacs-agent-cwd session)))
         (list :kind 'missing :harness harness :id id))))
 
 (defun romacs-agent-history--coalesce-plan (items)
@@ -430,23 +327,21 @@ reply and return `(REPLY . NOTES)' (NOTES non-nil only with COLLECT-NOTES)."
 
 (defun romacs-agent-history-segment-plan (session &optional include-empty)
   "Ordered segment rendering plan for SESSION, oldest first, or nil.
-Each entry is `(:kind paged :harness H :paths PATHS)',
-`(:kind rpc :harness H :config-dir DIR :id ID :cwd CWD)', or
+Each entry is `(:kind paged :harness H :paths PATHS)' or
 `(:kind missing :harness H :id ID)'.
-Returns non-nil when at least one paged log file has bytes or an RPC
-segment exists (or, with INCLUDE-EMPTY, any non-missing segment exists).
-Persists derived legacy `segments' on first resolution when none are missing."
+Returns non-nil when at least one paged log file has bytes (or, with
+INCLUDE-EMPTY, when any segment exists).  Persists derived legacy
+`segments' on first resolution when none are missing."
   (let ((explicit (romacs-agent-segments session)))
     (when-let* ((segments (or explicit (romacs-agent--derive-legacy-segments session))))
-      (let ((items nil) (missing nil) (bytes 0) (has-rpc nil) (non-missing nil))
+      (let ((items nil) (missing nil) (bytes 0))
         (dolist (seg segments)
           (let ((resolved (romacs-agent-history--resolve-segment session seg)))
             (pcase (plist-get resolved :kind)
-              ('paged (setq bytes (+ bytes (plist-get resolved :size)) non-missing t))
-              ('rpc (setq has-rpc t non-missing t))
+              ('paged (setq bytes (+ bytes (plist-get resolved :size))))
               ('missing (setq missing t)))
             (push resolved items)))
-        (when (or (> bytes 0) has-rpc (and include-empty non-missing))
+        (when (or (> bytes 0) (and include-empty items))
           (unless (or explicit missing)
             (romacs-agent--set-segments session segments)
             (when (and (romacs-agent-dir session)
@@ -562,21 +457,18 @@ noting overflow for the journal view.  Never guesses from text."
       (nreverse (romacs-agent-history--flush-answers pending omitted result)))))
 
 (defun romacs-agent-history-close (handle)
-  "Close a file-backed or RPC-backed history HANDLE."
-  (cond ((integerp handle) (romacs--harness-log-close handle))
-        ((and (consp handle) (plist-get handle :close)) (funcall (plist-get handle :close)))))
+  "Close a paged history HANDLE."
+  (when (integerp handle) (romacs--harness-log-close handle)))
 
 (defun romacs-agent-history-page (harness handle &optional budget below)
   "The page above what is drawn of HANDLE's transcript, read by HARNESS's
 history within BUDGET (`romacs-agent-history-page' by default), BELOW
 when the transcript's lines below it are drawn: (EVENTS . MORE), MORE
 whether some of it is unread still."
-  (if (and (consp handle) (plist-get handle :rpc))
-      (funcall (plist-get handle :page) (or budget romacs-agent-history-page) below)
-    (let* ((page (apply #'romacs--harness-log-fill handle 'up (or budget romacs-agent-history-page)))
-           (more (plist-get page :hole)))
-      (cons (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below)
-            more))))
+  (let* ((page (apply #'romacs--harness-log-fill handle 'up (or budget romacs-agent-history-page)))
+         (more (plist-get page :hole)))
+    (cons (funcall (romacs-agent-history--get harness :page-events) (plist-get page :items) more below)
+          more)))
 
 (defun romacs-agent-history-open-logs (harness logs &optional budget)
   "The last page of HARNESS's LOGS (each PATH or (PATH . END), oldest
@@ -593,15 +485,9 @@ when read whole."
     (list nil)))
 
 (defun romacs-agent-history-open-run (run &optional budget)
-  "Open a `paged' or `rpc' segment RUN and return `(EVENTS . HANDLE)'."
-  (let ((harness (plist-get run :harness)))
-    (pcase (plist-get run :kind)
-      ('paged (romacs-agent-history-open-logs harness (plist-get run :paths) budget))
-      ('rpc
-       (when-let* ((opener (romacs-agent-history--get harness :open-rpc))
-                   (handle (funcall opener run)))
-         (let ((page (romacs-agent-history-page harness handle budget)))
-           (cons (car page) (and (cdr page) handle))))))))
+  "Open a `paged' segment RUN and return `(EVENTS . HANDLE)'."
+  (when (eq (plist-get run :kind) 'paged)
+    (romacs-agent-history-open-logs (plist-get run :harness) (plist-get run :paths) budget)))
 
 (defun romacs-agent-history-open-page (harness imported &optional budget)
   "The last page of the transcript IMPORTED names (:path, and :size, how

@@ -96,16 +96,17 @@
 
 (ert-deftest romacs-agent-kept-a-dead-socket-is-removed ()
   (romacs-agent-kept-tests--with
-    (romacs-agent-kept-tests--write dir (romacs-agent-kept-tests--claude))
-    (let ((socket (romacs-agent--host-socket romacs-agent-kept-tests--id)))
-      (make-directory (file-name-directory socket) t)
-      (delete-process (make-network-process :name "romacs-kept-dead" :family 'local :service socket :server t))
-      (should (file-exists-p socket))
-      (let ((session (cl-letf (((symbol-function 'romacs-agent--attach)
-                                (lambda (&rest _) (ert-fail "attached where nothing answers"))))
-                       (romacs-agent--load dir))))
-        (should (eq (romacs-agent-state session) 'ended))
-        (should-not (file-exists-p socket))))))
+    (let ((session-dir (expand-file-name romacs-agent-kept-tests--id (romacs-agent--state-root))))
+      (romacs-agent-kept-tests--write session-dir (romacs-agent-kept-tests--claude))
+      (let ((socket (romacs-agent--host-socket romacs-agent-kept-tests--id)))
+        (make-directory (file-name-directory socket) t)
+        (delete-process (make-network-process :name "romacs-kept-dead" :family 'local :service socket :server t))
+        (should (file-exists-p socket))
+        (let ((session (cl-letf (((symbol-function 'romacs-agent--attach)
+                                  (lambda (&rest _) (ert-fail "attached where nothing answers"))))
+                         (romacs-agent--load session-dir))))
+          (should (eq (romacs-agent-state session) 'ended))
+          (should-not (file-exists-p socket)))))))
 
 (ert-deftest romacs-agent-kept-a-live-socket-is-left-and-attached ()
   (romacs-agent-kept-tests--with
@@ -154,6 +155,30 @@
     (let ((romacs-agent--restore-pending nil))
       (should-not (romacs-agent-loaded romacs-agent-kept-tests--id))
       (should (romacs-agent-get romacs-agent-kept-tests--id)))))
+
+(ert-deftest romacs-agent-kept-an-end-for-a-busy-parent-survives-a-restart ()
+  ;; A child's turn end handed to a parent at work waits for the parent's
+  ;; turn: across an editor restart, reopening delivers it again.
+  (romacs-agent-kept-tests--with
+    (let ((parent-id "a0a0a0a0-0000-4000-8000-000000000000"))
+      (romacs-agent--manifest-put (romacs-agent--make :dir dir) "options" (romacs-mcp--object "parent" parent-id))
+      (romacs-agent-kept-tests--write dir (cl-subseq (romacs-agent-kept-tests--claude) 0 5))
+      (cl-flet ((restart (then)
+                  (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+                        (romacs-agent-tools--handed (make-hash-table :test #'eq :weakness 'key))
+                        (romacs-agent-tools--pending (make-hash-table :test #'equal))
+                        (romacs-agent-tools--waking (make-hash-table :test #'equal)))
+                    (let ((child (romacs-agent--load dir))
+                          (parent (romacs-agent--make :id parent-id :harness 'claude :state 'running :dir root)))
+                      (puthash parent-id parent romacs-agent--sessions)
+                      (puthash parent-id t romacs-agent-tools--waking)
+                      (romacs-agent-tools--hand-on child)
+                      (funcall then child parent-id)))))
+        (restart (lambda (_child parent-id)
+                   (should (equal (mapcar #'cadr (gethash parent-id romacs-agent-tools--pending)) '(5)))))
+        (restart (lambda (child parent-id)
+                   (should (equal (mapcar #'cadr (gethash parent-id romacs-agent-tools--pending)) '(5)))
+                   (should (equal (mapcar #'car (romacs-agent-ends child)) '(5)))))))))
 
 (ert-deftest romacs-agent-kept-a-failed-load-leaves-it-unknown ()
   (romacs-agent-kept-tests--with

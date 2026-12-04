@@ -382,6 +382,20 @@ the last record seen, not from where that run began."
      (should (= (romacs-agent-journal-start session)
                 (file-attribute-size (file-attributes (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))))))
 
+(ert-deftest romacs-agent-rollback-claude-head-survives-a-restart ()
+  "Where a renewed or rolled-back Claude conversation resumes survives a restart."
+  (dolist (spec '(((prompt 1) (assistant "u1") (renew))
+                  ((prompt 1) (assistant "u1") (prompt 2) (assistant "u2") (rollback 2))))
+    (romacs-agent-rollback-tests--claude
+     (lambda (session)
+       (romacs-agent-rollback-tests--live session spec)
+       (let* ((head (romacs-agent--claude-head session))
+              (dir (romacs-agent-dir session))
+              (romacs-agent--sessions (make-hash-table :test #'equal))
+              (again (romacs-agent--load dir)))
+         (should again)
+         (should (equal (romacs-agent--claude-head again) head)))))))
+
 (ert-deftest romacs-agent-rollback-codex-reverts-the-turn ()
   (let* ((session (romacs-agent--make :id "c" :harness 'codex :harness-session "th"))
          (records (list (romacs-mcp--object "in" (romacs-mcp--object "id" "turn/start:4" "method" "turn/start" "romacsRequest" 7))

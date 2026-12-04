@@ -3442,7 +3442,7 @@ declares `:ring t' (Codex fresh threads and agy), or nil otherwise."
   "Map host status string NAME to a `romacs-agent' state symbol, or nil."
   (pcase name
     ("starting" 'starting) ("running" 'running) ("ask" 'waiting-approval)
-    ("idle" 'idle) ("exited" 'ended)))
+    ("idle" 'idle) ("unstarted" 'unstarted) ("exited" 'ended)))
 
 (defun romacs-agent--apply-status (session status &optional keep-seq)
   "Apply host STATUS fields to SESSION and return its mapped state symbol.
@@ -5397,8 +5397,11 @@ shows on a command line other users can read."
   ;; The process launching it attaches it: its relays lead here from the start.
   (romacs-agent-relay-claimed (romacs-agent-id session))
   (romacs-agent--set-stopped session nil)
-  ;; Its records move to SQLite before a supervisor writes any more of them.
-  (romacs-agent-events-own session))
+  ;; Its records move to SQLite before a supervisor writes any more of them,
+  ;; except for ring hosts and agy (whose host writes journal.jsonl directly).
+  (unless (or (romacs-agent--ring-launch-p session)
+              (eq (romacs-agent-harness session) 'agy))
+    (romacs-agent-events-own session)))
 
 (defun romacs-agent--run-note (session)
   "The note SESSION's supervisor journals first, where its run's records
@@ -5428,7 +5431,8 @@ for ring-capable harnesses, keeping `--store' / journal otherwise."
                         (and (stringp ring) (list "--log" ring))
                         (and (> (romacs-agent-seq session) 0)
                              (list "--seq-floor" (number-to-string (romacs-agent-seq session)))))
-              (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))
+              (and (not (eq (romacs-agent-harness session) 'agy))
+                   (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))
             (and input (list "--input" input))
             (and images (list "--input-images" (json-serialize (vconcat images))))
             (cons "--" argv))))

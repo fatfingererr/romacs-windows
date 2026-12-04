@@ -24,6 +24,9 @@
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
 (declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end begin))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
+(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
+(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
+(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
 
 (defun romacs-agent--record-line-end (seq)
   "In the current buffer, bytes of a journal, the end of record SEQ's line
@@ -517,6 +520,35 @@ views are told.  What is kept stays its records' state
     (setf (romacs-agent-state session) state)
     (romacs-agent--changed session)))
 
+(defun romacs-agent--load-journal-tail (session manifest)
+  "Restore ended SESSION from `journal.jsonl' via the Rust journal pager.
+Reads the whole file when <= 256 KiB and only the last turn when larger.
+Signals on an unreadable journal; returns non-nil when handled."
+  (when-let* ((dir (romacs-agent-dir session))
+              ((not (romacs-agent-events-p session)))
+              (journal (expand-file-name "journal.jsonl" dir))
+              ((file-exists-p journal)))
+    (let* ((attrs (file-attributes journal))
+           (large (and attrs (integerp (file-attribute-size attrs)) (> (file-attribute-size attrs) 262144)))
+           (handle (romacs--harness-log-open (list journal) 'journal))
+           (romacs-agent-event-functions nil))
+      (when handle
+        (unwind-protect
+            (let ((page (if large
+                            (romacs--harness-log-fill handle 'up 2 262144 1048576)
+                          (romacs--harness-log-fill handle 'up 100000 524288 1048576))))
+              (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
+                (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+              (dolist (item (plist-get page :items))
+                (when (eq (car-safe item) 'line)
+                  (when-let* ((rec (ignore-errors
+                                     (json-parse-string (nth 3 item) :object-type 'hash-table
+                                                        :null-object :null :false-object :false)))
+                              ((hash-table-p rec)))
+                    (romacs-agent--record session rec)))))
+          (romacs--harness-log-close handle))))
+    t))
+
 (defun romacs-agent--load-rest (session manifest)
   "SESSION, made from MANIFEST and its kept state back: attached when its
 supervisor runs, else its journal read on here."
@@ -526,16 +558,20 @@ supervisor runs, else its journal read on here."
     ;; read.  Read or not, its state is not a supervisor's.
     (unwind-protect
         (progn
-          (if-let* (((romacs-agent--ring-host-p session))
-                    (status (romacs-agent--read-status session)))
+          (cond
+           ((when-let* (((romacs-agent--ring-host-p session))
+                        (status (romacs-agent--read-status session)))
               (let ((st (romacs-agent--apply-status session status)))
                 (setf (romacs-agent-state session)
                       (if (or (eq st 'ended) (romacs-agent--host-pid-gone-p session))
                           'ended
-                        (or st 'detached))))
+                        (or st 'detached)))
+                t)))
+           ((romacs-agent--load-journal-tail session manifest))
+           (t
             (let ((romacs-agent-event-functions nil))
               (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                          (romacs-agent-journal-start session)))))
+                                          (romacs-agent-journal-start session))))))
       (romacs-agent--unsupervised session))
     ;; A cancelled or settled one's goes nowhere.
     ;; Nor one a journaled renewal, a switch to another harness say, replaces.

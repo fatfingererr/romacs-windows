@@ -92,6 +92,8 @@
 (declare-function romacs-agent-history-page "romacs-agent-history" (harness handle &optional budget below))
 (declare-function romacs-agent-history-open-run "romacs-agent-history" (run &optional budget))
 (declare-function romacs-agent-history-close "romacs-agent-history" (handle))
+(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
+(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
 
 (defcustom romacs-agent-log-output-lines 5
   "How many lines of a tool's output, or of its input, a chat shows
@@ -2043,8 +2045,8 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
                             (format "earlier %s log missing: open the journal view" label))))
 
 (defun romacs-agent-log--renderable-run-p (run)
-  "Whether segment plan RUN is directly renderable (`paged' or `rpc')."
-  (memq (plist-get run :kind) '(paged rpc)))
+  "Whether segment plan RUN is directly renderable (`paged')."
+  (eq (plist-get run :kind) 'paged))
 
 (defun romacs-agent-log--split-plan (plan)
   "Split segment PLAN around its last renderable run: `(BEFORE LAST AFTER)'."
@@ -2077,14 +2079,45 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
            (if events (dolist (ev events) (romacs-agent-log-draw session ev))
              (romacs-agent-log--draw-missing-segment run))))))))
 
+(defconst romacs-agent-log--journal-budget '(6 524288 4194304)
+  "Rust pager budget `(LINES BYTES SCAN)' for tail-first `journal.jsonl' pages.")
+
+(defun romacs-agent-log--journal-records (items)
+  "Parse `journal.jsonl' Rust page ITEMS into a list of JSON record hash tables."
+  (delq nil (mapcar (lambda (item)
+                      (when (eq (car-safe item) 'line)
+                        (let ((rec (ignore-errors
+                                     (json-parse-string (nth 3 item) :object-type 'hash-table
+                                                        :null-object :null :false-object :false))))
+                          (and (hash-table-p rec) rec))))
+                    items)))
+
+(defun romacs-agent-log--journal-earlier (session handle)
+  "Draw one earlier Rust-paged `journal.jsonl' page above the current chat."
+  (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
+         (more (plist-get page :hole))
+         (records (romacs-agent-log--journal-records (plist-get page :items)))
+         (imported (and (not more) (romacs-agent-imported session)))
+         (read (and imported (romacs-agent-log--read-imported session imported))))
+    (romacs-agent-log--draw-above
+     session (and (or more (cdr read)) 'transcript)
+     (lambda ()
+       (when read (funcall (car read)))
+       (when records (romacs-agent-log--replay-ring session records nil))))
+    (unless more (romacs-agent-log--close-handle))))
+
 (defun romacs-agent-log--transcript-earlier (session)
   "Draw the page of SESSION's harness transcript above what the chat shows."
   ;; One page is atomic: bounded by its budget, so C-g still lands within
   ;; one page without advancing the hole past rows never drawn.
   (let ((inhibit-quit t))
-    (if (null romacs-agent-log--transcript)
-        (when romacs-agent-log--earlier-segments
-          (romacs-agent-log--pop-earlier-segment session))
+    (cond
+     ((null romacs-agent-log--transcript)
+      (when romacs-agent-log--earlier-segments
+        (romacs-agent-log--pop-earlier-segment session)))
+     ((eq (cdr romacs-agent-log--transcript) 'journal)
+      (romacs-agent-log--journal-earlier session (car romacs-agent-log--transcript)))
+     (t
       (pcase-let* ((`(,handle . ,harness) romacs-agent-log--transcript)
                    (`(,raw-events . ,more) (romacs-agent-history-page harness handle nil t))
                    (events (if romacs-agent-log--romacs-index
@@ -2114,7 +2147,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
         (unless more
           (romacs-agent-log--close-handle)
           (unless romacs-agent-log--earlier-segments
-            (setq romacs-agent-log--romacs-index nil)))))))
+            (setq romacs-agent-log--romacs-index nil))))))))
 
 (defun romacs-agent-log--draw-opened-logs (session harness opened &optional more-before)
   "Draw tail page OPENED `(EVENTS . HANDLE)' of HARNESS logs for SESSION,
@@ -2179,15 +2212,6 @@ above even when HANDLE is nil.  Releases HANDLE on non-local exit."
          (or (and active-id (equal id active-id))
              (and (stringp log-path) id (string-suffix-p id (file-name-base log-path)))))))
 
-(defun romacs-agent-log--ring-active-prompt (records)
-  "Return the active prompt text from live ring RECORDS, or nil."
-  (cl-loop for rec in records
-           for in = (and (hash-table-p rec) (gethash "in" rec))
-           for method = (and (hash-table-p in) (gethash "method" in))
-           for params = (and (hash-table-p in) (gethash "params" in))
-           when (and (hash-table-p params) (member method '("session/prompt" "turn/start")))
-           return (romacs-agent--text-of (or (gethash "prompt" params) (gethash "input" params)))))
-
 (defun romacs-agent-log--bound-paths (paths log-path log-end)
   "Bound only the entry matching LOG-PATH in PATHS to byte offset LOG-END."
   (let ((out nil))
@@ -2197,11 +2221,10 @@ above even when HANDLE is nil.  Releases HANDLE on non-local exit."
         (push p out)))
     (nreverse out)))
 
-(defun romacs-agent-log--bound-plan (plan log-path log-end &optional active-id skip-prompt)
+(defun romacs-agent-log--bound-plan (plan log-path log-end &optional active-id)
   "Bound only LOG-PATH in segment PLAN to byte offset LOG-END.
 Earlier segments stay whole.  When LOG-PATH is missing from disk, drops a
-trailing missing placeholder for the active live ring segment, and annotates
-a trailing `rpc' segment with SKIP-PROMPT when non-nil."
+trailing missing placeholder for the active live ring segment."
   (when plan
     (let ((out nil) (tail (car (last plan))))
       (dolist (seg plan)
@@ -2209,8 +2232,6 @@ a trailing `rpc' segment with SKIP-PROMPT when non-nil."
          ((and (eq (plist-get seg :kind) 'paged) (integerp log-end) (stringp log-path))
           (when-let* ((paths (romacs-agent-log--bound-paths (plist-get seg :paths) log-path log-end)))
             (push (plist-put (copy-sequence seg) :paths paths) out)))
-         ((and (eq seg tail) (eq (plist-get seg :kind) 'rpc) skip-prompt)
-          (push (plist-put (copy-sequence seg) :skip-active-prompt skip-prompt) out))
          ((and (eq seg tail) (romacs-agent-log--active-missing-p seg log-path active-id)))
          (t (push seg out))))
       (nreverse out))))
@@ -2289,8 +2310,7 @@ attachment advanced past SNAP's seq during the fill, refreshes up to twice."
          (plan (progn (require 'romacs-agent-history)
                       (romacs-agent-log--bound-plan
                        (romacs-agent-history-segment-plan session t)
-                       log-path log-end (romacs-agent-harness-session session)
-                       (and (null log-path) records (romacs-agent-log--ring-active-prompt records))))))
+                       log-path log-end (romacs-agent-harness-session session)))))
     (when plan
       (romacs-agent-log--draw-segment-plan session plan))
     (when records
@@ -2315,9 +2335,40 @@ Preserves the composer draft and each window's scroll position and point."
       (romacs-agent-log--restore-windows saved)
       (romacs-agent-log--header-show))))
 
+(defun romacs-agent-log--fill-journal (session)
+  "Fill the current chat tail-first from SESSION's `journal.jsonl' via Rust.
+Returns non-nil when `journal.jsonl' existed and was paged."
+  (when-let* ((dir (romacs-agent-dir session))
+              ((not (romacs-agent-events-p session)))
+              (journal (expand-file-name "journal.jsonl" dir))
+              ((and (file-exists-p journal) (not (file-directory-p journal))))
+              (handle (condition-case nil (romacs--harness-log-open (list journal) 'journal) (error nil))))
+    (let ((keep nil))
+      (unwind-protect
+          (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
+                 (more (plist-get page :hole))
+                 (records (romacs-agent-log--journal-records (plist-get page :items))))
+            (when more
+              (setq keep t)
+              (let ((inhibit-quit t)) (romacs-agent-log--keep-transcript handle 'journal))
+              (setq romacs-agent-log--from 'transcript)
+              (romacs-agent-log--writing
+                (save-excursion
+                  (goto-char (point-min))
+                  (insert (romacs-agent-log--earlier-line 'transcript)))))
+            (when (and (not more) (romacs-agent-imported session))
+              (romacs-agent-log-draw-imported session (romacs-agent-imported session)))
+            (when records
+              (romacs-agent-log--replay-ring
+               session records (memq (romacs-agent-state session) '(running waiting-approval))))
+            (romacs-agent-log--sync-asks session)
+            t)
+        (unless keep (romacs-agent-history-close handle))))))
+
 (cl-defmethod romacs-agent-log-source-fill ((_source romacs-agent-log-local-source) session)
   "Draw SESSION's last turns: from harness logs plus host ring for a live
-ring host, from harness logs for a stored paged session, else from records."
+ring host, from harness logs for a stored paged session, from `journal.jsonl'
+via the Rust tail pager, else from legacy records."
   (let* ((live (romacs-agent--live-host-p session))
          (snap (and live (romacs-agent--ring-host-p session) (romacs-agent--fetch-ring session)))
          (plan (unless live
@@ -2326,6 +2377,14 @@ ring host, from harness logs for a stored paged session, else from records."
     (cond
      (snap (romacs-agent-log--fill-ring session snap))
      ((and plan (romacs-agent-log--draw-segment-plan session plan))
+      (romacs-agent-log--sync-asks session))
+     ((romacs-agent-log--fill-journal session))
+     ((and (not live) (eq (romacs-agent-harness session) 'codex)
+           (not (romacs-agent-events-p session))
+           (not (and (romacs-agent-dir session)
+                     (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
+           (romacs-agent-history-segment-plan session t))
+      (romacs-agent-log--note '(:journal t) "Codex history unavailable")
       (romacs-agent-log--sync-asks session))
      (t
       (let* ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))

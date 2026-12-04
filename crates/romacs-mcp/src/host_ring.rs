@@ -57,14 +57,15 @@ struct RingEntry {
 #[derive(Clone, Debug)]
 struct RingTurn {
     start_uuid: Option<String>,
+    start_log_offset: Option<u64>,
     end_uuid: Option<String>,
     finished: bool,
     records: Vec<RingEntry>,
 }
 
 impl RingTurn {
-    fn new(start_uuid: Option<String>) -> Self {
-        Self { start_uuid, end_uuid: None, finished: false, records: Vec::new() }
+    fn new(start_uuid: Option<String>, start_log_offset: Option<u64>) -> Self {
+        Self { start_uuid, start_log_offset, end_uuid: None, finished: false, records: Vec::new() }
     }
 
     fn is_evidenced(&self, next_start: Option<&str>, seen: &HashMap<String, u64>) -> bool {
@@ -371,6 +372,7 @@ pub struct RingStore {
     seen_uuids: HashMap<String, u64>,
     handshake: Vec<RingEntry>,
     turns: VecDeque<RingTurn>,
+    last_finished: Option<RingTurn>,
     asks: Vec<(String, RingEntry)>,
 }
 
@@ -399,6 +401,7 @@ impl RingStore {
             seen_uuids: HashMap::new(),
             handshake: Vec::new(),
             turns: VecDeque::new(),
+            last_finished: None,
             asks: Vec::new(),
         }
     }
@@ -477,6 +480,11 @@ impl RingStore {
         self.prune_evidenced_turns();
         let (log_end, boundary_uuid) = self.snapshot_boundary();
         let mut merged = BTreeMap::new();
+        if self.status.state == HostState::Unstarted {
+            for entry in &self.handshake {
+                merged.insert(entry.seq, entry.text.clone());
+            }
+        }
         for turn in &self.turns {
             for entry in &turn.records {
                 merged.insert(entry.seq, entry.text.clone());
@@ -505,34 +513,41 @@ impl RingStore {
         let offset = self
             .turns
             .iter()
-            .filter_map(|t| t.start_uuid.as_deref().and_then(|u| self.seen_uuids.get(u).copied()))
+            .filter_map(|t| match t.start_uuid.as_deref() {
+                Some(u) => self.seen_uuids.get(u).copied(),
+                None => t.start_log_offset,
+            })
             .min()
             .unwrap_or(self.verified_log_offset);
         (offset, front.start_uuid.clone())
+    }
+
+    fn insert_entries<'a>(merged: &mut BTreeMap<u64, &'a str>, entries: &'a [RingEntry], from: u64) {
+        for entry in entries {
+            if from == 0 || entry.seq >= from {
+                merged.insert(entry.seq, entry.text.as_str());
+            }
+        }
     }
 
     pub fn replay(&mut self, from: u64, mut each: impl FnMut(&str) -> bool) -> bool {
         self.sync_log_evidence();
         self.prune_evidenced_turns();
         let mut merged = BTreeMap::new();
-        for entry in &self.handshake {
-            if from == 0 || entry.seq >= from {
-                merged.insert(entry.seq, entry.text.as_str());
-            }
-        }
+        Self::insert_entries(&mut merged, &self.handshake, from);
         if from == 0 {
+            if let Some(done) = self.turns.iter().rev().find(|t| t.finished).or(self.last_finished.as_ref()) {
+                Self::insert_entries(&mut merged, &done.records, 0);
+            }
             if let Some(active) = self.active_turn() {
-                for entry in &active.records {
-                    merged.insert(entry.seq, entry.text.as_str());
-                }
+                Self::insert_entries(&mut merged, &active.records, 0);
             }
         } else {
+            if let Some(done) = &self.last_finished {
+                Self::insert_entries(&mut merged, &done.records, from);
+            }
             for turn in &self.turns {
-                for entry in &turn.records {
-                    if entry.seq >= from {
-                        merged.insert(entry.seq, entry.text.as_str());
-                    }
-                }
+                Self::insert_entries(&mut merged, &turn.records, from);
             }
         }
         for (_, entry) in &self.asks {
@@ -642,7 +657,9 @@ impl RingStore {
             return dirty;
         }
         self.apply_out_turn_and_asks(rec, kind, method, payload);
-        if is_handshake_out(kind, method, payload, !was_in_turn) {
+        if is_handshake_out(kind, method, payload, !was_in_turn)
+            || (!was_in_turn && is_handshake_error(payload))
+        {
             self.push_handshake(rec);
             if let Some(path) = payload.pointer("/result/thread/path").and_then(Json::as_str)
                 && !path.is_empty()
@@ -691,15 +708,17 @@ impl RingStore {
 
     fn apply_exit(&mut self, rec: &RingRecord<'_>) -> bool {
         self.turns.clear();
+        self.last_finished = None;
         self.seen_uuids.clear();
         self.asks.clear();
         self.status.apply_exit(rec)
     }
 
     fn begin_turn_ring(&mut self, start_uuid: Option<String>) {
-        self.turns.push_back(RingTurn::new(start_uuid));
         self.sync_log_evidence();
         self.prune_evidenced_turns();
+        let start_log_offset = self.log_path.is_some().then_some(self.verified_log_offset);
+        self.turns.push_back(RingTurn::new(start_uuid, start_log_offset));
     }
 
     fn finish_turn_ring(&mut self, rec: &RingRecord<'_>) {
@@ -781,7 +800,9 @@ impl RingStore {
                     break;
                 }
             }
-            self.turns.pop_front();
+            if let Some(popped) = self.turns.pop_front() {
+                self.last_finished = Some(popped);
+            }
         }
         if self.turns.is_empty() {
             self.seen_uuids.clear();
@@ -1382,6 +1403,34 @@ mod tests {
         let (done_recs, done_meta) = agy.chat_snapshot();
         assert_eq!(done_meta["state"], "idle");
         assert!(done_recs.is_empty());
+        // S5C-09: cold attach (from 0) replays handshake + last finished turn.
+        let cold = replay_vec(&mut agy, 0);
+        assert!(cold.iter().any(|v| v["seq"] == 4));
         std::fs::remove_dir_all(adir).unwrap();
+
+        // S5C-05: rollout ahead of turn/started still bounds logEnd before turn 2.
+        let rdir = temp_dir("ring-ahead");
+        let rlog = rdir.join("rollout.jsonl");
+        std::fs::write(&rlog, "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"u1\"}}\n").unwrap();
+        let before_t2 = std::fs::metadata(&rlog).unwrap().len();
+        let mut ahead = RingStore::open(&rdir, Some(rlog.clone()), 0, "codex".into(), "run-r".into()).unwrap();
+        let t2 = json!({"in": {"id": "turn/start:4", "method": "turn/start"}, "seq": 5}).to_string();
+        ahead.keep(&[RingRecord { seq: 5, kind: "in", text: &t2 }]).unwrap();
+        let mut rf = std::fs::OpenOptions::new().append(true).open(&rlog).unwrap();
+        std::io::Write::write_all(&mut rf, b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"u2\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"turn two\"}}\n").unwrap();
+        let (_recs, meta) = ahead.chat_snapshot();
+        assert_eq!(meta["logEnd"], before_t2);
+        std::fs::remove_dir_all(rdir).unwrap();
+
+        // S5C-08: failed agy startup error stays in handshake and unstarted snapshot.
+        let udir = temp_dir("ring-unstarted");
+        let mut unstarted = RingStore::open(&udir, None, 0, "agy".into(), "run-u".into()).unwrap();
+        let err = json!({"out": {"id": "session/new:2", "error": {"code": -32000, "message": "auth_required"}}, "seq": 2}).to_string();
+        unstarted.keep(&[RingRecord { seq: 2, kind: "out", text: &err }]).unwrap();
+        let (snap_recs, snap_meta) = unstarted.chat_snapshot();
+        assert_eq!(snap_meta["state"], "unstarted");
+        assert!(snap_recs.iter().any(|r| r.contains("auth_required")));
+        assert!(replay_vec(&mut unstarted, 0).iter().any(|v| v["seq"] == 2));
+        std::fs::remove_dir_all(udir).unwrap();
     }
 }

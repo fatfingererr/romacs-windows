@@ -1013,10 +1013,7 @@ thread: its rollout, wherever its day put it."
   :history '(:find romacs-agent-codex-history--find
              :keep romacs-agent-codex-history--keep
              :events romacs-agent-codex-history--events
-             :page-events romacs-agent-codex-history--page-events
-             :can-rpc romacs-agent-codex-history--can-rpc-p
-             :rpc-spec romacs-agent-codex-history--rpc-spec
-             :open-rpc romacs-agent-codex-history--open-rpc))
+             :page-events romacs-agent-codex-history--page-events))
 
 (provide 'romacs-agent-codex)
 ;;; romacs-agent-codex.el ends here

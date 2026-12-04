@@ -1,1 +1,1 @@
-romacs--harness-log-open accepts an optional HARNESS argument (claude or codex) to page Codex rollouts natively.
+romacs--harness-log-open accepts an optional HARNESS argument (claude, codex, or journal) to page Codex rollouts and journals natively.

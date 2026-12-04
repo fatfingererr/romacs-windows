@@ -1316,3 +1316,41 @@ fn codex_rollout_pages_turns_with_paired_tool_calls() {
     let p2_texts: Vec<&str> = p2.items.iter().filter_map(|i| match i { Item::Line(l) => Some(l.text.as_str()), _ => None }).collect();
     assert!(p2_texts.iter().any(|t| t.contains("turn one")));
 }
+
+#[test]
+fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let subdir = dir.path().join("is-a-dir");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(Transcript::open_with(&[Log { path: subdir, end: None }], 1, romacs_agent_log::Format::Journal).is_err());
+
+    let path = dir.path().join("journal.jsonl");
+    let mut body = String::from("{\"out\":{\"id\":\"session/new:1\",\"result\":{\"sessionId\":\"s1\"}},\"seq\":1,\"t\":1.0}\n");
+    let mut seq = 1usize;
+    for turn in 1..=6 {
+        seq += 1;
+        body.push_str(&format!(
+            "{{\"in\":{{\"id\":\"session/prompt:{turn}\",\"method\":\"session/prompt\",\"params\":{{\"prompt\":[{{\"type\":\"text\",\"text\":\"p{turn}\"}}]}}}},\"seq\":{seq},\"t\":1.0}}\n"
+        ));
+        for d in 0..80 {
+            seq += 1;
+            body.push_str(&format!(
+                "{{\"out\":{{\"method\":\"session/update\",\"params\":{{\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"r{turn}.{d} \"}}}}}}}},\"seq\":{seq},\"t\":1.0}}\n"
+            ));
+        }
+        seq += 1;
+        body.push_str(&format!(
+            "{{\"out\":{{\"id\":\"session/prompt:{turn}\",\"result\":{{\"stopReason\":\"end_turn\"}}}},\"seq\":{seq},\"t\":1.0}}\n"
+        ));
+    }
+    std::fs::write(&path, &body).unwrap();
+    let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_agent_log::Format::Journal).unwrap();
+    let tok = tok.unwrap();
+    let p1 = tx.fill(tok, Direction::Up, Budget { lines: 4, bytes: 512 << 10, scan: 4 << 20 }).unwrap();
+    let p1_texts: Vec<&str> = p1.items.iter().filter_map(|i| match i { Item::Line(l) => Some(l.text.as_str()), _ => None }).collect();
+    // 2 complete turns (turns 5 and 6) including all 80 deltas each, stopping cleanly at turn 5's prompt.
+    assert!(p1_texts.first().unwrap().contains("\"p5\""));
+    assert!(p1_texts.iter().any(|t| t.contains("r6.79")));
+    assert!(!p1_texts.iter().any(|t| t.contains("\"p4\"")));
+    assert!(tx.hole().is_some());
+}

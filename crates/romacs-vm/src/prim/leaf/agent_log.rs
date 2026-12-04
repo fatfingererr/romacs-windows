@@ -54,7 +54,7 @@ impl Leaf<'_> {
         }).collect()
     }
 
-    /// Open LOGS for HARNESS (`claude` default, or `codex`): its handle, or nil when empty.
+    /// Open LOGS for HARNESS (`claude` default, `codex`, or `journal`): its handle, or nil when empty.
     pub(crate) fn agent_log_open(&mut self, logs: Value, harness: Value) -> Out {
         gated()?;
         let format = if harness == Value::NIL {
@@ -63,6 +63,7 @@ impl Leaf<'_> {
             match self.symbol_name_ref(harness)? {
                 "claude" => Format::Claude,
                 "codex" => Format::Codex,
+                "journal" => Format::Journal,
                 _ => return Err(Fault::Wrong("romacs-agent-log-harness-p", harness)),
             }
         };

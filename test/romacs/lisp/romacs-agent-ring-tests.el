@@ -305,7 +305,7 @@ while True:
       (delete-directory run t))))
 
 (ert-deftest romacs-agent-ring-launch-uses-ring-for-claude-and-store-for-codex ()
-  "Claude, Codex, and agy launch with `--ring'; non-ring harnesses keep `--store'."
+  "Claude and Codex launch with `--ring'; agy writes `journal.jsonl'."
   (let* ((root (make-temp-file "romacs-ring-cmd-" t))
          (process-environment (cons (concat "HOME=" root) process-environment)))
     (unwind-protect
@@ -338,7 +338,7 @@ while True:
           (should-not (member "--store" claude-cmd))
           (should (member "--ring" codex-cmd))
           (should-not (member "--store" codex-cmd))
-          (should (member "--ring" agy-cmd))
+          (should-not (member "--ring" agy-cmd))
           (should-not (member "--store" agy-cmd))
           (should-not (member "--ring" non-ring-cmd))
           (should (member "--store" non-ring-cmd)))
@@ -852,7 +852,6 @@ while True:
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
-         (romacs-agent--folding (make-hash-table :test #'equal))
          (romacs-agent-events-store nil)
          (romacs-agent-fold-bytes 64)
          (romacs-agent-board-source romacs-agent-log-local)

@@ -327,6 +327,23 @@ ANNOTATED)."
       (should-not (equal (romacs-agent-harness-session task) "native-1"))
       (should (equal (romacs-agent-summary-conversation (romacs-agent-summary id)) (romacs-agent-harness-session task))))))
 
+(ert-deftest romacs-agent-task-summary-a-journal-that-cannot-be-read-is-an-error ()
+  ;; When a task's journal cannot be read, `romacs_task_status' signals an
+  ;; error rather than returning stale row-only state.
+  (romacs-agent-task-summary-tests--with
+    (let* ((id romacs-agent-task-summary-tests--task)
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (handler (plist-get (alist-get "romacs_task_status" romacs-mcp-tools nil nil #'equal) :handler)))
+      (make-directory dir t)
+      (romacs-agent--write-json
+       (expand-file-name "manifest.json" dir)
+       (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" "/var/tmp/" "title" "Finished"
+                           "titleAuto" :false "argv" [] "seenSeq" 0
+                           "options" (romacs-mcp--object "parent" romacs-agent-task-summary-tests--lead)))
+      (make-directory (expand-file-name "journal.jsonl" dir))
+      (should-error (funcall handler (romacs-mcp--object "taskId" id)))
+      (should-not (romacs-agent-loaded id)))))
+
 ;;; A copy of a message to a task since gone
 
 (ert-deftest romacs-agent-task-summary-a-copy-to-a-task-gone-reads-as-before ()

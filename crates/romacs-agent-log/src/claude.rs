@@ -11,6 +11,9 @@ use serde_json::Value;
 pub(crate) enum Kind {
     User,
     Assistant,
+    /// A streaming delta line in a Romacs journal: shown, adds bytes, does
+    /// not consume the turn-line budget.
+    Delta,
     /// A tool's or hook's progress: never the line a conversation goes on
     /// from (the installed CLI's `isChainParticipant` is `type !==
     /// "progress"`), but older logs name it as a parent, so it joins the
@@ -68,7 +71,44 @@ impl Record {
         match format {
             crate::Format::Claude => Self::parse(bytes),
             crate::Format::Codex => Self::parse_codex(bytes),
+            crate::Format::Journal => Self::parse_journal(bytes),
         }
+    }
+
+    /// The record of a Romacs `journal.jsonl` wire record's BYTES.
+    pub fn parse_journal(bytes: &[u8]) -> Option<Record> {
+        let obj: Value = serde_json::from_slice(bytes).ok()?;
+        let map = obj.as_object()?;
+        let (kind, prompt) = if let Some(inp) = map.get("in").filter(|v| v.is_object()) {
+            let method = inp.get("method").and_then(Value::as_str);
+            let prompt = matches!(method, Some("turn/start" | "session/prompt"))
+                || (inp.get("type").and_then(Value::as_str) == Some("user")
+                    && inp.pointer("/message/content").is_some_and(begins_turn));
+            (Kind::User, prompt)
+        } else if let Some(out) = map.get("out").filter(|v| v.is_object()) {
+            let method = out.get("method").and_then(Value::as_str);
+            let update = out.pointer("/params/update/sessionUpdate").and_then(Value::as_str);
+            let delta = matches!(
+                method,
+                Some(
+                    "item/agentMessage/delta"
+                        | "item/reasoning/summaryTextDelta"
+                        | "item/reasoning/textDelta"
+                        | "item/plan/delta"
+                        | "item/commandExecution/outputDelta"
+                        | "item/fileChange/outputDelta"
+                )
+            ) || matches!(update, Some("agent_message_chunk" | "agent_thought_chunk"))
+                || out.get("type").and_then(Value::as_str) == Some("stream_event");
+            (if delta { Kind::Delta } else { Kind::Assistant }, false)
+        } else if map.contains_key("written") {
+            (Kind::Delta, false)
+        } else if map.contains_key("note") || map.contains_key("exit") || map.contains_key("err") {
+            (Kind::Assistant, false)
+        } else {
+            (Kind::Other, false)
+        };
+        Some(Record { kind, uuid: None, parent: None, sidechain: false, meta: false, calls: Vec::new(), results: Vec::new(), prompt })
     }
 
     /// The record of a Codex rollout line's BYTES, or None for what is not a
@@ -152,7 +192,12 @@ impl Record {
     /// Whether the line is one the chat shows: a message of the session's
     /// own conversation.
     pub fn shown(&self) -> bool {
-        matches!(self.kind, Kind::User | Kind::Assistant) && !self.meta && !self.sidechain
+        matches!(self.kind, Kind::User | Kind::Assistant | Kind::Delta) && !self.meta && !self.sidechain
+    }
+
+    /// Whether the line is a streaming delta that should not consume turn-line budget.
+    pub fn is_delta(&self) -> bool {
+        self.kind == Kind::Delta
     }
 
     /// Whether it joins the window of the link before it rather than
@@ -205,6 +250,7 @@ pub(crate) fn sniff_shown_for(format: crate::Format, head: &[u8]) -> bool {
     match format {
         crate::Format::Claude => sniff_shown(head),
         crate::Format::Codex => sniff_shown_codex(head),
+        crate::Format::Journal => true,
     }
 }
 

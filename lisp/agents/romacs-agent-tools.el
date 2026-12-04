@@ -401,7 +401,7 @@ delegated tasks with ALL."
          (romacs-agent-tools--listed-p summary caller t)))
      (romacs-agent-index-prefixed-ids prefix))))
 
-(defun romacs-agent-tools--ask-owner (id &optional _then)
+(defun romacs-agent-tools--ask-owner (id)
   "Load session ID if known, returning t when found or nil otherwise."
   (and (romacs-agent-get id) t))
 
@@ -418,19 +418,9 @@ sees, asked of its owner (`romacs-agent-tools--ask-owner').  A
           (user-error "No task %s. Call romacs_task_list for task ids." id)))))
 
 (defun romacs-agent-tools--told (id answer)
-  "ANSWER's value, a function of ID, once session ID's owner has all of
-it: at once, or, while a worker VM folds its records, a deferred answer
-\(`romacs-mcp-defer') given once that fold is done, hurried; a fold that
-fails for good is the answer's error, never what its row alone says."
-  (let ((folded nil))
-    (if (not (eq (romacs-agent-tools--ask-owner id (lambda () (setq folded t))) 'folding))
-        (funcall answer id)
-      (romacs-mcp-defer
-       (lambda ()
-         (cond ((eq (romacs-agent-tools--ask-owner id) 'folding) nil)
-               (folded (list (funcall answer id)))
-               (t (user-error "Task %s's records could not be read by a worker; its status is unknown until a load reads them"
-                              id))))))))
+  "Return ANSWER applied to ID after ensuring session ID is loaded."
+  (romacs-agent-tools--ask-owner id)
+  (funcall answer id))
 
 (defun romacs-agent-tools--known (id)
   "Return the task with exact ID or a unique visible prefix matching ID
