@@ -183,32 +183,19 @@ driver sources, and the long wait for the store's lock."
   "The id of the session that delegated the one ROW is, or nil."
   (nth 7 row))
 
-(defun romacs-agent-store--row-unsupervised-p (row)
-  "Whether ROW claims a supervisor that is gone: its state is one a
-supervisor gives (starting, running, waiting-approval), its session is
-not loaded here, and its supervisor's socket is absent."
-  (and (member (nth 8 row) '("starting" "running" "waiting-approval"))
-       (not (romacs-agent-loaded (car row)))
-       (not (file-exists-p (romacs-agent--host-socket (car row))))))
-
 (defun romacs-agent-store--row-of (row)
-  "The `romacs-agent' record constructed from 23-element ROW alone.
-A row whose supervisor is gone (`romacs-agent-store--row-unsupervised-p')
-reads as `romacs-agent--unsupervised-state' says."
-  (pcase-let* ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
-                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
-                row)
-               (session (romacs-agent--make :id id :dir dir :harness (intern harness) :provider provider :model model
-                                            :title title :cwd cwd
-                                            :options (append (and parent (list :parent parent)) (and effort (list :effort effort))
-                                                             (and (eql plan 1) (list :plan t)) (and resume (list :resume-at resume)))
-                                            :state (intern (or state "detached")) :last-time last :cost cost
-                                            :input-seq input :done-seq (or done 0) :seen-seq seen :settled-seq settled
-                                            :failed (eql failed 1) :permission-mode mode :context-used used
-                                            :context-window window :plan-offer offer)))
-    (when (romacs-agent-store--row-unsupervised-p row)
-      (setf (romacs-agent-state session) (romacs-agent--unsupervised-state session)))
-    session))
+  "The `romacs-agent' record constructed from 23-element ROW alone."
+  (pcase-let ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
+                 ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
+               row))
+    (romacs-agent--make :id id :dir dir :harness (intern harness) :provider provider :model model
+                        :title title :cwd cwd
+                        :options (append (and parent (list :parent parent)) (and effort (list :effort effort))
+                                         (and (eql plan 1) (list :plan t)) (and resume (list :resume-at resume)))
+                        :state (intern (or state "detached")) :last-time last :cost cost
+                        :input-seq input :done-seq (or done 0) :seen-seq seen :settled-seq settled
+                        :failed (eql failed 1) :permission-mode mode :context-used used
+                        :context-window window :plan-offer offer)))
 
 (defun romacs-agent-store--row-settled-p (row)
   "Whether 23-element ROW is settled."

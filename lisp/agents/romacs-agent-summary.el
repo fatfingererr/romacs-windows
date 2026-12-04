@@ -142,11 +142,8 @@ made from it: no MAKE."
 
 (defun romacs-agent-summary--row-entry (row known)
   "Session ROW as an entry (`romacs-agent-summary--entries'), stamped by
-itself and whether its supervisor is gone
-\(`romacs-agent-store--row-unsupervised-p'), its record made from it alone
-\(`romacs-agent-store--row-of')."
-  (cl-list* (car row) (cons (romacs-agent-store--row-unsupervised-p row) row) known
-            (lambda () (romacs-agent-store--row-of row))))
+itself, its record made from it alone (`romacs-agent-store--row-of')."
+  (cl-list* (car row) row known (lambda () (romacs-agent-store--row-of row))))
 
 (defun romacs-agent-summary--parent-known (parent)
   "Whether session PARENT is known, loaded or by its row, as

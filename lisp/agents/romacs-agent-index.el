@@ -15,7 +15,7 @@
 (require 'romacs-agent-store)
 
 (declare-function romacs--agent-rows-candidates "crates/romacs-vm/src/prims/agent_log.rs"
-                  (root exclude offset limit))
+                  (root exclude offset limit include-children include-settled))
 (declare-function romacs--agent-rows-all "crates/romacs-vm/src/prims/agent_log.rs"
                   (root parent exclude))
 (declare-function romacs--agent-rows-one "crates/romacs-vm/src/prims/agent_log.rs"
@@ -86,15 +86,15 @@
     (romacs-agent-index--add-ancestors parents seen rows)))
 
 (defun romacs-agent-index--window-fill (root loaded limit first include-children include-settled seen rows)
-  "Resolve disk recent IDs until LIMIT visible rows or exhaustion."
-  (let* ((batch (max (* limit 2) 32))
-         (buf (plist-get first :recent))
+  "Resolve filtered disk recent IDs until LIMIT visible rows or exhaustion."
+  (let* ((buf (plist-get first :recent))
          (off (length buf))
          (more (or (plist-get first :more) 0))
          (visible 0))
     (while (< visible limit)
       (when (and (null buf) (> more 0))
-        (let ((next (romacs--agent-rows-candidates root loaded off batch)))
+        (let ((next (romacs--agent-rows-candidates root loaded off (max (- limit visible) 16)
+                                                   include-children include-settled)))
           (setq buf (plist-get next :recent)
                 off (+ off (length buf))
                 more (or (plist-get next :more) 0))))
@@ -114,9 +114,8 @@
 `romacs-agent-index-one'.  Return (:rows :more :total)."
   (let* ((root (romacs-agent--state-root))
          (loaded (romacs-agent-index--loaded-ids))
-         (batch (max (* limit 2) 32))
-         (first (romacs--agent-rows-candidates root loaded 0 batch))
-         (seen (make-hash-table :test #'equal :size batch))
+         (first (romacs--agent-rows-candidates root loaded 0 limit include-children include-settled))
+         (seen (make-hash-table :test #'equal :size (max limit 32)))
          (attn-rows (romacs-agent-index--window-attention (plist-get first :attention) seen)))
     (pcase-let ((`(,rows . ,more)
                  (romacs-agent-index--window-fill

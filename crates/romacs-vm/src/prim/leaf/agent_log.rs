@@ -205,20 +205,22 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&out))
     }
 
-    /// Select candidate IDs under ROOT (`offset`..`offset + limit`).
+    /// Select filtered candidate IDs under ROOT (`offset`..`offset + limit`).
     pub(crate) fn agent_rows_candidates(
         &mut self,
         root: Value,
         exclude: Value,
         offset: i64,
         limit: i64,
+        include_children: bool,
+        include_settled: bool,
     ) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
         let exclude = self.agent_rows_exclude(exclude)?;
         let offset = usize::try_from(offset.max(0)).unwrap_or(0);
         let limit = usize::try_from(limit.max(0)).unwrap_or(0);
-        let res = rows::read_candidates(&root, &exclude, offset, limit)
+        let res = rows::read_candidates(&root, &exclude, offset, limit, include_children, include_settled)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
         let attn_vals: Vec<Value> = res.attention.iter().map(|s| self.string(s)).collect();
         let attn = self.vm.list_value(&attn_vals);
