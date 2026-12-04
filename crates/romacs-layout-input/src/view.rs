@@ -125,13 +125,13 @@ impl TextView for SliceView<'_> {
     fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
         let end = limit.min(self.text.utf8.len());
         if at >= end { return None; }
-        self.text.utf8.as_bytes()[at..end].iter().position(|&b| b == b'\n').map(|i| at + i)
+        memchr::memchr(b'\n', &self.text.utf8.as_bytes()[at..end]).map(|i| at + i)
     }
 
     fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
         let end = at.min(self.text.utf8.len());
         if limit >= end { return None; }
-        self.text.utf8.as_bytes()[limit..end].iter().rposition(|&b| b == b'\n').map(|i| limit + i)
+        memchr::memrchr(b'\n', &self.text.utf8.as_bytes()[limit..end]).map(|i| limit + i)
     }
 
     fn face_runs(&self, range: Range<usize>, out: &mut Vec<FaceRun>) {
