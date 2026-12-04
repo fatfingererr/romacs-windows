@@ -345,13 +345,13 @@ mod tests {
         let mut uniform_vm = Vm::new();
         let uniform = uniform_vm.eval_source_raw("(let ((s (copy-sequence \"éé\"))) (put-text-property 0 2 'face 'bold s) (fillarray s 233))").unwrap();
         let data::Object::String(uniform) = uniform_vm.object(uniform).unwrap() else { panic!("UTF8 string"); };
-        assert!(uniform.properties.same_run_state(crate::coordinates::ByteOffset(0), crate::coordinates::ByteOffset(2)), "fillarray must preserve uniform property runs, not split stamps per character");
+        assert_eq!(uniform.properties.runs().count(), 1, "fillarray must preserve uniform property runs, not split stamps per character");
         // GNU lane_emacs: (4 nil nil). clear-string drops properties as it demotes.
         assert_eq!(printed("(let ((s (copy-sequence \"a€\"))) (put-text-property 1 2 'face 'bold s) (clear-string s) (list (length s) (text-properties-at 1 s) (text-properties-at 2 s)))"), "(4 nil nil)");
         let mut vm = Vm::new();
         let value = vm.eval_source_raw("(let ((s (concat \"a\" \"€\"))) (put-text-property 1 2 'yank-handler '(ignore) s) (fillarray s 233))").unwrap();
         let data::Object::String(s) = vm.object(value).unwrap() else { panic!("UTF8 string"); };
-        assert!(s.properties.properties_at(crate::coordinates::ByteOffset(1)).is_empty(), "fillarray property boundary must move from byte 1 to byte 2");
+        assert!(s.properties.runs().at(1).is_none_or(|(set, _)| set.is_empty()), "fillarray property boundary must move from byte 1 to byte 2");
         assert_eq!(printed("(let ((s (concat \"a\" \"€\"))) (put-text-property 1 2 'yank-handler '(ignore) s) (fillarray s 233) (list (get-text-property 1 'yank-handler s) (text-properties-at 1 s)))"), "((ignore) (yank-handler (ignore)))");
         assert_eq!(printed("(let ((s (concat \"a\" \"€\"))) (put-text-property 1 2 'yank-handler '(ignore) s) (fillarray s 233) (with-temp-buffer (insert-for-yank s) (buffer-string)))"), "\"é\"");
     }

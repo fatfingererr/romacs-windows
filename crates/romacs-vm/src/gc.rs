@@ -1462,8 +1462,6 @@ impl Vm {
         }
         self.visit_turn_roots(rewrite);
         self.buffer_order.visit_values(rewrite);
-        self.store_pool.reclaim_dead();
-        self.store_pool.rewrite(rewrite);
     }
 
     /// Collect at a strand wait point. All externally retained Values must be in
@@ -1555,7 +1553,7 @@ impl Vm {
             if before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
-            self.sweep_in_place(&marking, own, &self.whole_tables());
+            self.sweep_in_place(&marking, own, &self.whole_tables()); self.store_pool.reclaim_dead();
             lap.lap(&mut self.gc_times, Phase::Sweep);
             self.shrink_tables();
             lap.lap(&mut self.gc_times, Phase::Shrink);
@@ -1681,21 +1679,23 @@ impl Vm {
                     data::Object::ByteBuffer(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::Marker(m) => m.visit_values(&mut |v| rewrite(v)),
                     data::Object::Overlay(o) => o.visit_values(&mut |v| rewrite(v)),
-                    data::Object::String(s) | data::Object::RawString(s) => {
-                        s.properties.visit_values(&mut |v| rewrite(v))
-                    }
                     data::Object::HashTable(t) => t.forward(&mut |v| rewrite(v)),
                     data::Object::Obarray(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::CharTable(t) => t.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::Float(_)
+                    data::Object::String(_)
+                    | data::Object::RawString(_)
+                    | data::Object::Float(_)
                     | data::Object::Bignum(_)
                     | data::Object::BoolVector(_)
                     | data::Object::Bytes(..)
                     | data::Object::SyntaxTable(_) => {}
                 }
         });
+        // Reclaim dead store handles after dead buffers/strings are dropped above,
+        // then forward only live pool values.
+        self.store_pool.reclaim_dead(); self.store_pool.rewrite(&mut rewrite);
         for f in self.functions.collector_iter_mut() {
             // Function Arcs are private to this VM; no executable shares IR.
             let f = Arc::get_mut(f).expect("source IR must be exclusively owned at a wait point");
@@ -2023,7 +2023,6 @@ impl Vm {
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
         self.names_added.clear();
-        self.store_pool.reclaim_dead();
         self.conditions.settle();
         self.functions.settle();
         self.slots.settle();
@@ -2246,16 +2245,19 @@ impl Vm {
         for i in 0..self.objects.len() {
             match self.objects.get(i) {
                 Some(data::Object::Buffer(b)) if b.base == Value::NIL => {
-                    self.store_pool.count_store_handles(b.store(), &mut seen, &mut vm_owned);
+                    self.store_pool.count_runs_handles(b.store().props(), &mut seen, &mut vm_owned);
                 }
                 Some(data::Object::ByteBuffer(b)) => {
-                    self.store_pool.count_store_handles(b.store(), &mut seen, &mut vm_owned);
+                    self.store_pool.count_runs_handles(b.store().props(), &mut seen, &mut vm_owned);
                     if let Some(h) = &b.held {
-                        self.store_pool.count_store_handles(h.store(), &mut seen, &mut vm_owned);
+                        self.store_pool.count_runs_handles(h.store().props(), &mut seen, &mut vm_owned);
                     }
                     if let Some(m) = b.shown() {
-                        self.store_pool.count_store_handles(m.store(), &mut seen, &mut vm_owned);
+                        self.store_pool.count_runs_handles(m.store().props(), &mut seen, &mut vm_owned);
                     }
+                }
+                Some(data::Object::String(s) | data::Object::RawString(s)) => {
+                    self.store_pool.count_runs_handles(s.properties.runs(), &mut seen, &mut vm_owned);
                 }
                 _ => {}
             }
@@ -2388,7 +2390,7 @@ impl Vm {
             data::Object::ByteBuffer(t) => self.mark_serial_byte_buffer(i, t, in_obarray, pending, state),
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Overlay(o) => o.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::String(s) | data::Object::RawString(s) => s.properties.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
+            data::Object::String(s) | data::Object::RawString(s) => if state.whole { self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| if keep(&v) { pending.push(v) }); }
             // A strong table the workers trace (`gc_mark::Seen::Table`).
             data::Object::HashTable(t) => {
                 debug_assert!(t.weakness != hash::Weakness::None, "a strong table handed over");
@@ -2403,7 +2405,7 @@ impl Vm {
         if weak.is_some() { state.undo_owners.push(i); }
         t.visit_values_but(weak, &mut |v| if keep(v) { pending.push(*v) });
         if state.whole && t.base == Value::NIL {
-            self.store_pool.trace_store_props(t.store(), t.has_uninterned_key, |v| if keep(&v) { pending.push(v) });
+            self.store_pool.trace_runs_props(t.store().props(), t.has_uninterned_key, |v| if keep(&v) { pending.push(v) });
         }
     }
     fn mark_serial_byte_buffer(&self, i: usize, t: &mut bytes::ByteBuffer, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {

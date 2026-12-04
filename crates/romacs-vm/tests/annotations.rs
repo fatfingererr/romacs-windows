@@ -271,3 +271,25 @@ fn store_prop_coalesce_two_write_matches_one_write_control() {
     assert_eq!(one_write, "(text-read-only \"aXb\")");
     assert_eq!(two_writes, one_write);
 }
+
+/// Regression for S3B-04: writing at the right edge of a run whose new set
+/// equals the right neighbor with different plist key order keeps the left order.
+#[test]
+fn right_edge_put_keeps_left_plist_order_s3b04() {
+    let mut vm = Vm::new();
+    let out = execute(
+        &mut vm,
+        serde_json::json!([
+            "with-temp-buffer",
+            ["insert", {"string": "abcd"}],
+            ["set-text-properties", 1, 3, ["quote", ["s3-p", "old", "s3-q", 2]]],
+            ["set-text-properties", 3, 5, ["quote", ["s3-q", 2, "s3-p", "new"]]],
+            ["put-text-property", 2, 3, ["quote", "s3-p"], ["quote", "new"]],
+            ["let", [["s", ["buffer-substring", 1, 5]]],
+                ["list", ["text-properties-at", 2], ["text-properties-at", 1, "s"]]]
+        ]),
+    )
+    .display()
+    .unwrap();
+    assert_eq!(out, "((s3-p new s3-q 2) (s3-p new s3-q 2))");
+}

@@ -30,6 +30,7 @@
 (require 'romacs-browser)
 (require 'romacs-browser-adblock)
 (require 'romacs-browser-dark)
+(require 'romacs-browser-log)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-view)
@@ -56,6 +57,17 @@
   "Face of the mode line's Passthrough badge in a browser buffer."
   :group 'romacs-browser)
 
+(defface romacs-browser-zoom-badge
+  '((t :inherit mode-line-emphasis))
+  "Face of the mode line's zoom percentage badge in a browser buffer."
+  :group 'romacs-browser)
+
+(defcustom romacs-browser-zoom-step 0.5
+  "CEF zoom level step for `romacs-browser-zoom-in' and `romacs-browser-zoom-out'.
+CEF scales pages by 1.2^level, so 0.5 is roughly 10% per step."
+  :type 'number
+  :group 'romacs-browser)
+
 (defvar-local romacs-browser-key-state 'normal
   "Where this browser buffer's keys go: `normal', `insert' or `passthrough'.")
 
@@ -64,6 +76,9 @@
 
 (defvar-local romacs-browser--find-text nil
   "The text the last find in this page looked for.")
+
+(defvar-local romacs-browser--zoom-percent 100
+  "Current zoom percentage of this browser buffer's page.")
 
 ;;;; Keymaps
 
@@ -91,6 +106,10 @@
                ("C-c C-j" . romacs-browser-passthrough)
                ("C-c C-a" . romacs-browser-toggle-adblock)
                ("C-c C-d" . romacs-browser-toggle-dark-mode)
+               ("C-+" . romacs-browser-zoom-in)
+               ("C-=" . romacs-browser-zoom-in)
+               ("C--" . romacs-browser-zoom-out)
+               ("C-0" . romacs-browser-zoom-reset)
                ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
@@ -228,13 +247,21 @@ TIMEOUT seconds (10 by default); return its value."
                         :result)
              :value))
 
+(defun romacs-browser--zoom-badge ()
+  "Return the mode line's zoom percentage badge when zoomed away from 100%."
+  (if (= romacs-browser--zoom-percent 100)
+      ""
+    (propertize (format " %d%%" romacs-browser--zoom-percent)
+                'face 'romacs-browser-zoom-badge)))
+
 (defun romacs-browser--badge ()
-  "The mode line's key-state badge, in its state's face, plus adblock status."
+  "The mode line's key-state badge, in its state's face, plus zoom and adblock."
   (concat
    (pcase romacs-browser-key-state
      ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
      ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
      (_ (propertize " Normal" 'face 'romacs-browser-normal-state)))
+   (romacs-browser--zoom-badge)
    (romacs-browser-adblock--badge)))
 
 (defun romacs-browser--retitle (title)
@@ -287,8 +314,11 @@ in place of the page."
 `romacs-browser--on-event' says."
   (romacs-browser-adblock--on-event romacs-browser-page type plist)
   (romacs-browser-dark--on-event romacs-browser-page type plist)
+  (romacs-browser-log--on-event romacs-browser-page type plist)
   (pcase type
-    ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
+    ((or 'crashed 'dead 'start-failed)
+     (setq romacs-browser--zoom-percent 100)
+     (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
             (romacs-browser-view-headless (plist-get (romacs-browser-status) :headless)))
@@ -441,7 +471,33 @@ start dies in turn, and the same key tries again."
     (setq romacs-browser--hint-context nil)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
-    (setq romacs-browser--editable-focus nil)))
+    (setq romacs-browser--editable-focus nil
+          romacs-browser--zoom-percent 100)))
+
+(defun romacs-browser--zoom (params)
+  "Apply zoom PARAMS via `Romacs.page.zoom' and update the mode-line badge.
+Returns the resulting zoom percentage reported by CEF."
+  (let* ((res (romacs-browser-call (romacs-browser--page) "Romacs.page.zoom" params 5))
+         (pct (or (plist-get res :percent) 100)))
+    (setq romacs-browser--zoom-percent pct)
+    (force-mode-line-update)
+    (message "%s" (propertize (format "Zoom: %d%%" pct) 'face 'romacs-browser-zoom-badge))
+    pct))
+
+(defun romacs-browser-zoom-in ()
+  "Zoom this browser page in by `romacs-browser-zoom-step' from CEF's live level."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--zoom (list :delta (float romacs-browser-zoom-step))))
+
+(defun romacs-browser-zoom-out ()
+  "Zoom this browser page out by `romacs-browser-zoom-step' from CEF's live level."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--zoom (list :delta (- (float romacs-browser-zoom-step)))))
+
+(defun romacs-browser-zoom-reset ()
+  "Reset this browser page's zoom level to 100%."
+  (interactive nil romacs-browser-mode)
+  (romacs-browser--zoom (list :level 0.0)))
 
 (defun romacs-browser-copy-url ()
   "Copy this page's URL to the kill ring, and say it."

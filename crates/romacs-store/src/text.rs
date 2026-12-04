@@ -12,7 +12,7 @@ use crate::chunk::{
 use crate::internal::{self, Unheld};
 use crate::ops::Insert;
 use crate::props::PropSet;
-use crate::tree::{Item, Iter, MonoidSummary, Tree};
+use crate::tree::{CumulativeSummary, Item, Iter, Tree};
 use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;

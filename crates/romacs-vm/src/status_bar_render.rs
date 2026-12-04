@@ -294,9 +294,14 @@ impl Vm {
         out.push_str(&String::from_utf8_lossy(&bytes));
         let end = out.len();
         if !has_props || !valid_utf8 { if let Some(f) = def { runs.push(FaceRun { bytes: start..end, face: f }); } return Ok(end - start); }
-        let face_key = self.intern_property_key("face");
-        let prop_runs = match self.object_if(val) { Some(Object::String(s)) => s.properties.runs(ByteOffset(0)..ByteOffset(bytes.len())), _ => vec![] };
-        let named: Vec<(usize, usize, Option<String>)> = prop_runs.into_iter().map(|(r, vals)| (start + r.start.0, start + r.end.0, vals.into_iter().find(|(k, _)| *k == face_key).and_then(|(_, v)| self.ml_face_name(v)))).collect();
+        let face_key = crate::store_val::store_key(self.intern_property_key("face"));
+        let named: Vec<(usize, usize, Option<String>)> = match self.object_if(val) {
+            Some(Object::String(s)) => s.properties.runs().iter(0..bytes.len()).map(|(r, set)| (
+                start + r.start, start + r.end,
+                set.get(face_key).map(|p| self.store_pool.resolve(&p.value)).and_then(|v| self.ml_face_name(v)),
+            )).collect(),
+            _ => vec![],
+        };
         let ft = self.face_table(table);
         for (b0, b1, name) in named {
             if b0 < b1 && let Some(face) = name.as_deref().and_then(|n| faces.resolve(self, ft, n)).or(def) { runs.push(FaceRun { bytes: b0..b1, face }); }
@@ -551,7 +556,7 @@ impl Vm {
         if wanted.is_empty() { return Ok(vec![]); }
         let bands = [slow.global_mode.as_ref().map(|x| &x.1), slow.minor_modes.as_ref().map(|x| &x.1),
                      slow.major_mode.as_ref().map(|x| &x.1), slow.process.as_ref().map(|x| &x.1)];
-        let keys: Vec<_> = wanted.iter().map(|&n| (n, self.intern_property_key(n))).collect();
+        let keys: Vec<_> = wanted.iter().map(|&n| (n, crate::store_val::store_key(self.intern_property_key(n)))).collect();
         let (mut out, mut at) = (vec![], 0usize);
         for &c in clicks {
             let n = match c {
@@ -565,11 +570,18 @@ impl Vm {
                 }
                 ClickPiece::Var(slot, n) => {
                     if let Ok(src) = self.bar_var(slot, buf) && let Some(Object::String(s)) = self.object_if(src) && s.properties.has_intervals() {
-                        for (r, vals) in s.properties.runs(ByteOffset(0)..ByteOffset(s.bytes().len().min(n))) {
-                            let (b0, b1) = (at + r.start.0, at + r.end.0.min(n));
-                            let ps: Vec<_> = vals.into_iter().filter(|(_, v)| *v != Value::NIL)
-                                .filter_map(|(k, v)| keys.iter().find(|(_, kid)| *kid == k).map(|&(name, _)| (name, std::sync::Arc::new(Form::Object(crate::handle::FormObject::new(self, v)))))).collect();
-                            if b0 < b1 && !ps.is_empty() { out.push((b0..b1, std::sync::Arc::new(ps))); }
+                        let spans: Vec<_> = s.properties.runs().iter(0..s.bytes().len().min(n)).map(|(r, set)| {
+                            let ps: Vec<_> = set.props().iter().filter_map(|p| {
+                                let v = self.store_pool.resolve(&p.value);
+                                (v != Value::NIL).then(|| keys.iter().find(|(_, kid)| *kid == p.key).map(|&(name, _)| (name, v)))?
+                            }).collect();
+                            (at + r.start, at + r.end.min(n), ps)
+                        }).collect();
+                        for (b0, b1, ps) in spans {
+                            if b0 < b1 && !ps.is_empty() {
+                                let forms: Vec<_> = ps.into_iter().map(|(name, v)| (name, std::sync::Arc::new(Form::Object(crate::handle::FormObject::new(self, v))))).collect();
+                                out.push((b0..b1, std::sync::Arc::new(forms)));
+                            }
                         }
                     }
                     n
@@ -678,8 +690,12 @@ impl Vm {
                 ClickPiece::BufferName(n) => {
                     let map = self.known_var(Known::ModeLineBufferIdentificationKeymap);
                     if !matches!(map, Value::NIL | Value::UNBOUND) {
-                        let prop = self.intern_property_key("local-map");
-                        if let Ok(Object::String(st)) = self.object_mut(self.var(root)) { st.properties.put(ByteOffset(at)..ByteOffset(at + n), prop, map); }
+                        let prop = crate::store_val::store_key(self.intern_property_key("local-map"));
+                        let sv = self.store_pool.intern(map);
+                        if let Ok(Object::String(st)) = self.object_mut(self.var(root)) {
+                            let len = st.bytes().len();
+                            st.properties.put_pairs(len, at..at + n, &[(prop, sv, romacs_store::Typed::None)], false);
+                        }
                     }
                     n
                 }
@@ -693,16 +709,18 @@ impl Vm {
     }
 
     fn copy_click_props(&mut self, dst_root: usize, dst_byte: usize, dst_len: usize, src: Value) -> Result<()> {
-        let keys = ["local-map", "keymap", "help-echo"].map(|n| self.intern_property_key(n));
-        let prop_runs = match self.object_if(src) {
-            Some(Object::String(s)) if s.properties.has_intervals() => s.properties.runs(ByteOffset(0)..ByteOffset(s.bytes().len().min(dst_len))),
+        let keys = ["local-map", "keymap", "help-echo"].map(|n| crate::store_val::store_key(self.intern_property_key(n)));
+        let spans: Vec<_> = match self.object_if(src) {
+            Some(Object::String(s)) if s.properties.has_intervals() => s.properties.runs().iter(0..s.bytes().len().min(dst_len)).map(|(r, set)| {
+                let pairs: Vec<_> = set.props().iter().filter(|p| keys.contains(&p.key) && self.store_pool.resolve(&p.value) != Value::NIL)
+                    .map(|p| (p.key, p.value.clone(), romacs_store::Typed::None)).collect();
+                (dst_byte + r.start, dst_byte + r.end.min(dst_len), pairs)
+            }).collect(),
             _ => return Ok(()),
         };
         if let Ok(Object::String(dst)) = self.object_mut(self.var(dst_root)) {
-            for (r, vals) in prop_runs {
-                let (b0, b1) = (dst_byte + r.start.0, dst_byte + r.end.0.min(dst_len));
-                if b0 < b1 { for (k, v) in vals { if keys.contains(&k) && v != Value::NIL { dst.properties.put(ByteOffset(b0)..ByteOffset(b1), k, v); } } }
-            }
+            let len = dst.bytes().len();
+            for (b0, b1, pairs) in spans { if b0 < b1 && !pairs.is_empty() { dst.properties.put_pairs(len, b0..b1, &pairs, false); } }
         }
         Ok(())
     }
@@ -710,8 +728,12 @@ impl Vm {
     fn apply_band_props(&mut self, dst_root: usize, dst_byte: usize, band: &Band) -> Result<()> {
         for (r, props) in &band.props {
             for (name, form) in props.iter() {
-                let (prop, val) = (self.intern_property_key(name), self.ml_prop_value(form)?);
-                if let Ok(Object::String(s)) = self.object_mut(self.var(dst_root)) { s.properties.put(ByteOffset(dst_byte + r.start)..ByteOffset(dst_byte + r.end), prop, val); }
+                let (prop, val) = (crate::store_val::store_key(self.intern_property_key(name)), self.ml_prop_value(form)?);
+                let sv = self.store_pool.intern(val);
+                if let Ok(Object::String(s)) = self.object_mut(self.var(dst_root)) {
+                    let len = s.bytes().len();
+                    s.properties.put_pairs(len, dst_byte + r.start..dst_byte + r.end, &[(prop, sv, romacs_store::Typed::None)], false);
+                }
             }
         }
         Ok(())

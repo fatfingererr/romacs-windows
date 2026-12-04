@@ -417,9 +417,7 @@ impl Leaf<'_> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) else { return Ok(()) };
         if s.properties.is_empty() { return Ok(()) }
         let len = s.bytes().len();
-        let props = s.properties.clone();
-        let uninterned = props.keys().any(|k| self.vm.is_uninterned_key(k));
-        let runs = crate::store_val::properties_to_store_runs(&mut self.vm.store_pool, &props, len);
+        let (runs, uninterned) = s.properties.clone().into_runs_of_len(len);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(t) = self.vm.objects.entry_mut(index) else { return Ok(()) };
         let at = t.point.0;

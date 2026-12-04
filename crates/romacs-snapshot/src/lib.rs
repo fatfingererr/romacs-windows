@@ -95,6 +95,7 @@ containers! {
     <K, V, S> std::collections::HashMap<K, V, S>; <K, S> std::collections::HashSet<K, S>;
     <K, V> std::collections::BTreeMap<K, V>; <K> std::collections::BTreeSet<K>;
     <V> romacs_store::Buffer<V>;
+    <V> romacs_store::Runs<romacs_store::PropSet<V>>;
 }
 // SAFETY: an array holds its elements inline.
 unsafe impl<T: SnapshotSafe, const N: usize> SnapshotSafe for [T; N] {}
