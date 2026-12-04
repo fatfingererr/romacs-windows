@@ -238,7 +238,7 @@ fn backing(vm: &mut Vm) {
     assert_eq!(eval(vm, &form), "nil");
 }
 
-// R4. The same sealed VM2FRZ02 backing goes down the wire on both sends.
+// R4. The same sealed VM2FRZ03 backing goes down the wire on both sends.
 // Comparing the FD identity exposes an accidental decode/encode even if
 // both encoders produce byte-identical output.
 #[test]
@@ -269,7 +269,7 @@ fn backing_encoded_once() {
         assert_eq!(actual, "((nil (8192 . code)) (nil (8192 . code)))");
         assert_eq!(
             fs::read_to_string(log).unwrap(),
-            format!("{dev} {inode} VM2FRZ02\n").repeat(2)
+            format!("{dev} {inode} VM2FRZ03\n").repeat(2)
         );
     });
 }

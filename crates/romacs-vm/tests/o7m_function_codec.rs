@@ -19,11 +19,11 @@ fn artifact(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
     let (path, held, failed) = compiler.compile_lisp_file(&source).unwrap();
     assert!(!held && failed.is_none(), "{failed:?}");
     let bytes = fs::read(&path).unwrap();
-    assert_eq!(&bytes[..5], b"RLC6\n");
+    assert_eq!(&bytes[..5], b"RLC7\n");
     (source, path, bytes)
 }
 
-// The RLC6 outer envelope has path and host observations. Start the comparison
+// The RLC7 outer envelope has path and host observations. Start the comparison
 // at its name table, so moving the checkout or changing compiler ID is harmless.
 fn payload(bytes: &[u8]) -> &[u8] {
     let mut body = &bytes[21..];

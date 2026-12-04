@@ -1,5 +1,5 @@
 //! Code graphs (O7m §2.2, §2.3): the frozen encoding extended to closures,
-//! capture cells, function code and subrs, `VM2FRZ02`. Only a seed
+//! capture cells, function code and subrs, `VM2FRZ03`. Only a seed
 //! (`seed.rs`) is encoded so: `freeze`, `thaw` and a plain send stay
 //! `VM2FRZ01` and refuse code. A receiver places a code graph as private,
 //! mutable copies, never in a region, by reservation as compiled Lisp
@@ -21,7 +21,7 @@ use super::{
 use crate::compiled_lisp::codec::{Reader as Bytes, Writer as Out};
 use crate::function_codec::{self, BodyRefs, CodeRefs, Ref, Symbols};
 
-const MAGIC: &[u8; 8] = b"VM2FRZ02";
+const MAGIC: &[u8; 8] = b"VM2FRZ03";
 /// The magic, then eleven words: the counts of conses, objects, symbols,
 /// closures, cells, functions, subrs and generated names; the blob's
 /// length; the root; the code format.
