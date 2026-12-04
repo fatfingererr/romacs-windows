@@ -285,6 +285,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
                 bootstrap_pending: 0,
                 closing: false,
                 prompts: Vec::new(),
+                popup: None,
             });
         }
         fresh.then(|| (helper.frames.is_some(), helper.blocker.state()))

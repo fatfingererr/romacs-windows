@@ -70,6 +70,9 @@ pub struct Page {
     pub closing: bool,
     /// What the page asks and waits on the session for (`prompts.rs`).
     pub prompts: Vec<crate::prompts::Pending>,
+    /// The page's popup widget (an open `<select>` list), while it shows:
+    /// where in the view, in device pixels.
+    pub popup: Option<romacs_browser::view::DeviceRect>,
 }
 
 impl Page {

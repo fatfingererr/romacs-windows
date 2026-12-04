@@ -1,5 +1,6 @@
 //! What the render thread and the import thread share: the device, the
-//! page→surface bindings, the textures pages are copied into, and the mail.
+//! page→surface bindings, the textures pages are copied into (with any
+//! popup widget over them), and the mail.
 //!
 //! Each binding carries an epoch, new at every bind and at every attach of
 //! a helper. The import thread copies under the epoch it read; what it
@@ -44,11 +45,14 @@ pub(crate) struct Binding {
     pub epoch: u64,
 }
 
-/// A page's texture, copied for BINDING on device GENERATION.
+/// A page's texture, copied for BINDING on device GENERATION, and the
+/// popup widget drawn over it while one shows.
+#[derive(Clone)]
 pub(super) struct PageTexture {
     pub binding: Binding,
     pub texture: wgpu::Texture,
     pub generation: u64,
+    pub popup: Option<super::popup::Popup>,
 }
 
 #[derive(Default)]
@@ -127,13 +131,10 @@ impl Shared {
     /// Whether PAGE is still bound as BINDING.
     pub fn is_current(&self, page: u64, binding: Binding) -> bool { self.binding(page) == Some(binding) }
 
-    /// PAGE's texture when it was copied for BINDING on device GENERATION,
-    /// WIDTH × HEIGHT in FORMAT.
-    pub(super) fn texture(&self, page: u64, binding: Binding, generation: u64, size: (u32, u32, wgpu::TextureFormat)) -> Option<wgpu::Texture> {
-        lock(&self.textures)
-            .get(&page)
-            .filter(|kept| kept.binding == binding && kept.generation == generation && (kept.texture.width(), kept.texture.height(), kept.texture.format()) == size)
-            .map(|kept| kept.texture.clone())
+    /// PAGE's texture and popup when they were copied for BINDING on
+    /// device GENERATION.
+    pub(super) fn kept(&self, page: u64, binding: Binding, generation: u64) -> Option<PageTexture> {
+        lock(&self.textures).get(&page).filter(|kept| kept.binding == binding && kept.generation == generation).cloned()
     }
 
     /// Keep KEPT as PAGE's texture and tell the render thread, when PAGE
@@ -146,7 +147,7 @@ impl Shared {
         }
         let mut mail = lock(&self.mail);
         if fresh {
-            let PageTexture { binding, ref texture, generation } = kept;
+            let PageTexture { binding, ref texture, generation, .. } = kept;
             mail.installs.push(Install { page, surface: binding.surface, epoch: binding.epoch, texture: texture.clone(), generation });
         } else {
             mail.painted.insert(kept.binding.surface);

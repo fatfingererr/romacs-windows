@@ -26,9 +26,9 @@ Chromium runs it again as each subprocess.
   that serial. An error page ends as its failed load, or nothing once a
   newer request came; a replaced request's abort ends nothing. With none
   waiting, the state before the end says loading ended.
-- A framed page paints at most 120 a second; each paint waits 50 ms at
-  most for its ack, else is dropped. A frame socket that fails is closed
-  for good. At exit a framed helper prints `frames: sent= acked= dropped=`.
+- A framed page paints at most 120 a second, a popup widget at its last
+  `OnPopupSize` origin; each waits 50 ms at most for its ack, else is dropped.
+  A failed frame socket closes for good; at exit: `frames: sent= acked= dropped=`.
 
 ## Tests
 - `cargo test --offline -p romacs-browser`: units, the staged helper (`crates/romacs-browser/tests/helper.rs`);
@@ -54,7 +54,7 @@ Chromium runs it again as each subprocess.
 ## Decisions
 - 2026-12-03: headless is `--ozone-platform=headless --use-angle=swiftshader`;
   without the second the GPU process fails, retried, on a missing X display.
-- 2026-12-03: popups are refused until they can be pages; a popup widget's
-  paint is not sent, and said once on stderr.
+- 2026-12-03: popups are refused until they can be pages; 12-04: popup
+  widgets are drawn (`crates/romacs-display-runtime/src/browser_frames/popup.rs`).
 - 2026-12-03: `WAYLAND_DISPLAY` is set before any thread runs: it alone
   points Chromium at the endpoint. `DISPLAY` and the session bus stay.

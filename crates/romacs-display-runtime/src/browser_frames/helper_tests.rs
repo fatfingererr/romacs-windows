@@ -345,3 +345,99 @@ fn leave_beside(command: &mut Command, x: &DisplaySession) {
 fn x_display(x: &DisplaySession) -> &str {
     x.env().iter().find(|(name, _)| name == "DISPLAY").map_or("?", |(_, value)| value.as_str())
 }
+
+/// A page whose WIDGET (a `<select>`, an `<input>`) sits at CSS 100, 100,
+/// 200 × 30, on the planted colour, in a file named NAME.
+fn widget(dir: &Path, name: &str, widget: &str) -> String {
+    let path = dir.join(name);
+    let html = format!("<!doctype html><title>Popup</title><style>html,body{{margin:0;height:100%;background:#3060c0}}\
+                        select,input{{position:absolute;left:100px;top:100px;width:200px;height:30px;font-size:20px;margin:0}}</style>{widget}");
+    std::fs::write(&path, html).expect("fixture");
+    format!("file://{}", path.display())
+}
+
+fn click(session: &mut Session, (x, y): (i32, i32)) {
+    use romacs_browser_proto::{Button, Mouse};
+    session.send(&Request::Mouse { page: 1, action: Mouse::Move, x, y, mods: 0 });
+    session.send(&Request::Mouse { page: 1, action: Mouse::Down { button: Button::Left, clicks: 1 }, x, y, mods: 0 });
+    session.send(&Request::Mouse { page: 1, action: Mouse::Up { button: Button::Left, clicks: 1 }, x, y, mods: 0 });
+}
+
+/// Read TEXTURE back until WANT holds of the share of RECT's pixels (x,
+/// y, width, height) in the planted colour, within the bound; that share.
+fn planted_share(gpu: &Gpu, texture: &wgpu::Texture, (x0, y0, width, height): (u32, u32, u32, u32), want: impl Fn(f64) -> bool) -> f64 {
+    let deadline = Instant::now() + BOUND;
+    loop {
+        let pixels = read_back(&gpu.device, &gpu.queue, texture).expect("read back");
+        let row = texture.width() as usize * 4;
+        let (mut planted, mut all) = (0_u32, 0_u32);
+        for y in y0..y0 + height {
+            for x in x0..x0 + width {
+                let at = y as usize * row + x as usize * 4;
+                planted += u32::from(pixels[at..at + 4] == PLANTED);
+                all += 1;
+            }
+        }
+        let share = f64::from(planted) / f64::from(all.max(1));
+        if want(share) || Instant::now() > deadline {
+            return share;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether every pixel of TEXTURE is opaque: a popup copied over the
+/// page, not blended, must leave no hole in it.
+fn opaque(gpu: &Gpu, texture: &wgpu::Texture) -> bool {
+    read_back(&gpu.device, &gpu.queue, texture).expect("read back").chunks(4).all(|pixel| pixel[3] == 0xff)
+}
+
+/// A real popup widget on page URL, opened by a click on its widget and
+/// closed by a click at CLOSE (CSS pixels), shows over the page at twice
+/// the CSS scale, where CEF places it, opaque, and goes, leaving the page
+/// under it as it was.
+fn a_real_popup_shows_over_its_page_and_goes(what: &str, url: impl FnOnce(&Path) -> String, close: (i32, i32)) {
+    let Some(rig) = rig() else { return };
+    let dir = scratch(what);
+    let (mut child, mut session, frames) = spawn(&rig, &dir, None);
+    let shared = Arc::new(Shared::default());
+    shared.set_gpu(Some(rig.gpu.clone()));
+    shared.bind(1, SURFACE);
+    let thread_shared = Arc::clone(&shared);
+    let import = std::thread::spawn(move || run(&frames, thread_shared, || {}));
+    session.send(&Request::Display { render_node: rig.display.render_node, formats: rig.display.formats.clone() });
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+    session.send(&Request::Open { page: 1, url: url(&dir), viewport: Viewport { width: 1600, height: 1200, scale: 2.0 }, hidden: false, load: 1 });
+    let texture = installed(&shared);
+    // The popup opens below its widget, at CSS 100, 130, and at least 200
+    // wide: in device pixels, this lies within it and away from its edges.
+    let under = (220, 280, 200, 160);
+    let before = planted_share(&rig.gpu, &texture, under, |share| share >= 1.0);
+    click(&mut session, (150, 115));
+    let open = planted_share(&rig.gpu, &texture, under, |share| share < 0.1);
+    let opaque = opaque(&rig.gpu, &texture);
+    click(&mut session, close);
+    let closed = planted_share(&rig.gpu, &texture, under, |share| share >= 1.0);
+    let elsewhere = planted_share(&rig.gpu, &texture, (1000, 700, 400, 300), |share| share >= 1.0);
+    session.send(&Request::Shutdown);
+    let (code, stderr) = wait(&mut child);
+    import.join().expect("the import thread ends with the helper");
+    println!("{what}: planted share under the popup: before {before:.3}, open {open:.3} (opaque {opaque}), closed {closed:.3}; elsewhere {elsewhere:.3}");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(before >= 1.0 && open < 0.1 && opaque && closed >= 1.0 && elsewhere >= 1.0, "{what}: the popup shows, opaque, then goes");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `<select>`'s list, closed by choosing an option in it.
+#[test]
+fn a_real_select_list_shows_over_its_page_and_goes() {
+    let options = "<select><option>Alpha<option>Beta<option>Gamma<option>Delta</select>";
+    a_real_popup_shows_over_its_page_and_goes("select", |dir| widget(dir, "select.html", options), (150, 160));
+}
+
+/// A date picker, opened by its input's click and closed by a click away.
+#[test]
+fn a_real_date_picker_shows_over_its_page_and_goes() {
+    let input = "<input type=date onclick=this.showPicker()>";
+    a_real_popup_shows_over_its_page_and_goes("date", |dir| widget(dir, "date.html", input), (700, 500));
+}
