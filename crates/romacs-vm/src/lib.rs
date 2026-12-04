@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod callint_tests;
 #[cfg(test)]
+mod park_tests;
+#[cfg(test)]
 mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;

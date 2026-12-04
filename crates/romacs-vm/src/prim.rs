@@ -2335,7 +2335,7 @@ mod leaf {
     pub(crate) use process::{CallOutput, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
     #[cfg(test)]
-    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, call_process_wait};
+    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
     mod random;
     mod labeled_restrictions;
     mod hash_walk;

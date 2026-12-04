@@ -152,12 +152,38 @@ pub(crate) struct Table {
     /// What `process_read' reads into, kept from read to read: only its
     /// first is zeroed.  Empty while a read holds it.
     pub read_buffer: Vec<u8>,
+    /// `call-process' children waited for across parks, by wait id.
+    waits: BTreeMap<u64, ChildWait>,
+    next_wait: u64,
+}
+
+/// A `call-process' child between its wait's parks: its descriptors and
+/// the output read so far (`prim/leaf/call_process_wait.rs`).
+pub(crate) struct ChildWait {
+    pub pid: i32,
+    pub pidfd: Option<OwnedFd>,
+    pub reader: Option<OwnedFd>,
+    pub bytes: Vec<u8>,
+    pub budget_expired: bool,
 }
 
 impl Table {
-    /// No channel and no child left to reap.
+    /// No channel, no child waited for and no child left to reap.
     pub(crate) fn is_empty(&self) -> bool {
-        self.channels.is_empty() && self.deleted.is_empty()
+        self.channels.is_empty() && self.waits.is_empty() && self.deleted.is_empty()
+    }
+    pub(crate) fn insert_wait(&mut self, child: ChildWait) -> u64 {
+        self.next_wait += 1;
+        self.waits.insert(self.next_wait, child);
+        self.next_wait
+    }
+    /// The child wait ID, which its continuation's saved id names until
+    /// `take_wait`.
+    pub(crate) fn wait_mut(&mut self, id: u64) -> &mut ChildWait {
+        self.waits.get_mut(&id).expect("a call-process wait outlives its continuation")
+    }
+    pub(crate) fn take_wait(&mut self, id: u64) -> ChildWait {
+        self.waits.remove(&id).expect("a call-process wait outlives its continuation")
     }
     pub(crate) fn insert(&mut self, channel: Channel) -> u64 {
         self.next += 1;
@@ -212,7 +238,12 @@ impl Drop for Table {
             let _ = crate::host::kill(-c.pid, libc::SIGHUP);
             Orphan { pid: c.pid, pidfd: c.pidfd.take(), file: None }
         });
-        let orphans: Vec<Orphan> = deleted.chain(live).collect();
+        let waited = std::mem::take(&mut self.waits).into_values().map(|c| {
+            // HOST(thread): the VM's end: its table drops with it, and no turn follows
+            let _ = crate::host::kill(-c.pid, libc::SIGHUP);
+            Orphan { pid: c.pid, pidfd: c.pidfd, file: None }
+        });
+        let orphans: Vec<Orphan> = deleted.chain(live).chain(waited).collect();
         REAPER.adopt(orphans, spawn_reaper);
     }
 }

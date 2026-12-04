@@ -628,11 +628,11 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 // OUTPUT: `pipe', nil (discard) or a file name; ERROR: t (with output), nil
 // or a file name; TOKEN: the caller's fresh cons, registered as its quit's
 // token if the wait quits with output read, so the caller owns it before
-// the wait can publish it (`romacs--call-process-retire').  Lent from its
-// engine: its waits are lends (prim/leaf/call_process_wait.rs).
+// the wait can publish it (`romacs--call-process-retire').  Its waits are
+// parks (prim/leaf/call_process_wait.rs).
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
-fn call_process_run(call, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Reader {
-    crate::prim::leaf::call_process(call, call_process_spawn)
+fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Step {
+    crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, token], call_process_spawn)
 }}
 
 /// `romacs--call-process-run''s child, spawned from its ARGS: its pid and

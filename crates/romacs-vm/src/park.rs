@@ -6,7 +6,7 @@
 //! (`Mutator::parkable`): anywhere else a park blocks in place.
 use romacs_core::{Step, TurnId, Wait, Woke};
 
-use crate::{Known, Result, Value, Vm, prim::Leaf, threaded};
+use crate::{Known, Result, Value, Vm, prim::Leaf, quit::BusyState, threaded};
 
 impl Vm {
     /// Whether a `Step::Park` may leave its engine: the outermost engine of
@@ -26,9 +26,10 @@ impl Vm {
         let form = self.source_form(value, 0)?;
         // REENTRY(cached_source_form, held): an open compiler builder holds collection
         let function = self.cached_source_form(&source[..used], &form)?;
+        let outer = self.mutator.quit.busy_state();
         // REENTRY(execute_raw, clean): a compiled form, nothing held
         let outcome = self.parkable(|vm| vm.execute_raw(function));
-        self.settle_turn(id, outcome)
+        self.settle_turn(id, outer, outcome)
     }
 
     /// Resume turn ID, parked at its wait, with what woke it: a C-g quits it
@@ -41,8 +42,14 @@ impl Vm {
         if let Woke::Claimed(_) = woke {
             return Err("a turn parks on a poll only, until buffers are claimed".into());
         }
-        let turn = self.owner_turns.waiting.remove(&id).ok_or("no turn waits with that id")?;
+        let mut turn = self.owner_turns.waiting.remove(&id).ok_or("no turn waits with that id")?;
+        let outer = self.mutator.quit.busy_state();
+        let busy = turn.busy.take();
+        // The one quit signal goes back to the turn, in place before its
+        // state is (`put_turn` publishes busy owners on it).
+        std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(turn);
+        if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
         let events = match woke {
             Woke::Polled(events) => events,
@@ -54,7 +61,7 @@ impl Vm {
         };
         // REENTRY(resume_parked, clean): the parked engine's Values are its turn's registers and suspended record
         let outcome = self.parkable(|vm| threaded::resume_parked(vm, parked, Ok(events)));
-        self.settle_turn(id, outcome)
+        self.settle_turn(id, outer, outcome)
     }
 
     /// Turn IDs run and resume from the top level only, between turns.
@@ -78,12 +85,15 @@ impl Vm {
     }
 
     /// A run's end: turn ID ended, or its engine parked and the turn goes
-    /// out of the Vm to wait, a fresh turn's state in its place.
-    fn settle_turn(&mut self, id: TurnId, outcome: Result<Value>) -> Result<Step> {
+    /// out of the Vm to wait, a fresh turn's state in its place. Either way
+    /// the quit signal's busy state is OUTER again, the host's as it ran it.
+    fn settle_turn(&mut self, id: TurnId, outer: BusyState, outcome: Result<Value>) -> Result<Step> {
         debug_assert!(self.mutator.entries == 0 && self.mutator.running_engines == 0 && self.mutator.eval_depth == 0,
             "a turn settles with no engine running");
         debug_assert_eq!(self.mutator_rest.suspended.len(), usize::from(self.mutator_rest.parked_engine.is_some()),
             "only a parked engine stays suspended");
+        let busy = self.mutator.quit.busy_state();
+        if busy != outer { self.restore_busy_state(outer); }
         let Some(parked) = &self.mutator_rest.parked_engine else {
             // REENTRY(finish_request, collector): the turn ended and its value is not kept
             return self.finish_request(outcome).map(|_| Step::Done);
@@ -92,10 +102,14 @@ impl Vm {
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
         let bindings = self.park_bindings(0)?;
-        // One quit signal: the host's C-g reaches whichever turn runs.
-        let quit = self.mutator.quit.clone();
-        let turn = self.take_turn(bindings, current, variables, Some(&record));
-        self.mutator.quit = quit;
+        let mut turn = self.take_turn(bindings, current, variables, Some(&record));
+        // The process's signals stay with the state that runs: the one quit
+        // signal, held by it alone (a second holder reads as a host sharing
+        // it, `Vm::block`), and the OS signals it took. The turn gets the
+        // signal back at its resume.
+        std::mem::swap(&mut self.mutator.quit, &mut turn.mutator.quit);
+        self.mutator.process_signals = turn.mutator.process_signals;
+        turn.busy = Some(busy);
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
         Ok(Step::Waiting(Wait::Poll { fds: record.fds, deadline: record.deadline }))

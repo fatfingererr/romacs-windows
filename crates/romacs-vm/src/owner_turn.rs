@@ -71,6 +71,9 @@ pub(super) struct ParkedTurn {
     reader_yielded: bool,
     debug_events: u8,
     wait_observed: Option<std::time::Instant>,
+    /// A turn parked at a wait (`park.rs`): the quit signal's busy state it
+    /// ran in, which the host's own replaces until it resumes.
+    pub(super) busy: Option<crate::quit::BusyState>,
     #[cfg(debug_assertions)]
     child_id: usize,
 }
@@ -141,6 +144,7 @@ impl Vm {
             reader_yielded: false,
             debug_events,
             wait_observed: None,
+            busy: None,
             #[cfg(debug_assertions)]
             child_id: self.owner_turns.switches + 1,
         }
