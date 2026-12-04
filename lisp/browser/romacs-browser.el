@@ -79,7 +79,10 @@ TEXT), TEXT saying why no browser could start and what to do), or one of
 `romacs-browser-event-handlers' types.  They run between commands, with
 the buffer that owns PAGE current when it has one.")
 
-;; A session that opened pages with no browser buffer has not loaded it.
+;; A session that opened pages with no browser buffer has not loaded these.
+(autoload 'romacs-browser-dialogs-handle "romacs-browser-dialogs")
+(autoload 'romacs-browser-dialogs-forget "romacs-browser-dialogs")
+(autoload 'romacs-browser-downloads-update "romacs-browser-downloads")
 (autoload 'romacs-browser-popup-open "romacs-browser-popup")
 
 (defvar romacs-browser-event-handlers

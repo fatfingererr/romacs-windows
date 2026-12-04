@@ -396,7 +396,11 @@ in place of the page; a page a page opened that closed itself leaves
     ((or 'crashed 'dead 'start-failed)
      (setq romacs-browser--zoom-percent 100)
      (romacs-browser--gone type plist))
-    ('closed (when (and romacs-browser-popup-p (plist-get plist :itself))
+    ('closed (romacs-browser-view-gone (if (plist-get plist :itself)
+                                           "The page closed itself."
+                                         "The page closed."))
+             (setq romacs-browser-page nil)
+             (when (and romacs-browser-popup-p (plist-get plist :itself))
                (romacs-browser-popup-closed)))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))

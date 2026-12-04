@@ -91,10 +91,8 @@ when the page is gone already (it closed in the same batch of events)."
     buffer))
 
 (defun romacs-browser-popup-closed ()
-  "This buffer's page closed itself: free its surface, forget it, and
-do to the buffer what `romacs-browser-popup-close-action' says."
-  (romacs-browser-view-gone "The page closed itself.")
-  (setq romacs-browser-page nil)
+  "Apply `romacs-browser-popup-close-action' to this buffer after its
+popup page closed itself (its page and surface are already detached)."
   (let ((buffer (current-buffer)))
     (pcase romacs-browser-popup-close-action
       ('kill (dolist (window (get-buffer-window-list buffer nil t))

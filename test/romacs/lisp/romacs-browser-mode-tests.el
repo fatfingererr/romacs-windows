@@ -1370,7 +1370,11 @@ session opened that closed itself."
         (should (romacs-browser-tests--until
                  (lambda () (not (or (gethash id romacs-browser--buffers) (gethash page romacs-browser--buffers))))))
         (should (buffer-live-p popup))
+        (should-not (buffer-local-value 'romacs-browser-page popup))
+        (should-not (buffer-local-value 'romacs-browser--surface popup))
         (should (buffer-live-p opener))
+        (should-not (buffer-local-value 'romacs-browser-page opener))
+        (should-not (buffer-local-value 'romacs-browser--surface opener))
         (kill-buffer popup)
         (kill-buffer opener)))))
 
