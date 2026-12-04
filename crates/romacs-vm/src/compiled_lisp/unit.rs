@@ -356,7 +356,6 @@ fn object_kind(o: &Object) -> &'static str {
         Object::Finalizer(_) => "finalizer",
         Object::Thread => "thread",
         Object::CharTable(_) | Object::SubCharTable(_) => "char-table",
-        Object::MapKeymapCursor(_) => "keymap cursor",
         Object::Buffer(_) => "buffer",
         Object::Marker(_) => "marker",
         Object::Overlay(_) => "overlay",

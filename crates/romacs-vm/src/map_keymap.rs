@@ -337,12 +337,47 @@ enum MapFrame {
         table: Chartab,
     },
 }
+/// The traversals `map-keymap', `map-keymap-internal' and `map-char-table'
+/// have under way, by index: each is held by the activation its first
+/// callback opens (`Vm::hold_cursor`), whose every exit, a throw's too,
+/// closes it. Their values are roots (`collector_visit_values`).
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct Cursors(Vec<Option<Cursor>>);
+impl Cursors {
+    /// Open CURSOR at the first free index.
+    pub(super) fn open(&mut self, cursor: Cursor) -> usize {
+        match self.0.iter().position(Option::is_none) {
+            Some(i) => { self.0[i] = Some(cursor); i }
+            None => { self.0.push(Some(cursor)); self.0.len() - 1 }
+        }
+    }
+    pub(crate) fn close(&mut self, i: usize) {
+        if let Some(slot) = self.0.get_mut(i) { *slot = None; }
+        while self.0.last().is_some_and(Option::is_none) { self.0.pop(); }
+    }
+    /// Cursor I, out of the table while it steps.
+    pub(super) fn take(&mut self, i: usize) -> Cursor {
+        self.0[i].take().expect("an open traversal cursor")
+    }
+    pub(super) fn put(&mut self, i: usize, cursor: Cursor) {
+        self.0[i] = Some(cursor);
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// Every value the open cursors hold, each native node's once (SEEN).
+    pub(crate) fn collector_visit_values(&mut self, seen: &mut HashSet<usize>, since: u64, visit: &mut impl FnMut(&mut Value)) {
+        for cursor in self.0.iter_mut().flatten() {
+            cursor.collector_visit_values(seen, since, visit);
+        }
+    }
+}
 pub(super) enum Advance {
     Binding(Value, Value),
     Load(Value, Value),
     Done(Value),
 }
-#[derive(Clone, romacs_snapshot::Snapshot)]
+#[derive(romacs_snapshot::Snapshot)]
 pub(super) struct Cursor {
     stack: Vec<MapFrame>,
     internal: bool,
@@ -533,33 +568,5 @@ impl Cursor {
                 }
             }
         }
-    }
-    pub(super) fn storage_bytes(&self, capacity: bool, seen: &mut HashSet<usize>) -> usize {
-        size_of::<Self>()
-            + (if capacity {
-                self.stack.capacity()
-            } else {
-                self.stack.len()
-            }) * size_of::<MapFrame>()
-            + self
-                .stack
-                .iter()
-                .map(|f| {
-                    if let MapFrame::Table { table, .. } = f {
-                        (if capacity {
-                            table.frames.capacity()
-                        } else {
-                            table.frames.len()
-                        }) * size_of::<Frame>()
-                            + table
-                                .frames
-                                .iter()
-                                .map(|f| CharTableNode::storage_bytes(&f.node, capacity, seen))
-                                .sum::<usize>()
-                    } else {
-                        0
-                    }
-                })
-                .sum::<usize>()
     }
 }

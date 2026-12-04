@@ -1964,7 +1964,6 @@ mod leaf {
                 Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
                 Some(data::Object::CharTable(_)) => Kind::CharTable,
                 Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
-                Some(data::Object::MapKeymapCursor(_)) => Kind::Invalid,
                 Some(data::Object::Window(_)) => Kind::Window,
                 Some(data::Object::Frame(_)) => Kind::Frame,
                 Some(data::Object::Terminal(_)) => Kind::Terminal,

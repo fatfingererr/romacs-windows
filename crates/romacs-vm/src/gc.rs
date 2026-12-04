@@ -413,7 +413,7 @@ pub(crate) fn shares_storage(object: &data::Object) -> bool {
 /// whichever buffer was written through is dirty, and each reads the
 /// text's record of its writes then (`AnnotatedBuffer::visit_values_but`).
 pub(crate) fn shares_nodes(object: &data::Object) -> bool {
-    matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_) | data::Object::MapKeymapCursor(_))
+    matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_))
 }
 /// Values an idle collection marks between its looks for a key press
 /// (`Vm::collect_marked'): well under a millisecond of marking in memory,
@@ -1203,7 +1203,6 @@ impl Vm {
                 data::Object::Vector(v) | data::Object::Record(v) => (if capacity { v.capacity() } else { v.len() }) * size_of::<Value>(),
                 data::Object::CharTable(t) => t.storage_bytes_seen(capacity, native_nodes),
                 data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, capacity, native_nodes),
-                data::Object::MapKeymapCursor(c) => c.storage_bytes(capacity, native_nodes),
                 data::Object::Buffer(t) => size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(capacity),
                 data::Object::SyntaxTable(t) => size_of_val(t) + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>(),
                 data::Object::HashTable(t) => t.storage_bytes(capacity),
@@ -1687,7 +1686,6 @@ impl Vm {
                     data::Object::Obarray(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::CharTable(t) => t.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::String(_)
                     | data::Object::RawString(_)
                     | data::Object::Float(_)
@@ -1697,6 +1695,9 @@ impl Vm {
                     | data::Object::SyntaxTable(_) => {}
                 }
         });
+        // With the tables' nodes forwarded above, so a subtree a cursor shares
+        // with its table moves once.
+        self.map_cursors.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v));
         // Reclaim dead store handles after dead buffers/strings are dropped above,
         // then forward only live pool values.
         self.store_pool.reclaim_dead(); self.store_pool.rewrite(&mut rewrite);
@@ -2046,6 +2047,10 @@ impl Vm {
         let mut state = MarkState { region_marks: vec![false; self.regions.len()], untraced_lists, nodes_since: self.allocation.since, whole: true, undo_strong, ..MarkState::default() };
         state.region_marks[0] = true;
         if minor_changed.is_some() { self.minor_keeps(&mut state); }
+        // The traversals' cursors are roots; a minor reads the nodes written
+        // since the last collection, as an object's.
+        let since = if state.whole { 0 } else { state.nodes_since };
+        self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
         // GNU dooms finalizers once, after the roots and before the weak
         // tables' contents are marked.
         let mut finalizers_doomed = false;
@@ -2309,7 +2314,6 @@ impl Vm {
             data::Object::Process(p) => p.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::CharTable(t) => t.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::MapKeymapCursor(c) => c.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Buffer(t) => self.mark_serial_buffer(i, t, in_obarray, pending, state),
             data::Object::ByteBuffer(t) => self.mark_serial_byte_buffer(i, t, in_obarray, pending, state),
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),

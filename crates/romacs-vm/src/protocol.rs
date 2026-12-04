@@ -159,7 +159,6 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok(json!({"type":"syntax-table"})),
                 data::Object::CharTable(_) => Ok(json!({"type":"char-table"})),
                 data::Object::SubCharTable(_) => Ok(json!({"type":"sub-char-table"})),
-                data::Object::MapKeymapCursor(_) => Err("private traversal cursor".into()),
                 data::Object::HashTable(_) => Ok(json!({"type":"hash-table"})),
                 data::Object::Obarray(_) => Ok(json!({"type":"obarray"})),
                 data::Object::Free => Err("invalid object reference".into()),

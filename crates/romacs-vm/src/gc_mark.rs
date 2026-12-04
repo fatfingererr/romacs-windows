@@ -194,7 +194,7 @@ impl<'a> Seen<'a> {
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
             Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
-            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
+            | SubCharTable(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
         }
     }
 }

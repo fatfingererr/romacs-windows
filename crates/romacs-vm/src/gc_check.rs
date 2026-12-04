@@ -165,6 +165,7 @@ impl Vm {
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
+        self.map_cursors.collector_visit_values(&mut Default::default(), 0, &mut |v| values.push(*v));
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
@@ -252,7 +253,6 @@ impl Vm {
                     HashTable(_) => {}
                     CharTable(t) => t.collector_visit_values(native, 0, &mut push),
                     SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
-                    MapKeymapCursor(c) => c.collector_visit_values(native, 0, &mut push),
                     Window(w) => w.visit_values(&mut push),
                     Frame(f) => f.visit_values(&mut push),
                     Terminal(t) => t.visit_values(&mut push),

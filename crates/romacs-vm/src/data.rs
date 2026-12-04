@@ -115,8 +115,6 @@ pub(super) enum Object {
     CharTable(Box<char_table::CharTable>),
     // GC_CLASS(Barrier)
     SubCharTable(char_table::CharTableNodeHandle),
-    // GC_CLASS(Barrier)
-    MapKeymapCursor(Box<crate::map_keymap::Cursor>),
     // Text shared by indirect buffers is traced from the base alone.
     // GC_CLASS(Barrier)
     Buffer(Box<annotations::AnnotatedBuffer>),
@@ -182,7 +180,7 @@ impl Object {
             Object::SyntaxTable(_) | Object::Float(_) | Object::Bignum(_) | Object::Window(_) | Object::Frame(_)
             | Object::WindowConfiguration(_) | Object::String(_) | Object::RawString(_) | Object::Vector(_)
             | Object::BoolVector(_) | Object::Record(_) | Object::CharTable(_) | Object::SubCharTable(_)
-            | Object::MapKeymapCursor(_) | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::Bytes(_)
+            | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::Bytes(_)
             | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Thread | Object::Free => None,
         }
     }
@@ -1690,7 +1688,7 @@ impl Vm {
                         Object::Bytes(v) => {
                             Value::integer(*v.get(index).ok_or("index out of range")? as i64)
                         }
-                        Object::SubCharTable(_) | Object::MapKeymapCursor(_)
+                        Object::SubCharTable(_)
                         | Object::Float(_)
                         | Object::Bignum(_)
                         | Object::Buffer(_)
@@ -1749,7 +1747,7 @@ impl Vm {
                         *v.get_mut(index).ok_or("index out of range")? = octet;
                         self.display_state.string_writes += 1;
                     }
-                    Object::SubCharTable(_) | Object::MapKeymapCursor(_)
+                    Object::SubCharTable(_)
                     | Object::Float(_)
                     | Object::Bignum(_)
                     | Object::Buffer(_)
@@ -1791,7 +1789,6 @@ impl Vm {
                 if matches!(
                     self.object(x)?,
                     Object::SubCharTable(_)
-                        | Object::MapKeymapCursor(_)
                         | Object::Float(_)
                         | Object::Bignum(_)
                         | Object::Buffer(_)

@@ -1819,6 +1819,9 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     tracking: Option<Box<world::Tracking>>,
+    /// The keymap and char-table traversals under way (`map_keymap::Cursors`).
+    // GC_CLASS(Root)
+    map_cursors: map_keymap::Cursors,
     /// The local time zone set-time-zone-rule installed.
     // GC_CLASS(Free)
     local_zone: LocalZone,
@@ -2028,6 +2031,7 @@ impl Vm {
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
+            map_cursors: Default::default(),
             local_zone: LocalZone::Process,
             zone_cache: None,
             recent_keys: std::collections::VecDeque::new(),
@@ -3644,7 +3648,6 @@ impl Vm {
                         data::Object::CharTable(_) => char_table::CharTable::LEN,
                         data::Object::Bytes(v) => v.len(),
                         data::Object::SubCharTable(_)
-                        | data::Object::MapKeymapCursor(_)
                         | data::Object::Float(_)
                         | data::Object::Bignum(_)
                         | data::Object::Buffer(_)
@@ -3720,7 +3723,6 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok("#<syntax-table>".into()),
                 data::Object::CharTable(_) => Ok("#<char-table>".into()),
                 data::Object::SubCharTable(_) => Ok("#<sub-char-table>".into()),
-                data::Object::MapKeymapCursor(_) => Err("private traversal cursor".into()),
                 data::Object::HashTable(t) => self.display_table(t, depth),
                 data::Object::Obarray(t) => Ok(format!("#<obarray n={}>", self.obarray_count(t))),
                 data::Object::Free => Err("invalid object reference".into()),

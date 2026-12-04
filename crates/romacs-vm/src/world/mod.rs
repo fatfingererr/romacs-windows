@@ -814,7 +814,6 @@ fn object_kind(object: &Object) -> &'static str {
         Object::Treesit(_) => "treesit",
         Object::Process(_) => "process",
         Object::SubCharTable(_) => "sub-char-table",
-        Object::MapKeymapCursor(_) => "keymap cursor",
         Object::Buffer(_) => "buffer",
         Object::Marker(_) => "marker",
         Object::Overlay(_) => "overlay",

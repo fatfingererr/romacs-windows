@@ -37,10 +37,17 @@ fn map_keymap(cx, function: Value, keymap: Value; optional sort_first: Value) ->
         return Ok(Step::Call { f, args: vec![function, keymap], then: sorted_done, saved: vec![] });
     }
     let cursor = cx.map_cursor(keymap, false);
-    resume(cx, Value::NIL, &[function, cursor])
+    start(cx, function, cursor)
 }}
 defsubr! { name = "map-keymap-internal", gnu = "keymap.c:613", effect = Global,
 fn map_keymap_internal(cx, function: Value, keymap: Value) -> Step {
     let cursor = cx.map_cursor(keymap, true);
-    resume(cx, Value::NIL, &[function, cursor])
+    start(cx, function, cursor)
 }}
+/// The first step of a walk with CURSOR: one with nothing to visit closes
+/// it here, as no activation opens to release it.
+fn start(cx: &mut Leaf<'_>, function: Value, cursor: Value) -> Next {
+    let next = resume(cx, Value::NIL, &[function, cursor]);
+    if let Ok(Step::Done(_)) = next { cx.unbind_unused()?; }
+    next
+}
