@@ -737,7 +737,7 @@ impl Vm {
         if self.names.get(crate::DEFERRED_ESCAPES).is_some_and(|&slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND)) {
             return Err("deferred-escape");
         }
-        if crate::host::mode() != crate::host::Mode::Off || crate::flight::active() { return Err("host-recording"); }
+        if crate::host::mode() != crate::host::Mode::Off { return Err("host-recording"); }
         if crate::gap_probe::recording() { return Err("safepoint-gap-probe"); }
         if crate::regexp::search_armed() { return Err("regexp-search"); }
         if self.ui_switch_blocked() { return Err("host-ui"); }

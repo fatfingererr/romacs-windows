@@ -66,10 +66,6 @@ impl Loader {
         self.file_specials = active.file_specials;
     }
 
-    /// How many source loads are in progress.
-    pub(super) fn active_depth(&self) -> usize {
-        self.active.len()
-    }
     /// PATH's index in `files`, added at the end when new.
     fn file_index(&mut self, path: &Path) -> usize {
         self.files.iter().rposition(|p| p == path).unwrap_or_else(|| {
@@ -423,15 +419,6 @@ impl Vm {
             }
         };
         Ok(Some((self.root_frame(&[file]), noerror, must_suffix)))
-    }
-    /// A top-level form of PATH at LINE has finished as its STEP. A session's
-    /// own file's forms are its steps; a library's are inside the step that
-    /// loaded it.
-    fn form_done(&mut self, (step, path, line): (usize, &Path, usize)) {
-        self.loader.step_ok(step);
-        if self.loader.active_depth() == 1 {
-            crate::flight::step(|| format!("form {}:{line}", path.display()), || self.flight_step_fingerprint());
-        }
     }
     /// `require` after its load of PATH, the empty path when none was found.
     fn require_finished(&mut self, args: &RootFrame, out: Out<'_>, path: &Path) -> Result<()> {
@@ -954,7 +941,7 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         let evaluated = m.leaf(evaluated, Vm::world_form_finished);
         drop(site);
         match evaluated {
-            Ok(()) => m.leaf((step, path, line), Vm::form_done),
+            Ok(()) => m.leaf(step, |vm, step| vm.loader.step_ok(step)),
             Err(e) => {
                 let form_source = form_source();
                 m.leaf((step, e.clone(), form_source.to_string()), |vm, (step, error, source)| vm.loader.step_failed(step, error, source));
@@ -1040,7 +1027,7 @@ fn run_compiled_units<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Pat
         });
         let evaluated = entry.and_then(|entry| crate::threaded::run_function(m, gc.by_ref(), entry, (entry, out), finished_form));
         match evaluated {
-            Ok(()) => m.leaf((step, path, line), Vm::form_done),
+            Ok(()) => m.leaf(step, |vm, step| vm.loader.step_ok(step)),
             Err(e) => {
                 // The form's text, for the report, from the source.
                 let text = crate::host::read_file(path).ok()
