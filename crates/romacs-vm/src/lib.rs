@@ -1712,9 +1712,6 @@ pub struct Vm {
     /// Where the last collection's time went (`romacs--gc-phases').
     // GC_CLASS(Free)
     gc_times: gc::GcTimes,
-    /// What the last mark counted (`garbage-collect's statistics).
-    // GC_CLASS(Free)
-    gc_census: gc::Census,
     /// The restored world image, as `make_image_permanent` found it.
     // The restored image's symbols of obarrays of their own, by slot: roots of
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
@@ -1735,11 +1732,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     payload_settled: usize,
-    /// Vector and record slots the last collection kept, which it traced:
+    /// The payload (`data::payload_bytes`) the last full's mark traced:
     /// with `gc_retained', the live heap the proportional rule paces by, so
-    /// a big kept vector spaces out the collections that trace it.
+    /// a big kept vector or string spaces out the collections that trace it.
     // GC_CLASS(Free)
-    gc_retained_slots: usize,
+    gc_marked_payload: usize,
     /// Compiled code units (IR ops, lowered instructions) the last
     /// collection traced: with `gc_retained', what a collection traverses.
     // GC_CLASS(Free)
@@ -2002,12 +1999,11 @@ impl Vm {
             reads: command_loop::Reads::default(),
             gc_stats: HeapStats::default(),
             gc_times: Default::default(),
-            gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),
             collection_log: gc::CollectionLog::default(),
             gc_retained: 0,
             gc_payload_bytes: 0,
-            gc_retained_slots: 0,
+            gc_marked_payload: 0,
             gc_code: 0,
             gc_floor: None,
             job_budget: None,

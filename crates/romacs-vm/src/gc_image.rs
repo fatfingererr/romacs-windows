@@ -6,8 +6,8 @@
 //! moved, as GNU's sweep frees no object of its dump (alloc.c
 //! `pdumper_object_p`): what of the image becomes garbage is kept, at most
 //! the image.
-use crate::gc::{Census, shares_storage};
-use crate::{Value, Vm, data, gc_mark, hash};
+use crate::gc::shares_storage;
+use crate::{Value, Vm, data, hash};
 use std::sync::atomic::AtomicBool;
 
 /// The restored world image (`Vm::make_image_permanent`), as a restore found
@@ -16,12 +16,6 @@ use std::sync::atomic::AtomicBool;
 pub(crate) struct WorldImage {
     /// Symbols of obarrays of their own then, by slot, in order.
     pub(crate) obarray_symbols: Vec<usize>,
-    /// The census of its permanent objects, which a full counts without
-    /// reading them (`garbage-collect`'s statistics).
-    pub(crate) census: Census,
-    /// Its objects remembered when `census` was taken: more since means
-    /// some were written, and are counted by the mark that reads them.
-    pub(crate) remembered: usize,
     /// Its entries per table: conses, closures, cells, objects.
     pub(crate) entries: [usize; 4],
     /// The epoch its storage was last written before (`crate::epoch`):
@@ -49,21 +43,14 @@ impl Vm {
     /// untraced. Of the image's functions, which a permanent closure names
     /// untraced, it reads those changed since the restore; every other
     /// starts reached in the code marks, as an old one does to a minor, and of
-    /// it only the lowered code made since is read.
-    /// Whether there is an image: a process that restored none, as a
-    /// builder, has nothing to read.
-    pub(crate) fn image_roots(&mut self, pending: &mut Vec<Value>, code: &mut Vec<usize>, code_marks: &mut [AtomicBool]) -> bool {
+    /// it only the lowered code made since is read. A process that restored
+    /// none, as a builder, has nothing to read.
+    pub(crate) fn image_roots(&mut self, pending: &mut Vec<Value>, code: &mut Vec<usize>, code_marks: &mut [AtomicBool]) {
         if self.world_image.entries == [0; 4] {
-            return false;
+            return;
         }
         let [conses, closures, cells, objects] = [self.conses.remembered(), self.closures.remembered(), self.cells.remembered(), self.objects.remembered()];
         self.gc_times.remembered = [conses.len(), closures.len(), cells.len(), objects.len()];
-        // Remembered entries are never permanent again: as many as when the
-        // census was taken means none was written since.
-        if objects.len() != self.world_image.remembered {
-            self.world_image.census = self.permanent_census();
-            self.world_image.remembered = objects.len();
-        }
         pending.extend(conses.into_iter().map(|i| Value::reference(i, 3)));
         pending.extend(closures.into_iter().map(|i| Value::reference(i, 4)));
         pending.extend(cells.into_iter().map(|i| Value::reference(i, 5)));
@@ -77,15 +64,6 @@ impl Vm {
             }
         }
         code.extend_from_slice(self.functions.image_touched());
-        true
-    }
-    /// The census of the image's permanent objects, as the mark would count them.
-    fn permanent_census(&self) -> Census {
-        let mut census = Census::default();
-        for (i, object) in self.objects.iter().enumerate() {
-            if self.objects.permanent(i) { census.add(&gc_mark::census_of(object)); }
-        }
-        census
     }
     /// What a restore makes of the world image it maps: a generation no
     /// collection frees or moves, of which a full reads only what may name
@@ -104,9 +82,6 @@ impl Vm {
         let obarray_symbols: Vec<usize> = (0..self.slots.len()).filter(|&slot| self.reclaimable(slot)).collect();
         self.world_image = WorldImage {
             obarray_symbols,
-            // Taken at the first full (`image_roots`).
-            census: Census::default(),
-            remembered: usize::MAX,
             entries: [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()],
             since: self.allocation.since,
             holders,
@@ -404,21 +379,23 @@ mod tests {
     }
 
     /// `garbage-collect`'s statistics count the image as before: a full of
-    /// the same heap counts the same, whether its image is traced or not.
+    /// the same heap counts the same, whether its image is traced or not,
+    /// and an image object written counts as it is now.
     #[test]
     fn the_census_counts_the_untraced_image() {
         let mut vm = Vm::new();
         eval(&mut vm, "(progn (setq img-strings nil img-vec (make-vector 100 nil) img-wide (string #x3b2 ?b)) (dotimes (i 500) (setq img-strings (cons (number-to-string i) img-strings))))");
         dense(&mut vm, &mut []);
         vm.collect(&mut []);
-        let traced = vm.gc_census;
+        let traced = vm.live_census();
         vm.make_image_permanent();
         vm.collect(&mut []);
-        assert_eq!(vm.gc_census, traced, "an image counted as the mark counted it");
+        assert_eq!(vm.live_census(), traced, "an image counted as the mark counted it");
         eval(&mut vm, "(progn (aset img-vec 0 (make-vector 3 nil)) (aset img-wide 1 #x3b1) nil)");
         vm.collect(&mut []);
-        assert_eq!((vm.gc_census.vectors, vm.gc_census.vector_slots), (traced.vectors + 1, traced.vector_slots + 3), "a written image vector counted once");
-        assert_eq!(vm.gc_census.string_bytes, traced.string_bytes + 1, "a written image string counted as it is now");
+        let census = vm.live_census();
+        assert_eq!((census.vectors, census.vector_slots), (traced.vectors + 1, traced.vector_slots + 3), "a written image vector counted once");
+        assert_eq!(census.string_bytes, traced.string_bytes + 1, "a written image string counted as it is now");
     }
 
     /// A put into a permanent hash table remembers it whatever is put: a

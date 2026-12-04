@@ -170,7 +170,6 @@ struct Marked {
     own: gc_mark::Worker,
     doomed: Vec<Value>,
     code_marks: Vec<bool>,
-    census: Census,
     /// The payload (`data::payload_bytes`) of everything it marked.
     payload: usize,
     state: MarkState,
@@ -308,9 +307,9 @@ pub(crate) struct Allocation {
     pub(crate) since: u64,
 }
 
-/// What the last mark found in the objects table: `garbage-collect's
-/// statistics and the pacing's traced slots, counted once per entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+/// What the objects table holds live, by `garbage-collect's statistics'
+/// kinds: counted by a walk when they are asked for (`Vm::live_census`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Census {
     pub(crate) strings: usize,
     pub(crate) string_bytes: usize,
@@ -910,7 +909,7 @@ impl Vm {
         };
         let proportional = percentage.map_or(0.0, |p| {
             // A cons, the unit, traces two slots.
-            let live = self.gc_retained + self.gc_code + self.gc_retained_slots / 2;
+            let live = self.gc_retained + self.gc_code + self.gc_marked_payload / CONS_BYTES as usize;
             deferral(p) * live as f64
         });
         (allocated, threshold.max(proportional))
@@ -989,7 +988,6 @@ impl Vm {
         self.payload_settled = 0;
         self.allocation.collected_at = self.allocation.allocated;
         self.settle_poll();
-        self.gc_retained_slots = self.gc_census.vector_slots;
         if self.job_budget.is_some() { self.measure_retained_payload(); }
     }
     /// A forced stress collection is due at this Lisp entry.
@@ -998,10 +996,18 @@ impl Vm {
         self.gc_stress.shift |= due;
         due
     }
+    /// The live objects by kind, counted by a walk of the objects table:
+    /// the image's permanent entries as they are, each other one a
+    /// collection left. Right after a full, what its mark reached.
+    pub(crate) fn live_census(&self) -> Census {
+        let mut census = Census::default();
+        for object in self.objects.iter() { census.add(&gc_mark::census_of(object)); }
+        census
+    }
     /// Snapshot before constructing the result, just as GNU snapshots gcstat.
     /// Object arenas share spare storage: no typed free string/float/buffer pools.
     pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
-        let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.gc_census;
+        let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.live_census();
         let rows: [(&str, usize, usize, Option<usize>); 8] = [
             ("conses", size_of::<(Value, Value)>(), self.conses.live(), Some(self.conses.capacity() - self.conses.live())),
             ("symbols", size_of::<Slot>(), self.slots.len() - self.obarray_free_slots.len(), Some(self.obarray_free_slots.len())),
@@ -1365,11 +1371,11 @@ impl Vm {
             + self.objects.live() * std::mem::size_of::<data::Object>()
     }
     /// The live heap's size just after a collection, without a walk: the
-    /// tables, and the strings and vectors the mark counted. It leaves out what
-    /// only `heap_stats`, which walks, sees: buffers' text, hash tables, windows
-    /// and the rest; and frozen regions.
+    /// tables, and the payload the last full's mark summed. It leaves out what
+    /// only `heap_stats`, which walks, sees: buffers' text, windows and the
+    /// rest; the untraced image's payload; and frozen regions.
     fn live_bytes_estimate(&self) -> usize {
-        self.table_bytes() + self.gc_census.string_bytes + self.gc_census.vector_slots * std::mem::size_of::<Value>()
+        self.table_bytes() + self.gc_marked_payload
     }
     /// The running command's name, or the last one's in the command loop's
     /// tail (`romacs--command-loop-top' has cleared the running one).
@@ -1511,12 +1517,12 @@ impl Vm {
         if self.gc_stress.verify {
             self.check_reachable(roots, &marked.code_marks, &marked.state.region_marks, &marked.state.obarray_symbols_live.reached);
         }
-        let Marked { marking, own, doomed, code_marks, census, payload: _, state } = marked;
+        let Marked { marking, own, doomed, code_marks, payload, state } = marked;
         let MarkState { mut native_nodes, nodes_since: _, whole: _, weak_tables, weak_kept: _, live_obarrays, obarray_symbols_live, region_marks, untraced_lists, undo_owners: _, undo: _, undo_strong: _, #[cfg(test)] weak_visits: _, #[cfg(test)] holders_read: _, #[cfg(test)] last_mark } = state;
         #[cfg(test)]
         { self.gc_stress.last_mark = last_mark; }
         lap.lap(&mut self.gc_times, Phase::Mark);
-        self.gc_census = census;
+        self.gc_marked_payload = payload;
         self.settle_cell_pairs();
         self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
         self.doom(&doomed);
@@ -2032,8 +2038,8 @@ impl Vm {
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
         // A minor's old include the image; any other mark reads of the image
-        // only what may name what is not of it, and counts the rest.
-        let image = (minor_changed.is_none()).then(|| self.image_roots(&mut pending, &mut code_pending, &mut code_marks));
+        // only what may name what is not of it.
+        if minor_changed.is_none() { self.image_roots(&mut pending, &mut code_pending, &mut code_marks); }
         lap.lap(&mut self.gc_times, Phase::Roots);
         let untraced_lists = self.lambda_lists.keys().copied().collect();
         let undo_strong = keep_weak || matches!(r#for, MarkFor::Minor);
@@ -2096,15 +2102,9 @@ impl Vm {
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if !finished { return None; }
-        let mut census = marking.census(&own);
-        // What it did not read of the image, the permanent objects, it counts
-        // as they are: as the restore found them.
-        if image == Some(true) {
-            census.add(&self.world_image.census);
-        }
         let code_marks = code_marks.into_iter().map(|mark| mark.into_inner()).collect();
         let payload = marking.marked_payload(&own);
-        Some(Marked { marking, own, doomed, code_marks, census, payload, state })
+        Some(Marked { marking, own, doomed, code_marks, payload, state })
     }
     /// The functions a mark starts from: a minor's, those changed since the
     /// last collection (MINOR_CHANGED), and no other; any other mark's, the
@@ -2251,7 +2251,7 @@ impl Vm {
         }
         assert_eq!(threads.state.undo.edits, alone.state.undo.edits, "threads and one thread decided different undo edits");
         assert_eq!(threads.code_marks, alone.code_marks, "threads and one thread reached different code");
-        assert_eq!(threads.census, alone.census, "threads and one thread counted different objects");
+        assert_eq!(threads.payload, alone.payload, "threads and one thread summed different payloads");
         assert_eq!(threads.doomed, alone.doomed, "threads and one thread doomed different finalizers");
         assert_eq!(threads.state.obarray_symbols_live, alone.state.obarray_symbols_live, "threads and one thread kept different symbols");
         assert_eq!(threads.state.region_marks, alone.state.region_marks, "threads and one thread kept different regions");
@@ -2444,11 +2444,11 @@ mod tests {
             vm.eval_source_raw("(fset 'cache-caller #'(lambda () (cache-callee)))").unwrap();
             vm.eval_source_raw("(cache-caller)").unwrap();
             vm.collect(&mut []);
-            let slots = vm.gc_census.vector_slots;
+            let slots = vm.live_census().vector_slots;
             assert!(slots >= 5000, "the callee holds its vector");
             vm.eval_source_raw("(fset 'cache-callee #'(lambda () nil))").unwrap();
             vm.collect(&mut []);
-            assert!(vm.gc_census.vector_slots + 5000 <= slots, "the old callee's vector died (moving: {moving})");
+            assert!(vm.live_census().vector_slots + 5000 <= slots, "the old callee's vector died (moving: {moving})");
             assert_eq!(vm.eval_source_raw("(cache-caller)").unwrap(), Value::NIL, "and the site calls the new one");
         }
     }
