@@ -28,6 +28,7 @@
 ;;; Code:
 
 (require 'romacs-browser)
+(require 'romacs-browser-adblock)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-view)
@@ -87,6 +88,7 @@
                ("C-r" . romacs-browser-find-backward)
                ("C-q" . romacs-browser-send-next-key)
                ("C-c C-j" . romacs-browser-passthrough)
+               ("C-c C-a" . romacs-browser-toggle-adblock)
                ("<remap> <self-insert-command>" . romacs-browser-send-key)
                ("<remap> <scroll-up-command>" . romacs-browser-scroll-page-down)
                ("<remap> <scroll-down-command>" . romacs-browser-scroll-page-up)
@@ -225,11 +227,13 @@ TIMEOUT seconds (10 by default); return its value."
              :value))
 
 (defun romacs-browser--badge ()
-  "The mode line's key-state badge, in its state's face."
-  (pcase romacs-browser-key-state
-    ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
-    ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
-    (_ (propertize " Normal" 'face 'romacs-browser-normal-state))))
+  "The mode line's key-state badge, in its state's face, plus adblock status."
+  (concat
+   (pcase romacs-browser-key-state
+     ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
+     ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
+     (_ (propertize " Normal" 'face 'romacs-browser-normal-state)))
+   (romacs-browser-adblock--badge)))
 
 (defun romacs-browser--retitle (title)
   "Name this buffer after the page's TITLE, when it has one."
@@ -279,6 +283,7 @@ in place of the page."
 (defun romacs-browser--on-own-event (type plist)
   "React to the event TYPE with PLIST of the page this buffer shows, as
 `romacs-browser--on-event' says."
+  (romacs-browser-adblock--on-event romacs-browser-page type plist)
   (pcase type
     ((or 'crashed 'dead 'start-failed) (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
