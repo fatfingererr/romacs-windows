@@ -158,7 +158,7 @@ impl Vm {
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
         values.extend(self.doomed_finalizers.iter().copied());
-        values.extend(self.permanent_symbol_names.values().copied());
+        values.extend(self.constant_names);
         self.reference_buffer_roots(&mut values);
         self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
@@ -169,7 +169,7 @@ impl Vm {
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
             if s.home.reclaimable() { continue; }
-            values.extend([s.function, s.plist, s.raw_value()]);
+            values.extend([s.function, s.plist, s.raw_value(), self.slots.names()[slot]]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
@@ -231,9 +231,9 @@ impl Vm {
             }
             7 if v.payload() >= 1 => {
                 let slot = v.payload() as usize - 1;
-                if let Some(&name) = self.own_symbol_names.get(&slot) && r.symbols.insert(slot) {
+                if self.reclaimable(slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
-                    values.extend([name, s.raw_value(), s.function, s.plist]);
+                    values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist]);
                     if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                         values.push(Value::reference(target + 1, 7));
                     }

@@ -190,13 +190,19 @@ impl Vm {
     /// Keep NAME as the name of SYMBOL, a symbol no collection reclaims,
     /// including across a minor GC.
     pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
-        self.permanent_symbol_names.insert(symbol.0, name);
-        self.names_added.push(name);
+        match symbol {
+            Value::NIL => self.constant_names[0] = name,
+            Value::TRUE => self.constant_names[1] = name,
+            _ => if let Some(slot) = symbol.index_if(7).and_then(|n| n.checked_sub(1)) { self.slots.set_name(slot, name) },
+        }
     }
     /// The name SYMBOL was made with, or `keep_symbol_name' kept.
     pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
-        let own = symbol.index_if(7).and_then(|n| self.own_symbol_names.get(&(n - 1)));
-        own.or_else(|| self.permanent_symbol_names.get(&symbol.0)).copied()
+        match symbol {
+            Value::NIL => Some(self.constant_names[0]).filter(|&name| name != Value::UNBOUND),
+            Value::TRUE => Some(self.constant_names[1]).filter(|&name| name != Value::UNBOUND),
+            _ => self.slots.name(symbol.index_if(7)?.checked_sub(1)?),
+        }
     }
     /// Whether SLOT's symbol is in no obarray of its own (SYMBOL_INTERNED_P
     /// with the initial obarray asked apart).
@@ -210,9 +216,16 @@ impl Vm {
     }
     pub(super) fn obarray_intern(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
-        if let Some(found) = self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte) {
-            return Ok(found);
+        match self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte) {
+            Some(found) => Ok(found),
+            None => self.obarray_add(table, name),
         }
+    }
+    /// A new symbol named NAME, a string TABLE holds none by: out of line,
+    /// so a lookup that finds one keeps a small frame.
+    #[inline(never)]
+    fn obarray_add(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
+        let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
         let text = crate::symkey::from_name(view);
         if matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial) {
             let key = crate::names::key_of(view.bytes, view.multibyte).into_owned().into_boxed_slice();
@@ -242,8 +255,7 @@ impl Vm {
         self.generated_slots.insert(slot, id);
         self.generated_symbols.insert(id, slot);
         self.symbol_names[slot] = text;
-        self.own_symbol_names.insert(slot, name);
-        self.names_added.push(name);
+        self.slots.set_name(slot, name);
         Value::reference(slot + 1, 7)
     }
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {

@@ -760,8 +760,16 @@ impl Vm {
         self.mutator.stack.leave_kernel();
         out
     }
+    /// The slots of the symbols the collector reclaims once unreached.
+    pub(crate) fn own_symbols(&self) -> Vec<usize> {
+        let mut own = Vec::new();
+        for (slot, s) in self.slots.iter().enumerate() {
+            if s.home.reclaimable() { own.push(slot); }
+        }
+        own
+    }
     /// SLOTS as a dense membership table over every symbol slot.
-    fn slot_set<'a>(&self, slots: impl Iterator<Item = &'a usize>) -> Vec<bool> {
+    fn slot_set(&self, slots: &[usize]) -> Vec<bool> {
         let mut set = vec![false; self.slots.len()];
         for &slot in slots {
             set[slot] = true;
@@ -1270,7 +1278,6 @@ impl Vm {
     /// its log empty, without collecting: what a world image holds, since to
     /// the process that restores it the image is the old generation.
     pub(crate) fn settle_generations(&mut self) {
-        self.names_added.clear();
         self.store_pool.settle_minor();
         // Everything charged since the last collection is old now.
         self.payload_settled = self.gc_payload_bytes;
@@ -1305,22 +1312,22 @@ impl Vm {
             |pair| self.cons_pair(pair).is_ok() && pair.index_if(3).is_none_or(|i| i >= self.conses.len() || !self.conses.is_free(i)),
         );
     }
-    /// Reset the slots of the obarray symbols LIVE leaves out and free them.
-    fn reclaim_obarray_symbols(&mut self, live: &HashSet<usize>) {
-        let dead: Vec<usize> = self.own_symbol_names.keys().copied().filter(|slot| !live.contains(slot)).collect();
-        for slot in dead {
+    /// Reset the slots of the obarray symbols OWN, those LIVE leaves out, and
+    /// free them.
+    fn reclaim_obarray_symbols(&mut self, own: &[usize], live: &HashSet<usize>) {
+        for &slot in own.iter().filter(|slot| !live.contains(slot)) {
             let version = self.slots[slot].version.checked_add(1).expect("symbol version exhausted");
             // The collector's write.
             let reset = self.slots.collector_slot_mut(slot);
             *reset = Slot::new();
             reset.version = version;
+            self.slots.set_name(slot, Value::UNBOUND);
             self.symbol_names[slot].clear();
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
             if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
             self.obarray_free_slots.push(slot);
         }
-        self.own_symbol_names.retain(|slot, _| live.contains(slot));
     }
     /// Release grossly oversized tables and free lists, but retain modest
     /// slack for allocation.
@@ -1487,7 +1494,8 @@ impl Vm {
         let before = self.heap_objects();
         self.clear_collection_caches();
         // Membership by slot, tested for every symbol and slot visited below.
-        let in_obarray = self.slot_set(self.own_symbol_names.keys());
+        let own_symbols = self.own_symbols();
+        let in_obarray = self.slot_set(&own_symbols);
         lap.lap(&mut self.gc_times, Phase::Setup);
         let n = gc_mark::threads(self.gc_stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
@@ -1544,7 +1552,7 @@ impl Vm {
         let compacting = self.compacts();
         lap.lap(&mut self.gc_times, Phase::Census);
         if !compacting {
-            self.reclaim_obarray_symbols(&obarray_symbols_live.reached);
+            self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
             lap.lap(&mut self.gc_times, Phase::Obarray);
             #[cfg(test)]
             if before_sweep {
@@ -1616,11 +1624,8 @@ impl Vm {
         }
         self.mutator.backtrace.visit_values(&mut |v| rewrite(v));
         self.profiler.visit_values(&mut |v| rewrite(v));
-        for (slot, name) in &mut self.own_symbol_names {
-            if obarray_symbols_live.contains(*slot) { rewrite(name); }
-        }
-        self.reclaim_obarray_symbols(&obarray_symbols_live.reached);
-        for name in self.permanent_symbol_names.values_mut() { rewrite(name); }
+        self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
+        for name in self.slots.collector_names_mut().chain(&mut self.constant_names) { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
             rewrite(s.raw_value_mut());
             rewrite(&mut s.function);
@@ -1903,8 +1908,7 @@ impl Vm {
         // next full.)
         again.extend(self.cell_pairs.pairs());
         // No symbol is reclaimed: those of obarrays of their own are roots
-        // like the rest, their names made since among the roots
-        // (`names_added`), their slots by the slots' cards.
+        // like the rest, read with their names by the slots' cards.
         #[cfg(test)]
         assert!(!std::mem::take(&mut self.gc_stress.faults.minor_panics), "a planted fault");
         let none = vec![false; self.slots.len()];
@@ -1953,7 +1957,6 @@ impl Vm {
         // What a minor did not free, or a promote-all kept, is old now.
         self.regions.age();
         self.payload_settled = self.gc_payload_bytes;
-        self.names_added.clear();
         self.store_pool.settle_minor();
         self.functions.settle();
         self.slots.settle();
@@ -1963,7 +1966,6 @@ impl Vm {
     }
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
-        self.names_added.clear();
         self.functions.settle();
         self.slots.settle();
         self.commit_epoch();
@@ -2010,7 +2012,7 @@ impl Vm {
     /// sweeps. The colours stay in the tables (`Table::marked'); the rest is
     /// returned.
     pub(crate) fn mark_only(&mut self, roots: &[Value], keep_weak: bool) -> MarkedSet {
-        let in_obarray = self.slot_set(self.own_symbol_names.keys());
+        let in_obarray = self.slot_set(&self.own_symbols());
         let marked = self.mark_heap(roots, &in_obarray, MarkFor::Only { keep_weak }, 1, &mut Lap(None)).expect("no key ends it");
         let Marked { code_marks, state, .. } = marked;
         MarkedSet { code_marks, obarray_symbols_live: state.obarray_symbols_live.reached, region_marks: state.region_marks,
@@ -2134,13 +2136,8 @@ impl Vm {
         }
         self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend(self.doomed_finalizers.iter().copied());
-        // A minor's are the names made since the last collection, of
-        // obarrays of their own too: the rest are old.
-        if minor {
-            pending.extend_from_slice(&self.names_added);
-        } else {
-            pending.extend(self.permanent_symbol_names.values().copied());
-        }
+        // The slots' names are read with the slots; nil's and t's have none.
+        pending.extend(self.constant_names.iter().copied().filter(|v| keep(v)));
         pending.extend(self.terminal_bindings.iter().flat_map(crate::terminal_host::TerminalBinding::values));
         // The order holds its buffers itself: a name slot is a symbol Lisp
         // can set, so it is no root to rely on.
@@ -2273,9 +2270,9 @@ impl Vm {
         let v = handed.value();
         if v.tag() == 7 {
             let slot = v.payload() as usize - 1;
-            if let Some(&name) = self.own_symbol_names.get(&slot) && state.obarray_symbols_live.insert(slot) {
+            if self.reclaimable(slot) && state.obarray_symbols_live.insert(slot) {
                 let s = &self.slots[slot];
-                pending.extend([name, s.raw_value(), s.function, s.plist]);
+                pending.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist]);
                 if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                     pending.push(Value::reference(target + 1, 7));
                 }
@@ -2471,9 +2468,25 @@ mod tests {
         assert_eq!(vm.eval_source_raw("(equal (symbol-name 'minor-named-symbol) \"minor-named-symbol\")").unwrap(), Value::TRUE);
     }
 
+    /// nil's and t's names, which no slot holds, are the strings
+    /// `symbol-name' kept, through a minor and a full.
+    #[test]
+    fn nil_and_t_keep_their_names_through_collections() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_verify(true);
+        vm.eval_source_raw("(setq gc-cons-threshold 1000000000) (symbol-name nil) (symbol-name t)").unwrap();
+        assert!(vm.collect_minor(&[]));
+        vm.collect(&mut []);
+        vm.eval_source_raw("(setq kept-names (list (symbol-name nil) (symbol-name t)))").unwrap();
+        assert!(vm.collect_minor(&[]));
+        vm.collect(&mut []);
+        let same = "(and (eq (car kept-names) (symbol-name nil)) (eq (car (cdr kept-names)) (symbol-name t)) (equal kept-names '(\"nil\" \"t\")))";
+        assert_eq!(vm.eval_source_raw(same).unwrap(), Value::TRUE);
+    }
+
     /// A name interned into an old obarray of its own since the last
-    /// collection is young, and a root of a minor (`names_added`), which
-    /// reads no other name of such a symbol.
+    /// collection is young, and read by a minor under its slot's card.
     #[test]
     fn a_minor_keeps_a_name_interned_into_an_obarray_of_its_own() {
         let mut vm = Vm::new();
@@ -2486,8 +2499,8 @@ mod tests {
         assert_eq!(vm.eval_source_raw("(equal (symbol-name (intern-soft \"minor-young\" minor-obarray)) \"minor-young\")").unwrap(), Value::TRUE);
     }
 
-    /// What is put on a condition since the last collection is read by a
-    /// minor from the registry's log, which is all it reads of the registry.
+    /// What is put on an old condition since the last collection is read
+    /// by a minor under its slot's card.
     #[test]
     fn a_minor_keeps_what_was_put_on_an_old_condition() {
         let mut vm = Vm::new();

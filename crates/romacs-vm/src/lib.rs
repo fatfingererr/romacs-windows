@@ -1768,22 +1768,10 @@ pub struct Vm {
     names: names::Names,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
-    // The symbols the collector reclaims once unreached, by slot, with the
-    // names they were made with: those of obarrays of their own and the
-    // uninterned. Read for the symbols marked, which these are only if reached.
-    // GC_CLASS(Rescanned)
-    own_symbol_names: HashMap<usize, Value>,
-    // The names interned symbols were made with: kept as long as they are.
+    /// The names `symbol-name` kept for nil and t, which have no slot
+    /// (`Slots::name` holds the rest); UNBOUND for none yet.
     // GC_CLASS(Root)
-    permanent_symbol_names: HashMap<u64, Value>,
-    /// The symbol names made since the last collection, the only ones a
-    /// minor can find young: those `keep_symbol_name` took, and those
-    /// of symbols of obarrays of their own (`own_symbol_names`).
-    #[snapshot(at_rest)]
-    // What that map took since the last collection: a minor's roots for it,
-    // a full reading the map; emptied at every collection.
-    // GC_CLASS(Root)
-    names_added: Vec<Value>,
+    constant_names: [Value; 2],
     /// Counted-handle pool for Lisp values stored inside `romacs-store`.
     // GC_CLASS(Root)
     pub(crate) store_pool: store_val::StorePool,
@@ -1967,7 +1955,7 @@ impl Vm {
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
-            names_added: Vec::new(),
+            constant_names: [Value::UNBOUND; 2],
             store_pool: store_val::StorePool::default(),
             next_anchor_serial: 1,
             payload_settled: 0,
@@ -2029,8 +2017,6 @@ impl Vm {
             allocation: Default::default(),
             names: names::Names::default(),
             symbol_names: vec![],
-            own_symbol_names: HashMap::default(),
-            permanent_symbol_names: HashMap::default(),
             native_case_serials: [0; 4],
             char_table_writes: 0,
             obarray_free_slots: Vec::new(),

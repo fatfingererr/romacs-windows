@@ -158,6 +158,10 @@ impl crate::Vm {
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {
     list: Vec<Slot>,
+    /// By slot, the Lisp string its symbol was made with or `symbol-name`
+    /// kept (UNBOUND for none yet): a heap value of the slot, under its
+    /// card, marked and moved with it.
+    names: Vec<Value>,
     /// One byte for each `CARD` slots: nonzero when one of them may have
     /// been written since the last collection.
     cards: Vec<u8>,
@@ -218,6 +222,20 @@ impl Slots {
     pub(crate) fn set_home(&mut self, i: usize, home: Home) {
         self.list[i].home = home;
     }
+    /// The name slot I's symbol keeps, if any.
+    pub(crate) fn name(&self, i: usize) -> Option<Value> {
+        self.names.get(i).copied().filter(|&name| name != Value::UNBOUND)
+    }
+    /// Keep NAME as slot I's symbol's name: its card set, as for any value
+    /// of the slot, but no Lisp write.
+    pub(crate) fn set_name(&mut self, i: usize, name: Value) {
+        self.cards[i / CARD] = 1;
+        self.names[i] = name;
+    }
+    /// Every slot's name, by slot, UNBOUND for none.
+    pub(crate) fn names(&self) -> &[Value] {
+        &self.names
+    }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {
         let i = self.list.len();
@@ -226,9 +244,11 @@ impl Slots {
         }
         self.cards[i / CARD] = 1;
         self.list.push(slot);
+        self.names.push(Value::UNBOUND);
     }
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.list.reserve(additional);
+        self.names.reserve(additional);
         self.cards.reserve(additional / CARD + 1);
     }
     /// The ranges of slots that may have been written since the last
@@ -259,6 +279,10 @@ impl Slots {
     /// nothing.
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
+    }
+    /// Every slot's name, for the collector to rewrite.
+    pub(crate) fn collector_names_mut(&mut self) -> std::slice::IterMut<'_, Value> {
+        self.names.iter_mut()
     }
 }
 

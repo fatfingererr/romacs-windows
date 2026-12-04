@@ -101,8 +101,7 @@ impl Vm {
         self.objects.make_permanent(remembered);
         let holders = self.objects.iter().enumerate().filter(|&(_, object)| shares_storage(object)).map(|(i, _)| u32::try_from(i).expect("an object's index fits a Value")).collect();
         self.functions.make_image(self.request_code.free_ids());
-        let mut obarray_symbols: Vec<usize> = self.own_symbol_names.keys().copied().collect();
-        obarray_symbols.sort_unstable();
+        let obarray_symbols: Vec<usize> = (0..self.slots.len()).filter(|&slot| self.reclaimable(slot)).collect();
         self.world_image = WorldImage {
             obarray_symbols,
             // Taken at the first full (`image_roots`).
