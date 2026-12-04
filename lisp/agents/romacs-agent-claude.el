@@ -1258,7 +1258,7 @@ name is longer than Claude Code keeps."
   :log-path #'romacs-agent--claude-log-path
   :history '(:find romacs-agent-claude-history--find
              :keep romacs-agent-claude-history--keep
-             :describe romacs-agent-claude-history--describe :events romacs-agent-claude-history--events
+             :events romacs-agent-claude-history--events
              :page-events romacs-agent-claude-history--page-events))
 
 (provide 'romacs-agent-claude)

@@ -108,7 +108,9 @@ first: none, as of a source here."
 
 (cl-defmethod romacs-agent-board-source-history ((_source romacs-agent-log-local-source))
   (when romacs-agent-board--settled
-    (romacs-agent-history-items)))
+    (romacs-agent-history-items
+     (unless (eq romacs-agent-summary--unloaded-rows :unbound)
+       romacs-agent-summary--unloaded-rows))))
 
 (defun romacs-agent-board--project (cwd)
   "A project's name for CWD, a directory: as every row of it says it."
@@ -538,6 +540,7 @@ showing settled upgrades to full."
                       (or (null loaded) (and (not full) (integerp loaded) (<= target loaded))))))
     (unless usable
       (let* ((romacs-agent-summary--window-more 0)
+             (romacs-agent-summary--unloaded-rows nil)
              (summaries (if target
                             (romacs-agent-summary nil source target)
                           (romacs-agent-summary nil source)))

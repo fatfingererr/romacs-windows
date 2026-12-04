@@ -1004,7 +1004,7 @@ thread: its rollout, wherever its day put it."
   :native-id-p #'romacs-agent--uuid-p
   :history '(:find romacs-agent-codex-history--find
              :keep romacs-agent-codex-history--keep
-             :describe romacs-agent-codex-history--describe :events romacs-agent-codex-history--events))
+             :events romacs-agent-codex-history--events))
 
 (provide 'romacs-agent-codex)
 ;;; romacs-agent-codex.el ends here

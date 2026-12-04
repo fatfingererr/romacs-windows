@@ -383,8 +383,9 @@ service's answer is not known (`romacs-agent-remote--unconfirmed')."
   (romacs-agent--keep-item session item)
   (unless romacs-agent--queue-quiet (romacs-agent--changed session)))
 
-(defun romacs-agent--dequeue (session item)
-  "Take ITEM (by identity) out of SESSION's queue; non-nil when it was there."
+(defun romacs-agent--dequeue (session item &optional skip-unkeep)
+  "Take ITEM (by identity) out of SESSION's queue; non-nil when it was there.
+When SKIP-UNKEEP is non-nil, assume its durable record was already removed."
   (when (memq item (romacs-agent-queue session))
     (if (eq item (car (romacs-agent-queue session)))
         ;; The head, as a write takes it: at once.
@@ -393,7 +394,7 @@ service's answer is not known (`romacs-agent-remote--unconfirmed')."
       (setf (romacs-agent-queue session) (delq item (romacs-agent-queue session))
             (romacs-agent-queue-tail session) (last (romacs-agent-queue session))))
     (cl-decf (romacs-agent-queue-length session))
-    (romacs-agent--unkeep-item session item)
+    (unless skip-unkeep (romacs-agent--unkeep-item session item))
     (romacs-agent--draft-gone item)
     (unless romacs-agent--queue-quiet (romacs-agent--changed session))
     t))
@@ -437,12 +438,20 @@ longer waiting, or not its user's to change."
     (romacs-agent-queue-hold session item nil)))
 
 (defun romacs-agent-queue-drop (session item)
-  "Take ITEM out of SESSION's queue, unsent, its kept record with it.  Nil
-when ITEM is no longer waiting, or not its user's to change."
-  (when (and (romacs-agent--queue-mine session item) (romacs-agent--dequeue session item))
-    (romacs-agent--dispatch-soon session)
-    (romacs-agent--changed session)
-    t))
+  "Take ITEM out of SESSION's queue, unsent, its kept record with it.
+Nil when ITEM is no longer waiting, not its user's to change, or its
+durable delete fails (leaving the draft queued in memory and on disk)."
+  (when (romacs-agent--queue-mine session item)
+    (let ((unkept (romacs-agent--unkeep-item session item)))
+      (if (eq (car-safe unkept) 'error)
+          (progn
+            (message "Romacs: could not remove queued draft: %s"
+                     (if (consp (cadr unkept)) (error-message-string (cadr unkept)) (cadr unkept)))
+            nil)
+        (when (romacs-agent--dequeue session item t)
+          (romacs-agent--dispatch-soon session)
+          (romacs-agent--changed session)
+          t)))))
 
 (defun romacs-agent-queue-move (session item delta)
   "Move ITEM DELTA places in SESSION's queue (-1 one sooner, 1 one later):
@@ -559,28 +568,33 @@ nothing is written."
        (when done (funcall done answer))))))
 
 (defun romacs-agent--unkeep-item (session item)
-  "ITEM is out of SESSION's queue: let go of its kept record (or any pending
-put for it), clearing the session's mark once the delete succeeds and no
-rows remain."
-  (when (and (romacs-agent-item-id item)
-             (or (romacs-agent-item-kept item)
-                 (and (romacs-agent--keepable-p item)
-                      (file-directory-p (romacs-agent--state-root)))))
+  "ITEM is out of SESSION's queue: let go of its kept record, clearing `kept'
+and the session's mark only once the durable delete succeeds and no rows remain.
+Return `(ok t)', `(ok nil)' when nothing was durable, or `(error ERR)'."
+  (if (not (and (romacs-agent-item-id item)
+                (or (romacs-agent-item-kept item)
+                    (and (romacs-agent--keepable-p item)
+                         (file-directory-p (romacs-agent--state-root))))))
+      '(ok nil)
     (let ((id (romacs-agent-id session))
-          (item-id (romacs-agent-item-id item)))
-      (setf (romacs-agent-item-kept item) nil)
+          (item-id (romacs-agent-item-id item))
+          (result nil))
       (romacs-agent-store-queued-delete
        id item-id
        (lambda (answer)
+         (setq result answer)
          (when (eq (car answer) 'ok)
-           ;; Its mark goes with the last row the store keeps, not the last in
-           ;; this queue: rows whose sending was unsure stay for the next load.
-           (unless (or (cl-some #'romacs-agent-item-kept (romacs-agent-queue session))
+           (setf (romacs-agent-item-kept item) nil)
+           ;; Its mark goes with the last row kept, not the last in this queue:
+           ;; rows whose sending was unsure stay for the next load.
+           (unless (or (cl-some (lambda (other) (and (not (eq other item)) (romacs-agent-item-kept other)))
+                                (romacs-agent-queue session))
                        (condition-case nil
                            (cl-some (lambda (row) (not (equal (romacs-agent-item-id row) item-id)))
                                     (romacs-agent-store-queued id))
                          (romacs-agent-store-unread t)))
-             (romacs-agent-mark id 'queued nil))))))))
+             (romacs-agent-mark id 'queued nil)))))
+      (or result '(ok t)))))
 
 (provide 'romacs-agent-queue)
 ;;; romacs-agent-queue.el ends here

@@ -15,6 +15,23 @@
 (require 'romacs-agent)
 (require 'romacs-agent-writer)
 
+(declare-function romacs--agent-owner-lock "crates/romacs-vm/src/prims/agent_log.rs" (root action))
+
+(defun romacs-agent-store--ensure-owner ()
+  "Acquire exclusive ownership of `STATE-ROOT/owner.lock' if free.
+Return non-nil when held by this process."
+  (romacs--agent-owner-lock (romacs-agent--state-root) 'acquire))
+
+(defun romacs-agent-store--require-owner ()
+  "Ensure this process owns `STATE-ROOT/owner.lock', or signal an error."
+  (or (romacs-agent-store--ensure-owner)
+      (error "Agents state root is owned by another process (owner.lock held): %s"
+             (romacs-agent--state-root))))
+
+(defun romacs-agent-store--release-owner ()
+  "Release this process's exclusive lock on `STATE-ROOT/owner.lock'."
+  (romacs--agent-owner-lock (romacs-agent--state-root) 'release))
+
 (defvar romacs-agent-store--db nil
   "The open database, as ((FILE . QUEUED) . DB), or nil: QUEUED when it
 was opened to read, its writes queued to the writer.")
@@ -162,9 +179,9 @@ driver sources, and the long wait for the store's lock."
   (nth 7 row))
 
 (defun romacs-agent-store--row-of (row)
-  "The `romacs-agent' record constructed from 23-element ROW alone."
+  "The `romacs-agent' record constructed from session ROW alone."
   (pcase-let* ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
-                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
+                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer . ,_)
                 row)
                (harness (intern (if (and (stringp harness) (not (string-empty-p harness))) harness "unknown"))))
     (romacs-agent--make :id id :dir dir :harness harness :provider provider :model model
@@ -199,18 +216,37 @@ driver sources, and the long wait for the store's lock."
                       "user" (if (romacs-agent-item-user item) t :false)))
 
 (defun romacs-agent-store--item-from-object (id position object)
-  "Decode a queued item from ID, POSITION, and parsed JSON OBJECT."
-  (romacs-agent-item (gethash "text" object)
-                     :images (append (gethash "images" object) nil)
-                     :messages (mapcar (lambda (kept)
-                                         (let ((message (romacs-agent--message-of kept)))
-                                           (if (equal (plist-get message :text) "")
-                                               (plist-put message :text nil)
-                                             message)))
-                                       (gethash "messages" object))
-                     :kind 'next :own (romacs-agent--value (gethash "own" object))
-                     :user (eq (gethash "user" object) t)
-                     :id id :position position :kept t))
+  "Decode a queued item from ID, POSITION, and parsed JSON OBJECT strictly."
+  (let ((text (gethash "text" object))
+        (user (gethash "user" object))
+        (own (gethash "own" object))
+        (images (gethash "images" object))
+        (messages (gethash "messages" object)))
+    (unless (and (stringp id) (not (string-empty-p id)))
+      (error "queued.json entry missing string id"))
+    (unless (numberp position)
+      (error "queued.json entry missing numeric position"))
+    (unless (stringp text)
+      (error "queued.json entry missing string text"))
+    (unless (memq user '(t :false))
+      (error "queued.json entry missing boolean user owner"))
+    (unless (or (null own) (eq own :null) (stringp own))
+      (error "queued.json entry has invalid own field"))
+    (unless (or (null images) (vectorp images))
+      (error "queued.json entry has invalid images field"))
+    (unless (or (null messages) (vectorp messages))
+      (error "queued.json entry has invalid messages field"))
+    (romacs-agent-item text
+                       :images (append images nil)
+                       :messages (mapcar (lambda (kept)
+                                           (let ((message (romacs-agent--message-of kept)))
+                                             (if (equal (plist-get message :text) "")
+                                                 (plist-put message :text nil)
+                                               message)))
+                                         messages)
+                       :kind 'next :own (romacs-agent--value own)
+                       :user (eq user t)
+                       :id id :position position :kept t)))
 
 (defun romacs-agent-store--queued-write-file (file items)
   "Atomically write ITEMS sorted by position to FILE (`DIR/queued.json')."
@@ -238,33 +274,34 @@ Signals `romacs-agent-store-unread' if FILE cannot be read or parsed."
                                        (or (romacs-agent-item-position b) 0))))))
     (error (signal 'romacs-agent-store-unread (list id (error-message-string err))))))
 
+(defun romacs-agent-store--legacy-rows (table sql &optional args)
+  "Query legacy SQLite TABLE with SQL and ARGS if `sessions.sqlite' has it.
+Leaves the table untouched.  Signals on I/O or SQLite error."
+  (let ((db-file (romacs-agent-store--file)))
+    (when (and (file-attributes db-file) (fboundp 'sqlite-available-p) (sqlite-available-p))
+      (let* ((cached (and (equal (caar romacs-agent-store--db) db-file) (cdr romacs-agent-store--db)))
+             (db (or cached (let ((handle (sqlite-open db-file t)))
+                              (sqlite-pragma handle (format "busy_timeout = %d" romacs-agent-store-patience))
+                              handle))))
+        (unwind-protect
+            (when (sqlite-select db "select 1 from sqlite_master where type = 'table' and name = ?" (list table))
+              (sqlite-select db sql args))
+          (unless cached (ignore-errors (sqlite-close db))))))))
+
 (defun romacs-agent-store--legacy-queued (id file)
   "Migrate legacy queued rows for session ID from `sessions.sqlite' into FILE
-once, leaving the SQLite table untouched.  Signals `romacs-agent-store-unread'
-if `sessions.sqlite' exists but cannot be opened or read."
-  (let* ((db-file (romacs-agent-store--file))
-         (db-exists (condition-case err (and (file-attributes db-file) t)
-                      (error (signal 'romacs-agent-store-unread (list id (error-message-string err)))))))
-    (when (and db-exists (fboundp 'sqlite-available-p) (sqlite-available-p))
-      (let* ((cached (and (equal (caar romacs-agent-store--db) db-file) (cdr romacs-agent-store--db)))
-             (db (or cached
-                     (condition-case err
-                         (let ((handle (sqlite-open db-file t)))
-                           (sqlite-pragma handle (format "busy_timeout = %d" romacs-agent-store-patience))
-                           handle)
-                       (error (signal 'romacs-agent-store-unread (list id (error-message-string err))))))))
-        (unwind-protect
-            (condition-case err
-                (when (sqlite-select db "select 1 from sqlite_master where type = 'table' and name = 'queued'")
-                  (let ((items (mapcar (lambda (row)
-                                         (romacs-agent-store--item-from-object
-                                          (nth 0 row) (nth 1 row) (json-parse-string (nth 2 row))))
-                                       (sqlite-select db "select id, position, item from queued where session = ? order by position"
-                                                      (list id)))))
-                    (when items (romacs-agent-store--queued-write-file file items))
-                    items))
-              (error (signal 'romacs-agent-store-unread (list id (error-message-string err)))))
-          (unless cached (ignore-errors (sqlite-close db))))))))
+once, leaving the SQLite table untouched."
+  (condition-case err
+      (let ((items (mapcar (lambda (row)
+                             (romacs-agent-store--item-from-object
+                              (nth 0 row) (nth 1 row) (json-parse-string (nth 2 row))))
+                           (romacs-agent-store--legacy-rows
+                            "queued" "select id, position, item from queued where session = ? order by position"
+                            (list id)))))
+        (when (and items (romacs-agent-store--ensure-owner))
+          (romacs-agent-store--queued-write-file file items))
+        items)
+    (error (signal 'romacs-agent-store-unread (list id (error-message-string err))))))
 
 (defun romacs-agent-store-queued (id)
   "The messages kept waiting for the session ID names, in order; none when
@@ -279,15 +316,17 @@ rows from `sessions.sqlite' once.  Signals `romacs-agent-store-unread' on error.
 
 (defun romacs-agent-store--queued-mutate (id fn &optional done)
   "Load session ID's queued items, transform via FN, and write atomically.
-Calls DONE with `(ok t)' or `(error ERR)' and returns that answer."
+Requires `STATE-ROOT/owner.lock'.  Calls DONE with `(ok t)' or `(error ERR)'."
   (let ((answer
          (condition-case err
-             (let* ((file (romacs-agent-store--queued-file id))
-                    (items (romacs-agent-store-queued id))
-                    (next (funcall fn items file)))
-               (unless (eq next :skip)
-                 (romacs-agent-store--queued-write-file file next))
-               '(ok t))
+             (progn
+               (romacs-agent-store--require-owner)
+               (let* ((file (romacs-agent-store--queued-file id))
+                      (items (romacs-agent-store-queued id))
+                      (next (funcall fn items file)))
+                 (unless (eq next :skip)
+                   (romacs-agent-store--queued-write-file file next))
+                 '(ok t)))
            (error (list 'error err)))))
     (when done (funcall done answer))
     answer))

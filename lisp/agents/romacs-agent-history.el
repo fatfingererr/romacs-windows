@@ -48,8 +48,9 @@ more than SCAN bytes of it read (`romacs--harness-log-fill')."
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
 (declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
+(declare-function romacs--agent-transcript-describe "crates/romacs-vm/src/prims/agent_log.rs" (path size harness))
 (declare-function romacs--agent-transcripts-scan "crates/romacs-vm/src/prims/agent_log.rs" (places limit cache))
-(declare-function romacs--agent-rows-known-native "crates/romacs-vm/src/prims/agent_log.rs" (root exclude))
+(declare-function romacs-agent-index-unloaded "romacs-agent-index" (&optional parent))
 
 (defconst romacs-agent-history--heads '(131072 524288 1048576)
   "The heads read, in turn, until one names its transcript: Codex writes
@@ -86,21 +87,36 @@ first instance of that harness, run with the default directory)."
                unless (gethash key seen)
                collect (progn (puthash key t seen) place)))))
 
+(defun romacs-agent-history--native-desc (harness entry)
+  "Build a description plist from native Rust scan/describe ENTRY for HARNESS."
+  (when (plist-get entry :cwd)
+    (list :harness harness
+          :id (plist-get entry :id)
+          :cwd (plist-get entry :cwd)
+          :title (romacs-agent-transcript-title (plist-get entry :prompt)))))
+
 (defun romacs-agent-history--describe (path size mtime harness)
-  "PATH's description, read from its head once per SIZE and MTIME: from
-a longer head while it names no title."
+  "PATH's description, read from its head once per SIZE and MTIME.
+Claude and Codex use the native incremental head reader; custom drivers
+use their `:describe' hook.  I/O failures are never cached."
   (let ((cached (gethash path romacs-agent-history--descriptions)))
     (if (and cached (eql (car cached) size) (equal (cadr cached) mtime))
         (cddr cached)
-      (let ((description nil) (heads romacs-agent-history--heads))
-        (while heads
-          (setq description (funcall (romacs-agent-history--get harness :describe)
-                                     (romacs-agent-transcript-read path 0 (min size (car heads))
-                                                                 (romacs-agent-history--get harness :keep))
-                                     path))
-          (setq heads (and (not (plist-get description :title)) (> size (car heads)) (cdr heads))))
-        (puthash path (cons size (cons mtime description)) romacs-agent-history--descriptions)
-        description))))
+      (if (memq harness '(claude codex))
+          (let* ((head (romacs--agent-transcript-describe path size harness))
+                 (desc (romacs-agent-history--native-desc harness head)))
+            (unless (plist-get head :unreadable)
+              (puthash path (cons size (cons mtime desc)) romacs-agent-history--descriptions))
+            desc)
+        (let ((description nil) (heads romacs-agent-history--heads))
+          (while heads
+            (setq description (funcall (romacs-agent-history--get harness :describe)
+                                       (romacs-agent-transcript-read path 0 (min size (car heads))
+                                                                     (romacs-agent-history--get harness :keep))
+                                       path))
+            (setq heads (and (not (plist-get description :title)) (> size (car heads)) (cdr heads))))
+          (puthash path (cons size (cons mtime description)) romacs-agent-history--descriptions)
+          description)))))
 
 (declare-function romacs-agent-t3-thread-titles "romacs-agent-t3" (store))
 (declare-function romacs-agent-t3-title-key "romacs-agent-t3" (instance native))
@@ -149,12 +165,9 @@ a longer head while it names no title."
              for mtime = (plist-get entry :mtime)
              for description = (if (plist-get entry :cached)
                                    (cddr (gethash path romacs-agent-history--descriptions))
-                                 (let ((desc (when (plist-get entry :cwd)
-                                               (list :harness (plist-get entry :harness)
-                                                     :id (plist-get entry :id)
-                                                     :cwd (plist-get entry :cwd)
-                                                     :title (romacs-agent-transcript-title (plist-get entry :prompt))))))
-                                   (puthash path (cons size (cons mtime desc)) romacs-agent-history--descriptions)
+                                 (let ((desc (romacs-agent-history--native-desc (plist-get entry :harness) entry)))
+                                   (unless (plist-get entry :unreadable)
+                                     (puthash path (cons size (cons mtime desc)) romacs-agent-history--descriptions))
                                    desc))
              for item = (romacs-agent-history--build-item
                          from-t3 stores path size mtime
@@ -187,9 +200,8 @@ ran it: its first prompt is then T3's preamble."
     (nconc (romacs-agent-history--scan-native (nreverse native) from-t3 stores)
            (romacs-agent-history--scan-custom (nreverse custom) from-t3 stores))))
 
-(defun romacs-agent-history-list (&optional _wait)
-  "List the harnesses' transcripts by scanning their directories directly.
-Optional _WAIT is accepted for caller compatibility; scanning is synchronous."
+(defun romacs-agent-history-list ()
+  "List the harnesses' transcripts by scanning their directories directly."
   (setq romacs-agent-history--listing (romacs-agent-history--scan)))
 
 (defun romacs-agent-history-find (harness config-dir id)
@@ -205,9 +217,10 @@ nil when its head names no prompt; nil when no transcript has it."
         (append (list :path path :size size :mtime mtime :harness harness :id id :config-dir config-dir)
                 (romacs-agent-history--describe path size mtime harness))))))
 
-(defun romacs-agent-history-items ()
+(defun romacs-agent-history-items (&optional rows)
   "The listed transcripts no Romacs session continues, loaded or a row,
-newest first."
+newest first.  Optional ROWS supplies already-read unloaded session rows
+from `romacs-agent-index-unloaded' to avoid a second manifest scan."
   (when romacs-agent-history--listing
     (let ((known (make-hash-table :test #'equal)))
       ;; A conversation by its identity: two configuration directories can
@@ -218,14 +231,16 @@ newest first."
                           t known)
                  (when-let* ((imported (romacs-agent-imported session))) (puthash (plist-get imported :path) t known)))
                romacs-agent--sessions)
-      ;; And an unloaded session kept on disk, by its manifest's imported
-      ;; transcript path or native conversation key.
-      (let ((root (romacs-agent--state-root)))
-        (when (file-directory-p root)
-          (pcase-let ((`(,paths . ,keys) (romacs--agent-rows-known-native root (hash-table-keys romacs-agent--sessions))))
-            (dolist (path paths) (puthash path t known))
-            (pcase-dolist (`(,harness ,config-dir ,native) keys)
-              (puthash (romacs-agent--native-key harness config-dir native) t known)))))
+      ;; And unloaded sessions kept on disk, from their manifest row projection.
+      (let ((unloaded (or rows (and (file-directory-p (romacs-agent--state-root))
+                                    (romacs-agent-index-unloaded)))))
+        (dolist (row unloaded)
+          (when-let* ((path (nth 25 row)))
+            (puthash path t known))
+          (when-let* ((native (nth 24 row))
+                      (harness (nth 2 row))
+                      ((and (stringp harness) (not (string-empty-p harness)))))
+            (puthash (romacs-agent--native-key (intern harness) (nth 23 row) native) t known))))
       (sort (cl-remove-if (lambda (item)
                             (or (gethash (romacs-agent--native-key (plist-get item :harness) (plist-get item :config-dir)
                                                                    (plist-get item :id))

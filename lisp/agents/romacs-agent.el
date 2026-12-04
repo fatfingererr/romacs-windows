@@ -916,8 +916,11 @@ slowly.")
 
 (defun romacs-agent--json (object)
   "OBJECT as JSON text: `json-serialize' gives UTF-8 bytes, this the
-characters they encode, to put in a buffer, a string or more JSON."
-  (decode-coding-string (json-serialize object :false-object :false :null-object :null) 'utf-8))
+characters they encode, to put in a buffer, a string or more JSON.
+A `(:raw . STRING)' cell returns STRING as already-encoded JSON."
+  (if (eq (car-safe object) :raw)
+      (cdr object)
+    (decode-coding-string (json-serialize object :false-object :false :null-object :null) 'utf-8)))
 
 (defun romacs-agent--write-json (file object)
   "Write OBJECT as JSON to FILE in UTF-8, atomically, readable only by the user.

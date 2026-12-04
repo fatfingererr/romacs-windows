@@ -43,22 +43,6 @@
     ("user_message" (romacs-agent--value (gethash "message" payload)))
     ("item_completed" (romacs-agent--text-of (gethash "content" (gethash "item" payload))))))
 
-(defun romacs-agent-codex-history--describe (objects path)
-  "Describe a Codex rollout at PATH from its head OBJECTS."
-  (let ((thread nil) (cwd nil) (title nil))
-    (cl-loop for line in objects
-             for payload = (gethash "payload" line)
-             when (hash-table-p payload) do
-             (pcase (gethash "type" line)
-               ("session_meta" (setq thread (romacs-agent--value (gethash "id" payload))
-                                     cwd (romacs-agent--value (gethash "cwd" payload))))
-               ("event_msg" (setq title (or title (romacs-agent-transcript-title (romacs-agent-codex-history--prompt payload))))))
-             until title)
-    (setq thread (or thread (and (string-match "\\([0-9a-f]\\{8\\}-[0-9a-f-]\\{27\\}\\)\\.jsonl\\'" path)
-                                 (match-string 1 path))))
-    (when (and (romacs-agent--uuid-p thread) cwd)
-      (list :harness 'codex :id thread :cwd cwd :title title))))
-
 (defun romacs-agent-codex-history--input (payload)
   (let ((arguments (gethash "arguments" payload)) (input (gethash "input" payload)))
     (cond ((stringp arguments)

@@ -40,20 +40,6 @@ result, an injected context)."
 project it was run, or nil."
   (car (file-expand-wildcards (expand-file-name (format "projects/*/%s.jsonl" id) dir))))
 
-(defun romacs-agent-claude-history--describe (objects path)
-  "A Claude Code transcript's description from its head's OBJECTS, its
-:title nil while they name no prompt; nil while they name no directory."
-  (let ((cwd nil) (title nil))
-    (cl-loop for line in objects
-             when (and (equal (gethash "type" line) "user") (not (eq (gethash "isSidechain" line) t))) do
-             (setq cwd (or cwd (romacs-agent--value (gethash "cwd" line))))
-             (unless (or title (eq (gethash "isMeta" line) t))
-               (setq title (romacs-agent-transcript-title
-                            (romacs-agent-claude-history--prompt (gethash "content" (gethash "message" line))))))
-             until title)
-    (when cwd
-      (list :harness 'claude :id (file-name-base path) :cwd cwd :title title))))
-
 (defun romacs-agent-claude-history--turn-start (content mode &optional uuid)
   "Events beginning a turn from CONTENT in MODE, tagged with UUID, or nil."
   (unless (romacs-agent-claude-history--tool-result-p content)

@@ -64,7 +64,7 @@
               (should (eq (plist-get item :harness) 'claude))
               (should (equal (plist-get item :path) path)))
             ;; Warm relist reuses cached description without re-parsing.
-            (romacs-agent-history-list t)
+            (romacs-agent-history-list)
             (should (= (length romacs-agent-history--listing) 1))
             ;; An unloaded session continuing it (by imported.path or harnessSession) hides it.
             (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
@@ -1440,11 +1440,35 @@ replacement prompt branching from the first."
             (insert (format "{\"type\":\"session_meta\",\"payload\":{\"id\":\"%s\",\"cwd\":\"/late\"}}\n" id)
                     (format "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"content\":\"%s\"}}\n" (make-string 140000 ?a))
                     "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"found late\"}}\n"))
-          (romacs-agent-history-list t)
+          (romacs-agent-history-list)
           (should (= (length romacs-agent-history--listing) 1))
           (should (equal (plist-get (car romacs-agent-history--listing) :title) "found late"))
           (should (equal (plist-get (car romacs-agent-history--listing) :cwd) "/late")))
       (delete-directory root t))))
+
+(ert-deftest romacs-agent-history-unreadable-transcript-is-not-cached-as-untitled ()
+  ;; S5B-05: a temporary read failure on a transcript is never cached as
+  ;; untitled; once readable again with the same mtime/size, relisting finds
+  ;; its real title.
+  (skip-unless (and (fboundp 'set-file-modes) (not (eql (user-uid) 0))))
+  (let* ((config (make-temp-file "romacs-history-s5b05-" t))
+         (romacs-agent-history--listing nil)
+         (romacs-agent-history--descriptions (make-hash-table :test #'equal)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-history--places)
+                   (lambda () (list (list config 'claude "claude" config)))))
+          (let ((path (romacs-agent-history-tests--transcript config romacs-agent-history-tests--id "real title")))
+            (set-file-modes path #o000)
+            (unwind-protect
+                (progn
+                  (romacs-agent-history-list)
+                  (should-not (gethash path romacs-agent-history--descriptions))
+                  (set-file-modes path #o600)
+                  (romacs-agent-history-list)
+                  (should (= (length romacs-agent-history--listing) 1))
+                  (should (equal (plist-get (car romacs-agent-history--listing) :title) "real title")))
+              (ignore-errors (set-file-modes path #o600)))))
+      (delete-directory config t))))
 
 (ert-deftest romacs-agent-history-arrivals-are-rounds-of-their-own ()
   ;; A notification Claude Code wrote into a transcript: an arrival, a

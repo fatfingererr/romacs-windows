@@ -1071,5 +1071,80 @@ error event raised on a session, newest first, and `sent' each line written."
             (should (= (caar (sqlite-select db "select count(*) from queued where session = ?" (list id))) 2))
           (sqlite-close db))))))
 
+(ert-deftest romacs-agent-queue-drop-failure-preserves-draft ()
+  ;; S5B-02: if durable delete fails during `romacs-agent-queue-drop', the
+  ;; drop fails visibly (returns nil) and the draft remains queued in memory
+  ;; and on disk.
+  (romacs-agent-test-with-store
+    (let* ((id "d6d6d6d6-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (progn (make-directory dir t)
+                           (romacs-agent-test-attach
+                            (romacs-agent--make :id id :harness 'claude :state 'running :title "drop") t))))
+      (romacs-agent-send-later session "keep me")
+      (let ((item (car (romacs-agent-queue session))))
+        (cl-letf (((symbol-function 'romacs-agent--write-json) (lambda (&rest _) (error "disk full"))))
+          (should-not (romacs-agent-queue-drop session item)))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue session)) '("keep me")))
+        (should (romacs-agent-item-kept (car (romacs-agent-queue session))))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("keep me")))))))
+
+(ert-deftest romacs-agent-queue-malformed-object-is-unread ()
+  ;; S5B-06: malformed draft entries like `[{}]' signal `romacs-agent-store-unread'
+  ;; instead of fabricating bogus empty drafts.
+  (romacs-agent-test-with-store
+    (let* ((id "d7d7d7d7-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (qfile (expand-file-name "queued.json" dir)))
+      (make-directory dir t)
+      (dolist (bad '("[{}]"
+                     "[{\"id\":\"q1\",\"position\":1.0}]"
+                     "[{\"id\":\"q1\",\"position\":\"bad\",\"text\":\"hi\",\"user\":true}]"
+                     "[{\"id\":\"q1\",\"position\":1.0,\"text\":\"hi\"}]"))
+        (write-region bad nil qfile nil 'silent)
+        (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)))))
+
+(ert-deftest romacs-agent-queue-owner-lock-excludes-second-writer ()
+  ;; S5B-01/S5B-04: while another process holds `STATE-ROOT/owner.lock',
+  ;; writes fail clearly while reads still work.
+  (romacs-agent-test-with-store
+    (let* ((root (romacs-agent--state-root))
+           (id "d8d8d8d8-0000-4000-8000-000000000000")
+           (dir (expand-file-name id root))
+           (item (romacs-agent-item "hello" :id "q1" :position 1.0 :kept t)))
+      (make-directory dir t)
+      (romacs-agent-store-queued-put id item)
+      (romacs-agent-store--release-owner)
+      (let* ((lock-file (expand-file-name "owner.lock" root))
+             (ready (make-temp-file "romacs-lock-ready-"))
+             (proc (start-process "lock-holder" nil "python3" "-c"
+                                  "import fcntl, sys, time\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nopen(sys.argv[2], 'w').write('ok')\ntime.sleep(30)\n"
+                                  lock-file ready)))
+        (unwind-protect
+            (progn
+              (let ((deadline (+ (float-time) 5.0)))
+                (while (and (< (float-time) deadline)
+                            (not (equal (ignore-errors (with-temp-buffer (insert-file-contents ready) (buffer-string))) "ok")))
+                  (sleep-for 0.02)))
+              ;; Reads still work while another process holds owner.lock.
+              (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("hello")))
+              ;; Writes fail with a clear owner-lock error.
+              (let ((result nil))
+                (romacs-agent-store-queued-put id (romacs-agent-item "second" :id "q2" :position 2.0)
+                                               (lambda (r) (setq result r)))
+                (should (eq (car result) 'error))
+                (should (string-match-p "owner\\.lock" (error-message-string (cadr result)))))
+              ;; Service start also refuses cleanly while another process holds owner.lock.
+              (require 'romacs-agent-service)
+              (let ((err (should-error (romacs-agent-service-start))))
+                (should (string-match-p "owner\\.lock" (error-message-string err)))))
+          (when (process-live-p proc) (kill-process proc))
+          (ignore-errors (delete-file ready)))
+        ;; After holder exits/SIGKILLs, lock is automatically freed by the OS and writes resume.
+        (let ((deadline (+ (float-time) 5.0)))
+          (while (and (< (float-time) deadline) (process-live-p proc)) (sleep-for 0.02)))
+        (should (equal (romacs-agent-store-queued-put id (romacs-agent-item "after-kill" :id "q2" :position 2.0)) '(ok t)))
+        (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("hello" "after-kill")))))))
+
 (provide 'romacs-agent-queue-tests)
 ;;; romacs-agent-queue-tests.el ends here
