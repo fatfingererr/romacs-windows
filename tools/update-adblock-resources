@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Record upstream uBlock Origin scriptlets into etc/browser/adblock-resources.json
+# in the JSON schema adblock-rust's ResourceStorage reads.
+
+set -euo pipefail
+
+TAG="${1:-1.77.4}"
+EXPECTED_SHA256="${2:-d5ad1ca3be3c6b62a4d21672825ba13b44a2c6c6e66ff6d211b0a4b2026bc200}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/etc/browser/adblock-resources.json"
+URL="https://codeload.github.com/gorhill/uBlock/tar.gz/refs/tags/${TAG}"
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"' EXIT
+
+TARBALL="$TMPDIR/uBlock-${TAG}.tar.gz"
+curl --fail --location --silent --show-error --max-time 120 "$URL" -o "$TARBALL"
+
+ACTUAL_SHA256="$(sha256sum "$TARBALL" | awk '{print $1}')"
+if [[ -n "$EXPECTED_SHA256" && "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+    echo "update-adblock-resources: sha256 mismatch for uBlock ${TAG}" >&2
+    echo "  expected: $EXPECTED_SHA256" >&2
+    echo "  actual:   $ACTUAL_SHA256" >&2
+    exit 1
+fi
+
+tar -xzf "$TARBALL" -C "$TMPDIR"
+SCRIPTLETS="$TMPDIR/uBlock-${TAG}/src/js/resources/scriptlets.js"
+if [[ ! -f "$SCRIPTLETS" ]]; then
+    echo "update-adblock-resources: missing $SCRIPTLETS" >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname "$OUT")"
+
+node --input-type=module - "$SCRIPTLETS" "$OUT" <<'EOF'
+import { writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+const [source, output] = process.argv.slice(2);
+const { builtinScriptlets } = await import(pathToFileURL(source));
+const names = new Set(builtinScriptlets.map(({ name }) => name));
+if (names.size !== builtinScriptlets.length) {
+  throw Error('duplicate scriptlet names');
+}
+const resources = builtinScriptlets.map(({ name, aliases, fn, dependencies, requiresTrust }) => {
+  const deps = dependencies ?? [];
+  for (const dep of deps) {
+    if (!names.has(dep)) throw Error(`${name} has missing dependency ${dep}`);
+  }
+  const helper = name.endsWith('.fn');
+  const code = Function.prototype.toString.call(fn);
+  if (!helper && !/^function\s+[^(\s]+\s*\(/.test(code)) {
+    throw Error(`unrecognized callable scriptlet ${name}`);
+  }
+  return {
+    name,
+    aliases: typeof aliases === 'string' ? [aliases] : aliases ?? [],
+    kind: { mime: helper ? 'fn/javascript' : 'application/javascript' },
+    content: Buffer.from(code).toString('base64'),
+    dependencies: deps,
+    permission: requiresTrust ? 1 : 0,
+  };
+});
+await writeFile(output, JSON.stringify(resources));
+console.log(JSON.stringify({
+  output,
+  resources: resources.length,
+  callable: resources.filter(r => r.kind.mime === 'application/javascript').length,
+  helper: resources.filter(r => r.kind.mime === 'fn/javascript').length,
+  restricted: resources.filter(r => r.permission !== 0).length,
+  aliases: resources.reduce((sum, r) => sum + r.aliases.length, 0),
+}));
+EOF
