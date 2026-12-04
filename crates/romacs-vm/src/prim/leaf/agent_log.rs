@@ -205,7 +205,7 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&out))
     }
 
-    /// Select ring candidate IDs under ROOT (`offset`..`offset + limit`).
+    /// Select candidate IDs under ROOT (`offset`..`offset + limit`).
     pub(crate) fn agent_rows_candidates(
         &mut self,
         root: Value,
@@ -234,7 +234,6 @@ impl Leaf<'_> {
             (":recent", recent),
             (":more", number(res.more as u64)?),
             (":total", number(res.total as u64)?),
-            (":has-non-ring", flag(res.has_non_ring)),
         ];
         let mut plist = Vec::with_capacity(fields.len() * 2);
         for (key, value) in fields {
@@ -244,25 +243,15 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&plist))
     }
 
-    /// Read every non-excluded ring row under ROOT (optionally matching PARENT).
+    /// Read every non-excluded session row under ROOT (optionally matching PARENT).
     pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Out {
         gated()?;
         let root = self.agent_rows_root(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let exclude = self.agent_rows_exclude(exclude)?;
-        let all = rows::read_all(&root, parent.as_deref(), &exclude)
+        let rows = rows::read_all(&root, parent.as_deref(), &exclude)
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
-        let rows_val = self.agent_rows_list(&all.rows)?;
-        let fields = [
-            (":rows", rows_val),
-            (":legacy-count", number(all.legacy_count as u64)?),
-        ];
-        let mut plist = Vec::with_capacity(fields.len() * 2);
-        for (key, value) in fields {
-            plist.push(self.intern(key));
-            plist.push(value);
-        }
-        Ok(self.vm.list_value(&plist))
+        self.agent_rows_list(&rows)
     }
 
     /// Read one session row by ID under ROOT.

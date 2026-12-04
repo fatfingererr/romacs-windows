@@ -1,11 +1,12 @@
-//! Session summary rows read directly from validated ring session directories
-//! (`manifest.json`, `status.json`, `host.json`, and stop/cancel markers),
-//! without `SQLite`.
+//! Session summary rows read directly from session directories on disk
+//! (`manifest.json`, `status.json`, `host.json`, `journal.jsonl`, and
+//! stop/cancel markers), without `SQLite`.
 //!
-//! Single keyed resolver rule (`read_one`): a session comes from disk only when
-//! `host.json` has `ring: true`, is not `notesOnly`, has a non-empty `hostRun`
-//! matching `status.json`, and `status.json`'s `harness` matches `manifest.json`.
-//! Any other session falls back to `SQLite` in Lisp.
+//! Single keyed resolver rule (`read_one`): `status.json` is authoritative when
+//! `host.json` exists, is not `notesOnly`, has a non-empty `hostRun` matching
+//! `status.json`, and `status.json`'s `harness` matches `manifest.json`
+//! (regardless of `ring`). Any pre-ring or stale directory derives its row
+//! directly from `manifest.json`, markers, and `journal.jsonl` mtime.
 
 use rustix::fd::OwnedFd;
 use serde_json::Value as Json;
@@ -14,8 +15,6 @@ use std::fs::File;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 
 /// Maximum bytes read from a single session metadata JSON file.
 const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
@@ -56,31 +55,20 @@ pub struct SessionRow {
 /// Result of an ID-only candidate selection scan (`read_candidates`).
 #[derive(Clone, Debug, Default)]
 pub struct CandidatesResult {
-    /// Non-excluded ring IDs whose `status.json` sniffed an attention state.
+    /// Non-excluded IDs whose `status.json` sniffed an attention state.
     pub attention: Vec<String>,
-    /// Page `[offset, offset + limit)` of non-excluded ring `(id, mtime_secs)`
+    /// Page `[offset, offset + limit)` of non-excluded `(id, mtime_secs)`
     /// candidates ordered newest-first.
     pub recent: Vec<(String, f64)>,
-    /// Remaining non-excluded ring candidates after this page.
+    /// Remaining non-excluded candidates after this page.
     pub more: usize,
     /// Total session directories found in the root.
     pub total: usize,
-    /// Whether any non-ring / invalid-ring session or empty-disk `SQLite` store
-    /// requires consulting `SQLite`.
-    pub has_non_ring: bool,
 }
 
-/// Result of a full ring scan (`read_all`).
-#[derive(Clone, Debug, Default)]
-pub struct AllResult {
-    pub rows: Vec<SessionRow>,
-    /// Directories without a matching ring `status.json` (served from `SQLite`).
-    pub legacy_count: usize,
-}
-
-/// One ring candidate discovered by `read_dir` + `statx` + fast status sniff.
+/// One candidate discovered by `read_dir` + `statx` / fast status sniff.
 #[derive(Clone, Debug)]
-struct RingEntry {
+struct CandidateEntry {
     id: String,
     stamp: Stamp,
     maybe_attention: bool,
@@ -188,11 +176,6 @@ fn skip_ws_colon(mut rest: &[u8]) -> &[u8] {
     rest
 }
 
-fn json_val_after<'a>(bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let pos = memchr::memmem::find(bytes, key)?;
-    Some(skip_ws_colon(&bytes[pos + key.len()..]))
-}
-
 /// Fast single-pass byte prefilter over raw `status.json`: returns false only
 /// when the status definitely has no active/ask/failed/plan-offer attention state.
 fn status_bytes_maybe_attention(bytes: &[u8]) -> bool {
@@ -213,28 +196,7 @@ fn status_bytes_maybe_attention(bytes: &[u8]) -> bool {
     false
 }
 
-fn json_str_slice<'a>(bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let rest = json_val_after(bytes, key)?.strip_prefix(b"\"")?;
-    let end = memchr::memchr(b'"', rest)?;
-    (end > 0).then_some(&rest[..end])
-}
-
-fn host_matches_status(root_fd: &OwnedFd, id: &str, status_bytes: &[u8], rel: &mut String) -> bool {
-    let Some(status_run) = json_str_slice(status_bytes, b"\"hostRun\"") else { return false };
-    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
-    // HOST(rustix::file, acquisition): open host.json to detect non-ring/switched hosts.
-    let Ok(fd) = rustix::fs::openat(root_fd, rel_path(rel, id, "/host.json"), flags, rustix::fs::Mode::empty()) else {
-        return false;
-    };
-    let mut hbuf = [0u8; 512];
-    let n = File::from(fd).read(&mut hbuf).unwrap_or(0);
-    let h = &hbuf[..n];
-    json_val_after(h, b"\"ring\"").is_some_and(|v| v.starts_with(b"true"))
-        && !json_val_after(h, b"\"notesOnly\"").is_some_and(|v| v.starts_with(b"true"))
-        && json_str_slice(h, b"\"hostRun\"") == Some(status_run)
-}
-
-fn sniff_status_at(root_fd: &OwnedFd, id: &str, rel: &mut String, check_host: bool) -> Option<(Stamp, bool, bool)> {
+fn sniff_status_at(root_fd: &OwnedFd, id: &str, rel: &mut String) -> Option<(Stamp, bool)> {
     let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
     // HOST(rustix::file, acquisition): open status.json once for fstat + sniff.
     let fd = rustix::fs::openat(root_fd, rel_path(rel, id, "/status.json"), flags, rustix::fs::Mode::empty()).ok()?;
@@ -243,72 +205,32 @@ fn sniff_status_at(root_fd: &OwnedFd, id: &str, rel: &mut String, check_host: bo
     let stamp = (st.st_mtime, i64::try_from(st.st_mtime_nsec).unwrap_or(0));
     let mut stack = [0u8; 1024];
     let n = File::from(fd).read(&mut stack).unwrap_or(0);
-    let bytes = &stack[..n];
-    let maybe = n == stack.len() || status_bytes_maybe_attention(bytes);
-    let host_ok = !check_host || host_matches_status(root_fd, id, bytes, rel);
-    Some((stamp, maybe, host_ok))
+    let maybe = n == stack.len() || status_bytes_maybe_attention(&stack[..n]);
+    Some((stamp, maybe))
 }
 
-fn scan_chunk(
-    root_fd: &OwnedFd,
-    ids: &[String],
-    sniff: bool,
-    check_host: bool,
-    found_legacy: &AtomicBool,
-) -> (Vec<RingEntry>, usize) {
-    let (mut ring, mut legacy, mut rel) = (Vec::with_capacity(ids.len()), 0usize, String::with_capacity(64));
-    for id in ids {
-        let do_host = check_host && !found_legacy.load(Ordering::Relaxed);
+fn legacy_stamp_at(root_fd: &OwnedFd, id: &str, rel: &mut String) -> Option<Stamp> {
+    statx_mtime(root_fd, rel_path(rel, id, "/journal.jsonl"))
+        .or_else(|| statx_mtime(root_fd, rel_path(rel, id, "/manifest.json")))
+}
+
+fn scan_candidates(root: &Path, root_fd: &OwnedFd, sniff: bool) -> io::Result<Vec<CandidateEntry>> {
+    let names = dir_names(root)?;
+    let (mut out, mut rel) = (Vec::with_capacity(names.len()), String::with_capacity(64));
+    for id in names {
         let found = if sniff {
-            sniff_status_at(root_fd, id, &mut rel, do_host)
+            sniff_status_at(root_fd, &id, &mut rel)
+                .or_else(|| legacy_stamp_at(root_fd, &id, &mut rel).map(|s| (s, false)))
         } else {
-            statx_mtime(root_fd, rel_path(&mut rel, id, "/status.json")).map(|s| (s, false, true))
+            statx_mtime(root_fd, rel_path(&mut rel, &id, "/status.json"))
+                .or_else(|| legacy_stamp_at(root_fd, &id, &mut rel))
+                .map(|s| (s, false))
         };
-        match found {
-            Some((stamp, maybe_attention, true)) => ring.push(RingEntry { id: id.clone(), stamp, maybe_attention }),
-            Some((_, _, false)) => {
-                found_legacy.store(true, Ordering::Relaxed);
-                legacy += 1;
-            }
-            None if statx_exists(root_fd, rel_path(&mut rel, id, "/manifest.json")) => {
-                found_legacy.store(true, Ordering::Relaxed);
-                legacy += 1;
-            }
-            None => {}
+        if let Some((stamp, maybe_attention)) = found {
+            out.push(CandidateEntry { id, stamp, maybe_attention });
         }
     }
-    (ring, legacy)
-}
-
-fn scan_ring_candidates(root: &Path, root_fd: &OwnedFd, sniff: bool, check_host: bool) -> io::Result<(Vec<RingEntry>, usize)> {
-    let names = dir_names(root)?;
-    let found_legacy = AtomicBool::new(false);
-    let workers = if names.len() >= 256 {
-        // HOST(available_parallelism, pure): size the directory-scan worker pool.
-        thread::available_parallelism().map_or(1, usize::from).min(8)
-    } else {
-        1
-    };
-    if workers <= 1 {
-        return Ok(scan_chunk(root_fd, &names, sniff, check_host, &found_legacy));
-    }
-    let chunk_size = names.len().div_ceil(workers);
-    let parts = thread::scope(|s| {
-        let handles: Vec<_> = names
-            .chunks(chunk_size)
-            .map(|chunk| {
-                // HOST(acquisition): spawn scoped worker threads for independent directory stats.
-                s.spawn(|| scan_chunk(root_fd, chunk, sniff, check_host, &found_legacy))
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect::<Vec<_>>()
-    });
-    let (mut ring, mut legacy) = (Vec::with_capacity(names.len()), 0usize);
-    for (mut r, l) in parts {
-        ring.append(&mut r);
-        legacy += l;
-    }
-    Ok((ring, legacy))
+    Ok(out)
 }
 
 /// Convert a `(sec, nsec)` stamp to floating-point Unix seconds.
@@ -345,13 +267,11 @@ fn json_f64(obj: &Json, key: &str) -> Option<f64> {
     obj.get(key).and_then(Json::as_f64).filter(|v| v.is_finite())
 }
 
-/// Strict ring authority check: `host.json` must declare `ring: true`, must not
-/// be `notesOnly`, and its non-empty `hostRun` must match `status.json`;
-/// `status.json`'s `harness` must match `manifest.json`.
+/// Status authority check: `host.json` must not be `notesOnly`, its non-empty
+/// `hostRun` must match `status.json`, and `status.json`'s `harness` must match
+/// `manifest.json` (regardless of whether `ring` is set).
 fn status_matches(manifest: &Json, status: &Json, host: &Json) -> bool {
-    if host.get("ring").and_then(Json::as_bool) != Some(true)
-        || host.get("notesOnly").and_then(Json::as_bool) == Some(true)
-    {
+    if host.get("notesOnly").and_then(Json::as_bool) == Some(true) {
         return false;
     }
     let Some(host_run) = host.get("hostRun").and_then(Json::as_str).filter(|s| !s.is_empty()) else {
@@ -373,91 +293,123 @@ fn read_stopped_state(root_fd: &OwnedFd, id: &str, rel: &mut String, buf: &mut V
     })
 }
 
-/// Build a `SessionRow` purely from validated ring `manifest.json` + `status.json`.
-fn build_ring_row(
+fn derive_state(
+    root_fd: &OwnedFd,
+    id: &str,
+    manifest: &Json,
+    status: Option<&Json>,
+    has_journal: bool,
+    rel: &mut String,
+    buf: &mut Vec<u8>,
+) -> &'static str {
+    if statx_exists(root_fd, rel_path(rel, id, "/cancelled")) {
+        "ended"
+    } else if let Some(st) = read_stopped_state(root_fd, id, rel, buf) {
+        st
+    } else if let Some(st) = status {
+        map_host_state(st.get("state").and_then(Json::as_str).unwrap_or("detached"))
+    } else if has_journal || json_i64(manifest, "seenSeq").is_some() {
+        "idle"
+    } else {
+        "unstarted"
+    }
+}
+
+/// Build a `SessionRow` from `manifest.json` plus optional validated `status.json`.
+fn build_row(
     fallback_id: &str,
     dir: String,
     manifest: &Json,
-    status: &Json,
+    status: Option<&Json>,
     state: String,
-    mtime_secs: f64,
+    fallback_time: Option<f64>,
 ) -> Option<SessionRow> {
     if !manifest.is_object() {
         return None;
     }
     let harness = json_str(manifest, "harness").unwrap_or_else(|| "claude".to_owned());
     let options = manifest.get("options").filter(|v| v.is_object());
-    let last_time = json_f64(status, "updated")
-        .or_else(|| json_f64(manifest, "created"))
-        .or(Some(mtime_secs));
+    let seen_seq = json_i64(manifest, "seenSeq");
+    let last_time = status
+        .and_then(|s| json_f64(s, "updated"))
+        .or(fallback_time)
+        .or_else(|| json_f64(manifest, "created"));
     Some(SessionRow {
         id: json_str(manifest, "id").unwrap_or_else(|| fallback_id.to_owned()),
         dir,
         provider: json_str(manifest, "provider").unwrap_or_else(|| harness.clone()),
         harness,
-        model: json_str(status, "model").or_else(|| options.and_then(|o| json_str(o, "model"))),
+        model: status.and_then(|s| json_str(s, "model")).or_else(|| options.and_then(|o| json_str(o, "model"))),
         title: json_str(manifest, "title"),
         cwd: json_str(manifest, "cwd"),
         parent: options.and_then(|o| json_str(o, "parent")),
         state,
         last_time,
-        cost: json_f64(status, "cost"),
-        input_seq: json_i64(status, "turnSeq"),
-        done_seq: json_i64(status, "doneSeq").unwrap_or(0),
-        seen_seq: json_i64(manifest, "seenSeq"),
+        cost: status.and_then(|s| json_f64(s, "cost")),
+        input_seq: status.and_then(|s| json_i64(s, "turnSeq")),
+        done_seq: status.and_then(|s| json_i64(s, "doneSeq")).or(seen_seq).unwrap_or(0),
+        seen_seq,
         settled_seq: json_i64(manifest, "settledSeq"),
         effort: options.and_then(|o| json_str(o, "effort")),
         plan: options.and_then(|o| o.get("plan")).and_then(Json::as_bool).unwrap_or(false),
-        permission_mode: json_str(status, "permissionMode"),
-        context_used: json_i64(status, "contextUsed"),
-        context_window: json_i64(status, "contextWindow"),
+        permission_mode: status.and_then(|s| json_str(s, "permissionMode")),
+        context_used: status.and_then(|s| json_i64(s, "contextUsed")),
+        context_window: status.and_then(|s| json_i64(s, "contextWindow")),
         resume_time: json_f64(manifest, "resumeAt"),
-        failed: matches!(status.get("failed"), Some(Json::String(_) | Json::Bool(true))),
-        plan_offer: json_i64(status, "planOffer"),
+        failed: status.is_some_and(|s| matches!(s.get("failed"), Some(Json::String(_) | Json::Bool(true)))),
+        plan_offer: status.and_then(|s| json_i64(s, "planOffer")),
         request: options.and_then(|o| json_str(o, "request")),
     })
 }
 
-/// Read one validated ring session directory into `SessionRow`.
-/// Returns `Ok(None)` when `parent_filter` misses the manifest bytes,
-/// `Err(())` when missing/invalid/non-ring, and `Ok(Some(row))` on match.
-fn read_ring_dir_row(
+/// Read one session directory into `SessionRow` (using validated `status.json`
+/// when `host.json` matches, else deriving legacy state from `manifest.json`,
+/// markers, and `journal.jsonl`).
+fn read_dir_row(
     root: &Path,
     root_fd: &OwnedFd,
     id: &str,
-    stamp: Stamp,
+    hint_stamp: Option<Stamp>,
     parent_filter: Option<&str>,
     rel: &mut String,
     buf: &mut Vec<u8>,
-) -> Result<Option<SessionRow>, ()> {
+) -> Option<SessionRow> {
     if !read_bytes_at(root_fd, rel_path(rel, id, "/manifest.json"), buf) {
-        return Err(());
+        return None;
     }
     if parent_filter.is_some_and(|p| memchr::memmem::find(buf, p.as_bytes()).is_none()) {
-        return Ok(None);
+        return None;
     }
-    let manifest: Json = serde_json::from_slice(buf).map_err(|_| ())?;
-    let status = read_json_at(root_fd, rel_path(rel, id, "/status.json"), buf).ok_or(())?;
-    let host = read_json_at(root_fd, rel_path(rel, id, "/host.json"), buf).ok_or(())?;
-    if !status_matches(&manifest, &status, &host) {
-        return Err(());
-    }
-    let state = if statx_exists(root_fd, rel_path(rel, id, "/cancelled")) {
-        "ended"
-    } else if let Some(st) = read_stopped_state(root_fd, id, rel, buf) {
-        st
+    let manifest: Json = serde_json::from_slice(buf).ok()?;
+    let valid_status = read_json_at(root_fd, rel_path(rel, id, "/status.json"), buf)
+        .zip(read_json_at(root_fd, rel_path(rel, id, "/host.json"), buf))
+        .filter(|(st, host)| status_matches(&manifest, st, host))
+        .map(|(st, _)| st);
+    let journal_stamp = if valid_status.is_none() {
+        statx_mtime(root_fd, rel_path(rel, id, "/journal.jsonl"))
     } else {
-        map_host_state(status.get("state").and_then(Json::as_str).unwrap_or("detached"))
+        None
+    };
+    let state = derive_state(root_fd, id, &manifest, valid_status.as_ref(), journal_stamp.is_some(), rel, buf);
+    let fallback_time = if valid_status.is_some() {
+        hint_stamp
+            .or_else(|| statx_mtime(root_fd, rel_path(rel, id, "/status.json")))
+            .map(stamp_secs)
+    } else {
+        journal_stamp
+            .map(stamp_secs)
+            .or_else(|| json_f64(&manifest, "created"))
+            .or_else(|| statx_mtime(root_fd, rel_path(rel, id, "/manifest.json")).map(stamp_secs))
     };
     let dir = root.join(id).to_string_lossy().into_owned();
-    build_ring_row(id, dir, &manifest, &status, state.to_owned(), stamp_secs(stamp)).map(Some).ok_or(())
+    build_row(id, dir, &manifest, valid_status.as_ref(), state.to_owned(), fallback_time)
 }
 
 fn sort_rows_desc(rows: &mut [SessionRow]) {
     rows.sort_by(|a, b| b.last_time.unwrap_or(0.0).total_cmp(&a.last_time.unwrap_or(0.0)).then_with(|| b.id.cmp(&a.id)));
 }
 
-/// Read a single validated ring session row by `id`, or `None` if absent or invalid.
+/// Read a single session row by `id` from disk, or `None` if absent.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened.
@@ -469,15 +421,12 @@ pub fn read_one(root: &Path, id: &str) -> io::Result<Option<SessionRow>> {
         return Ok(None);
     };
     let mut rel = String::with_capacity(id.len() + 16);
-    let Some(stamp) = statx_mtime(&root_fd, rel_path(&mut rel, id, "/status.json")) else {
-        return Ok(None);
-    };
     let mut buf = Vec::with_capacity(4096);
-    Ok(read_ring_dir_row(root, &root_fd, id, stamp, None, &mut rel, &mut buf).ok().flatten())
+    Ok(read_dir_row(root, &root_fd, id, None, None, &mut rel, &mut buf))
 }
 
-/// Select ring candidate IDs only (no `manifest.json` reads): attention IDs
-/// (on `offset == 0`) plus page `[offset, offset + limit)` of non-excluded ring
+/// Select candidate IDs only (no `manifest.json` reads): attention IDs
+/// (on `offset == 0`) plus page `[offset, offset + limit)` of non-excluded
 /// `(id, mtime_secs)` pairs ordered newest-first.
 ///
 /// # Errors
@@ -489,43 +438,41 @@ pub fn read_candidates<S: BuildHasher>(
     limit: usize,
 ) -> io::Result<CandidatesResult> {
     let Some(root_fd) = open_root(root)? else { return Ok(CandidatesResult::default()) };
-    let has_sqlite = statx_exists(&root_fd, "sessions.sqlite");
     let sniff = offset == 0;
-    let (mut entries, legacy_count) = scan_ring_candidates(root, &root_fd, sniff, has_sqlite)?;
-    let total = entries.len() + legacy_count;
-    let has_non_ring = has_sqlite && (legacy_count > 0 || entries.is_empty());
+    let mut entries = scan_candidates(root, &root_fd, sniff)?;
+    let total = entries.len();
     entries.retain(|e| !exclude.contains(&e.id));
     let attention = if sniff { entries.iter().filter(|e| e.maybe_attention).map(|e| e.id.clone()).collect() } else { Vec::new() };
     entries.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.id.cmp(&a.id)));
     let start = offset.min(entries.len());
     let end = start.saturating_add(limit).min(entries.len());
     let recent = entries[start..end].iter().map(|e| (e.id.clone(), stamp_secs(e.stamp))).collect();
-    Ok(CandidatesResult { attention, recent, more: entries.len() - end, total, has_non_ring })
+    Ok(CandidatesResult { attention, recent, more: entries.len() - end, total })
 }
 
-/// Read every validated non-excluded ring row in `root` (optionally filtered to
-/// direct children of `parent`), sorted newest first, plus `legacy_count`.
+/// Read every non-excluded session row in `root` (optionally filtered to
+/// direct children of `parent`), sorted newest first.
 ///
 /// # Errors
 /// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn read_all<S: BuildHasher>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<AllResult> {
-    let Some(root_fd) = open_root(root)? else { return Ok(AllResult::default()) };
-    let (entries, mut legacy_count) = scan_ring_candidates(root, &root_fd, false, false)?;
+pub fn read_all<S: BuildHasher>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
+    let Some(root_fd) = open_root(root)? else { return Ok(Vec::new()) };
+    let entries = scan_candidates(root, &root_fd, false)?;
     let (mut rows, mut rel, mut buf) = (Vec::with_capacity(if parent.is_some() { 16 } else { entries.len() }), String::with_capacity(64), Vec::with_capacity(4096));
     for entry in &entries {
         if exclude.contains(&entry.id) { continue; }
-        match read_ring_dir_row(root, &root_fd, &entry.id, entry.stamp, parent, &mut rel, &mut buf) {
-            Ok(Some(row)) if parent.is_none_or(|p| row.parent.as_deref() == Some(p)) => rows.push(row),
-            Err(()) => legacy_count += 1,
-            Ok(_) => {}
+        if let Some(row) = read_dir_row(root, &root_fd, &entry.id, Some(entry.stamp), parent, &mut rel, &mut buf)
+            && parent.is_none_or(|p| row.parent.as_deref() == Some(p))
+        {
+            rows.push(row);
         }
     }
     sort_rows_desc(&mut rows);
-    Ok(AllResult { rows, legacy_count })
+    Ok(rows)
 }
 
 fn max_session_mtime(root_fd: &OwnedFd, id: &str, rel: &mut String) -> Option<Stamp> {
-    ["/status.json", "/manifest.json", "/stopped", "/cancelled"]
+    ["/status.json", "/journal.jsonl", "/manifest.json", "/stopped", "/cancelled"]
         .into_iter()
         .filter_map(|suffix| statx_mtime(root_fd, rel_path(rel, id, suffix)))
         .max()
@@ -660,8 +607,9 @@ mod tests {
     }
 
     #[test]
-    fn ring_validation_rejects_legacy_and_stale_harness_or_host_run() {
+    fn status_validation_accepts_all_harnesses_and_derives_legacy_fallback() {
         let tmp = TempDir::new().unwrap();
+        // Valid Claude ring host.
         write_session(
             tmp.path(),
             "s-claude",
@@ -672,40 +620,36 @@ mod tests {
             1_700_000_100,
         );
         std::fs::write(tmp.path().join("s-claude/host.json"), json!({"ring": true, "hostRun": "r1"}).to_string()).unwrap();
-        // Codex without status -> None (falls back to SQLite).
-        write_session(tmp.path(), "s-codex", "codex", None, None, None, 1_700_000_050);
-        // Codex with leftover Claude status -> rejected (None).
+
+        // Valid non-ring Codex and agy hosts (no `ring: true`).
         write_session(
             tmp.path(),
-            "s-switch",
+            "s-codex",
             "codex",
             None,
             None,
-            Some(json!({"state": "exited", "seq": 4, "doneSeq": 4, "updated": 1_700_000_060.0})),
-            1_700_000_060,
+            Some(json!({"harness": "codex", "hostRun": "rc", "state": "ask", "seq": 7, "turnSeq": 6, "doneSeq": 4, "attention": 1, "updated": 1_700_000_200.0})),
+            1_700_000_200,
         );
-        // Claude with mismatched hostRun -> rejected (None).
+        std::fs::write(tmp.path().join("s-codex/host.json"), json!({"hostRun": "rc"}).to_string()).unwrap();
         write_session(
             tmp.path(),
-            "s-stale-run",
-            "claude",
+            "s-agy",
+            "agy",
             None,
             None,
-            Some(json!({"harness": "claude", "hostRun": "old-run", "state": "idle", "seq": 4, "doneSeq": 4})),
-            1_700_000_070,
+            Some(json!({"harness": "agy", "hostRun": "ra", "state": "running", "seq": 9, "turnSeq": 8, "doneSeq": 4, "updated": 1_700_000_210.0})),
+            1_700_000_210,
         );
-        std::fs::write(tmp.path().join("s-stale-run/host.json"), json!({"ring": true, "hostRun": "new-run"}).to_string()).unwrap();
+        std::fs::write(tmp.path().join("s-agy/host.json"), json!({"hostRun": "ra"}).to_string()).unwrap();
 
-        // Missing host.json or notesOnly host -> rejected (None).
-        write_session(
-            tmp.path(),
-            "s-no-host",
-            "claude",
-            None,
-            None,
-            Some(json!({"harness": "claude", "hostRun": "r2", "state": "ask", "seq": 4, "doneSeq": 4})),
-            1_700_000_080,
-        );
+        // Pre-ring legacy dir without status.json -> derived from manifest + journal/markers.
+        write_session(tmp.path(), "s-legacy", "codex", None, None, None, 1_700_000_050);
+        let jpath = tmp.path().join("s-legacy/journal.jsonl");
+        std::fs::write(&jpath, "{\"seq\":1}\n").unwrap();
+        set_mtime(&jpath, 1_700_000_055, 0);
+
+        // Notes-only host invalidates stale status.json -> falls back to derived idle (not ask).
         write_session(
             tmp.path(),
             "s-notes",
@@ -717,56 +661,62 @@ mod tests {
         );
         std::fs::write(tmp.path().join("s-notes/host.json"), json!({"notesOnly": true}).to_string()).unwrap();
 
+        // Mismatched harness or hostRun -> falls back to derived state (not stale status).
+        write_session(
+            tmp.path(),
+            "s-stale",
+            "codex",
+            None,
+            None,
+            Some(json!({"harness": "claude", "hostRun": "old", "state": "ask", "seq": 4, "doneSeq": 4})),
+            1_700_000_070,
+        );
+        std::fs::write(tmp.path().join("s-stale/host.json"), json!({"hostRun": "new"}).to_string()).unwrap();
+
         let claude = read_one(tmp.path(), "s-claude").unwrap().unwrap();
         assert_eq!(claude.input_seq, Some(5));
         assert_eq!(claude.done_seq, 6);
         assert_eq!(claude.settled_seq, Some(6));
-        assert!(read_one(tmp.path(), "s-codex").unwrap().is_none());
-        assert!(read_one(tmp.path(), "s-switch").unwrap().is_none());
-        assert!(read_one(tmp.path(), "s-stale-run").unwrap().is_none());
-        assert!(read_one(tmp.path(), "s-no-host").unwrap().is_none());
-        assert!(read_one(tmp.path(), "s-notes").unwrap().is_none());
+        let codex = read_one(tmp.path(), "s-codex").unwrap().unwrap();
+        assert_eq!(codex.state, "waiting-approval");
+        assert_eq!(codex.harness, "codex");
+        let agy = read_one(tmp.path(), "s-agy").unwrap().unwrap();
+        assert_eq!(agy.state, "running");
+        assert_eq!(agy.harness, "agy");
+        let legacy = read_one(tmp.path(), "s-legacy").unwrap().unwrap();
+        assert_eq!(legacy.state, "idle");
+        assert_eq!(legacy.last_time, Some(1_700_000_055.0));
+        assert_eq!(read_one(tmp.path(), "s-notes").unwrap().unwrap().state, "idle");
+        assert_eq!(read_one(tmp.path(), "s-stale").unwrap().unwrap().state, "idle");
     }
 
     #[test]
-    fn candidates_sniffs_attention_pages_recent_and_flags_non_ring() {
+    fn candidates_sniffs_attention_and_pages_recent_across_all_sessions() {
         let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("sessions.sqlite"), "").unwrap();
         for i in 0..5_i64 {
             let id = format!("s{i:07x}");
             let st = if i == 0 { "ask" } else { "idle" };
+            let harness = if i == 0 { "codex" } else { "claude" };
             write_session(
                 tmp.path(),
                 &id,
-                "claude",
+                harness,
                 None,
                 None,
-                Some(json!({"harness": "claude", "hostRun": "r1", "state": st, "seq": 2, "doneSeq": 2, "failed": null})),
+                Some(json!({"harness": harness, "hostRun": "r1", "state": st, "seq": 2, "doneSeq": 2, "failed": null})),
                 1_700_000_100 + i,
             );
-            std::fs::write(tmp.path().join(format!("{id}/host.json")), json!({"ring": true, "hostRun": "r1"}).to_string()).unwrap();
+            std::fs::write(tmp.path().join(format!("{id}/host.json")), json!({"hostRun": "r1"}).to_string()).unwrap();
         }
+        write_session(tmp.path(), "slegacy1", "agy", None, None, None, 1_700_000_050);
         let page1 = read_candidates(tmp.path(), &HashSet::new(), 0, 2).unwrap();
         assert_eq!(page1.attention, vec!["s0000000"]);
         assert_eq!(page1.recent.len(), 2);
-        assert_eq!(page1.more, 3);
-        assert!(!page1.has_non_ring);
+        assert_eq!(page1.more, 4);
+        assert_eq!(page1.total, 6);
         let page2 = read_candidates(tmp.path(), &HashSet::new(), 2, 10).unwrap();
-        assert_eq!(page2.recent.len(), 3);
+        assert_eq!(page2.recent.len(), 4);
         assert_eq!(page2.more, 0);
-        // Switched host (ring: false) flags has_non_ring.
-        write_session(
-            tmp.path(),
-            "switched",
-            "codex",
-            None,
-            None,
-            Some(json!({"harness": "claude", "hostRun": "r9", "state": "exited"})),
-            1_700_000_001,
-        );
-        std::fs::write(tmp.path().join("switched/host.json"), json!({"ring": false, "hostRun": "r9"}).to_string()).unwrap();
-        let with_switch = read_candidates(tmp.path(), &HashSet::new(), 0, 2).unwrap();
-        assert!(with_switch.has_non_ring);
     }
 
     #[test]
