@@ -586,18 +586,14 @@ mod leaf {
                     None => return Err(Fault::Wrong("integerp", count)),
                 }
             };
-            let index = self.vm.buffer_index().map_err(Fault::Error)?;
-            // Byte scans: a newline byte is never part of another character.
-            let (text, point, low, high): (&dyn crate::text::Newlines, usize, usize, usize) = match &self.vm.objects[index] {
-                data::Object::Buffer(b) => { let range = b.accessible(); (b.body(), b.point.0, range.start.0, range.end.0) }
-                data::Object::ByteBuffer(b) => (&b.bytes, b.point.0, b.restriction.start.0, b.restriction.end.0),
-                _ => unreachable!(),
-            };
+            let text = self.vm.current_text().map_err(Fault::Error)?;
+            let (point, range) = (text.point().0, text.accessible());
+            let (low, high) = (range.start.0, range.end.0);
             // editfns.c eol: find_before_next_newline (PT, 0, N - (N <= 0)):
             // the COUNTth newline from point, or the accessible end when
             // there are fewer; bol: the start of the line COUNT - 1 lines on.
-            Ok(if end { crate::prim::line_end_after(text, low, high, point, count - i64::from(count <= 0)) }
-                else { crate::prim::line_beginning(text, low, high, point, count.saturating_sub(1)) })
+            Ok(if end { crate::prim::line_end_after(&text, low, high, point, count - i64::from(count <= 0)) }
+                else { crate::prim::line_beginning(&text, low, high, point, count.saturating_sub(1)) })
         }
         /// Point of the current buffer as a 1-based character position.
         pub(crate) fn point(&mut self) -> std::result::Result<i64, Fault> {
@@ -1984,6 +1980,7 @@ mod leaf {
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
                 Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
+                Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
                     crate::treesit::Object::Parser(_) => Kind::TreesitParser,
                     crate::treesit::Object::Node(_) => Kind::TreesitNode,
@@ -3355,11 +3352,11 @@ mod line_scan_tests {
                 }
             }
         }
-        // A rope of many chunks scans as its flat text does.
-        let long = text.repeat(400);
+        // A store of many chunks scans as its flat text does.
+        let long = text.repeat(6000);
         let rope = crate::text::Text::new(long.as_bytes()).unwrap();
         let body: &crate::text::TextBody = &rope;
-        assert!(body.chunks().count() > 4);
+        assert!(body.store_text().chunks(0..long.len()).unwrap().count() > 4);
         for point in (0..long.len()).step_by(97).filter(|&b| long.is_char_boundary(b)) {
             for count in [-30, -2, -1, 0, 1, 2, 30] {
                 for (low, high) in [(0, long.len()), (1200, long.len() - 900)] {

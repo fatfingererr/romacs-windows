@@ -27,21 +27,16 @@ impl Leaf<'_> {
     /// point's own for 0), within the accessible region; the lines short.
     pub fn move_point_lines(&mut self, count: i64) -> std::result::Result<i64, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => {
-                let range = b.accessible();
-                let (to, short) = crate::prim::line_motion(b.body(), range.start.0..range.end.0, b.point.0, count);
-                b.point = ByteOffset(to);
-                short
-            }
-            data::Object::ByteBuffer(b) => {
-                let range = b.restriction.start.0..b.restriction.end.0;
-                let (to, short) = crate::prim::line_motion(b.bytes.as_slice(), range, b.point.0, count);
-                b.point = ByteOffset(to);
-                short
-            }
-            _ => return Err(Fault::Error("buffer required".into())),
-        })
+        let (to, short) = {
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            let range = text.accessible();
+            crate::prim::line_motion(&text, range.start.0..range.end.0, text.point().0, count)
+        };
+        self.vm
+            .text_at_mut(index)
+            .map_err(Fault::Error)?
+            .set_point(ByteOffset(to));
+        Ok(short)
     }
 }
 

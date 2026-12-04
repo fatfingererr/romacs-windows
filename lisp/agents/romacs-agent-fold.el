@@ -594,13 +594,22 @@ since is new."
             (run-with-timer romacs-agent--quiet-every romacs-agent--quiet-every #'romacs-agent--quiet-tick)))))
 
 (defun romacs-agent--quiet-ends ()
-  "How far each quiet session's records go now, id to place: one query
-for those in SQLite, a journal's size for the others."
+  "How far each quiet session's records go now, id to place: `status.json'
+for ring hosts (forcing a wake when active or awaiting attention), one
+query for those in SQLite, a journal's size for the others."
   (let ((ends (make-hash-table :test #'equal)) (in-sqlite nil))
     (maphash (lambda (id _mark)
-               (let ((session (romacs-agent--quiet-session (expand-file-name id (romacs-agent--state-root)))))
-                 (if (romacs-agent-events-p session) (push id in-sqlite)
-                   (puthash id (romacs-agent--journal-end session) ends))))
+               (let* ((dir (expand-file-name id (romacs-agent--state-root)))
+                      (status (romacs-agent--dir-status dir)))
+                 (cond
+                  (status
+                   (puthash id (if (romacs-agent--status-active-p status)
+                                   most-positive-fixnum
+                                 (or (gethash "seq" status) 0))
+                            ends))
+                  ((romacs-agent-events-p (romacs-agent--quiet-session dir))
+                   (push id in-sqlite))
+                  (t (puthash id (romacs-agent--journal-end (romacs-agent--quiet-session dir)) ends)))))
              romacs-agent--quiet)
     (when in-sqlite
       (pcase-dolist (`(,id . ,end) (romacs-agent-events-ends in-sqlite)) (puthash id end ends)))

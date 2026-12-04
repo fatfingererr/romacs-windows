@@ -3429,15 +3429,107 @@ answer not handled leaves its session starting)."
     (with-demoted-errors "romacs-agent: reporting a record's failure: %S"
       (romacs-agent--raise session (list :type 'error :text text)))))
 
+(defun romacs-agent--ring-launch-p (session)
+  "Known harness log path for launching SESSION in ring mode, or nil.
+Returns nil when the harness cannot name its log (e.g. a fresh Claude
+conversation in a project slug over 200 characters), keeping the old path."
+  (when-let* (((not (romacs-agent--per-turn-p session)))
+              (log-fn (romacs-agent--harness-get session :log-path)))
+    (funcall log-fn session)))
+
+(defun romacs-agent--ring-host-p (session)
+  "Whether SESSION's supervisor `host.json' declares memory-only ring mode."
+  (when-let* ((dir (romacs-agent-dir session))
+              (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
+    (eq (gethash "ring" meta) t)))
+
+(defun romacs-agent--dir-status (dir)
+  "Read host-written `status.json' in DIR as a hash table, or nil."
+  (when dir
+    (let ((file (expand-file-name "status.json" dir)))
+      (when (file-exists-p file)
+        (romacs-agent--read-json file)))))
+
+(defun romacs-agent--read-status (session)
+  "Read SESSION's host-written `status.json' hash table, or nil."
+  (romacs-agent--dir-status (romacs-agent-dir session)))
+
+(defun romacs-agent--status-active-p (status)
+  "Whether host STATUS hash table shows running, starting, or attention."
+  (and (hash-table-p status)
+       (or (member (gethash "state" status) '("starting" "running" "ask"))
+           (> (or (gethash "attention" status) 0) 0))))
+
+(defun romacs-agent--status-state (name)
+  "Map host status string NAME to a `romacs-agent' state symbol, or nil."
+  (pcase name
+    ("starting" 'starting) ("running" 'running) ("ask" 'waiting-approval)
+    ("idle" 'idle) ("exited" 'ended)))
+
+(defun romacs-agent--apply-status (session status &optional keep-seq)
+  "Apply host STATUS fields to SESSION and return its mapped state symbol.
+When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
+  (when (hash-table-p status)
+    (let ((seq (gethash "seq" status))
+          (done (gethash "doneSeq" status))
+          (failed (romacs-agent--value (gethash "failed" status)))
+          (state (romacs-agent--status-state (gethash "state" status))))
+      (when (and (not keep-seq) (integerp seq) (> seq (romacs-agent-seq session)))
+        (setf (romacs-agent-seq session) seq))
+      (when (and (integerp done) (> done (romacs-agent-completed-seq session)))
+        (setf (romacs-agent-completed-seq session) done
+              (romacs-agent-done-seq session) done))
+      (when (stringp failed) (setf (romacs-agent-failed session) failed))
+      state)))
+
+(defun romacs-agent--parse-ring-snapshot (text)
+  "Parse a host's ring reply TEXT into `(:meta HASH :records LIST)', or nil."
+  (let ((parsed nil))
+    (dolist (line (split-string text "\n" t))
+      (when-let* ((obj (ignore-errors
+                         (json-parse-string line :object-type 'hash-table
+                                            :null-object :null :false-object :false)))
+                  ((hash-table-p obj)))
+        (push obj parsed)))
+    (let* ((ordered (nreverse parsed))
+           (meta (car (last ordered))))
+      (when (and (hash-table-p meta) (eq (gethash "ring" meta) t))
+        (list :meta meta :records (butlast ordered))))))
+
+(defun romacs-agent--fetch-ring (session)
+  "Request a read-only ring snapshot from SESSION's live ring host socket.
+Sends nothing unless SESSION's `host.json' declares `\"ring\": true'.
+Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
+  (let ((socket (romacs-agent-host-socket session)))
+    (when (and (romacs-agent--ring-host-p session) socket (file-exists-p socket))
+      (condition-case nil
+          (let* ((chunks nil) (done nil)
+                 (proc (make-network-process
+                        :name "romacs-agent-ring" :family 'local :service socket
+                        :coding 'no-conversion :noquery t
+                        :filter (lambda (_p chunk) (push chunk chunks))
+                        :sentinel (lambda (_p _ev) (setq done t)))))
+            (unwind-protect
+                (progn
+                  (process-send-string proc "{\"ring\":true}\n")
+                  (let ((deadline (+ (float-time) 2.0)))
+                    (while (and (not done) (process-live-p proc) (< (float-time) deadline))
+                      (accept-process-output proc 0.05 nil 1)))
+                  (romacs-agent--parse-ring-snapshot
+                   (decode-coding-string (apply #'concat (nreverse chunks)) 'utf-8)))
+              (when (process-live-p proc) (delete-process proc))))
+        (error nil)))))
+
 (defun romacs-agent--attachment-record-kind (record notes-only)
   "Classify RECORD received by an attachment.
 NOTES-ONLY is non-nil when the connection was opened for a notes host."
   (cond ((not (hash-table-p record)) nil)
         ((gethash "refused" record) (if notes-only 'notes-refused 'refused))
-        ((not (gethash "attached" record)) 'journal)
-        (notes-only 'notes-attached)
-        ((eq (gethash "notesOnly" record) t) 'unexpected-notes-host)
-        (t 'attached)))
+        ((gethash "attached" record)
+         (cond (notes-only 'notes-attached)
+               ((eq (gethash "notesOnly" record) t) 'unexpected-notes-host)
+               (t 'attached)))
+        (t 'journal)))
 
 (defun romacs-agent--attached-state (approvals-p input-seq completed-seq)
   "Derive a detached session's state from APPROVALS-P and its turn cursors.
@@ -3446,17 +3538,29 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
         ((> (or input-seq 0) completed-seq) 'running)
         (t 'idle)))
 
-(defun romacs-agent--supervisor-attached (session process)
-  "Finish SESSION's replay from PROCESS and let its live work go."
+(defun romacs-agent--apply-ring-attached (session process record)
+  "Apply ring-host metadata from attached RECORD to SESSION and PROCESS.
+Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
+  (when (and (hash-table-p record) (eq (gethash "ring" record) t))
+    (process-put process 'ring-host t)
+    (let ((ring-state (romacs-agent--apply-status session record)))
+      (cons ring-state (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0))))))
+
+(defun romacs-agent--supervisor-attached (session process &optional record)
+  "Finish SESSION's replay from PROCESS (with ack RECORD) and let work go."
   (romacs-agent--kept session process)
   (romacs-agent--send-held session process)
   (remhash session romacs-agent--reattaching)
-  (when (eq (romacs-agent-state session) 'detached)
-    (setf (romacs-agent-state session)
-          (romacs-agent--attached-state (> (hash-table-count (romacs-agent-approvals session)) 0)
-                                        (romacs-agent-input-seq session)
-                                        (romacs-agent-completed-seq session)))
-    (romacs-agent--raise session (list :type 'status :text "attached")))
+  (let ((ring (romacs-agent--apply-ring-attached session process record)))
+    (when (eq (romacs-agent-state session) 'detached)
+      (setf (romacs-agent-state session)
+            (or (car ring)
+                (romacs-agent--attached-state (> (hash-table-count (romacs-agent-approvals session)) 0)
+                                              (romacs-agent-input-seq session)
+                                              (romacs-agent-completed-seq session))))
+      (romacs-agent--raise session (list :type 'status :text "attached")))
+    (when (cdr ring)
+      (romacs-agent--raise session (cdr ring))))
   (setf (romacs-agent-caught-up session) t)
   (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
   (romacs-agent--keep-soon session)
@@ -3487,7 +3591,7 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
          (setf (romacs-agent-connection session) nil))
        (delete-process process)
        (run-at-time 0.1 nil #'romacs-agent--attach session romacs-agent--launch-tries))
-      ('attached (romacs-agent--supervisor-attached session process)))))
+      ('attached (romacs-agent--supervisor-attached session process record)))))
 
 (defun romacs-agent--filter-lines (process until)
   "Handle the lines waiting from PROCESS until time UNTIL, one at least,
@@ -3607,6 +3711,12 @@ state, which may be most of its history."
          (romacs-agent-connection session))
         (t (romacs-agent--connect session tries steal))))
 
+(defun romacs-agent--attach-from (session)
+  "Initial attach `from' seq for SESSION (0 on cold attach to a ring host)."
+  (if (and (zerop (romacs-agent-seq session)) (romacs-agent--ring-host-p session))
+      0
+    (max 1 (romacs-agent-seq session))))
+
 (defun romacs-agent--connect (session tries steal)
   "Connect to SESSION's supervisor and ask to attach, TRIES more times
 while it does not yet listen; the connection it replaces is let go."
@@ -3619,12 +3729,9 @@ while it does not yet listen; the connection it replaces is let go."
                       :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel))))
         (process-put process 'romacs-agent session)
         (setf (romacs-agent-connection session) process (romacs-agent-caught-up session) nil)
-        ;; From the last record seen, not the one after: a kept attachment
-        ;; always hears a line back (that record, seen and skipped, or the
-        ;; acknowledgement), the proof its relays may lead here.
         (process-send-string
          process (concat (json-serialize
-                          (romacs-mcp--object "attach" (romacs-mcp--object "from" (max 1 (romacs-agent-seq session))
+                          (romacs-mcp--object "attach" (romacs-mcp--object "from" (romacs-agent--attach-from session)
                                                                            "steal" (if steal t :false))))
                          "\n"))
         (when (and (processp old) (process-live-p old)) (delete-process old))
@@ -3717,6 +3824,14 @@ What the replay folded is kept, so the next start reads on from there."
                         (setq ended t)))
                  (romacs-agent--record session record))
        (romacs-agent-journal-start session))
+      (when (and (not ended)
+                 (let ((status (romacs-agent--read-status session)))
+                   (and status (equal (gethash "state" status) "exited")
+                        (or (not launching) (> (or (gethash "seq" status) 0) seen)))))
+        (let ((status (romacs-agent--read-status session)))
+          (romacs-agent--apply-status session status)
+          (setf (romacs-agent-state session) (romacs-agent--ended-state session))
+          (setq ended t)))
       (romacs-agent--keep-soon session)
       ended)))
 
@@ -4138,6 +4253,19 @@ attached (another may be)."
              (romacs-agent-host-socket session) (romacs-agent--supervisor-listens-p session))
     (user-error "Session %s is detached: attach to it (show its chat) first" (romacs-agent-title session))))
 
+(defun romacs-agent--flush-batch-notes ()
+  "In `--batch', wait for held notes to echo through their host before exiting.
+Interactive sessions and warm restarts never install or run this hook."
+  (when (and noninteractive (> (romacs-agent-held-notes-count) 0))
+    (romacs-agent--held-hosts)
+    (let ((deadline (+ (float-time) 10.0)))
+      (while (and (> (romacs-agent-held-notes-count) 0)
+                  (romacs-agent-held-notes-live-p)
+                  (< (float-time) deadline))
+        (accept-process-output nil 0.05)))
+    (when (> (romacs-agent-held-notes-count) 0)
+      (romacs-agent--held-given-up))))
+
 (defun romacs-agent--note (session note)
   "Record NOTE in SESSION's records, through the host that writes them: its
 supervisor, or a notes-only host started for it
@@ -4155,6 +4283,8 @@ supervisor that may run (`romacs-agent--check-note')."
     (puthash (romacs-agent-id session)
              (append (gethash (romacs-agent-id session) romacs-agent--held-notes) (list held))
              romacs-agent--held-notes)
+    (when noninteractive
+      (add-hook 'kill-emacs-hook #'romacs-agent--flush-batch-notes 89))
     (if-let* ((host (if (process-live-p connection) connection (romacs-agent--notes-attached session))))
         (process-send-string host (concat (json-serialize (romacs-mcp--object "note" held)) "\n"))
       (romacs-agent--ensure-host session))))
@@ -5327,6 +5457,24 @@ run is of that login (`romacs-agent--attempt-stamp')."
                          "credentials" (if (romacs-agent--valid-stamp-p stamp) (car stamp) :null)
                          "stamp" (if (romacs-agent--valid-stamp-p stamp) (romacs-agent--time-text (cdr stamp)) :null)))))
 
+(defun romacs-agent--host-command (session argv input images)
+  "Build `romacs-agent-host' argv for SESSION running ARGV with INPUT/IMAGES.
+Uses memory-only `--ring' mode (with `--log' and `--seq-floor') when the
+harness names its log path, keeping `--store' / journal otherwise."
+  (let* ((host (romacs-agent--program "romacs-agent-host"))
+         (log-path (romacs-agent--ring-launch-p session)))
+    (append (list host "--dir" (romacs-agent-dir session)
+                  "--socket" (romacs-agent-host-socket session)
+                  "--note" (romacs-agent--run-note session))
+            (if log-path
+                (append (list "--ring" "--log" log-path)
+                        (and (> (romacs-agent-seq session) 0)
+                             (list "--seq-floor" (number-to-string (romacs-agent-seq session)))))
+              (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))
+            (and input (list "--input" input))
+            (and images (list "--input-images" (json-serialize (vconcat images))))
+            (cons "--" argv))))
+
 (defun romacs-agent--launch (session argv &optional input images)
   "Run SESSION's supervisor with harness ARGV, as a user unit when a user
 manager answers, else detached.  INPUT is a file the supervisor gives the
@@ -5340,15 +5488,7 @@ to it."
     (romacs-agent--changed session)
     (user-error "Session %s is not started: the editor is ending" (romacs-agent-title session)))
   (romacs-agent--before-launch session)
-  (let* ((host (romacs-agent--program "romacs-agent-host"))
-         (command (append (list host "--dir" (romacs-agent-dir session)
-                                "--socket" (romacs-agent-host-socket session)
-                                ;; Journaled first: where this run's records start.
-                                "--note" (romacs-agent--run-note session))
-                          (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file)))
-                          (and input (list "--input" input))
-                          (and images (list "--input-images" (json-serialize (vconcat images))))
-                          (cons "--" argv)))
+  (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
          (default-directory (file-name-as-directory (romacs-agent-cwd session))))
     (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
@@ -5748,6 +5888,12 @@ A presented plan is allowed once: its ALLOW is t, no rule for the session."
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
     (and host (gethash "pid" host))))
 
+(defun romacs-agent--host-pid-gone-p (session)
+  "Whether SESSION's `host.json' names a supervisor pid that is no longer alive."
+  (when-let* ((pid (romacs-agent--host-pid session))
+              ((integerp pid)))
+    (not (eql (signal-process pid 0) 0))))
+
 (defun romacs-agent-harness-pid (session)
   "The pid of SESSION's harness, from its supervisor's record."
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
@@ -5839,11 +5985,16 @@ reads idle, and its next message resumes it."
         ((eq (romacs-agent-state session) 'starting)
          (romacs-agent--when-attached session (lambda () (romacs-agent--stop-harness session))))))
 
+(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history" (session))
+
 (defun romacs-agent--conversation-p (session)
   "Whether SESSION's harness has a conversation to resume: one imported or
-forked, or one a message was sent to."
+forked, one a message was sent to, or one with a non-empty segment log."
   (or (romacs-agent-imported session) (plist-get (romacs-agent-options session) :fork)
-      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)))
+      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)
+      (and (or (romacs-agent-segments session) (romacs-agent-harness-session session))
+           (progn (require 'romacs-agent-history)
+                  (romacs-agent-history-conversation-log-p session)))))
 
 (defvar romacs-agent--resuming (make-hash-table :test #'equal)
   "The ids of the sessions resumed whose launch waits for their move.")

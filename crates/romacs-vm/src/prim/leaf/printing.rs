@@ -252,11 +252,10 @@ impl Leaf<'_> {
         let unmodified = !self.vm.buffer_state(buffer).map_err(Fault::Error)?.modified();
         let (point, _, _) = self.vm.point_extent()?;
         let marks = self.vm.family_record(index);
-        let edited = match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(target) => target.replace(target.point..target.point, &bytes),
-            data::Object::ByteBuffer(target) => target.replace(target.point..target.point, &bytes),
-            _ => unreachable!(),
-        };
+        let edited = self.vm.text_at_mut(index).and_then(|mut target| {
+            let at = target.read().point();
+            target.replace(at..at, &bytes)
+        });
         self.vm.family_fetch(marks);
         edited.map_err(Fault::Error)?;
         // insert_1_both's record_insert, and prepare's deactivate-mark.

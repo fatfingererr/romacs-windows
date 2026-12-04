@@ -19,6 +19,15 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
+/// Work performed by coordinate lookups and cursor moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Bytes scanned inside chunks.
+    pub scanned_bytes: usize,
+    /// Tree nodes visited while seeking chunks.
+    pub tree_steps: usize,
+}
+
 /// An immutable list of bounded shared chunks: what an insertion carries and a
 /// deletion gives back. Cloning is O(1) and shares the chunk allocations; every
 /// insertion into a [`Text`] builds fresh treap priorities.
@@ -392,30 +401,60 @@ impl Text {
         }
     }
 
+    /// The character holding byte B and the work performed.
+    #[must_use]
+    pub fn char_of_byte_with_work(&self, b: usize) -> (usize, Work) {
+        let b = b.min(self.len_bytes());
+        if b == self.len_bytes() {
+            return (self.len_chars(), Work::default());
+        }
+        self.tree.seek_by_counted(|s| b < s.bytes).map_or(
+            (0, Work::default()),
+            |(c, before, steps)| {
+                let (local, scanned) = c.char_of_byte_work(b - before.bytes);
+                (
+                    before.chars + local,
+                    Work {
+                        scanned_bytes: scanned,
+                        tree_steps: steps,
+                    },
+                )
+            },
+        )
+    }
+
+    /// The byte where character C starts and the work performed.
+    #[must_use]
+    pub fn byte_of_char_with_work(&self, c: usize) -> (usize, Work) {
+        let c = c.min(self.len_chars());
+        if c == self.len_chars() {
+            return (self.len_bytes(), Work::default());
+        }
+        self.tree.seek_by_counted(|s| c < s.chars).map_or(
+            (0, Work::default()),
+            |(chunk, before, steps)| {
+                let (local, scanned) = chunk.byte_of_char_work(c - before.chars);
+                (
+                    before.bytes + local,
+                    Work {
+                        scanned_bytes: scanned,
+                        tree_steps: steps,
+                    },
+                )
+            },
+        )
+    }
+
     /// The character holding byte B (the count at the end).
     #[must_use]
     pub fn char_of_byte(&self, b: usize) -> usize {
-        let b = b.min(self.len_bytes());
-        if b == self.len_bytes() {
-            return self.len_chars();
-        }
-        self.tree.seek_by(|s| b < s.bytes).map_or(0, |(c, before)| {
-            before.chars + c.char_of_byte(b - before.bytes)
-        })
+        self.char_of_byte_with_work(b).0
     }
 
     /// The byte where character C starts (the length at the end).
     #[must_use]
     pub fn byte_of_char(&self, c: usize) -> usize {
-        let c = c.min(self.len_chars());
-        if c == self.len_chars() {
-            return self.len_bytes();
-        }
-        self.tree
-            .seek_by(|s| c < s.chars)
-            .map_or(0, |(chunk, before)| {
-                before.bytes + chunk.byte_of_char(c - before.chars)
-            })
+        self.byte_of_char_with_work(c).0
     }
 
     /// The line holding byte B, from 0.
@@ -584,6 +623,23 @@ impl Text {
         if at >= limit {
             return None;
         }
+        let (chunk, before) = self.tree.seek_by(|s| at < s.bytes)?;
+        let start = before.bytes;
+        if !chunk.is_expanded_raw() {
+            let local_end = (limit - start).min(chunk.gnu_len());
+            if let Some(nl) = chunk.newline_after_local(at - start, local_end) {
+                return Some(start + nl);
+            }
+            if start + chunk.gnu_len() >= limit {
+                return None;
+            }
+            let next_line = before.newlines + chunk.summary().newlines;
+            if next_line >= self.tree.summary().newlines {
+                return None;
+            }
+            let nl = self.byte_of_line(next_line + 1) - 1;
+            return (nl < limit).then_some(nl);
+        }
         let line = self.line_of_byte(at);
         if line >= self.tree.summary().newlines {
             return None;
@@ -599,15 +655,24 @@ impl Text {
             return None;
         }
         let prev = at - 1;
-        if self
-            .tree
-            .seek(prev)
-            .is_some_and(|(chunk, start)| chunk.is_newline_at(prev - start))
-        {
+        let (chunk, before) = self.tree.seek_by(|s| prev < s.bytes)?;
+        let start = before.bytes;
+        if !chunk.is_expanded_raw() {
+            let lo = limit.saturating_sub(start);
+            if let Some(nl) = chunk.newline_before_local(lo, prev - start + 1) {
+                return Some(start + nl);
+            }
+            if start <= limit || before.newlines == 0 {
+                return None;
+            }
+            let nl = self.byte_of_line(before.newlines) - 1;
+            return (nl >= limit).then_some(nl);
+        }
+        if chunk.is_newline_at(prev - start) {
             return Some(prev);
         }
-        let start = self.byte_of_line(self.line_of_byte(prev));
-        (start > limit).then(|| start - 1)
+        let line_start = self.byte_of_line(self.line_of_byte(prev));
+        (line_start > limit).then(|| line_start - 1)
     }
 
     /// A reader's cursor over the text: sequential forward and backward reads
@@ -616,11 +681,7 @@ impl Text {
     pub fn cursor(&self) -> Cursor<'_> {
         Cursor {
             text: self,
-            chunk: None,
-            start: usize::MAX,
-            end: 0,
-            local_gnu: 0,
-            local_raw: 0,
+            inner: crate::ReadCursor::default(),
         }
     }
 
@@ -713,133 +774,28 @@ impl Iterator for Chars<'_> {
     }
 }
 
-/// A position cursor a reader holds: caches the active chunk and its
-/// `(local_gnu, local_raw)` offsets so sequential forward and backward reads
-/// cost O(1) per character without mutating the text.
+/// A position cursor a reader holds: delegates to [`crate::ReadCursor`] so
+/// sequential forward and backward reads cost O(1) per character.
 pub struct Cursor<'a> {
     text: &'a Text,
-    chunk: Option<&'a Chunk>,
-    start: usize,
-    end: usize,
-    local_gnu: usize,
-    local_raw: usize,
+    inner: crate::ReadCursor,
 }
 
 impl<'a> Cursor<'a> {
-    fn seek(&mut self, b: usize, from_end: bool) -> bool {
-        if b < self.start || b >= self.end {
-            let Some((chunk, start)) = self.text.tree.seek(b) else {
-                return false;
-            };
-            let end = start + chunk.gnu_len();
-            if b >= end {
-                return false;
-            }
-            self.chunk = Some(chunk);
-            self.start = start;
-            self.end = end;
-            if from_end {
-                self.local_gnu = chunk.gnu_len();
-                self.local_raw = chunk.raw_len();
-            } else {
-                self.local_gnu = 0;
-                self.local_raw = 0;
-            }
-        }
-        true
-    }
-
-    /// Position `(local_gnu, local_raw)` to `target` inside an expanded raw chunk,
-    /// walking from whichever of `0`, `local_gnu`, or `gnu_len` is closest.
-    fn position_raw(&mut self, target: usize) -> (usize, bool) {
-        let Some(chunk) = self.chunk else {
-            return (0, false);
-        };
-        let bytes = chunk.raw_slice();
-        let gnu_len = chunk.gnu_len();
-        if target == 0 {
-            (self.local_gnu, self.local_raw) = (0, 0);
-            return (0, true);
-        }
-        if target >= gnu_len {
-            (self.local_gnu, self.local_raw) = (gnu_len, bytes.len());
-            return (bytes.len(), target == gnu_len);
-        }
-        let d_cur = target.abs_diff(self.local_gnu);
-        let d_end = gnu_len - target;
-        if target < d_cur && target <= d_end {
-            (self.local_gnu, self.local_raw) = (0, 0);
-        } else if d_end < d_cur {
-            (self.local_gnu, self.local_raw) = (gnu_len, bytes.len());
-        }
-        while self.local_gnu < target {
-            let w = 1 + usize::from(bytes[self.local_raw] >= 0x80);
-            if self.local_gnu + w > target {
-                return (self.local_raw, false);
-            }
-            self.local_gnu += w;
-            self.local_raw += 1;
-        }
-        while self.local_gnu > target {
-            self.local_raw -= 1;
-            let w = 1 + usize::from(bytes[self.local_raw] >= 0x80);
-            self.local_gnu -= w;
-            if self.local_gnu < target {
-                return (self.local_raw, false);
-            }
-        }
-        (self.local_raw, true)
-    }
-
     /// Borrow the chunk holding byte B as a tagged [`Slice`] with its start offset.
     pub fn slice_at(&mut self, b: usize) -> Option<(Slice<'a>, usize)> {
-        if !self.seek(b, false) {
-            return None;
-        }
-        Some((self.chunk?.as_slice(), self.start))
+        let (chunk, start) = self.text.tree.seek(b)?;
+        (b < start + chunk.gnu_len()).then(|| (chunk.as_slice(), start))
     }
 
     /// GNU's code of the character at B and its width; None at the end or off-boundary.
     pub fn char_at(&mut self, b: usize) -> Option<(u32, usize)> {
-        if b >= self.text.len_bytes() || !self.seek(b, false) {
-            return None;
-        }
-        let chunk = self.chunk?;
-        let local = b - self.start;
-        if chunk.is_expanded_raw() {
-            let (idx, true) = self.position_raw(local) else {
-                return None;
-            };
-            let (code, w) = decode_raw_multibyte(chunk.raw_slice()[idx]);
-            self.local_raw = idx + 1;
-            self.local_gnu = local + w;
-            Some((code, w))
-        } else {
-            chunk.char_at(local)
-        }
+        self.inner.char_at_byte(self.text, b)
     }
 
     /// GNU's code of the character before B and its width; None at 0 or off-boundary.
     pub fn char_before(&mut self, b: usize) -> Option<(u32, usize)> {
-        if b == 0 || b > self.text.len_bytes() || !self.seek(b - 1, true) {
-            return None;
-        }
-        let chunk = self.chunk?;
-        let local = b - self.start;
-        if chunk.is_expanded_raw() {
-            let (idx, true) = self.position_raw(local) else {
-                return None;
-            };
-            if idx == 0 {
-                return None;
-            }
-            let (code, w) = decode_raw_multibyte(chunk.raw_slice()[idx - 1]);
-            self.local_raw = idx - 1;
-            self.local_gnu = local - w;
-            Some((code, w))
-        } else {
-            chunk.char_before(local)
-        }
+        self.inner.char_before_byte(self.text, b)
     }
 }
 
@@ -949,6 +905,94 @@ mod tests {
         assert_eq!(pos, 0);
         backward.reverse();
         assert_eq!(backward, expected);
+    }
+
+    #[test]
+    fn newline_after_and_before_cross_chunks_limits_and_raw() {
+        let mut c0 = vec![b'a'; CHUNK_BYTES];
+        c0[10] = b'\n';
+        c0[CHUNK_BYTES - 5] = b'\n';
+        let c1 = vec![b'b'; CHUNK_BYTES]; // no newlines
+        let mut c2 = vec![b'c'; 64];
+        c2[12] = b'\n';
+        c2[50] = b'\n';
+        let text = Text::new(&Piece::from_bytes_chunks([c0, c1, c2], true), true);
+        let nl0 = 10;
+        let nl1 = CHUNK_BYTES - 5;
+        let nl2 = 2 * CHUNK_BYTES + 12;
+        let nl3 = 2 * CHUNK_BYTES + 50;
+        let end = text.len_bytes();
+
+        assert_eq!(text.newline_after(0, end), Some(nl0));
+        assert_eq!(text.newline_after(nl0, end), Some(nl0));
+        assert_eq!(text.newline_after(nl0 + 1, end), Some(nl1));
+        assert_eq!(text.newline_after(nl1 + 1, end), Some(nl2));
+        assert_eq!(text.newline_after(nl1 + 1, nl2), None);
+        assert_eq!(text.newline_after(nl1 + 1, nl2 + 1), Some(nl2));
+        assert_eq!(text.newline_after(nl2 + 1, end), Some(nl3));
+        assert_eq!(text.newline_after(nl3 + 1, end), None);
+
+        assert_eq!(text.newline_before(end, 0), Some(nl3));
+        assert_eq!(text.newline_before(nl3, 0), Some(nl2));
+        assert_eq!(text.newline_before(nl2, 0), Some(nl1));
+        assert_eq!(text.newline_before(nl2, nl1 + 1), None);
+        assert_eq!(text.newline_before(nl2, nl1), Some(nl1));
+        assert_eq!(text.newline_before(nl1, 0), Some(nl0));
+        assert_eq!(text.newline_before(nl0, 0), None);
+
+        let raw = Text::new(&Piece::from_raw_chunks([vec![0x80, b'\n', 0xFF, b'\n', b'x']], true), true);
+        assert_eq!(raw.newline_after(0, raw.len_bytes()), Some(2));
+        assert_eq!(raw.newline_after(3, raw.len_bytes()), Some(5));
+        assert_eq!(raw.newline_before(raw.len_bytes(), 0), Some(5));
+        assert_eq!(raw.newline_before(5, 0), Some(2));
+        assert_eq!(raw.newline_before(2, 0), None);
+    }
+
+    #[test]
+    fn read_cursor_and_block_index_bound_work_on_raw_and_split_chunks() {
+        let mut raw = Vec::with_capacity(CHUNK_BYTES * 4);
+        let mut s = 0x1234_5678u32;
+        for _ in 0..CHUNK_BYTES * 4 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let b = (s >> 24) as u8;
+            raw.push(if b == b'\n' { 0x0b } else { b });
+        }
+        let mut text = Text::new(&Piece::from_raw(raw.clone(), true), true);
+        // Force unaligned split inside chunk 0 so block_base/block_origin are exercised.
+        let cut_a = text.byte_of_char(700);
+        let cut_b = text.byte_of_char(1_234);
+        text.remove(cut_a..cut_b, false);
+        text.insert(cut_a, &Piece::from_raw(vec![0x81, b'x', 0xFF], true));
+        let expected_codes: Vec<u32> = text.chars(0..text.len_bytes()).expect("chars").collect();
+
+        let mut cur = crate::ReadCursor::default();
+        let before = cur.work();
+        for (i, &want) in expected_codes.iter().enumerate() {
+            assert_eq!(cur.char_at_char(&text, i), Some(want), "forward char {i}");
+        }
+        let fwd_work = cur.work();
+        assert_eq!(fwd_work.scanned_bytes - before.scanned_bytes, 0);
+        assert!(fwd_work.tree_steps - before.tree_steps <= 64);
+
+        let before = cur.work();
+        for (i, &want) in expected_codes.iter().enumerate().rev() {
+            assert_eq!(cur.char_at_char(&text, i), Some(want), "backward char {i}");
+        }
+        let bwd_work = cur.work();
+        assert_eq!(bwd_work.scanned_bytes - before.scanned_bytes, 0);
+
+        // Random misses across the whole 128 KiB raw text must scan <= 512 B each.
+        for k in 0..100 {
+            let c = (k * 1_297) % expected_codes.len();
+            let before = cur.work();
+            let b = cur.byte_of_char(&text, c);
+            assert!(
+                cur.work().scanned_bytes - before.scanned_bytes <= 512,
+                "random raw byte_of_char({c}) scanned {}",
+                cur.work().scanned_bytes - before.scanned_bytes
+            );
+            assert_eq!(cur.char_of_byte(&text, b), Some(c));
+        }
     }
 
     #[test]

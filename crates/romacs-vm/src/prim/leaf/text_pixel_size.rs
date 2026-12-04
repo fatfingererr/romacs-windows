@@ -80,23 +80,20 @@ impl Leaf<'_> {
     /// B, in either order and clamped to them; a unibyte buffer's bytes are
     /// each a character.
     fn text_between(&self, buffer: Value, a: i64, b: i64) -> std::result::Result<(i64, i64, String), Fault> {
-        let order = |begv: i64, zv: i64| (a.min(b).clamp(begv, zv), a.max(b).clamp(begv, zv));
-        match self.vm.object_if(buffer) {
-            Some(Object::Buffer(buf)) => {
-                let r = buf.accessible();
-                let pos = |byte| buf.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                let (begv, zv) = (pos(r.start)?, pos(r.end)?);
-                let (lo, hi) = order(begv, zv);
-                let byte = |p: i64| buf.byte_of_char(crate::coordinates::CharOffset((p - 1) as usize)).map(|o| o.0).map_err(Fault::Error);
-                Ok((begv, zv, buf.slice(crate::coordinates::ByteOffset(byte(lo)?)..crate::coordinates::ByteOffset(byte(hi)?)).map_err(Fault::Error)?.into_owned()))
+        let text = self.vm.text(buffer).map_err(|_| Fault::Wrong("bufferp", buffer))?;
+        let r = text.accessible();
+        let pos = |byte| text.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
+        let (begv, zv) = (pos(r.start)?, pos(r.end)?);
+        let (lo, hi) = (a.min(b).clamp(begv, zv), a.max(b).clamp(begv, zv));
+        let byte = |p: i64| text.byte_of_char(crate::coordinates::CharOffset((p - 1) as usize)).map_err(Fault::Error);
+        let range = byte(lo)?..byte(hi)?;
+        let out = match text {
+            crate::text_access::TextRef::Multibyte(buf) => buf.slice(range).map_err(Fault::Error)?.into_owned(),
+            crate::text_access::TextRef::Unibyte(buf) => {
+                buf.slice_bytes(range.start.0..range.end.0).map_err(Fault::Error)?.iter().map(|&byte| char::from(byte)).collect()
             }
-            Some(Object::ByteBuffer(buf)) => {
-                let (begv, zv) = (buf.restriction.start.0 as i64 + 1, buf.restriction.end.0 as i64 + 1);
-                let (lo, hi) = order(begv, zv);
-                Ok((begv, zv, buf.bytes[(lo - 1) as usize..(hi - 1) as usize].iter().map(|&byte| char::from(byte)).collect()))
-            }
-            _ => Err(Fault::Wrong("bufferp", buffer)),
-        }
+        };
+        Ok((begv, zv, out))
     }
 
     fn with_buffer<T>(&mut self, buffer: Value, body: impl FnOnce(&mut Self) -> std::result::Result<T, Fault>) -> std::result::Result<T, Fault> {
@@ -709,20 +706,23 @@ impl Leaf<'_> {
     /// It tests only ASCII blanks; a byte inside a character it passed
     /// becomes the end of that character, as fetch_char_advance leaves it.
     fn accessible_scan(&mut self, scan: impl FnOnce(&[u8]) -> usize) -> std::result::Result<i64, Fault> {
-        let b = match self.vm.object_if(self.vm.buffer_cell()) {
-            Some(Object::Buffer(b)) => b,
-            // A unibyte buffer's bytes are its characters.
-            Some(Object::ByteBuffer(b)) => {
-                let r = b.restriction.start.0..b.restriction.end.0;
-                return Ok((r.start + scan(&b.bytes[r]).min(b.restriction.end.0 - b.restriction.start.0)) as i64 + 1);
+        let text = self
+            .vm
+            .text(self.vm.buffer_cell())
+            .map_err(|_| unsupported("in a unibyte buffer"))?;
+        let r = text.accessible();
+        let bytes = text.internal_bytes(r.clone()).map_err(Fault::Error)?;
+        let mut at = scan(&bytes).min(bytes.len());
+        if text.multibyte() {
+            while at < bytes.len() && (bytes[at] & 0xC0) == 0x80 {
+                at += 1;
             }
-            _ => return Err(unsupported("in a unibyte buffer")),
-        };
-        let r = b.accessible();
-        let text = &b.as_str()[r.start.0..r.end.0];
-        let mut at = scan(text.as_bytes());
-        while !text.is_char_boundary(at) { at += 1; }
-        Ok(b.char_of_byte(crate::coordinates::ByteOffset(r.start.0 + at)).map_err(Fault::Error)?.0 as i64 + 1)
+        }
+        Ok(text
+            .char_of_byte(crate::coordinates::ByteOffset(r.start.0 + at))
+            .map_err(Fault::Error)?
+            .0 as i64
+            + 1)
     }
 
     /// The line numbers `display-line-numbers' shows in AREA's window, its

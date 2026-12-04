@@ -62,43 +62,54 @@ impl Leaf<'_> {
         let places = self.transpose_places(index, span)?;
         let pinned = self.transpose_pinned(index, span).map_err(Fault::Error)?;
         let moved = |at: i64| if leave_markers { at } else { transposed(at, span) };
+        let (offsets, swapped, point) = {
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            let mut offsets = [ByteOffset(0); 4];
+            for (o, c) in offsets.iter_mut().zip(span) {
+                *o = text.byte_of_char(CharOffset((c - 1) as usize)).map_err(Fault::Error)?;
+            }
+            let [b1, f1, b2, f2] = offsets;
+            let parts = [b2..f2, f1..b2, b1..f1].map(|r| text.internal_bytes(r).map(std::borrow::Cow::into_owned));
+            let swapped = parts.into_iter().collect::<crate::Result<Vec<_>>>().map_err(Fault::Error)?.concat();
+            let point = text.position(text.point()).map_err(Fault::Error)?;
+            (offsets, swapped, point)
+        };
+        let [b1, _, _, f2] = offsets;
+        self.vm.text_at_mut(index).and_then(|mut t| t.overwrite_moving(b1..f2, &swapped)).map_err(Fault::Error)?;
+        self.transpose_properties(index, offsets)?;
+        // Point as a marker would move; LEAVE-MARKERS keeps its character.
+        let new_pt = self.vm.text_at(index)
+            .and_then(|t| t.byte_of_char(CharOffset((moved(point) - 1) as usize)))
+            .map_err(Fault::Error)?;
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(new_pt);
+        self.transpose_place(index, places, moved)?;
+        self.transpose_pins(index, pinned, moved).map_err(Fault::Error)?;
+        self.vm.display_state.version += 1;
+        Ok(())
+    }
+
+    fn transpose_properties(&mut self, index: usize, [b1, f1, b2, f2]: [ByteOffset; 4]) -> std::result::Result<(), Fault> {
         match self.vm.objects.entry_mut(index) {
             data::Object::Buffer(b) => {
-                let byte = |b: &crate::annotations::AnnotatedBuffer, c: i64| b.byte_of_char(CharOffset((c - 1) as usize));
-                let mut offsets = [ByteOffset(0); 4];
-                for (o, c) in offsets.iter_mut().zip(span) { *o = byte(b, c).map_err(Fault::Error)?; }
-                let [b1, f1, b2, f2] = offsets;
-                let text = [b2..f2, f1..b2, b1..f1].map(|r| b.internal(r).map(|t| t.into_owned()));
-                let text = text.into_iter().collect::<crate::Result<Vec<_>>>().map_err(Fault::Error)?.concat();
                 let pieces = [b2..f2, f1..b2, b1..f1].map(|r| (r.end.0 - r.start.0, b.properties.slice(r)));
-                let point = b.char_of_byte(b.point).map_err(Fault::Error)?.0 as i64 + 1;
-                b.overwrite_moving(b1..f2, &text).map_err(Fault::Error)?;
                 b.properties.clear(b1..f2);
                 let mut at = b1.0;
                 for (len, properties) in &pieces {
                     b.properties.copy_into(ByteOffset(at), properties);
                     at += len;
                 }
-                // Point as a marker would move; LEAVE-MARKERS keeps its character.
-                b.point = byte(b, moved(point)).map_err(Fault::Error)?;
+                Ok(())
             }
             data::Object::ByteBuffer(b) => {
-                let [b1, f1, b2, f2] = span.map(|c| (c - 1) as usize);
-                let swapped = [&b.bytes[b2..f2], &b.bytes[f1..b2], &b.bytes[b1..f1]].concat();
-                for (i, &byte) in swapped.iter().enumerate() { b.set_byte(b1 + i, byte).map_err(Fault::Error)?; }
                 let at = |p: usize| (p + 1) as i64;
-                let moved_properties: Vec<_> = b.properties.range(ByteOffset(b1)..ByteOffset(f2))
-                    .map(|(&p, v)| (ByteOffset((transposed(at(p.0), [at(b1), at(f1), at(b2), at(f2)]) - 1) as usize), v.clone())).collect();
-                b.properties.retain(|p, _| !(b1..f2).contains(&p.0));
+                let moved_properties: Vec<_> = b.properties.range(b1..f2)
+                    .map(|(&p, v)| (ByteOffset((transposed(at(p.0), [at(b1.0), at(f1.0), at(b2.0), at(f2.0)]) - 1) as usize), v.clone())).collect();
+                b.properties.retain(|p, _| !(b1.0..f2.0).contains(&p.0));
                 b.properties.extend(moved_properties);
-                b.point = ByteOffset((moved(b.point.0 as i64 + 1) - 1) as usize);
+                Ok(())
             }
-            _ => return Err(Fault::Error("buffer required".into())),
+            _ => Err(Fault::Error("buffer required".into())),
         }
-        self.transpose_place(index, places, moved)?;
-        self.transpose_pins(index, pinned, moved).map_err(Fault::Error)?;
-        self.vm.display_state.version += 1;
-        Ok(())
     }
 
     /// set_text_properties_1 clears the regions ARGS as given (from the

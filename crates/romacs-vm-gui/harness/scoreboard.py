@@ -89,7 +89,7 @@ sys.path.insert(0, str(HERE / 'keypath'))
 import score as keypath_score  # noqa: E402
 
 SMOKE_LOAD = 8
-ROWS = ('startup', 'restart', 'open-large', 'agent-stream', 'agent-type', 'transcript')
+ROWS = ('startup', 'restart', 'open-large', 'agent-stream', 'agent-type', 'transcript', 'transcript-live')
 
 
 # --- the machine ----------------------------------------------------------------
@@ -377,6 +377,35 @@ def transcript(run):
     return rows
 
 
+def transcript_live(run):
+    """A live ring-host chat opened on the largest transcript against a new
+    chat: both open to last turn drawn and an attached turn streaming."""
+    staged = staged_install(run)
+    cache = fixture_cache(run, 'transcript')
+    host = agent_host(run)
+    fixtures = transcript_fixture.ensure(cache, run.args.journal_mb, host, staged)
+    run.meta['transcript_live_fixtures'] = {name: json.loads((home / '.done').read_text()) for name, home in fixtures.items()}
+    rows = []
+    for name, fixture in fixtures.items():
+        samples = [transcript_fixture.live_once(staged, fixture, host, run.dir / 'transcript-live', run.args.tools, cache)
+                   for _ in range(run.args.runs)]
+        opens = [s['open'] for s in samples]
+        streams = [s['stream'] for s in samples]
+        open_label = f'transcript-live ({name}, open)'
+        primary(rows, open_label, [s['main'] for s in opens if s.get('main')])
+        rows.append({'row': open_label, 'metric': 'harness log bytes read', 'romacs': spread([s.get('bytes') for s in opens]),
+                     'gnu': None, 'bar': None, 'note': 'GNU has no agent chat'})
+        rows.append({'row': open_label, 'metric': 'open to last turn drawn s', 'romacs': spread([s.get('seconds') for s in opens]),
+                     'gnu': None, 'bar': None, 'note': '; '.join(sorted({s['note'] for s in opens if s.get('note')}))
+                     or 'GNU has no agent chat'})
+        stream_label = f'transcript-live ({name}, stream)'
+        primary(rows, stream_label, [s['main'] for s in streams if s.get('main')])
+        rows.append({'row': stream_label, 'metric': 'attached turn streaming s', 'romacs': spread([s.get('seconds') for s in streams]),
+                     'gnu': None, 'bar': None, 'note': '; '.join(sorted({s['note'] for s in streams if s.get('note')}))
+                     or f"{streams[0].get('records', 0)} stream records; GNU has no agent chat"})
+    return rows
+
+
 def restart(run):
     """A supervised restart, the agents' store empty and heavy; the heavy
     store's part beside them."""
@@ -440,7 +469,7 @@ def staged_install(run):
 
 
 RUNNERS = {'startup': startup, 'restart': restart, 'open-large': open_large, 'agent-stream': agent_stream, 'agent-type': agent_type,
-           'transcript': transcript}
+           'transcript': transcript, 'transcript-live': transcript_live}
 
 
 # --- the table ----------------------------------------------------------------------------
@@ -458,7 +487,7 @@ def shown(value):
 # What the agent stream's per-record rows are to slice 1.
 SLICE1_BASELINE = "slice 1's baseline: its bar is main's work per record about 0, measured last on (a)'s store"
 # The rows that run agent sessions, and the harnesses they leave out.
-AGENT_ROWS = ('restart', 'agent-type', 'agent-stream', 'transcript')
+AGENT_ROWS = ('restart', 'agent-type', 'agent-stream', 'transcript', 'transcript-live')
 AGENTS_PENDING = 'Claude only; Codex and agy pending'
 
 

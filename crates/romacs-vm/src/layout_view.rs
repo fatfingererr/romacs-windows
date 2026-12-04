@@ -2,7 +2,6 @@
 //! queries (`LayoutHost::query`). Plain buffers borrow `&TextBody` and
 //! `FaceTable::faces_borrow()` directly; buffers with display specs, face
 //! properties, overlays, line numbers, or mini-window splicing use `ShownText`.
-use crate::coordinates::ByteOffset;
 use crate::data::Object;
 use crate::display::ShownText;
 use crate::known::Known;
@@ -28,33 +27,23 @@ impl TextView for BufferView<'_> {
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>) {
         let end = range.end.min(self.bounds.end);
         let start = range.start.max(self.bounds.start).min(end);
-        if start < end {
-            for s in self.body.str_chunks_in(start..end) { out.push(Slice::Utf8(s)); }
+        if start < end && let Ok(chunks) = self.body.store_text().chunks(start..end) {
+            for (slice, _) in chunks {
+                out.push(match slice {
+                    romacs_store::Slice::Utf8(s) => Slice::Utf8(s),
+                    romacs_store::Slice::Raw(b) => Slice::Raw(b),
+                    romacs_store::Slice::Verbatim(b) => Slice::Verbatim(b),
+                });
+            }
         }
     }
 
     fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
-        let end = limit.min(self.bounds.end);
-        if at >= end { return None; }
-        let local_end = at.saturating_add(4096).min(end);
-        if let Some(nl) = self.body.newline_after(at, local_end) { return Some(nl); }
-        if local_end >= end { return None; }
-        let probe = self.floor_char_boundary(local_end);
-        let line = self.body.line_of_byte(ByteOffset(probe)).ok()?;
-        let next = self.body.byte_of_line(line + 1).ok()?.0;
-        (next > probe && next <= end && self.body.byte_at(next - 1) == Some(b'\n')).then_some(next - 1)
+        self.body.newline_after(at.max(self.bounds.start), limit.min(self.bounds.end))
     }
 
     fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
-        let (end, lo) = (at.min(self.bounds.end), limit.max(self.bounds.start));
-        if lo >= end { return None; }
-        let local_lo = end.saturating_sub(4096).max(lo);
-        if let Some(nl) = self.body.newline_before(end, local_lo) { return Some(nl); }
-        if local_lo <= lo { return None; }
-        let probe = self.floor_char_boundary(local_lo);
-        let line = self.body.line_of_byte(ByteOffset(probe)).ok()?;
-        let start = self.body.byte_of_line(line).ok()?.0;
-        (start > lo && start <= probe && self.body.byte_at(start - 1) == Some(b'\n')).then_some(start - 1)
+        self.body.newline_before(at.min(self.bounds.end), limit.max(self.bounds.start))
     }
 
     fn face_runs(&self, _range: Range<usize>, _out: &mut Vec<FaceRun>) {}

@@ -1251,7 +1251,16 @@ replacement prompt branching from the first."
               (should (= sqlite-queries 0))
               (should (string-search "more in the journal view" text))
               (with-current-buffer chat
-                (should (<= (how-many "audit answer " (point-min) romacs-agent-log--end) 20))))))))))
+                (should (<= (how-many "audit answer " (point-min) romacs-agent-log--end) 20))
+                (goto-char (point-min))
+                (should (search-forward "more in the journal view" nil t))
+                (backward-char 4)
+                (let ((jbuf (save-window-excursion (romacs-agent-log-open))))
+                  (should (buffer-live-p jbuf))
+                  (unwind-protect
+                      (with-current-buffer jbuf
+                        (should (string-search "audit answer 25" (buffer-string))))
+                    (kill-buffer jbuf)))))))))))
 
 (ert-deftest romacs-agent-history-quit-during-enrichment-closes-handle ()
   ;; SP-05a: a quit raised during enrichment after native open must not leak

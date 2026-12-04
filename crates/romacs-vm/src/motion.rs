@@ -301,7 +301,7 @@ impl Vm {
         let around = {
             let b = self.shown_text(buffer)?;
             let r = b.accessible();
-            let high = b.byte_at(at.end).map_or(at.end, |lead| at.end + crate::display::utf8_width(lead));
+            let high = b.char_end_at(at.end);
             b.char_start_before(at.start).max(r.start.0)..high.min(r.end.0)
         };
         let keys: Vec<Value> = [Known::Display, Known::Invisible, Known::BeforeString, Known::AfterString].into_iter().map(|k| self.known_symbol(k)).collect();

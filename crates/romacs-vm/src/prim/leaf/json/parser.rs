@@ -7,14 +7,14 @@ use romacs_json::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scann
 use std::hash::BuildHasher;
 use std::ops::Range;
 
-/// A string or the accessible suffix of a buffer, still in its owner.
+/// A string or the accessible suffix of a buffer.
 pub(super) enum Input {
     String(Value),
-    Buffer(usize, Range<usize>),
+    Buffer(Vec<u8>),
 }
 
 impl Input {
-    fn bytes<'a>(&self, vm: &'a Vm) -> Option<&'a [u8]> {
+    fn bytes<'a>(&'a self, vm: &'a Vm) -> Option<&'a [u8]> {
         match self {
             Self::String(value) => match vm.object_if(*value) {
                 Some(data::Object::String(text) | data::Object::RawString(text)) => {
@@ -23,15 +23,11 @@ impl Input {
                 Some(data::Object::Bytes(bytes)) => Some(bytes),
                 _ => vm.string_value(*value).ok().map(str::as_bytes),
             },
-            Self::Buffer(index, range) => match vm.objects.get(*index)? {
-                data::Object::Buffer(buffer) => buffer.bytes().get(range.clone()),
-                data::Object::ByteBuffer(buffer) => buffer.bytes.get(range.clone()),
-                _ => None,
-            },
+            Self::Buffer(bytes) => Some(bytes),
         }
     }
 
-    fn slice<'a>(&self, vm: &'a Vm, span: Range<usize>) -> Option<&'a [u8]> {
+    fn slice<'a>(&'a self, vm: &'a Vm, span: Range<usize>) -> Option<&'a [u8]> {
         self.bytes(vm)?.get(span)
     }
 }

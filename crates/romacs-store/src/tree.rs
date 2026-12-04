@@ -298,27 +298,40 @@ impl<T: Item> Tree<T> {
     }
 
     /// The first item whose cumulative summary satisfies `reached` (or the
-    /// last item if none), with the summary of everything before it.
-    pub(crate) fn seek_by(
+    /// last item if none), with the summary of everything before it and the
+    /// number of tree nodes visited.
+    pub(crate) fn seek_by_counted(
         &self,
         mut reached: impl FnMut(T::Summary) -> bool,
-    ) -> Option<(&T, T::Summary)> {
+    ) -> Option<(&T, T::Summary, usize)> {
         let mut link = &self.root;
         let mut base = T::Summary::default();
+        let mut steps = 0usize;
         while let Some(n) = link {
+            steps += 1;
             let before = base.add(summary_of(n.left.as_ref()));
             if reached(before) {
                 link = &n.left;
             } else {
                 let after = before.add(n.item.summary());
                 if reached(after) || n.right.is_none() {
-                    return Some((&n.item, before));
+                    return Some((&n.item, before, steps));
                 }
                 base = after;
                 link = &n.right;
             }
         }
         None
+    }
+
+    /// The first item whose cumulative summary satisfies `reached` (or the
+    /// last item if none), with the summary of everything before it.
+    pub(crate) fn seek_by(
+        &self,
+        reached: impl FnMut(T::Summary) -> bool,
+    ) -> Option<(&T, T::Summary)> {
+        self.seek_by_counted(reached)
+            .map(|(item, before, _)| (item, before))
     }
 
     /// The item holding offset AT and where it starts; at the end, the last.
