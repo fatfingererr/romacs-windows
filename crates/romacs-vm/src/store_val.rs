@@ -251,16 +251,41 @@ impl StorePool {
     }
 
     /// Number of occupied slots in the pool (including dead ones pending GC).
-    #[cfg(test)]
     pub(crate) fn allocated_slots(&self) -> usize {
         self.by_value.len()
     }
 
     /// Number of slots with reference count > 0.
-    #[cfg(test)]
     pub(crate) fn live_slots(&self) -> usize {
         self.values.iter().enumerate().filter(|&(i, &v)| v != Value::NIL && self.counts.load(i as u32) > 0).count()
     }
+}
+
+/// Encode a VM property key (`nil`, `t`, or symbol) bijectively into a store `Key`.
+/// Keys 0..=12 (`nil`, `t`, and all 11 built-in keys) sit strictly below 32 so
+/// `PropSet`'s 64-bit mask gives them collision-free exact bits.
+#[inline]
+pub(crate) fn store_key(key: crate::properties::Key) -> Key {
+    let v = key.symbol();
+    if v == Value::NIL {
+        Key(0)
+    } else if v == Value::TRUE {
+        Key(1)
+    } else {
+        let slot = v.index_if(7).expect("property key must be nil, t, or symbol");
+        Key(u32::try_from(slot + 1).expect("symbol slot fits in u32"))
+    }
+}
+
+/// Decode a store `Key` back into the VM property key it came from.
+#[inline]
+pub(crate) fn key_from_store(key: Key) -> crate::properties::Key {
+    let v = match key.0 {
+        0 => Value::NIL,
+        1 => Value::TRUE,
+        n => Value::reference(n as usize - 1, 7),
+    };
+    crate::properties::Key::of(v).expect("store key decodes to valid property key")
 }
 
 impl Vm {
@@ -281,7 +306,7 @@ impl Vm {
         };
         let mut list = Value::NIL;
         for &key in keys.iter().rev() {
-            let sym = Value::reference(key.0 as usize + 1, 7);
+            let sym = key_from_store(key).symbol();
             list = self.alloc_cons(sym, list);
         }
         list
@@ -484,12 +509,22 @@ mod tests {
     #[test]
     fn key_list_round_trips_to_symbol_list() {
         let mut vm = Vm::new();
-        let kl = <StoreVal as romacs_store::Value>::key_list(&[Key(0), Key(1)]);
+        let nil_k = crate::properties::Key::of(Value::NIL).unwrap();
+        let true_k = crate::properties::Key::of(Value::TRUE).unwrap();
+        let face_k = crate::properties::Key::FACE;
+        assert_eq!(key_from_store(store_key(nil_k)), nil_k);
+        assert_eq!(key_from_store(store_key(true_k)), true_k);
+        assert_eq!(key_from_store(store_key(face_k)), face_k);
+        assert!(store_key(face_k).0 < 32);
+
+        let kl = <StoreVal as romacs_store::Value>::key_list(&[store_key(nil_k), store_key(true_k), store_key(face_k)]);
         let list = vm.resolve_store_val(&kl);
         let (first, tail) = vm.cons_pair(list).unwrap();
-        assert_eq!(first, Value::reference(1, 7));
-        let (second, end) = vm.cons_pair(tail).unwrap();
-        assert_eq!(second, Value::reference(2, 7));
+        assert_eq!(first, Value::NIL);
+        let (second, tail) = vm.cons_pair(tail).unwrap();
+        assert_eq!(second, Value::TRUE);
+        let (third, end) = vm.cons_pair(tail).unwrap();
+        assert_eq!(third, face_k.symbol());
         assert_eq!(end, Value::NIL);
 
         let empty = <StoreVal as romacs_store::Value>::key_list(&[]);
