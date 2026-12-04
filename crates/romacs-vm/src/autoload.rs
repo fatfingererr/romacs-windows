@@ -86,11 +86,12 @@ impl Vm {
         let mut steps = 0;
         while v.tag() == 7 && v != Value::UNBOUND && v != Value::NIL {
             let slot = v.payload() as usize - 1;
-            let f = self.slots.get(slot).ok_or("invalid symbol")?.function;
+            let cell = self.slots.get(slot).ok_or("invalid symbol")?;
+            let (f, is_macro) = (cell.function, cell.is_macro);
             if f == Value::UNBOUND || f == Value::NIL {
                 return Ok(Value::NIL);
             }
-            if self.macros.contains(&slot) {
+            if is_macro {
                 let tag = self.intern("macro");
                 return Ok(self.alloc_cons(tag, f));
             }
@@ -251,11 +252,12 @@ impl Vm {
         if self.var(queue) == Value::NIL {
             return;
         }
-        let old = self.slots[slot].function;
+        let cell = &self.slots[slot];
+        let (old, is_macro) = (cell.function, cell.is_macro);
         if old == Value::UNBOUND || old == Value::NIL {
             return;
         }
-        let old = if self.macros.contains(&slot) {
+        let old = if is_macro {
             let tag = self.intern("macro");
             self.alloc_cons(tag, old)
         } else {

@@ -665,6 +665,7 @@ as hints at the bottom of the selected window, after a pause."
   '((ctl-x-4-map . "other-window") (ctl-x-5-map . "frame") (ctl-x-r-map . "register")
     (narrow-map . "narrow") (tab-prefix-map . "tab") (vc-prefix-map . "vc")
     (project-prefix-map . "project") (ctl-x-x-map . "buffer") (window-prefix-map . "window")
+    (romacs-browser-prefix-map . "web")
     (kmacro-keymap . "kmacro") (mule-keymap . "coding") (iso-transl-ctl-x-8-map . "char")
     (abbrev-map . "abbrev"))
   "Names of GNU's own prefix maps in a key-hint card, (VARIABLE . NAME).

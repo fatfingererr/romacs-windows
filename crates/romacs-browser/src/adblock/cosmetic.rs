@@ -59,12 +59,40 @@ pub fn build_css_js<S: std::hash::BuildHasher>(
 const h=location.hostname.toLowerCase().replace(/\\.$/,'');\
 if(h!=={host_json})return;\
 const css={css_json};\
-try{{const sheet=new CSSStyleSheet();sheet.replaceSync(css);\
-document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];return;}}catch(_){{}}\
+try{{let sheet=globalThis.__romacsAdblockSheet;\
+if(!sheet){{sheet=new CSSStyleSheet();globalThis.__romacsAdblockSheet=sheet;}}\
+sheet.replaceSync(css);\
+if(!document.adoptedStyleSheets.includes(sheet))\
+document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];\
+return;}}catch(_){{}}\
 const put=()=>{{const r=document.head||document.documentElement;if(!r)return false;\
-const s=document.createElement('style');s.textContent=css;r.appendChild(s);return true;}};\
+let s=globalThis.__romacsAdblockStyle;\
+if(!s||!s.isConnected){{s=document.createElement('style');\
+s.setAttribute('data-romacs-adblock','');globalThis.__romacsAdblockStyle=s;r.appendChild(s);}}\
+s.textContent=css;return true;}};\
 if(!put()){{const o=new MutationObserver(()=>{{if(put())o.disconnect();}});\
 o.observe(document,{{childList:true,subtree:true}});}}}})();"
+    ))
+}
+
+/// Build an isolated-world script that clears any previously injected
+/// cosmetic stylesheet on `host` without reloading the document.
+#[must_use]
+pub fn build_clear_css_js(host: &str) -> Option<String> {
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return None;
+    }
+    let host_json = serde_json::to_string(&normalized).ok()?;
+    Some(format!(
+        "(()=>{{if(self!==top)return;\
+const h=location.hostname.toLowerCase().replace(/\\.$/,'');\
+if(h!=={host_json})return;\
+const sheet=globalThis.__romacsAdblockSheet;\
+if(sheet){{try{{sheet.replaceSync('');}}catch(_){{}}\
+document.adoptedStyleSheets=document.adoptedStyleSheets.filter(s=>s!==sheet);}}\
+const s=globalThis.__romacsAdblockStyle;\
+if(s&&s.isConnected)s.remove();}})();"
     ))
 }
 
@@ -106,11 +134,16 @@ mod tests {
         assert!(css.contains("if(self!==top)return;"));
         assert!(css.contains(r#"if(h!=="example.com")return;"#));
         assert!(css.contains("adoptedStyleSheets"));
+        assert!(css.contains("__romacsAdblockSheet"));
         assert!(css.contains(".banner{display:none!important}"));
         let js = scripts.scriptlet_js.expect("scriptlet");
         assert!(js.contains("if(self!==top)return;"));
         assert!(js.contains(r#"if(h!=="example.com")return;"#));
         assert!(js.contains("const scriptletGlobals={};"));
         assert!(js.contains("setConstant"));
+        let clear = build_clear_css_js("EXAMPLE.COM").expect("clear");
+        assert!(clear.contains(r#"if(h!=="example.com")return;"#));
+        assert!(clear.contains("sheet.replaceSync('')"));
+        assert_eq!(build_clear_css_js(""), None);
     }
 }

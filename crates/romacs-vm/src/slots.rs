@@ -35,6 +35,8 @@ pub(crate) struct Slot {
     /// Object-owned declaration flag for uninterned symbols.
     pub(crate) declared_special: bool,
     pub(crate) written_since_restore: bool,
+    /// Whether `function` holds a macro expander rather than a callable.
+    pub(crate) is_macro: bool,
 }
 impl Slot {
     pub(crate) const fn new() -> Self {
@@ -46,6 +48,7 @@ impl Slot {
             localness: crate::Localness::Never,
             declared_special: false,
             written_since_restore: false,
+            is_macro: false,
         }
     }
 }
@@ -108,6 +111,12 @@ impl crate::Vm {
     pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
         let slot = self.buffer_slot;
         std::mem::replace(&mut self.slots[slot].value, value)
+    }
+    /// Whether SLOT's function cell holds a macro expander, while user macros
+    /// are not temporarily inhibited (`annotations.rs`).
+    #[inline(always)]
+    pub(crate) fn is_macro(&self, slot: usize) -> bool {
+        !self.macros_inhibited && self.slots.get(slot).is_some_and(|cell| cell.is_macro)
     }
 }
 
@@ -204,5 +213,60 @@ impl Slots {
     /// nothing.
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Slot;
+    use crate::{Value, Vm};
+
+    #[test]
+    fn slot_size_unchanged_with_is_macro() {
+        assert_eq!(std::mem::size_of::<Slot>(), 40);
+    }
+
+    #[test]
+    fn reclaimed_obarray_macro_slot_resets_is_macro() {
+        let mut vm = Vm::new();
+        vm.eval_source("(defvar c5-temp-sym (let ((s (make-symbol \"m\"))) (fset s '(macro . (lambda (x) x))) s))")
+            .unwrap();
+        let temp = vm.slot("c5-temp-sym");
+        let slot = vm.var(temp).index_if(7).unwrap() - 1;
+        assert!(vm.is_macro(slot));
+        vm.eval_source("(setq c5-temp-sym nil)").unwrap();
+        vm.collect_garbage();
+        assert!(!vm.is_macro(slot));
+        vm.eval_source("(setq c5-temp-sym (make-symbol \"fresh\"))").unwrap();
+        let fresh_slot = vm.var(temp).index_if(7).unwrap() - 1;
+        assert_eq!(fresh_slot, slot);
+        assert!(!vm.is_macro(fresh_slot));
+        assert_eq!(vm.slots[fresh_slot].function, Value::UNBOUND);
+        assert_eq!(vm.eval_source("(symbol-function c5-temp-sym)").unwrap().display().unwrap(), "nil");
+    }
+
+    #[test]
+    fn annotation_intern_inhibits_user_macros_and_restores_them() {
+        let mut vm = Vm::new();
+        assert!(!vm.names.contains_key("kill-region"));
+        vm.eval_source(
+            "(progn (defvar c5-expanded 0)
+                    (defmacro kill-new (&rest _args)
+                      (setq c5-expanded (1+ c5-expanded))
+                      (list 'quote 'user-macro-ran)))",
+        )
+        .unwrap();
+        let kill_new = vm.slot("kill-new");
+        assert!(vm.is_macro(kill_new));
+        // Interning `kill-region` compiles its built-in annotation body, which
+        // mentions `kill-new`, without expanding the user macro.
+        let kill_region = vm.slot("kill-region");
+        assert!(!vm.is_macro(kill_region));
+        assert_ne!(vm.slots[kill_region].function, Value::UNBOUND);
+        assert_eq!(vm.eval_source("c5-expanded").unwrap().display().unwrap(), "0");
+        assert!(vm.is_macro(kill_new));
+        let expanded = vm.eval_source("(macroexpand '(kill-new 1))").unwrap().display().unwrap();
+        assert_eq!(expanded, "(quote user-macro-ran)");
+        assert_eq!(vm.eval_source("c5-expanded").unwrap().display().unwrap(), "1");
     }
 }
