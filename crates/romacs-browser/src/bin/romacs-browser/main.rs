@@ -17,11 +17,14 @@
 
 mod adblock_cef;
 mod client;
+mod dialogs;
+mod downloads;
 mod ffi;
 mod gui;
 mod keys;
 mod paint;
 mod pointer;
+mod prompts;
 mod render;
 mod requests;
 mod state;
@@ -178,11 +181,15 @@ wrap_app! {
     impl App {
         /// Pages scroll without animation: Chromium drops a keyboard scroll
         /// that arrives as the last one's smooth-scroll animation ends, so
-        /// End then Home lost the Home.
+        /// End then Home lost the Home. HTTP credentials are the session's
+        /// to ask (`dialogs.rs`): without its switch Chrome's own login
+        /// prompt takes them, which a windowless page cannot show.
         fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
             let browser = process_type.is_none_or(|kind| kind.to_string().is_empty());
             if let (true, Some(command_line)) = (browser, command_line) {
-                command_line.append_switch(Some(&CefString::from("disable-smooth-scrolling")));
+                for switch in ["disable-smooth-scrolling", "disable-chrome-login-prompt"] {
+                    command_line.append_switch(Some(&CefString::from(switch)));
+                }
             }
         }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }

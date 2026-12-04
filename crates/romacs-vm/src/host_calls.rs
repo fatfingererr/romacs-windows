@@ -88,6 +88,7 @@ const SIDES: &[(&str, Side)] = &[
     ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
     ("browser.close", Cross), ("browser.page_state", Cross),
     ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
+    ("browser.answer", Cross), ("browser.download", Cross),
     ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.cef_runtime", Cross), ("browser.shutdown", Cross),
     ("browser.pending_flag", Own),
     // paint_host.rs, one-way commands queued for the render thread:
@@ -277,6 +278,8 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn call(&mut self, page: u64, method: &str, params: &str) -> Result<crate::BrowserTicket, String>;
         fn take_reply(&mut self, id: u64) -> Option<Result<String, String>>;
         fn cancel(&mut self, id: u64);
+        fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String>;
+        fn download(&mut self, download: u64, action: crate::BrowserDownloadAction) -> Result<(), String>;
         fn watch(&mut self, page: u64) -> Result<crate::BrowserTicket, String>;
         fn unwatch(&mut self, id: u64);
         fn take_events(&mut self) -> Vec<crate::BrowserEvent>;

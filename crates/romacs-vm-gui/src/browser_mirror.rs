@@ -6,13 +6,25 @@
 //!
 //! A page's changes of state reach Lisp as one `state` event per drain,
 //! the latest, however many pushes came; its edges (a load's end, a crash,
-//! the helper's death, the close) each as one event, in order.
+//! the helper's death, the close, a prompt or one gone) each as one event,
+//! in order; a download's changes as one `download` event per drain.
+//!
+//! Some questions stall their page until Lisp answers, and Lisp answers
+//! between commands, so the session never waits on itself: a question
+//! but a download's fails the page's calls in flight, whose answers may
+//! wait on it; while a script's dialog is up no call reaches the page
+//! (its renderer waits on the dialog); while a dialog or HTTP credentials
+//! are asked, a wait for the page's load ends. Prompts and downloads reach
+//! Lisp under the session's ids (`browser_prompts::Asks`); the helper's
+//! death ends its downloads as interrupted.
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
-use romacs_browser_proto::{PageEvent, PageState, Push};
+use romacs_browser_proto::{Ask, Download, PageEvent, PageState, Push};
 use romacs_vm::{BrowserEvent, BrowserEventKind, BrowserPageState};
+
+use crate::browser_prompts::{self, Asks, Fields, Stall};
 
 /// A page's first load serial: its open's.
 pub(crate) const FIRST_LOAD: u32 = 1;
@@ -32,8 +44,10 @@ struct Page {
     changed: bool,
 }
 
-/// A request's slot: the descriptor its waiter blocks on, and the answer once in.
+/// A request's slot: the page it calls, the descriptor its waiter blocks
+/// on, and the answer once in.
 struct Reply {
+    page: u64,
     ready: OwnedFd,
     answer: Option<Result<String, String>>,
 }
@@ -47,6 +61,11 @@ pub(crate) struct Mirror {
     replies: HashMap<u64, Reply>,
     /// Watches: the page each is on, and its descriptor.
     watchers: HashMap<u64, (u64, OwnedFd)>,
+    /// The prompts pages wait on Lisp to answer, and the downloads running.
+    asks: Asks,
+    /// Each changed download's session id, page and latest change, in the
+    /// order they first changed since Lisp last took events.
+    downloads: Vec<(u64, u64, Download)>,
     /// Why no helper serves the pages (it exited, or none could start):
     /// every page is dead, and every request fails with this.
     pub(crate) gone: Option<String>,
@@ -83,12 +102,17 @@ impl Mirror {
         self.pages.get(&page).map(|p| p.state.clone()).ok_or_else(|| format!("No browser page {page}"))
     }
 
+    /// Whether PAGE's last load has ended, or the page waits on a prompt
+    /// and so goes no further until Lisp answers.
     pub(crate) fn settled(&self, page: u64) -> Result<bool, String> {
-        self.pages.get(&page).map(|p| p.state.dead || p.ended >= p.load).ok_or_else(|| format!("No browser page {page}"))
+        let asking = self.asks.stall(page) >= Stall::Load;
+        self.pages.get(&page).map(|p| p.state.dead || p.ended >= p.load || asking).ok_or_else(|| format!("No browser page {page}"))
     }
 
+    fn stalled(page: u64) -> String { format!("Browser page {page} is waiting for an answer to its question") }
+
     /// Whether events wait for Lisp.
-    pub(crate) fn pending(&self) -> bool { !self.changed.is_empty() || !self.edges.is_empty() }
+    pub(crate) fn pending(&self) -> bool { !self.changed.is_empty() || !self.edges.is_empty() || !self.downloads.is_empty() }
 
     /// Apply PUSH. Ready is the service's, not the mirror's.
     pub(crate) fn apply(&mut self, push: Push) {
@@ -98,7 +122,51 @@ impl Mirror {
             Push::Event { page, event, status, load } => self.edge(page, event, status, load),
             Push::Reply { request, ok, result } => self.answer(request, if ok { Ok(result) } else { Err(result) }),
             Push::Closed { page } => self.forget(page),
+            Push::Prompt { page, prompt, ask } => self.ask(page, prompt, &ask),
+            Push::PromptGone { page, prompt } => {
+                if let Some(id) = self.asks.gone(prompt) {
+                    self.push_fields(page, BrowserEventKind::PromptGone, browser_prompts::gone_fields(id));
+                }
+            }
+            Push::Download { page, download } => self.download(page, download),
         }
+    }
+
+    /// PAGE asks ASK as the helper's PROMPT: Lisp hears it, and what waits
+    /// on the page stops waiting.
+    fn ask(&mut self, page: u64, prompt: u64, ask: &Ask) {
+        if !self.pages.contains_key(&page) { return }
+        let (stall, fields) = self.asks.ask(page, prompt, ask);
+        let stalls = stall >= Stall::Calls;
+        for reply in self.replies.values_mut().filter(|reply| stalls && reply.page == page && reply.answer.is_none()) {
+            reply.answer = Some(Err(Self::stalled(page)));
+            signal(&reply.ready);
+        }
+        self.push_fields(page, BrowserEventKind::Prompt, fields);
+    }
+
+    /// Lisp answered prompt ID: the helper's id for it, while it waits.
+    pub(crate) fn answered(&mut self, id: u64) -> Result<u64, String> { self.asks.answered(id) }
+
+    /// The helper's id for the session's download ID, while it runs.
+    pub(crate) fn their_download(&self, id: u64) -> Result<u32, String> { self.asks.their_download(id) }
+
+    /// DOWNLOAD of PAGE changed: the drain reports its latest change.
+    fn download(&mut self, page: u64, download: Download) {
+        let id = self.asks.download(page, &download);
+        self.changed_download(id, page, download);
+    }
+
+    fn changed_download(&mut self, id: u64, page: u64, download: Download) {
+        match self.downloads.iter_mut().find(|(known, _, _)| *known == id) {
+            Some(known) => *known = (id, page, download),
+            None => self.downloads.push((id, page, download)),
+        }
+    }
+
+    fn push_fields(&mut self, page: u64, kind: BrowserEventKind, fields: Fields) {
+        self.edges.push(BrowserEvent { page, kind, fields, ..BrowserEvent::default() });
+        self.wake_watchers(page);
     }
 
     /// PAGE is gone: it leaves, and Lisp hears `closed`.
@@ -149,7 +217,7 @@ impl Mirror {
     }
 
     fn push_edge(&mut self, page: u64, kind: BrowserEventKind, status: i64) {
-        self.edges.push(BrowserEvent { page, kind, status, state: None, message: None });
+        self.edges.push(BrowserEvent { page, kind, status, ..BrowserEvent::default() });
         self.wake_watchers(page);
     }
 
@@ -177,6 +245,13 @@ impl Mirror {
     /// each request fails, for WHY.
     fn end(&mut self, kind: BrowserEventKind, why: &str) {
         self.gone = Some(why.to_owned());
+        let browser_prompts::Ended { prompts, downloads } = self.asks.end();
+        for (page, prompt) in prompts {
+            self.edges.push(BrowserEvent { page, kind: BrowserEventKind::PromptGone, fields: browser_prompts::gone_fields(prompt), ..BrowserEvent::default() });
+        }
+        for (page, id, download) in downloads {
+            self.changed_download(id, page, download);
+        }
         let mut ids: Vec<u64> = self.pages.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -186,7 +261,7 @@ impl Mirror {
             (page.state.dead, page.state.loading) = (true, false);
             self.mark_changed(id);
             let message = (kind == BrowserEventKind::StartFailed).then(|| why.to_owned());
-            self.edges.push(BrowserEvent { page: id, kind, status: 0, state: None, message });
+            self.edges.push(BrowserEvent { page: id, kind, message, ..BrowserEvent::default() });
             self.wake_watchers(id);
         }
         for reply in self.replies.values_mut().filter(|reply| reply.answer.is_none()) {
@@ -195,11 +270,14 @@ impl Mirror {
         }
     }
 
-    /// Await request ID's answer on READY.
-    pub(crate) fn expect_reply(&mut self, id: u64, ready: OwnedFd) {
-        let answer = self.gone.clone().map(Err);
-        if answer.is_some() { signal(&ready); }
-        self.replies.insert(id, Reply { ready, answer });
+    /// Await request ID's answer, a call on PAGE, on READY; refused, the
+    /// call not to be sent, when no helper serves the page or it waits on a
+    /// prompt whose answer may block the call.
+    pub(crate) fn expect_reply(&mut self, id: u64, page: u64, ready: OwnedFd) -> Result<(), String> {
+        let stalled = (self.asks.stall(page) >= Stall::Calls).then(|| Self::stalled(page));
+        if let Some(why) = self.gone.clone().or(stalled) { return Err(why) }
+        self.replies.insert(id, Reply { page, ready, answer: None });
+        Ok(())
     }
 
     /// Request ID's answer, once in; taken, the request is retired.
@@ -215,16 +293,18 @@ impl Mirror {
 
     pub(crate) fn unwatch(&mut self, id: u64) { self.watchers.remove(&id); }
 
-    /// The events since the last drain: one `state` per changed page, then
-    /// the edges in order.
+    /// The events since the last drain: one `state` per changed page, the
+    /// edges in order, then one `download` per changed download.
     pub(crate) fn take_events(&mut self) -> Vec<BrowserEvent> {
         let changed = std::mem::take(&mut self.changed);
         let states = changed.into_iter().filter_map(|id| {
             let page = self.pages.get_mut(&id)?;
             page.changed = false;
-            Some(BrowserEvent { page: id, kind: BrowserEventKind::State, status: 0, state: Some(page.state.clone()), message: None })
+            Some(BrowserEvent { page: id, state: Some(page.state.clone()), ..BrowserEvent::default() })
         });
-        states.collect::<Vec<_>>().into_iter().chain(std::mem::take(&mut self.edges)).collect()
+        let downloads = std::mem::take(&mut self.downloads).into_iter()
+            .map(|(id, page, download)| BrowserEvent { page, kind: BrowserEventKind::Download, fields: browser_prompts::download_fields(id, &download), ..BrowserEvent::default() });
+        states.collect::<Vec<_>>().into_iter().chain(std::mem::take(&mut self.edges)).chain(downloads).collect()
     }
 }
 
@@ -304,8 +384,8 @@ mod tests {
     fn replies_wake_their_waiter_and_late_ones_are_dropped() {
         let mut mirror = Mirror::default();
         let (kept, given_up) = (eventfd(), eventfd());
-        mirror.expect_reply(7, kept.try_clone().unwrap());
-        mirror.expect_reply(8, given_up.try_clone().unwrap());
+        mirror.expect_reply(7, 1, kept.try_clone().unwrap()).unwrap();
+        mirror.expect_reply(8, 1, given_up.try_clone().unwrap()).unwrap();
         mirror.cancel(8);
         assert_eq!(mirror.take_reply(7), None);
         mirror.apply(Push::Reply { request: 8, ok: true, result: "{}".into() });
@@ -321,7 +401,7 @@ mod tests {
         mirror.open(1, "file:///a");
         mirror.open(2, "file:///b");
         let (reply, watch) = (eventfd(), eventfd());
-        mirror.expect_reply(3, reply.try_clone().unwrap());
+        mirror.expect_reply(3, 1, reply.try_clone().unwrap()).unwrap();
         mirror.watch(4, 2, watch.try_clone().unwrap());
         mirror.die();
         assert!(readable(&reply) && readable(&watch));
@@ -353,12 +433,112 @@ mod tests {
         let mut mirror = Mirror::default();
         mirror.open(1, "file:///a");
         let reply = eventfd();
-        mirror.expect_reply(2, reply.try_clone().unwrap());
+        mirror.expect_reply(2, 1, reply.try_clone().unwrap()).unwrap();
         mirror.fail_start("The browser could not start.");
         assert!(readable(&reply));
         assert_eq!(mirror.take_reply(2), Some(Err("The browser could not start.".into())));
         let edge = mirror.take_events().into_iter().find(|e| e.kind == BrowserEventKind::StartFailed);
         assert_eq!(edge.and_then(|e| e.message).as_deref(), Some("The browser could not start."));
         assert!(mirror.settled(1) == Ok(true) && mirror.state(1).is_ok_and(|s| s.dead));
+    }
+
+    fn confirm(prompt: u64) -> Push {
+        let ask = Ask::Script { dialog: romacs_browser_proto::Dialog::Confirm, origin: "file://".into(), message: "Sure?".into(), default: String::new() };
+        Push::Prompt { page: 1, prompt, ask }
+    }
+
+    #[test]
+    fn a_prompt_fails_the_pages_calls_and_ends_its_load_wait() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.open(2, "file:///b");
+        let (mine, other) = (eventfd(), eventfd());
+        mirror.expect_reply(5, 1, mine.try_clone().unwrap()).unwrap();
+        mirror.expect_reply(6, 2, other.try_clone().unwrap()).unwrap();
+        assert_eq!(mirror.settled(1), Ok(false));
+        mirror.apply(confirm(9));
+        assert!(readable(&mine) && !readable(&other), "only the asking page's call fails");
+        assert!(mirror.take_reply(5).is_some_and(|answer| answer.is_err()));
+        assert_eq!(mirror.settled(1), Ok(true), "a load wait ends while the page asks");
+        let prompt = mirror.take_events().into_iter().find(|e| e.kind == BrowserEventKind::Prompt).expect("a prompt event");
+        assert!(prompt.fields.contains(&(":prompt", romacs_vm::BrowserField::Int(1))), "the session's id, not the helper's");
+        assert!(mirror.expect_reply(7, 1, eventfd()).is_err(), "a call made while the dialog is up is refused, never sent");
+        assert_eq!(mirror.answered(1), Ok(9), "the answer goes to the helper's prompt");
+        assert!(mirror.answered(1).is_err(), "answered once");
+        assert_eq!(mirror.settled(1), Ok(false));
+    }
+
+    #[test]
+    fn a_file_chooser_blocks_calls_until_answered() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        let reply = eventfd();
+        mirror.expect_reply(5, 1, reply.try_clone().unwrap()).unwrap();
+        let ask = Ask::File { mode: romacs_browser_proto::FileMode::Open, title: String::new(), default: String::new(), accept: vec![] };
+        mirror.apply(Push::Prompt { page: 1, prompt: 2, ask });
+        assert!(readable(&reply), "the call may wait on the chooser");
+        assert_eq!(mirror.settled(1), Ok(false), "the load goes on");
+        assert!(mirror.expect_reply(6, 1, eventfd()).is_err(), "new calls wait until the chooser is answered");
+        assert_eq!(mirror.answered(1), Ok(2));
+        assert!(mirror.expect_reply(7, 1, eventfd()).is_ok(), "calls resume once answered");
+    }
+
+    #[test]
+    fn a_gone_prompt_says_so_once_and_the_helpers_death_drops_the_rest() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.apply(confirm(3));
+        mirror.apply(confirm(4));
+        mirror.apply(Push::PromptGone { page: 1, prompt: 3 });
+        mirror.apply(Push::PromptGone { page: 1, prompt: 3 });
+        mirror.die();
+        let gone: Vec<_> = mirror.take_events().into_iter().filter(|e| e.kind == BrowserEventKind::PromptGone).map(|e| e.fields).collect();
+        assert_eq!(gone, [browser_prompts::gone_fields(1), browser_prompts::gone_fields(2)]);
+        assert!(mirror.answered(2).is_err());
+    }
+
+    #[test]
+    fn a_dead_helpers_prompts_name_nothing_in_the_next() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.apply(confirm(1));
+        mirror.die();
+        (mirror.gone, mirror.generation) = (None, mirror.generation + 1);
+        mirror.open(2, "file:///b");
+        let Push::Prompt { ask, .. } = confirm(1) else { unreachable!() };
+        mirror.apply(Push::Prompt { page: 2, prompt: 1, ask });
+        assert!(mirror.answered(1).is_err(), "the dead helper's prompt");
+        assert_eq!(mirror.answered(2), Ok(1), "the new helper's, under a new id");
+    }
+
+    fn download(id: u32, received: i64, status: romacs_browser_proto::DownloadStatus) -> Push {
+        Push::Download { page: 1, download: Download { id, url: "u".into(), path: "/p".into(), received, total: 10, speed: 0, status } }
+    }
+
+    #[test]
+    fn a_downloads_changes_are_one_event_per_drain() {
+        let mut mirror = Mirror::default();
+        for received in 1..=5 { mirror.apply(download(2, received, romacs_browser_proto::DownloadStatus::Progress)); }
+        assert!(mirror.pending());
+        let events = mirror.take_events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].fields.contains(&(":received", romacs_vm::BrowserField::Int(5))), "the latest wins");
+        assert!(events[0].fields.contains(&(":download", romacs_vm::BrowserField::Int(1))), "the session's id");
+        assert_eq!(mirror.their_download(1), Ok(2));
+        assert!(!mirror.pending());
+    }
+
+    #[test]
+    fn the_helpers_death_interrupts_its_running_downloads() {
+        let mut mirror = Mirror::default();
+        mirror.open(1, "file:///a");
+        mirror.apply(download(2, 4, romacs_browser_proto::DownloadStatus::Progress));
+        mirror.apply(download(3, 10, romacs_browser_proto::DownloadStatus::Complete));
+        let _ = mirror.take_events();
+        mirror.die();
+        let ended: Vec<_> = mirror.take_events().into_iter().filter(|e| e.kind == BrowserEventKind::Download).map(|e| e.fields).collect();
+        assert_eq!(ended.len(), 1, "the completed one is not running");
+        assert!(ended[0].contains(&(":status", romacs_vm::BrowserField::Symbol("interrupted"))));
+        assert!(mirror.their_download(1).is_err());
     }
 }

@@ -31,9 +31,8 @@ Chromium runs it again as each subprocess.
   for good. At exit a framed helper prints `frames: sent= acked= dropped=`.
 
 ## Tests
-- `cargo test --offline -p romacs-browser`: units, the staged helper
-  (`crates/romacs-browser/tests/helper.rs`); a test lacking `/usr/lib/cef`, a
-  Vulkan GPU for DMA-BUFs, or an Xvfb (`ROMACS_TEST_XVFB`) prints `skipped:`.
+- `cargo test --offline -p romacs-browser`: units, the staged helper (`crates/romacs-browser/tests/helper.rs`);
+  lacking `/usr/lib/cef`, a Vulkan GPU or an Xvfb (`ROMACS_TEST_XVFB`) prints `skipped:`.
 
 ## Traps
 - libcef must come before libc in the binary's needed list (`ffi.rs`'s
@@ -50,6 +49,7 @@ Chromium runs it again as each subprocess.
   `OnFocusedNodeChanged` in the render process (`render.rs`) reports all.
 - Chromium on Ozone Wayland waits forever without `wl_compositor` and a
   `wl_output` whose `done` came, and paints nothing without DMA-BUF feedback.
+- Without `disable-chrome-login-prompt`, Chrome's own prompt takes HTTP auth.
 
 ## Decisions
 - 2026-12-03: headless is `--ozone-platform=headless --use-angle=swiftshader`;

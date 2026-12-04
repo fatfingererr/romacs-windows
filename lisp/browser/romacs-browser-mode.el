@@ -30,6 +30,8 @@
 (require 'romacs-browser)
 (require 'romacs-browser-adblock)
 (require 'romacs-browser-dark)
+(require 'romacs-browser-dialogs)
+(require 'romacs-browser-downloads)
 (require 'romacs-browser-log)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
@@ -121,6 +123,9 @@ Defaults to nil so the web page fills the entire viewport."
     (define-key map "l" #'romacs-browser-log)
     (define-key map "u" #'romacs-browser-adblock-update)
     (define-key map "a" #'romacs-browser-adblock-status)
+    (define-key map "d" #'romacs-browser-downloads-status)
+    (define-key map "D" #'romacs-browser-download-dired)
+    (define-key map "k" #'romacs-browser-download-cancel)
     map)
   "Global prefix map for opening, switching, and inspecting browser pages.
 \\{romacs-browser-prefix-map}")
@@ -321,14 +326,16 @@ TIMEOUT seconds (10 by default); return its value."
                 'face 'romacs-browser-zoom-badge)))
 
 (defun romacs-browser--badge ()
-  "The mode line's key-state badge, in its state's face, plus zoom and adblock."
+  "The mode line's key-state badge, in its state's face, plus zoom, adblock
+and the active downloads."
   (concat
    (pcase romacs-browser-key-state
      ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
      ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
      (_ (propertize " Normal" 'face 'romacs-browser-normal-state)))
    (romacs-browser--zoom-badge)
-   (romacs-browser-adblock--badge)))
+   (romacs-browser-adblock--badge)
+   (romacs-browser-downloads-badge)))
 
 (defun romacs-browser--retitle (title)
   "Name this buffer after TITLE using `romacs-browser-buffer-name-format'.

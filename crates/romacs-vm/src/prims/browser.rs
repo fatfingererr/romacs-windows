@@ -110,8 +110,24 @@ fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
 // however often it changed; `load-finished', `load-failed', `crashed',
 // `dead' and `closed' carry (:status N); `start-failed', the page's
 // helper not starting, carries (:status N :message TEXT), TEXT saying why.
+// `prompt' carries (:prompt N :type TYPE ...), the page waiting for
+// `romacs-browser--answer'; `prompt-gone' (:prompt N), the page no longer
+// waiting; `download' (:download N :status STATUS ...), one per download
+// however often it changed.
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_take_events(cx) { cx.browser_take_events() }}
+fn romacs_browser_take_events(cx) { Ok(cx.browser_take_events()) }}
+
+// Answer prompt PROMPT, a `prompt' event's :prompt: when OK, with VALUES,
+// a list of strings (a script prompt's text, the files chosen, a user and
+// a password, a download's path); else cancel or deny it.  Signals an
+// error when the page no longer waits on it.
+defsubr! { name = "romacs-browser--answer", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_answer(cx, prompt: Value, ok: Value, values: Value) { cx.browser_answer(prompt, ok, values) }}
+
+// Do ACTION, one of cancel, pause or resume, to download ID, a `download'
+// event's :download.
+defsubr! { name = "romacs-browser--download", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_download(cx, id: Value, action: Value) { cx.browser_download(id, action) }}
 
 // The directory of the first CEF runtime among DIRS, a list of directory
 // names, found as a start finds it, or nil.  No helper starts.

@@ -101,12 +101,21 @@ fn carry(request: Request) {
     }
 }
 
-/// Carry out REQUEST, which no hold keeps.
+/// Carry out REQUEST, which no hold keeps. A navigation refuses what the
+/// page still asks first, but where its downloads go: a script dialog's
+/// renderer would never get to leave, and nothing else would ever end
+/// the questions of a document that is gone.
 fn perform(request: Request) {
     match request {
         Request::Open { page, url, viewport, hidden, load } => open(page, &url, viewport, hidden, load),
-        Request::Navigate { page, url, load } => navigate(page, &url, load),
+        Request::Navigate { page, url, load } => {
+            crate::prompts::cancel(page, crate::prompts::Which::Page);
+            navigate(page, &url, load);
+        }
         Request::Go { page, go, load } => {
+            if go != Go::Stop {
+                crate::prompts::cancel(page, crate::prompts::Which::Page);
+            }
             let handled = state::with(|helper| helper.go_requested(page, go, load)).unwrap_or(false);
             if !handled {
                 go_to(page, go);
@@ -130,6 +139,8 @@ fn perform(request: Request) {
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } | Request::Hidden { .. } => {}
         Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } => give(page, &request),
+        Request::PromptReply { prompt, ok, values } => crate::prompts::reply(prompt, ok, &values),
+        Request::Download { download, action } => crate::downloads::act(download, action),
     }
 }
 
@@ -273,6 +284,7 @@ fn open(page: u64, url: &str, viewport: Viewport, hidden: bool, load: u32) {
                 bootstrap_url: bootstrap.then(|| url.to_owned()),
                 bootstrap_pending: 0,
                 closing: false,
+                prompts: Vec::new(),
             });
         }
         fresh.then(|| (helper.frames.is_some(), helper.blocker.state()))
@@ -296,8 +308,8 @@ fn finish_open(
     made: Option<Browser>,
 ) {
     let Some(host) = made.as_ref().and_then(ImplBrowser::host) else {
-        let gone = state::with(|helper| helper.closed(page));
-        drop(gone);
+        let gone = state::with(|helper| helper.closed(page)).flatten();
+        crate::prompts::cancel_all(gone.map(|entry| entry.prompts).unwrap_or_default());
         return;
     };
     if hidden {

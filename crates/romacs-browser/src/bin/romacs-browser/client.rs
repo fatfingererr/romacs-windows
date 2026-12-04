@@ -93,6 +93,10 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifespan::new(self.page)) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.page)) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.page)) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(crate::dialogs::scripts(self.page)) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(crate::dialogs::files(self.page)) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(crate::dialogs::permissions(self.page)) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(crate::downloads::handler(self.page)) }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(Requests::new(
                 self.page,
@@ -270,8 +274,21 @@ wrap_request_handler! {
                 initiator,
             ))
         }
+        /// HTTP credentials, asked of the session (`dialogs.rs`).
+        fn auth_credentials(&self, _browser: Option<&mut Browser>, origin_url: Option<&CefString>, is_proxy: ::std::os::raw::c_int,
+                                host: Option<&CefString>, port: ::std::os::raw::c_int, realm: Option<&CefString>,
+                                scheme: Option<&CefString>, callback: Option<&mut AuthCallback>) -> ::std::os::raw::c_int {
+            let Some(callback) = callback else { return 0 };
+            let ask = romacs_browser_proto::Ask::Auth {
+                origin: text(origin_url), host: text(host), port: u16::try_from(port).unwrap_or_default(),
+                realm: text(realm), scheme: text(scheme), proxy: is_proxy != 0,
+            };
+            crate::dialogs::auth(self.page, ask, callback);
+            1
+        }
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
                                         _error_code: ::std::os::raw::c_int, _error_string: Option<&CefString>) {
+            crate::prompts::cancel(self.page, crate::prompts::Which::Page);
             let status = i64::from(*status.as_ref() as i32);
             state::with(|helper| {
                 helper.fail_calls(self.page, &format!("page {} crashed", self.page));
@@ -300,9 +317,13 @@ wrap_life_span_handler! {
             1
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            let (gone, quit) = state::with(|helper| (helper.closed(self.page), helper.ending && helper.pages.is_empty()))
-                .unwrap_or((None, false));
-            drop(gone);
+            let (gone, downloads, quit) = state::with(|helper| {
+                let downloads = helper.close_downloads(self.page);
+                (helper.closed(self.page), downloads, helper.ending && helper.pages.is_empty())
+            })
+            .unwrap_or_default();
+            crate::prompts::cancel_all(gone.map(|entry| entry.prompts).unwrap_or_default());
+            crate::downloads::cancel_all(downloads);
             if quit {
                 cef::quit_message_loop();
             }
