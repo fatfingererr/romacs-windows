@@ -82,6 +82,8 @@ pub struct ListMeta {
     #[serde(default)]
     pub last_modified: Option<String>,
     #[serde(default)]
+    pub body_sha256: Option<String>,
+    #[serde(default)]
     pub network_rules: usize,
     #[serde(default)]
     pub cosmetic_rules: usize,
@@ -102,6 +104,8 @@ pub struct EngineMeta {
     pub resources: usize,
     #[serde(default)]
     pub last_updated: u64,
+    #[serde(default)]
+    pub engine_sha256: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]

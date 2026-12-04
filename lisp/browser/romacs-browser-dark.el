@@ -17,6 +17,11 @@
 (declare-function romacs-browser-status "prims/browser.rs" ())
 (declare-function romacs-browser--page "romacs-browser-mode" ())
 
+(defface romacs-browser-dark-badge
+  '((t :inherit mode-line-emphasis))
+  "Face of status messages announcing browser dark-mode changes."
+  :group 'romacs-browser)
+
 (defvar-local romacs-browser--dark-mode-override nil
   "Buffer-local dark-mode override: `dark', `light', or nil.
 When nil, follow `romacs-browser-dark-mode'.")
@@ -41,6 +46,12 @@ always light."
   :set #'romacs-browser-dark--set-option
   :group 'romacs-browser)
 
+(defun romacs-browser-dark--global-effective-p (&optional frame)
+  "Return non-nil when global `romacs-browser-dark-mode' resolves to dark on FRAME."
+  (pcase romacs-browser-dark-mode
+    ('theme (eq (frame-parameter frame 'background-mode) 'dark))
+    (val (and val t))))
+
 (defun romacs-browser-dark--effective-p (&optional frame)
   "Return non-nil when dark mode should be active for the current buffer.
 Uses buffer-local `romacs-browser--dark-mode-override' if set; otherwise
@@ -49,9 +60,7 @@ when set to `theme')."
   (pcase romacs-browser--dark-mode-override
     ('dark t)
     ('light nil)
-    (_ (pcase romacs-browser-dark-mode
-         ('theme (eq (frame-parameter frame 'background-mode) 'dark))
-         (val (and val t))))))
+    (_ (romacs-browser-dark--global-effective-p frame))))
 
 (defun romacs-browser-dark--apply-page (page dark-p)
   "Push `prefers-color-scheme' and auto dark mode override DARK-P to PAGE."
@@ -110,19 +119,25 @@ With FORCE non-nil, sends the CDP calls even if the same state was sent."
 (defun romacs-browser-toggle-dark-mode (&optional global)
   "Toggle dark mode for the current browser buffer.
 With prefix argument GLOBAL, toggle `romacs-browser-dark-mode' globally
-for all browser buffers instead."
+for all browser buffers based on its current global value."
   (interactive "P" romacs-browser-mode)
   (romacs-browser--page)
-  (let ((next (not (romacs-browser-dark--effective-p))))
-    (if global
-        (progn
-          (setq romacs-browser--dark-mode-override nil)
-          (setq romacs-browser-dark-mode next)
-          (romacs-browser-dark--apply-all)
-          (message "Browser dark mode %s globally" (if next "enabled" "disabled")))
+  (if global
+      (let ((next (not (romacs-browser-dark--global-effective-p))))
+        (setq romacs-browser--dark-mode-override nil
+              romacs-browser-dark-mode next)
+        (romacs-browser-dark--apply-all)
+        (message "%s"
+                 (propertize (format "Browser dark mode %s globally"
+                                     (if next "enabled" "disabled"))
+                             'face 'romacs-browser-dark-badge)))
+    (let ((next (not (romacs-browser-dark--effective-p))))
       (setq romacs-browser--dark-mode-override (if next 'dark 'light))
       (romacs-browser-dark--apply-buffer t)
-      (message "Browser dark mode %s for this buffer" (if next "enabled" "disabled")))))
+      (message "%s"
+               (propertize (format "Browser dark mode %s for this buffer"
+                                   (if next "enabled" "disabled"))
+                           'face 'romacs-browser-dark-badge)))))
 
 (provide 'romacs-browser-dark)
 ;;; romacs-browser-dark.el ends here

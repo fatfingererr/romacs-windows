@@ -145,10 +145,10 @@ parsed with trusted scriptlet permissions."
   "Push adblock configuration to PAGE's helper once per helper start."
   (when (and (not romacs-browser-adblock--synced)
              (plist-get (romacs-browser-status) :running))
-    (setq romacs-browser-adblock--synced t)
-    (ignore-errors
-      (romacs-browser-call page "Romacs.adblock.configure"
-                           (romacs-browser-adblock--config-params) 5))))
+    (when (ignore-errors
+            (romacs-browser-call page "Romacs.adblock.configure"
+                                 (romacs-browser-adblock--config-params) 5))
+      (setq romacs-browser-adblock--synced t))))
 
 (defun romacs-browser-adblock--refresh-badge (page)
   "Query PAGE's adblock status and refresh this buffer's mode-line badge."
@@ -181,12 +181,19 @@ parsed with trusted scriptlet permissions."
           (propertize (if (> blocked 0) (format " Ad:%d" blocked) " Ad")
                       'face 'romacs-browser-adblock-badge))))))
 
+(defun romacs-browser-adblock--site-matches-p (host entry)
+  "Return non-nil when HOST matches disabled-site ENTRY exactly or as a subdomain."
+  (let ((h (romacs-browser-adblock--normalize-host host))
+        (e (romacs-browser-adblock--normalize-host entry)))
+    (and (not (string-empty-p h))
+         (not (string-empty-p e))
+         (or (equal h e)
+             (string-suffix-p (concat "." e) h)))))
+
 (defun romacs-browser-adblock--host-disabled-p (host)
-  "Return non-nil when normalized HOST is listed in disabled sites."
-  (let ((norm (romacs-browser-adblock--normalize-host host)))
-    (seq-some (lambda (entry)
-                (equal (romacs-browser-adblock--normalize-host entry) norm))
-              romacs-browser-adblock-disabled-sites)))
+  "Return non-nil when HOST matches any exact or parent entry in disabled sites."
+  (seq-some (lambda (entry) (romacs-browser-adblock--site-matches-p host entry))
+            romacs-browser-adblock-disabled-sites))
 
 (defun romacs-browser-toggle-adblock ()
   "Toggle ad blocking for the current page's host, sync, and reload."
@@ -200,7 +207,7 @@ parsed with trusted scriptlet permissions."
             (if disabling
                 (cons host romacs-browser-adblock-disabled-sites)
               (seq-remove (lambda (entry)
-                            (equal (romacs-browser-adblock--normalize-host entry) host))
+                            (romacs-browser-adblock--site-matches-p host entry))
                           romacs-browser-adblock-disabled-sites)))
       (romacs-browser-adblock--sync page)
       (romacs-browser--go page 'reload)
@@ -211,19 +218,26 @@ parsed with trusted scriptlet permissions."
                                      'romacs-browser-adblock-off
                                    'romacs-browser-adblock-badge))))))
 
-(defun romacs-browser-adblock-update ()
-  "Refresh adblock filter lists from their configured URLs and report status."
+(defun romacs-browser-adblock-update (&optional wait)
+  "Refresh adblock filter lists from their configured URLs.
+By default queues the refresh in the background without blocking the editor.
+With non-nil WAIT, waits for completion and reports the updated rule counts."
   (interactive)
   (let ((page (or (romacs-browser-adblock--any-live-page)
                   (user-error "No live browser page"))))
     (romacs-browser-adblock--sync page)
-    (let ((status (romacs-browser-call page "Romacs.adblock.refresh" '(:wait t) 120)))
+    (let ((status (romacs-browser-call page "Romacs.adblock.refresh"
+                                       (list :wait (if wait t :false))
+                                       (if wait 120 5))))
       (message "%s"
-               (propertize (format "Adblock updated: %d network, %d cosmetic rules, %d resources"
-                                   (or (plist-get status :networkRules) 0)
-                                   (or (plist-get status :cosmeticRules) 0)
-                                   (or (plist-get status :resources) 0))
-                           'face 'romacs-browser-adblock-badge))
+               (propertize
+                (if wait
+                    (format "Adblock updated: %d network, %d cosmetic rules, %d resources"
+                            (or (plist-get status :networkRules) 0)
+                            (or (plist-get status :cosmeticRules) 0)
+                            (or (plist-get status :resources) 0))
+                  "Adblock filter list refresh queued in background")
+                'face 'romacs-browser-adblock-badge))
       status)))
 
 (defun romacs-browser-adblock-status (&optional page)

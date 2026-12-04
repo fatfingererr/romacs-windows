@@ -72,3 +72,29 @@ console.log(JSON.stringify({
   aliases: resources.reduce((sum, r) => sum + r.aliases.length, 0),
 }));
 EOF
+
+README="$ROOT/etc/browser/README.md"
+COPYRIGHT_LINE="$(grep -m1 'Copyright (C)' "$SCRIPTLETS" | sed -E 's/^[[:space:]*#\/]+//')"
+COPYRIGHT_LINE="${COPYRIGHT_LINE:-Copyright (C) 2019-present Raymond Hill}"
+cat > "$README" <<README_EOF
+# Browser ad-blocking resources
+
+\`adblock-resources.json\` holds the uBlock Origin scriptlet catalogue in
+\`adblock-rust\`'s \`Resource\` JSON schema. The \`romacs-browser\` helper reads it
+from disk as data (\`(expand-file-name "browser/adblock-resources.json"
+data-directory)\`).
+
+- Upstream: \`gorhill/uBlock\` tag \`${TAG}\`
+  (\`${URL}\`)
+- Source file: \`src/js/resources/scriptlets.js\`
+- Upstream copyright: \`${COPYRIGHT_LINE}\`
+- License: \`GPL-3.0-or-later\` (GNU General Public License v3.0 or later; see
+  \`etc/COPYING\` in this repository)
+- Tarball SHA-256:
+  \`${ACTUAL_SHA256}\`
+- Refresh command:
+
+  \`\`\`sh
+  tools/update-adblock-resources [TAG] [SHA256]
+  \`\`\`
+README_EOF

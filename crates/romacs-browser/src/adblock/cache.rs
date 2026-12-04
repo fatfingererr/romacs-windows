@@ -6,14 +6,27 @@
 //! - `meta.json`: [`EngineMeta`] (`ETag`, `Last-Modified`, rule counts, timestamps, errors)
 //! - `lists/<hash>.txt`: raw downloaded filter lists
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use adblock::Engine;
+use sha2::{Digest, Sha256};
 
 use super::{EngineMeta, attach_resources_str};
+
+/// Lowercase hex SHA-256 digest of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -94,7 +107,8 @@ pub fn load_resources_text(
 }
 
 /// Synchronously load `engine.dat`, `meta.json`, and `resources.json` from `cache_dir`.
-/// Returns `Ok(None)` when no cached engine exists yet.
+/// Returns `Ok(None)` when no cached engine exists yet or `engine.dat` does not
+/// match `meta.engine_sha256`.
 ///
 /// # Errors
 /// Returns an error if cached files exist but cannot be read or deserialized.
@@ -107,14 +121,17 @@ pub fn load_cached(
     if !engine_path.is_file() || !meta_path.is_file() {
         return Ok(None);
     }
-    let bytes = fs::read(&engine_path)
-        .map_err(|err| format!("read {}: {err}", engine_path.display()))?;
-    let mut engine = Engine::default();
-    engine.deserialize(&bytes).map_err(|err| format!("deserialize engine: {err:?}"))?;
     let meta_text = fs::read_to_string(&meta_path)
         .map_err(|err| format!("read {}: {err}", meta_path.display()))?;
     let mut meta: EngineMeta =
         serde_json::from_str(&meta_text).map_err(|err| format!("parse meta.json: {err}"))?;
+    let bytes = fs::read(&engine_path)
+        .map_err(|err| format!("read {}: {err}", engine_path.display()))?;
+    if meta.engine_sha256.as_deref() != Some(sha256_hex(&bytes).as_str()) {
+        return Ok(None);
+    }
+    let mut engine = Engine::default();
+    engine.deserialize(&bytes).map_err(|err| format!("deserialize engine: {err:?}"))?;
     if let Some(json) = load_resources_text(cache_dir, resources_path)? {
         meta.resources = attach_resources_str(&mut engine, &json)?;
     }
@@ -122,12 +139,13 @@ pub fn load_cached(
     Ok(Some((engine, meta)))
 }
 
-/// Atomically persist `engine.dat` and `meta.json` under `cache_dir`.
+/// Atomically persist `engine.dat` first, then `meta.json` carrying `engine_sha256`.
 ///
 /// # Errors
 /// Returns an error if serialization or atomic file writes fail.
-pub fn save_cached(cache_dir: &Path, engine: &Engine, meta: &EngineMeta) -> Result<(), String> {
+pub fn save_cached(cache_dir: &Path, engine: &Engine, meta: &mut EngineMeta) -> Result<(), String> {
     let bytes = engine.serialize();
+    meta.engine_sha256 = Some(sha256_hex(&bytes));
     atomic_write(&cache_dir.join("engine.dat"), &bytes)?;
     let meta_bytes =
         serde_json::to_vec_pretty(meta).map_err(|err| format!("serialize meta.json: {err}"))?;
@@ -185,7 +203,7 @@ mod tests {
             Some(&resources),
         )
         .expect("build");
-        let meta = EngineMeta {
+        let mut meta = EngineMeta {
             network_rules: net,
             cosmetic_rules: cos,
             resources: count,
@@ -193,7 +211,8 @@ mod tests {
             ready: true,
             ..EngineMeta::default()
         };
-        save_cached(&cache, &engine, &meta).expect("save");
+        save_cached(&cache, &engine, &mut meta).expect("save");
+        assert!(meta.engine_sha256.is_some());
         let (restored, restored_meta) =
             load_cached(&cache, Some(&res_src)).expect("load").expect("present");
         assert_eq!(restored_meta.network_rules, net);
@@ -202,6 +221,28 @@ mod tests {
         let cos_res = restored.url_cosmetic_resources("https://example.com/");
         assert!(cos_res.hide_selectors.contains(".ad"));
         assert!(cos_res.injected_script.contains("probe"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mismatched_engine_hash_ignores_cache() {
+        let dir = temp_dir("mismatch");
+        let cache = dir.join("cache");
+        let (engine, net, cos, _) = build_engine(&[("||ads.example^$script\n", false)], None).expect("build");
+        let mut meta = EngineMeta {
+            network_rules: net,
+            cosmetic_rules: cos,
+            last_updated: 100,
+            ready: true,
+            ..EngineMeta::default()
+        };
+        save_cached(&cache, &engine, &mut meta).expect("save");
+        let mut tampered = fs::read(cache.join("engine.dat")).expect("read engine.dat");
+        if let Some(first) = tampered.first_mut() {
+            *first ^= 0xff;
+        }
+        fs::write(cache.join("engine.dat"), tampered).expect("write tampered");
+        assert!(load_cached(&cache, None).expect("load").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

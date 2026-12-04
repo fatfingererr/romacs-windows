@@ -133,7 +133,19 @@ print(f'{total / max(count, 1):.2f}')")
       (cl-letf (((symbol-function 'frame-parameter) (lambda (_f _p) 'light)))
         (should-not (romacs-browser-dark--effective-p))
         (setq-local romacs-browser--dark-mode-override 'dark)
-        (should (romacs-browser-dark--effective-p))))))
+        (should (romacs-browser-dark--effective-p)))))
+  ;; Global prefix toggle flips global option regardless of opposite buffer override.
+  (with-temp-buffer
+    (let ((romacs-browser-dark-mode t)
+          (last-msg nil))
+      (setq-local romacs-browser--dark-mode-override 'light)
+      (cl-letf (((symbol-function 'romacs-browser--page) (lambda () 1))
+                ((symbol-function 'romacs-browser-dark--apply-all) #'ignore)
+                ((symbol-function 'message) (lambda (_fmt text) (setq last-msg text))))
+        (romacs-browser-toggle-dark-mode '(4)))
+      (should-not romacs-browser-dark-mode)
+      (should-not romacs-browser--dark-mode-override)
+      (should (eq (get-text-property 0 'face last-msg) 'romacs-browser-dark-badge)))))
 
 (ert-deftest romacs-browser-dark-media-query-toggle-and-customize-cef ()
   "CDP prefers-color-scheme follows open, toggle, navigation, and defcustom."

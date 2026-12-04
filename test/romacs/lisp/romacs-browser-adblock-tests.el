@@ -38,7 +38,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Location', f'http://localhost:{port}/dest')
             self.end_headers()
             return
+        if self.path == '/redir-sub.js':
+            self.send_response(302)
+            self.send_header('Location', f'http://localhost:{port}/ok.js')
+            self.end_headers()
+            return
         routes = {
+            '/sub-redir-page': (
+                'text/html; charset=utf-8',
+                \"<!doctype html><title>SubRedir</title>\"
+                \"<script src='/redir-sub.js'></script>\"
+                \"<script src='/ad.js'></script>\"
+                \"<div id='ad-box'>AD</div>\"
+            ),
             '/page': (
                 'text/html; charset=utf-8',
                 \"<!doctype html><title>Page1</title>\"
@@ -157,7 +169,7 @@ Binds `dir', `port', and `log-file' for BODY."
          (delete-directory dir t)))))
 
 (ert-deftest romacs-browser-adblock-pure-helpers-and-binding ()
-  "Host extraction, badge rendering, and the C-c C-a Normal binding work."
+  "Host extraction, parent-site toggle, badge rendering, and C-c C-a binding work."
   (should (equal (romacs-browser-adblock--host "https://WWW.YouTube.com:443/watch?v=1")
                  "www.youtube.com"))
   (should (equal (romacs-browser-adblock--host "http://127.0.0.1:8080/page") "127.0.0.1"))
@@ -165,6 +177,30 @@ Binds `dir', `port', and `log-file' for BODY."
   (should-not (romacs-browser-adblock--host "file:///tmp/a.html"))
   (should (eq (lookup-key romacs-browser-mode-map (kbd "C-c C-a"))
               'romacs-browser-toggle-adblock))
+  ;; Subdomain inherits parent disabled-site entry and toggle removes parent entry.
+  (let ((romacs-browser-adblock-disabled-sites '("example.com" "other.org"))
+        (reloaded nil)
+        (synced nil))
+    (should (romacs-browser-adblock--host-disabled-p "www.example.com"))
+    (should (romacs-browser-adblock--host-disabled-p "a.b.example.com"))
+    (should-not (romacs-browser-adblock--host-disabled-p "notexample.com"))
+    (cl-letf (((symbol-function 'romacs-browser--page) (lambda () 1))
+              ((symbol-function 'romacs-browser-page-state)
+               (lambda (_p) '(:url "https://www.example.com/watch")))
+              ((symbol-function 'romacs-browser-adblock--sync) (lambda (&optional _p) (setq synced t)))
+              ((symbol-function 'romacs-browser--go) (lambda (_p how) (setq reloaded how))))
+      (romacs-browser-toggle-adblock))
+    (should synced)
+    (should (eq reloaded 'reload))
+    (should (equal romacs-browser-adblock-disabled-sites '("other.org"))))
+  ;; Non-blocking update queues with :wait :false by default.
+  (let (called-params)
+    (cl-letf (((symbol-function 'romacs-browser-adblock--any-live-page) (lambda () 1))
+              ((symbol-function 'romacs-browser-adblock--sync) #'ignore)
+              ((symbol-function 'romacs-browser-call)
+               (lambda (_p _m params _t) (setq called-params params) '(:updating t))))
+      (romacs-browser-adblock-update))
+    (should (equal called-params '(:wait :false))))
   (with-temp-buffer
     (setq-local romacs-browser-adblock--page-status '(:enabled t :siteDisabled nil :blocked 4))
     (let ((badge (romacs-browser-adblock--badge)))
@@ -225,6 +261,28 @@ Binds `dir', `port', and `log-file' for BODY."
       (romacs-browser--go page 'reload)
       (romacs-browser-wait-load page 30)
       (should (equal (romacs-browser-adblock-tests--eval page "window.__seenTrusted") "secret"))
+      (romacs-browser-close-page page))))
+
+(ert-deftest romacs-browser-adblock-subresource-redirect-keeps-site-policy-cef ()
+  "A cross-host subresource redirect must not change the page's site policy."
+  (romacs-browser-adblock-tests--with-cef
+    (let ((page (romacs-browser-open-page "about:blank")))
+      (romacs-browser-wait-load page 30)
+      (romacs-browser-call page "Romacs.adblock.configure"
+                           (list :enabled t
+                                 :disabledSites ["localhost"]
+                                 :cacheDir (expand-file-name "cache" dir)
+                                 :rulesText "||127.0.0.1^*/ad.js$script\n127.0.0.1###ad-box\n")
+                           10)
+      (romacs-browser-navigate page (format "http://127.0.0.1:%d/sub-redir-page" port))
+      (romacs-browser-wait-load page 30)
+      (let ((status (romacs-browser-call page "Romacs.adblock.status" (list :page page) 5)))
+        (should (eq (romacs-browser-adblock-tests--eval page "Boolean(window.__okLoaded)") t))
+        (should-not (romacs-browser-adblock-tests--eval page "Boolean(window.__adLoaded)"))
+        (should-not (plist-get status :siteDisabled))
+        (should (> (plist-get status :blocked) 0))
+        (should (equal (romacs-browser-adblock-tests--eval page "getComputedStyle(document.getElementById('ad-box')).display")
+                       "none")))
       (romacs-browser-close-page page))))
 
 (ert-deftest romacs-browser-adblock-navigation-redirect-and-history-cef ()

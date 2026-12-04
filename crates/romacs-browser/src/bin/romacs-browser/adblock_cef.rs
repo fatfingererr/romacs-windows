@@ -30,8 +30,18 @@ pub enum ScriptKind {
 
 /// Internal CDP call owned by the helper (never forwarded to Lisp's `calls`).
 pub enum InternalCall {
-    Ignore,
+    Ignore(u64),
     AdblockScript { page: u64, kind: ScriptKind, seq: u64 },
+}
+
+impl InternalCall {
+    /// Page owning this internal CDP call.
+    #[must_use]
+    pub const fn page(&self) -> u64 {
+        match *self {
+            Self::Ignore(page) | Self::AdblockScript { page, .. } => page,
+        }
+    }
 }
 
 /// Per-page cosmetic registration state owned by the UI thread.
@@ -104,7 +114,13 @@ wrap_task! {
     struct RedirectCosmetics { page: u64, host: String, url: String }
     impl Task {
         fn execute(&self) {
-            prepare_cosmetics(self.page, &self.host, &self.url);
+            let current = state::with(|helper| {
+                helper.pages.get(&self.page).map(|entry| entry.host.load().as_str().to_owned())
+            })
+            .flatten();
+            if current.as_deref() == Some(self.host.as_str()) {
+                prepare_cosmetics(self.page, &self.host, &self.url);
+            }
         }
     }
 }
@@ -179,14 +195,12 @@ wrap_resource_request_handler! {
         fn on_resource_redirect(
             &self,
             _browser: Option<&mut Browser>,
-            frame: Option<&mut Frame>,
+            _frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _response: Option<&mut Response>,
             new_url: Option<&mut CefString>,
         ) {
-            let is_main = frame.is_some_and(|f| f.is_main() != 0)
-                || request.is_some_and(|r| is_main_resource(r.resource_type()));
-            if !is_main {
+            if !request.is_some_and(|r| is_main_resource(r.resource_type())) {
                 return;
             }
             let Some(new_url) = new_url else { return };
@@ -249,7 +263,7 @@ pub fn enable_page(page: u64) {
     })
     .flatten();
     if let Some(host) = browser.and_then(|b| b.host()) {
-        send_internal(&host, "Page.enable", &json!({}), InternalCall::Ignore);
+        send_internal(&host, "Page.enable", &json!({}), InternalCall::Ignore(page));
     }
 }
 
@@ -261,14 +275,14 @@ pub fn prepare_cosmetics(page: u64, host: &str, page_url: &str) {
     let Some((browser, need_enable, old_ids, seq, scripts)) = plan else { return };
     let Some(host_handle) = browser.host() else { return };
     if need_enable {
-        send_internal(&host_handle, "Page.enable", &json!({}), InternalCall::Ignore);
+        send_internal(&host_handle, "Page.enable", &json!({}), InternalCall::Ignore(page));
     }
     for old_id in old_ids {
         send_internal(
             &host_handle,
             "Page.removeScriptToEvaluateOnNewDocument",
             &json!({ "identifier": old_id }),
-            InternalCall::Ignore,
+            InternalCall::Ignore(page),
         );
     }
     if let Some(css_js) = scripts.css_js {
@@ -357,7 +371,7 @@ pub fn on_internal_result(message_id: i32, ok: bool, result: &str) -> bool {
             &host,
             "Page.removeScriptToEvaluateOnNewDocument",
             &json!({ "identifier": identifier }),
-            InternalCall::Ignore,
+            InternalCall::Ignore(page),
         );
     }
     true

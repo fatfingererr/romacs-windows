@@ -257,9 +257,7 @@ impl Helper {
                 self.push(&Push::Reply { request, ok: false, result: why.to_owned() });
             }
         }
-        self.internal_calls.retain(|_, call| {
-            !matches!(call, InternalCall::AdblockScript { page: of, .. } if *of == page)
-        });
+        self.internal_calls.retain(|_, call| call.page() != page);
         if let Some(entry) = self.pages.get_mut(&page) {
             entry.cosmetics.reset();
         }
