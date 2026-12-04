@@ -1,0 +1,13 @@
+[package]
+name = "romacs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The editor core: the Lisp client seam and pure editor modules"
+
+[dev-dependencies]
+# The stub client keeps its buffers in the store, as romacs-vm does.
+romacs-store = { path = "../romacs-store" }
+
+[lints]
+workspace = true

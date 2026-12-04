@@ -3428,6 +3428,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-core"
+version = "0.0.22"
+dependencies = [
+ "romacs-store",
+]
+
+[[package]]
 name = "romacs-display-protocol"
 version = "0.0.22"
 dependencies = [
