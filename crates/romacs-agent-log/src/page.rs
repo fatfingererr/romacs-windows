@@ -7,8 +7,16 @@ use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
-use crate::claude::{Kind, Record, sniff_shown};
+use crate::claude::{Kind, Record, sniff_shown_for};
 use crate::lines::{Backward, Forward, Frame, Keep, Next, RawLine, Span, ends_line};
+
+/// Which harness JSONL format a `Transcript` parses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    #[default]
+    Claude,
+    Codex,
+}
 
 /// One log of a session: its file, and where to stop reading it (a size it
 /// had, as at a turn's start), else its end when opened.
@@ -176,6 +184,7 @@ struct Hole {
 /// read yet, under its token.  A page leaves at most one hole of the one it
 /// read, so there is never more than one.
 pub struct Transcript {
+    format: Format,
     segments: Vec<Segment>,
     hole: Option<(u64, Hole)>,
     /// Whether the snapshot ends in a line still being written.
@@ -201,6 +210,15 @@ impl Transcript {
     ///
     /// A log that cannot be opened or read.
     pub fn open(logs: &[Log], token: u64) -> Result<(Transcript, Option<u64>), Error> {
+        Self::open_with(logs, token, Format::Claude)
+    }
+
+    /// Open LOGS with explicit harness FORMAT.
+    ///
+    /// # Errors
+    ///
+    /// A log that cannot be opened or read.
+    pub fn open_with(logs: &[Log], token: u64, format: Format) -> Result<(Transcript, Option<u64>), Error> {
         let mut segments = Vec::new();
         for log in logs {
             // HOST(File::open, block): a harness log its caller names; an open by path, which a FIFO there would block
@@ -213,7 +231,7 @@ impl Transcript {
         }
         let hi = (segments.len().saturating_sub(1), segments.last().map_or(0, |s| s.end));
         let ended = segments.last().is_none_or(|s| s.ended);
-        let mut transcript = Transcript { segments, hole: None, writing: !ended };
+        let mut transcript = Transcript { format, segments, hole: None, writing: !ended };
         let hole = Hole { lo: (0, 0), hi, ended, above: None, below: Vec::new(), down: None, up: None };
         let token = transcript.normalize(hole).map(|hole| {
             transcript.hole = Some((token, hole));
@@ -287,7 +305,7 @@ impl Transcript {
 
     fn fill_up(&mut self, hole: Hole, budget: Budget) -> io::Result<(Page, Hole, Direction)> {
         let Hole { lo, hi, ended, above, below, down, up: frame } = hole;
-        let mut up = Up::new(budget, below);
+        let mut up = Up::new(self.format, budget, below);
         let ((mut segment, mut at), mut ended, mut frame) = (hi, ended, frame);
         up.page.writing = self.writing;
         loop {
@@ -336,7 +354,7 @@ impl Transcript {
 
     fn fill_down(&mut self, hole: Hole, budget: Budget) -> io::Result<(Page, Hole, Direction)> {
         let Hole { lo, hi, ended, above, mut below, down: frame, up } = hole;
-        let mut down = Down { edge: Edge::new(budget), page: Page::default(), links: above };
+        let mut down = Down { format: self.format, edge: Edge::new(budget), page: Page::default(), links: above };
         down.page.writing = self.writing;
         let ((mut segment, mut at), mut frame) = (lo, frame);
         loop {
@@ -356,7 +374,7 @@ impl Transcript {
                 }
             }
         }
-        let Down { edge, mut page, links } = down;
+        let Down { edge, mut page, links, .. } = down;
         page.scanned = edge.read;
         page.unpaired = edge.open.len();
         Ok((page, Hole { lo: (segment, at), hi, ended, above: links, below, down: frame, up }, Direction::Down))
@@ -380,7 +398,7 @@ impl Transcript {
                 Next::Unended => down.page.torn += usize::from(!self.last_segment(segment)),
                 Next::Long(span, head) => down.take_long(span, &head, segment),
                 Next::Line(line) => {
-                    let rec = Record::parse(&line.bytes);
+                    let rec = Record::parse_for(self.format, &line.bytes);
                     if down.ends_before(rec.as_ref()) {
                         // Read, not taken: the next fill reads it again, its end known.
                         let end = line.start + line.bytes.len() as u64;
@@ -451,8 +469,8 @@ fn seam((segment, offset): Place, kind: SeamKind) -> Item {
 }
 
 /// The row of a record too long to read, if the chat shows it by HEAD.
-fn large(segment: usize, span: Span, head: &[u8]) -> Option<Item> {
-    sniff_shown(head).then_some(Item::Large(Large { segment, offset: span.start, len: span.len }))
+fn large(format: Format, segment: usize, span: Span, head: &[u8]) -> Option<Item> {
+    sniff_shown_for(format, head).then_some(Item::Large(Large { segment, offset: span.start, len: span.len }))
 }
 
 /// A seam an Up page holds a place for until the line above its line is read.
@@ -467,6 +485,7 @@ struct Pending {
 
 /// A page being read up: its items last first, places held for seams.
 struct Up {
+    format: Format,
     edge: Edge,
     page: Page,
     rev: Vec<Option<Item>>,
@@ -478,8 +497,8 @@ struct Up {
 
 impl Up {
     /// A page whose BELOW seams, in the file's order, are at its bottom.
-    fn new(budget: Budget, below: Vec<Check>) -> Up {
-        let mut up = Up { edge: Edge::new(budget), page: Page::default(), rev: Vec::new(), rows: 0, checks: Vec::new(), turn: false };
+    fn new(format: Format, budget: Budget, below: Vec<Check>) -> Up {
+        let mut up = Up { format, edge: Edge::new(budget), page: Page::default(), rev: Vec::new(), rows: 0, checks: Vec::new(), turn: false };
         for check in below.into_iter().rev() {
             up.hold(check);
         }
@@ -548,7 +567,7 @@ impl Up {
     fn take(&mut self, line: RawLine, segment: usize) {
         self.edge.taken += 1;
         let place = (segment, line.start);
-        let Some(rec) = Record::parse(&line.bytes) else {
+        let Some(rec) = Record::parse_for(self.format, &line.bytes) else {
             self.page.torn += 1;
             self.turn = false;
             self.checks.clear();
@@ -578,7 +597,7 @@ impl Up {
         self.edge.taken += 1;
         self.checks.clear();
         self.turn = false;
-        if let Some(item) = large(segment, span, head) {
+        if let Some(item) = large(self.format, segment, span, head) {
             self.edge.show(0, &[], &[]);
             self.push(Some(item));
         }
@@ -596,6 +615,7 @@ impl Up {
 
 /// A page being read down.
 struct Down {
+    format: Format,
     edge: Edge,
     page: Page,
     /// The window the next line may name and go on (`Hole::above`).
@@ -666,7 +686,7 @@ impl Down {
     fn take_long(&mut self, span: Span, head: &[u8], segment: usize) {
         self.edge.taken += 1;
         self.links = None;
-        if let Some(item) = large(segment, span, head) {
+        if let Some(item) = large(self.format, segment, span, head) {
             self.edge.show(0, &[], &[]);
             self.page.items.push(item);
         }

@@ -474,7 +474,7 @@ replacement prompt branching from the first."
         (progn
           (romacs-agent-history-tests--delegated file)
           (cl-letf (((symbol-function 'romacs--harness-log-open)
-                     (lambda (logs) (setq handle (funcall open logs))))
+                     (lambda (logs &optional harness) (setq handle (funcall open logs harness))))
                     ((symbol-function 'romacs-agent-history-page)
                      (lambda (&rest _) (signal 'quit nil))))
             (should (eq (condition-case nil
@@ -594,7 +594,7 @@ replacement prompt branching from the first."
                                          "message" (romacs-mcp--object "role" "user" "content" "open retry prompt")))
                     "\n"))
           (cl-letf (((symbol-function 'romacs--harness-log-open)
-                     (lambda (logs) (cl-incf opens) (funcall open logs))))
+                     (lambda (logs &optional harness) (cl-incf opens) (funcall open logs harness))))
             (save-window-excursion
               (cl-letf (((symbol-function 'romacs-agent-claude-history--page-events)
                          (lambda (&rest _)

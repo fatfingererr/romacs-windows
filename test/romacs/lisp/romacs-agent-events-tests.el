@@ -200,10 +200,9 @@ moment more under load."
     (romacs-agent-events-tests--with-session
      2
      (lambda (session journal)
-       ;; Non-ring harness (Codex) still imports and launches with `--store'.
-       (setf (romacs-agent-harness session) 'codex
-             (romacs-agent-driver session) nil)
-       (cl-letf (((symbol-function 'call-process)
+       ;; A non-ring harness still imports and launches with `--store'.
+       (cl-letf (((symbol-function 'romacs-agent--ring-launch-p) #'ignore)
+                 ((symbol-function 'call-process)
                   (lambda (_program &rest args) (setq command args) 0))
                  ((symbol-function 'romacs-agent--route-here) #'ignore))
          (romacs-agent--launch session '("harness")))

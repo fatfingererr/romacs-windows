@@ -62,6 +62,61 @@ struct RawMessage {
 }
 
 impl Record {
+    /// The record of a transcript line's BYTES for FORMAT, or None for what is
+    /// not a JSON object.
+    pub fn parse_for(format: crate::Format, bytes: &[u8]) -> Option<Record> {
+        match format {
+            crate::Format::Claude => Self::parse(bytes),
+            crate::Format::Codex => Self::parse_codex(bytes),
+        }
+    }
+
+    /// The record of a Codex rollout line's BYTES, or None for what is not a
+    /// JSON object.
+    pub fn parse_codex(bytes: &[u8]) -> Option<Record> {
+        let obj: Value = serde_json::from_slice(bytes).ok()?;
+        let map = obj.as_object()?;
+        let outer = map.get("type").and_then(Value::as_str);
+        let payload = map.get("payload").and_then(Value::as_object);
+        let inner = payload.and_then(|p| p.get("type")).and_then(Value::as_str);
+        let call_id = || {
+            payload
+                .and_then(|p| p.get("call_id"))
+                .and_then(Value::as_str)
+                .map(|id| vec![id.to_owned()])
+                .unwrap_or_default()
+        };
+        let (kind, calls, results, prompt) = match (outer, inner) {
+            (Some("response_item"), Some("message")) => {
+                let role = payload.and_then(|p| p.get("role")).and_then(Value::as_str);
+                (if role == Some("assistant") { Kind::Assistant } else { Kind::Other }, Vec::new(), Vec::new(), false)
+            }
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                (Kind::Assistant, call_id(), Vec::new(), false)
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                (Kind::User, Vec::new(), call_id(), false)
+            }
+            (Some("event_msg"), Some("user_message")) => {
+                let text = payload.and_then(|p| p.get("message")).and_then(Value::as_str);
+                (Kind::User, Vec::new(), Vec::new(), text.is_some_and(prompt_text_begins_turn))
+            }
+            (Some("event_msg"), Some("item_completed")) => {
+                let item = payload.and_then(|p| p.get("item")).and_then(Value::as_object);
+                let user_msg = item.and_then(|i| i.get("type")).and_then(Value::as_str) == Some("UserMessage");
+                let prompt = user_msg && item.and_then(|i| i.get("content")).is_some_and(begins_turn);
+                (if user_msg { Kind::User } else { Kind::Other }, Vec::new(), Vec::new(), prompt)
+            }
+            (Some("turn_context"), _)
+            | (Some("response_item"), Some("local_shell_call" | "web_search_call"))
+            | (Some("event_msg"), Some("task_complete" | "token_count")) => {
+                (Kind::Assistant, Vec::new(), Vec::new(), false)
+            }
+            _ => (Kind::Other, Vec::new(), Vec::new(), false),
+        };
+        Some(Record { kind, uuid: None, parent: None, sidechain: false, meta: false, calls, results, prompt })
+    }
+
     /// The record of a transcript line's BYTES, or None for what is not a
     /// JSON object.
     pub fn parse(bytes: &[u8]) -> Option<Record> {
@@ -121,6 +176,14 @@ impl Record {
     }
 }
 
+/// Whether TEXT begins a user turn (non-blank, not injected XML/instructions).
+fn prompt_text_begins_turn(text: &str) -> bool {
+    let text = text.trim_start();
+    let incoming = text.starts_with("<task-notification>")
+        || text.strip_prefix("<romacs-message").is_some_and(|rest| rest.starts_with([' ', '>']));
+    incoming || (!text.is_empty() && !text.starts_with('<') && !text.starts_with("# AGENTS.md instructions"))
+}
+
 /// Whether a user message's CONTENT begins a turn: text, no tool's result,
 /// that is a prompt's title or what came from elsewhere.
 fn begins_turn(content: &Value) -> bool {
@@ -134,10 +197,27 @@ fn begins_turn(content: &Value) -> bool {
         }
         _ => return false,
     };
-    let text = text.trim_start();
-    let incoming = text.starts_with("<task-notification>")
-        || text.strip_prefix("<romacs-message").is_some_and(|rest| rest.starts_with([' ', '>']));
-    incoming || (!text.is_empty() && !text.starts_with('<') && !text.starts_with("# AGENTS.md instructions"))
+    prompt_text_begins_turn(&text)
+}
+
+/// Whether a record too long to read is one the chat shows for FORMAT.
+pub(crate) fn sniff_shown_for(format: crate::Format, head: &[u8]) -> bool {
+    match format {
+        crate::Format::Claude => sniff_shown(head),
+        crate::Format::Codex => sniff_shown_codex(head),
+    }
+}
+
+fn sniff_shown_codex(head: &[u8]) -> bool {
+    let mut keys = Keys { text: head, at: 0, started: false };
+    while let Some(Ok((key, value))) = keys.next() {
+        if key == "type"
+            && let Scalar::Text(kind) = value
+        {
+            return matches!(kind.as_str(), "response_item" | "event_msg" | "turn_context");
+        }
+    }
+    true
 }
 
 /// Whether a record too long to read, by its first bytes HEAD, is one the
@@ -363,5 +443,20 @@ mod tests {
         assert!(sniff_shown(b"garbage"));
         assert!(sniff_shown(br#"{"parentUuid":"p","isSid"#));
         assert!(sniff_shown(br#"{"a":"\"}","type":"assistant"}"#));
+    }
+
+    #[test]
+    fn codex_rollout_parse_and_sniff() {
+        let meta = Record::parse_codex(br#"{"type":"session_meta","payload":{"id":"t1"}}"#).unwrap();
+        assert!(!meta.shown());
+        let prompt = Record::parse_codex(br#"{"type":"event_msg","payload":{"type":"user_message","message":"hello"}}"#).unwrap();
+        assert!((prompt.shown(), prompt.prompt) == (true, true));
+        let call = Record::parse_codex(br#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{}"}}"#).unwrap();
+        assert_eq!((call.shown(), call.calls.as_slice()), (true, &["c1".to_owned()][..]));
+        let out = Record::parse_codex(br#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"ok"}}"#).unwrap();
+        assert_eq!((out.shown(), out.results.as_slice()), (true, &["c1".to_owned()][..]));
+        assert!(!Record::parse_codex(br#"{"type":"response_item","payload":{"type":"message","role":"user","content":"hello"}}"#).unwrap().shown());
+        assert!(!sniff_shown_codex(br#"{"timestamp":"t","type":"session_meta","payload":{"#));
+        assert!(sniff_shown_codex(br#"{"timestamp":"t","type":"response_item","payload":{"#));
     }
 }

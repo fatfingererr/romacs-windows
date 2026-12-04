@@ -26,7 +26,7 @@ mod page;
 pub mod rows;
 pub mod transcripts;
 
-pub use page::{Budget, Direction, Error, Item, Large, Line, Log, Page, Seam, SeamKind, Transcript};
+pub use page::{Budget, Direction, Error, Format, Item, Large, Line, Log, Page, Seam, SeamKind, Transcript};
 
 /// Run `f` across bounded data-parallel chunks when `items.len() >= threshold`.
 pub(crate) fn par_map_chunks<T: Sync, R: Send>(

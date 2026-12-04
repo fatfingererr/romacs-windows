@@ -26,7 +26,6 @@
 (defconst romacs-agent-cost--parts
   '((choose . romacs-agent--to-load)
     (load . romacs-agent--load)
-    (kept . romacs-agent--read-kept)
     (file . romacs-agent--read-json)
     (listens . romacs-agent--supervisor-listens-p)
     (woken . romacs-agent-tools--woken)

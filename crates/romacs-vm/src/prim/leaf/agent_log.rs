@@ -6,7 +6,7 @@
 use super::*;
 use romacs_agent_log::rows::{self, SessionRow, SincePlace};
 use romacs_agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
-use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
+use romacs_agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -54,9 +54,18 @@ impl Leaf<'_> {
         }).collect()
     }
 
-    /// Open LOGS: its handle, or nil when they hold no byte.
-    pub(crate) fn agent_log_open(&mut self, logs: Value) -> Out {
+    /// Open LOGS for HARNESS (`claude` default, or `codex`): its handle, or nil when empty.
+    pub(crate) fn agent_log_open(&mut self, logs: Value, harness: Value) -> Out {
         gated()?;
+        let format = if harness == Value::NIL {
+            Format::Claude
+        } else {
+            match self.symbol_name_ref(harness)? {
+                "claude" => Format::Claude,
+                "codex" => Format::Codex,
+                _ => return Err(Fault::Wrong("romacs-agent-log-harness-p", harness)),
+            }
+        };
         let logs = self.agent_log_logs(logs)?;
         let handle = match self.vm.agent_logs.last {
             0 => crate::host::clock().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| {
@@ -66,7 +75,7 @@ impl Leaf<'_> {
         } + 1;
         let value = Value::integer(handle).map_err(Fault::Error)?;
         let token = u64::try_from(handle).map_err(|_| Fault::Error("Agent log handles are spent".into()))?;
-        match Transcript::open(&logs, token) {
+        match Transcript::open_with(&logs, token, format) {
             Ok((transcript, Some(_))) => {
                 self.vm.agent_logs.last = handle;
                 self.vm.agent_logs.open.insert(handle, transcript);

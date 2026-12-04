@@ -83,15 +83,25 @@ impl RingTurn {
 }
 
 fn log_line_uuid(line: &[u8]) -> Option<String> {
-    if !line.windows(6).any(|w| w == b"\"uuid\"") {
+    let has_uuid = line.windows(6).any(|w| w == b"\"uuid\"");
+    let has_turn = !has_uuid && line.windows(9).any(|w| w == b"\"turn_id\"");
+    if !has_uuid && !has_turn {
         return None;
     }
     let doc: Json = serde_json::from_slice(line).ok()?;
-    let kind = doc.get("type").and_then(Json::as_str)?;
-    if !matches!(kind, "user" | "assistant") {
-        return None;
+    match doc.get("type").and_then(Json::as_str)? {
+        "user" | "assistant" => doc.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned),
+        "event_msg" => {
+            let payload = doc.get("payload")?.as_object()?;
+            let tid = payload.get("turn_id").and_then(Json::as_str)?;
+            match payload.get("type").and_then(Json::as_str)? {
+                "task_started" => Some(format!("codex:start:{tid}")),
+                "task_complete" | "turn_aborted" => Some(format!("codex:done:{tid}")),
+                _ => None,
+            }
+        }
+        _ => None,
     }
-    doc.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned)
 }
 
 /// Tracks host lifecycle state and writes atomic `status.json` for every
@@ -552,44 +562,48 @@ impl RingStore {
         }
     }
 
+    fn set_log_path(&mut self, next: PathBuf) {
+        if self.log_path.as_deref() != Some(next.as_path()) {
+            self.verified_log_offset = if self.turns.is_empty() {
+                log_size(Some(next.as_path()))
+            } else {
+                0
+            };
+            self.seen_uuids.clear();
+            self.log_path = Some(next);
+        }
+    }
+
     fn apply_note(&mut self, rec: &RingRecord<'_>) -> bool {
+        let dirty = self.status.apply(rec);
         if let Some(note) = parse_field(rec.text, "note") {
             let kind = note.get("type").and_then(Json::as_str);
             if kind == Some("run") {
                 self.push_handshake(rec);
-                return false;
+                return dirty;
             }
             if kind == Some("log")
                 && let Some(path) = note.get("path").and_then(Json::as_str)
                 && !path.is_empty()
             {
-                let next = PathBuf::from(path);
-                if self.log_path.as_deref() != Some(next.as_path()) {
-                    self.verified_log_offset = if self.turns.is_empty() {
-                        log_size(Some(next.as_path()))
-                    } else {
-                        0
-                    };
-                    self.seen_uuids.clear();
-                    self.log_path = Some(next);
-                }
-                return false;
+                self.set_log_path(PathBuf::from(path));
+                return dirty;
             }
         }
         self.push_turn(rec);
-        false
+        dirty
     }
 
     fn apply_in(&mut self, rec: &RingRecord<'_>) -> bool {
         let mut dirty = false;
         if let Some(payload) = parse_field(rec.text, "in") {
             if let Some(id) = answer_id(&payload) {
-                dirty |= self.resolve_ask(&id);
+                self.asks.retain(|(existing, _)| existing != &id);
             }
-            if self.active_turn().is_none() && is_input_turn_start(&payload) {
+            dirty |= self.status.apply_in(rec.seq, &payload);
+            if self.active_turn().is_none() && self.status.in_turn {
                 let uuid = payload.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned);
-                self.begin_turn(rec.seq, uuid);
-                dirty = true;
+                self.begin_turn_ring(uuid);
             }
         }
         if self.active_turn().is_some() {
@@ -601,7 +615,7 @@ impl RingStore {
     }
 
     fn apply_out(&mut self, rec: &RingRecord<'_>) -> bool {
-        if !out_needs_parse(rec.text, self.active_turn().is_none()) {
+        if !out_needs_parse(rec.text, !self.status.in_turn) {
             self.push_turn(rec);
             return false;
         }
@@ -613,34 +627,54 @@ impl RingStore {
     }
 
     fn apply_out_payload(&mut self, rec: &RingRecord<'_>, payload: &Json) -> bool {
-        let mut dirty = false;
+        let was_in_turn = self.status.in_turn;
+        let dirty = self.status.apply_out(rec.seq, payload);
         let kind = payload.get("type").and_then(Json::as_str);
         let method = payload.get("method").and_then(Json::as_str);
-        if is_turn_end(kind, method, payload, self.active_turn().is_some()) {
-            self.finish_turn(rec, payload);
-            return true;
-        }
-        if method == Some("turn/started") && self.active_turn().is_none() {
-            self.begin_turn(rec.seq, None);
-            dirty = true;
-        }
-        if let Some(id) = resolved_ask_id(method, payload) {
-            dirty |= self.resolve_ask(&id);
-        }
-        if let Some(id) = ask_id(kind, payload) {
-            self.record_ask(id, rec);
-            dirty = true;
-        }
-        if is_handshake_out(kind, method, payload, self.active_turn().is_none()) {
-            self.push_handshake(rec);
-            if let Some(m) = handshake_model(payload) {
-                self.status.model = Some(m);
+        if was_in_turn && !self.status.in_turn && is_turn_end(kind, method, payload, true) {
+            if method == Some("turn/completed")
+                && let Some(tid) = payload.pointer("/params/turn/id").and_then(Json::as_str)
+                && let Some(active) = self.active_turn_mut()
+            {
+                active.end_uuid = Some(format!("codex:done:{tid}"));
             }
-            if self.status.state == HostState::Starting {
-                self.status.state = HostState::Idle;
-                dirty = true;
+            self.finish_turn_ring(rec);
+            return dirty;
+        }
+        self.apply_out_turn_and_asks(rec, kind, method, payload);
+        if is_handshake_out(kind, method, payload, !was_in_turn) {
+            self.push_handshake(rec);
+            if let Some(path) = payload.pointer("/result/thread/path").and_then(Json::as_str)
+                && !path.is_empty()
+            {
+                self.set_log_path(PathBuf::from(path));
             }
             return dirty;
+        }
+        self.push_turn(rec);
+        dirty
+    }
+
+    fn apply_out_turn_and_asks(&mut self, rec: &RingRecord<'_>, kind: Option<&str>, method: Option<&str>, payload: &Json) {
+        if method == Some("turn/started") {
+            let codex_start = payload
+                .pointer("/params/turn/id")
+                .and_then(Json::as_str)
+                .map(|tid| format!("codex:start:{tid}"));
+            if let Some(active) = self.active_turn_mut() {
+                if active.start_uuid.is_none() {
+                    active.start_uuid = codex_start;
+                }
+            } else if self.status.in_turn {
+                self.begin_turn_ring(codex_start);
+            }
+        }
+        if let Some(id) = resolved_ask_id(method, payload) {
+            self.asks.retain(|(existing, _)| existing != &id);
+        }
+        if let Some(id) = ask_id(kind, payload) {
+            self.asks.retain(|(existing, _)| existing != &id);
+            self.asks.push((id, RingEntry { seq: rec.seq, text: rec.text.to_owned() }));
         }
         if matches!(kind, Some("assistant" | "user"))
             && let Some(uuid) = payload.get("uuid").and_then(Json::as_str)
@@ -653,8 +687,6 @@ impl RingStore {
         {
             active.end_uuid = None;
         }
-        self.push_turn(rec);
-        dirty
     }
 
     fn apply_exit(&mut self, rec: &RingRecord<'_>) -> bool {
@@ -664,21 +696,19 @@ impl RingStore {
         self.status.apply_exit(rec)
     }
 
-    fn begin_turn(&mut self, seq: u64, start_uuid: Option<String>) {
+    fn begin_turn_ring(&mut self, start_uuid: Option<String>) {
         self.turns.push_back(RingTurn::new(start_uuid));
         self.sync_log_evidence();
         self.prune_evidenced_turns();
-        self.status.begin_turn(seq);
     }
 
-    fn finish_turn(&mut self, rec: &RingRecord<'_>, payload: &Json) {
+    fn finish_turn_ring(&mut self, rec: &RingRecord<'_>) {
         self.push_turn(rec);
         if let Some(active) = self.active_turn_mut() {
             active.finished = true;
         }
         self.sync_log_evidence();
         self.prune_evidenced_turns();
-        self.status.finish_turn(rec.seq, payload);
     }
 
     fn push_handshake(&mut self, rec: &RingRecord<'_>) {
@@ -745,28 +775,17 @@ impl RingStore {
             if !front.finished {
                 break;
             }
-            let next_start = self.turns.get(1).and_then(|t| t.start_uuid.as_deref());
-            if !front.is_evidenced(next_start, &self.seen_uuids) {
-                break;
+            if self.log_path.is_some() {
+                let next_start = self.turns.get(1).and_then(|t| t.start_uuid.as_deref());
+                if !front.is_evidenced(next_start, &self.seen_uuids) {
+                    break;
+                }
             }
             self.turns.pop_front();
         }
         if self.turns.is_empty() {
             self.seen_uuids.clear();
         }
-    }
-
-    fn record_ask(&mut self, id: String, rec: &RingRecord<'_>) {
-        self.asks.retain(|(existing, _)| existing != &id);
-        self.asks.push((id.clone(), RingEntry { seq: rec.seq, text: rec.text.to_owned() }));
-        self.status.record_ask(id);
-    }
-
-    fn resolve_ask(&mut self, id: &str) -> bool {
-        let before = self.asks.len();
-        self.asks.retain(|(existing, _)| existing != id);
-        let status_changed = self.status.resolve_ask(id);
-        self.asks.len() != before || status_changed
     }
 
     fn asks_bytes(&self) -> usize {
@@ -1316,6 +1335,53 @@ mod tests {
         assert_eq!(refused["state"], "unstarted");
         assert_eq!(refused["failed"], "auth_required");
         assert_eq!(refused["doneSeq"], 2);
+        std::fs::remove_dir_all(adir).unwrap();
+    }
+
+    #[test]
+    fn ring_store_codex_rollout_discovery_and_evidence_and_agy_pruning() {
+        // Codex: thread/start discovers rollout path; task_started/task_complete prune turn.
+        let cdir = temp_dir("ring-codex");
+        let rollout = cdir.join("rollout.jsonl");
+        let mut codex = RingStore::open(&cdir, None, 0, "codex".into(), "run-c".into()).unwrap();
+        let start = json!({"out": {"id": "thread/start:2", "result": {"thread": {"id": "th1", "path": rollout.to_str().unwrap()}}}, "seq": 1}).to_string();
+        let prompt = json!({"in": {"id": "turn/start:3", "method": "turn/start"}, "seq": 2}).to_string();
+        let started = json!({"out": {"method": "turn/started", "params": {"turn": {"id": "u1"}}}, "seq": 3}).to_string();
+        let done = json!({"out": {"method": "turn/completed", "params": {"turn": {"id": "u1", "status": "completed"}}}, "seq": 4}).to_string();
+        codex.keep(&[RingRecord { seq: 1, kind: "out", text: &start }]).unwrap();
+        codex.keep(&[RingRecord { seq: 2, kind: "in", text: &prompt }]).unwrap();
+        codex.keep(&[RingRecord { seq: 3, kind: "out", text: &started }]).unwrap();
+        std::fs::write(&rollout, "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"u1\"}}\n").unwrap();
+        let (mid_recs, mid_meta) = codex.chat_snapshot();
+        assert_eq!(mid_meta["logPath"], rollout.to_str().unwrap());
+        assert_eq!(mid_meta["logEnd"], 0);
+        assert_eq!(mid_recs.len(), 2);
+        // Append task_complete before turn/completed -> pruned immediately, logEnd at EOF.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"u1\"}}\n").unwrap();
+        codex.keep(&[RingRecord { seq: 4, kind: "out", text: &done }]).unwrap();
+        let (end_recs, end_meta) = codex.chat_snapshot();
+        assert!(end_recs.is_empty());
+        assert_eq!(end_meta["logEnd"], std::fs::metadata(&rollout).unwrap().len());
+        std::fs::remove_dir_all(cdir).unwrap();
+
+        // agy: logless ring holds active turn (ignoring superseded cancel) and prunes when finished.
+        let adir = temp_dir("ring-agy");
+        let mut agy = RingStore::open(&adir, None, 0, "agy".into(), "run-a".into()).unwrap();
+        let p1 = json!({"in": {"id": "session/prompt:1", "method": "session/prompt"}, "seq": 1}).to_string();
+        let p2 = json!({"in": {"id": "session/prompt:2", "method": "session/prompt"}, "seq": 2}).to_string();
+        let c1 = json!({"out": {"id": "session/prompt:1", "result": {"stopReason": "cancelled"}}, "seq": 3}).to_string();
+        let d2 = json!({"out": {"id": "session/prompt:2", "result": {"stopReason": "end_turn"}}, "seq": 4}).to_string();
+        agy.keep(&[RingRecord { seq: 1, kind: "in", text: &p1 }]).unwrap();
+        agy.keep(&[RingRecord { seq: 2, kind: "in", text: &p2 }]).unwrap();
+        agy.keep(&[RingRecord { seq: 3, kind: "out", text: &c1 }]).unwrap();
+        let (live_recs, live_meta) = agy.chat_snapshot();
+        assert_eq!(live_meta["state"], "running");
+        assert_eq!(live_recs.len(), 3);
+        agy.keep(&[RingRecord { seq: 4, kind: "out", text: &d2 }]).unwrap();
+        let (done_recs, done_meta) = agy.chat_snapshot();
+        assert_eq!(done_meta["state"], "idle");
+        assert!(done_recs.is_empty());
         std::fs::remove_dir_all(adir).unwrap();
     }
 }

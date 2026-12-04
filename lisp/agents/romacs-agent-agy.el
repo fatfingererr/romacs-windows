@@ -27,6 +27,9 @@
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-usage)
 (require 'romacs-mcp)
+(declare-function romacs-agent-history--rpc-server "romacs-agent-history" (harness config-dir))
+(declare-function romacs-agent-history--rpc-call "romacs-agent-history" (entry method params &optional notify collect-notes))
+(declare-function romacs-agent-incoming-of "romacs-agent-tools" (text))
 
 (defcustom romacs-agent-agy-program "agy"
   "The Antigravity CLI executable."
@@ -1559,6 +1562,116 @@ a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
       (romacs-agent--agy-decode-input line context)
     (romacs-agent--agy-decode-output line context)))
 
+(defun romacs-agent--agy-history-can-rpc-p (config-dir id)
+  "Whether agy conversation ID under CONFIG-DIR has a DB for `session/load'."
+  (and (stringp id) (not (string-empty-p id))
+       (or (not (equal romacs-agent-agy-program "agy"))
+           (and (romacs-agent--uuid-p id)
+                (let ((home (romacs-agent--home 'agy config-dir)))
+                  (cl-some (lambda (v)
+                             (file-exists-p (expand-file-name (format "%s/conversations/%s.db" v id) home)))
+                           romacs-agent--agy-brain-variants))))))
+
+(defun romacs-agent--agy-history-rpc-spec (config-dir)
+  "Return lazy `agy acp --stdio' RPC spawn spec for CONFIG-DIR."
+  (list (append (list romacs-agent-agy-program) romacs-agent-agy-arguments
+                '("acp" "--stdio") (when config-dir (list "--gemini-dir" config-dir)))
+        nil "initialize"
+        (romacs-mcp--object "protocolVersion" 1 "clientCapabilities" (romacs-mcp--object))
+        nil))
+
+(defun romacs-agent--agy-history-apply-patch (scratch event)
+  "Update SCRATCH session state from internal replay EVENT."
+  (pcase (plist-get event :type)
+    ('handshake
+     (let ((st (copy-sequence (romacs-agent-driver-state scratch))))
+       (cl-loop for (k v) on (plist-get event :state) by #'cddr do (setq st (plist-put st k v)))
+       (setf (romacs-agent-driver-state scratch) st)))
+    ('record-state
+     (let ((st (plist-get event :state)))
+       (when (plist-member st :reply) (setf (romacs-agent-reply scratch) (plist-get st :reply)))))
+    ('tool
+     (when (eq (plist-get event :state) 'started)
+       (puthash (plist-get event :id) t (romacs-agent-tools scratch))))))
+
+(defun romacs-agent--agy-history-prompt-events (text)
+  "Build user turn-start events for replayed ACP user TEXT."
+  (if-let* ((incoming (romacs-agent-incoming-of text)))
+      (mapcar (lambda (note) (append (list :type 'arrival) note)) incoming)
+    (list (list :type 'input :text text))))
+
+(defun romacs-agent--agy-history-close-turn (scratch cur)
+  "Close any open assistant message on SCRATCH and append `done' to CUR."
+  (dolist (ev (romacs-agent--agy-close-message
+               (romacs-agent-driver-state scratch) (romacs-agent-reply scratch)))
+    (romacs-agent--agy-history-apply-patch scratch ev)
+    (unless (memq (plist-get ev :type) '(handshake record-state)) (push ev cur)))
+  (setf (romacs-agent-reply scratch) nil)
+  (nreverse (cons (list :type 'done) cur)))
+
+(defun romacs-agent--agy-history-turns (notes)
+  "Decode ACP `session/load' `session/update' NOTES into a vector of turns.
+Each turn is a list of chat events ending with `done'."
+  (let ((scratch (romacs-agent--make :id "agy-history" :harness 'agy :state 'running
+                                     :tools (make-hash-table :test #'equal)
+                                     :streamed (make-hash-table :test #'equal)))
+        (turns nil) (cur nil) (prompt-parts nil) (turn-n 0))
+    (cl-flet ((flush-prompt ()
+                (when prompt-parts
+                  (let ((text (apply #'concat (nreverse prompt-parts))))
+                    (setq prompt-parts nil)
+                    (unless (string-empty-p text)
+                      (dolist (ev (romacs-agent--agy-history-prompt-events text)) (push ev cur)))))))
+      (dolist (note notes)
+        (when-let* (((equal (gethash "method" note) "session/update"))
+                    (params (gethash "params" note))
+                    (update (and (hash-table-p params) (gethash "update" params)))
+                    ((hash-table-p update)))
+          (if (equal (gethash "sessionUpdate" update) "user_message_chunk")
+              (progn
+                (when cur (push (romacs-agent--agy-history-close-turn scratch cur) turns) (setq cur nil))
+                (unless prompt-parts
+                  (setf (romacs-agent-driver-state scratch)
+                        (plist-put (copy-sequence (romacs-agent-driver-state scratch))
+                                   :prompt (format "h:%d" (cl-incf turn-n)))))
+                (push (romacs-agent--agy-content-text (gethash "content" update)) prompt-parts))
+            (flush-prompt)
+            (dolist (ev (romacs-agent--agy-decode 'out note (romacs-agent--agy-decode-context scratch 'out note)))
+              (romacs-agent--agy-history-apply-patch scratch ev)
+              (unless (memq (plist-get ev :type) '(handshake record-state)) (push ev cur))))))
+      (flush-prompt)
+      (when cur (push (romacs-agent--agy-history-close-turn scratch cur) turns)))
+    (vconcat (nreverse turns))))
+
+(defun romacs-agent--agy-history-open (seg)
+  "Open a tail-paged ACP `session/load' handle for agy segment SEG."
+  (when-let* ((sid (plist-get seg :id))
+              (server (romacs-agent-history--rpc-server 'agy (plist-get seg :config-dir)))
+              (params (romacs-mcp--object "sessionId" sid
+                                          "cwd" (or (plist-get seg :cwd) default-directory)
+                                          "mcpServers" []))
+              (res (romacs-agent-history--rpc-call server "session/load" params nil t))
+              (reply (car res))
+              ((and (hash-table-p reply) (not (gethash "error" reply)))))
+    (let* ((turns (romacs-agent--agy-history-turns (cdr res)))
+           (skip (plist-get seg :skip-active-prompt))
+           (end (length turns)))
+      (when (and skip (> end 0))
+        (let* ((last-turn (aref turns (1- end)))
+               (first-in (cl-find 'input last-turn :key (lambda (e) (plist-get e :type))))
+               (has-reply (cl-some (lambda (e) (memq (plist-get e :type) '(delta tool thinking))) last-turn)))
+          (when (and (equal (plist-get first-in :text) skip) (not has-reply))
+            (setq end (1- end)))))
+      (when (> end 0)
+        (list :rpc t
+              :page
+              (lambda (_budget _below)
+                (if (<= end 0) (cons nil nil)
+                  (let* ((lo (max 0 (- end 6))) (events nil))
+                    (cl-loop for i from lo below end do (setq events (nconc events (copy-sequence (aref turns i)))))
+                    (setq end lo)
+                    (cons events (> end 0))))))))))
+
 (romacs-agent-define-harness 'agy
   :display "Antigravity" :icon 'agy
   :config-variable "AGY_CONFIG_DIR" :config-default "~/.gemini"
@@ -1590,7 +1703,11 @@ a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
   :request-event #'romacs-agent--agy-request-event
   :decode #'romacs-agent--agy-decode
   :decode-context #'romacs-agent--agy-decode-context
-  :native-id-p #'romacs-agent--uuid-p)
+  :native-id-p #'romacs-agent--uuid-p
+  :ring t
+  :history '(:can-rpc romacs-agent--agy-history-can-rpc-p
+             :rpc-spec romacs-agent--agy-history-rpc-spec
+             :open-rpc romacs-agent--agy-history-open))
 
 (defun romacs-agent--agy-caught-up (session)
   "Snapshot existing AGY subagent ids once replay catches up with none active."

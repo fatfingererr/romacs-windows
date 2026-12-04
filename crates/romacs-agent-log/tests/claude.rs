@@ -1286,3 +1286,33 @@ mod io_bounds {
         assert!(reads.iter().all(|r| r.0 < 1 << 20), "{reads:?}");
     }
 }
+
+#[test]
+fn codex_rollout_pages_turns_with_paired_tool_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout.jsonl");
+    let body = concat!(
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"t1\"}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"turn one\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ans one\"}]}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"u1\"}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"turn two\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"Bash\",\"call_id\":\"k2\",\"input\":\"ls\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"k2\",\"output\":\"a\"}}\n",
+        "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ans two\"}]}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"u2\"}}\n",
+    );
+    std::fs::write(&path, body).unwrap();
+    let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_agent_log::Format::Codex).unwrap();
+    let tok = tok.unwrap();
+    let p1 = tx.fill(tok, Direction::Up, Budget { lines: 3, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
+    assert_eq!(p1.unpaired, 0);
+    let p1_texts: Vec<&str> = p1.items.iter().filter_map(|i| match i { Item::Line(l) => Some(l.text.as_str()), _ => None }).collect();
+    assert!(p1_texts.iter().any(|t| t.contains("turn two")));
+    assert!(p1_texts.iter().any(|t| t.contains("k2")));
+    assert!(!p1_texts.iter().any(|t| t.contains("turn one")));
+    let p2 = tx.fill(tok, Direction::Up, Budget { lines: 10, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
+    assert!(tx.hole().is_none());
+    let p2_texts: Vec<&str> = p2.items.iter().filter_map(|i| match i { Item::Line(l) => Some(l.text.as_str()), _ => None }).collect();
+    assert!(p2_texts.iter().any(|t| t.contains("turn one")));
+}

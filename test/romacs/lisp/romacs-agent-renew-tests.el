@@ -379,23 +379,6 @@ instance configured beside it."
         (romacs-agent--record scratch (car (romacs-agent--journal-records session)))
         (should (eq (romacs-agent-harness scratch) 'claude))))))
 
-(ert-deftest romacs-agent-renew-switch-kept-state-holds-its-harness ()
-  ;; The kept state is the fold as of its seq: its harness with it.
-  (should-not (memq 'harness romacs-agent--unkept))
-  (romacs-agent-renew-tests--switching
-    (romacs-agent-renew-tests--switch session "codex")
-    (romacs-agent-renew-tests--ran-on session "codex")
-    (let* ((dir (romacs-agent-dir session))
-           (copy (romacs-agent--of-manifest dir (romacs-agent--read-json (expand-file-name "manifest.json" dir)))))
-      (setf (romacs-agent-driver copy) (romacs-agent--driver-of 'claude))
-      (cl-letf (((symbol-function 'romacs-agent--read-kept)
-                 (lambda (_) (list :version romacs-agent--kept-version :seq (romacs-agent-seq session)
-                                   :fields (list (cons 'harness 'codex)))))
-                ((symbol-function 'romacs-agent--journal-after) (lambda (&rest _) 1)))
-        (should (eql (romacs-agent--restore-kept copy) 1)))
-      (should (eq (romacs-agent-harness copy) 'codex))
-      (should (eq (romacs-agent--driver copy) (romacs-agent--driver-of 'codex))))))
-
 (ert-deftest romacs-agent-renew-switch-refusals ()
   (romacs-agent-renew-tests--switching
     (should-error (romacs-agent-switch-harness session "claude") :type 'user-error)

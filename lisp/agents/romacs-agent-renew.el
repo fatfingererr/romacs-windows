@@ -727,9 +727,6 @@ nothing of this one carried over, its id, chat and task the same
 ends.  Return `now' or `soon'."
   (when (romacs-agent--per-turn-p session)
     (user-error "%s starts each turn on its own: send its next message to go on" (romacs-agent-title session)))
-  ;; Its records folded first: whether its conversation must stay is theirs.
-  (when (romacs-agent--folding-p session)
-    (user-error "Session %s is still loading: clear it in a moment" (romacs-agent-title session)))
   (romacs-agent-renew--check-obstacle session)
   (cond ((or (romacs-agent--held-p session) (romacs-agent-startup-pending session)
              (eq (romacs-agent-state session) 'starting))

@@ -401,16 +401,9 @@ delegated tasks with ALL."
          (romacs-agent-tools--listed-p summary caller t)))
      (romacs-agent-index-prefixed-ids prefix))))
 
-(defun romacs-agent-tools--ask-owner (id &optional then)
-  "Ask session ID's owner for it by id, loading it: nil when no session is
-ID's, `folding' while a worker VM still folds its records (with THEN,
-that fold goes first, and THEN is called once it is done, never when it
-fails: `romacs-agent--when-folded'), else t, its summary
-\(`romacs-agent-summary') saying all of it, not what its row alone holds."
-  (when-let* ((session (romacs-agent-get id)))
-    (if (not (romacs-agent--folding-p session)) t
-      (when then (romacs-agent--when-folded session then))
-      'folding)))
+(defun romacs-agent-tools--ask-owner (id &optional _then)
+  "Load session ID if known, returning t when found or nil otherwise."
+  (and (romacs-agent-get id) t))
 
 (defun romacs-agent-tools--resolve (id)
   "The id of the task named by ID, exact or a unique prefix the caller
@@ -971,19 +964,16 @@ A per-turn harness takes it as its next turn (queued behind a running
 one); another once its supervisor is attached.  VALID, when given, is
 asked first: nil drops the message.  MESSAGES say whose it is
 \(`romacs-agent--input')."
-  (if (romacs-agent--folding-p session)
-      ;; Whether it runs is known once a worker has folded it.
-      (romacs-agent--when-folded session (lambda () (romacs-agent-tools--deliver session text delivered valid messages kind)))
-    ;; A parent whose harness was stopped or ended is resumed to take it.
-    ;; A resume that fails leaves it admitted all the same: it waits in the
-    ;; queue for the parent's next run, never dropped with the resume.
-    (unless (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting))
-      (condition-case err (romacs-agent--continue session)
-        (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
-    ;; No sender keeps it: kept for the resume, should it be refused.
-    (romacs-agent--admit session (romacs-agent-item text :messages messages :delivered delivered :valid valid
-                                                    :kind (or kind 'now))
-                         nil t)))
+  ;; A parent whose harness was stopped or ended is resumed to take it.
+  ;; A resume that fails leaves it admitted all the same: it waits in the
+  ;; queue for the parent's next run, never dropped with the resume.
+  (unless (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting))
+    (condition-case err (romacs-agent--continue session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
+  ;; No sender keeps it: kept for the resume, should it be refused.
+  (romacs-agent--admit session (romacs-agent-item text :messages messages :delivered delivered :valid valid
+                                                  :kind (or kind 'now))
+                       nil t))
 
 (defvar romacs-agent-tools--scheduled (make-hash-table :test #'equal)
   "Children whose wake is scheduled.")
