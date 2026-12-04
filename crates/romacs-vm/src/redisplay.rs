@@ -277,6 +277,7 @@ impl Vm {
         let (mut start_byte, point_byte) = (self.byte_at(buffer, start_char)?, self.byte_at(buffer, point_char)?);
         let saved_pos = (preserve != Value::NIL).then(|| self.scroll_preserve_pos(window, buffer, start_byte, point_byte, body_px)).transpose()?;
         let visible = (point_byte == start_byte && vscroll == 0)
+            || self.point_on_visible_rows(window, start_byte, point_byte)?
             || (point_byte >= start_byte && self.window_just_visible(window, start_byte, point_byte, body_px, 0.0, false, true)?.is_some_and(|v| !v.clear_vscroll));
         if !visible && let Some(b) = self.window_centre(window, point_byte, None, body_px, 0.0)? { start_byte = b; }
         let step = if whole { n * (body_rows - context).max(1) } else { n };

@@ -97,7 +97,7 @@ impl<'b> ChunkStream<'b> {
 
     fn fill_back(&mut self, text: &'b romacs_store::Text, at: usize, limit: usize) -> bool {
         if self.back_range.start < at && at <= self.back_range.end { return true; }
-        let step = if self.back_step == 0 { 2048 } else { (self.back_step * 4).min(LOCAL_NEWLINE_SCAN) };
+        let step = if self.back_step == 0 { 128 } else { (self.back_step * 16).min(LOCAL_NEWLINE_SCAN) };
         self.back_step = step;
         let lo = at.saturating_sub(step).max(limit);
         self.back.clear();
