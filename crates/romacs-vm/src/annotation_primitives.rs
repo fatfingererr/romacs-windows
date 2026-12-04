@@ -542,9 +542,7 @@ impl Vm {
             if decorated { self.overlay_changed(v)?; }
         } else {
             if same_buffer {
-                if self.relocate_overlay(v, buffer, start, end)? {
-                    return Ok(v);
-                }
+                self.relocate_overlay(v, buffer, start, end)?;
             } else {
                 self.attach_overlay(v, buffer, start, end)?;
             }
@@ -563,21 +561,15 @@ impl Vm {
         Ok(v)
     }
 
-    fn relocate_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<bool> {
+    fn relocate_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
         let id = self.overlay(v)?.id.ok_or("invalid overlay anchor")?;
         let target = self.overlay_store_mut(buffer)?;
-        let gone = crate::text::apply_store_overlay(
+        crate::text::apply_store_overlay(
             target.store_mut(),
             id,
             romacs_store::OverlayEdit::Move { range: start as usize..end as usize },
         )?;
-        if !gone.is_empty() {
-            target.overlay_values.remove(&id);
-            self.overlay_buffer_changed(buffer);
-            self.detach_overlay_handle(v)?;
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(())
     }
 
     pub(crate) fn attach_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
@@ -617,13 +609,15 @@ impl Vm {
         o.inserted = count;
         Ok(())
     }
-    /// Check overlays left zero-sized by recent store deletions on BUFFER's
-    /// text (including indirect buffers sharing it) and delete those whose
-    /// effective `evaporate` property (direct or via `category`) is non-nil,
-    /// matching GNU buffer.c `adjust_overlays_for_delete_in_buffer`.
-    pub(super) fn evaporate_overlays_at(&mut self, buffer: Value, _bytes: std::ops::Range<ByteOffset>) -> Result<()> {
-        let Ok(store) = self.overlay_store_mut(buffer) else { return Ok(()) };
-        let ids = store.take_emptied();
+    /// Check overlays left zero-sized by a deletion on BUFFER's text (including
+    /// indirect buffers sharing it) and delete those whose effective `evaporate`
+    /// property (direct or via `category`) is non-nil, matching GNU buffer.c
+    /// `adjust_overlays_for_delete_in_buffer`.
+    pub(crate) fn evaporate_overlays(
+        &mut self,
+        buffer: Value,
+        ids: Vec<romacs_store::overlays::OverlayId>,
+    ) -> Result<()> {
         if ids.is_empty() { return Ok(()); }
         let (one, shared) = ([buffer.object_index()?], self.text_family(buffer.object_index()?));
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
@@ -645,11 +639,6 @@ impl Vm {
             }
         }
         Ok(())
-    }
-    /// `evaporate_overlays_at' for BYTES of a unibyte BUFFER's own text.
-    pub(crate) fn evaporate_unibyte(&mut self, buffer: Value, bytes: std::ops::Range<ByteOffset>) -> Result<()> {
-        if self.overlay_store(buffer).is_none() { return Ok(()); }
-        self.evaporate_overlays_at(buffer, bytes)
     }
     /// buffer.c Foverlay_get: intervals.c lookup_char_property on OVERLAY's
     /// plist with TEXTPROP false. PROP's own entry, else the last `category'

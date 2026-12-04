@@ -738,17 +738,17 @@ impl Vm {
         let marks = self.family_record(index);
         let Object::Buffer(text) = self.objects.entry_mut(index) else { unreachable!("terminal buffer") };
         if discard_views { text.discard_contiguous_views(); }
+        let mut emptied = Vec::new();
         let applied = edits.iter().rev().try_for_each(|edit| {
-            text.replace(ByteOffset(edit.bytes.start)..ByteOffset(edit.bytes.end), edit.text.as_bytes())
+            emptied.extend(text.replace_emptied(
+                ByteOffset(edit.bytes.start)..ByteOffset(edit.bytes.end),
+                edit.text.as_bytes(),
+            )?);
+            Ok::<(), String>(())
         });
         self.family_fetch(marks);
         applied?;
-        let (mut old, mut new) = (0, 0);
-        for edit in edits {
-            let at = new + edit.bytes.start - old;
-            (old, new) = (edit.bytes.end, at + edit.text.len());
-            self.evaporate_overlays_at(buffer, ByteOffset(at)..ByteOffset(new))?;
-        }
+        self.evaporate_overlays(buffer, emptied)?;
         Ok(())
     }
 

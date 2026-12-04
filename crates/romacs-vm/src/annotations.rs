@@ -1346,6 +1346,14 @@ impl AnnotatedBuffer {
     pub fn replace(&mut self, range: Range<ByteOffset>, bytes: &[u8]) -> Result<()> {
         self.replace_with_bias(range, bytes, false)
     }
+    /// Replace RANGE with BYTES, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_emptied(
+        &mut self,
+        range: Range<ByteOffset>,
+        bytes: &[u8],
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        self.replace_with_bias_emptied(range, bytes, false)
+    }
     /// `Text::rewrite_unanchored' with the store's markers and overlays:
     /// those at its start stay and those after it follow the new text.
     pub(crate) fn rewrite_character(&mut self, range: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
@@ -1358,6 +1366,15 @@ impl AnnotatedBuffer {
         before: bool,
     ) -> Result<()> {
         self.text.replace_with_bias(range, bytes, before)
+    }
+    /// Replace RANGE with BYTES and explicit bias, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        range: Range<ByteOffset>,
+        bytes: &[u8],
+        before: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        self.text.replace_with_bias_emptied(range, bytes, before)
     }
     /// Replace RANGE with a pre-built multibyte store PIECE.
     pub(crate) fn replace_piece_with_bias(

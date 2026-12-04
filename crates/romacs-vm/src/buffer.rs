@@ -1144,13 +1144,13 @@ impl Vm {
             }
             DeleteRegion => {
                 let deleted = self.checked_text_region(index, args[0], args[1]);
-                let at = deleted.as_ref().ok().map(|r| r.start);
-                let edited = match deleted { Ok(r) => self.text_at_mut(index)?.replace(r, b""), Err(error) => Err(error) };
+                let edited = match deleted {
+                    Ok(r) => self.text_at_mut(index)?.replace_emptied(r, b""),
+                    Err(error) => Err(error),
+                };
                 self.family_fetch(marks);
-                edited?;
-                if let Some(at) = at {
-                    self.evaporate_overlays_at(self.buffer_cell(), at..at)?;
-                }
+                let emptied = edited?;
+                self.evaporate_overlays(self.buffer_cell(), emptied)?;
                 Ok(Value::NIL)
             }
             Substring => {
@@ -1560,9 +1560,8 @@ impl Vm {
             }
             DeleteRegion => {
                 let deleted = self.checked_text_region(index, args[0], args[1])?;
-                let at = deleted.start;
-                self.text_at_mut(index)?.replace(deleted, b"")?;
-                self.evaporate_unibyte(self.buffer_cell(), at..at)?;
+                let emptied = self.text_at_mut(index)?.replace_emptied(deleted, b"")?;
+                self.evaporate_overlays(self.buffer_cell(), emptied)?;
                 Ok(Value::NIL)
             }
             Substring => {
@@ -2777,4 +2776,3 @@ impl Vm {
         Ok(())
     }
 }
-

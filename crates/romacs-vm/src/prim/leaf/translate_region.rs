@@ -128,23 +128,17 @@ impl Leaf<'_> {
                     }
                 },
             };
-            self.apply_translation_edit(index, base + at, len, &replacement, scalar)?;
+            self.apply_translation_edit(buffer, index, base + at, len, &replacement, scalar)?;
             chars.splice(at..at + len, replacement.iter().copied());
             changed += if len == 1 && replacement.len() == 1 { 1 } else { replacement.len() };
             at += replacement.len();
         }
-        // The overlays a replacement emptied lie in the translated text.
-        let span = {
-            let text = self.vm.text_at(index).map_err(Fault::Error)?;
-            text.byte_of_char(CharOffset((lo - 1) as usize)).map_err(Fault::Error)?
-                ..text.byte_of_char(CharOffset((lo - 1) as usize + chars.len())).map_err(Fault::Error)?
-        };
-        self.vm.evaporate_overlays_at(buffer, span).map_err(Fault::Error)?;
         Ok(Value::integer(changed as i64).unwrap())
     }
 
     fn apply_translation_edit(
         &mut self,
+        buffer: Value,
         index: usize,
         start: usize,
         len: usize,
@@ -178,10 +172,11 @@ impl Leaf<'_> {
         let marks = self.vm.family_record(index);
         let edited = self.vm.text_at_mut(index).and_then(|mut t| {
             t.replace_with_bias(to..to, &bytes, true)?;
-            t.replace_with_bias(from..to, &[], false)
+            t.replace_with_bias_emptied(from..to, &[], false)
         });
         self.vm.family_fetch(marks);
-        edited.map_err(Fault::Error)?;
+        let emptied = edited.map_err(Fault::Error)?;
+        self.vm.evaporate_overlays(buffer, emptied).map_err(Fault::Error)?;
         let new_end = start + replacement.len();
         let new_pt = if pt >= old_end { pt + replacement.len() - len } else if pt > start { new_end } else { pt };
         let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;

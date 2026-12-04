@@ -1,7 +1,8 @@
 //! Overlays' geometry: GNU's front and rear advance, evaporation and
-//! creation order, in an interval tree per owner (`itree`). Plists stay
-//! with the VM in step 1; the VM lowers `evaporate` (through `category`
-//! too) and `invisible` into typed fields here.
+//! creation order, in an interval tree per owner (`itree`) paired with an
+//! end-ordered anchor tree. Store-level clients may set the typed fields
+//! (`evaporate`, `invisible`, `face`, `display`); the VM keeps Lisp plists
+//! and resolves `evaporate` dynamically on deletions from `Delta::emptied`.
 //!
 //! An owner is the buffer an overlay belongs to: indirect buffers share a
 //! text, and each sees only its own overlays. Each owner's overlays are a
@@ -40,7 +41,7 @@ pub struct Overlay {
 }
 
 /// One owner's overlays: start-ordered interval tree plus end-ordered anchors
-/// so `next_change` and `previous_change` are both worst-case O(log o).
+/// so `next_change` and `previous_change` are expected O(log o) (treap height).
 #[derive(Clone, Default)]
 struct OwnerOverlays {
     by_begin: Itree,
@@ -413,7 +414,7 @@ impl Overlays {
         }
     }
 
-    /// The first start or end of OWNER's overlays after POS, else LIMIT: O(log o).
+    /// The first start or end of OWNER's overlays after POS, else LIMIT: expected O(log o).
     #[must_use]
     pub fn next_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
         let mut best = limit;
@@ -428,7 +429,7 @@ impl Overlays {
         best
     }
 
-    /// The last start or end of OWNER's overlays before POS, else LIMIT: O(log o).
+    /// The last start or end of OWNER's overlays before POS, else LIMIT: expected O(log o).
     #[must_use]
     pub fn previous_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
         let mut best = limit;

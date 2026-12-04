@@ -801,8 +801,12 @@ impl Vm {
             // ByteBuffer::replace moves the saved positions as
             // adjust_markers_for_replace does.
             let (a, z) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
-            self.text_at_mut(index).map_err(Fault::Error)?.replace(a..z, &bytes).map_err(Fault::Error)?;
-            self.evaporate_unibyte(buffer, a..ByteOffset(a.0 + bytes.len())).map_err(Fault::Error)?;
+            let emptied = self
+                .text_at_mut(index)
+                .map_err(Fault::Error)?
+                .replace_emptied(a..z, &bytes)
+                .map_err(Fault::Error)?;
+            self.evaporate_overlays(buffer, emptied).map_err(Fault::Error)?;
             self.display_state.version += 1;
         } else {
             self.replace_text(buffer, from, to, text, inserted)?;

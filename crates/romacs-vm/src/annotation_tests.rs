@@ -672,6 +672,27 @@ fn evaporate_respects_dynamic_category_changes() {
     );
 }
 
+#[test]
+fn width_changing_upcase_does_not_queue_stale_evaporation() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let got = vm
+        .eval_source_raw(
+            r#"(with-temp-buffer
+                 (insert "AⱥZ tail")
+                 (let ((o (make-overlay 2 2 nil nil t)))
+                   (upcase-region 2 3)
+                   (goto-char 2)
+                   (insert "X")
+                   (overlay-put o 'evaporate t)
+                   (let ((before (list (overlay-start o) (overlay-end o))))
+                     (delete-region 7 8)
+                     (list before (overlay-start o) (overlay-end o)))))"#,
+        )
+        .unwrap();
+    assert_eq!(vm.display(got).unwrap(), "((2 3) 2 3)");
+}
+
 /// `text-property-any`, `text-property-not-all` and
 /// `next-single-property-change` cost the runs of the properties that
 /// decide the one asked about, not the characters nor every other

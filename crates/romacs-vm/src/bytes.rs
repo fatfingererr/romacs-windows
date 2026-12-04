@@ -102,13 +102,22 @@ impl Mirror {
         Ok(byte(r.start)?..byte(r.end)?)
     }
     /// As the bytes' `replace_with_bias': a replacement inserts before the
-    /// markers at its end and then deletes (adjust_markers_for_replace).
-    fn replace(&mut self, r: &Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+    /// markers at its end and then deletes (adjust_markers_for_replace),
+    /// returning overlays left zero-sized by the deletion.
+    fn replace(
+        &mut self,
+        r: &Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         let range = self.range(r)?;
         let text = crate::text::octets_to_multibyte(inserted);
-        if range.is_empty() { return self.text.replace_with_bias(range, &text, before_markers); }
+        if range.is_empty() {
+            self.text.replace_with_bias(range, &text, before_markers)?;
+            return Ok(Vec::new());
+        }
         self.text.replace_with_bias(range.end..range.end, &text, true)?;
-        self.text.replace_with_bias(range, b"", false)
+        self.text.replace_with_bias_emptied(range, b"", false)
     }
 }
 /// A unibyte buffer's or insertion's text properties, by byte.
@@ -408,32 +417,59 @@ impl ByteBuffer {
     pub fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
         self.replace_with_bias(r, inserted, false)
     }
+    /// Replace R with INSERTED, returning mirror overlays left zero-sized by a deletion.
+    pub(crate) fn replace_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        self.replace_with_bias_emptied(r, inserted, false)
+    }
     /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
     /// every marker at it after the new bytes, as insert-before-markers does.
     pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+        let _ = self.replace_with_bias_emptied(r, inserted, before_markers)?;
+        Ok(())
+    }
+    /// Replace R with INSERTED and explicit bias, returning mirror overlays left zero-sized.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         if r.start > r.end || r.end.0 > self.len_bytes() {
             return Err("index out of range".into());
         }
         if r.is_empty() && inserted.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        self.replace_piece(r, Piece::octets(inserted), before_markers)
+        self.replace_piece_emptied(r, Piece::octets(inserted), before_markers)
     }
     /// Replace R with PIECE (unibyte); with BEFORE_MARKERS an insertion leaves
     /// every marker at it after the new bytes.
     pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
+        let _ = self.replace_piece_emptied(r, piece, before_markers)?;
+        Ok(())
+    }
+    fn replace_piece_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         let inserted_len = piece.len();
         if r.start > r.end || r.end.0 > self.len_bytes() {
             return Err("index out of range".into());
         }
         if r.is_empty() && inserted_len == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let changed_bytes = (r.end.0 - r.start.0).checked_add(inserted_len).ok_or("buffer too large")?;
         if r.is_empty() {
             self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         } else {
-            let _ = crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece)?;
+            crate::text::apply_store_rewrite(&mut self.store, r.start.0..r.end.0, piece)?;
         }
         let shift = |p: ByteOffset| ByteOffset(if p < r.start { p.0 } else if p <= r.end { r.start.0 + inserted_len } else { p.0 - (r.end.0 - r.start.0) + inserted_len });
         self.properties = shift_properties_for_replace(std::mem::take(&mut self.properties), r.clone(), inserted_len);
@@ -443,12 +479,15 @@ impl ByteBuffer {
         let store = &self.store;
         self.search.replace(r.start.0..r.end.0, || store.text().bytes(r.start.0..r.start.0 + inserted_len));
         self.edited(r.start.0..r.end.0, inserted_len);
+        let mut emptied = Vec::new();
         if self.mirror.is_some() {
             let bytes = self.store.text().bytes(r.start.0..r.start.0 + inserted_len).into_owned();
-            if let Some(mirror) = &mut self.mirror { mirror.replace(&r, &bytes, before_markers)?; }
+            if let Some(mirror) = &mut self.mirror {
+                emptied = mirror.replace(&r, &bytes, before_markers)?;
+            }
         }
         self.state.record_text_change(changed_bytes);
-        Ok(())
+        Ok(emptied)
     }
     /// The one report of every edit of the bytes, made by each editor
     /// (`replace_with_bias`, `set_byte`, `fill`) as soon as the bytes

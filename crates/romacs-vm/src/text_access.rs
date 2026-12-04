@@ -361,6 +361,17 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => b.replace(r, inserted),
         }
     }
+    /// Replace byte range R with INSERTED, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        match self {
+            Self::Multibyte(b) => b.replace_emptied(r, inserted),
+            Self::Unibyte(b) => b.replace_emptied(r, inserted),
+        }
+    }
     /// Replace byte range R with a pre-built store PIECE.
     pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: romacs_store::Piece) -> Result<()> {
         match self {
@@ -379,6 +390,18 @@ impl<'a> TextMut<'a> {
         match self {
             Self::Multibyte(b) => b.replace_with_bias(r, inserted, before_markers),
             Self::Unibyte(b) => b.replace_with_bias(r, inserted, before_markers),
+        }
+    }
+    /// Replace R with INSERTED and explicit bias, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+        match self {
+            Self::Multibyte(b) => b.replace_with_bias_emptied(r, inserted, before_markers),
+            Self::Unibyte(b) => b.replace_with_bias_emptied(r, inserted, before_markers),
         }
     }
     /// Overwrite byte range R in place with REPLACEMENT of the same byte length:

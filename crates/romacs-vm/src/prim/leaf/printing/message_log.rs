@@ -187,22 +187,16 @@ impl Leaf<'_> {
             return Ok(());
         }
         let marks = self.vm.family_record(index);
-        let at = ByteOffset(r.start);
-        let deletion = !r.is_empty();
-        let region = at..ByteOffset(r.end);
-        let unibyte = !self.vm.text_at(index).map_err(Fault::Error)?.multibyte();
-        let edited = self.vm.text_at_mut(index).and_then(|mut target| target.replace_with_bias(region, text, before));
+        let region = ByteOffset(r.start)..ByteOffset(r.end);
+        let edited = self
+            .vm
+            .text_at_mut(index)
+            .and_then(|mut target| target.replace_with_bias_emptied(region, text, before));
         self.vm.family_fetch(marks);
-        edited.map_err(Fault::Error)?;
-        if deletion {
-            let buffer = self.vm.buffer_cell();
-            if unibyte {
-                self.vm.evaporate_unibyte(buffer, at..at)
-            } else {
-                self.vm.evaporate_overlays_at(buffer, at..at)
-            }
+        let emptied = edited.map_err(Fault::Error)?;
+        self.vm
+            .evaporate_overlays(self.vm.buffer_cell(), emptied)
             .map_err(Fault::Error)?;
-        }
         self.vm.display_state.version += 1;
         Ok(())
     }

@@ -112,10 +112,6 @@ pub struct TextBody {
     /// of it (`crate::markdown::Index`), which every change edits.
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
-    /// Zero-sized overlays left at recent store deletion points, pending
-    /// dynamic Lisp `evaporate` checks (direct or via `category`).
-    #[snapshot(fresh)]
-    emptied: Vec<romacs_store::overlays::OverlayId>,
 }
 
 impl TextBody {
@@ -132,7 +128,6 @@ impl TextBody {
             unshown: Default::default(),
             syntax: Default::default(),
             markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
-            emptied: Vec::new(),
         }
     }
     fn empty() -> Self {
@@ -158,19 +153,18 @@ impl TextBody {
     pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
         self.cursor.borrow_mut()
     }
-    /// Drain overlays left zero-sized by store deletions since the last drain.
-    pub(crate) fn take_emptied(&mut self) -> Vec<romacs_store::overlays::OverlayId> {
-        std::mem::take(&mut self.emptied)
-    }
-    fn apply_store_replace(&mut self, r: Range<usize>, piece: Piece, before_markers: bool) -> Result<()> {
+    fn apply_store_replace(
+        &mut self,
+        r: Range<usize>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         let emptied = apply_store_replace(&mut self.store, r, piece, before_markers)?;
-        self.emptied.extend(emptied);
         self.cursor.get_mut().reset();
-        Ok(())
+        Ok(emptied)
     }
     fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        let emptied = apply_store_rewrite(&mut self.store, r, piece)?;
-        self.emptied.extend(emptied);
+        apply_store_rewrite(&mut self.store, r, piece)?;
         self.cursor.get_mut().reset();
         Ok(())
     }
@@ -229,13 +223,15 @@ pub(crate) fn apply_store_replace(
     Ok(emptied)
 }
 
-/// GNU `adjust_markers_for_replace`: insert PIECE at `r.end` before all markers,
-/// then delete `r` so markers at `r.start` stay and markers at `r.end` follow PIECE.
+/// Coordinate-only rewrite (GNU `replace_range_2` for casing / byte-width
+/// changes): insert PIECE at `r.end` before all markers, then delete `r` so
+/// markers at `r.start` stay and markers at `r.end` follow PIECE. Never
+/// reports overlay evaporation candidates.
 pub(crate) fn apply_store_rewrite(
     store: &mut StoreBuffer<()>,
     r: Range<usize>,
     piece: Piece,
-) -> Result<Vec<romacs_store::overlays::OverlayId>> {
+) -> Result<()> {
     let len = store.text().len_bytes();
     let after = len
         .checked_sub(r.len())
@@ -262,14 +258,12 @@ pub(crate) fn apply_store_rewrite(
                 _ => "index out of range".to_owned(),
             })?;
     }
-    let mut emptied = Vec::new();
     if !r.is_empty() {
-        let delta = store
+        let _ = store
             .apply(Op::Delete { range: r, keep: false }, &mut place)
             .map_err(|_| "index out of range")?;
-        emptied = delta.emptied;
     }
-    Ok(emptied)
+    Ok(())
 }
 
 /// Overwrite R in place with a same-byte-length PIECE without moving markers or overlays.
@@ -1080,6 +1074,16 @@ impl Text {
         self.replace_with_bias(r, inserted, false)
     }
     pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
+        let _ = self.replace_with_bias_emptied(r, inserted, before_markers)?;
+        Ok(())
+    }
+    /// Replace R with INSERTED, returning overlays left zero-sized by any deletion.
+    pub(crate) fn replace_with_bias_emptied(
+        &mut self,
+        r: Range<ByteOffset>,
+        inserted: &[u8],
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         self.validate_range(&r)?;
         let piece = Piece::internal(inserted).map_err(|unheld| self.body.unheld(r.start, unheld))?;
         self.replace_piece_checked(r, piece, before_markers)
@@ -1091,11 +1095,17 @@ impl Text {
     /// Replace character-boundary range R with a pre-built store PIECE and explicit marker bias.
     pub(crate) fn replace_piece_with_bias(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
         self.validate_range(&r)?;
-        self.replace_piece_checked(r, piece, before_markers)
+        let _ = self.replace_piece_checked(r, piece, before_markers)?;
+        Ok(())
     }
-    fn replace_piece_checked(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
+    fn replace_piece_checked(
+        &mut self,
+        r: Range<ByteOffset>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         if r.is_empty() && piece.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let ins_len = piece.len();
         let shift = |p: ByteOffset| {
@@ -1108,7 +1118,7 @@ impl Text {
             })
         };
         let linecols = self.ts_linecols_before(r.start.0..r.end.0);
-        let changed = self.body.replace_body(&r, piece, before_markers)?;
+        let (changed, emptied) = self.body.replace_body(&r, piece, before_markers)?;
         self.ts_record(r.start.0..r.end.0, ins_len, linecols, r.end.0 - r.start.0 + ins_len);
         self.point = shift(self.point);
         let old = self.restriction.clone();
@@ -1118,7 +1128,7 @@ impl Text {
             shift(old.start)
         })..shift(old.end);
         self.state.record_text_change(changed);
-        Ok(())
+        Ok(emptied)
     }
     /// Rewrite the one character of R as REPLACEMENT, of another byte
     /// length, its properties stretched over the new text and point and
@@ -1203,19 +1213,24 @@ impl TextBody {
         let end = self.len_bytes();
         let end_chars = self.len_chars();
         let piece = Piece::plain(s);
-        self.apply_store_replace(end..end, piece, before_markers)?;
+        let _ = self.apply_store_replace(end..end, piece, before_markers)?;
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
         self.edit_derived(end_chars, end_chars, chars);
         Ok(())
     }
-    fn replace_body(&mut self, r: &Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<usize> {
+    fn replace_body(
+        &mut self,
+        r: &Range<ByteOffset>,
+        piece: Piece,
+        before_markers: bool,
+    ) -> Result<(usize, Vec<romacs_store::overlays::OverlayId>)> {
         self.sync_syntax_properties();
         let start = self.store.text().char_of_byte(r.start.0);
         let end = self.store.text().char_of_byte(r.end.0);
         let inserted = piece.len_chars();
         let ins_bytes = piece.len();
         self.search.replace(r.start.0..r.end.0, || piece.to_internal());
-        self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
+        let emptied = self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
         let property_work = self.properties.replace(r.clone(), ins_bytes);
         #[cfg(test)]
         {
@@ -1224,7 +1239,7 @@ impl TextBody {
         #[cfg(not(test))]
         let _ = property_work;
         self.edit_derived(start, end, inserted);
-        Ok(end - start + inserted)
+        Ok((end - start + inserted, emptied))
     }
     fn rewrite_body(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
         self.sync_syntax_properties();
