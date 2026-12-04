@@ -227,3 +227,47 @@ fn byte_buffer_character_properties_keep_implicit_and_explicit_targets() {
     );
     assert_eq!(value.display().unwrap(), "[17 17 17]");
 }
+
+/// Pins divergence `STORE-PROP-COALESCE`: two adjacent equal writes over `1..2`
+/// and `2..3` coalesce into one run and behave identically to the one-write
+/// `1..3` control (which GNU itself refuses with `text-read-only`).
+#[test]
+fn store_prop_coalesce_two_write_matches_one_write_control() {
+    let mut vm = Vm::new();
+    let run = |vm: &mut Vm, split: bool| {
+        let setup = if split {
+            serde_json::json!([
+                "progn",
+                ["add-text-properties", 1, 2, ["quote", ["face", "bold", "front-sticky", "t"]]],
+                ["add-text-properties", 2, 3, ["quote", ["face", "bold", "front-sticky", "t"]]]
+            ])
+        } else {
+            serde_json::json!([
+                "add-text-properties", 1, 3, ["quote", ["face", "bold", "front-sticky", "t"]]
+            ])
+        };
+        execute(
+            vm,
+            serde_json::json!([
+                "with-temp-buffer",
+                ["insert", {"string": "ab"}],
+                setup,
+                ["goto-char", 2],
+                ["insert-and-inherit", {"string": "X"}],
+                ["put-text-property", 2, 3, ["quote", "read-only"], "t"],
+                ["goto-char", 2],
+                ["list",
+                    ["condition-case", "err",
+                        ["progn", ["insert-and-inherit", {"string": "Y"}], ["quote", "inserted"]],
+                        ["error", ["car", "err"]]],
+                    ["buffer-substring-no-properties", ["point-min"], ["point-max"]]]
+            ]),
+        )
+        .display()
+        .unwrap()
+    };
+    let two_writes = run(&mut vm, true);
+    let one_write = run(&mut vm, false);
+    assert_eq!(one_write, "(text-read-only \"aXb\")");
+    assert_eq!(two_writes, one_write);
+}
