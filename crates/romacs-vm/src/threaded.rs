@@ -203,6 +203,7 @@ mod control_tests {
             spread_end: 0,
             call_flags: 0,
             depth_base: 0,
+            free_levels: 0,
             depth_offset: 1,
             regs: std::ptr::null_mut(),
             function: 0,
@@ -317,6 +318,7 @@ mod control_tests {
             spread_end: 0,
             call_flags: 0,
             depth_base: 0,
+            free_levels: 0,
             depth_offset: 1,
             regs: std::ptr::null_mut(),
             function: 0,
@@ -659,6 +661,28 @@ impl InlineBody {
         }
     }
 }
+/// Drop function ID's lowering from CODE, its call sites free for reuse.
+fn drop_lowering(code: &mut [Code], entries: &mut [EntryCache], inline_bodies: &mut [Option<InlineBody>], free_entries: &mut Vec<usize>, id: usize) {
+    if let Some(code) = code.get_mut(id) {
+        for inst in std::mem::replace(code, Code::none()).iter() {
+            inline_bodies[inst.site] = None;
+            entries[inst.site].world_version = 0;
+            entries[inst.site].target = Value::UNBOUND;
+            entries[inst.site].lowered = false;
+            free_entries.push(inst.site);
+        }
+    }
+}
+/// The request entries a continuation of E released (`prims/eval.rs`),
+/// freed now: E ran them, and its lowering of each goes first, before an id
+/// is free for the next request to reuse.
+#[cold]
+fn release_requests(e: &mut Engine<'_>) {
+    while let Some(id) = e.vm.request_code.released.pop() {
+        drop_lowering(&mut e.code, &mut e.entries, &mut e.inline_bodies, &mut e.free_entries, id);
+        e.vm.release_request_entry(id);
+    }
+}
 /// Private lowering is appended once and GC-forwarded in place. Retain it across externally
 /// submitted forms instead of relowering the complete retained world per eval.
 /// The call sites a forgotten program keeps room for (`forget_code`).
@@ -777,15 +801,7 @@ impl Program {
         }
     }
     pub(super) fn release_entry(&mut self, id: usize) {
-        if let Some(code) = self.code.get_mut(id) {
-            for inst in std::mem::replace(code, Code::none()).iter() {
-                self.inline_bodies[inst.site] = None;
-                self.entries[inst.site].world_version = 0;
-                self.entries[inst.site].target = Value::UNBOUND;
-                self.entries[inst.site].lowered = false;
-                self.free_entries.push(inst.site);
-            }
-        }
+        drop_lowering(&mut self.code, &mut self.entries, &mut self.inline_bodies, &mut self.free_entries, id);
     }
     /// Drop the code of every function MARKS leaves out, its sites free for
     /// reuse: the work follows what died, not what lives. Past half free
@@ -1089,13 +1105,20 @@ impl Frame {
     pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
         call_window(self.pc, self.regs)
     }
+    /// Whether the backtrace lists this derived frame: every call but an
+    /// `eval' request's (`call_window`), whose closure Lisp must not hold
+    /// past its entry's release.
+    pub(crate) fn listed(&self) -> bool {
+        self.call().is_some()
+    }
 }
 /// The call made by the instruction before AFTER, read from REGS, the
 /// registers of the activation that ran it: the function called (the symbol
 /// of a named call) and its arguments where the caller pushed them. A
 /// continuation's callee (AFTER `&K_CODE[1]`) names its function at `K_F` and
 /// its arguments after the saved registers. None for an instruction that
-/// makes no call. Safe to call only with addresses a frame or a running site
+/// makes no call, and for an `eval' request's call, which GNU's eval_sub
+/// lists no frame for (`Frame::listed`). Safe to call only with addresses a frame or a running site
 /// keeps (`Frame`, `MutatorRest::site_leaf`): the slice lives as long as the
 /// frame does.
 fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
@@ -1109,6 +1132,7 @@ fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
     unsafe {
         let (function, start, argc) = if after == &K_CODE[1] as *const Inst as usize {
             let count = |at: usize| (*r.add(at)).integer_value().and_then(|n| usize::try_from(n).ok());
+            if free_level_packed(count(K_THEN)?) { return None; }
             let (saved, argc) = (count(K_SAVED_N)?, count(K_ARGS_N)?);
             (*r.add(K_F), K_SAVED + saved, argc)
         } else {
@@ -1287,7 +1311,7 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
         let saved_depth = e.vm.mutator.eval_depth;
         // A refused activation has already incremented GNU's depth, even though
         // no register frame was installed for it.
-        e.vm.mutator.eval_depth = failed_depth.unwrap_or(e.depth_base + e.frame_count());
+        e.vm.mutator.eval_depth = failed_depth.unwrap_or(e.depth());
         let token = e.vm.max_ensure_room(room);
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
@@ -1589,8 +1613,12 @@ pub(super) struct Engine<'a> {
     // Until entry, a spreader's calls have no physical callee to unwind them.
     apply_mark: Option<usize>,
     depth_base: usize,
-    /// `depth_base - frames_base + 1` modulo `usize`: adding `frames.len()`
-    /// gives the next call's attempted eval depth in one instruction.
+    /// Frames of this engine GNU counts no eval level for: one per live
+    /// `eval' request (`discount_level`).
+    free_levels: usize,
+    /// `depth_base - free_levels - frames_base + 1` modulo `usize`: adding
+    /// `frames.len()` gives the next call's attempted eval depth in one
+    /// instruction.
     depth_offset: usize,
     regs: *mut Value,
     function: usize,
@@ -1672,8 +1700,12 @@ impl Engine<'_> {
     }
     /// Set GNU's eval depth to this engine's, giving the old one back.
     fn swap_eval_depth(&mut self) -> usize {
-        let depth = self.depth_base + self.frame_count();
+        let depth = self.depth();
         std::mem::replace(&mut self.vm.mutator.eval_depth, depth)
+    }
+    /// GNU's eval depth here: the levels below this engine and its frames'.
+    fn depth(&self) -> usize {
+        self.depth_base + self.frame_count() - self.free_levels
     }
     /// How many frames this engine owns (`frames_base`).
     #[inline(always)]
@@ -1976,6 +2008,7 @@ pub(crate) struct ParkedEngine {
     native_mark: Option<usize>,
     apply_mark: Option<usize>,
     depth_base: usize,
+    free_levels: usize,
     dynamic: usize,
     controls_base: usize,
     budget: i64,
@@ -2033,6 +2066,7 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
                 spread_end: 0,
                 call_flags: 0,
                 depth_base,
+                free_levels: 0,
                 depth_offset: depth_base.wrapping_sub(marks.frames_base).wrapping_add(1),
                 vm,
                 code: program.code,
@@ -2102,7 +2136,9 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
                 spread_end: 0,
                 call_flags: 0,
                 depth_base: parked.depth_base,
-                depth_offset: parked.depth_base.wrapping_sub(parked.marks.frames_base).wrapping_add(1),
+                free_levels: parked.free_levels,
+                depth_offset: parked.depth_base.wrapping_sub(parked.free_levels)
+                    .wrapping_sub(parked.marks.frames_base).wrapping_add(1),
                 vm,
                 code: Vec::new(),
                 frames_base: parked.marks.frames_base,
@@ -2178,6 +2214,7 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
             native_mark: engine.native_mark,
             apply_mark: engine.apply_mark,
             depth_base: engine.depth_base,
+            free_levels: engine.free_levels,
             dynamic: engine.dynamic,
             controls_base: engine.controls_base,
             budget: engine.budget,
@@ -2205,6 +2242,7 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
     // A fatal image failure ends the engine with frames left; they point
     // into the file it gives back.
     debug_assert!(engine.fatal_image_failure || engine.frame_count() == 0, "an engine ends with its frames popped");
+    debug_assert!(engine.fatal_image_failure || engine.free_levels == 0, "an engine ends with its eval levels counted again");
     engine.vm.drop_frames(marks.frames_base);
     put_back_program(&mut engine, marks.spare && marks.once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
@@ -3565,8 +3603,9 @@ unsafe fn enter_closure(
 /// Update engine state after a fast frame push and spend one budget tick.
 #[inline(always)]
 fn finish_fast_frame(en: &mut Engine<'_>, new: *mut Value, function: usize) {
-    debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| frame.derived().is_none() || frame.call().is_some()),
-        "a derived frame's call instruction decodes (`Frame::call`)");
+    debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| frame.derived().is_none() || frame.call().is_some()
+        || frame.pc == &K_CODE[1] as *const Inst as usize),
+        "a derived frame's call instruction decodes (`Frame::call`), or is an `eval' request's");
     en.controls_base = en.controls.len();
     en.regs = new;
     en.function = function;
@@ -4274,6 +4313,30 @@ const fn k_inst(handler: Handler) -> Inst {
     }
 }
 static K_CODE: [Inst; 6] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume), k_inst(t2_resume), k_inst(t2_resume)];
+/// GNU counts one level for `eval' and one for its form's `eval_sub',
+/// whose function call adds none; here `eval''s continuation activation and
+/// its request closure each hold a frame, and the callee a third. So while a
+/// `Protect::free_level` activation is live its engine counts one level
+/// fewer: COUNTS false as it is pushed, true as its last continuation is done.
+fn count_level(e: &mut Engine<'_>, counts: bool) {
+    if counts {
+        e.free_levels -= 1;
+        e.depth_offset = e.depth_offset.wrapping_add(1);
+    } else {
+        e.free_levels += 1;
+        e.depth_offset = e.depth_offset.wrapping_sub(1);
+    }
+}
+/// Whether a continuation activation's `K_THEN` register PACKED names a
+/// protect counting no level (`Protect::free_level`).
+fn levelless(packed: Value) -> bool {
+    free_level_packed(k_count(packed))
+}
+/// Whether `K_THEN`'s PACKED names a protect (`K_PROTECT_SHIFT`) with its
+/// `K_FREE_LEVEL` bit: a plain continuation's index uses the low bits.
+const fn free_level_packed(packed: usize) -> bool {
+    packed >> K_PROTECT_SHIFT != 0 && packed & K_FREE_LEVEL != 0
+}
 /// Where a protected call's caught signal lands (`Step::Protected`).
 const K_CAUGHT: usize = 3;
 /// Where a throw to a protected call's tag lands.
@@ -4284,6 +4347,9 @@ const K_UNWOUND: usize = 5;
 /// `K_THEN` holds a call's continuation index, or a protected call's
 /// `Protect` index plus one above this bit (`Continuations::protect`).
 const K_PROTECT_SHIFT: u32 = 32;
+/// In `K_THEN` below the shift, a `Protect::free_level` protect's bit: its
+/// level (`count_level`) and its callee's frame (`call_window`) uncounted.
+const K_FREE_LEVEL: usize = 1;
 /// Where a continuation activation's call came back: which of its
 /// `Protect`'s continuations runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4591,6 +4657,7 @@ unsafe fn take_step(
     target: Value,
     step: std::result::Result<prim::Step, Option<(Value, Value)>>,
 ) -> Continue<'static> {
+    if !e.vm.request_code.released.is_empty() { release_requests(e); }
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         // BOUND: what the step's body bound for the activation its call
@@ -4629,6 +4696,9 @@ unsafe fn take_step(
             }
             Ok(prim::Step::Done(value)) => {
                 leave_native(e);
+                if std::ptr::eq(pc, &K_CODE[1]) && levelless(*r.add(K_THEN)) {
+                    count_level(e, true);
+                }
                 if std::ptr::eq(pc, &K_CODE[1]) && e.controls.len() > e.controls_base
                     && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::HandlerBind { .. })) {
                     let control = e.controls.pop().unwrap();
@@ -4672,6 +4742,8 @@ unsafe fn take_step(
             }
         };
         let resuming = std::ptr::eq(pc, &K_CODE[1]);
+        debug_assert!(!(resuming && protected.is_some_and(|protect| protect.free_level)),
+            "a free-level protect opens its own activation (`count_level`)");
         let k = if resuming {
             r
         } else {
@@ -4717,9 +4789,13 @@ unsafe fn take_step(
             e.regs = k;
             e.function = K_FUNCTION;
             e.dynamic = e.vm.mutator.dynamic.len() - bound;
+            if protected.is_some_and(|protect| protect.free_level) {
+                count_level(e, false);
+            }
         }
         let index = match protected {
-            Some(protect) => (e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT,
+            Some(protect) => ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
+                | (usize::from(protect.free_level) * K_FREE_LEVEL),
             None => e.vm.mutator_rest.continuations.index(then),
         };
         let count = |n: usize| Value::integer(n as i64).expect("register count");
@@ -5711,7 +5787,7 @@ fn force_lazy(e: &mut Engine<'_>, function: usize) -> bool {
         e.vm.mutator.propagated_escape = None;
         e.vm.mutator.propagated_eval_depth = None;
         let saved_depth = e.vm.mutator.eval_depth;
-        e.vm.mutator.eval_depth = e.depth_base + e.frame_count();
+        e.vm.mutator.eval_depth = e.depth();
         let result = lend::deferred(e, function);
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
@@ -7211,16 +7287,17 @@ mod register_tests {
         }
     }
 
-    /// The control: nesting that does take native stack, `eval` inside `eval`,
-    /// with a polling loop at the bottom, shows deeper polls the deeper it goes.
+    /// The control: nesting that does take native stack, a macro expansion
+    /// inside a macro expansion (`eval` runs in its caller's engine), with a
+    /// polling loop at the bottom, shows deeper polls the deeper it goes.
     #[test]
     fn poll_depth_sees_native_nesting() {
         let run = |n: i64| {
             let (value, depth) = poll_depth(format!(
-                "(progn (defun pd-nest (n)
-                          (if (> n 0) (eval (list 'pd-nest (1- n)))
+                "(progn (defmacro pd-nest (n)
+                          (if (> n 0) (macroexpand (list 'pd-nest (1- n)))
                             (let ((i 0)) (while (< i 200000) (setq i (1+ i))) i)))
-                        (pd-nest {n}))"
+                        (macroexpand '(pd-nest {n})))"
             ));
             assert_eq!(value, 200_000);
             depth

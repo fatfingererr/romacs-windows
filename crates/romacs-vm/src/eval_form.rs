@@ -31,8 +31,34 @@ struct EvalEnvironment {
 }
 
 
+/// What `eval' of a datum comes to before any of it runs: its value, or
+/// the request entry compiled for it with the capture cells it closes over.
+pub(crate) enum Evaluation {
+    Value(Value),
+    Request(usize, Vec<Value>),
+}
+
 impl Vm {
+    /// `eval' in place, for Rust callers; Lisp's runs its request as a call
+    /// of its own engine (prims/eval.rs).
     pub(super) fn eval_primitive(&mut self, args: &[Value]) -> Result<Value> {
+        let (function, captures) = match self.eval_prepare(args)? {
+            Evaluation::Value(value) => return Ok(value),
+            Evaluation::Request(function, captures) => (function, captures),
+        };
+        self.mutator.propagate_next = true;
+        // REENTRY(execute_args, clean): the captures are the call's arguments, cells made before it; only its result is used after
+        let result = threaded::execute_args(self, function, &captures);
+        self.mutator.propagate_next = false;
+        self.release_request_entry(function);
+        result
+    }
+
+    /// `eval' of ARGS up to running it: atoms, quoted data and symbols
+    /// answered, any other form compiled as request code, whose entry the
+    /// caller releases after its call (the closures it made are retired
+    /// once unreachable).
+    pub(crate) fn eval_prepare(&mut self, args: &[Value]) -> Result<Evaluation> {
         if args.is_empty() || args.len() > 2 {
             return Err("wrong primitive arity".into());
         }
@@ -40,13 +66,13 @@ impl Vm {
         let lexical = args.get(1).copied().unwrap_or(Value::NIL);
         let symbol = datum == Value::NIL || datum == Value::TRUE || datum.tag() == 7;
         if !symbol && datum.tag() != 3 {
-            return Ok(datum);
+            return Ok(Evaluation::Value(datum));
         }
         if !symbol && let Ok((head, tail)) = self.cons_pair(datum) {
             if head == self.intern("quote")
                 && let Ok((quoted, Value::NIL)) = self.cons_pair(tail)
             {
-                return Ok(quoted);
+                return Ok(Evaluation::Value(quoted));
             }
             // eval_sub checks the argument list, then a non-symbol head,
             // before looking at the rest of the form (which may be circular).
@@ -66,14 +92,14 @@ impl Vm {
             }
         }
         match self.eval_environment(lexical, symbol.then_some(datum))? {
-            ControlFlow::Break(value) => Ok(value),
+            ControlFlow::Break(value) => Ok(Evaluation::Value(value)),
             ControlFlow::Continue(_) if symbol => {
-                if matches!(datum, Value::NIL | Value::TRUE) { return Ok(datum); }
+                if matches!(datum, Value::NIL | Value::TRUE) { return Ok(Evaluation::Value(datum)); }
                 let slot = datum.index(7)?.checked_sub(1).ok_or("symbol required")?;
                 let value = self.variable_value(slot)?;
-                if value != Value::UNBOUND { return Ok(value); }
+                if value != Value::UNBOUND { return Ok(Evaluation::Value(value)); }
                 // The compiler can make an interned keyword a constant without binding its cell.
-                if self.interned_keyword_slot(slot) { return Ok(datum); }
+                if self.interned_keyword_slot(slot) { return Ok(Evaluation::Value(datum)); }
                 let condition = self.intern("void-variable");
                 let data = self.list_value(&[datum]);
                 self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
@@ -81,7 +107,7 @@ impl Vm {
             }
             ControlFlow::Continue(environment) => {
                 let form = self.eval_datum_form(datum)?;
-                self.execute_eval(&form, lexical == Value::NIL, environment)
+                self.compile_eval(&form, lexical == Value::NIL, environment)
             }
         }
     }
@@ -139,11 +165,14 @@ impl Vm {
         format!("{name} in eval lexical environment")
     }
 
-    fn execute_eval(&mut self, form: &Form, dynamic: bool, environment: EvalEnvironment) -> Result<Value> {
+    /// FORM compiled as request code: its entry and the capture cells of
+    /// the environment's pairs, in the order the entry closes over them.
+    fn compile_eval(&mut self, form: &Form, dynamic: bool, environment: EvalEnvironment) -> Result<Evaluation> {
         let (outer, cells) = self.eval_capture_cells(environment.pairs);
-        // Request code: the entry is released on return and the closures the
-        // form made are retired once unreachable, as for any request. Code
-        // compiled per call and never retired grew every collection's walk.
+        // Request code: the entry is released after its call and the
+        // closures the form made are retired once unreachable, as for any
+        // request. Code compiled per call and never retired grew every
+        // collection's walk.
         let saved = std::mem::replace(&mut self.mutator.dynamic_scope, dynamic);
         // GNU's `eval' interprets, expanding each macro call at its reach:
         // an expansion that escapes defers there, and a definition's body
@@ -155,13 +184,13 @@ impl Vm {
         self.mutator.evaluating = saved_evaluating;
         self.mutator.dynamic_scope = saved;
         let (function, names) = compiled?;
-        let captures: Vec<_> = names.iter().map(|name| cells[name]).collect();
-        self.mutator.propagate_next = true;
-        // REENTRY(execute_args, clean): the captures are the call's arguments, cells made before it; only its result is used after
-        let result = threaded::execute_args(self, function, &captures);
-        self.mutator.propagate_next = false;
-        self.release_request_entry(function);
-        result
+        Ok(Evaluation::Request(function, names.iter().map(|name| cells[name]).collect()))
+    }
+
+    /// The closure that runs request ENTRY over CAPTURES, as the `closure`
+    /// instruction makes one: what Lisp's `eval' calls.
+    pub(crate) fn request_closure(&mut self, entry: usize, captures: Vec<Value>) -> Value {
+        self.alloc_closure(Closure { function: entry, captures, metadata: vec![], document: Value::NIL })
     }
 
     fn eval_capture_cells(&mut self, pairs: NameMap<Name, (Value, Value)>)
@@ -203,6 +232,45 @@ mod tests {
         assert!(live(&vm) <= before, "evaluated code retained: {} live functions, {before} before", live(&vm));
         assert_eq!(vm.eval_source_raw("(funcall keeper)").unwrap().as_integer().unwrap(), 42);
         assert_eq!(vm.eval_source_raw("(eval-probe 40)").unwrap().as_integer().unwrap(), 42);
+    }
+
+    /// Lisp's `eval' releases its request entry on every exit: an error or
+    /// a throw out of evaluated code retains none of it.
+    #[test]
+    fn an_escaping_eval_releases_its_code() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(defun eval-escape (n) (catch 'out (condition-case nil (eval (list 'if (list '= 0 (list '% n 2)) '(error \"even\") '(throw 'out 'odd))) (error 'even))))").unwrap();
+        vm.clear_source_cache();
+        vm.collect(&mut []);
+        let live = |vm: &Vm| vm.request_code.live.iter().filter(|&&live| live).count();
+        let before = live(&vm);
+        let shown = |vm: &mut Vm, source: &str| vm.eval_source_raw(source).and_then(|v| vm.display(v)).unwrap();
+        assert_eq!(shown(&mut vm, "(list (eval-escape 2) (eval-escape 3))"), "(even odd)");
+        vm.eval_source_raw("(dotimes (i 2000) (eval-escape i))").unwrap();
+        vm.clear_source_cache();
+        vm.collect(&mut []);
+        assert!(live(&vm) <= before, "escaped evaluations retained code: {} live functions, {before} before", live(&vm));
+    }
+
+    /// GNU's eval_sub lists no frame of its own: the backtrace under
+    /// `eval' names `eval' and then the form's calls, never the request
+    /// closure, which Lisp must not hold past its entry's release.
+    #[test]
+    fn an_evaluated_form_s_backtrace_names_no_request() {
+        let mut vm = Vm::new();
+        let src = "(progn (setq seen nil) (eval '(let ((i 0)) (while (< i 4) (backtrace-frame--internal (lambda (_e fun _a _f) (setq seen (cons fun seen))) i nil) (setq i (1+ i)))) t) (nreverse seen))";
+        let shown = vm.eval_source_raw(src).and_then(|v| vm.display(v)).unwrap();
+        assert_eq!(shown, "(backtrace-frame--internal eval)");
+    }
+
+    /// An alist environment's pairs are the evaluated form's lexical
+    /// bindings, its call's capture cells.
+    #[test]
+    fn an_alist_environment_binds_and_shares_its_cells() {
+        let mut vm = Vm::new();
+        let mut shown = |source: &str| vm.eval_source_raw(source).and_then(|v| vm.display(v)).unwrap();
+        assert_eq!(shown("(eval '(+ x 1) '((x . 1)))"), "2");
+        assert_eq!(shown("(eval '(progn (setq x (* x 10)) x) '((x . 4)))"), "40");
     }
 
     // The escape an `eval` engine hands to its caller holds heap Values. It is
@@ -268,3 +336,4 @@ mod tests {
         assert_eq!(vm.display(data).unwrap(), "(\"payload bytes\" (1 \"payload bytes\"))");
     }
 }
+

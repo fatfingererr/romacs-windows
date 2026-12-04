@@ -653,6 +653,12 @@ fn a_due_quit_ends_an_entry_before_its_first_instruction() {
     assert!(eval(&mut vm, "(setq quit-async-side 1)").starts_with("ERROR"), "quit before the setq");
     assert_eq!(eval(&mut vm, "(boundp 'quit-async-side)"), "nil");
     assert_eq!(eval(&mut vm, "(list (condition-case nil (progn (setq quit-flag t) (eval '(setq quit-async-side 3) t)) (quit 'quit)) (boundp 'quit-async-side))"), "(quit nil)");
+    // Each quit ended its `eval' before its request ran, its levels as they were.
+    eval(&mut vm, "(defun quit-async-deeper (n) (setq quit-async-n n) (quit-async-deeper (1+ n)))");
+    let levels = "(let ((max-lisp-eval-depth 100)) (condition-case nil (quit-async-deeper 0) (excessive-lisp-nesting quit-async-n)))";
+    let before = eval(&mut vm, levels);
+    eval(&mut vm, "(dotimes (_ 200) (condition-case nil (progn (setq quit-flag t) (eval '(ignore) t)) (quit nil)))");
+    assert_eq!(eval(&mut vm, levels), before);
 }
 
 /// A keyboard read leaves the evaluator busy while it redisplays (its Lisp

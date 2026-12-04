@@ -128,12 +128,45 @@ fn an_error_after_a_resume_ends_the_turn_with_it() {
     assert!(matches!(vm.run_turn(id, "(sleep-for 0.01)").unwrap(), Step::Waiting(_)), "its id is free again");
 }
 
+/// A wait under a nested engine (here a macro's expansion) blocks in place.
 #[test]
 fn a_wait_in_a_nested_engine_is_made_in_place() {
     let mut vm = bootstrap(false, false, 0);
-    let step = vm.run_turn(TurnId(4), "(setq t-n (progn (eval '(sleep-for 0.01)) 'waited))").unwrap();
+    text(&mut vm, "(defmacro t-slow-macro () (sleep-for 0.01) ''expanded)");
+    let step = vm.run_turn(TurnId(4), "(setq t-n (list (macroexpand '(t-slow-macro)) 'waited))").unwrap();
     assert_eq!(step, Step::Done);
-    assert_eq!(text(&mut vm, "t-n"), "waited");
+    assert_eq!(text(&mut vm, "t-n"), "((quote expanded) waited)");
+}
+
+/// `eval' runs its form as a call of the turn's engine, so a wait in
+/// evaluated code parks the turn, its lexical environment and dynamic
+/// bindings kept across.
+#[test]
+fn a_wait_under_eval_parks_the_turn() {
+    let mut vm = bootstrap(true, false, 0);
+    let id = TurnId(6);
+    let step = vm.run_turn(id, "(setq t-v (let ((s1-special 'evaluated)) (eval '(progn (sleep-for 0.01) (list x s1-special)) '((x . 7)))))").unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "the wait under eval parked: {step:?}");
+    assert_eq!(text(&mut vm, "s1-special"), "outer");
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "t-v"), "(7 evaluated)");
+}
+
+/// A turn parked under nested `eval's resumes with their levels as they
+/// were: the depth a recursion reaches after the wait is the one it reaches
+/// with no wait before it.
+#[test]
+fn a_resumed_eval_keeps_its_eval_levels() {
+    let mut vm = bootstrap(true, false, 0);
+    text(&mut vm, "(progn (defun t-deeper (n) (setq t-n n) (t-deeper (1+ n)))
+                     (defun t-reach (wait) (when wait (sleep-for 0.01))
+                       (let ((max-lisp-eval-depth 200)) (condition-case nil (t-deeper 0) (excessive-lisp-nesting t-n)))))");
+    let unparked = text(&mut vm, "(eval '(eval '(t-reach nil) t) t)");
+    let id = TurnId(7);
+    let step = vm.run_turn(id, "(setq t-r (eval '(eval '(t-reach t) t) t))").unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "the wait under eval parked: {step:?}");
+    finish(&mut vm, id, step);
+    assert_eq!(text(&mut vm, "t-r"), unparked);
 }
 
 /// A command's wait parks the command loop's step with it: the step, the

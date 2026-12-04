@@ -8,10 +8,10 @@
 //! after it. The step's own writes tell no watcher, as GNU's C assigns
 //! them. Every exit, normal or not, ends the step's typing once: in the
 //! command's turn when one ran, else here (`Protect::unwound`).
-use super::turn::{CLOSES, Turn, fixnum, put, rotate, run_hook, step_id};
+use super::turn::{Turn, fixnum, put, rotate, run_hook, step_id};
 use super::{Done, Known, M, Store, escape, fboundp_at, get, landed};
 use crate::brand::Gc;
-use crate::prim::{Fault, Leaf, Next, Protect, ReadCall, Step};
+use crate::prim::{Fault, Guard, Leaf, Next, Protect, ReadCall, Step};
 use crate::{Value, Vm};
 
 /// `romacs--command-loop-step`: one pass of the command loop. Value: the
@@ -29,7 +29,7 @@ pub(crate) fn command_loop_step(cx: &mut Leaf<'_>) -> Next {
 }
 
 /// The read, an escape from which ends the step's typing.
-const READ: Protect = Protect { guard: CLOSES, then: read, caught: read, thrown: read, unwound: Some(read_unwound) };
+const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), free_level: false };
 
 fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.vm_mut().typing_end(step_id(saved[0]), false);
@@ -267,7 +267,7 @@ fn bounded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// `call-interactively` under `command-execute`'s backtrace record, which
 /// every exit leaves.
-const EXECUTE: Protect = Protect { guard: CLOSES, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound) };
+const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), free_level: false };
 
 fn leave_execute(vm: &mut Vm, saved: &[Value]) {
     let mark = usize::try_from(saved[MARK].integer_value().expect("a saved mark")).expect("a saved mark");

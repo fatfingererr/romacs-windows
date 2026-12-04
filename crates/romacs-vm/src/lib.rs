@@ -820,7 +820,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("eval-cache-entries", Primitive::CacheEntries),
     ("load", Primitive::Load),
     ("require", Primitive::Require),
-    ("eval", Primitive::Eval),
+    ("#:vm2-eval", Primitive::Eval), // T2 defsubr now (prims/eval.rs); the ordinal stays.
     // `provide' is a T2 defsubr (prims/provide.rs) so it can run load hooks;
     // the row stays because legacy primitive references are table ordinals.
     ("#:vm2-provide", Primitive::Provide),

@@ -150,6 +150,7 @@ const HOST_COMMAND: Protect = Protect {
     caught: host_failed,
     thrown: host_thrown,
     unwound: None,
+    free_level: false,
 };
 /// The error's report, inside the catch of `top-level` still.
 const HOST_REPORT: Protect = Protect {
@@ -158,6 +159,7 @@ const HOST_REPORT: Protect = Protect {
     caught: host_finish,
     thrown: host_thrown,
     unwound: None,
+    free_level: false,
 };
 fn host_step(cx: &mut Leaf<'_>) -> Step {
     let f = cx.known_symbol(Known::RomacsCommandLoopStep);

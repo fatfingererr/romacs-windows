@@ -170,6 +170,9 @@ pub(crate) struct Protect {
     /// when the last is `Done` the escape goes on, unless one the cleanup
     /// made replaced it.
     pub(crate) unwound: Option<Then>,
+    /// Whether the call's activation is one GNU counts no eval level for:
+    /// Lisp's `eval''s request (`threaded::count_level`).
+    pub(crate) free_level: bool,
 }
 /// What a protected call establishes around its call, outermost first, as
 /// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
@@ -183,6 +186,11 @@ pub(crate) struct Guard {
     /// A `handler-bind` handler for every condition, innermost: called with
     /// the error object before anything unwinds.
     pub(crate) bind: Option<crate::known::Known>,
+}
+impl Guard {
+    /// Nothing caught, bound or handled: a protected call for its
+    /// `unwound` cleanup alone.
+    pub(crate) const NONE: Guard = Guard { catches: Catches::Nothing, tag: None, bind: None };
 }
 /// The conditions a guard's condition case catches.
 #[derive(Clone, Copy, PartialEq, Eq)]

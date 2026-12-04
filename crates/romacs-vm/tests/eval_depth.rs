@@ -381,3 +381,18 @@ fn long_loop_polls_never_abort_on_a_small_stack() {
         "DEPTH_POLL_PROCESS: numeric_code={:?}: {} {}", out.status.code(), stdout, String::from_utf8_lossy(&out.stderr));
     print!("{stdout}");
 }
+
+/// An `eval' request's level discount ends with its call on every exit: a
+/// signal and a throw out of evaluated code leave the call levels as they
+/// were (a due quit's: `quit_async`).
+#[test]
+fn escaping_evals_leave_the_level_accounting_as_it_was() {
+    check("(defvar seen 0)
+        (defun depth-call (n) (setq seen (1+ seen)) (if (= n 0) 'ok (depth-call (1- n))))
+        (dotimes (i 300)
+          (condition-case nil (eval '(error \"out\")) (error nil))
+          (catch 'out (eval '(throw 'out nil))))
+        (let ((max-lisp-eval-depth 100))
+          (vector (condition-case e (depth-call 150) (excessive-lisp-nesting e)) seen))",
+        "[(excessive-lisp-nesting 101) 99]", "DEPTH_ESCAPED_EVALS");
+}
