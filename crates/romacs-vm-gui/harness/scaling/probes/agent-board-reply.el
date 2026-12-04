@@ -13,6 +13,5 @@
                   (puthash (romacs-agent-id session) session romacs-agent--sessions)
                   (seq-find (lambda (row) (eq (plist-get row :kind) 'thread))
                             (romacs-agent-board-rows (list (romacs-agent-summary "scaling-reply")) nil
-                                                     (list :folds (make-hash-table :test #'equal)
-                                                           :project (romacs-agent-board--project "/tmp/reply"))))))
+                                                     (list :folds (make-hash-table :test #'equal)))))))
   :body (dotimes (_ 200) (romacs-agent-board--line it 120)))
