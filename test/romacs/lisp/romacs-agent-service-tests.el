@@ -33,8 +33,8 @@ and `wait' waiting until its form holds (5 s at most)."
           (romacs-agent-event-functions nil)
           (romacs-agent-client-rows-functions nil)
           (now (float-time)))
-     (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore)
-               ((symbol-function 'romacs-agent-store-row) #'ignore))
+     (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore)
+               ((symbol-function 'romacs-agent-index-one) #'ignore))
        (cl-flet ((mk (id state &rest fields)
                    (apply #'romacs-agent-service-tests--make id state now fields)))
          (unwind-protect
@@ -47,7 +47,7 @@ and `wait' waiting until its form holds (5 s at most)."
            (delete-directory root t))))))
 
 (defun romacs-agent-service-tests--row (id &optional parent done)
-  "A store row (`romacs-agent-store--row-columns') of an idle Claude
+  "A 23-element disk row (`romacs-agent-store--row-of') of an idle Claude
 session ID in /p/, delegated by PARENT, its turns done through DONE."
   (list id nil "claude" nil nil nil "/p/" parent "idle" nil nil nil (or done 0)
         nil nil nil 0 nil nil nil nil 0 nil))
@@ -674,7 +674,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
          (process-environment (cons (concat "XDG_RUNTIME_DIR=" root) process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore))
+        (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore))
           (make-directory (romacs-agent--runtime-root) t)
           (set-file-modes (romacs-agent--runtime-root) #o755)
           (should (equal (romacs-agent-service-start) (romacs-agent-service-socket)))

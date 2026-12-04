@@ -163,7 +163,6 @@ def build_fixture(target, count, profile='ring'):
     agents = tmp / '.local/state/romacs/agents'
     marks = agents / 'marks'
     marks.mkdir(parents=True)
-    (marks / '.complete').write_text('')
     rows = []
     counts = {'claude': 0, 'codex': 0, 'agy': 0, 'children': 0, 'settled': 0}
     for i in range(count):

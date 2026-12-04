@@ -341,9 +341,7 @@ is asked for (`romacs-agent-get').")
   "What can wait on a session left unloaded, so a restore loads it: a list
 of (KIND . FUNCTION), FUNCTION of a session's directory and its manifest
 \(a table) saying whether KIND waits on it (a watch kept, a resume due).
-Each is asked of a session's own files only while the marks are not
-known whole (`romacs-agent--marked'); the code that makes or ends one
-says so meanwhile (`romacs-agent-mark').")
+The code that makes or ends one updates its mark (`romacs-agent-mark').")
 
 ;; What waits on a session is marked in one directory, a file a mark, so
 ;; a start knows which to load by listing it: never a session's own
@@ -358,22 +356,15 @@ says so meanwhile (`romacs-agent-mark').")
           (write-region "" nil file nil 'silent))
       (when (file-exists-p file) (delete-file file)))))
 
-(defun romacs-agent--marked (&optional any)
+(defun romacs-agent--marked ()
   "The ids of the sessions something waits on, as a table, from one
-listing of the marks; nil while they are not known whole, before a
-store's fill has reconciled them (`romacs-agent--marks-reconcile'),
-unless ANY: then those marked so far."
-  (let ((dir (romacs-agent--marks-dir)))
-    (when (if any (file-directory-p dir) (file-exists-p (expand-file-name ".complete" dir)))
-      (let ((table (make-hash-table :test #'equal)))
-        (dolist (file (romacs-agent--mark-files dir))
-          (puthash (file-name-sans-extension file) t table))
-        table))))
-
-(defun romacs-agent--marks-known ()
-  "Every session's marks are known: a start lists them, not reads them."
-  (make-directory (romacs-agent--marks-dir) t)
-  (write-region "" nil (expand-file-name ".complete" (romacs-agent--marks-dir)) nil 'silent))
+listing of the marks directory."
+  (let ((dir (romacs-agent--marks-dir))
+        (table (make-hash-table :test #'equal)))
+    (when (file-directory-p dir)
+      (dolist (file (romacs-agent--mark-files dir))
+        (puthash (file-name-sans-extension file) t table)))
+    table))
 
 (defun romacs-agent--waits-on (dir)
   "The kinds of what waits on the session recorded in DIR, from its own
@@ -385,27 +376,6 @@ files (`romacs-agent-mark-kinds')."
 (defun romacs-agent--waiting-p (dir)
   "Whether anything waits on the session recorded in DIR, from its own files."
   (and (romacs-agent--waits-on dir) t))
-
-(defun romacs-agent--marks-reconcile ()
-  "Mark every session whose own files say something waits on it, then say
-the marks are known: off the editor, at each start (a store's fill), so
-a fact an older build wrote, or one whose mark a stop cut short, is
-marked.  A mark is never removed here: one too many only loads a session
-nothing waits on, while one removed as its fact is written meanwhile
-would lose it; the code ending a fact removes its mark.  The ids newly
-marked, for the editor to load."
-  (let ((root (romacs-agent--state-root)) (marked (make-hash-table :test #'equal)) (new nil))
-    (when (file-directory-p (romacs-agent--marks-dir))
-      (dolist (file (directory-files (romacs-agent--marks-dir) nil "\\`[0-9a-f]"))
-        (puthash file t marked)))
-    (dolist (dir (and (file-directory-p root) (directory-files root t "\\`[0-9a-f]\\{8\\}-")))
-      (let ((id (file-name-nondirectory dir)) (on (romacs-agent--waits-on dir)))
-        (dolist (kind on)
-          (unless (gethash (format "%s.%s" id kind) marked)
-            (romacs-agent-mark id kind t)
-            (cl-pushnew id new :test #'equal)))))
-    (romacs-agent--marks-known)
-    new))
 
 (defvar romacs-agent-listed-ids nil
   "When non-nil, a function of no arguments: the ids of the sessions a
@@ -473,11 +443,10 @@ once, for `romacs-agent--to-load' to know."
 
 (defun romacs-agent--start-dirs (quick)
   "The session directories an editor's start asks whether to load
-\(`romacs-agent--to-load').  Its marks known, only those something waits
-on and those whose supervisor's socket is there: every other one with a
-row is left unloaded, and one with neither a row nor a supervisor is the
-start's fill's to find (`romacs-agent-store--load-missing').  Else every
-session recorded (`romacs-agent--new-session-dirs').  QUICK is
+\(`romacs-agent--to-load').  On a quick start, only those something waits
+on and those whose supervisor's socket is there: every other recorded
+session stays unloaded on disk until asked for.  Else every session
+recorded (`romacs-agent--new-session-dirs').  QUICK is
 `romacs-agent--start-quick''s answer."
   (if-let* ((since quick)
             (marked (romacs-agent--marked)))
@@ -787,17 +756,16 @@ on."
       (while (when-let* ((dir (pop romacs-agent--restore-pending)))
                (with-demoted-errors "romacs-agent: loading a session: %S" (romacs-agent--restore-load dir))
                (< (float-time) until))))
-    ;; Said once a turn, not a session at a time.  Sessions loaded later
-    ;; (`romacs-agent-store--load-missing') are no start's progress.
+    ;; Said once a turn, not a session at a time.  Sessions loaded after
+    ;; startup are no start's progress.
     (when romacs-agent--restoring (romacs-agent--restore-progress 'running))
     (if romacs-agent--restore-pending
         (run-at-time 0 nil #'romacs-agent--restore-step)
       (romacs-agent--restore-finish))))
 
 (defvar romacs-agent--late-loads nil
-  "Non-nil while sessions found after a start's restore ended load
-\(`romacs-agent-store--load-missing'): known as a restore knows them once
-they have (`romacs-agent-restored-hook').")
+  "Non-nil while sessions found after a start's restore ended load:
+known as a restore knows them once they have (`romacs-agent-restored-hook').")
 
 (defun romacs-agent--restore-finish ()
   "A `romacs-agent-restore-soon' with nothing left to load, nor folded

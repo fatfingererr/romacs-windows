@@ -2031,7 +2031,7 @@ needs a newer one reported, so a limit that stays never schedules again.")
 
 (defun romacs-agent-resume-time (session)
   "When SESSION resumes by itself at its limit's reset, or nil; for a
-session made from its row (`romacs-agent-store-row-session'), as the row
+session made from its row (`romacs-agent-index-session'), as the row
 says."
   (or (car (gethash session romacs-agent-tools--resumes))
       (plist-get (romacs-agent-options session) :resume-at)))

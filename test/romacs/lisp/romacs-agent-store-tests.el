@@ -94,14 +94,16 @@
         (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
         (delete-directory home t)))))
 
-(ert-deftest romacs-agent-store-running-row-with-no-supervisor-reads-detached ()
+(ert-deftest romacs-agent-store-running-row-with-dead-supervisor-reads-ended ()
   (romacs-agent-store-tests--with
     (let* ((id "aaaaaaaa-0000-4000-8000-000000000101")
-           (session (romacs-agent--make :id id :harness 'claude :provider "claude" :state 'running :cwd "/tmp")))
-      (romacs-agent-test-write-row session 'running)
+           (session (romacs-agent--make :id id :harness 'claude :provider "claude" :state 'running :cwd "/tmp"))
+           (dir (romacs-agent-test-write-row session 'running)))
+      (romacs-agent--write-json (expand-file-name "host.json" dir)
+                                (romacs-mcp--object "ring" t "pid" 999999999 "hostRun" "test-run"))
       (let ((projected (romacs-agent-index-session id)))
         (should projected)
-        (should (eq (romacs-agent-state projected) 'detached))))))
+        (should (eq (romacs-agent-state projected) 'ended))))))
 
 (ert-deftest romacs-agent-store-gui-start-restores-marks-without-a-supervisor ()
   (let* ((root (make-temp-file "romacs-cold-start-" t))
@@ -113,7 +115,6 @@
     (unwind-protect
         (cl-letf (((symbol-function 'run-at-time) (lambda (_time _repeat then) (funcall then)))
                   ((symbol-function 'romacs-agent-restore-soon) (lambda () (setq restored t))))
-          (romacs-agent--marks-known)
           (romacs-agent--restore-at-startup)
           (should-not restored)
           (romacs-agent-mark "aaaaaaaa-0000-4000-8000-000000000001" 'watches t)
@@ -148,7 +149,6 @@
               (let ((sock (romacs-agent--host-socket (id (1+ i)))))
                 (make-directory (file-name-directory sock) t)
                 (write-region "" nil sock nil 'silent)))))
-        (romacs-agent--marks-known)
         (romacs-agent-mark (id 4) 'watches t)
         (cl-letf (((symbol-function 'romacs-agent--read-json) (lambda (&rest _) (error "A manifest read")))
                   ((symbol-function 'romacs-agent--new-session-dirs) (lambda () (error "Every session listed"))))
