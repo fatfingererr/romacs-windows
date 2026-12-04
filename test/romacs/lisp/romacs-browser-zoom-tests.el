@@ -3,9 +3,10 @@
 
 ;;; Commentary:
 
-;; Pure unit tests for browser zoom keybindings, mode-line badge, and
-;; state transitions plus real-CEF tests verifying `Romacs.page.zoom'
-;; updates CEF's native zoom level and page viewport metrics.
+;; Pure unit tests for browser zoom keybindings, relative `:delta' RPC
+;; requests, mode-line badge, and state transitions plus real-CEF tests
+;; verifying `Romacs.page.zoom' updates CEF's native zoom level and page
+;; viewport metrics (including zooming relative to external level changes).
 
 ;;; Code:
 
@@ -36,8 +37,8 @@
       (sleep-for 0.02))
     val))
 
-(ert-deftest romacs-browser-zoom-bindings-and-badge-pure ()
-  "Zoom chords are bound without disturbing forwarded `0'/`-' keys; badge shows only != 100%."
+(ert-deftest romacs-browser-zoom-bindings-delta-and-badge-pure ()
+  "Zoom chords preserve forwarded `0'/`-'; zoom-in/out send `:delta'; badge shows only != 100%."
   (should (eq (lookup-key romacs-browser-mode-map (kbd "C-+")) 'romacs-browser-zoom-in))
   (should (eq (lookup-key romacs-browser-mode-map (kbd "C-=")) 'romacs-browser-zoom-in))
   (should (eq (lookup-key romacs-browser-mode-map (kbd "C--")) 'romacs-browser-zoom-out))
@@ -49,20 +50,35 @@
     (should (= romacs-browser--zoom-percent 100))
     (should (equal (romacs-browser--zoom-badge) ""))
     (should-not (string-match-p "100%" (romacs-browser--badge)))
-    (setq romacs-browser--zoom-percent 120)
-    (let ((badge (romacs-browser--zoom-badge)))
-      (should (equal badge " 120%"))
-      (should (eq (get-text-property 0 'face badge) 'romacs-browser-zoom-badge)))
-    (should (string-match-p " 120%" (romacs-browser--badge)))
+    (let (seen)
+      (cl-letf (((symbol-function 'romacs-browser--page) (lambda () 1))
+                ((symbol-function 'romacs-browser-call)
+                 (lambda (_page method params &optional _timeout)
+                   (push (cons method params) seen)
+                   (if (plist-get params :level)
+                       '(:level 0.0 :percent 100)
+                     '(:level 2.5 :percent 158)))))
+        (romacs-browser-zoom-in)
+        (should (= romacs-browser--zoom-percent 158))
+        (let ((badge (romacs-browser--zoom-badge)))
+          (should (equal badge " 158%"))
+          (should (eq (get-text-property 0 'face badge) 'romacs-browser-zoom-badge)))
+        (romacs-browser-zoom-out)
+        (romacs-browser-zoom-reset)
+        (should (= romacs-browser--zoom-percent 100)))
+      (should (equal (nreverse seen)
+                     '(("Romacs.page.zoom" :delta 0.5)
+                       ("Romacs.page.zoom" :delta -0.5)
+                       ("Romacs.page.zoom" :level 0.0)))))
     ;; Reset on death event.
+    (setq romacs-browser--zoom-percent 120)
     (cl-letf (((symbol-function 'romacs-browser--gone) #'ignore)
               ((symbol-function 'romacs-browser-log--on-event) #'ignore))
       (romacs-browser--on-own-event 'dead '(:status 0)))
-    (should (= romacs-browser--zoom-percent 100))
-    (should (= romacs-browser--zoom-level 0.0))))
+    (should (= romacs-browser--zoom-percent 100))))
 
 (ert-deftest romacs-browser-zoom-in-out-reset-cef ()
-  "Zoom commands update CEF's native zoom level, page metrics, and mode-line badge."
+  "Zoom commands update CEF's native zoom level, follow external level changes, and update badge."
   (let ((helper (romacs-browser-zoom-tests--cef-helper)))
     (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
     (unless helper (ert-skip "no browser helper (ROMACS_BROWSER_TEST_HELPER)"))
@@ -106,6 +122,14 @@
                     ;; Zoom out once (+1.0 -> +0.5 = 110%).
                     (romacs-browser-zoom-out)
                     (should (= romacs-browser--zoom-percent 110))
+                    ;; External RPC sets level 2.0 behind the buffer's back:
+                    ;; next zoom-in must step from 2.0 -> 2.5 (158%), never shrink to 0.5.
+                    (let ((ext (romacs-browser-call page "Romacs.page.zoom" '(:level 2.0) 5)))
+                      (should (= (plist-get ext :level) 2.0))
+                      (should (= (plist-get ext :percent) 144)))
+                    (romacs-browser-zoom-in)
+                    (should (= romacs-browser--zoom-percent 158))
+                    (should (string-match-p " 158%" (romacs-browser--badge)))
                     ;; Reset back to 100%.
                     (romacs-browser-zoom-reset)
                     (should (= romacs-browser--zoom-percent 100))
@@ -119,7 +143,9 @@
                           (clamped-lo (romacs-browser-call page "Romacs.page.zoom" '(:level -99.0) 5)))
                       (should (= (plist-get clamped-hi :level) 5.0))
                       (should (= (plist-get clamped-lo :level) -5.0)))
-                    (should-error (romacs-browser-call page "Romacs.page.zoom" '(:level "bad") 5))))
+                    (should-error (romacs-browser-call page "Romacs.page.zoom" '(:level "bad") 5))
+                    (should-error (romacs-browser-call page "Romacs.page.zoom" '(:delta "bad") 5))
+                    (should-error (romacs-browser-call page "Romacs.page.zoom" '(:level 1.0 :delta 0.5) 5))))
               (when (buffer-live-p buf) (kill-buffer buf))))
         (romacs-browser-shutdown)
         (romacs--browser-dispatch)

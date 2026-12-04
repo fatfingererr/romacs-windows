@@ -8,9 +8,9 @@
 //! All I/O errors are ignored so logging can never disrupt browsing.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +19,9 @@ use romacs_keeper::spawn::Status;
 
 /// Maximum size in bytes of `browser.log` before rotating to `browser.log.1`.
 pub(crate) const MAX_BYTES: u64 = 1_048_576;
+
+/// Maximum size in bytes of a single formatted log line (including trailing `\n`).
+pub(crate) const MAX_LINE_BYTES: usize = 4096;
 
 /// Process-wide write serialization so concurrent threads never interleave a
 /// rotation and an append on the same log file.
@@ -172,7 +175,13 @@ fn civil_from_days(days_since_epoch: u64) -> (u64, u64, u64) {
 
 fn format_entry(epoch_secs: u64, component: &str, message: &str) -> String {
     let clean = message.replace(['\r', '\n'], " ");
-    format!("{} [{component}] {}\n", format_utc(epoch_secs), clean.trim_end())
+    let mut line = format!("{} [{component}] {}", format_utc(epoch_secs), clean.trim_end());
+    let limit = MAX_LINE_BYTES - 1;
+    if line.len() > limit {
+        line.truncate(line.floor_char_boundary(limit));
+    }
+    line.push('\n');
+    line
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -193,9 +202,13 @@ fn append_line(path: &Path, max_bytes: u64, entry: &str) -> std::io::Result<()> 
         && meta.len() > 0
         && meta.len().saturating_add(add_len) > max_bytes
     {
-        let _ = std::fs::rename(path, backup_path(path));
+        std::fs::rename(path, backup_path(path))?;
     }
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let existed = path.exists();
+    let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    if !existed {
+        let _ = file.set_permissions(Permissions::from_mode(0o600));
+    }
     file.write_all(entry.as_bytes())
 }
 
@@ -246,7 +259,40 @@ mod tests {
         log.write("start", "launch pid=42 mode=headless");
         let content = std::fs::read_to_string(&path).expect("log file created");
         assert!(content.contains("Z [start] launch pid=42 mode=headless\n"), "{content}");
+        let mode = std::fs::metadata(&path).expect("log metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "log file must be owner-only 0600, got {mode:o}");
         let _ = std::fs::remove_dir_all(state_home);
+    }
+
+    #[test]
+    fn oversized_line_is_truncated_to_max_line_bytes_on_utf8_boundary() {
+        let dir = temp_dir("oversized");
+        let path = dir.join("romacs/browser.log");
+        let log = BrowserLog::at(path.clone());
+        let big = "é".repeat(MAX_LINE_BYTES);
+        log.write("helper:7", &big);
+        let content = std::fs::read_to_string(&path).expect("valid utf8 log");
+        assert!(content.ends_with('\n'));
+        assert!(content.len() <= MAX_LINE_BYTES, "len {} <= {MAX_LINE_BYTES}", content.len());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_rotation_skips_append_instead_of_exceeding_cap() {
+        let dir = temp_dir("failed-rotate");
+        let path = dir.join("romacs/browser.log");
+        let backup = backup_path(&path);
+        let blocker = backup.join("keep");
+        std::fs::create_dir_all(&blocker).expect("non-empty dir blocks rename");
+        let limit = 120;
+        let log = BrowserLog::with_limit(path.clone(), limit);
+        log.write("start", "first entry that fits under the small limit");
+        let initial_len = std::fs::metadata(&path).expect("initial meta").len();
+        assert!(initial_len > 0 && initial_len <= limit);
+        log.write("start", "second entry that would exceed the cap and force a failing rename");
+        let after_len = std::fs::metadata(&path).expect("after meta").len();
+        assert_eq!(after_len, initial_len, "append must be skipped when rotation fails");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

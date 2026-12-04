@@ -77,9 +77,6 @@ CEF scales pages by 1.2^level, so 0.5 is roughly 10% per step."
 (defvar-local romacs-browser--find-text nil
   "The text the last find in this page looked for.")
 
-(defvar-local romacs-browser--zoom-level 0.0
-  "Current CEF zoom level of this browser buffer's page.")
-
 (defvar-local romacs-browser--zoom-percent 100
   "Current zoom percentage of this browser buffer's page.")
 
@@ -320,8 +317,7 @@ in place of the page."
   (romacs-browser-log--on-event romacs-browser-page type plist)
   (pcase type
     ((or 'crashed 'dead 'start-failed)
-     (setq romacs-browser--zoom-level 0.0
-           romacs-browser--zoom-percent 100)
+     (setq romacs-browser--zoom-percent 100)
      (romacs-browser--gone type plist))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
@@ -476,37 +472,32 @@ start dies in turn, and the same key tries again."
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
     (setq romacs-browser--editable-focus nil
-          romacs-browser--zoom-level 0.0
           romacs-browser--zoom-percent 100)))
 
-(defun romacs-browser--set-zoom (level)
-  "Set this buffer's page zoom to CEF LEVEL via `Romacs.page.zoom'.
-Updates `romacs-browser--zoom-level', `romacs-browser--zoom-percent', and
-the mode line, returning the resulting percentage."
-  (let* ((res (romacs-browser-call (romacs-browser--page) "Romacs.page.zoom"
-                                   (list :level (float level)) 5))
-         (actual (or (plist-get res :level) (float level)))
+(defun romacs-browser--zoom (params)
+  "Apply zoom PARAMS via `Romacs.page.zoom' and update the mode-line badge.
+Returns the resulting zoom percentage reported by CEF."
+  (let* ((res (romacs-browser-call (romacs-browser--page) "Romacs.page.zoom" params 5))
          (pct (or (plist-get res :percent) 100)))
-    (setq romacs-browser--zoom-level actual
-          romacs-browser--zoom-percent pct)
+    (setq romacs-browser--zoom-percent pct)
     (force-mode-line-update)
     (message "%s" (propertize (format "Zoom: %d%%" pct) 'face 'romacs-browser-zoom-badge))
     pct))
 
 (defun romacs-browser-zoom-in ()
-  "Zoom this browser page in by `romacs-browser-zoom-step'."
+  "Zoom this browser page in by `romacs-browser-zoom-step' from CEF's live level."
   (interactive nil romacs-browser-mode)
-  (romacs-browser--set-zoom (+ romacs-browser--zoom-level romacs-browser-zoom-step)))
+  (romacs-browser--zoom (list :delta (float romacs-browser-zoom-step))))
 
 (defun romacs-browser-zoom-out ()
-  "Zoom this browser page out by `romacs-browser-zoom-step'."
+  "Zoom this browser page out by `romacs-browser-zoom-step' from CEF's live level."
   (interactive nil romacs-browser-mode)
-  (romacs-browser--set-zoom (- romacs-browser--zoom-level romacs-browser-zoom-step)))
+  (romacs-browser--zoom (list :delta (- (float romacs-browser-zoom-step)))))
 
 (defun romacs-browser-zoom-reset ()
   "Reset this browser page's zoom level to 100%."
   (interactive nil romacs-browser-mode)
-  (romacs-browser--set-zoom 0.0))
+  (romacs-browser--zoom (list :level 0.0)))
 
 (defun romacs-browser-copy-url ()
   "Copy this page's URL to the kill ring, and say it."

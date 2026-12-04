@@ -18,6 +18,9 @@
 (defconst romacs-browser-log-max-bytes (* 1024 1024)
   "Maximum size in bytes of `browser.log' before rotating to `browser.log.1'.")
 
+(defconst romacs-browser-log-max-line-bytes 4096
+  "Maximum size in bytes of one formatted diagnostic log line including newline.")
+
 (defconst romacs-browser-log-buffer-name "*Romacs Browser Log*"
   "Name of the buffer displaying the browser diagnostic log.")
 
@@ -60,13 +63,28 @@ falling back to `~/.local/state/romacs/browser.log'."
         (format "%s [page:%s] %s status=%s url=%s" ts (or page "-") type status url)
       (format "%s [page:%s] %s status=%s url=%s %s" ts (or page "-") type status url msg))))
 
+(defun romacs-browser-log--truncate (line)
+  "Truncate LINE so its UTF-8 bytes plus newline fit the line byte cap."
+  (let ((limit (1- romacs-browser-log-max-line-bytes)))
+    (if (<= (string-bytes line) limit)
+        line
+      (let ((lo 0)
+            (hi (min (length line) limit)))
+        (while (< lo hi)
+          (let ((mid (/ (+ lo hi 1) 2)))
+            (if (<= (string-bytes (substring line 0 mid)) limit)
+                (setq lo mid)
+              (setq hi (1- mid)))))
+        (substring line 0 lo)))))
+
 (defun romacs-browser-log--append (line)
   "Append LINE to `romacs-browser-log-file', rotating to `.1' at 1 MiB.
-Ignores I/O errors so diagnostic logging never disrupts browsing."
+Bounds each line to `romacs-browser-log-max-line-bytes', creates the file
+owner-only (`#o600'), and ignores I/O errors so logging never disrupts browsing."
   (ignore-errors
     (let* ((file (romacs-browser-log-file))
            (dir (file-name-directory file))
-           (entry (concat line "\n")))
+           (entry (concat (romacs-browser-log--truncate line) "\n")))
       (unless (file-directory-p dir)
         (make-directory dir t)
         (set-file-modes dir #o700))
@@ -76,8 +94,9 @@ Ignores I/O errors so diagnostic logging never disrupts browsing."
                      (> size 0)
                      (> (+ size (string-bytes entry)) romacs-browser-log-max-bytes))
             (rename-file file (concat file ".1") t))))
-      (let ((coding-system-for-write 'utf-8-unix))
-        (write-region entry nil file t 'silent)))))
+      (with-file-modes #o600
+        (let ((coding-system-for-write 'utf-8-unix))
+          (write-region entry nil file t 'silent))))))
 
 (defun romacs-browser-log--on-event (page type plist)
   "Log PAGE's event TYPE with PLIST when it is an error or death edge."

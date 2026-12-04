@@ -254,6 +254,17 @@ fn zoom_percent(level: f64) -> u32 {
     format!("{scaled:.0}").parse::<u32>().unwrap_or(100)
 }
 
+fn finite_param(parsed: &serde_json::Value, key: &str) -> Result<Option<f64>, String> {
+    match parsed.get(key) {
+        Some(value) => value
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Some)
+            .ok_or_else(|| format!("Romacs.page.zoom: {key} must be a finite number")),
+        None => Ok(None),
+    }
+}
+
 fn page_zoom(page: u64, request: u64, params: &str) {
     let reply = |ok: bool, result: String| {
         state::with(|helper| helper.push(&Push::Reply { request, ok, result }));
@@ -269,17 +280,30 @@ fn page_zoom(page: u64, request: u64, params: &str) {
             return;
         }
     };
-    let level = if let Some(value) = parsed.get("level") {
-        let Some(raw) = value.as_f64().filter(|n| n.is_finite()) else {
-            reply(false, "Romacs.page.zoom: level must be a finite number".into());
+    let target = match (finite_param(&parsed, "level"), finite_param(&parsed, "delta")) {
+        (Ok(Some(_)), Ok(Some(_))) => Err("Romacs.page.zoom: specify level or delta, not both".into()),
+        (Ok(Some(raw)), Ok(None)) => Ok(Some(raw.clamp(-ZOOM_LIMIT, ZOOM_LIMIT))),
+        (Ok(None), Ok(Some(delta))) => {
+            let current = host.zoom_level();
+            let base = if current.is_finite() { current } else { 0.0 };
+            Ok(Some((base + delta).clamp(-ZOOM_LIMIT, ZOOM_LIMIT)))
+        }
+        (Ok(None), Ok(None)) => Ok(None),
+        (Err(err), _) | (_, Err(err)) => Err(err),
+    };
+    let level = match target {
+        Ok(Some(clamped)) => {
+            host.set_zoom_level(clamped);
+            clamped
+        }
+        Ok(None) => {
+            let current = host.zoom_level();
+            if current.is_finite() { current } else { 0.0 }
+        }
+        Err(err) => {
+            reply(false, err);
             return;
-        };
-        let clamped = raw.clamp(-ZOOM_LIMIT, ZOOM_LIMIT);
-        host.set_zoom_level(clamped);
-        clamped
-    } else {
-        let current = host.zoom_level();
-        if current.is_finite() { current } else { 0.0 }
+        }
     };
     let body = serde_json::json!({ "level": level, "percent": zoom_percent(level) }).to_string();
     reply(true, body);

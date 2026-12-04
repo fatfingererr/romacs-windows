@@ -171,6 +171,11 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool
         start.log.write("start", &format!("spawn-failed helper={} cef={} error={e}", start.helper.display(), cef_dir.display()));
         Failure::Other(format!("cannot start {}: {e}", program.display()))
     })?;
+    (start.waiting)(Some(&child));
+    // Kept ends in the spec's order: stderr, control, frames.
+    let frame_end = framed.map(|_| UnixStream::from(child.fds.remove(2)));
+    let stream = UnixStream::from(child.fds.remove(1));
+    let (stderr_kept, stderr_done) = drain(std::fs::File::from(child.fds.remove(0)), child.pid, start.log.clone());
     let mode = if framed.is_some() { "framed" } else { "headless" };
     let temp_tag = if is_temporary { " (temporary)" } else { "" };
     start.log.write(
@@ -178,11 +183,6 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool
         &format!("launch pid={} mode={mode} helper={} cef={} profile={}{temp_tag}",
                  child.pid, start.helper.display(), cef_dir.display(), profile.display()),
     );
-    // Kept ends in the spec's order: stderr, control, frames.
-    let frame_end = framed.map(|_| UnixStream::from(child.fds.remove(2)));
-    let stream = UnixStream::from(child.fds.remove(1));
-    let (stderr_kept, stderr_done) = drain(std::fs::File::from(child.fds.remove(0)), child.pid, start.log.clone());
-    (start.waiting)(Some(&child));
     let display = framed.map(|framed| proto::Request::Display { render_node: framed.render_node, formats: framed.formats.clone() });
     let ready = handshake(&stream, display.as_ref()).and_then(|ready| match (framed, frame_end) {
         (Some(framed), Some(end)) => (framed.attach)(end).map(|()| ready),
