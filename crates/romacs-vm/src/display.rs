@@ -29,7 +29,7 @@ use romacs_face::{
     Attribute, AttrsBuilder, Base, BoundedDatum, FaceDef, LispGraph, LiveView, NodeView,
     Slot as FaceSlot, Value as FaceValue,
 };
-use romacs_layout_input::{BandStretches, Question, Face, FaceHandle, FaceRun, StatusBarSnapshot, Stretch, StretchWidth, TextSlice, WindowSnapshot};
+use romacs_layout_input::{BandStretches, Face, FaceHandle, FaceRun, StatusBarSnapshot, Stretch, StretchWidth, TextSlice, WindowSnapshot};
 
 #[cfg(test)]
 thread_local! {
@@ -2285,7 +2285,7 @@ impl Vm {
             windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
             no_font: self.no_font_display(),
         };
-        let (end, _) = self.host_ask(&frame, buffer, Question::default())?;
+        let end = self.host_lay_out(&frame, buffer)?;
         let snap = frame.windows.into_iter().next().ok_or("layout host laid out no window")?.snapshot;
         (shown.text, shown.stretches, shown.images, shown.wrap_flips) = (snap.text, snap.stretches, snap.images, snap.wrap_flips);
         Ok(Some((end, shown)))

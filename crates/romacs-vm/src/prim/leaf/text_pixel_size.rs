@@ -480,8 +480,16 @@ impl Leaf<'_> {
         let Some((p, shown)) = self.query_window_placed(w, buffer, body, point, at, |start, target| Query::Visible { start, pos: target })? else { return Ok(None) };
         if p.right_hidden && charpos != point { return Ok(None); }
         let pos = if charpos < 0 { self.position_of(buffer, shown.as_ref().map_or(p.row_start, |s| s.buffer_byte(p.row_start)))? } else { charpos };
-        let col = if shown.is_some() { i64::try_from(p.col).unwrap_or(i64::MAX) } else { self.position_of(buffer, p.byte.max(p.row_start))? - self.position_of(buffer, p.row_start)? };
-        Ok(Some(Placed::from_px(pos, p.rect, (p.row_y, p.row_height), i64::try_from(p.vpos).unwrap_or(i64::MAX), col, p.body_height, p.left_hidden)))
+        let col = self.col_from_row(buffer, shown.as_ref(), p.row_start, p.byte)?;
+        Ok(Some(Placed::from_px(pos, p.rect, (p.row_y, p.row_height), i64::try_from(p.vpos).unwrap_or(i64::MAX), col, body, p.left_hidden)))
+    }
+
+    fn col_from_row(&self, buffer: Value, shown: Option<&crate::display::ShownText>, row_start: usize, byte: usize) -> std::result::Result<i64, Fault> {
+        let to = byte.max(row_start);
+        match shown {
+            Some(s) => Ok(i64::try_from(s.text.utf8.get(row_start..to).map_or(0, |t| t.chars().count())).unwrap_or(i64::MAX)),
+            None => Ok(self.position_of(buffer, to)? - self.position_of(buffer, row_start)?),
+        }
     }
 
     /// Run a window-scoped `Query::Visible` or `Query::PositionAtXy` on plain
@@ -604,8 +612,8 @@ impl Leaf<'_> {
         let buf_byte = shown.as_ref().map_or(hit.byte, |s| s.buffer_byte(hit.byte));
         let pos = self.position_of(buffer, buf_byte)?;
         if hit.right_hidden && pos != point { return Ok(Posn { pos, col: 0, row: 0, dx: 0, dy: 0, width: 0, height: 0, object: None }); }
-        let col = if shown.is_some() { i64::try_from(hit.col).unwrap_or(i64::MAX) } else { self.position_of(buffer, hit.byte.max(hit.row_start))? - self.position_of(buffer, hit.row_start)? };
-        let placed = Placed::from_px(pos, hit.rect, (hit.row_y, hit.row_height), i64::try_from(hit.vpos).unwrap_or(i64::MAX), col, hit.body_height, hit.left_hidden);
+        let col = self.col_from_row(buffer, shown.as_ref(), hit.row_start, hit.byte)?;
+        let placed = Placed::from_px(pos, hit.rect, (hit.row_y, hit.row_height), i64::try_from(hit.vpos).unwrap_or(i64::MAX), col, body, hit.left_hidden);
         let (dx, dy) = (if placed.left_hidden { x } else { x - placed.rect[0] }, y - placed.rect[1]);
         let object = match shown.as_ref() {
             Some(s) if !placed.left_hidden && dx >= 0 && y >= placed.row.0 && y < placed.row.0 + placed.row.1 =>

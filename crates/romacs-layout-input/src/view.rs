@@ -52,22 +52,13 @@ pub trait TextView {
     fn images(&self, _range: Range<usize>, _out: &mut Vec<InlineImage>) {}
     /// Append wrap-flip byte offsets inside `range`.
     fn wrap_flips(&self, _range: Range<usize>, _out: &mut Vec<usize>) {}
-    /// If `at` is inside an invisible run, return `(run_range, ellipsis)`.
-    fn invisible_run_at(&self, _at: usize) -> Option<(Range<usize>, bool)> { None }
-    /// Append invisible spans `(range, ellipsis)` overlapping `range`.
-    fn invisible_spans(&self, _range: Range<usize>, _out: &mut Vec<(Range<usize>, bool)>) {}
 }
 
-/// Static table of every single octet, so `SliceView` can borrow `Slice::Raw`
-/// for raw-byte placeholders without allocating.
+/// Static table of every single octet, so `SliceView` can borrow `Slice::Raw`.
 const RAW_BYTE_TABLE: [u8; 256] = {
-    let mut table = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        table[i] = i as u8;
-        i += 1;
-    }
-    table
+    let (mut t, mut i) = ([0u8; 256], 0);
+    while i < 256 { t[i] = i as u8; i += 1; }
+    t
 };
 
 /// Stand-in `TextView` over a `TextSlice` and optional display-element tables
@@ -236,7 +227,7 @@ pub enum Query {
 pub enum Reply {
     Rows(MotionRows),
     RowsBetween(SpanRows),
-    PositionAt(HitPos),
+    PositionAt(usize),
     PositionAtXy(Option<PlacedPos>),
     XOf(PointPlace),
     Visible(Option<PlacedPos>),
@@ -266,12 +257,6 @@ pub struct SpanRows {
     pub end: usize,
 }
 
-/// Result of `Query::PositionAt`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HitPos {
-    pub byte: usize,
-}
-
 /// Result of `Query::Visible` and `Query::PositionAtXy`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedPos {
@@ -285,12 +270,8 @@ pub struct PlacedPos {
     pub row_height: f32,
     /// 0-based visual row index from the window start.
     pub vpos: usize,
-    /// Character column from `row_start` to `byte`.
-    pub col: usize,
     /// Cursor/glyph rectangle `[x, y, width, height]` from text-area top-left.
     pub rect: [f32; 4],
-    /// Window text-area height in pixels.
-    pub body_height: f32,
     /// Position is scrolled off the left edge of its truncated row.
     pub left_hidden: bool,
     /// Position lies past the truncated right edge of its row.

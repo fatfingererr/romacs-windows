@@ -14,9 +14,9 @@ impl romacs_vm::LayoutHost for Host {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
         engine.measure(input, columns)
     }
-    fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
-        engine.ask(frame, columns, question)
+        engine.lay_out(frame, columns)
     }
     fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
         let mut engine = self.engine.try_borrow_mut().map_err(|_| "the layout engine is painting".to_owned())?;
@@ -389,8 +389,6 @@ mod tests {
         fn stretches(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Stretch>) { self.inner.stretches(range, out); }
         fn images(&self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::InlineImage>) { self.inner.images(range, out); }
         fn wrap_flips(&self, range: std::ops::Range<usize>, out: &mut Vec<usize>) { self.inner.wrap_flips(range, out); }
-        fn invisible_run_at(&self, at: usize) -> Option<(std::ops::Range<usize>, bool)> { self.inner.invisible_run_at(at) }
-        fn invisible_spans(&self, range: std::ops::Range<usize>, out: &mut Vec<(std::ops::Range<usize>, bool)>) { self.inner.invisible_spans(range, out); }
     }
 
     /// The engine that paints, counting the characters it measures and
@@ -401,10 +399,10 @@ mod tests {
             self.measured.set(self.measured.get() + input.text.utf8.chars().count());
             romacs_vm::LayoutHost::measure(&mut self.host, input, columns)
         }
-        fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+        fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
             let text: usize = frame.windows.iter().map(|w| w.snapshot.text.utf8.chars().count()).sum();
             self.measured.set(self.measured.get() + text);
-            romacs_vm::LayoutHost::ask(&mut self.host, frame, columns, question)
+            romacs_vm::LayoutHost::lay_out(&mut self.host, frame, columns)
         }
         fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
             let wrapped = CountingView { inner: view, measured: &self.measured };
@@ -1757,11 +1755,11 @@ mod tests {
             fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
                 self.host.measure(input, columns)
             }
-            fn ask(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns, question: romacs_layout_input::Question) -> Result<(romacs_vm::WindowEnd, romacs_layout_input::Answer), String> {
+            fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
                 let n = self.calls.get() + 1;
                 self.calls.set(n);
                 if n == 1 { self.signal.interrupt(); }
-                self.host.ask(frame, columns, question)
+                self.host.lay_out(frame, columns)
             }
             fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
                 let n = self.calls.get() + 1;

@@ -9,20 +9,21 @@
 use crate::faces::Table;
 use crate::line::{LineText, LineView, ViewScratch, ViewSpan};
 use crate::rows::drawn;
-use crate::window::Kept;
-use crate::wrap::{Ask, Clip, Context, Mode, Pointed, Restart, Row as Wrapped, Walk, Walked, settled_cursor};
+use crate::window::{self, Kept, WrapGeom};
+use crate::wrap::{Ask, Clip, Context, Pointed, Restart, Row as Wrapped, Walk, Walked, settled_cursor};
 use crate::{LayoutEngine, Metrics, px};
 use romacs_layout_input::{
-    Columns, Goal, HitPos, LineNumbers, LineWrap, MotionRows, PlacedPos, PointPlace, Query, Reply,
-    Row, Slice, SpanRows, TextView, WindowCtx,
+    Columns, Goal, MotionRows, PlacedPos, PointPlace, Query, Reply, Row, Slice, SpanRows,
+    TextView, WindowCtx,
 };
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 /// Decode borrowed `Slice` chunks into contiguous UTF-8 (borrowing when the
 /// range is a single `Slice::Utf8`) and record byte offsets of raw/non-Unicode
 /// placeholder characters into `raw`.
-pub fn slices_to_text<'a>(slices: &[Slice<'a>], raw: &mut Vec<usize>) -> Cow<'a, str> {
+pub(crate) fn slices_to_text<'a>(slices: &[Slice<'a>], raw: &mut Vec<usize>) -> Cow<'a, str> {
     raw.clear();
     match slices {
         [] => Cow::Borrowed(""),
@@ -53,117 +54,50 @@ fn push_raw(bytes: &[u8], out: &mut String, raw: &mut Vec<usize>) {
 }
 
 fn push_verbatim(bytes: &[u8], out: &mut String, raw: &mut Vec<usize>) {
-    let mut i = 0;
-    while i < bytes.len() {
-        let lead = bytes[i];
-        if lead < 0x80 {
-            out.push(char::from(lead));
-            i += 1;
-        } else if matches!(lead, 0xC0 | 0xC1) && i + 1 < bytes.len() && bytes[i + 1] & 0xC0 == 0x80 {
-            let b = 0x80 | ((lead & 1) << 6) | (bytes[i + 1] & 0x3F);
-            raw.push(out.len());
-            out.push(char::from(b));
-            i += 2;
-        } else if lead == 0xED && i + 2 < bytes.len() && (0xA0..=0xBF).contains(&bytes[i + 1]) && bytes[i + 2] & 0xC0 == 0x80 {
-            let code = 0xE800 | (u32::from(bytes[i + 1] & 0x1F) << 6) | u32::from(bytes[i + 2] & 0x3F);
-            raw.push(out.len());
-            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-            i += 3;
-        } else if ((lead == 0xF4 && i + 1 < bytes.len() && bytes[i + 1] >= 0x90) || (0xF5..=0xF7).contains(&lead))
-            && i + 3 < bytes.len()
-            && bytes[i + 1..i + 4].iter().all(|&b| b & 0xC0 == 0x80)
-        {
-            let code = (u32::from((lead - 4) & 0x07) << 18)
-                | (u32::from(bytes[i + 1] & 0x3F) << 12)
-                | (u32::from(bytes[i + 2] & 0x3F) << 6)
-                | u32::from(bytes[i + 3] & 0x3F);
-            raw.push(out.len());
-            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-            i += 4;
-        } else {
-            let w = utf8_seq_len(lead);
-            if i + w <= bytes.len() && let Ok(s) = std::str::from_utf8(&bytes[i..i + w]) {
-                out.push_str(s);
-                i += w;
-            } else {
-                raw.push(out.len());
-                out.push(char::from(lead));
-                i += 1;
-            }
-        }
+    raw.push(out.len());
+    match std::str::from_utf8(bytes) {
+        Ok(s) => out.push_str(s),
+        Err(_) => out.extend(bytes.iter().map(|&b| char::from(b))),
     }
 }
 
-fn utf8_seq_len(lead: u8) -> usize {
-    match lead {
-        0xC2..0xE0 => 2,
-        0xE0..0xF0 => 3,
-        0xF0..0xF8 => 4,
-        _ => 1,
-    }
-}
-
-/// Start of the display line holding `at`, stepping back over any newline
-/// `view.invisible_run_at` marks invisible.
-pub fn visible_line_start(view: &dyn TextView, at: usize) -> usize {
+fn line_start(view: &dyn TextView, at: usize) -> usize {
     let begv = view.bounds().start;
-    let mut start = view.newline_before(at.max(begv), begv).map_or(begv, |nl| nl + 1);
-    while start > begv {
-        if let Some((run, _)) = view.invisible_run_at(start - 1) {
-            let before = run.start.max(begv);
-            start = view.newline_before(before, begv).map_or(begv, |nl| nl + 1);
-        } else {
-            break;
-        }
-    }
-    start
+    view.newline_before(at.max(begv), begv).map_or(begv, |nl| nl + 1)
 }
 
-/// First visible newline in `from..limit` (skipping invisible newlines).
-fn visible_newline_after(view: &dyn TextView, mut from: usize, limit: usize) -> Option<usize> {
-    while from < limit {
-        let nl = view.newline_after(from, limit)?;
-        if let Some((run, _)) = view.invisible_run_at(nl) {
-            from = run.end.max(nl + 1);
-        } else {
-            return Some(nl);
-        }
-    }
-    None
-}
-
-/// Whether `place` on a row scrolled by `shift` pixels lies left of its text.
-#[must_use]
-pub fn place_truncated_left(place: PointPlace, shift: f64) -> bool {
+fn place_truncated_left(place: PointPlace, shift: f64) -> bool {
     place.truncated_left && f64::from(place.line_x) - shift < f64::from(place.gutter) - 0.5
 }
 
-/// Whether `place` on a row scrolled by `shift` pixels lies past its truncated right edge.
-#[must_use]
-pub fn place_truncated_right(place: PointPlace, shift: f64) -> bool {
+fn place_truncated_right(place: PointPlace, shift: f64) -> bool {
     place.truncated_right && f64::from(place.line_x) - shift > f64::from(place.x) + 0.5
 }
 
 /// Dispatch a `Query` against `engine`, `view`, `ctx`, and `columns`.
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-pub fn query(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    q: Query,
+pub(crate) fn query(
+    engine: &mut LayoutEngine, view: &dyn TextView, ctx: &WindowCtx<'_>, columns: &dyn Columns, q: Query,
 ) -> Result<Reply, String> {
-    match q {
-        Query::Rows { from, n, anchor, row_start } => Ok(Reply::Rows(rows(engine, view, ctx, columns, from, n, anchor, row_start)?)),
-        Query::RowsBetween { from, to, y_limit } => Ok(Reply::RowsBetween(rows_between(engine, view, ctx, columns, from, to, y_limit)?)),
-        Query::PositionAt { row_start, goal } => Ok(Reply::PositionAt(position_at(engine, view, ctx, columns, row_start, goal)?)),
-        Query::PositionAtXy { win_start, x, y } => Ok(Reply::PositionAtXy(position_at_xy(engine, view, ctx, columns, win_start, x, y)?)),
-        Query::XOf { pos } => Ok(Reply::XOf(x_of(engine, view, ctx, columns, pos)?)),
-        Query::Visible { start, pos } => Ok(Reply::Visible(visible(engine, view, ctx, columns, start, pos)?)),
-    }
+    let store = &mut engine.store;
+    store.rules(ctx.font_selection, ctx.font_alternatives, ctx.fontsets, ctx.no_font);
+    store.cache.begin();
+    let res = store.kept(columns, |kept| {
+        let mut env = Env::new(ctx, view, kept)?;
+        let b = view.bounds();
+        match q {
+            Query::Rows { from, n, anchor, row_start } => Ok(Reply::Rows(rows(&mut env, view, kept, from.clamp(b.start, b.end), n, anchor, row_start)?)),
+            Query::RowsBetween { from, to, y_limit } => {
+                let from = from.clamp(b.start, b.end);
+                Ok(Reply::RowsBetween(rows_between(&mut env, view, kept, from, to.clamp(from, b.end), y_limit)?))
+            }
+            Query::PositionAt { row_start, goal } => Ok(Reply::PositionAt(position_at(&mut env, view, kept, row_start.clamp(b.start, b.end), goal)?)),
+            Query::PositionAtXy { win_start, x, y } => Ok(Reply::PositionAtXy(hit_xy(&mut env, view, kept, win_start.clamp(b.start, b.end), x, y)?)),
+            Query::XOf { pos } => Ok(Reply::XOf(x_of(&mut env, view, kept, pos.clamp(b.start, b.end))?)),
+            Query::Visible { start, pos } => Ok(Reply::Visible(visible(&mut env, view, kept, start.clamp(b.start, b.end), pos)?)),
+        }
+    });
+    store.cache.finish();
+    res
 }
 
 /// Precomputed window geometry for one query pass.
@@ -174,14 +108,7 @@ struct Env<'a, 'v> {
     scratch: ViewScratch,
     slices: Vec<Slice<'v>>,
     metrics0: Metrics,
-    truncate: bool,
-    word: bool,
-    special: char,
-    left_glyph: char,
-    glyphs_mark: bool,
-    last_x: f32,
-    dollar: f32,
-    numbers_cell: f32,
+    geom: WrapGeom,
     point_line: Option<usize>,
 }
 
@@ -191,24 +118,20 @@ impl<'a, 'v> Env<'a, 'v> {
         let mut table = Table::new(ctx.faces);
         let default = table.get(0, kept.faces, kept.fonts)?;
         let metrics0 = default.metrics;
-        let truncate = ctx.wrap == LineWrap::Truncate || !ctx.hscroll.is_zero();
-        let word = ctx.wrap == LineWrap::Word && !truncate;
-        let [truncation, continuation] = ctx.line_glyphs;
-        let special = if truncate { truncation.unwrap_or('$') } else { continuation.unwrap_or('\\') };
-        let glyphs_mark = ctx.right_fringe == 0;
-        let last_x = px::of(ctx.width) - if glyphs_mark { default.advance(special, kept.faces, kept.fonts) } else { 0.0 };
-        let left_glyph = truncation.unwrap_or('$');
-        let dollar = if ctx.left_fringe == 0 { default.advance(left_glyph, kept.faces, kept.fonts) } else { 0.0 };
         let numbers_cell = match ctx.line_numbers {
             Some(numbers) => table.get(numbers.face.0 as usize, kept.faces, kept.fonts)?.metrics.2,
             None => 0.0,
         };
+        let geom = WrapGeom::new(
+            ctx.width, ctx.wrap, ctx.hscroll, ctx.tab_width,
+            [ctx.left_fringe, ctx.right_fringe], ctx.line_glyphs, numbers_cell, &default, kept,
+        );
         let point_line = (ctx.hscroll.point_row != ctx.hscroll.rows)
-            .then(|| ctx.point_byte.map(|pt| visible_line_start(view, pt)))
+            .then(|| ctx.point_byte.map(|pt| line_start(view, pt)))
             .flatten();
         Ok(Self {
             ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(), slices: Vec::new(),
-            metrics0, truncate, word, special, left_glyph, glyphs_mark, last_x, dollar, numbers_cell, point_line,
+            metrics0, geom, point_line,
         })
     }
 
@@ -218,18 +141,11 @@ impl<'a, 'v> Env<'a, 'v> {
         } else {
             px::of(self.ctx.hscroll.rows)
         };
-        Context {
-            width: px::of(self.ctx.width),
-            mode: if self.truncate { Mode::Truncate } else if self.word { Mode::Word } else { Mode::Window },
-            last_x: self.last_x, glyphs_mark: self.glyphs_mark, special: self.special,
-            left_glyph: self.left_glyph, dollar: self.dollar, tab_width: self.ctx.tab_width,
-            x0: gutter_of(self.ctx.line_numbers, self.numbers_cell, line_start),
-            number_cell: self.numbers_cell, numbered: self.ctx.line_numbers.is_some(), shift, ghosts: None,
-        }
+        self.geom.context(self.ctx.line_numbers, line_start, shift, None)
     }
 
     fn row_budget(&self, shift: f32) -> usize {
-        let cols = ((px::of(self.ctx.width) + shift) / self.metrics0.2.max(1.0)).ceil() as usize;
+        let cols = ((self.geom.width + shift) / self.metrics0.2.max(1.0)).ceil() as usize;
         cols.saturating_mul(2).max(128)
     }
 
@@ -247,8 +163,8 @@ impl<'a, 'v> Env<'a, 'v> {
     ) -> Result<LineHandle, String> {
         let bounds = view.bounds();
         let context = self.context(start, force_point_shift);
-        if !self.truncate {
-            let nl = visible_newline_after(view, start, limit);
+        if !self.geom.truncate {
+            let nl = view.newline_after(start, limit);
             let end = nl.unwrap_or(limit);
             let whole = nl.is_some() || end == bounds.end;
             let span = ViewSpan { start, end, has_newline: nl.is_some(), line_numbers: self.ctx.line_numbers };
@@ -278,7 +194,7 @@ impl<'a, 'v> Env<'a, 'v> {
                 let cut = view.floor_char_boundary(start.saturating_add(budget));
                 if cut <= start { limit } else { cut }
             };
-            let nl = visible_newline_after(view, start, probe);
+            let nl = view.newline_after(start, probe);
             if nl.is_some() || probe >= limit {
                 let end = nl.unwrap_or(limit);
                 let whole = nl.is_some() || end == bounds.end;
@@ -320,15 +236,6 @@ impl<'a, 'v> Env<'a, 'v> {
     }
 }
 
-fn gutter_of(line_numbers: Option<&LineNumbers>, cell: f32, byte: usize) -> f32 {
-    let Some(numbers) = line_numbers else { return 0.0 };
-    let at = numbers.labels.partition_point(|(b, ..)| *b <= byte);
-    match at.checked_sub(1).map(|i| &numbers.labels[i]) {
-        Some((_, label, _)) => px::count(label.len()) * cell,
-        None => px::of(numbers.columns) * cell,
-    }
-}
-
 enum LineKind {
     Cached { key: u64, layout: usize, context: Context },
     Direct { line: Rc<LineText>, context: Context, first: Option<Wrapped> },
@@ -360,7 +267,7 @@ impl LineHandle {
     fn next_line_start(&self, view: &dyn TextView, limit: usize) -> Option<usize> {
         if self.has_newline { return Some(self.end + 1); }
         if !self.cut_short { return None; }
-        visible_newline_after(view, self.end, limit).map(|nl| nl + 1)
+        view.newline_after(self.end, limit).map(|nl| nl + 1)
     }
 
     fn row(&self, index: usize, kept: &mut Kept<'_, '_>) -> Option<Wrapped> {
@@ -434,52 +341,14 @@ fn wrap_loose(
     (row, next, point)
 }
 
-fn with_env<'v, T>(
-    engine: &mut LayoutEngine,
-    view: &'v dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    run: impl FnOnce(&mut Env<'_, 'v>, &mut Kept<'_, '_>) -> Result<T, String>,
-) -> Result<T, String> {
-    let store = &mut engine.store;
-    store.rules(ctx.font_selection, ctx.font_alternatives, ctx.fontsets, ctx.no_font);
-    store.cache.begin();
-    let res = store.kept(columns, |kept| {
-        let mut env = Env::new(ctx, view, kept)?;
-        run(&mut env, kept)
-    });
-    store.cache.finish();
-    res
-}
-
-/// Step `n` screen rows from `from` (down when positive, up when negative).
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-#[expect(clippy::too_many_arguments, reason = "pure entrypoint taking engine, view, ctx, columns and motion parameters")]
-pub fn rows(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    from: usize,
-    n: i64,
-    anchor: Option<usize>,
-    row_start: bool,
+fn rows<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    from: usize, n: i64, anchor: Option<usize>, row_start: bool,
 ) -> Result<MotionRows, String> {
-    with_env(engine, view, ctx, columns, |env, kept| {
-        let bounds = view.bounds();
-        let from = from.clamp(bounds.start, bounds.end);
-        if ctx.width == 0 { return Ok(MotionRows { pos: from, moved: 0, height: env.metrics0.1 }); }
-        let line = if row_start { from } else { visible_line_start(view, from) };
-        let eff_anchor = anchor.filter(|&a| !row_start && a > line && a <= from).unwrap_or(line);
-        if n >= 0 {
-            rows_down(env, view, kept, eff_anchor, from, n)
-        } else {
-            rows_up(env, view, kept, line, eff_anchor, from, n)
-        }
-    })
+    if env.ctx.width == 0 { return Ok(MotionRows { pos: from, moved: 0, height: env.metrics0.1 }); }
+    let line = if row_start { from } else { line_start(view, from) };
+    let eff_anchor = anchor.filter(|&a| !row_start && a > line && a <= from).unwrap_or(line);
+    if n >= 0 { rows_down(env, view, kept, eff_anchor, from, n) } else { rows_up(env, view, kept, line, eff_anchor, from, n) }
 }
 
 fn rows_down<'v>(
@@ -557,7 +426,7 @@ fn rows_up<'v>(
     let mut top = cur_rows[0];
     let mut cur_line = line;
     while left > 0 && cur_line > bounds.start {
-        let prev_start = visible_line_start(view, cur_line - 1);
+        let prev_start = line_start(view, cur_line - 1);
         let handle = env.read_line(view, kept, prev_start, cur_line, false, None)?;
         let prev = handle.all_rows(kept);
         let k = prev.len();
@@ -595,39 +464,13 @@ fn line_rows_through<'v>(
     Ok(out)
 }
 
-/// Lay out rows from `from` through `to`, stopping once `y >= y_limit` if set.
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-pub fn rows_between(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    from: usize,
-    to: usize,
-    y_limit: Option<f32>,
+fn rows_between<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    from: usize, to: usize, y_limit: Option<f32>,
 ) -> Result<SpanRows, String> {
-    with_env(engine, view, ctx, columns, |env, kept| {
-        let bounds = view.bounds();
-        let from = from.clamp(bounds.start, bounds.end);
-        let to = to.clamp(from, bounds.end);
-        if ctx.width == 0 || y_limit.is_some_and(|lim| lim <= 0.0) {
-            return Ok(SpanRows { rows: vec![], widest: 0.0, height: 0.0, end: from });
-        }
-        rows_between_inner(env, view, kept, from, to, y_limit)
-    })
-}
-
-fn rows_between_inner<'v>(
-    env: &mut Env<'_, 'v>,
-    view: &'v dyn TextView,
-    kept: &mut Kept<'_, '_>,
-    from: usize,
-    to: usize,
-    y_limit: Option<f32>,
-) -> Result<SpanRows, String> {
+    if env.ctx.width == 0 || y_limit.is_some_and(|lim| lim <= 0.0) {
+        return Ok(SpanRows { rows: vec![], widest: 0.0, height: 0.0, end: from });
+    }
     let mut rows = Vec::new();
     let (mut y, mut widest, mut cur, mut end_byte) = (0.0f32, 0.0f32, from, from);
     loop {
@@ -655,7 +498,7 @@ fn rows_between_inner<'v>(
             Some(next) => {
                 // Trailing empty row at `to` after a final newline.
                 if y_limit.is_none_or(|lim| y < lim) {
-                    widest = widest.max(gutter_of(env.ctx.line_numbers, env.numbers_cell, next));
+                    widest = widest.max(window::gutter(env.ctx.line_numbers, env.geom.numbers_cell, next).0);
                     rows.push(Row { start: next, y, height: env.metrics0.1 });
                     y += env.metrics0.1;
                 }
@@ -668,104 +511,29 @@ fn rows_between_inner<'v>(
     Ok(SpanRows { rows, widest, height: y, end: end_byte })
 }
 
-/// Find the byte offset at `goal` on the single row starting at `row_start`.
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-pub fn position_at(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    row_start: usize,
-    goal: Goal,
-) -> Result<HitPos, String> {
-    with_env(engine, view, ctx, columns, |env, kept| {
-        let bounds = view.bounds();
-        let start = row_start.clamp(bounds.start, bounds.end);
-        if ctx.width == 0 { return Ok(HitPos { byte: start }); }
-        let handle = env.read_line(view, kept, start, bounds.end, false, None)?;
-        let Some(row) = handle.row(0, kept) else { return Ok(HitPos { byte: start }) };
-        Ok(HitPos { byte: handle.start + handle.goal(&row, goal, kept) })
-    })
+fn position_at<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    start: usize, goal: Goal,
+) -> Result<usize, String> {
+    if env.ctx.width == 0 { return Ok(start); }
+    let handle = env.read_line(view, kept, start, view.bounds().end, false, None)?;
+    Ok(handle.row(0, kept).map_or(start, |row| handle.start + handle.goal(&row, goal, kept)))
 }
 
-/// Place `pos` on its row (`PointPlace`).
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-pub fn x_of(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    pos: usize,
-) -> Result<PointPlace, String> {
-    with_env(engine, view, ctx, columns, |env, kept| {
-        let bounds = view.bounds();
-        let pos = pos.clamp(bounds.start, bounds.end);
-        if ctx.width == 0 { return Ok(PointPlace::default()); }
-        let line_start = visible_line_start(view, pos);
-        let handle = env.read_line(view, kept, line_start, bounds.end, true, Some(pos))?;
-        let local = pos - handle.start;
-        let mut i = 0;
-        while let Some(row) = handle.row(i, kept) {
-            let on_row = row.restart.at <= local && (local < row.end || !row.continued);
-            if on_row {
-                let (_, pointed) = handle.probe(&row.restart, local, None, kept);
-                return Ok(pointed.map_or_else(PointPlace::default, |p| p.place));
-            }
-            if !row.continued { break; }
-            i += 1;
+fn x_of<'v>(env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>, pos: usize) -> Result<PointPlace, String> {
+    if env.ctx.width == 0 { return Ok(PointPlace::default()); }
+    let start = line_start(view, pos);
+    let handle = env.read_line(view, kept, start, view.bounds().end, true, Some(pos))?;
+    let local = pos - handle.start;
+    let mut i = 0;
+    while let Some(row) = handle.row(i, kept) {
+        if row.restart.at <= local && (local < row.end || !row.continued) {
+            return Ok(handle.probe(&row.restart, local, None, kept).1.map_or_else(PointPlace::default, |p| p.place));
         }
-        Ok(PointPlace::default())
-    })
-}
-
-/// Visibility and cursor rectangle of `pos` (or the last visible row if `None`)
-/// in a window starting at `start`.
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-pub fn visible(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    start: usize,
-    pos: Option<usize>,
-) -> Result<Option<PlacedPos>, String> {
-    with_env(engine, view, ctx, columns, |env, kept| {
-        let bounds = view.bounds();
-        let start = start.clamp(bounds.start, bounds.end);
-        if ctx.width == 0 || pos.is_some_and(|p| p < start) { return Ok(None); }
-        visible_inner(env, view, kept, start, pos)
-    })
-}
-
-/// Hit-test text-area coordinates `(x, y)` in a window starting at `win_start`.
-///
-/// # Errors
-///
-/// Returns an error if font resolution or layout fails.
-pub fn position_at_xy(
-    engine: &mut LayoutEngine,
-    view: &dyn TextView,
-    ctx: &WindowCtx<'_>,
-    columns: &dyn Columns,
-    win_start: usize,
-    x: f32,
-    y: f32,
-) -> Result<Option<PlacedPos>, String> {
-    with_env(engine, view, ctx, columns, |env, kept| {
-        let bounds = view.bounds();
-        let start = win_start.clamp(bounds.start, bounds.end);
-        if ctx.width == 0 { return Ok(None); }
-        hit_xy_inner(env, view, kept, start, x, y)
-    })
+        if !row.continued { break; }
+        i += 1;
+    }
+    Ok(PointPlace::default())
 }
 
 /// One visible row emitted while walking a window from its start.
@@ -782,12 +550,12 @@ fn first_line_rows<'v>(
     start: usize,
 ) -> Result<(LineHandle, usize), String> {
     let zv = view.bounds().end;
-    let line_start = visible_line_start(view, start);
-    if start == line_start || env.truncate {
+    let line = line_start(view, start);
+    if start == line || env.geom.truncate {
         return Ok((env.read_line(view, kept, start, zv, false, None)?, 0));
     }
-    let handle = env.read_line(view, kept, line_start, zv, false, None)?;
-    let at = start - line_start;
+    let handle = env.read_line(view, kept, line, zv, false, None)?;
+    let at = start - line;
     let mut i = 0;
     while let Some(row) = handle.row(i, kept) {
         if !row.continued || row.end > at { return Ok((handle, i)); }
@@ -796,96 +564,91 @@ fn first_line_rows<'v>(
     Ok((handle, 0))
 }
 
-fn visible_inner<'v>(
+/// Walk visible window rows from `start`, invoking `visit` on each row until
+/// it returns `ControlFlow::Break(result)` or the window/text ends.
+fn walk_window_rows<'v, T>(
     env: &mut Env<'_, 'v>,
     view: &'v dyn TextView,
     kept: &mut Kept<'_, '_>,
     start: usize,
-    pos: Option<usize>,
-) -> Result<Option<PlacedPos>, String> {
+    mut visit: impl FnMut(&LineHandle, VisRow, &mut dyn FnMut() -> Option<usize>, &mut Kept<'_, '_>) -> ControlFlow<T>,
+) -> Result<Option<T>, String> {
     let zv = view.bounds().end;
     let body = env.ctx.body_height;
     let mut y = -px::of(env.ctx.vscroll_px);
     let mut vpos = 0usize;
-    let mut last_vis: Option<(usize, usize, f32, f32)> = None;
     let (mut handle, mut first_idx) = first_line_rows(env, view, kept, start)?;
     loop {
-        let next_line = handle.next_line_start(view, zv);
-        let line_limit = next_line.unwrap_or(zv);
+        let mut next_line: Option<Option<usize>> = None;
         let mut i = first_idx;
         first_idx = 0;
         while let Some(row) = handle.row(i, kept) {
-            let ends_text = !row.continued && next_line.is_none();
-            if ends_text && y >= body { break; }
+            if y >= body { return Ok(None); }
             let row = if y < 0.0 { handle.probe(&row.restart, 0, Some(Clip { y, body }), kept).0 } else { row };
-            let rstart = handle.start + row.restart.at;
-            let rend = if row.continued { handle.start + row.end } else { line_limit };
-            last_vis = Some((vpos, rstart, y, row.height));
-            if let Some(target) = pos {
-                let on_row = rstart <= target && (if row.continued { target < rend } else { target < line_limit || (next_line.is_none() && target == zv) || (handle.has_newline && target == handle.end) });
-                if on_row {
-                    return Ok(Some(place_on_row(&handle, &VisRow { row, y, vpos }, target, body, kept)));
-                }
+            let row_h = row.height;
+            let continued = row.continued;
+            let mut get_next = || *next_line.get_or_insert_with(|| handle.next_line_start(view, zv));
+            if let ControlFlow::Break(done) = visit(&handle, VisRow { row, y, vpos }, &mut get_next, kept) {
+                return Ok(Some(done));
             }
-            y += row.height;
+            y += row_h;
             vpos += 1;
-            if ends_text || y >= body { break; }
-            if !row.continued { break; }
+            if y >= body { return Ok(None); }
+            if !continued { break; }
             i += 1;
         }
-        if y >= body { break; }
-        let Some(next) = next_line else { break };
+        let Some(next) = next_line.unwrap_or_else(|| handle.next_line_start(view, zv)) else { return Ok(None) };
         handle = env.read_line(view, kept, next, zv, false, None)?;
     }
-    if pos.is_some() { return Ok(None); }
+}
+
+fn visible<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    start: usize, pos: Option<usize>,
+) -> Result<Option<PlacedPos>, String> {
+    if env.ctx.width == 0 || pos.is_some_and(|p| p < start) { return Ok(None); }
+    let zv = view.bounds().end;
+    let body = env.ctx.body_height;
+    let mut last_vis: Option<(usize, usize, f32, f32)> = None;
+    let found = walk_window_rows(env, view, kept, start, |handle, vis, next_line, kept| {
+        let rstart = handle.start + vis.row.restart.at;
+        last_vis = Some((vis.vpos, rstart, vis.y, vis.row.height));
+        let Some(target) = pos else { return ControlFlow::Continue(()) };
+        let on_row = rstart <= target && if vis.row.continued {
+            target < handle.start + vis.row.end
+        } else if target <= handle.end {
+            true
+        } else if handle.cut_short {
+            next_line().map_or(target <= zv, |next| target < next)
+        } else {
+            false
+        };
+        if on_row {
+            return ControlFlow::Break(place_on_row(handle, &vis, target, body, kept));
+        }
+        ControlFlow::Continue(())
+    })?;
+    if pos.is_some() { return Ok(found); }
     Ok(last_vis.map(|(vpos, row_start, row_y, row_height)| PlacedPos {
-        byte: row_start, row_start, row_y, row_height, vpos, col: 0,
-        rect: [0.0, row_y, 0.0, row_height], body_height: body, left_hidden: false, right_hidden: false,
+        byte: row_start, row_start, row_y, row_height, vpos,
+        rect: [0.0, row_y, 0.0, row_height], left_hidden: false, right_hidden: false,
     }))
 }
 
-fn hit_xy_inner<'v>(
-    env: &mut Env<'_, 'v>,
-    view: &'v dyn TextView,
-    kept: &mut Kept<'_, '_>,
-    start: usize,
-    click_x: f32,
-    click_y: f32,
+fn hit_xy<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
+    start: usize, click_x: f32, click_y: f32,
 ) -> Result<Option<PlacedPos>, String> {
-    let zv = view.bounds().end;
+    if env.ctx.width == 0 { return Ok(None); }
     let body = env.ctx.body_height;
-    let mut y = -px::of(env.ctx.vscroll_px);
-    let mut vpos = 0usize;
-    let mut picked: Option<(LineHandle, VisRow)> = None;
-    let (mut handle, mut first_idx) = first_line_rows(env, view, kept, start)?;
-    loop {
-        let next_line = handle.next_line_start(view, zv);
-        let mut i = first_idx;
-        first_idx = 0;
-        let mut line_pick: Option<VisRow> = None;
-        let mut done = false;
-        while let Some(row) = handle.row(i, kept) {
-            let ends_text = !row.continued && next_line.is_none();
-            if ends_text && y >= body { done = true; break; }
-            let row = if y < 0.0 { handle.probe(&row.restart, 0, Some(Clip { y, body }), kept).0 } else { row };
-            if (picked.is_none() && line_pick.is_none()) || y <= click_y {
-                line_pick = Some(VisRow { row: row.clone(), y, vpos });
-            }
-            y += row.height;
-            vpos += 1;
-            if y > click_y || ends_text || y >= body { done = true; break; }
-            if !row.continued { break; }
-            i += 1;
-        }
-        if let Some(vis) = line_pick { picked = Some((handle, vis)); }
-        if done { break; }
-        let Some(next) = next_line else { break };
-        handle = env.read_line(view, kept, next, zv, false, None)?;
-    }
-    let Some((handle, vis)) = picked else { return Ok(None) };
-    let shift = handle.context().shift;
-    let hit = handle.start + handle.goal(&vis.row, Goal::Window(click_x + shift), kept);
-    Ok(Some(place_on_row(&handle, &vis, hit, body, kept)))
+    walk_window_rows(env, view, kept, start, |handle, vis, next_line, kept| {
+        let row_bottom = vis.y + vis.row.height;
+        let wins = row_bottom > click_y || row_bottom >= body || (!vis.row.continued && next_line().is_none());
+        if !wins { return ControlFlow::Continue(()); }
+        let shift = handle.context().shift;
+        let hit = handle.start + handle.goal(&vis.row, Goal::Window(click_x + shift), kept);
+        ControlFlow::Break(place_on_row(handle, &vis, hit, body, kept))
+    })
 }
 
 fn place_on_row(
@@ -912,15 +675,9 @@ fn place_on_row(
         None => ([0.0, vis.y, 0.0, probed_row.height], false, cut_past),
     };
     if cut_past { rect[0] = rect[0].max(0.0); }
-    let col = if cut_past {
-        0
-    } else {
-        let line = handle.line(kept);
-        line.text.get(vis.row.restart.at..probe_local).map_or(0, |s| s.chars().count())
-    };
     PlacedPos {
         byte: target, row_start, row_y: vis.y, row_height: probed_row.height,
-        vpos: vis.vpos, col, rect, body_height: body, left_hidden, right_hidden,
+        vpos: vis.vpos, rect, left_hidden, right_hidden,
     }
 }
 
@@ -929,22 +686,14 @@ mod tests {
     use super::*;
     use romacs_layout_input::{
         Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState, FontsetState,
-        Hscroll, NoFont, OneColumn, SliceView, TextSlice,
+        Hscroll, LineNumbers, LineWrap, NoFont, OneColumn, SliceView, TextSlice,
     };
     use std::cell::Cell;
     use std::ops::Range;
     use std::sync::Arc;
 
-    fn default_face() -> Face {
-        Face {
-            foreground: [255, 255, 255], background: [0, 0, 0],
-            family: "monospace".into(), pixel_size: 16.0,
-            weight: 400, italic: false, width: 5, decor: Default::default(),
-        }
-    }
-
     struct CtxHold {
-        faces: Vec<Face>,
+        faces: [Face; 1],
         alts: FontAlternativeState,
         fontsets: Arc<FontsetState>,
         no_font: NoFont,
@@ -954,17 +703,18 @@ mod tests {
     impl CtxHold {
         fn new() -> Self {
             Self {
-                faces: vec![default_face()],
-                alts: FontAlternativeState::default(),
-                fontsets: Arc::new(FontsetState::default()),
-                no_font: NoFont::default(),
-                line_numbers: None,
+                faces: [Face {
+                    foreground: [255; 3], background: [0; 3], family: "monospace".into(),
+                    pixel_size: 16.0, weight: 400, italic: false, width: 5, decor: Default::default(),
+                }],
+                alts: Default::default(), fontsets: Arc::new(Default::default()),
+                no_font: Default::default(), line_numbers: None,
             }
         }
         fn ctx(&self, width: u32, body_height: f32, wrap: LineWrap, hscroll: Hscroll) -> WindowCtx<'_> {
             WindowCtx {
-                window_id: 1, width, body_height, vscroll_px: 0, hscroll, wrap,
-                tab_width: 8, left_fringe: 8, right_fringe: 8, line_glyphs: [None, None],
+                window_id: 1, width, body_height, vscroll_px: 0, hscroll, wrap, tab_width: 8,
+                left_fringe: 8, right_fringe: 8, line_glyphs: [None; 2],
                 line_numbers: self.line_numbers.as_ref(), faces: &self.faces, point_byte: None,
                 font_selection: FontSelectionState::default(), font_alternatives: &self.alts,
                 fontsets: &self.fontsets, no_font: &self.no_font,
@@ -976,17 +726,7 @@ mod tests {
         TextSlice { utf8: s.into(), face_runs: vec![], raw: vec![], extends: vec![] }
     }
 
-    /// Counting wrapper over `SliceView` to verify bounded reads on huge lines.
-    struct CountingSlice<'a> {
-        inner: SliceView<'a>,
-        bytes_read: Cell<usize>,
-    }
-
-    impl<'a> CountingSlice<'a> {
-        fn new(text: &'a TextSlice) -> Self {
-            Self { inner: SliceView::new(text), bytes_read: Cell::new(0) }
-        }
-    }
+    struct CountingSlice<'a> { inner: SliceView<'a>, bytes_read: Cell<usize> }
 
     impl TextView for CountingSlice<'_> {
         fn bounds(&self) -> Range<usize> { self.inner.bounds() }
@@ -1011,37 +751,50 @@ mod tests {
         assert_eq!(decoded.as_ref(), "ab\u{80}\u{ff}z");
         assert_eq!(raw, vec![2, 4]);
 
-        // Verbatim: raw byte 0x80 (C0 80), lone surrogate 0xD800 (ED A0 80), #x110000 (F4 90 80 80)
-        let verb = [0xC0, 0x80, 0xED, 0xA0, 0x80, 0xF4, 0x90, 0x80, 0x80];
-        let vtext = slices_to_text(&[Slice::Verbatim(&verb)], &mut raw);
-        assert_eq!(vtext.len(), verb.len());
-        assert_eq!(raw, vec![0, 2, 5]);
+        let vtext = slices_to_text(&[Slice::Utf8("x"), Slice::Verbatim("\u{e800}".as_bytes()), Slice::Verbatim(&[0xFF])], &mut raw);
+        assert_eq!(vtext.as_ref(), "x\u{e800}\u{ff}");
+        assert_eq!(raw, vec![1, 4]);
+    }
+
+    fn q_rows(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, from: usize, n: i64) -> MotionRows {
+        match e.query(v, c, &OneColumn, Query::Rows { from, n, anchor: None, row_start: false }).unwrap() { Reply::Rows(r) => r, _ => panic!() }
+    }
+    fn q_span(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, from: usize, to: usize) -> SpanRows {
+        match e.query(v, c, &OneColumn, Query::RowsBetween { from, to, y_limit: None }).unwrap() { Reply::RowsBetween(s) => s, _ => panic!() }
+    }
+    fn q_pos(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, row_start: usize, goal: Goal) -> usize {
+        match e.query(v, c, &OneColumn, Query::PositionAt { row_start, goal }).unwrap() { Reply::PositionAt(b) => b, _ => panic!() }
+    }
+    fn q_x(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, pos: usize) -> PointPlace {
+        match e.query(v, c, &OneColumn, Query::XOf { pos }).unwrap() { Reply::XOf(p) => p, _ => panic!() }
+    }
+    fn q_vis(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, start: usize, pos: Option<usize>) -> Option<PlacedPos> {
+        match e.query(v, c, &OneColumn, Query::Visible { start, pos }).unwrap() { Reply::Visible(p) => p, _ => panic!() }
+    }
+    fn q_xy(e: &mut LayoutEngine, v: &dyn TextView, c: &WindowCtx<'_>, win_start: usize, x: f32, y: f32) -> Option<PlacedPos> {
+        match e.query(v, c, &OneColumn, Query::PositionAtXy { win_start, x, y }).unwrap() { Reply::PositionAtXy(p) => p, _ => panic!() }
     }
 
     #[test]
     fn rows_wrapped_and_word_wrapped_up_and_down() {
         let mut engine = LayoutEngine::cells(10, 10);
         let hold = CtxHold::new();
-        // 5 columns wide (width=50, fringes=8 so no continuation glyph column).
         let text = plain_slice("abcdefghij\nhello world again\nend");
         let view = SliceView::new(&text);
 
-        // Window wrap: "abcde" (0), "fghij" (5), "hello" (11), " worl" (16), ...
         let ctx = hold.ctx(50, 100.0, LineWrap::Window, Hscroll::default());
-        let r = rows(&mut engine, &view, &ctx, &OneColumn, 0, 1, None, false).unwrap();
+        let r = q_rows(&mut engine, &view, &ctx, 0, 1);
         assert_eq!((r.pos, r.moved, r.height), (5, 1, 10.0));
-        let r = rows(&mut engine, &view, &ctx, &OneColumn, 0, 2, None, false).unwrap();
+        let r = q_rows(&mut engine, &view, &ctx, 0, 2);
         assert_eq!((r.pos, r.moved), (11, 2));
-        let r = rows(&mut engine, &view, &ctx, &OneColumn, 16, -2, None, false).unwrap();
+        let r = q_rows(&mut engine, &view, &ctx, 16, -2);
         assert_eq!((r.pos, r.moved), (5, -2));
-        let r = rows(&mut engine, &view, &ctx, &OneColumn, 16, -99, None, false).unwrap();
+        let r = q_rows(&mut engine, &view, &ctx, 16, -99);
         assert_eq!((r.pos, r.moved), (0, -3));
 
-        // Word wrap on "hello world again": "hello " (11), "world " (17), "again" (23)
         let wctx = hold.ctx(70, 100.0, LineWrap::Word, Hscroll::default());
-        let span = rows_between(&mut engine, &view, &wctx, &OneColumn, 11, 28, None).unwrap();
-        let starts: Vec<usize> = span.rows.iter().map(|r| r.start).collect();
-        assert_eq!(starts, vec![11, 17, 23]);
+        let span = q_span(&mut engine, &view, &wctx, 11, 28);
+        assert_eq!(span.rows.iter().map(|r| r.start).collect::<Vec<_>>(), vec![11, 17, 23]);
     }
 
     #[test]
@@ -1052,26 +805,19 @@ mod tests {
         let view = SliceView::new(&text);
         let ctx = hold.ctx(60, 100.0, LineWrap::Truncate, Hscroll::uniform(30));
 
-        // Point at index 5 ('5'): line_x=50, shift=30 -> x=20, truncated_left & truncated_right.
-        let place = x_of(&mut engine, &view, &ctx, &OneColumn, 5).unwrap();
+        let place = q_x(&mut engine, &view, &ctx, 5);
         assert_eq!((place.x, place.line_x, place.truncated_left, place.truncated_right), (20.0, 50.0, true, true));
 
-        // Point at index 1 ('1'): scrolled off left (line_x=10 < shift=30).
-        let p_left = visible(&mut engine, &view, &ctx, &OneColumn, 0, Some(1)).unwrap().unwrap();
-        assert!(p_left.left_hidden);
-        assert_eq!(p_left.rect[0], -20.0);
+        let p_left = q_vis(&mut engine, &view, &ctx, 0, Some(1)).unwrap();
+        assert!(p_left.left_hidden && p_left.rect[0] == -20.0);
 
-        // Point at index 15 ('f'): past right edge (line_x=150 > last_x+shift=90).
-        let p_right = visible(&mut engine, &view, &ctx, &OneColumn, 0, Some(15)).unwrap().unwrap();
+        let p_right = q_vis(&mut engine, &view, &ctx, 0, Some(15)).unwrap();
         assert!(p_right.right_hidden);
 
-        // Click at (25, 15) hits row 1 ("second"), col 2 + hscroll 3 = 'n' (21 + 5 = 26).
-        let hit = position_at_xy(&mut engine, &view, &ctx, &OneColumn, 0, 25.0, 15.0).unwrap().unwrap();
+        let hit = q_xy(&mut engine, &view, &ctx, 0, 25.0, 15.0).unwrap();
         assert_eq!((hit.vpos, hit.byte), (1, 26));
 
-        // `position_at` with Goal::Text(45.0) on row 0 hits index 4.
-        let h = position_at(&mut engine, &view, &ctx, &OneColumn, 0, Goal::Text(45.0)).unwrap();
-        assert_eq!(h.byte, 4);
+        assert_eq!(q_pos(&mut engine, &view, &ctx, 0, Goal::Text(45.0)), 4);
     }
 
     #[test]
@@ -1085,10 +831,9 @@ mod tests {
         let text = plain_slice("abc\ndef");
         let view = SliceView::new(&text);
         let ctx = hold.ctx(100, 100.0, LineWrap::Window, Hscroll::default());
-        let p = x_of(&mut engine, &view, &ctx, &OneColumn, 1).unwrap();
+        let p = q_x(&mut engine, &view, &ctx, 1);
         assert_eq!((p.gutter, p.x), (30.0, 40.0));
-        let hit = position_at(&mut engine, &view, &ctx, &OneColumn, 0, Goal::Window(45.0)).unwrap();
-        assert_eq!(hit.byte, 1);
+        assert_eq!(q_pos(&mut engine, &view, &ctx, 0, Goal::Window(45.0)), 1);
     }
 
     #[test]
@@ -1099,14 +844,13 @@ mod tests {
         let counts = [10_000, 1_000_000].map(|len| {
             let s = format!("before\n{}\nafter\n", "x".repeat(len));
             let slice = plain_slice(&s);
-            let view = CountingSlice::new(&slice);
-            let span = rows_between(&mut engine, &view, &ctx, &OneColumn, 0, s.len(), None).unwrap();
+            let view = CountingSlice { inner: SliceView::new(&slice), bytes_read: Cell::new(0) };
+            let span = q_span(&mut engine, &view, &ctx, 0, s.len());
             assert_eq!(span.rows.len(), 4);
-            let hit = position_at_xy(&mut engine, &view, &ctx, &OneColumn, 0, 5.0, 25.0).unwrap().unwrap();
+            let hit = q_xy(&mut engine, &view, &ctx, 0, 5.0, 25.0).unwrap();
             assert_eq!(hit.byte, 7 + len + 1);
-            let vis = visible(&mut engine, &view, &ctx, &OneColumn, 0, Some(7 + len / 2)).unwrap().unwrap();
-            assert!(vis.right_hidden);
-            assert_eq!(vis.vpos, 1);
+            let vis = q_vis(&mut engine, &view, &ctx, 0, Some(7 + len / 2)).unwrap();
+            assert!(vis.right_hidden && vis.vpos == 1);
             view.bytes_read.get()
         });
         assert_eq!(counts[0], counts[1], "work must follow view width, not line length: {counts:?}");

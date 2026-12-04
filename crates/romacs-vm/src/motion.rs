@@ -47,8 +47,8 @@ impl Vm {
             (at, moved)
         };
         if let Some(gx) = goal_x {
-            let Some(Reply::PositionAt(hit)) = self.query_plain(window, buffer, ZERO_VSCROLL, Query::PositionAt { row_start: at, goal: Goal::Text(gx) })? else { return Ok(None) };
-            at = hit.byte;
+            let Some(Reply::PositionAt(byte)) = self.query_plain(window, buffer, ZERO_VSCROLL, Query::PositionAt { row_start: at, goal: Goal::Text(gx) })? else { return Ok(None) };
+            at = byte;
         }
         Ok(Some((at, moved)))
     }
@@ -127,8 +127,8 @@ impl Vm {
         let to = self.shown_text(buffer)?.newline_after(from, zv).map_or(zv, |nl| nl + 1);
         let to = self.visible_line_end(window, buffer, to, zv)?;
         let shown = self.window_text_kept(window, 0, Some(from..to), true, None)?;
-        let Some(Reply::PositionAt(hit)) = self.query_shown(window, buffer, &shown, ZERO_VSCROLL, Query::PositionAt { row_start: 0, goal: Goal::Text(goal_x) })? else { return Ok(None) };
-        Ok(Some(shown.buffer_byte(hit.byte)))
+        let Some(Reply::PositionAt(byte)) = self.query_shown(window, buffer, &shown, ZERO_VSCROLL, Query::PositionAt { row_start: 0, goal: Goal::Text(goal_x) })? else { return Ok(None) };
+        Ok(Some(shown.buffer_byte(byte)))
     }
 
     fn motion_bounds(&mut self, window: Value, buffer: Value) -> Result<(usize, usize)> {

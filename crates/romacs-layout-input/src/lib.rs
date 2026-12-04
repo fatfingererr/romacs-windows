@@ -4,7 +4,7 @@ pub mod cluster;
 pub mod fontset;
 pub mod view;
 pub use fontset::{Alternative, Alternatives, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, OpenedDefFont, OtfSpec};
-pub use view::{HitPos, MotionRows, PlacedPos, Query, Reply, Slice, SliceView, SpanRows, TextView, WindowCtx};
+pub use view::{MotionRows, PlacedPos, Query, Reply, Slice, SliceView, SpanRows, TextView, WindowCtx};
 
 /// GNU font-sort attributes. Height scoring remains deferred (ledger/divergences).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
@@ -835,7 +835,7 @@ pub struct WindowEnd {
     pub point: Option<PointPlace>,
 }
 
-/// Where a `Question`'s goal x counts from: the text area's left edge
+/// Where a query's goal x counts from: the text area's left edge
 /// (line numbers included, as a pointer coordinate) or the text's left
 /// edge (after any line-number gutter, as `vertical-motion`'s COLS).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -843,18 +843,6 @@ pub enum Goal {
     Window(f32),
     Text(f32),
 }
-
-/// What a Lisp question asks a window's layout beside its rows: the byte
-/// at GOAL, unscrolled, on the window's first row.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Question { pub goal: Option<Goal> }
-
-/// What the layout answers a `Question`: point's glyph as (x, y, width,
-/// height) from the text area's top left, the widest row's width from
-/// the text area's left edge, and the byte at the goal x (past the row's
-/// last glyph, the row's end).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Answer { pub cursor: Option<[f32; 4]>, pub widest: f32, pub goal: Option<usize> }
 
 /// Point on its row, in pixels from the text area's left edge, as GNU's
 /// hscroll_window_tree reads the cursor: X, where the cursor is drawn,

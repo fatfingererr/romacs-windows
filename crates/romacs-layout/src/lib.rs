@@ -21,17 +21,13 @@ mod fringe;
 mod px;
 mod glyphless;
 mod line;
-pub mod query;
+mod query;
 mod rows;
 mod whole;
 mod window;
 mod wrap;
 #[cfg(test)]
 mod differential_tests;
-pub use query::{
-    place_truncated_left, place_truncated_right, position_at, position_at_xy, query, rows,
-    rows_between, slices_to_text, visible, visible_line_start, x_of,
-};
 pub use rows::Counts;
 use glyphless::Glyphless;
 use fringe::RowMarks;
@@ -41,7 +37,7 @@ use romacs_display_protocol::{
     PresentationId, PresentedFramePlacement, Rect,
 };
 use romacs_font::{FontRequest, FontResolver, publish_face_text};
-use romacs_layout_input::{Answer, Question, Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
+use romacs_layout_input::{Columns, NoFont, ChildFrameSnapshot, PlacedWindowSnapshot, STATUS_BAR_ACCENT, STATUS_BAR_PAD, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot, FrameSnapshot, Face, FaceHandle, MeasureInput, Measured, LineWrap, PointPlace, Row, WindowEnd, StretchWidth, stretch_advance, tab_advance};
 
 /// Resolve the actual default monospace geometry before window sizing.
 pub fn frame_metrics(face: &Face) -> Result<(u32, u32), String> {
@@ -329,21 +325,6 @@ impl LayoutEngine {
         let ends = placed_windows(snapshot).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, (px::of(placed.x), px::of(placed.y)), None, &snapshot.no_font, columns))).collect();
         store.cache.finish();
         ends
-    }
-    /// FRAME's one window laid out as `lay_out` lays it out, and QUESTION
-    /// answered (`romacs_layout_input::Answer`).
-    ///
-    /// # Errors
-    ///
-    /// For a frame of other than one window, or as `lay_out`.
-    pub fn ask(&mut self, frame: &FrameSnapshot, columns: &dyn Columns, question: Question) -> Result<(WindowEnd, Answer), String> {
-        let store = &mut self.store;
-        store.rules(frame.font_selection, &frame.font_alternatives, &frame.fontsets, &frame.no_font);
-        let [placed] = &frame.windows[..] else { return Err("a question asks one window".into()) };
-        store.cache.begin();
-        let asked = store.kept(columns, |kept| window::ask_window(&placed.snapshot, kept, (px::of(placed.x), px::of(placed.y)), question));
-        store.cache.finish();
-        asked
     }
     /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
     ///

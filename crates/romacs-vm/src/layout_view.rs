@@ -9,18 +9,8 @@ use crate::known::Known;
 use crate::properties::Key;
 use crate::text::{Text, TextBody};
 use crate::{Result, Value, Vm};
-use romacs_layout_input::{
-    Face, FaceRun, FontAlternativeState, FontSelectionState, FontsetState, Hscroll, LineNumbers,
-    LineWrap, NoFont, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot,
-};
+use romacs_layout_input::{Face, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
 use std::ops::Range;
-use std::sync::Arc;
-
-const RAW_BYTE_TABLE: [u8; 256] = {
-    let (mut table, mut i) = ([0u8; 256], 0);
-    while i < 256 { table[i] = i as u8; i += 1; }
-    table
-};
 
 /// Zero-copy `TextView` directly over a plain buffer's `TextBody`.
 pub(crate) struct BufferView<'a> { body: &'a TextBody, bounds: Range<usize> }
@@ -30,11 +20,6 @@ impl<'a> BufferView<'a> {
         let r = text.accessible();
         Self { body: text.body(), bounds: r.start.0..r.end.0 }
     }
-
-    fn push_utf8<'b>(&'b self, range: Range<usize>, out: &mut Vec<Slice<'b>>) {
-        if range.start >= range.end { return; }
-        for s in self.body.str_chunks_in(range) { out.push(Slice::Utf8(s)); }
-    }
 }
 
 impl TextView for BufferView<'_> {
@@ -43,26 +28,9 @@ impl TextView for BufferView<'_> {
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>) {
         let end = range.end.min(self.bounds.end);
         let start = range.start.max(self.bounds.start).min(end);
-        if start == end { return; }
-        if !self.body.has_raw() { self.push_utf8(start..end, out); return; }
-        let mut cursor = start;
-        for &raw_pos in self.body.raw_in(start..end) {
-            let at = raw_pos as usize;
-            if at >= end { break; }
-            self.push_utf8(cursor..at, out);
-            if let Some(lead) = self.body.byte_at(at) {
-                let len = crate::text::placeholder_len(lead);
-                if crate::text::raw_byte_lead(lead) && let Some(b2) = self.body.byte_at(at + 1) {
-                    let b = usize::from(((lead & 0x03) << 6) | (b2 & 0x3F));
-                    out.push(Slice::Raw(&RAW_BYTE_TABLE[b..=b]));
-                } else {
-                    let internal = self.body.bytes();
-                    if at + len <= internal.len() { out.push(Slice::Verbatim(&internal[at..at + len])); }
-                }
-                cursor = (at + len).min(end);
-            }
+        if start < end {
+            for s in self.body.str_chunks_in(start..end) { out.push(Slice::Utf8(s)); }
         }
-        self.push_utf8(cursor..end, out);
     }
 
     fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
@@ -105,28 +73,8 @@ pub(crate) struct QueryOpts {
     pub(crate) point_byte: Option<usize>,
 }
 
-struct WindowParams {
-    window_id: u64, width: u32, body_height: f32, vscroll_px: u32,
-    hscroll: Hscroll, wrap: LineWrap, tab_width: u32,
-    left_fringe: u32, right_fringe: u32, line_glyphs: [Option<char>; 2],
-    font_selection: FontSelectionState, fontsets: Arc<FontsetState>, no_font: NoFont,
-    point_byte: Option<usize>,
-}
-
 #[expect(clippy::cast_precision_loss, reason = "window pixel dimensions fit in f32")]
 pub(crate) fn px_f32(v: u32) -> f32 { v as f32 }
-
-impl WindowParams {
-    fn ctx<'a>(&'a self, faces: &'a [Face], line_numbers: Option<&'a LineNumbers>, alts: &'a FontAlternativeState) -> WindowCtx<'a> {
-        WindowCtx {
-            window_id: self.window_id, width: self.width, body_height: self.body_height,
-            vscroll_px: self.vscroll_px, hscroll: self.hscroll, wrap: self.wrap,
-            tab_width: self.tab_width, left_fringe: self.left_fringe, right_fringe: self.right_fringe,
-            line_glyphs: self.line_glyphs, line_numbers, faces, point_byte: self.point_byte,
-            font_selection: self.font_selection, font_alternatives: alts, fontsets: &self.fontsets, no_font: &self.no_font,
-        }
-    }
-}
 
 impl Vm {
     /// O(1) check whether WINDOW showing BUFFER can use zero-copy `BufferView`.
@@ -168,44 +116,48 @@ impl Vm {
             && a.weight == b.weight && a.italic == b.italic && a.width == b.width && a.decor.boxed == b.decor.boxed)
     }
 
-    fn window_params(&mut self, window: Value, buffer: Value, opts: QueryOpts, read_glyphs: bool) -> Result<WindowParams> {
-        let (width, height) = self.window_body_size(window)?;
-        let w = self.window(window)?;
-        let (window_id, vscroll) = (w.id, w.vscroll_px);
+    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
+        if !self.has_layout_host() { return Ok(None); }
+        let (columns, (width, height)) = (self.buffer_width_rule(buffer)?, self.window_body_size(window)?);
+        let (window_id, vscroll) = { let w = self.window(window)?; (w.id, w.vscroll_px) };
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
-        let line_glyphs = if read_glyphs && (left_fringe == 0 || right_fringe == 0) { self.line_glyphs(buffer)? } else { [None; 2] };
-        let (tab_width, wrap) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?);
-        let hscroll = self.window_hscroll_px(window, buffer)?;
+        let line_glyphs = if shown.is_some() && (left_fringe == 0 || right_fringe == 0) { self.line_glyphs(buffer)? } else { [None; 2] };
+        let (tab_width, wrap, hscroll) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?, self.window_hscroll_px(window, buffer)?);
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
-        Ok(WindowParams {
+        let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
+        let table = if shown.is_none() { Some(self.window_faces(window)?) } else { None };
+        let borrowed_faces = table.as_ref().map(|t| self.face_table(t).faces_borrow());
+        let owned_faces = shown.map(|s| s.published_faces(self));
+        let faces: &[Face] = match (&owned_faces, &borrowed_faces) {
+            (Some(f), _) => f,
+            (None, Some(f)) => f,
+            _ => unreachable!(),
+        };
+        let ctx = WindowCtx {
             window_id, width: opts.width.unwrap_or(width), body_height: opts.body_height.unwrap_or(px_f32(height)),
             vscroll_px: opts.vscroll_px.unwrap_or(vscroll), hscroll, wrap, tab_width, left_fringe, right_fringe,
-            line_glyphs, font_selection: self.display_state.font_selection_order, fontsets: self.fontset_state(),
-            no_font: self.no_font_display(), point_byte: opts.point_byte,
-        })
+            line_glyphs, line_numbers: shown.and_then(ShownText::line_numbers), faces, point_byte: opts.point_byte,
+            font_selection: self.display_state.font_selection_order,
+            font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
+        };
+        match shown {
+            Some(s) => self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose(),
+            None => {
+                let Ok(body) = self.shown_text(buffer) else { return Ok(None) };
+                let view = BufferView::new(body);
+                self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+            }
+        }
     }
 
     /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies.
     pub(crate) fn query_plain(&mut self, window: Value, buffer: Value, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        if !self.has_layout_host() { return Ok(None); }
-        let (columns, table) = (self.buffer_width_rule(buffer)?, self.window_faces(window)?);
-        let params = self.window_params(window, buffer, opts, false)?;
-        let Ok(body) = self.shown_text(buffer) else { return Ok(None) };
-        let faces = self.face_table(&table).faces_borrow();
-        let view = BufferView::new(body);
-        let ctx = params.ctx(&faces, None, &self.display_state.font_alternatives);
-        self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+        self.query_window(window, buffer, None, opts, q)
     }
 
     /// Run QUERY over a materialized `ShownText`.
     pub(crate) fn query_shown(&mut self, window: Value, buffer: Value, shown: &ShownText, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        if !self.has_layout_host() { return Ok(None); }
-        let columns = self.buffer_width_rule(buffer)?;
-        let params = self.window_params(window, buffer, opts, true)?;
-        let faces = shown.published_faces(self);
-        let view = shown.view();
-        let ctx = params.ctx(&faces, shown.line_numbers(), &self.display_state.font_alternatives);
-        self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+        self.query_window(window, buffer, Some(shown), opts, q)
     }
 
     /// Run QUERY directly over an already-published `WindowSnapshot`.
