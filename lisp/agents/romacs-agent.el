@@ -3430,10 +3430,12 @@ answer not handled leaves its session starting)."
       (romacs-agent--raise session (list :type 'error :text text)))))
 
 (defun romacs-agent--ring-launch-p (session)
-  "Whether SESSION's host should launch in memory-only ring mode."
-  (and (not (romacs-agent--per-turn-p session))
-       (romacs-agent--harness-get session :log-path)
-       t))
+  "Known harness log path for launching SESSION in ring mode, or nil.
+Returns nil when the harness cannot name its log (e.g. a fresh Claude
+conversation in a project slug over 200 characters), keeping the old path."
+  (when-let* (((not (romacs-agent--per-turn-p session)))
+              (log-fn (romacs-agent--harness-get session :log-path)))
+    (funcall log-fn session)))
 
 (defun romacs-agent--ring-host-p (session)
   "Whether SESSION's supervisor `host.json' declares memory-only ring mode."
@@ -3527,8 +3529,6 @@ NOTES-ONLY is non-nil when the connection was opened for a notes host."
          (cond (notes-only 'notes-attached)
                ((eq (gethash "notesOnly" record) t) 'unexpected-notes-host)
                (t 'attached)))
-        ((gethash "gap" record) 'gap)
-        ((gethash "refill" record) 'refill)
         (t 'journal)))
 
 (defun romacs-agent--attached-state (approvals-p input-seq completed-seq)
@@ -3543,12 +3543,8 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
 Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
   (when (and (hash-table-p record) (eq (gethash "ring" record) t))
     (process-put process 'ring-host t)
-    (let ((ring-state (romacs-agent--apply-status session record))
-          (gap (or (eq (gethash "gap" record) t) (and (process-get process 'ring-gap) t))))
-      (process-put process 'ring-gap nil)
-      (cons ring-state
-            (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0)
-                  :gap gap :refill-epoch (or (gethash "refillEpoch" record) 0))))))
+    (let ((ring-state (romacs-agent--apply-status session record)))
+      (cons ring-state (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0))))))
 
 (defun romacs-agent--supervisor-attached (session process &optional record)
   "Finish SESSION's replay from PROCESS (with ack RECORD) and let work go."
@@ -3582,9 +3578,6 @@ Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
       ('journal
        (unless notes-only (romacs-agent--kept session process))
        (romacs-agent--record session record))
-      ('gap (process-put process 'ring-gap t))
-      ('refill
-       (romacs-agent--raise session (list :type 'ring-refill :epoch (or (gethash "refill" record) 0))))
       ('notes-refused (delete-process process))
       ('notes-attached
        (process-put process 'attached t)
@@ -5466,18 +5459,15 @@ run is of that login (`romacs-agent--attempt-stamp')."
 
 (defun romacs-agent--host-command (session argv input images)
   "Build `romacs-agent-host' argv for SESSION running ARGV with INPUT/IMAGES.
-Uses memory-only `--ring' mode (with `--log' and `--seq-floor') for paged
-harnesses, keeping `--store' for other harnesses."
+Uses memory-only `--ring' mode (with `--log' and `--seq-floor') when the
+harness names its log path, keeping `--store' / journal otherwise."
   (let* ((host (romacs-agent--program "romacs-agent-host"))
-         (ring (romacs-agent--ring-launch-p session))
-         (log-fn (and ring (romacs-agent--harness-get session :log-path)))
-         (log-path (and log-fn (funcall log-fn session))))
+         (log-path (romacs-agent--ring-launch-p session)))
     (append (list host "--dir" (romacs-agent-dir session)
                   "--socket" (romacs-agent-host-socket session)
                   "--note" (romacs-agent--run-note session))
-            (if ring
-                (append (list "--ring")
-                        (and log-path (list "--log" log-path))
+            (if log-path
+                (append (list "--ring" "--log" log-path)
                         (and (> (romacs-agent-seq session) 0)
                              (list "--seq-floor" (number-to-string (romacs-agent-seq session)))))
               (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))

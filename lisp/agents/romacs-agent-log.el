@@ -221,10 +221,6 @@ its summary (`romacs-agent-log--summary').")
   "Deferred composer motions, newest first.
 Each entry holds an undo list cell, the old composer start and the delta.")
 (defvar-local romacs-agent-log--seq 0 "The seq of the last record drawn.")
-(defvar-local romacs-agent-log--ring-gap nil
-  "Non-nil when the last live ring fill observed an active or pending gap turn.")
-(defvar-local romacs-agent-log--refill-epoch 0
-  "Monotonic host refill epoch observed by the last live ring fill.")
 (defvar-local romacs-agent-log--from nil
   "Where the drawn records begin (a place, as `romacs-agent--journal-tail'
 gives it), or nil when they begin at the session's start; `transcript'
@@ -1903,16 +1899,8 @@ says what the chat's session says after each."
         (setq romacs-agent-log--title (romacs-agent-title session))
         (romacs-agent-log--set-session session))
       (pcase (plist-get event :type)
-        ('ring-gap (romacs-agent-log--refill-ring session))
-        ('ring-refill
-         (when (or romacs-agent-log--ring-gap
-                   (> (or (plist-get event :epoch) 0) romacs-agent-log--refill-epoch))
-           (romacs-agent-log--refill-ring session)))
         ('ring-reattach
-         (when (or (plist-get event :gap)
-                   romacs-agent-log--ring-gap
-                   (> (or (plist-get event :refill-epoch) 0) romacs-agent-log--refill-epoch)
-                   (> (or (plist-get event :host-seq) 0) romacs-agent-log--seq))
+         (when (> (or (plist-get event :host-seq) 0) romacs-agent-log--seq)
            (romacs-agent-log--refill-ring session)))
         (_ (romacs-agent-log-draw session event)))
       (romacs-agent-log--progress event)
@@ -2288,8 +2276,6 @@ attachment advanced past SNAP's seq during the fill, refreshes up to twice."
          (seq (or (gethash "seq" meta) 0))
          (log-path (romacs-agent--value (gethash "logPath" meta)))
          (log-end (romacs-agent--value (gethash "logEnd" meta)))
-         (gap (eq (gethash "gap" meta) t))
-         (epoch (or (gethash "refillEpoch" meta) 0))
          (running (member state '("running" "ask")))
          (plan (progn (require 'romacs-agent-history)
                       (romacs-agent-log--bound-plan
@@ -2299,9 +2285,7 @@ attachment advanced past SNAP's seq during the fill, refreshes up to twice."
       (romacs-agent-log--draw-segment-plan session plan))
     (when records
       (romacs-agent-log--replay-ring session records running))
-    (setq romacs-agent-log--seq (max romacs-agent-log--seq seq)
-          romacs-agent-log--ring-gap gap
-          romacs-agent-log--refill-epoch (max romacs-agent-log--refill-epoch epoch))
+    (setq romacs-agent-log--seq (max romacs-agent-log--seq seq))
     (if (and (< (or depth 0) 2)
              (> (romacs-agent-seq session) romacs-agent-log--seq))
         (when-let* ((fresh (romacs-agent--fetch-ring session)))
@@ -2485,7 +2469,6 @@ drew forgotten, its markers let go, its composer kept."
   (setq romacs-agent-log--current nil romacs-agent-log--early nil romacs-agent-log--asks nil
         romacs-agent-log--attributed nil romacs-agent-log--ended-asks nil
         romacs-agent-log--prompts nil romacs-agent-log--seq 0 romacs-agent-log--drawn-ahead nil
-        romacs-agent-log--ring-gap nil romacs-agent-log--refill-epoch 0
         romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil
         romacs-agent-log--thinking-overrides nil romacs-agent-log--earlier-segments nil))
 
