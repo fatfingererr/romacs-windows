@@ -391,13 +391,13 @@ impl Vm {
     pub(crate) fn visible_line_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, hide: bool) -> Result<(usize, i64)> {
         let (at, moved) = self.line_motion(buffer, pt, lines)?;
         let invisible = self.known_symbol(Known::Invisible);
-        if !hide || self.char_property_absent(buffer, invisible, pt.min(at)..pt.max(at)) { return Ok((at, moved)); }
+        if !hide || self.char_property_absent(buffer, invisible, pt.min(at).saturating_sub(1)..pt.max(at)) { return Ok((at, moved)); }
         let (begv, zv) = { let r = self.shown_text(buffer)?.accessible(); (r.start.0, r.end.0) };
         let (mut at, mut moved) = (pt, 0);
         while moved != lines {
             if lines > 0 {
-                let Some(newline) = self.shown_text(buffer)?.newline_after(at, zv) else { break };
-                (at, moved) = (self.visible_line_end(window, buffer, newline + 1, zv)?, moved + 1);
+                let Some(next) = self.next_visible_line(window, buffer, at, zv)? else { at = zv; break };
+                (at, moved) = (next, moved + 1);
             } else {
                 at = self.visible_line_start(window, buffer, at)?;
                 if at <= begv { break; }
@@ -406,6 +406,17 @@ impl Vm {
             self.native_poll_text()?;
         }
         Ok((at, moved))
+    }
+
+    /// The start of the line after the first newline past AT that WINDOW
+    /// shows; none when every newline to ZV is hidden.
+    fn next_visible_line(&mut self, window: Value, buffer: Value, mut at: usize, zv: usize) -> Result<Option<usize>> {
+        while let Some(newline) = self.shown_text(buffer)?.newline_after(at, zv) {
+            if !self.hides_newline(window, buffer, newline)? { return Ok(Some(newline + 1)); }
+            at = newline + 1;
+            self.native_poll_text()?;
+        }
+        Ok(None)
     }
 
     pub(crate) fn visible_line_start(&mut self, window: Value, buffer: Value, at: usize) -> Result<usize> {

@@ -100,4 +100,3 @@ fn vertical_motion_over_hidden_starts_matches_pinned_gnu() {
     let failures = differ_from_gnu(&mut batch_vm(), &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-

@@ -59,6 +59,53 @@
     (line-move -1)
     (should (= (point) 2))))
 
+(ert-deftest line-move-tests-folded-tail ()
+  ;; A fold running to the end of the buffer ends no line: going down
+  ;; fails there and C-e reaches the end, as on a folded last heading.
+  (dolist (text (list (concat "head" (propertize "\nhidden1\nhidden2" 'invisible t))
+                      (concat "a1" (propertize "\nhidden\n" 'invisible t) "a2")
+                      (concat "a1" (propertize "\nhidden\n" 'invisible t))))
+    (dolist (start '(1 2))
+      (line-move-tests--with text start
+        (should-not (line-move 1 t))
+        (should (= (point) (point-max)))
+        (goto-char start)
+        (should-error (line-move 1) :type 'end-of-buffer)
+        (should (= (point) (point-max)))
+        (goto-char start)
+        (move-end-of-line 1)
+        (should (= (point) (point-max)))))))
+
+(ert-deftest line-move-tests-hidden-newline-above ()
+  ;; Going up, a hidden newline just before the line above joins it to
+  ;; the line before that.
+  (line-move-tests--with (concat "head" (propertize "\n" 'invisible t) "tail\nline2") 13
+    (should (eq (line-move -1 t) t))
+    (should (= (point) 3)))
+  (line-move-tests--with "a1\nhidden\nb1\n" 14
+    (overlay-put (make-overlay 3 11) 'invisible t)
+    (should (eq (line-move -1 t) t))
+    (should (= (point) 1))
+    (goto-char 12)
+    (should-not (line-move -1 t))
+    (should (= (point) 1))))
+
+(ert-deftest line-move-tests-unibyte ()
+  (line-move-tests--with "abc\ndefgh\nij" 2
+    (set-buffer-multibyte nil)
+    (should (eq (line-move 1) t))
+    (should (= (point) 6))
+    (move-end-of-line 1)
+    (should (= (point) 10))
+    (goto-char 1)
+    (insert "xy")
+    (goto-char 2)
+    (should (eq (line-move 1) t))
+    (should (= (point) 8))
+    (move-end-of-line 1)
+    (should (= (point) 12))
+    (should-error (line-move 2) :type 'end-of-buffer)))
+
 (ert-deftest line-move-tests-fields ()
   (line-move-tests--with (concat (propertize "Prompt: " 'field 'prompt 'rear-nonsticky t) "first\nsecond") 16
     (line-move -1)

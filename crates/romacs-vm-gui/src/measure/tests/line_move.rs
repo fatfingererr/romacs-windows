@@ -151,3 +151,29 @@ fn tall_rows_step_through_vscroll() {
     assert_eq!(line_move(&mut h, 1, "next-line", true), "(t 3)", "a tall heading is just a row");
     assert_eq!(h.eval("(window-vscroll nil t)"), "0");
 }
+
+/// A unibyte buffer, painted or just edited, moves as a multibyte one.
+#[test]
+fn unibyte_buffers_move() {
+    for visual in ["t", "nil"] {
+        let mut h = with_text(r#"(insert "abc\ndefgh\nij")"#, 2);
+        h.eval(&format!("(setq line-move-visual {visual})"));
+        h.eval("(set-buffer-multibyte nil)");
+        assert_eq!(line_move(&mut h, 1, "nil", false), "(t 6)", "visual {visual}");
+        h.eval("(progn (goto-char 1) (insert \"xy\") (goto-char 2))");
+        assert_eq!(line_move(&mut h, 1, "nil", false), "(t 8)", "visual {visual}, after an edit");
+        assert_eq!(line_move(&mut h, -1, "next-line", false), "(t 2)", "visual {visual}, back up");
+    }
+}
+
+/// Moving in a buffer the selected window does not show leaves that
+/// window's start and vscroll alone, over a tall row too.
+#[test]
+fn another_buffer_leaves_the_window_alone() {
+    let image = r#"(let ((h (* 3 (window-body-height nil t))))
+      (insert "top\n" (propertize "pic" 'display `(image :type svg :data ,(format "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='%d'><rect width='40' height='%d'/></svg>" h h))) "\nafter\n")
+      (set-window-start nil 5))"#;
+    let mut h = with_text(image, 5);
+    assert_eq!(h.eval(r#"(with-temp-buffer (insert "a\nb\n") (goto-char 3) (list (romacs--line-move -1 nil) (point)))"#), "(t 1)");
+    assert_eq!(h.eval("(list (window-start) (window-vscroll nil t))"), "(5 0)");
+}

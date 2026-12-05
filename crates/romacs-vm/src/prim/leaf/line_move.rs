@@ -25,9 +25,11 @@ impl Leaf<'_> {
     /// `next-line` passes it, without its signal: true when it moved ARG
     /// lines or stepped through a tall row by vscroll.
     pub(crate) fn line_move(&mut self, arg: i64, try_vscroll: bool) -> std::result::Result<bool, Fault> {
+        let buffer = self.current_buffer_value()?;
+        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let o = self.line_move_options()?;
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
-        if o.interactive && o.vscroll && try_vscroll && arg.abs() == 1 && self.vscroll_step(window, arg)? { return Ok(true); }
+        if o.interactive && o.vscroll && try_vscroll && matches!(arg, 1 | -1) && self.vscroll_step(window, arg)? { return Ok(true); }
         self.vm.set_window_vscroll_px(window, 0).map_err(Fault::Error)?;
         let hscrolled = self.vm.window(window).map_err(Fault::Error)?.hscroll > 0;
         if o.visual && o.goal_column.is_none() && !hscrolled && o.interactive { self.visual_lines(window, &o, arg) }
@@ -129,8 +131,8 @@ impl Leaf<'_> {
     fn line_edges(&self, buffer: Value, at: usize) -> std::result::Result<(bool, bool), Fault> {
         let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
         let r = b.accessible();
-        let eol = at >= r.end.0 || b.newline_after(at, r.end.0) == Some(at);
-        let bol = at <= r.start.0 || b.newline_after(at - 1, at) == Some(at - 1);
+        let eol = at >= r.end.0 || b.newline_at(at);
+        let bol = at <= r.start.0 || b.newline_at(at - 1);
         Ok((eol, bol))
     }
 
@@ -165,7 +167,8 @@ impl Leaf<'_> {
         }
         let body = self.vm.window_text_body_height(window).map_err(Fault::Error)?;
         if self.vm.rows_line_height(window).map_err(|e| self.rows_fault(e))?.is_none_or(|h| h <= body) { return Ok(false); }
-        let start = self.window_start_position(window)?;
+        let (begv, zv) = self.accessible_positions(buffer)?;
+        let start = self.window_start_position(window)?.clamp(begv, zv);
         let point = self.point()?;
         let (start, point) = (self.byte_of(buffer, start)?, self.byte_of(buffer, point)?);
         let Some(p) = self.vm.scroll_visible_place(window, buffer, start, point, body).map_err(|e| self.rows_fault(e))? else { return Ok(false) };
@@ -182,6 +185,8 @@ impl Leaf<'_> {
     /// Moved up above WINDOW's start onto a row taller than its text area:
     /// that row starts the window, scrolled to show its last row height.
     fn enter_tall_row(&mut self, window: Value) -> std::result::Result<(), Fault> {
+        let buffer = self.current_buffer_value()?;
+        if self.vm.window(window).map_err(Fault::Error)?.buffer != buffer { return Ok(()); }
         if self.point()? >= self.window_start_position(window)? { return Ok(()); }
         let body = self.vm.window_text_body_height(window).map_err(Fault::Error)?;
         let Some(height) = self.vm.rows_line_height(window).map_err(|e| self.rows_fault(e))?.filter(|&h| h > body) else { return Ok(()) };
