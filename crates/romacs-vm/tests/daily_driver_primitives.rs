@@ -186,7 +186,8 @@ fn other_window_scrolls_back_and_a_killed_buffer_has_no_lines() {
 /// What GNU batch answers wrongly or cannot make: an edit mid-line leaves
 /// `buffer-line-statistics` the true counts (`VM2-LINE-STATS1`), a deleted
 /// child frame has no terminal while its parent's lives, and the
-/// x-display- queries take the display's own name, refuse another's and
+/// x-display- queries take the display's own name, or any Wayland one
+/// (`wayland-` and digits) on a Wayland display, refuse another's and
 /// refuse a deleted frame.
 #[test]
 fn edits_deleted_frames_and_display_names() {
@@ -203,11 +204,21 @@ fn edits_deleted_frames_and_display_names() {
                    (condition-case e (x-display-pixel-width "definitely-not-a-display.invalid:12345") (error e))))"#,
         r#"(list (condition-case e (x-display-pixel-width (terminal-name)) (error e))
                  (condition-case e (x-display-pixel-height "definitely-not-a-display.invalid:12345") (error e)))"#,
+        r#"(let ((romacs-display (append '(:graphic t :pixel-width 1600) romacs-display))
+                 (terminal-name (symbol-function 'terminal-name)))
+             (unwind-protect
+                 (mapcar (lambda (names)
+                           (fset 'terminal-name (lambda (&optional _) (car names)))
+                           (condition-case e (x-display-pixel-width (cdr names)) (error e)))
+                         '(("wayland-1" . "wayland-42") ("wayland-1" . "wayland-bogus")
+                           ("wayland-1" . "wayland-") ("wayland-bogus" . "wayland-42")))
+               (fset 'terminal-name terminal-name)))"#,
     ];
     assert_eq!(romacs(&cases.map(ToString::to_string)), [
         "(4 11 6.0)",
         "(t nil (wrong-type-argument terminal-live-p t) (wrong-type-argument terminal-live-p t) (wrong-type-argument frame-live-p t))",
         r#"(1600 900 (error "Cannot connect to display server definitely-not-a-display.invalid:12345"))"#,
         r#"((error "Cannot connect to display server initial_terminal") (error "Cannot connect to display server definitely-not-a-display.invalid:12345"))"#,
+        r#"(1600 (error "Cannot connect to display server wayland-bogus") (error "Cannot connect to display server wayland-") (error "Cannot connect to display server wayland-42"))"#,
     ]);
 }

@@ -77,12 +77,20 @@ faces.el read this record; the GUI sets it when it starts.")
   "Return the width of DISPLAY's screen in pixels."
   (romacs-display-get :pixel-width))
 
+(defun romacs--wayland-display-name-p (name)
+  "Whether NAME is a Wayland display name, \"wayland-\" and one or more
+digits, as pgtk's `is_wayland_display' tests it."
+  (let ((case-fold-search nil))
+    (string-match-p "\\`wayland-[0-9]+\\'" name)))
+
 (defun romacs--display-name-p (name)
   "Whether NAME names Romacs's display: its terminal's name, or, as pgtk
-takes every Wayland display for one, any Wayland display name."
+takes every Wayland display for one, any Wayland display name when the
+terminal's is one."
   (let ((current (terminal-name)))
     (or (string= name current)
-        (and (string-prefix-p "wayland-" name) (string-prefix-p "wayland-" current)))))
+        (and (romacs--wayland-display-name-p name)
+             (romacs--wayland-display-name-p current)))))
 
 (defun romacs--x-display-get (display key)
   "The KEY capability of Romacs's display, for an x-display- query on DISPLAY.
