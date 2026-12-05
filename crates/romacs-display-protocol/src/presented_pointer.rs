@@ -157,26 +157,6 @@ impl PresentedResizeHandle {
         }
     }
 
-    #[must_use]
-    pub const fn window(self) -> DisplayWindowId {
-        self.window
-    }
-
-    #[must_use]
-    pub const fn axis(self) -> PresentedResizeAxis {
-        self.axis
-    }
-
-    #[must_use]
-    pub const fn edge(self) -> PresentedResizeEdge {
-        self.edge
-    }
-
-    #[must_use]
-    pub const fn bounds(self) -> FrameRect {
-        self.bounds
-    }
-
     const fn as_hit_region(self) -> PresentedHitRegion {
         PresentedHitRegion::new(
             Some(self.window),
@@ -1027,11 +1007,6 @@ impl PresentedHitIndex {
     #[must_use]
     pub fn regions(&self) -> &[PresentedHitRegion] {
         &self.regions
-    }
-
-    #[must_use]
-    pub(crate) fn resize_handles(&self) -> &[PresentedResizeHandle] {
-        &self.resize_handles
     }
 
     #[must_use]

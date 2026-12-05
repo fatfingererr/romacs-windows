@@ -7,9 +7,7 @@
 mod menu_heading;
 pub use menu_heading::{MenuHeadingText, PositionedMenuHeading, ResolvedMenuLabel};
 
-use crate::frame_glyphs::GlyphRowRole;
 use crate::geometry::{BandSpace, FrameSpace, LayoutRect, SpaceTranslation};
-use crate::glyph_matrix::GlyphRow;
 use crate::types::{Color, Rect};
 use crate::ui_types::ToolBarItem;
 
@@ -440,22 +438,11 @@ impl CompactBarContent {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ChromeDisplayRow {
-    row: GlyphRow,
-}
+pub struct ChromeDisplayRow;
 
 impl ChromeDisplayRow {
-    pub fn new(mut row: GlyphRow) -> Self {
-        row.pixel_y = 0.0;
-        Self { row }
-    }
-
     pub fn empty_tab_bar() -> Self {
-        Self::new(GlyphRow::new(GlyphRowRole::TabBar))
-    }
-
-    pub fn row(&self) -> &GlyphRow {
-        &self.row
+        Self
     }
 }
 
@@ -611,11 +598,6 @@ impl FrameChromeBand {
 
     pub fn bounds(&self) -> FrameRect {
         self.bounds
-    }
-
-    /// Canonical grid-row identity used by materialized chrome primitives and source maps.
-    pub(crate) fn canonical_row(&self, char_height: f32) -> u32 {
-        (self.bounds.y() / char_height.max(1.0)).round().max(0.0) as u32
     }
 
     pub fn content(&self) -> &FrameChromeContent {

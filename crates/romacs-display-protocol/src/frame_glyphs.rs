@@ -110,9 +110,8 @@ impl Default for DisplaySlotId {
 ///
 /// These fields were previously inlined on every character glyph as pure
 /// denormalization of the glyph's `face_id`. They are now resolved on demand
-/// from the frame face table by [`FrameGlyphBuffer::resolved_face`] (and the
-/// identical layout-side [`crate::glyph_matrix::FrameDisplayState`] resolver),
-/// keeping the per-glyph payload small.
+/// from the frame face table by [`FrameGlyphBuffer::resolved_face`], keeping
+/// the per-glyph payload small.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterializedFaceData {
     pub fg: Color,
@@ -198,10 +197,10 @@ pub enum FrameGlyph {
         /// Foreground/background colors, font weight/size, italic, and the
         /// underline/strike-through/overline/overstrike decorations are NOT
         /// stored per glyph; they are resolved from the frame face table by
-        /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. Both
-        /// build paths (`materialize` and `set_face`/`set_face_with_font`)
-        /// populate `FrameGlyphBuffer::faces` for every emitted `face_id`, so
-        /// the lookup is always valid.
+        /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. The
+        /// build path (`set_face`/`set_face_with_font`) populates
+        /// `FrameGlyphBuffer::faces` for every emitted `face_id`, so the
+        /// lookup is always valid.
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
         ///
@@ -473,30 +472,6 @@ impl FrameGlyph {
                 box_vertical_edges, ..
             } => Some(*box_vertical_edges),
             _ => None,
-        }
-    }
-
-    pub(crate) fn set_box_vertical_edges(&mut self, edges: BoxVerticalEdges) {
-        match self {
-            FrameGlyph::Char {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Stretch {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Image {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Video {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Xwidget {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Surface {
-                box_vertical_edges, ..
-            } => *box_vertical_edges = edges,
-            _ => {}
         }
     }
 
@@ -1767,13 +1742,11 @@ impl FrameGlyphBuffer {
 
     /// Resolve the face-derived visual attributes for `face_id`.
     ///
-    /// Returns exactly what `materialize` previously inlined onto every
-    /// [`FrameGlyph::Char`]: foreground/background colors, font weight/size,
-    /// italic, and the decoration codes/colors. The body is identical to the
-    /// layout-side `FrameDisplayState::resolve_face_for_materialize`, but reads
-    /// from this buffer's own `faces`, `background`, and `font_pixel_size`. The
-    /// not-found fallback matches materialization: white fg, frame background,
-    /// font weight 400, the frame font pixel size, and no decorations.
+    /// Returns what every [`FrameGlyph::Char`] draws with: foreground/background colors, font weight/size,
+    /// italic, and the decoration codes/colors, read from this buffer's own
+    /// `faces`, `background`, and `font_pixel_size`. The not-found fallback is
+    /// white fg, frame background, font weight 400, the frame font pixel size,
+    /// and no decorations.
     pub fn resolved_face(&self, face_id: FaceId) -> MaterializedFaceData {
         if let Some(face) = self.faces.get(&face_id) {
             MaterializedFaceData {

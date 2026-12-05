@@ -1056,7 +1056,6 @@ fn presented_resize_handle_overrides_structural_window_region_without_changing_p
         .unwrap();
     assert_eq!(hit.region().kind(), PresentedRegionKind::RightDivider);
     assert_eq!(index.regions(), &[fringe]);
-    assert_eq!(index.resize_handles(), &[handle]);
 
     let round_trip: PresentedHitIndex =
         serde_json::from_str(&serde_json::to_string(&index).unwrap()).unwrap();

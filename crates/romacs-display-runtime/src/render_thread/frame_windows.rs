@@ -2205,7 +2205,7 @@ impl GuiFrameWindowManager {
     /// `prune_stale` is intentionally NOT called here: it would
     /// incorrectly remove visible-but-idle child frames (e.g. a
     /// static posframe tooltip) that haven't received a
-    /// `FrameDisplayState` update in a while. The root-cause fix
+    /// frame update in a while. The root-cause fix
     /// ensures explicit removal on every visibility change.
     pub(super) fn tick_top_level_child_frames(&mut self) {
         self.for_each_top_level_window_mut(|window_state| {

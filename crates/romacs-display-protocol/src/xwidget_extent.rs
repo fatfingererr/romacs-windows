@@ -13,8 +13,8 @@
 //! - the visible clip, the window's text area (`window_box (s->w, xv->area,
 //!   …)`, src/xwidget.c:2841).
 //!
-//! [`XwidgetContentExtent`] is the first of these.  The glyph matrix and the
-//! frame glyph carry it next to the cropped advance so the native placement
+//! [`XwidgetContentExtent`] is the first of these.  The frame glyph carries
+//! it next to the cropped advance so the native placement
 //! reads the widget size from here and never from the layout width.
 
 use crate::{
