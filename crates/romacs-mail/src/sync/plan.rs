@@ -231,6 +231,21 @@ fn marker_uid(base: &str, uidvalidity: u32) -> Option<u32> {
     rest[..end].parse().ok()
 }
 
+/// A folder whose UIDVALIDITY changed stops: its pairs no longer name the
+/// server's messages, and fetching everything again would duplicate it.
+///
+/// # Errors
+/// The message for the folder's status.
+pub fn check_uidvalidity(state: &FolderState, server: u32) -> Result<(), String> {
+    if state.uidvalidity == server {
+        return Ok(());
+    }
+    Err(format!(
+        "UIDVALIDITY changed from {} to {server}; folder stopped, nothing fetched",
+        state.uidvalidity
+    ))
+}
+
 /// First-pass adoption of a folder mbsync kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adoption {
@@ -593,6 +608,14 @@ mod tests {
                 ..PlanCounts::default()
             }
         );
+    }
+
+    #[test]
+    fn changed_uidvalidity_stops_the_folder() {
+        let st = state(9, vec![pair(9, "a", "")]);
+        assert!(check_uidvalidity(&st, 5).is_ok());
+        let err = check_uidvalidity(&st, 6).unwrap_err();
+        assert!(err.contains("from 5 to 6"), "{err}");
     }
 
     #[test]

@@ -11,11 +11,11 @@ use super::local::{
 use super::mbsync::parse_mbsync_state;
 use super::plan::{
     Adoption, FolderState, Pair, Plan, PlanCounts, RemoteMsg, adopt_fresh, adopt_from_mbsync,
-    match_by_message_id, plan_folder,
+    check_uidvalidity, match_by_message_id, plan_folder,
 };
-use super::store::{SyncCommit, load_folder};
+use super::store::{FlagPull, SyncCommit, load_folder};
 use crate::net::imap::{FlagOp, ImapClient};
-use crate::net::{NetError, SyncMode};
+use crate::net::{ErrorKind, NetError, SyncMode};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -105,10 +105,15 @@ pub fn sync_folder<S: Read + Write>(
     run: &Run<'_>,
 ) -> Result<FolderReport, FolderError> {
     let dry = matches!(run, Run::Dry);
-    let sel = if dry || job.mode == SyncMode::Pull {
-        client.examine(&job.server)?
+    let opened = if dry || job.mode == SyncMode::Pull {
+        client.examine(&job.server)
     } else {
-        client.select(&job.server)?
+        client.select(&job.server)
+    };
+    // A folder the server will not open (a NO) stops only that folder.
+    let sel = match opened {
+        Err(e) if e.kind == ErrorKind::Imap => return Err(FolderError::Folder(e.to_string())),
+        other => other?,
     };
     let uidvalidity = sel
         .uid_validity
@@ -116,13 +121,10 @@ pub fn sync_folder<S: Read + Write>(
     let local = list_folder(&job.dir);
     let stored = load_folder(reader, &job.account, &job.server).map_err(folder_err)?;
     let (mut state, adoption) = match stored {
-        Some(st) if st.uidvalidity != uidvalidity => {
-            return Err(FolderError::Folder(format!(
-                "UIDVALIDITY changed from {} to {uidvalidity}; folder stopped, nothing fetched",
-                st.uidvalidity
-            )));
+        Some(st) => {
+            check_uidvalidity(&st, uidvalidity).map_err(FolderError::Folder)?;
+            (st, None)
         }
-        Some(st) => (st, None),
         None => {
             let a = adopt(job, uidvalidity, &local)?;
             (a.state.clone(), Some(a))
@@ -365,7 +367,11 @@ fn carry_out<S: Read + Write>(
             }
         }
         if let Some(local) = fs.local {
-            commit.flag_pulls.push((fs.path.clone(), local));
+            commit.flag_pulls.push(FlagPull {
+                base: fs.base.clone(),
+                path: fs.path.clone(),
+                flags: local,
+            });
         }
         commit.rows.push(Pair {
             uid: fs.uid,

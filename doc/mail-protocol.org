@@ -125,7 +125,8 @@ found, possibly empty.
 above, without the spam/deleted/muted exclusion; Lisp sends
 =thread:N= or =id:X= for one row.  =unread=, =flagged=, =replied= and
 =deleted= are kept in the Maildir flags too (S unset, F, R, T), by renaming
-the files; sync takes them to IMAP.
+the files; two-way sync takes S, F and R to IMAP, never T (=\Deleted=: Gmail
+would expunge the message).
 
 ** send ={path, from}=
 → ={"message_id":S}= once the server accepted it.  =path= is an RFC 5322
