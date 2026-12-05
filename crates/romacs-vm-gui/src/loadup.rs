@@ -516,9 +516,7 @@ fn load_line_command_definitions(vm: &mut Vm, source: &str) -> Result<Vec<(Strin
         ("defcustom", "track-eol"), ("defcustom", "goal-column"),
         ("defvar", "temporary-goal-column"), ("defcustom", "line-move-ignore-invisible"),
         ("defcustom", "line-move-visual"),
-        ("defun", "line-move-partial"), ("defun", "line-move"),
-        ("defun", "line-move-visual"), ("defun", "line-move-1"),
-        ("defun", "line-move-finish"), ("defun", "line-move-to-column"),
+        ("defun", "line-move"), ("defun", "line-move-visual"), ("defun", "line-move-1"),
         ("defun", "move-beginning-of-line"), ("defun", "move-end-of-line"),
     ];
     for (kind, name) in declarations {

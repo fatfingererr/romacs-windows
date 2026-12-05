@@ -2360,6 +2360,7 @@ mod leaf {
     #[cfg(test)]
     pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
     mod text_pixel_size;
+    mod line_move;
     mod quit_poll;
     mod bidi;
     pub(crate) use text_pixel_size::{TextSizeArgs, LineLabels};

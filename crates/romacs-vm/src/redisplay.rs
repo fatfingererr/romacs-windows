@@ -164,7 +164,7 @@ impl Vm {
             self.set_marker_object(start_marker, new_start, buffer)?;
             self.window_mut(window)?.end_valid = false;
         }
-        if vis.clear_vscroll { self.clear_window_vscroll(window)?; }
+        if vis.clear_vscroll { self.set_window_vscroll_px(window, 0)?; }
         if new_point.integer_value() != Some(old_point) { self.set_window_point_position(window, new_point)?; }
         Ok(moved)
     }
@@ -241,7 +241,7 @@ impl Vm {
         if let Some(byte) = self.window_centre(window, point_byte, target, body_px, (margin_rows * i64::from(line_h)) as f32)? {
             let pos = self.pos_at(buffer, byte)?;
             self.set_window_start(window, pos, true)?;
-            self.clear_window_vscroll(window)?;
+            self.set_window_vscroll_px(window, 0)?;
         }
         Ok(())
     }
@@ -290,7 +290,7 @@ impl Vm {
         if new_start >= zv { return Ok(Some(Known::EndOfBuffer)); }
         let new_start_pos = self.pos_at(buffer, new_start)?;
         self.set_window_start(window, new_start_pos, false)?;
-        self.clear_window_vscroll(window)?;
+        self.set_window_vscroll_px(window, 0)?;
         let new_point = self.scroll_place_point(window, (start_byte, new_start, point_byte), (step, (-moved).max(0), whole, body_rows, margin), (preserve, saved_pos))?;
         if new_point != point_byte {
             let pos = self.pos_at(buffer, new_point)?;
@@ -357,7 +357,7 @@ impl Vm {
         Ok((vpos, gx))
     }
 
-    fn scroll_visible_place(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<Option<romacs_layout_input::PlacedPos>> {
+    pub(crate) fn scroll_visible_place(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<Option<romacs_layout_input::PlacedPos>> {
         if !self.has_layout_host() || point < start { return Ok(None); }
         let vscroll = self.window(window)?.vscroll_px;
         let opts = crate::layout_view::QueryOpts { body_height: Some(crate::layout_view::px_f32(body_px)), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
@@ -376,7 +376,7 @@ impl Vm {
     }
 
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "window text area height is non-negative pixels")]
-    fn window_text_body_height(&mut self, window: Value) -> Result<u32> {
+    pub(crate) fn window_text_body_height(&mut self, window: Value) -> Result<u32> {
         if let Some(h) = self.window_text_area_height(window)? { return Ok(h.max(0.0).round() as u32); }
         let px = crate::window::Windows::new(self).text_area_pixels(window, false, true).map_err(crate::forwarded::fault_text)?;
         Ok(u32::try_from(px.max(0)).unwrap_or(0))
@@ -433,9 +433,10 @@ impl Vm {
         })
     }
 
-    fn clear_window_vscroll(&mut self, window: Value) -> Result<()> {
-        if self.window(window)?.vscroll_px != 0 {
-            self.window_mut(window)?.vscroll_px = 0;
+    /// WINDOW's vertical scroll to PX pixels, outside band building.
+    pub(crate) fn set_window_vscroll_px(&mut self, window: Value, px: u32) -> Result<()> {
+        if self.window(window)?.vscroll_px != px {
+            self.window_mut(window)?.vscroll_px = px;
             self.display_state.version += 1;
         }
         Ok(())
