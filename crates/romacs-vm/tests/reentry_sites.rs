@@ -29,7 +29,7 @@ const ENTRIES: &[&str] = &[
     "compile_walk", "compile_unit", "run_aftermath",
     "call_prepared_source", "call_prepared_source_propagating", "invoke_prepared_with",
     "frame_snapshot", "freeze_host_frame", "resize_root_window", "read_source_raw",
-    "catching", "run_command_step", "idle_round", "resume_parked",
+    "catching", "run_command_step", "idle_round", "resume_parked", "leaf_lisp", "eval_prepare",
 ];
 
 const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "collector"];

@@ -7,9 +7,11 @@
 ;; working tree, untracked files included and ignored ones left out, written
 ;; as a git tree object through a private index.  The user's index, stash,
 ;; refs and files are never touched; the objects are loose, and git's
-;; garbage collection takes them in its time.  A turn's diff is the diff of
-;; its two trees, in `diff-mode': its hunks go to their source, and revert
-;; (\\[universal-argument] \\[diff-apply-hunk]) as any diff's do.
+;; garbage collection takes them in its time.  A turn's change is that
+;; from its first tree to its last, in a change view (`vc-change-show'):
+;; a folded line per file, its patch on unfolding, its lines going to
+;; their source, a hunk or a file taken back out of the project by
+;; `vc-change-revert'.
 ;;
 ;; A turn is named by its message's request id, journaled with it.  Its
 ;; start is taken as the message is written, not when its record is read
@@ -22,7 +24,8 @@
 ;;; Code:
 
 (require 'romacs-agent)
-(require 'diff-mode)
+
+(declare-function vc-change-show "vc-change" (root base target &optional title))
 
 (defcustom romacs-agent-checkpoints t
   "Whether a live session's turns are bracketed by checkpoints of its
@@ -175,32 +178,13 @@ follows it; TURN nil spans every turn."
               (let ((last (car (last checkpoints))))
                 (and (eq (nth 1 last) 'end) last)))))))
 
-(defun romacs-agent-diff--show (name root from to)
-  "Show the diff of trees FROM and TO, of the project at ROOT, in buffer
-NAME, in another window than this one."
-  (let ((buffer (get-buffer-create name)))
-    (with-current-buffer buffer
-      (let ((inhibit-read-only t)) (erase-buffer))
-      (setq default-directory (file-name-as-directory root))
-      (diff-mode)
-      (setq buffer-read-only t))
-    (let ((default-directory (file-name-as-directory root)))
-     (make-process
-     :name "romacs-agent-diff" :buffer buffer :noquery t :connection-type 'pipe
-     :command (list "git" "--no-pager" "diff" "--no-color" "--no-ext-diff" "-M" from to)
-     :sentinel (lambda (process _)
-                 (when (and (not (process-live-p process)) (buffer-live-p buffer))
-                   (with-current-buffer buffer
-                     (goto-char (point-min))
-                     (when (= (point-min) (point-max))
-                       (let ((inhibit-read-only t)) (insert "No change.\n")))
-                     (set-buffer-modified-p nil))))
-     :filter (lambda (process text)
-               (when (buffer-live-p (process-buffer process))
-                 (with-current-buffer (process-buffer process)
-                   (let ((inhibit-read-only t))
-                     (save-excursion (goto-char (point-max)) (insert text))))))))
-    (pop-to-buffer buffer '((display-buffer-reuse-window display-buffer-pop-up-window) (inhibit-same-window . t)))))
+(defun romacs-agent-diff--show (title root from to)
+  "Show the change from tree FROM to tree TO of the project at ROOT in a
+change view titled TITLE, in another window than this one."
+  (require 'vc-change)
+  (let ((display-buffer-overriding-action
+         '((display-buffer-reuse-window display-buffer-pop-up-window) (inhibit-same-window . t))))
+    (vc-change-show root from to title)))
 
 (defun romacs-agent-diff-turn (session turn)
   "Show what SESSION's TURN (its message's request id) changed in its
@@ -209,13 +193,13 @@ compared with the project now."
   (let* ((span (or (romacs-agent-diff--span (romacs-agent-diff--checkpoints session) turn)
                    (user-error (if turn "No checkpoint of this turn" "No checkpoints in this session"))))
          (start (car span)) (end (cadr span))
-         (name (format "*agent diff: %s %s*" (romacs-agent-title session) (if turn (format "#%d" turn) "all"))))
+         (title (format "agent diff: %s %s" (romacs-agent-title session) (if turn (format "#%d" turn) "all"))))
     (if end
-        (romacs-agent-diff--show name (nth 3 start) (nth 2 start) (nth 2 end))
+        (romacs-agent-diff--show title (nth 3 start) (nth 2 start) (nth 2 end))
       (romacs-agent-diff--snapshot
        session (car start) 'now
        (lambda (tree root)
-         (if tree (romacs-agent-diff--show name root (nth 2 start) tree)
+         (if tree (romacs-agent-diff--show title root (nth 2 start) tree)
            (message "Could not read the project now")))))))
 
 (provide 'romacs-agent-diff)

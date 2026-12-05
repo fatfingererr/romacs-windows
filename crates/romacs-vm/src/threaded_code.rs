@@ -173,6 +173,16 @@ fn install_typed(inst: &mut Inst) -> bool {
             inst.c = narrow(start);
             inst.handler = audited::t_map_next;
         }
+        // A late binding's or a capture cell's registers, as wide operands,
+        // and the symbol slot it names, if any: an op with one register
+        // names it twice.
+        Op::BindLate(slot, cell) => vars(inst, audited::t_bind_late, (cell, cell, slot)),
+        Op::UnbindLate(cell) => vars(inst, audited::t_unbind_late, (cell, cell, 0)),
+        Op::ReadLate(a, cell, slot) => vars(inst, audited::t_read_late, (a, cell, slot)),
+        Op::LateForwarded(a, cell) => vars(inst, audited::t_late_forwarded, (a, cell, 0)),
+        Op::WriteLate(cell, b, slot) => vars(inst, audited::t_write_late, (cell, b, slot)),
+        Op::ReadCell(a, cell) => vars(inst, audited::t_read_cell, (a, cell, 0)),
+        Op::WriteCell(cell, b) => vars(inst, audited::t_write_cell, (cell, b, 0)),
         Op::Sealed(a, _, d, argc) => {
             let Some(typed) = typed_kernel(inst.value, argc) else { return false };
             (inst.a, inst.d, inst.e) = (a, d, narrow(argc));
@@ -192,6 +202,11 @@ fn bytes(i: &mut Inst, typed: Handler, wide: Handler) {
         }
         _ => i.handler = wide,
     }
+}
+/// A `Vars` op's HANDLER, with its registers A and B and the slot C.
+fn vars(i: &mut Inst, handler: Handler, (a, b, slot): (usize, usize, usize)) {
+    (i.a, i.b, i.c) = (a, b, narrow(slot));
+    i.handler = handler;
 }
 /// The typed fast path (`threaded_hot.rs`) of `kernel(TARGET, ARGC)`, if it
 /// has one, X at D and Y at D+1 in a window, and the handler of its other
@@ -338,6 +353,34 @@ mod tests {
         stray[0] = lower(&vm, Op::Return(0));
         stray[0].handler = audited::t_constant_wide;
         assert_eq!(validate(&f, stray).err(), Some(Refusal::Typed { at: 0 }));
+    }
+
+    /// The same for a late binding's or a capture cell's op: its handler and
+    /// registers are what validation took from the op, and a symbol slot is
+    /// never a register operand.
+    #[test]
+    fn a_vars_handler_runs_only_the_operands_validation_checked() {
+        let mut vm = Vm::new();
+        let (f, body) = function(&mut vm, "(defun st-plain (x y) (if x (cons x y) y))", "st-plain");
+        let typed = |op: Op, forged: Handler| {
+            let mut changed = body.clone();
+            changed[0] = lower(&vm, op);
+            (changed[0].a, changed[0].b, changed[0].c, changed[0].handler) = (usize::MAX, usize::MAX, u32::MAX, forged);
+            let code = validate(&f, changed).unwrap();
+            (code[0].handler, code[0].a, code[0].b, code[0].c)
+        };
+        let read_cell: Handler = audited::t_read_cell;
+        let (handler, a, b, c) = typed(Op::ReadCell(0, 1), audited::t_write_cell);
+        assert!(std::ptr::fn_addr_eq(handler, read_cell), "validation chose the handler");
+        assert_eq!((a, b, c), (0, 1, 0));
+        let bind_late: Handler = audited::t_bind_late;
+        let (handler, a, b, c) = typed(Op::BindLate(9_999, 1), audited::t_read_late);
+        assert!(std::ptr::fn_addr_eq(handler, bind_late));
+        assert_eq!((a, b, c), (1, 1, 9_999), "the slot is no register");
+        let width = f.regs;
+        let mut outside = body.clone();
+        outside[0] = lower(&vm, Op::WriteLate(width, 0, 0));
+        assert_eq!(validate(&f, outside).err(), Some(Refusal::Register { at: 0, register: width, width }));
     }
 
     #[test]

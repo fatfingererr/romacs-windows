@@ -42,6 +42,7 @@ impl Vm {
     /// `eval' in place, for Rust callers; Lisp's runs its request as a call
     /// of its own engine (prims/eval.rs).
     pub(super) fn eval_primitive(&mut self, args: &[Value]) -> Result<Value> {
+        // REENTRY(eval_prepare, clean): ARGS are read before its Lisp runs and not after; only what it returns is used
         let (function, captures) = match self.eval_prepare(args)? {
             Evaluation::Value(value) => return Ok(value),
             Evaluation::Request(function, captures) => (function, captures),

@@ -204,6 +204,12 @@ pub struct SearchReply {
     /// Materialized `search_results` slot id, or `None` for direct queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<i64>,
+    /// Threads the query matches, when only the newest `limit` were materialized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    /// The query's text terms, for showing why a message matched (`Expr::text_terms`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
 }
 
 /// One row from the threads relation.

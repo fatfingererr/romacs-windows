@@ -139,4 +139,15 @@
       (should (equal (substring-no-properties (romacs-key-hint "\\[romacs-key-hint-tests-search] searches"))
                      "/ searches")))))
 
+(ert-deftest romacs-key-hint-names-function-keys-as-keyboards-do ()
+  (should (equal (romacs-key-hint-description [backtab]) "S-TAB"))
+  (should (equal (romacs-key-hint-description (kbd "C-c <backtab>")) "C-c S-TAB"))
+  (should (equal (romacs-key-hint-description (kbd "TAB")) "TAB"))
+  (let ((local (make-sparse-keymap)))
+    (set-keymap-parent local (romacs-key-hint-tests--map))
+    (keymap-set local "<backtab>" #'romacs-key-hint-tests-saved)
+    (romacs-key-hint-tests--in local
+      (should (equal (substring-no-properties (romacs-key-hints '((romacs-key-hint-tests-saved . "back"))))
+                     "S-TAB back")))))
+
 ;;; romacs-key-hint-tests.el ends here

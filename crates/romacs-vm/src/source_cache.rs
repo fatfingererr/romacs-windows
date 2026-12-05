@@ -577,14 +577,31 @@ impl Vm {
             let fundef = self.slots[slot].function;
             let symbol = Value::reference(slot + 1, 7);
             let macro_only = self.intern("macro");
+            // The load's forms hand back what leaves them, as a nested
+            // load's do (`nested_then`): a quit taken inside one included.
+            self.mutator.propagated_escape = None;
+            self.loader.propagate += 1;
             // REENTRY(autoload_do_load, clean): the caller's form is a form or rooted; the macro is looked up again after the load
             let loaded = self.autoload_do_load(fundef, symbol, macro_only);
+            self.loader.propagate -= 1;
             if let Err(error) = loaded {
-                // Compilation fails here with the load's condition as text;
+                // A quit from C-g still unwinds: its escape stays, as an
+                // expander's does (`run_expander`), for the expansion's
+                // caller to defer to the form's reach (`expansion_failed`)
+                // or carry on, not to be dropped for a retry that loads the
+                // file again behind it.
+                if self.mutator.quit_unwinding {
+                    return Err(error);
+                }
+                // Any other: compilation fails here with the load's condition as text;
                 // its structured escape belongs to no engine and must not
                 // outlive this request (it would replace a later signal).
                 return Err(match self.mutator.propagated_escape.take() {
                     Some(threaded::Escape::Signal(condition, data)) => self.condition_text(condition, data),
+                    Some(threaded::Escape::Error { object, .. }) => {
+                        self.retire_thrown_no_catch(object);
+                        error
+                    }
                     _ => error,
                 });
             }

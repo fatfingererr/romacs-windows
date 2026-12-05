@@ -97,11 +97,12 @@ off one place's."
   :init-value t
   (run-hooks 'romacs-icons-refresh-hook))
 
-(defcustom romacs-icons-surfaces '(dired ibuffer completion)
+(defcustom romacs-icons-surfaces '(dired ibuffer completion vc)
   "The places icons show in while `romacs-icons-mode' is on: `dired',
 beside each file; `ibuffer', beside each buffer; `completion', beside
-files, buffers and modes as completion offers them."
-  :type '(set (const dired) (const ibuffer) (const completion))
+files, buffers and modes as completion offers them; `vc', in the views of
+version control (change views, branches, worktrees)."
+  :type '(set (const dired) (const ibuffer) (const completion) (const vc))
   :set (lambda (symbol value)
          (set-default symbol value)
          (run-hooks 'romacs-icons-refresh-hook)))
@@ -155,7 +156,7 @@ for a name Romacs Icons lacks."
   '((modified "nf-md-content_save_edit" "●" "*") (saved "nf-md-content_save_outline" "○" "-")
     (read-only "nf-md-lock" "⊘" "%") (remote "nf-md-earth" "⊕" "@")
     (narrow "nf-md-unfold_less_horizontal" "⧖" "N") (branch "nf-dev-git_branch" "⎇" "~")
-    (tag "nf-md-tag_outline" "⌗" "#") (error "nf-md-alert_circle_outline" "✖" "!")
+    (tag "nf-md-tag_outline" "⌗" "#") (commit "nf-oct-git_commit" "●" "o") (error "nf-md-alert_circle_outline" "✖" "!")
     (warning "nf-md-alert_outline" "⚠" "!") (note "nf-md-information_outline" "ⓘ" "i")
     (check "nf-md-check_circle_outline" "✔" "+") (lsp "nf-oct-rocket" "⇄" "L")
     (process "nf-oct-gear" "⚙" "&") (agent "nf-md-robot" "◉" "A")
@@ -163,7 +164,13 @@ for a name Romacs Icons lacks."
     (search "nf-md-magnify" "⌕" "/") (region "nf-md-selection" "▭" "=")
     (keyboard "nf-md-keyboard_outline" "⌨" "K") (clock "nf-md-clock_outline" "◷" "T")
     (missing "nf-md-cancel" "⊘" "!") (vc-edited "nf-dev-git_compare" "±" "*")
-    (vc-conflict "nf-oct-alert" "⚠" "!")
+    (vc-conflict "nf-oct-alert" "⚠" "!") (worktree "nf-oct-file_directory_fill" "▣" "W") (vc-untracked "nf-md-file_plus_outline" "+" "+")
+    (vc-branch "nf-oct-git_branch" "⎇" "~") (vc-agent "nf-oct-sparkle_fill" "✦" "A")
+    (vc-modified "nf-oct-dot_fill" "●" "*") (vc-ahead "nf-oct-arrow_up" "+" "+")
+    (vc-behind "nf-oct-arrow_down" "-" "-")
+    (vc-settled "nf-oct-check_circle" "≡" "=")
+    (vc-stash "nf-md-archive_outline" "≡" "$") (vc-push "nf-md-tray_arrow_up" "↑" "^")
+    (vc-pull "nf-md-tray_arrow_down" "↓" "v")
     (mail-inbox "nf-md-inbox_outline" "▣" "I") (mail-unread "nf-cod-circle_filled" "●" "*")
     (mail-flag "nf-md-flag" "⚑" "F") (mail-attach "nf-fa-paperclip" "‡" "@")
     (mail-replied "nf-md-reply" "↩" "R")

@@ -3045,6 +3045,1199 @@ Also note that there are git stash commands available in the
 \"Stash\" section at the head of the buffer."
   :lighter " Git")
 
+;;; Changes
+;; The backend of vc-change.el.  A change compares BASE with TARGET in the
+;; worktree ROOT, each a revision, `:index' or `:worktree', BASE nil the
+;; empty tree.  Every call runs git without waiting for it and returns a
+;; function that stops it; its callback gets git's output.
+
+(defconst vc-git--change-diff '("diff" "--no-ext-diff" "--no-color" "-M" "--src-prefix=a/" "--dst-prefix=b/")
+  "The diff command every change runs, whatever the user's configuration.")
+
+(defun vc-git--drain (pipe)
+  "Read what is left of PIPE, a process's standard error, then close it."
+  (let ((tries 40))
+    (while (and (process-live-p pipe) (> tries 0) (accept-process-output pipe 0.05 nil t))
+      (cl-decf tries)))
+  (when (process-live-p pipe) (delete-process pipe)))
+
+(defun vc-git--async-done (process out err callback okstatus &optional pipe)
+  "PROCESS ended: give CALLBACK its output OUT, or the error in ERR, its
+standard error's buffer, whole once PIPE, its standard error, is read."
+  (when pipe (vc-git--drain pipe))
+  (unwind-protect
+      (if (and (eq (process-status process) 'exit)
+               (memq (process-exit-status process) (or okstatus '(0))))
+          (funcall callback out nil)
+        ;; Git says some failures, as "nothing to commit", on its output.
+        (funcall callback nil
+                 (or (seq-some (lambda (buffer)
+                                 (when (buffer-live-p buffer)
+                                   (let ((text (string-trim (with-current-buffer buffer (buffer-string)))))
+                                     (unless (string-empty-p text) text))))
+                               (list err out))
+                     (format "git ended: %s %s" (process-status process) (process-exit-status process)))))
+    (let ((kill-buffer-query-functions nil))
+      (mapc #'kill-buffer (seq-filter #'buffer-live-p (list out err))))))
+
+(cl-defun vc-git--async (root args callback &key input okstatus (coding 'utf-8-unix) filter)
+  "Run git with ARGS in ROOT, INPUT on its standard input; return a stopper.
+INPUT is a string, or a buffer whose text is sent before this returns.
+CALLBACK gets the output buffer and nil when git exits with a status in
+OKSTATUS (default 0), else nil and git's error; the buffer dies after.
+Output is decoded with CODING.  With FILTER, a process filter, the output
+goes to it as it comes instead of to the buffer.  The returned function
+stops git."
+  (let* ((default-directory (file-name-as-directory root))
+         ;; Paths are paths, never pathspec patterns: `[id].tsx' is not `i.tsx'.
+         (process-environment (append '("GIT_OPTIONAL_LOCKS=0" "GIT_LITERAL_PATHSPECS=1") process-environment))
+         (out (generate-new-buffer " *vc-git-change*" t))
+         (err (generate-new-buffer " *vc-git-change-error*" t))
+         ;; A pipe of its own, so no "Process ... finished" lands in its text.
+         (stderr (make-pipe-process :name "vc-git-change-error" :buffer err :noquery t
+                                    :coding coding :sentinel #'ignore))
+         (process (make-process
+                   :name "vc-git-change" :buffer out :stderr stderr :noquery t
+                   :connection-type 'pipe :coding coding
+                   :command (append (list vc-git-program "--no-pager" "-c" "core.quotepath=false") args)
+                   :sentinel (lambda (process _)
+                               (unless (process-live-p process)
+                                 (vc-git--async-done process out err callback okstatus stderr))))))
+    ;; Set before any output is read: none is until this returns.
+    (when filter (set-process-filter process filter))
+    (when input
+      (if (bufferp input)
+          (with-current-buffer input (process-send-region process (point-min) (point-max)))
+        (process-send-string process input))
+      (process-send-eof process))
+    (lambda ()
+      (when (process-live-p process) (delete-process process))
+      (when (process-live-p stderr) (delete-process stderr)))))
+
+(defun vc-git--change-rank (endpoint)
+  "How far from the commits ENDPOINT is: a revision 0, the index 1, the files 2."
+  (pcase endpoint (:worktree 2) (:index 1) (_ 0)))
+
+(defun vc-git--change-args (base target)
+  "The arguments after `git diff' comparing BASE with TARGET."
+  (let* ((reverse (> (vc-git--change-rank base) (vc-git--change-rank target)))
+         (from (or (if reverse target base) vc-git--empty-tree))
+         (to (if reverse base target)))
+    (append (and reverse '("-R"))
+            (pcase (cons from to)
+              (`(:index . :worktree) nil)
+              (`(,(pred stringp) . :worktree) (list from))
+              (`(,(pred stringp) . :index) (list "--cached" from))
+              (`(,(pred stringp) . ,(pred stringp)) (list from to))
+              (_ (error "Nothing to compare: %S with %S" base target))))))
+
+(defun vc-git--change-status (letter)
+  "The change status a --raw status LETTER names."
+  (pcase letter
+    (?A 'added) (?C 'copied) (?D 'deleted) (?R 'renamed) (?T 'typechange) (?U 'unmerged)
+    (_ 'modified)))
+
+(defun vc-git--change-oid (oid)
+  "OID, or nil for git's all-zero name of no object."
+  (unless (string-match-p "\\`0*\\'" oid) oid))
+
+(defun vc-git--change-records (output)
+  "OUTPUT of `git diff --raw --numstat -z' as change-files plists.
+The raw records come first, then the numstat ones in the same order."
+  (let ((tokens (split-string output "\0")) raws stats)
+    (while tokens
+      (let ((token (pop tokens)))
+        (cond
+         ((string-empty-p token))
+         ((string-prefix-p ":" token)
+          (let* ((fields (split-string (substring token 1) " "))
+                 (status (vc-git--change-status (aref (nth 4 fields) 0)))
+                 (paths (if (memq status '(renamed copied)) (list (pop tokens) (pop tokens)) (list (pop tokens)))))
+            (push (list :file (car (last paths)) :old (and (cdr paths) (car paths)) :status status
+                        :old-oid (vc-git--change-oid (nth 2 fields)) :new-oid (vc-git--change-oid (nth 3 fields)))
+                  raws)))
+         (t
+          (pcase-let ((`(,added ,deleted ,path) (split-string token "\t")))
+            (when (string-empty-p path) (pop tokens) (pop tokens))
+            (push (if (equal added "-") (list :added 0 :deleted 0 :binary t)
+                    (list :added (string-to-number added) :deleted (string-to-number deleted) :binary nil))
+                  stats))))))
+    (cl-mapcar (lambda (raw stat) (append raw stat))
+               (nreverse raws) (append (nreverse stats) (make-list (length raws) nil)))))
+
+(defun vc-git--change-untracked (output)
+  "OUTPUT of `git ls-files -z --others' as change-files plists."
+  (mapcar (lambda (file) (list :file file :status 'untracked :added nil :deleted nil :binary nil))
+          (split-string output "\0" t)))
+
+(defun vc-git--change-join (count callback)
+  "A function of (INDEX VALUE ERROR) calling CALLBACK once COUNT values came.
+CALLBACK gets the values in INDEX order and nil, or nil and the first error."
+  (let ((values (make-list count nil)) (left count) (failed nil))
+    (lambda (index value error)
+      (setf (nth index values) value)
+      (setq failed (or failed error) left (1- left))
+      (when (= left 0)
+        (if failed (funcall callback nil failed) (funcall callback values nil))))))
+
+(defun vc-git--change-output (callback parse)
+  "A git callback giving CALLBACK its output read by PARSE, or the error."
+  (lambda (out error)
+    (funcall callback (and out (with-current-buffer out (funcall parse (buffer-string)))) error)))
+
+(defun vc-git-change-files (root base target callback)
+  "Start listing the files changed from BASE to TARGET in ROOT; return a stopper.
+CALLBACK gets a list of (:file :old :status :added :deleted :binary
+:old-oid :new-oid) plists and nil, or nil and an error.  For a TARGET of
+`:worktree' the untracked files come too, from a second git."
+  (let* ((untracked (and (eq target :worktree) (not (eq base :worktree))))
+         (join (vc-git--change-join (if untracked 2 1)
+                                    (lambda (lists error) (funcall callback (apply #'append lists) error))))
+         (stops (list (vc-git--async
+                       root (append vc-git--change-diff '("--raw" "--numstat" "-z" "--no-abbrev")
+                                    (vc-git--change-args base target) '("--"))
+                       (vc-git--change-output (lambda (v e) (funcall join 0 v e)) #'vc-git--change-records)))))
+    (when untracked
+      (push (vc-git--async root '("ls-files" "-z" "--others" "--exclude-standard")
+                           (vc-git--change-output (lambda (v e) (funcall join 1 v e)) #'vc-git--change-untracked))
+            stops))
+    (lambda () (mapc #'funcall stops))))
+
+(defun vc-git--change-only (file callback)
+  "A git callback giving CALLBACK its output narrowed to FILE's patch, or
+an error when FILE has none in it: never another file's patch."
+  (lambda (out error)
+    (let ((span (and out (with-current-buffer out (cdr (assoc file (vc-git--patch-spans)))))))
+      (cond (error (funcall callback nil error))
+            ((null span) (funcall callback nil (format "%s is not in this change; refresh the view" file)))
+            (t (with-current-buffer out (narrow-to-region (car span) (cdr span)))
+               (funcall callback out nil))))))
+
+(defun vc-git-change-patch (root base target entry callback &optional full)
+  "Start the patch of ENTRY, a change-files plist, from BASE to TARGET in ROOT.
+CALLBACK gets the buffer holding the patch, live while it runs, and nil,
+or nil and an error.  With FULL, the patch applies whole: binary
+contents too.  Return a function that stops git."
+  (let* ((file (plist-get entry :file))
+         (diff (append vc-git--change-diff (and full '("--binary"))))
+         (callback (vc-git--change-only file callback)))
+    (if (eq (plist-get entry :status) 'untracked)
+        (vc-git--async root (append (list (car diff) "--no-index") (cdr diff) (list "--" null-device file))
+                       callback :okstatus '(0 1))
+      (vc-git--async root (append diff (vc-git--change-args base target)
+                                  (list "--") (delq nil (list (plist-get entry :old) file)))
+                     callback))))
+
+(defun vc-git-change-patches (root base target callback)
+  "Start every file's patch from BASE to TARGET in ROOT, in one git.
+CALLBACK gets the buffer holding them, live while it runs, an alist of
+\(FILE START . END) each file's patch in it, and nil; or nil, nil and an
+error.  Untracked files are not in it.  Return a function that stops git."
+  (vc-git--async root (append vc-git--change-diff (vc-git--change-args base target) '("--"))
+                 (lambda (out error)
+                   (funcall callback out (and out (with-current-buffer out (vc-git--patch-spans))) error))))
+
+(defun vc-git--patch-path (text prefix)
+  "The path in TEXT, a patch header's path field, without PREFIX (a/ or b/)."
+  (let* ((text (string-trim-right text "\t"))
+         (path (if (string-prefix-p "\"" text)
+                   (let ((read (read text)))
+                     ;; Octal escapes read as bytes; other text is decoded already.
+                     (if (multibyte-string-p read) read (decode-coding-string read 'utf-8)))
+                 text)))
+    (if (string-prefix-p prefix path) (substring path (length prefix)) path)))
+
+(defun vc-git--patch-file (start end)
+  "The file the patch between START and END is of, from its header lines."
+  (save-excursion
+    (goto-char start)
+    (let ((header-end (save-excursion (if (re-search-forward "^@@" end t) (match-beginning 0) end))))
+      (cond
+       ((re-search-forward "^\\(?:rename\\|copy\\) to \\(.*\\)$" header-end t)
+        (vc-git--patch-path (match-string 1) ""))
+       ((re-search-forward "^\\+\\+\\+ \\(\\(?:\"b/\\|b/\\).*\\)$" header-end t)
+        (vc-git--patch-path (match-string 1) "b/"))
+       ((re-search-forward "^--- \\(\\(?:\"a/\\|a/\\).*\\)$" header-end t)
+        (vc-git--patch-path (match-string 1) "a/"))
+       ((progn (goto-char start) (looking-at "diff --git \\(.*\\)$"))
+        (let ((both (match-string 1)))
+          (if (string-suffix-p "\"" both)
+              (vc-git--patch-path (substring both (1+ (string-match " \"b/" both))) "b/")
+            (vc-git--patch-path (substring both (/ (+ (length both) 1) 2)) "b/"))))))))
+
+(defun vc-git--patch-spans ()
+  "Each file's patch in this buffer of `git diff' output: (FILE START . END).
+A file in two patches in a row, as a type change is, spans both."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((starts nil) (spans nil))
+      (while (re-search-forward "^diff --git " nil t)
+        (push (match-beginning 0) starts))
+      (setq starts (nreverse starts))
+      (while starts
+        (let* ((start (pop starts)) (end (or (car starts) (point-max)))
+               (file (vc-git--patch-file start end)))
+          (if (equal file (caar spans))
+              (setcdr (cdar spans) end)
+            (push (cons file (cons start end)) spans))))
+      (nreverse spans))))
+
+(defun vc-git-change-merge-base (root a b callback)
+  "Start finding the best common ancestor of A and B in ROOT; return a stopper.
+CALLBACK gets its full name and nil, or nil and an error."
+  (vc-git--async root (list "merge-base" a b)
+                 (vc-git--change-output callback #'string-trim)))
+
+(defun vc-git-change-resolve (root revisions callback)
+  "Start naming REVISIONS in ROOT by their full object names; return a stopper.
+CALLBACK gets the names in order, nil for a revision there is none of
+\(the parent of a root commit), and nil; or nil and an error."
+  (vc-git--async root '("cat-file" "--batch-check=%(objectname)")
+                 (vc-git--change-output
+                  callback (lambda (text)
+                             (mapcar (lambda (line) (unless (string-suffix-p " missing" line) line))
+                                     (split-string text "\n" t))))
+                 :input (mapconcat (lambda (rev) (concat rev "\n")) revisions "")))
+
+(defun vc-git-change-parent (root revision callback)
+  "Start naming REVISION and its first parent in ROOT; return a stopper.
+CALLBACK gets (ID PARENT), PARENT nil for a root commit, and nil; or nil
+and an error."
+  (vc-git-change-resolve root (list revision (concat revision "^")) callback))
+
+(defun vc-git-change-head-revision ()
+  "The revision the worktree's files were checked out from: HEAD."
+  "HEAD")
+
+(defun vc-git-change-revisions (root callback)
+  "Start listing the revision names of ROOT for prompts; return a stopper.
+CALLBACK gets HEAD, then its branches, tags and remote refs, most
+recently committed first, and nil; or nil and an error."
+  (vc-git--async root '("for-each-ref" "--sort=-committerdate" "--format=%(refname:short)"
+                        "refs/heads" "refs/tags" "refs/remotes")
+                 (vc-git--change-output callback (lambda (text) (cons "HEAD" (split-string text "\n" t))))))
+
+(cl-defun vc-git-apply-patch (root patch-buffer callback &key reverse cached index)
+  "Start applying the patch in PATCH-BUFFER to ROOT's working tree; return a
+stopper.  REVERSE takes it back out; CACHED applies it to the index
+instead, INDEX to both.  PATCH-BUFFER is read before this returns.
+CALLBACK gets nil, or git's error when the patch does not apply."
+  (vc-git--async root (append '("apply" "--whitespace=nowarn")
+                              (and reverse '("--reverse")) (and cached '("--cached")) (and index '("--index")))
+                 (lambda (_out error) (funcall callback error))
+                 :input patch-buffer))
+
+(defun vc-git-change-file-content (root endpoint file callback)
+  "Start reading FILE as ENDPOINT, a revision or `:index', has it in ROOT.
+CALLBACK gets the buffer holding it, live while it runs, and nil, or nil
+and an error.  Return a function that stops git."
+  (vc-git--async root (list "cat-file" "blob" (concat (if (eq endpoint :index) "" endpoint) ":" file))
+                 callback :coding 'undecided))
+;;; Review
+
+;; The review list's queries (vc-review.el): what work is in flight in a
+;; repository, its worktrees and branches against a trunk.  Each runs git
+;; asynchronously and hands its CALLBACK plain data; the parsers are pure.
+;; Git runs with --no-optional-locks: probing another worktree must never
+;; take its index lock while an agent commits there.
+
+(defun vc-git--review-run (root args callback)
+  "Run git ARGS in ROOT asynchronously, return the process.
+CALLBACK gets the exit status and the standard output as a string; on a
+non-zero exit, the standard error instead."
+  (let* ((default-directory (file-name-as-directory root))
+         (out (generate-new-buffer " *vc-git-review*" t))
+         (err (generate-new-buffer " *vc-git-review-err*" t)))
+    (make-process
+     :name "vc-git-review" :buffer out :stderr err :noquery t :connection-type 'pipe
+     :command (append (list vc-git-program "--no-optional-locks" "-c" "core.quotepath=false") args)
+     :sentinel (lambda (process _event)
+                 (when (memq (process-status process) '(exit signal))
+                   (let* ((exit (process-exit-status process))
+                          (text (with-current-buffer (if (zerop exit) out err) (buffer-string))))
+                     ;; Standard error can land after the exit: never an
+                     ;; empty failure.
+                     (when (and (/= exit 0) (string-blank-p text))
+                       (setq text (format "%s %s failed (exit %d)" vc-git-program (car args) exit)))
+                     (kill-buffer out)
+                     (kill-buffer err)
+                     (funcall callback exit text)))))))
+
+(defun vc-git--review-split (text)
+  "TEXT's NUL-separated fields, the empty ones kept."
+  (split-string text "\0"))
+
+(defun vc-git-review-parse-trunk (text)
+  "The trunk TEXT names, the output of for-each-ref over origin/HEAD and
+refs/heads/ as REFNAME NUL SYMREF lines: origin/HEAD's branch (local when
+there is one, else the remote's), else main, else master, else nil."
+  (let ((heads nil) (origin nil))
+    (dolist (line (split-string text "\n" t))
+      (pcase-let ((`(,ref ,target) (vc-git--review-split line)))
+        (if (equal ref "refs/remotes/origin/HEAD")
+            (setq origin (and (string-prefix-p "refs/remotes/origin/" target)
+                              (substring target (length "refs/remotes/origin/"))))
+          (push (string-remove-prefix "refs/heads/" ref) heads))))
+    (cond ((and origin (member origin heads)) origin)
+          (origin (concat "origin/" origin))
+          ((member "main" heads) "main")
+          ((member "master" heads) "master"))))
+
+(defun vc-git-review-trunk (root callback)
+  "Find ROOT's trunk (`vc-git-review-parse-trunk'), call CALLBACK with it
+or nil."
+  (vc-git--review-run root '("for-each-ref" "--format=%(refname)%00%(symref)"
+                             "refs/remotes/origin/HEAD" "refs/heads/")
+                      (lambda (exit text)
+                        (funcall callback (and (zerop exit) (vc-git-review-parse-trunk text))))))
+
+(defun vc-git-review-parse-worktrees (text)
+  "The worktrees of TEXT, `git worktree list --porcelain -z' output: each
+a plist (:path :head :branch :main :prunable), :branch nil when detached,
+:main t on the first, the main worktree."
+  (let ((worktrees nil) (current nil))
+    (dolist (field (vc-git--review-split text))
+      (cond ((string-prefix-p "worktree " field)
+             (setq current (list :path (substring field 9) :main (null worktrees)))
+             (push current worktrees))
+            ((null current))
+            ((string-prefix-p "HEAD " field) (plist-put current :head (substring field 5)))
+            ((string-prefix-p "branch refs/heads/" field)
+             (plist-put current :branch (substring field (length "branch refs/heads/"))))
+            ((string-prefix-p "prunable" field) (plist-put current :prunable t))))
+    (nreverse worktrees)))
+
+(defun vc-git--review-ref-format (trunk)
+  "The for-each-ref format of a branch row, counted against TRUNK."
+  (concat "--format=%(refname:lstrip=2)%00%(objectname)%00%(ahead-behind:" trunk
+          ")%00%(committerdate:unix)%00%(subject)"))
+
+(defun vc-git-review-parse-branches (text)
+  "The branches of TEXT, for-each-ref output in the format
+`vc-git--review-ref-format' gives: each a plist (:name :head :ahead
+:behind :time :subject)."
+  (mapcar (lambda (line)
+            (pcase-let* ((`(,name ,head ,counts ,time . ,subject) (vc-git--review-split line))
+                        (`(,ahead ,behind) (mapcar #'string-to-number (split-string (or counts "") " "))))
+              (list :name name :head head :ahead ahead :behind behind
+                    :time (and time (not (string-empty-p time)) (string-to-number time))
+                    :subject (string-join subject "\0"))))
+          (split-string text "\n" t)))
+
+(defun vc-git-review-parse-commits (text)
+  "TEXT, `git log --no-walk' lines of SHA NUL TIME NUL SUBJECT, as an
+alist (SHA :time TIME :subject SUBJECT)."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,sha ,time . ,subject) (vc-git--review-split line)))
+              (list sha :time (string-to-number time) :subject (string-join subject "\0"))))
+          (split-string text "\n" t)))
+
+(defun vc-git--review-join (worktrees branches commits)
+  "WORKTREES with what BRANCHES and COMMITS (detached heads') say of their
+tips: :ahead :behind :time :subject."
+  (let ((by-name (make-hash-table :test #'equal :size (length branches))))
+    (dolist (branch branches) (puthash (plist-get branch :name) branch by-name))
+    (mapcar (lambda (worktree)
+              (let ((tip (if-let* ((name (plist-get worktree :branch)))
+                             (gethash name by-name)
+                           (cdr (assoc (plist-get worktree :head) commits)))))
+                (append worktree
+                        (list :ahead (plist-get tip :ahead) :behind (plist-get tip :behind)
+                              :time (plist-get tip :time) :subject (plist-get tip :subject)))))
+            worktrees)))
+
+(defun vc-git--review-detached (root worktrees branches handle callback)
+  "Call CALLBACK with (:worktrees :branches): WORKTREES joined with
+BRANCHES and, in one more process when any is detached, their heads'
+commits.  That process is added to HANDLE, the call's list of processes."
+  (let ((heads (delq nil (mapcar (lambda (w) (and (not (plist-get w :branch)) (plist-get w :head)))
+                                 worktrees)))
+        (done (lambda (commits)
+                (funcall callback (list :worktrees (vc-git--review-join worktrees branches commits)
+                                        :branches branches)))))
+    (if (null heads)
+        (funcall done nil)
+      (nconc handle
+             (list (vc-git--review-run root (append '("log" "--no-walk=unsorted" "--format=%H%x00%ct%x00%s") heads)
+                                       (lambda (exit text)
+                                         (funcall done (and (zerop exit) (vc-git-review-parse-commits text))))))))))
+
+(defun vc-git-review-work (root trunk callback)
+  "Collect ROOT's work in flight against TRUNK, call CALLBACK with it.
+Its argument is (:worktrees WORKTREES :branches BRANCHES), each worktree
+from `vc-git-review-parse-worktrees' with its tip's :ahead :behind :time
+:subject, each branch from `vc-git-review-parse-branches'; or (:error
+MESSAGE).  Two processes run at once, returned as a list; a third for
+detached heads runs once both are done, added to that list."
+  (let (worktrees branches (left 2) failed handle)
+    (cl-flet ((landed ()
+                (when (zerop (cl-decf left))
+                  (if failed
+                      (funcall callback (list :error (string-trim failed)))
+                    (vc-git--review-detached root worktrees branches handle callback)))))
+      (setq handle
+        (list
+         (vc-git--review-run root '("worktree" "list" "--porcelain" "-z")
+                             (lambda (exit text)
+                               (if (zerop exit) (setq worktrees (vc-git-review-parse-worktrees text)) (setq failed text))
+                               (landed)))
+         (vc-git--review-run root (list "for-each-ref" (vc-git--review-ref-format trunk) "refs/heads/")
+                             (lambda (exit text)
+                               ;; A trunk git cannot find fails the whole query.
+                               (if (zerop exit) (setq branches (vc-git-review-parse-branches text)) (setq failed text))
+                               (landed))))))))
+
+(defun vc-git--review-file (file)
+  "FILE's text, trimmed, or nil when it cannot be read."
+  (when (file-readable-p file)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (string-trim (buffer-string)))))
+
+(defun vc-git-review-main-root (root)
+  "The main worktree of the repository whose worktree ROOT is: ROOT,
+unless its .git is a file naming a linked worktree's git directory, whose
+commondir names the main one's.  Read from files, no process."
+  (let* ((dotgit (expand-file-name ".git" root))
+         (link (and (file-regular-p dotgit) (vc-git--review-file dotgit)))
+         (gitdir (and link (string-prefix-p "gitdir: " link)
+                      (expand-file-name (substring link 8) root)))
+         (common (and gitdir (vc-git--review-file (expand-file-name "commondir" gitdir))))
+         (main (and common (directory-file-name (expand-file-name common gitdir)))))
+    (if (and main (equal (file-name-nondirectory main) ".git"))
+        (file-name-directory main)
+      root)))
+
+(defun vc-git-review-parse-status (text)
+  "What TEXT, `git status --porcelain' lines, says of a worktree:
+`modified' when a tracked file changed, else `untracked' when there are
+new files, else nil."
+  (let ((lines (split-string text "\n" t)))
+    (cond ((seq-some (lambda (line) (not (string-prefix-p "?? " line))) lines) 'modified)
+          (lines 'untracked))))
+
+(defun vc-git-review-dirty (root worktree callback)
+  "Ask whether WORKTREE has uncommitted changes, new files included, from
+ROOT; call CALLBACK with the answer of `vc-git-review-parse-status',
+or `unknown' when git could not tell."
+  (vc-git--review-run root (list "-C" worktree "status" "--porcelain" "-unormal")
+                      (lambda (exit text)
+                        (funcall callback (if (zerop exit) (vc-git-review-parse-status text) 'unknown)))))
+
+(defun vc-git-review-counts (root trunk rev callback)
+  "Count REV's commits ahead of and behind TRUNK in ROOT; call CALLBACK
+with (:ahead N :behind M), or nil when git could not tell."
+  (vc-git--review-run root (list "rev-list" "--left-right" "--count" (concat trunk "..." rev))
+                      (lambda (exit text)
+                        (funcall callback
+                                 (pcase (and (zerop exit) (mapcar #'string-to-number (split-string text)))
+                                   (`(,behind ,ahead) (list :ahead ahead :behind behind)))))))
+
+;;; Status
+
+;; The status buffer's queries (vc-status.el): one `git status
+;; --porcelain=v2' for the branch and the files, and beside it, at once,
+;; HEAD's subject, the stashes and the commits ahead of and behind the
+;; upstream; the operation in progress comes from files in the git
+;; directory.  Staging, unstaging and committing run git without waiting
+;; for it.  The parsers are pure.
+
+(defcustom vc-git-status-log-limit 50
+  "The most unpushed or unpulled commits a status buffer lists."
+  :type 'natnum
+  :version "31.1")
+
+(defun vc-git--status-code (char)
+  "The change status a porcelain v2 status CHAR names, nil for `.'."
+  (pcase char
+    (?. nil) (?A 'added) (?D 'deleted) (?R 'renamed) (?C 'copied) (?T 'typechange) (?U 'unmerged)
+    (_ 'modified)))
+
+(defun vc-git--status-entries (xy path old head index)
+  "The status entries of a changed file PATH, XY its porcelain v2 codes:
+a staged one (:section staged) when X says the index differs from HEAD,
+an unstaged one when Y says the files differ from the index.  OLD is
+the path PATH was renamed from; HEAD and INDEX its object names there."
+  (let ((staged (vc-git--status-code (aref xy 0)))
+        (unstaged (vc-git--status-code (aref xy 1))))
+    (delq nil
+          (list (and staged (list :section 'staged :file path :old old :status staged
+                                  :old-oid (vc-git--change-oid head) :new-oid (vc-git--change-oid index)))
+                (and unstaged (list :section 'unstaged :file path :status unstaged
+                                    :old-oid (vc-git--change-oid index)))))))
+
+(defun vc-git--status-header (line status)
+  "STATUS, a plist, with what LINE, a porcelain v2 `# ' header, says."
+  (pcase (split-string line " ")
+    (`("#" "branch.oid" ,oid) (plist-put status :oid (unless (equal oid "(initial)") oid)))
+    (`("#" "branch.head" ,head) (plist-put status :branch (unless (equal head "(detached)") head)))
+    (`("#" "branch.upstream" ,upstream) (plist-put status :upstream upstream))
+    (`("#" "branch.ab" ,ahead ,behind)
+     (plist-put (plist-put status :ahead (abs (string-to-number ahead))) :behind (abs (string-to-number behind))))
+    (`("#" "stash" ,count) (plist-put status :stash-count (string-to-number count)))
+    (_ status)))
+
+(defconst vc-git--status-record
+  "\\`\\([12]\\) \\(..\\) \\S-+ \\S-+ \\S-+ \\S-+ \\(\\S-+\\) \\(\\S-+\\) "
+  "A changed file's porcelain v2 record up to its path, or a rename's
+score before it: kind, XY, the object names in HEAD and the index.")
+
+(defun vc-git-status-parse (text)
+  "TEXT, `git status --porcelain=v2 --branch --show-stash -z' output, as a
+plist (:oid :branch :upstream :ahead :behind :stash-count :files).
+:oid is nil on an unborn branch, :branch nil on a detached HEAD.  Each
+of :files is a change-files plist with a :section, `staged',
+`unstaged', `untracked' or `conflict'; a file changed in the index and
+on disk has an entry in each."
+  (let ((tokens (split-string text "\0" t)) (status (list :oid nil)) (files nil))
+    (while tokens
+      (let ((token (pop tokens)))
+        (cond
+         ((string-prefix-p "# " token) (setq status (vc-git--status-header token status)))
+         ((string-prefix-p "? " token)
+          (push (list :section 'untracked :file (substring token 2) :status 'untracked) files))
+         ((string-match "\\`u \\(..\\) \\(?:\\S-+ \\)\\{8\\}" token)
+          (push (list :section 'conflict :file (substring token (match-end 0)) :status 'unmerged
+                      :conflict (match-string 1 token))
+                files))
+         ((string-match vc-git--status-record token)
+          (let* ((renamed (equal (match-string 1 token) "2"))
+                 (rest (substring token (match-end 0)))
+                 (path (if renamed (substring rest (1+ (string-search " " rest))) rest))
+                 (old (and renamed (pop tokens))))
+            (setq files (append (reverse (vc-git--status-entries (match-string 2 token) path old
+                                                                 (match-string 3 token) (match-string 4 token)))
+                                files)))))))
+    (plist-put status :files (nreverse files))))
+
+(defun vc-git-status-parse-log (text)
+  "TEXT, `git log' lines of ID US SUBJECT, as (:id ID :subject SUBJECT) plists."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,id . ,subject) (split-string line "\x1f")))
+              (list :id id :subject (string-join subject "\x1f"))))
+          (split-string text "\n" t)))
+
+(defun vc-git-status-parse-stashes (text)
+  "TEXT, `git stash list' lines of NAME US ID US SUBJECT, as (:name :id
+:subject) plists."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,name ,id . ,subject) (split-string line "\x1f")))
+              (list :name name :id id :subject (string-join subject "\x1f"))))
+          (split-string text "\n" t)))
+
+(defun vc-git--status-git-dir (root)
+  "ROOT's own git directory: its .git, or where a linked worktree's .git
+file points.  Read from files, no process."
+  (let* ((dotgit (expand-file-name ".git" root))
+         (link (and (file-regular-p dotgit) (vc-git--review-file dotgit))))
+    (if (and link (string-prefix-p "gitdir: " link))
+        (expand-file-name (substring link 8) root)
+      dotgit)))
+
+(defun vc-git-status-operation (git-dir)
+  "The operation in progress in GIT-DIR, from the files git leaves there:
+`rebase', `am', `merge', `cherry-pick', `revert', `bisect' or nil."
+  (cl-flet ((there (name) (file-exists-p (expand-file-name name git-dir))))
+    (cond ((there "rebase-merge") 'rebase)
+          ((there "rebase-apply/applying") 'am)
+          ((there "rebase-apply") 'rebase)
+          ((there "MERGE_HEAD") 'merge)
+          ((there "CHERRY_PICK_HEAD") 'cherry-pick)
+          ((there "REVERT_HEAD") 'revert)
+          ((there "BISECT_LOG") 'bisect))))
+
+(defun vc-git--status-part (root args parse join index)
+  "Run git ARGS in ROOT and give JOIN, at INDEX, its output read by PARSE,
+or nil when git fails: no upstream, no HEAD yet.  Return a stopper."
+  (vc-git--async root args
+                 (lambda (out _error)
+                   (funcall join index (and out (with-current-buffer out (funcall parse (buffer-string)))) nil))))
+
+(defun vc-git-status (root callback)
+  "Start reading ROOT's status; return a function that stops it.
+CALLBACK gets a plist and nil, or nil and an error: the plist of
+`vc-git-status-parse', with :subject, HEAD's subject, :stashes
+\(`vc-git-status-parse-stashes'), :unpushed and :unpulled, the commits
+HEAD is ahead of and behind its upstream (`vc-git-status-parse-log'),
+and :operation (`vc-git-status-operation').  Five gits run at once; only
+the status's failing fails it."
+  (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
+         (operation (vc-git-status-operation (vc-git--status-git-dir root)))
+         (join (vc-git--change-join
+                5 (lambda (values error)
+                    (funcall callback
+                             (and values
+                                  (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) values))
+                                    (append status (list :subject subject :stashes stashes :unpushed unpushed
+                                                         :unpulled unpulled :operation operation))))
+                             error))))
+         (stops
+          (list (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
+                               (vc-git--change-output (lambda (v e) (funcall join 0 v e)) #'vc-git-status-parse))
+                (vc-git--status-part root '("log" "-1" "--format=%s" "HEAD") #'string-trim-right join 1)
+                (vc-git--status-part root '("stash" "list" "--format=%gd%x1f%H%x1f%s")
+                                     #'vc-git-status-parse-stashes join 2)
+                (vc-git--status-part root (append log '("@{upstream}..HEAD" "--")) #'vc-git-status-parse-log join 3)
+                (vc-git--status-part root (append log '("HEAD..@{upstream}" "--")) #'vc-git-status-parse-log join 4))))
+    (lambda () (mapc #'funcall stops))))
+
+(defun vc-git--status-run (root args callback &optional input)
+  "Run git ARGS in ROOT, INPUT on its standard input; CALLBACK gets nil or
+git's error.  Return a stopper."
+  (vc-git--async root args (lambda (_out error) (funcall callback error)) :input input))
+
+(defun vc-git--paths (files)
+  "FILES as git reads paths on its standard input: each ended by a NUL."
+  (mapconcat (lambda (file) (concat file "\0")) files ""))
+
+(defun vc-git-stage (root files callback)
+  "Start staging FILES of ROOT, a list of paths, as they are on disk, new
+and deleted ones too; nothing else.  CALLBACK gets nil or an error.
+Return a stopper."
+  (vc-git--status-run root '("add" "-A" "--pathspec-from-file=-" "--pathspec-file-nul") callback
+                      (vc-git--paths files)))
+
+(defun vc-git-unstage (root files callback)
+  "Start taking FILES of ROOT, a list of paths, out of the index back to
+HEAD (out of it on an unborn branch); nothing else.  CALLBACK gets nil
+or an error.  Return a stopper."
+  (vc-git--status-run root '("reset" "-q" "--pathspec-from-file=-" "--pathspec-file-nul") callback
+                      (vc-git--paths files)))
+
+(defun vc-git-untracked-files (root directory callback)
+  "Start listing the untracked files of ROOT under DIRECTORY, each one,
+ignored ones left out.  CALLBACK gets the paths and nil, or nil and an
+error.  Return a stopper."
+  (vc-git--async root (list "ls-files" "-z" "--others" "--exclude-standard" "--" directory)
+                 (vc-git--change-output callback (lambda (text) (split-string text "\0" t)))))
+
+(defun vc-git-commit-message (root revision callback)
+  "Start reading REVISION's message in ROOT; CALLBACK gets it and nil, or
+nil and an error.  Return a stopper."
+  (vc-git--async root (list "log" "-1" "--format=%B" revision "--")
+                 (vc-git--change-output callback #'string-trim-right)))
+
+(defun vc-git--commit-head-check (root head branch then)
+  "Call THEN with nil when ROOT's HEAD is HEAD and on BRANCH (nil for a
+detached HEAD), the branch compared by its full ref, else with why not.
+Return a stopper."
+  (vc-git--async root '("rev-parse" "HEAD" "--symbolic-full-name" "HEAD")
+                 (lambda (out error)
+                   (funcall then
+                            (or error
+                                (pcase (with-current-buffer out (split-string (buffer-string) "\n" t))
+                                  (`(,id ,name)
+                                   (unless (and (equal id head) (equal name (if branch (concat "refs/heads/" branch) "HEAD")))
+                                     (format "HEAD moved since: it is %s on %s now"
+                                             (substring id 0 7) (string-remove-prefix "refs/heads/" name))))
+                                  (_ "HEAD could not be read")))))))
+
+(cl-defun vc-git-commit (root message callback &key amend reword extend fixup squash head branch)
+  "Start committing the index of ROOT with MESSAGE; return a stopper.
+AMEND rewrites HEAD with the index and MESSAGE; REWORD only HEAD's
+message; EXTEND adds the index to HEAD, its message kept; FIXUP or
+SQUASH, a revision, commits the index to be folded into it later.  With
+HEAD, an object name, git runs only while HEAD is still it, on BRANCH.
+Git signs as configured, through the agent's graphical pinentry, and
+never waits on an editor.  CALLBACK gets nil, or git's error output."
+  (if head
+      (let ((stop nil))
+        (setq stop (vc-git--commit-head-check
+                    root head branch
+                    (lambda (error)
+                      (if error (funcall callback error)
+                        (setq stop (vc-git-commit root message callback :amend amend :reword reword
+                                                  :extend extend :fixup fixup :squash squash))))))
+        (lambda () (funcall stop)))
+    (vc-git--commit-run root message callback amend reword extend fixup squash)))
+
+(defun vc-git--commit-run (root message callback amend reword extend fixup squash)
+  "Run the commit of `vc-git-commit' in ROOT with MESSAGE, its CALLBACK and
+keys AMEND, REWORD, EXTEND, FIXUP and SQUASH."
+  (let ((process-environment (cons "GIT_EDITOR=true" process-environment)))
+    (vc-git--status-run root
+                        (append '("commit")
+                                (cond (fixup (list (concat "--fixup=" fixup) "--no-edit"))
+                                      (squash (list (concat "--squash=" squash) "--no-edit"))
+                                      (extend '("--amend" "--no-edit"))
+                                      (reword '("--amend" "--only" "-F" "-"))
+                                      (amend '("--amend" "-F" "-"))
+                                      (t '("-F" "-"))))
+                        callback
+                        (and (not (or fixup squash extend)) message))))
+
+;;; Log
+
+;; The backend of the log graph (vc-log-graph.el).  One `git log --graph'
+;; streams a line per commit, and one per stretch of graph between them;
+;; a line is read (`vc-git-log-graph-parse') only once it is shown.  Git
+;; colours the graph's lanes in six colours pinned here, each read back as
+;; a lane number: the graph is git's own, re-faced by the view.
+
+(defconst vc-git--log-format "%x00%H%x00%h%x00%P%x00%D%x00%aN%x00%at%x00%s"
+  "A commit's fields after its graph, each after a NUL: id, short id,
+parents, refs, author, time and subject.")
+
+(defun vc-git--log-args (scope)
+  "The arguments listing SCOPE, a plist of :revisions, :all, :exclude
+and :file as `vc-log-graph-show' takes it."
+  (let ((file (plist-get scope :file)) (all (plist-get scope :all)))
+    (append (list "-c" "log.graphColors=red,green,yellow,blue,magenta,cyan"
+                  "log" "--graph" "--color=always" "--no-show-signature" "--decorate=full"
+                  (concat "--format=" vc-git--log-format))
+            (and file '("--follow"))
+            (and all '("--all"))
+            '("--end-of-options")
+            (or (plist-get scope :revisions) (and (not all) '("HEAD")))
+            (mapcar (lambda (rev) (concat "^" rev)) (plist-get scope :exclude))
+            '("--")
+            (and file (list file)))))
+
+(defun vc-git-log-graph (root scope lines done)
+  "Start listing SCOPE's commits in ROOT as a graph; return a stopper.
+SCOPE is a plist as `vc-log-graph-show' takes it.  LINES gets the
+output's lines as they come, a list at a time, each one for
+`vc-git-log-graph-parse'; DONE gets nil once all came, or git's error."
+  (let ((rest ""))
+    (vc-git--async root (vc-git--log-args scope)
+                   (lambda (_out error)
+                     (unless (or error (string-empty-p rest)) (funcall lines (list rest)))
+                     (funcall done error))
+                   :filter (lambda (_process text)
+                             (let ((parts (split-string (concat rest text) "\n")))
+                               (setq rest (car (last parts)))
+                               (when (cdr parts) (funcall lines (nbutlast parts))))))))
+
+(defun vc-git--log-lane (code)
+  "The lane an SGR CODE of the pinned graph colours paints, 0 to 5, or nil."
+  (and (string-match "\\`\\(?:1;\\)?3\\([1-6]\\)\\'" code)
+       (1- (string-to-number (match-string 1 code)))))
+
+(defun vc-git--log-graph-text (text)
+  "TEXT, a graph as git colours it, as plain text, its trailing blanks
+cut: each coloured character has a `vc-log-lane' property, its lane."
+  (let ((start 0) (lane nil) (pieces nil))
+    (while (string-match "\e\\[\\([0-9;]*\\)m" text start)
+      (let ((from (match-beginning 0)) (to (match-end 0)) (code (match-string 1 text)))
+        (push (cons (substring text start from) lane) pieces)
+        (setq lane (vc-git--log-lane code) start to)))
+    (push (cons (substring text start) lane) pieces)
+    (string-trim-right
+     (mapconcat (pcase-lambda (`(,piece . ,lane)) (if lane (propertize piece 'vc-log-lane lane) piece))
+                (nreverse pieces)))))
+
+(defun vc-git--log-ref (text)
+  "TEXT, one of git's full ref decorations, as (KIND . NAME): KIND
+`current' (HEAD's branch), `head' (a detached HEAD), `branch', `remote',
+`tag' or `other'."
+  (cond ((string-prefix-p "HEAD -> " text)
+         (cons 'current (string-remove-prefix "refs/heads/" (substring text 8))))
+        ((equal text "HEAD") (cons 'head "HEAD"))
+        ((string-prefix-p "tag: refs/tags/" text) (cons 'tag (substring text 15)))
+        ((string-prefix-p "refs/heads/" text) (cons 'branch (substring text 11)))
+        ((string-prefix-p "refs/remotes/" text) (cons 'remote (substring text 13)))
+        (t (cons 'other (string-remove-prefix "refs/" text)))))
+
+(defun vc-git-log-graph-parse (line)
+  "LINE of `vc-git-log-graph' as a plist: :graph, its graph
+\(`vc-git--log-graph-text'), and on a commit's line :id :short :parents
+:refs :author :time :subject, :refs each (KIND . NAME)
+\(`vc-git--log-ref')."
+  (let ((cut (string-search "\0" line)))
+    (if (not cut)
+        (list :graph (vc-git--log-graph-text line))
+      (pcase-let ((`(,id ,short ,parents ,refs ,author ,time . ,subject)
+                   (split-string (substring line (1+ cut)) "\0")))
+        (list :graph (vc-git--log-graph-text (substring line 0 cut))
+              :id id :short short :parents (split-string (or parents "") " " t)
+              :refs (mapcar #'vc-git--log-ref (split-string (or refs "") ", " t))
+              :author author :time (and time (string-to-number time))
+              :subject (string-join subject "\0"))))))
+
+(defun vc-git-log-message (root id callback)
+  "Start reading commit ID's message and what it changed from its first
+parent, file by file, in ROOT; return a stopper.  CALLBACK gets the text
+and nil, or nil and an error."
+  (vc-git--async root (list "show" "--no-color" "--no-show-signature" "--stat" "--diff-merges=first-parent"
+                            "--format=%B" "--end-of-options" id "--")
+                 (vc-git--change-output callback #'string-trim)))
+
+;;; Operations
+
+;; The backend of vc-ops.el and its topic files (vc-ops-branch.el,
+;; vc-ops-history.el, vc-ops-stash.el, vc-ops-remote.el): branches, worktrees,
+;; merges, rebases, picks, resets, stashes, tags and remotes.  Git never
+;; waits on a terminal or an editor: a password prompt fails, a message
+;; git would ask for is the one it made.  Each action's CALLBACK gets nil,
+;; or git's whole output, both streams, when it fails.  The parsers are
+;; pure.
+
+(defconst vc-git--ops-environment
+  '("GIT_TERMINAL_PROMPT=0" "GIT_EDITOR=true" "GIT_SEQUENCE_EDITOR=true" "GIT_MERGE_AUTOEDIT=no")
+  "What every operation's git runs with: no terminal prompt, no editor.")
+
+(defun vc-git--ops-done (process out callback)
+  "PROCESS ended: give CALLBACK nil, or OUT's text when it failed."
+  (let ((text (and (buffer-live-p out) (string-trim (with-current-buffer out (buffer-string))))))
+    (when (buffer-live-p out) (let ((kill-buffer-query-functions nil)) (kill-buffer out)))
+    (funcall callback
+             (unless (and (eq (process-status process) 'exit) (zerop (process-exit-status process)))
+               (if (or (null text) (string-empty-p text))
+                   (format "git ended: %s %s" (process-status process) (process-exit-status process))
+                 text)))))
+
+(defun vc-git--ops-run (root args callback)
+  "Run git ARGS in ROOT, its input closed; return a stopper.
+CALLBACK gets nil, or git's output, both streams, when it fails."
+  (let* ((default-directory (file-name-as-directory root))
+         (process-environment (append vc-git--ops-environment process-environment))
+         (out (generate-new-buffer " *vc-git-ops*" t))
+         (process (make-process
+                   :name "vc-git-ops" :buffer out :noquery t :connection-type 'pipe :coding 'utf-8-unix
+                   :command (append (list vc-git-program "--no-pager" "-c" "core.quotepath=false") args)
+                   :sentinel (lambda (process _)
+                               (unless (process-live-p process) (vc-git--ops-done process out callback))))))
+    (process-send-eof process)
+    (lambda () (when (process-live-p process) (delete-process process)))))
+
+(defun vc-git--ops-then (fail then)
+  "A git callback of (OUT ERROR) for a step of an operation: ERROR goes to
+FAIL, OUT to THEN; what THEN signals goes to FAIL too, never to the
+process's sentinel."
+  (lambda (out error)
+    (if error (funcall fail error)
+      (condition-case err (funcall then out)
+        (error (funcall fail (error-message-string err)))))))
+
+(defun vc-git--ops-text (out)
+  "OUT's text, a git output buffer's, its last newline dropped."
+  (string-remove-suffix "\n" (with-current-buffer out (buffer-string))))
+
+(defun vc-git-ops-parse-branches (text)
+  "TEXT, `git for-each-ref' lines of REF NUL UPSTREAM NUL WORKTREE NUL
+HEAD NUL AHEAD-BEHIND, as (:name :remote :upstream :worktree :current
+:ahead) plists: :remote non-nil for a remote-tracking branch, :ahead the
+commits it has that HEAD lacks.  A remote's HEAD is left out."
+  (delq nil
+        (mapcar (lambda (line)
+                  (pcase-let ((`(,ref ,upstream ,worktree ,head ,counts) (split-string line "\0")))
+                    (let ((remote (string-prefix-p "refs/remotes/" ref)))
+                      (unless (and remote (string-suffix-p "/HEAD" ref))
+                        (list :name (if remote (substring ref 13) (string-remove-prefix "refs/heads/" ref))
+                              :remote remote
+                              :upstream (and (not (string-empty-p (or upstream ""))) upstream)
+                              :worktree (and (not (string-empty-p (or worktree ""))) worktree)
+                              :current (equal head "*")
+                              :ahead (and counts (string-to-number counts)))))))
+                (split-string text "\n" t))))
+
+(defun vc-git-ops-branches (root callback)
+  "Start listing ROOT's branches and remotes; return a stopper.
+CALLBACK gets (:branches BRANCHES :remotes NAMES) and nil, or nil and an
+error; BRANCHES as `vc-git-ops-parse-branches' reads them, none before
+the first commit."
+  (let* ((join (vc-git--change-join 2 (lambda (values error)
+                                        (funcall callback (and values (list :branches (car values) :remotes (cadr values)))
+                                                 error))))
+         (stops (list (vc-git--async root '("for-each-ref" "--format=%(refname)%00%(upstream:short)%00%(worktreepath)%00%(HEAD)%00%(ahead-behind:HEAD)"
+                                            "refs/heads" "refs/remotes")
+                                     (lambda (out _error)
+                                       (funcall join 0 (and out (with-current-buffer out
+                                                                  (vc-git-ops-parse-branches (buffer-string))))
+                                                nil)))
+                      (vc-git--async root '("remote")
+                                     (vc-git--change-output (lambda (v e) (funcall join 1 v e))
+                                                            (lambda (text) (split-string text "\n" t)))))))
+    (lambda () (mapc #'funcall stops))))
+
+(defun vc-git-ops-tags (root callback)
+  "Start listing ROOT's tags, newest first; CALLBACK gets them and nil, or
+nil and an error.  Return a stopper."
+  (vc-git--async root '("for-each-ref" "--sort=-creatordate" "--format=%(refname:short)" "refs/tags")
+                 (vc-git--change-output callback (lambda (text) (split-string text "\n" t)))))
+
+(defun vc-git-ops-checkout (root revision callback)
+  "Start checking out REVISION in ROOT; return a stopper.  A remote branch
+no local branch is named as makes a local one tracking it; a commit or a
+tag detaches HEAD.  CALLBACK gets nil or git's error."
+  (let ((stop nil))
+    (setq stop (vc-git--async
+                root (list "for-each-ref" "--format=%(refname)" (concat "refs/heads/" revision)
+                           (concat "refs/remotes/" revision))
+                (vc-git--ops-then
+                 callback
+                 (lambda (out)
+                   (let ((refs (split-string (vc-git--ops-text out) "\n" t)))
+                     (setq stop (vc-git--ops-run
+                                 root (if (and refs (not (member (concat "refs/heads/" revision) refs)))
+                                          (list "checkout" "--track" revision)
+                                        (list "checkout" revision "--"))
+                                 callback)))))))
+    (lambda () (funcall stop))))
+
+(cl-defun vc-git-ops-branch-create (root name start callback &key checkout)
+  "Start making branch NAME at START (nil: HEAD) in ROOT, checked out with
+CHECKOUT; return a stopper.  CALLBACK gets nil or git's error."
+  (vc-git--ops-run root (append (if checkout (list "checkout" "-b" name) (list "branch" name)) (and start (list start)))
+                   callback))
+
+(defun vc-git-ops-branch-rename (root old new callback)
+  "Start renaming branch OLD to NEW in ROOT; CALLBACK gets nil or git's
+error.  Return a stopper."
+  (vc-git--ops-run root (list "branch" "-m" old new) callback))
+
+(cl-defun vc-git-ops-branch-delete (root name callback &key force expect)
+  "Start deleting branch NAME in ROOT, even unmerged with FORCE; with
+EXPECT, a commit's id, only while NAME is at it, merged or not.
+CALLBACK gets nil or git's error.  Return a stopper."
+  (if (not expect)
+      (vc-git--ops-run root (list "branch" (if force "-D" "-d") name) callback)
+    (let ((stop nil))
+      (setq stop (vc-git--ops-run
+                  root (list "update-ref" "-m" "drop" "-d" (concat "refs/heads/" name) expect)
+                  (lambda (error)
+                    (if error (funcall callback error)
+                      ;; Its upstream and the like go with it, as `branch -D' does.
+                      (setq stop (vc-git--async root (list "config" "--remove-section" (concat "branch." name))
+                                                (lambda (_out _error) (funcall callback nil))))))))
+      (lambda () (funcall stop)))))
+
+(defun vc-git-ops-branch-set-upstream (root branch upstream callback)
+  "Start making UPSTREAM the upstream of BRANCH in ROOT; CALLBACK gets nil
+or git's error.  Return a stopper."
+  (vc-git--ops-run root (list "branch" (concat "--set-upstream-to=" upstream) branch) callback))
+
+(defun vc-git-ops-worktrees (root callback)
+  "Start listing the worktrees of ROOT's repository, the main one first,
+as `vc-git-review-parse-worktrees' reads them; CALLBACK gets them and
+nil, or nil and an error.  Return a stopper."
+  (vc-git--async root '("worktree" "list" "--porcelain" "-z")
+                 (vc-git--change-output callback #'vc-git-review-parse-worktrees)))
+
+(cl-defun vc-git-ops-worktree-add (root path branch callback &key new start)
+  "Start adding a worktree at PATH in ROOT's repository with BRANCH checked
+out; with NEW, BRANCH is made there, at START (nil: HEAD).  CALLBACK gets
+nil or git's error.  Return a stopper."
+  (vc-git--ops-run root (append '("worktree" "add")
+                                (if new (append (list "-b" branch path) (and start (list start)))
+                                  (list path branch)))
+                   callback))
+
+(cl-defun vc-git-ops-worktree-remove (root path callback &key force)
+  "Start removing the worktree at PATH of ROOT's repository, even with
+changes with FORCE; CALLBACK gets nil or git's error.  Return a stopper."
+  (vc-git--ops-run root (append '("worktree" "remove") (and force '("--force")) (list path)) callback))
+
+(cl-defun vc-git-ops-merge (root revision callback &key no-ff squash)
+  "Start merging REVISION into ROOT's HEAD, fast-forward when it can be
+unless NO-FF; with SQUASH its changes are staged, not committed.
+CALLBACK gets nil or git's output: conflicts too.  Return a stopper."
+  (vc-git--ops-run root (append '("merge" "--no-edit") (and no-ff '("--no-ff")) (and squash '("--squash"))
+                                (list revision))
+                   callback))
+
+(defun vc-git-ops-land (root revision trunk callback)
+  "Start moving TRUNK, a local branch, up to REVISION, a commit's id, in
+ROOT's repository, only when that is a fast-forward: where a worktree
+has TRUNK out, as a merge there; else the branch itself, only from the
+commit it was found at.  CALLBACK gets nil or why not.  Return a stopper."
+  (let ((stop nil))
+    (setq stop (vc-git-ops-worktrees
+                root (vc-git--ops-then
+                      callback
+                      (lambda (worktrees)
+                        (let ((there (seq-find (lambda (w) (equal (plist-get w :branch) trunk)) worktrees)))
+                          (setq stop (cond ((not revision) (funcall callback "No commit to land") #'ignore)
+                                           (there (vc-git--ops-run (plist-get there :path)
+                                                                   (list "merge" "--ff-only" revision) callback))
+                                           (t (vc-git--ops-land-ref root revision trunk callback)))))))))
+    (lambda () (funcall stop))))
+
+(defun vc-git--ops-land-ref (root revision trunk callback)
+  "Move TRUNK, checked out nowhere, to REVISION in ROOT when that is a
+fast-forward, and only from the commit it is found at; CALLBACK gets nil
+or why not.  Return a stopper."
+  (let* ((stop nil) (ref (concat "refs/heads/" trunk))
+         (update (lambda (old)
+                   (setq stop (vc-git--ops-run root (list "update-ref" "-m" (concat "land " revision) ref revision old)
+                                               callback)))))
+    (setq stop (vc-git-change-resolve
+                root (list ref)
+                (vc-git--ops-then
+                 callback
+                 (lambda (ids)
+                   (if-let* ((old (car ids)))
+                       (setq stop (vc-git--async
+                                   root (list "merge-base" "--is-ancestor" old revision)
+                                   (vc-git--ops-then
+                                    (lambda (_error)
+                                      (funcall callback (format "%s has commits the work lacks: not a fast-forward"
+                                                                trunk)))
+                                    (lambda (_out) (funcall update old)))))
+                     (funcall callback (format "No branch %s" trunk)))))))
+    (lambda () (funcall stop))))
+
+(cl-defun vc-git-ops-rebase (root onto callback &key autosquash)
+  "Start rebasing ROOT's HEAD onto ONTO, nil for its upstream; with
+AUTOSQUASH, fixup and squash commits fold into theirs.  CALLBACK gets
+nil or git's output: conflicts too.  Return a stopper."
+  (vc-git--ops-run root (append '("rebase") (and autosquash '("--interactive" "--autosquash")) (and onto (list onto)))
+                   callback))
+
+(defun vc-git--ops-revisions (revision base)
+  "REVISION, or the commits after BASE up to it."
+  (if base (concat base ".." revision) revision))
+
+(cl-defun vc-git-ops-cherry-pick (root revision callback &key base)
+  "Start applying REVISION, or with BASE the commits after it up to
+REVISION, onto ROOT's HEAD.  CALLBACK gets nil or git's output:
+conflicts too.  Return a stopper."
+  (vc-git--ops-run root (list "cherry-pick" (vc-git--ops-revisions revision base)) callback))
+
+(cl-defun vc-git-ops-revert (root revision callback &key base)
+  "Start committing the reverse of REVISION, or with BASE of each commit
+after it up to REVISION, on ROOT's HEAD.  CALLBACK gets nil or git's
+output: conflicts too.  Return a stopper."
+  (vc-git--ops-run root (list "revert" "--no-edit" (vc-git--ops-revisions revision base)) callback))
+
+(defun vc-git-ops-operation (root)
+  "The operation in progress in ROOT (`vc-git-status-operation'), from
+files, no process."
+  (vc-git-status-operation (vc-git--status-git-dir root)))
+
+(defun vc-git-ops-sequence (root operation action callback)
+  "Start ACTION, `continue', `skip' or `abort', on OPERATION in progress
+in ROOT (`vc-git-ops-operation').  CALLBACK gets nil or git's output.
+Return a stopper."
+  (let ((command (pcase operation
+                   ('merge (and (not (eq action 'skip)) "merge"))
+                   ((or 'rebase 'am 'cherry-pick 'revert) (symbol-name operation)))))
+    (if command
+        (vc-git--ops-run root (list command (concat "--" (symbol-name action))) callback)
+      (funcall callback (format "Cannot %s a %s" action (or operation "repository without an operation")))
+      #'ignore)))
+
+(defun vc-git-ops-reset (root revision mode callback)
+  "Start moving ROOT's HEAD to REVISION, MODE `soft' (the index and files
+kept), `mixed' (the files kept) or `hard'.  CALLBACK gets nil or git's
+error.  Return a stopper."
+  (vc-git--ops-run root (list "reset" (concat "--" (symbol-name mode)) revision "--") callback))
+
+(cl-defun vc-git-ops-stash-push (root message callback &key untracked staged keep-index)
+  "Start stashing ROOT's changes with MESSAGE (nil: git's); UNTRACKED
+takes the untracked files too, STAGED only the staged changes, KEEP-INDEX
+leaves the staged ones in place.  CALLBACK gets nil or git's error.
+Return a stopper."
+  (vc-git--ops-run root (append '("stash" "push") (and message (list "-m" message)) (and untracked '("-u"))
+                                (and staged '("--staged")) (and keep-index '("--keep-index")))
+                   callback))
+
+(defun vc-git-ops-occupied (tracked others exists)
+  "The paths of TRACKED, a commit's files, that OTHERS, the untracked files
+and directories (ending in a slash) of a worktree, are in the way of: a
+file of the same path, or one in an untracked directory that EXISTS, a
+predicate of a path, finds."
+  (let ((files (make-hash-table :test #'equal)) (dirs nil))
+    (dolist (other others) (if (string-suffix-p "/" other) (push other dirs) (puthash other t files)))
+    (seq-filter (lambda (path)
+                  (or (gethash path files)
+                      (and (seq-some (lambda (dir) (string-prefix-p dir path)) dirs) (funcall exists path))))
+                tracked)))
+
+(defun vc-git-ops-overwritten (root revision callback)
+  "Start listing REVISION's files that untracked files of ROOT, ignored
+ones too, are in the way of: those moving the files to it overwrites.
+CALLBACK gets them and nil, or nil and an error.  Return a stopper.  An
+untracked directory is one entry, never walked: a build output's is cheap."
+  (let* ((join (vc-git--change-join 2 (lambda (lists error)
+                                        (funcall callback
+                                                 (and lists (vc-git-ops-occupied
+                                                             (car lists) (cadr lists)
+                                                             (lambda (path) (file-exists-p (expand-file-name path root)))))
+                                                 error))))
+         (paths (lambda (index) (vc-git--change-output (lambda (v e) (funcall join index v e))
+                                                       (lambda (text) (split-string text "\0" t)))))
+         (stops (list (vc-git--async root (list "ls-tree" "-r" "-z" "--name-only" revision) (funcall paths 0))
+                      (vc-git--async root '("ls-files" "-z" "--others" "--directory") (funcall paths 1)))))
+    (lambda () (mapc #'funcall stops))))
+
+(defun vc-git-ops-stash (root action name callback)
+  "Start ACTION, `pop', `apply' or `drop', on stash NAME in ROOT.
+CALLBACK gets nil or git's output: conflicts too.  Return a stopper."
+  (vc-git--ops-run root (list "stash" (symbol-name action) name) callback))
+
+(defun vc-git-ops-stashes (root callback)
+  "Start listing ROOT's stashes, newest first, as (:name :id :subject)
+plists; CALLBACK gets them and nil, or nil and an error.  Return a stopper."
+  (vc-git--async root '("stash" "list" "--format=%gd%x1f%H%x1f%s")
+                 (vc-git--change-output callback #'vc-git-status-parse-stashes)))
+
+(cl-defun vc-git-ops-fetch (root remote callback &key all prune)
+  "Start fetching REMOTE (nil: the current branch's, else origin) into
+ROOT's repository, or every remote with ALL; PRUNE drops the remote
+branches gone there.  CALLBACK gets nil or git's output.  Return a stopper."
+  (vc-git--ops-run root (append '("fetch") (and prune '("--prune")) (if all '("--all") (and remote (list remote))))
+                   callback))
+
+(defun vc-git-ops-pull (root callback)
+  "Start pulling ROOT's upstream into its branch, rebasing or merging as
+configured.  CALLBACK gets nil or git's output.  Return a stopper."
+  (vc-git--ops-run root '("pull") callback))
+
+(cl-defun vc-git-ops-push (root branch callback &key remote force)
+  "Start pushing BRANCH of ROOT to its upstream; or with REMOTE, to
+REMOTE's branch of the same name, made its upstream.  The remote and its
+branch are named outright, whatever push settings say; FORCE replaces
+the upstream only as last fetched.  CALLBACK gets nil or git's output.
+Return a stopper."
+  (let ((stop nil) (local (concat "refs/heads/" branch)))
+    (setq stop (if remote
+                   (vc-git--ops-run root (list "push" "--set-upstream" remote (concat local ":" local)) callback)
+                 (vc-git--async
+                  root (list "for-each-ref" "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)" local)
+                  (vc-git--ops-then
+                   callback
+                   (lambda (out)
+                     (pcase-let ((`(,to ,ref ,tracking) (split-string (vc-git--ops-text out) "\0")))
+                       (cond ((or (member to '(nil "" ".")) (member ref '(nil "")))
+                              (funcall callback (format "%s has no remote upstream to push to" branch)))
+                             (force (setq stop (vc-git--ops-push-lease root local to ref tracking callback)))
+                             (t (setq stop (vc-git--ops-run root (list "push" to (concat local ":" ref)) callback))))))))))
+    (lambda () (funcall stop))))
+
+(defun vc-git--ops-push-lease (root local remote ref tracking callback)
+  "Push LOCAL over REMOTE's REF only if that is as TRACKING, its
+remote-tracking branch, last saw it; CALLBACK gets nil or git's output.
+Return a stopper."
+  (let ((stop nil))
+    (setq stop (vc-git-change-resolve
+                root (list tracking)
+                (vc-git--ops-then
+                 callback
+                 (lambda (ids)
+                   (if-let* ((seen (car ids)))
+                       (setq stop (vc-git--ops-run root (list "push" (format "--force-with-lease=%s:%s" ref seen)
+                                                              remote (concat local ":" ref))
+                                                   callback))
+                     (funcall callback (format "%s was never fetched: nothing to lease" tracking)))))))
+    (lambda () (funcall stop))))
+
+(defun vc-git-ops-push-tags (root remote callback)
+  "Start pushing ROOT's tags to REMOTE; CALLBACK gets nil or git's output.
+Return a stopper."
+  (vc-git--ops-run root (list "push" remote "--tags") callback))
+
+(cl-defun vc-git-ops-tag-create (root name revision callback &key message)
+  "Start tagging REVISION NAME in ROOT, annotated with MESSAGE when given.
+CALLBACK gets nil or git's error.  Return a stopper."
+  (vc-git--ops-run root (append '("tag") (and message (list "--annotate" "--message" message)) (list name revision))
+                   callback))
+
+(defun vc-git-ops-tag-delete (root name callback)
+  "Start deleting tag NAME in ROOT; CALLBACK gets nil or git's error.
+Return a stopper."
+  (vc-git--ops-run root (list "tag" "--delete" name) callback))
+
 (provide 'vc-git)
 
 ;;; vc-git.el ends here
