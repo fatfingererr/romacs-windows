@@ -197,6 +197,76 @@
       (ignore-errors (kill-buffer (get-file-buffer file)))
       (delete-directory dir t))))
 
+(ert-deftest warm-restart-a-waking-file-asks-nothing ()
+  ;; Woken on an idle timer, no one is there to answer: a hook's question
+  ;; signals rather than waiting in the minibuffer, and the record's own
+  ;; modes still come when that signal escapes the hook.
+  (let* ((dir (make-temp-file "romacs-wr-file-" t)) (file (expand-file-name "ask.txt" dir)) (asked nil)
+         (find-file-hook (list (lambda ()
+                                 (condition-case nil (yes-or-no-p "Follow? ")
+                                   (inhibited-interaction (push 'inhibited asked))))
+                               (lambda () (yes-or-no-p "Again? "))))
+         (record (list :id "a" :name "ask.txt" :strategy 'file :file file :mode 'emacs-lisp-mode :point 1 :directory dir)))
+    (unwind-protect
+        (progn
+          (write-region "text\n" nil file nil 'silent)
+          (let ((warm-restart--defer t) (warm-restart--problems nil))
+            (warm-restart--restore-buffer record [] (make-hash-table :test #'equal)))
+          (with-current-buffer (get-file-buffer file)
+            ;; The real question when it would signal; one that would wait
+            ;; on the batch's stdin is recorded instead.
+            (cl-letf* ((ask (symbol-function 'yes-or-no-p))
+                       ((symbol-function 'yes-or-no-p)
+                        (lambda (prompt) (if inhibit-interaction (funcall ask prompt) (push prompt asked) nil)))
+                       ;; ERT's own debugger would take the demoted error.
+                       (debug-on-error nil))
+              (warm-restart--wake (current-buffer)))
+            (should (equal asked '(inhibited)))
+            (should (eq major-mode 'emacs-lisp-mode))))
+      (ignore-errors (kill-buffer (get-file-buffer file)))
+      (delete-directory dir t))))
+
+;; A file in a fresh Git work tree, and a link to it from outside.
+(defun warm-restart-test--link-into-git ()
+  "Make a Git work tree with a tracked file, and a link to that file from
+a directory outside it.  The cons (LINK . DIRECTORIES)."
+  (let* ((repo (make-temp-file "romacs-wr-repo-" t)) (dir (make-temp-file "romacs-wr-link-" t))
+         (target (expand-file-name "real.el" repo)) (link (expand-file-name "link.el" dir)))
+    (write-region "(real)\n" nil target nil 'silent)
+    (let ((default-directory (file-name-as-directory repo)))
+      (should (zerop (call-process "git" nil nil nil "init" "-q")))
+      (should (zerop (call-process "git" nil nil nil "add" "real.el"))))
+    (make-symbolic-link target link)
+    (cons link (list dir repo))))
+
+(ert-deftest warm-restart-a-link-into-git-keeps-its-name ()
+  ;; A link into a Git work tree, with `vc-follow-symlinks' at `ask',
+  ;; restored shown or woken from unseen, neither asks (the live hang:
+  ;; `vc-refresh-state' waited in `yes-or-no-p' on the wake's idle timer;
+  ;; shown, the question signalled and the buffer was lost) nor follows:
+  ;; it stays the file its image names.
+  (skip-unless (executable-find "git"))
+  (dolist (defer '(nil t))
+    (let* ((made (warm-restart-test--link-into-git)) (link (car made))
+           (record (list :id "k" :name "link.el" :strategy 'file :file link :mode 'emacs-lisp-mode :point 1
+                         :directory (file-name-directory link)))
+           (vc-follow-symlinks 'ask) (noninteractive nil) (asked nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) nil)))
+            (let ((warm-restart--defer defer))
+              (should-not (warm-restart--restore-one record [] (make-hash-table :test #'equal))))
+            (let ((buffer (get-file-buffer link)))
+              (should buffer)
+              (should (eq (and (buffer-local-value 'warm-restart--deferred buffer) t) defer))
+              (warm-restart--wake buffer)
+              (should-not asked)
+              (with-current-buffer buffer
+                (should (equal buffer-file-name link))
+                (should (eq major-mode 'emacs-lisp-mode))
+                (should-not warm-restart--deferred))))
+        (ignore-errors (kill-buffer (get-file-buffer link)))
+        (dolist (dir (cdr made)) (delete-directory dir t))))))
+
 (ert-deftest warm-restart-an-unseen-file-wakes-whole-when-a-visit-finds-it ()
   ;; Found by a visit, as an agenda finds its files: woken first, its whole
   ;; text read for its local variables, its narrowing kept.
