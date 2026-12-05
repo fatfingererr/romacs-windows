@@ -106,7 +106,7 @@ fn upgrade_rethreads_an_index_split_into_words() {
 }
 
 #[test]
-fn tree_rows_graph_snippets_and_single_message_show() {
+fn tree_rows_depths_snippets_and_single_message_show() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path().join("Mail");
     reply(&root, 1, "alpha");
@@ -123,16 +123,16 @@ fn tree_rows_graph_snippets_and_single_message_show() {
     let thread = thread_of(&conn, "root-alpha@example.org");
 
     let rows = romacs_mail::db::tree::thread_tree(&conn, thread).expect("tree");
-    let shape: Vec<(&str, &str, &str, bool)> = rows
+    let shape: Vec<(&str, usize, &str, bool)> = rows
         .iter()
-        .map(|r| (r.name.as_str(), r.graph.as_str(), r.snippet.as_str(), r.subject_changed))
+        .map(|r| (r.name.as_str(), r.depth, r.snippet.as_str(), r.subject_changed))
         .collect();
     assert_eq!(
         shape,
         [
-            ("Ann Example", "", "Start.", true),
-            ("Bo Example", "├─", "Reply.", false),
-            ("Cy Example", "╰─", "A side point.", true),
+            ("Ann Example", 0, "Start.", true),
+            ("Bo Example", 1, "Reply.", false),
+            ("Cy Example", 1, "A side point.", true),
         ]
     );
     assert_eq!(rows[1].parent, Some(rows[0].id));
@@ -141,4 +141,31 @@ fn tree_rows_graph_snippets_and_single_message_show() {
     let one = romacs_mail::db::show::show_message(&conn, rows[2].id, &tmp.path().join("tmp")).expect("show");
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].id, rows[2].id);
+}
+
+#[test]
+fn tag_counts_agree_with_count() {
+    use romacs_mail::db::search::execute_count;
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    reply(&root, 1, "alpha");
+    reply(&root, 2, "beta");
+    reply(&root, 3, "gamma");
+    let mut conn = open_writer(&tmp.path().join("index.sqlite")).expect("open");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
+    let mut tag = |query: &str, add: &[&str]| {
+        let add: Vec<String> = add.iter().map(|t| (*t).to_owned()).collect();
+        romacs_mail::db::tag::apply_tags(&mut conn, query, &add, &[], 0, 0, true).expect("tag");
+    };
+    tag("subject:alpha", &["project", "spam"]);
+    tag("subject:beta", &["project"]);
+    tag("subject:gamma", &["deleted", "spam"]);
+
+    let counts = romacs_mail::db::tags::tag_counts(&conn, None, 0, 0).expect("tags");
+    assert!(counts.iter().any(|c| c.tag == "project"));
+    for c in &counts {
+        let want = execute_count(&conn, None, &format!("tag:{}", c.tag), 0, 0).expect("count");
+        assert_eq!(c.threads, want, "tag {}", c.tag);
+    }
+    assert_eq!(romacs_mail::db::tags::folders(&conn).expect("folders"), ["Inbox"]);
 }

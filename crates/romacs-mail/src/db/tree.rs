@@ -1,5 +1,6 @@
-//! Thread tree (`tree`): one row per message, in reply order, with the
-//! graph that draws it and a one-line snippet of each body.
+//! Thread tree (`tree`): one row per message, in reply order, with its
+//! parent, depth and a one-line snippet of each body.  The client draws the
+//! graph, as it alone knows which rows show.
 
 use crate::mime::msgid::plausible;
 use crate::mime::parse_snippet;
@@ -14,9 +15,6 @@ const SNIPPET_HEAD_BYTES: u64 = 16 * 1024;
 
 /// Threads reading snippets of one tree.
 const SNIPPET_READERS: usize = 16;
-
-/// Ancestor levels drawn before the graph is cut short with `┄`.
-const MAX_GRAPH_LEVELS: usize = 12;
 
 /// A message of a thread, as the tree is built from it.
 #[derive(Debug, Clone)]
@@ -42,8 +40,6 @@ pub struct Placed {
     pub parent: Option<usize>,
     /// Levels below its root.
     pub depth: usize,
-    /// Box-drawing prefix: `│ ` / `  ` per ancestor level, then `├─` / `╰─`.
-    pub graph: String,
 }
 
 /// A row of a `tree` reply.
@@ -51,12 +47,12 @@ pub struct Placed {
 pub struct TreeRow {
     /// Database message id.
     pub id: i64,
+    /// `Message-ID` without brackets.
+    pub message_id: String,
     /// Parent's database id, or null for a root.
     pub parent: Option<i64>,
     /// Levels below its root.
     pub depth: usize,
-    /// Graph prefix to draw before the author.
-    pub graph: String,
     /// Sender display name.
     pub name: String,
     /// Decoded `From` header.
@@ -92,39 +88,12 @@ pub fn layout(msgs: &[TreeMessage]) -> Vec<Placed> {
     children.iter_mut().for_each(by_date);
 
     let mut out = Vec::with_capacity(msgs.len());
-    // (index, depth, ancestor "has later sibling" flags, is last sibling)
-    let mut stack: Vec<(usize, usize, Vec<bool>, bool)> = Vec::new();
-    for (k, &r) in roots.iter().enumerate().rev() {
-        stack.push((r, 0, Vec::new(), k + 1 == roots.len()));
-    }
-    while let Some((i, depth, rails, last)) = stack.pop() {
-        out.push(Placed { index: i, parent: parents[i], depth, graph: graph(&rails, depth, last) });
-        let mut below = rails.clone();
-        if depth > 0 {
-            below.push(!last);
-        }
-        let kids = &children[i];
-        for (k, &c) in kids.iter().enumerate().rev() {
-            stack.push((c, depth + 1, below.clone(), k + 1 == kids.len()));
-        }
+    let mut stack: Vec<(usize, usize)> = roots.iter().rev().map(|&r| (r, 0)).collect();
+    while let Some((i, depth)) = stack.pop() {
+        out.push(Placed { index: i, parent: parents[i], depth });
+        stack.extend(children[i].iter().rev().map(|&c| (c, depth + 1)));
     }
     out
-}
-
-fn graph(rails: &[bool], depth: usize, last: bool) -> String {
-    if depth == 0 {
-        return String::new();
-    }
-    let shown = rails.len().saturating_sub(MAX_GRAPH_LEVELS - 1);
-    let mut s = String::new();
-    if shown > 0 {
-        s.push('┄');
-    }
-    for &rail in &rails[shown..] {
-        s.push_str(if rail { "│ " } else { "  " });
-    }
-    s.push_str(if last { "╰─" } else { "├─" });
-    s
 }
 
 fn resolve_parents(msgs: &[TreeMessage]) -> Vec<Option<usize>> {
@@ -207,9 +176,9 @@ pub fn thread_tree(conn: &Connection, thread_id: i64) -> Result<Vec<TreeRow>, Ma
             let r = &rows[p.index];
             TreeRow {
                 id: r.msg.id,
+                message_id: r.msg.message_id.clone(),
                 parent: p.parent.map(|i| rows[i].msg.id),
                 depth: p.depth,
-                graph: p.graph,
                 name: r.name.clone(),
                 from: r.from.clone(),
                 date: r.msg.date,
@@ -290,8 +259,8 @@ mod tests {
         TreeMessage { id, message_id: mid.into(), in_reply_to: irt.into(), references: refs.into(), date: id }
     }
 
-    fn shape(msgs: &[TreeMessage]) -> Vec<(i64, String)> {
-        layout(msgs).into_iter().map(|p| (msgs[p.index].id, p.graph)).collect()
+    fn shape(msgs: &[TreeMessage]) -> Vec<(i64, usize)> {
+        layout(msgs).into_iter().map(|p| (msgs[p.index].id, p.depth)).collect()
     }
 
     #[test]
@@ -303,16 +272,7 @@ mod tests {
             msg(4, "d@x", "b@x", "a@x b@x"),
             msg(5, "e@x", "", "a@x c@x"),
         ];
-        assert_eq!(
-            shape(&msgs),
-            [
-                (1, String::new()),
-                (2, "├─".into()),
-                (4, "│ ╰─".into()),
-                (3, "╰─".into()),
-                (5, "  ╰─".into()),
-            ]
-        );
+        assert_eq!(shape(&msgs), [(1, 0), (2, 1), (4, 2), (3, 1), (5, 2)]);
     }
 
     #[test]
@@ -330,14 +290,11 @@ mod tests {
     }
 
     #[test]
-    fn deep_chains_cut_the_graph() {
+    fn deep_chains_keep_their_depth() {
         let msgs: Vec<TreeMessage> = (0..40)
             .map(|i| msg(i, &format!("m{i}@x"), &if i == 0 { String::new() } else { format!("m{}@x", i - 1) }, ""))
             .collect();
-        let placed = layout(&msgs);
-        assert_eq!(placed[39].depth, 39);
-        assert!(placed[39].graph.starts_with('┄'));
-        assert_eq!(placed[39].graph.chars().count(), 1 + 2 * (MAX_GRAPH_LEVELS - 1) + 2);
+        assert_eq!(layout(&msgs)[39].depth, 39);
     }
 
     #[test]

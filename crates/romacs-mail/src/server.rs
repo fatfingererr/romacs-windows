@@ -7,6 +7,7 @@ use crate::db::search::{clear_search_results, drop_search_result, execute_count,
 use crate::db::show::{extract_message_part, show_message, show_thread};
 use crate::db::tree::thread_tree;
 use crate::db::tag::apply_tags;
+use crate::db::tags::{folders, tag_counts};
 use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
 use crate::model::{
     AccountStatus, IndexStatus, IndexingProgress, MAX_LINE_BYTES, MailConfig, MailError,
@@ -457,6 +458,7 @@ fn dispatch_method(
         "count" => handle_count(params, reader_conn, shared),
         "show" => handle_show(params, reader_conn, shared),
         "tree" => handle_tree(params, reader_conn, shared),
+        "tags" => handle_tags(params, reader_conn, shared),
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
         "configure" => handle_configure(params, shared),
@@ -591,6 +593,24 @@ fn handle_tree(
         &owned
     };
     Ok(json!({ "rows": thread_tree(conn, thread_id)? }))
+}
+
+fn handle_tags(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let tags = match shared.fast_index.read() {
+        Ok(fi) => tag_counts(conn, Some(&fi), now_unix(), utc_offset)?,
+        Err(_) => tag_counts(conn, None, now_unix(), utc_offset)?,
+    };
+    Ok(json!({ "tags": tags, "folders": folders(conn)? }))
 }
 
 fn handle_part(
