@@ -6,7 +6,7 @@
 //! numbers, or mini-window splicing use `ShownText`.
 use crate::annotations::AnnotatedBuffer;
 use crate::data::Object;
-use crate::display::{FaceTable, ShownText};
+use crate::display::{FaceTable, ShownText, TableRef};
 use crate::known::Known;
 use crate::properties::Key;
 use crate::text::{Text, TextBody};
@@ -281,8 +281,9 @@ impl Vm {
         Ok(faces[region.0 as usize].lays_out_as(&faces[0]))
     }
 
-    /// QUERY's reply over WINDOW, and the faces a plain view lacked for it.
-    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
+    /// QUERY's reply over WINDOW, and the faces a plain view, reading
+    /// TABLE's faces, lacked for it; SHOWN's own faces when given.
+    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, table: Option<&TableRef>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
         if !self.has_layout_host() { return Ok((None, vec![])); }
         // What a plain view's faces read: none in text without properties
         // or overlays.
@@ -296,8 +297,7 @@ impl Vm {
         let (tab_width, wrap, hscroll) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?, self.window_hscroll_px(window, buffer)?);
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
         let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
-        let table = if shown.is_none() { Some(self.window_faces(window)?) } else { None };
-        let borrowed_faces = table.as_ref().map(|t| self.face_table(t).faces_borrow());
+        let borrowed_faces = table.map(|t| self.face_table(t).faces_borrow());
         let owned_faces = shown.map(|s| s.published_faces(self));
         let faces: &[Face] = match (&owned_faces, &borrowed_faces) {
             (Some(f), _) => f,
@@ -322,7 +322,7 @@ impl Vm {
                 let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
                 let mut view = BufferView::new(text);
                 let overlaid = !text.overlay_values.is_empty();
-                if faced && let Some(table) = &table {
+                if faced && let Some(table) = table {
                     view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
                 }
                 let reply = self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
@@ -334,21 +334,25 @@ impl Vm {
     /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies,
     /// again after making the faces it met that WINDOW's table lacked.
     pub(crate) fn query_plain(&mut self, window: Value, buffer: Value, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        // Each round makes every face the last lacked; a table that a
-        // face change replaced meanwhile asks again, a few times at most.
-        for _ in 0..4 {
-            let (reply, missing) = self.query_window(window, buffer, None, opts, q)?;
+        // One table for every round, as `convert_rows' holds one: taken
+        // again, a table past its limit would start empty. Each round makes
+        // the faces the last lacked, which the table then knows, so a round
+        // lacks only faces no round met before: the rounds end. A face a
+        // round could not make answers None, never a reply in a wrong face.
+        let table = self.window_faces(window)?;
+        loop {
+            let (reply, missing) = self.query_window(window, buffer, None, Some(&table), opts, q)?;
             if missing.is_empty() { return Ok(reply); }
             crate::host_calls::count("layout.face-miss");
-            let table = self.window_faces(window)?;
-            for layers in missing { self.realize_face(self.face_table(&table), &layers); }
+            let faces = self.face_table(&table);
+            for layers in &missing { self.realize_face(faces, layers); }
+            if missing.iter().any(|layers| self.known_face(faces, layers).is_none()) { return Ok(None); }
         }
-        Ok(self.query_window(window, buffer, None, opts, q)?.0)
     }
 
     /// Run QUERY over a materialized `ShownText`.
     pub(crate) fn query_shown(&mut self, window: Value, buffer: Value, shown: &ShownText, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        Ok(self.query_window(window, buffer, Some(shown), opts, q)?.0)
+        Ok(self.query_window(window, buffer, Some(shown), None, opts, q)?.0)
     }
 
     /// Run QUERY directly over an already-published `WindowSnapshot`.

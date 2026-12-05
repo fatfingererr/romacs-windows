@@ -2044,6 +2044,28 @@ mod tests {
         assert!(parse(&counts(&mut h))[0] > face_only[0], "an overlay made invisible stayed on the plain view");
     }
 
+    /// On a cold table each round of a row-bounded query makes narrow
+    /// faces, so lines that wrapped fit a row, the next round reaches
+    /// further and meets faces no round met before; the reply waits for
+    /// every face, as ShownText's does (motion's L3-3 review).
+    #[test]
+    fn a_cold_table_meeting_new_faces_each_round_answers_as_shown_text() {
+        let mut h = hosted();
+        h.eval(r##"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil) (delete-other-windows-internal)
+          (dotimes (i 600)
+            (insert (propertize (concat (format "l%d " i) (make-string 140 ?x) "\n")
+                                'face (list :height (+ 0.4 (* 0.03 (% i 5))) :foreground (format "#00%04x" i)))))
+          (defun l3-count (name) (or (nth 2 (assq name (romacs--host-calls))) 0))
+          (defun l3-probe () (goto-char 1) (list (vertical-motion 300) (point))))"##);
+        let misses = |h: &mut Hosted| h.eval("(l3-count 'layout.face-miss)").parse::<u64>().unwrap();
+        let before = misses(&mut h);
+        let plain = h.eval("(l3-probe)");
+        let rounds = misses(&mut h) - before;
+        h.eval("(overlay-put (make-overlay 1 2) 'before-string \"\")");
+        assert_eq!(plain, h.eval("(l3-probe)"), "the plain view answered unlike ShownText");
+        assert!(rounds >= 5, "the query met its faces in {rounds} rounds, not 5 or more");
+    }
+
     #[test]
     fn non_plain_upward_jump_wrapped_boundary() {
         let mut h = hosted();
