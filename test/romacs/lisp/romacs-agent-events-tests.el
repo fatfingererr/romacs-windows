@@ -162,7 +162,8 @@ moment more under load."
            (should (<= read 3))
            (should (= (romacs-agent-turns loaded) 1))
            (should (equal (romacs-agent-reply loaded) "answer 200"))
-           (should (gethash loaded romacs-agent--turns-partial))))))))
+           (should (gethash loaded romacs-agent--turns-partial))
+           (should (= (romacs-agent-events-turns loaded) 200))))))))
 
 (ert-deftest romacs-agent-events-replay-in-steps-from-sqlite ()
   ;; A replay between keystrokes reads its pages from one snapshot: a

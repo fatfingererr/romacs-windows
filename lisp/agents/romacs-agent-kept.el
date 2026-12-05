@@ -18,8 +18,9 @@
 (declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
 (declare-function romacs-agent-turns-first-seqs "romacs-agent-turns" (session n &optional before))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events--db "romacs-agent-events" ())
 (declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
+(declare-function romacs-agent-events-last-prompt "romacs-agent-events" (session))
+(declare-function romacs-agent-events-behind-p "romacs-agent-events" (session items))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
@@ -520,7 +521,9 @@ views are told.  What is kept stays its records' state
 (defun romacs-agent--load-journal-tail (session manifest)
   "Restore ended SESSION from `journal.jsonl' via the Rust journal pager.
 Reads the whole file when <= 256 KiB and only the last turn when larger.
-Signals on an unreadable journal; returns non-nil when handled."
+An imported session's journal its SQLite records go past is not read
+\(`romacs-agent-events-behind-p').  Signals on an unreadable journal;
+returns non-nil when handled."
   (when-let* ((dir (romacs-agent-dir session))
               (journal (expand-file-name "journal.jsonl" dir))
               ((file-exists-p journal)))
@@ -528,25 +531,27 @@ Signals on an unreadable journal; returns non-nil when handled."
            (large (and attrs (integerp (file-attribute-size attrs)) (> (file-attribute-size attrs) 262144)))
            (handle (romacs--harness-log-open (list journal) 'journal))
            (romacs-agent-event-functions nil))
-      (when handle
+      (if (not handle) t
         (unwind-protect
-            (let ((page (if large
-                            (romacs--harness-log-fill handle 'up 2 262144 1048576)
-                          (romacs--harness-log-fill handle 'up 100000 524288 1048576))))
-              ;; Its turns before this page, or in SQLite, are counted when asked.
-              (when (or large (romacs-agent-events-p session))
-                (puthash session t romacs-agent--turns-partial))
-              (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
-                (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
-              (dolist (item (plist-get page :items))
-                (when (eq (car-safe item) 'line)
-                  (when-let* ((rec (ignore-errors
-                                     (json-parse-string (nth 3 item) :object-type 'hash-table
-                                                        :null-object :null :false-object :false)))
-                              ((hash-table-p rec)))
-                    (romacs-agent--record session rec)))))
-          (romacs--harness-log-close handle))))
-    t))
+            (let* ((page (if large
+                             (romacs--harness-log-fill handle 'up 2 262144 1048576)
+                           (romacs--harness-log-fill handle 'up 100000 524288 1048576)))
+                   (items (plist-get page :items)))
+              (unless (romacs-agent-events-behind-p session items)
+                ;; Its turns before this page, or in SQLite, are counted when asked.
+                (when (or large (romacs-agent-events-p session))
+                  (puthash session t romacs-agent--turns-partial))
+                (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
+                  (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+                (dolist (item items)
+                  (when (eq (car-safe item) 'line)
+                    (when-let* ((rec (ignore-errors
+                                       (json-parse-string (nth 3 item) :object-type 'hash-table
+                                                          :null-object :null :false-object :false)))
+                                ((hash-table-p rec)))
+                      (romacs-agent--record session rec))))
+                t))
+          (romacs--harness-log-close handle))))))
 
 (defconst romacs-agent--events-tail-seqs 500
   "Records past which an ended SQLite-backed session loads from its last
@@ -557,12 +562,7 @@ prompt on (`romacs-agent--load-events-tail'), not from its first.")
 is more than `romacs-agent--events-tail-seqs' records in: one indexed
 query finds it.  Non-nil when handled."
   (when-let* (((romacs-agent-events-p session))
-              (db (romacs-agent-events--db))
-              (from (caar (sqlite-select
-                           db (concat "select seq from events where session = ? and kind = 'in'"
-                                      " and json_extract(record, '$.in.romacsRequest') is not null"
-                                      " order by seq desc limit 1")
-                           (list (romacs-agent-id session)))))
+              (from (romacs-agent-events-last-prompt session))
               ((> from romacs-agent--events-tail-seqs)))
     (puthash session t romacs-agent--turns-partial)
     (when (and (hash-table-p manifest) (stringp (gethash "harness" manifest)))

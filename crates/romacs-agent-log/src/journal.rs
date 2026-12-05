@@ -7,10 +7,26 @@ use std::path::Path;
 
 use memchr::memmem;
 
-/// What ends a turn in a harness's own line: an ACP `session/prompt`
-/// answer (agy), Codex's `turn/completed`, Claude's `result`.  A quote in
-/// a JSON string is escaped, so none of these matches inside text.
-const TURN_ENDS: [&[u8]; 3] = [b"\"id\":\"session/prompt:", b"\"method\":\"turn/completed\"", b"\"type\":\"result\""];
+/// What ends a turn in a harness's own line, as `is_turn_end` in
+/// romacs-mcp's host_ring.rs says: an ACP `session/prompt` answer (agy),
+/// Codex's `turn/completed` or its exec's `turn.completed`/`turn.failed`,
+/// Claude's `result`.  A quote in a JSON string is escaped, so none of
+/// these matches inside text.
+const TURN_ENDS: [&[u8]; 5] = [
+    b"\"id\":\"session/prompt:",
+    b"\"method\":\"turn/completed\"",
+    b"\"type\":\"result\"",
+    b"\"type\":\"turn.completed\"",
+    b"\"type\":\"turn.failed\"",
+];
+
+/// Whether LINE, a journal line, ends a turn: a turn end, or an error
+/// answering Codex's `turn/start` (its success answers at the start).
+fn ends_turn(line: &[u8]) -> bool {
+    line.starts_with(b"{\"out\":")
+        && (TURN_ENDS.iter().any(|end| memmem::find(line, end).is_some())
+            || (memmem::find(line, b"\"id\":\"turn/start:").is_some() && memmem::find(line, b"\"error\":").is_some()))
+}
 
 /// The turns the journal at PATH saw end, counted without parsing a line.
 ///
@@ -23,7 +39,7 @@ pub fn count_turns(path: &Path) -> io::Result<u64> {
     let mut line = Vec::new();
     let mut turns = 0u64;
     while reader.read_until(b'\n', &mut line)? > 0 {
-        if line.starts_with(b"{\"out\":") && TURN_ENDS.iter().any(|end| memmem::find(&line, end).is_some()) {
+        if ends_turn(&line) {
             turns += 1;
         }
         line.clear();
@@ -49,9 +65,13 @@ mod tests {
             r#"{"out":{"method":"turn/completed","params":{}},"seq":6}"#,
             r#"{"out":{"type":"result","subtype":"success"},"seq":7}"#,
             r#"{"out":{"type":"user","content":[{"type":"tool_result"}]},"seq":8}"#,
+            r#"{"out":{"id":"turn/start:9","result":{"turn":{"id":"t"}}},"seq":9}"#,
+            r#"{"out":{"id":"turn/start:9","error":{"message":"refused"}},"seq":10}"#,
+            r#"{"out":{"type":"turn.completed"},"seq":11}"#,
+            r#"{"out":{"type":"turn.failed"},"seq":12}"#,
         ];
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-        assert_eq!(count_turns(&path).unwrap(), 5);
+        assert_eq!(count_turns(&path).unwrap(), 8);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

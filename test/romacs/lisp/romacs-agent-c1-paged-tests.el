@@ -348,12 +348,32 @@ chat draws the journal, and Earlier goes on into SQLite before it."
           (should (string-search "agy reply 01" (romacs-agent-c1-tests--chat-text chat)))
           (with-current-buffer chat
             (should (eql romacs-agent-log--from 81)))
-          ;; A journal kept beside its import holds the SQLite records too.
-          (kill-buffer chat)
-          (romacs-agent-c1-tests--write-agy journal 2)
+          (kill-buffer chat))
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-c1-kept-journal-beside-its-import ()
+  "A journal kept beside its import holds SQLite's records: drawn once when
+it is as far on, and not read at all when SQLite went on past it."
+  (let* ((root (make-temp-file "romacs-c1-kept-" t))
+         (dir (expand-file-name "01999999-5555-4555-8555-000000000015" root))
+         (journal (expand-file-name "journal.jsonl" dir))
+         (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (session (romacs-agent--make :id "c1-kept" :harness 'agy :provider "agy" :cwd root :dir dir :state 'ended))
+         (end 79) (chat nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-events-p) (lambda (_) t))
+                  ((symbol-function 'romacs-agent-events-end) (lambda (_) end)))
+          (make-directory dir t)
+          (romacs-agent-c1-tests--write-agy journal 26)
           (setq chat (romacs-agent-log-show session))
           (with-current-buffer chat
-            (should-not (integerp romacs-agent-log--from))))
+            (should-not (integerp romacs-agent-log--from)))
+          (should (romacs-agent--load-journal-tail session nil))
+          ;; SQLite went on past the journal (a resume that wrote there).
+          (setq end 93)
+          (should-not (romacs-agent--load-journal-tail session nil))
+          (should (romacs-agent-events-behind-p session (list (list 'line 0 0 "{\"seq\":78}")))))
       (when (buffer-live-p chat) (kill-buffer chat))
       (delete-directory root t))))
 

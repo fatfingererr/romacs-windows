@@ -10,7 +10,9 @@ reads files. Claude Code's project transcript is the one harness so far.
   between them. What a line says stays the harness's Lisp adapter's to
   read (`lisp/agents/romacs-agent-claude-history.el`).
 - It never writes, and never reads a whole log at once: every read is
-  counted where it happens (`lines.rs`) and held to the fill's cap.
+  counted where it happens (`lines.rs`) and held to the fill's cap.  The
+  one exception is `journal::count_turns`, one pass over a session's
+  `journal.jsonl` for its turn count, asked once by its task status.
 
 ## Contracts
 

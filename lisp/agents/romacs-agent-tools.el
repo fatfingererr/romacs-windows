@@ -422,24 +422,18 @@ sees, asked of its owner (`romacs-agent-tools--ask-owner').  A
 
 (declare-function romacs--journal-turn-count "crates/romacs-vm/src/prims/agent_log.rs" (path))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events--db "romacs-agent-events" ())
+(declare-function romacs-agent-events-turns "romacs-agent-events" (session))
 
 (defun romacs-agent-tools--count-turns (session)
   "Count SESSION's turns once when it loaded from its records' tail
-\(`romacs-agent--turns-partial'): its journal's turn ends or its SQLite
-prompts, whichever are more."
+\(`romacs-agent--turns-partial'): the turn ends in its journal or in its
+SQLite records, whichever are more."
   (when (gethash session romacs-agent--turns-partial)
     (remhash session romacs-agent--turns-partial)
     (let* ((dir (romacs-agent-dir session))
            (journal (and dir (expand-file-name "journal.jsonl" dir)))
            (count (max (or (and journal (file-regular-p journal) (ignore-errors (romacs--journal-turn-count journal))) 0)
-                       (or (and (romacs-agent-events-p session)
-                                (caar (sqlite-select
-                                       (romacs-agent-events--db)
-                                       (concat "select count(*) from events where session = ? and kind = 'in'"
-                                               " and json_extract(record, '$.in.romacsRequest') is not null")
-                                       (list (romacs-agent-id session)))))
-                           0))))
+                       (or (and (romacs-agent-events-p session) (romacs-agent-events-turns session)) 0))))
       (when (> count (romacs-agent-turns session))
         (setf (romacs-agent-turns session) count)
         (romacs-agent--summary-stale (romacs-agent-id session))))))
