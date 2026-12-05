@@ -459,15 +459,6 @@ impl Vm {
         Ok(self.row_at_point(window)?.map(|r| r.height.round() as u32))
     }
 
-    /// GNU's display--line-is-continued-p: whether paint continues the row
-    /// holding point in WINDOW's buffer onto the next. Never at ZV or with
-    /// no layout host.
-    pub(crate) fn rows_line_continued(&mut self, window: Value) -> Result<bool> {
-        let buffer = self.window(window)?.buffer;
-        let before_zv = self.shown_text(buffer).is_ok_and(|b| b.point.0 < b.accessible().end.0);
-        Ok(before_zv && self.row_at_point(window)?.is_some_and(|r| r.continued))
-    }
-
     /// The row holding point in WINDOW's buffer as paint lays it out, from
     /// point's visible line start, or from the window's start where that
     /// lies in the line before point. None with no layout host.
