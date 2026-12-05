@@ -1,0 +1,627 @@
+//! The pure sync planner: (stored map, server state, local state) → actions.
+//!
+//! Rules (each one an mbsync behaviour, minus every server delete):
+//! - New mail is a server UID above the folder's high-water mark that no pair
+//!   holds.  UIDs at or below the mark that no pair holds were seen before and
+//!   are never fetched again (deleted locally, or skipped by mbsync).
+//! - `two-way` merges `FRS` per flag against the last synced flags: a flag
+//!   either side changed is changed on both.  Both sides changing the same
+//!   flag from the same base agree, so there is no winner to pick.  `T` and
+//!   `D` never travel up.
+//! - A pair whose local file is gone is forgotten; nothing happens on the
+//!   server.  A pair whose server message is gone keeps its row as a
+//!   tombstone (UID 0), so the file is never taken for new local mail.
+//! - `pull-push` uploads local files no row knows; `pull` and `two-way`
+//!   never upload.
+
+use super::flags::Flags;
+use super::local::LocalFile;
+use super::mbsync::{MbsyncState, near_uid_of};
+use crate::net::SyncMode;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::Serialize;
+use std::path::PathBuf;
+
+/// A local file's base paired with a server UID (0: local only, never uploaded),
+/// and the flags both sides last agreed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub uid: u32,
+    pub base: String,
+    pub flags: Flags,
+}
+
+/// What the index remembers about one synced folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderState {
+    pub uidvalidity: u32,
+    pub highest: u32,
+    pub pairs: Vec<Pair>,
+}
+
+/// One server message as `UID FETCH (UID FLAGS)` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteMsg {
+    pub uid: u32,
+    pub flags: Flags,
+}
+
+/// A new server message: downloaded, or already `present` from a download
+/// whose commit was lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMsg {
+    pub uid: u32,
+    pub flags: Flags,
+    pub present: Option<LocalFile>,
+}
+
+/// Flag work on one pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagSync {
+    pub uid: u32,
+    pub base: String,
+    pub path: PathBuf,
+    pub push_add: Flags,
+    pub push_remove: Flags,
+    /// The local file's new flags, when it must be renamed.
+    pub local: Option<Flags>,
+    /// The agreed flags to remember.
+    pub merged: Flags,
+}
+
+impl FlagSync {
+    #[must_use]
+    pub const fn pushes(&self) -> bool {
+        !self.push_add.is_empty() || !self.push_remove.is_empty()
+    }
+}
+
+/// Everything one folder pass would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// New server messages, ascending UID.
+    pub new: Vec<NewMsg>,
+    pub flags: Vec<FlagSync>,
+    pub uploads: Vec<LocalFile>,
+    /// Rows to write as they are (tombstones).
+    pub rows: Vec<Pair>,
+    /// Bases whose rows go: their local file is gone.
+    pub drop_rows: Vec<String>,
+    /// Server messages at or below the mark that no pair holds (not fetched).
+    pub skipped: usize,
+}
+
+/// Plan counts, as the dry run prints them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct PlanCounts {
+    pub downloads: usize,
+    pub recovered: usize,
+    pub uploads: usize,
+    pub flag_pushes: usize,
+    pub flag_pulls: usize,
+    pub tombstones: usize,
+    pub forgotten: usize,
+    pub skipped: usize,
+}
+
+impl Plan {
+    #[must_use]
+    pub fn counts(&self) -> PlanCounts {
+        PlanCounts {
+            downloads: self.new.iter().filter(|n| n.present.is_none()).count(),
+            recovered: self.new.iter().filter(|n| n.present.is_some()).count(),
+            uploads: self.uploads.len(),
+            flag_pushes: self.flags.iter().filter(|f| f.pushes()).count(),
+            flag_pulls: self.flags.iter().filter(|f| f.local.is_some()).count(),
+            tombstones: self.rows.iter().filter(|r| r.uid == 0).count(),
+            forgotten: self.drop_rows.len(),
+            skipped: self.skipped,
+        }
+    }
+}
+
+/// Plan one folder pass.  `remote` holds every server message from the
+/// lowest paired UID up in `two-way`, and those above `state.highest`
+/// otherwise.
+#[must_use]
+pub fn plan_folder(
+    mode: SyncMode,
+    state: &FolderState,
+    remote: &[RemoteMsg],
+    local: &[LocalFile],
+) -> Plan {
+    let mut plan = Plan::default();
+    let local_by_base: FxHashMap<&str, &LocalFile> =
+        local.iter().map(|f| (f.base.as_str(), f)).collect();
+    let remote_by_uid: FxHashMap<u32, Flags> = remote.iter().map(|r| (r.uid, r.flags)).collect();
+    let paired: FxHashSet<&str> = state.pairs.iter().map(|p| p.base.as_str()).collect();
+    let mapped: FxHashSet<u32> = state
+        .pairs
+        .iter()
+        .filter(|p| p.uid != 0)
+        .map(|p| p.uid)
+        .collect();
+
+    for pair in &state.pairs {
+        let Some(file) = local_by_base.get(pair.base.as_str()) else {
+            plan.drop_rows.push(pair.base.clone());
+            continue;
+        };
+        if pair.uid == 0 || mode != SyncMode::TwoWay {
+            continue;
+        }
+        match remote_by_uid.get(&pair.uid) {
+            None => plan.rows.push(Pair {
+                uid: 0,
+                base: pair.base.clone(),
+                flags: pair.flags,
+            }),
+            Some(&server) => plan.flags.extend(merge_flags(pair, file, server)),
+        }
+    }
+
+    let unpaired: Vec<&LocalFile> = local
+        .iter()
+        .filter(|f| !paired.contains(f.base.as_str()))
+        .collect();
+    let mut by_marker: FxHashMap<u32, &LocalFile> = unpaired
+        .iter()
+        .filter_map(|f| marker_uid(&f.base, state.uidvalidity).map(|uid| (uid, *f)))
+        .collect();
+    let mut fresh: Vec<&RemoteMsg> = remote
+        .iter()
+        .filter(|r| r.uid > state.highest && !mapped.contains(&r.uid))
+        .collect();
+    fresh.sort_by_key(|r| r.uid);
+    fresh.dedup_by_key(|r| r.uid);
+    for r in fresh {
+        let present = by_marker.remove(&r.uid).cloned();
+        plan.new.push(NewMsg {
+            uid: r.uid,
+            flags: r.flags.intersect(Flags::PULLED),
+            present,
+        });
+    }
+    plan.skipped = remote
+        .iter()
+        .filter(|r| r.uid <= state.highest && !mapped.contains(&r.uid))
+        .count();
+
+    if mode == SyncMode::PullPush {
+        let recovered: FxHashSet<&str> = plan
+            .new
+            .iter()
+            .filter_map(|n| n.present.as_ref().map(|f| f.base.as_str()))
+            .collect();
+        plan.uploads = unpaired
+            .into_iter()
+            .filter(|f| !recovered.contains(f.base.as_str()))
+            .cloned()
+            .collect();
+    }
+    plan
+}
+
+fn merge_flags(pair: &Pair, file: &LocalFile, server: Flags) -> Option<FlagSync> {
+    let m = Flags::TWO_WAY;
+    let base = pair.flags.intersect(m);
+    let here = file.flags.intersect(m);
+    let there = server.intersect(m);
+    let added = here.minus(base).union(there.minus(base));
+    let removed = base.minus(here).union(base.minus(there));
+    let merged = base.union(added).minus(removed);
+    let sync = FlagSync {
+        uid: pair.uid,
+        base: pair.base.clone(),
+        path: file.path.clone(),
+        push_add: merged.minus(there),
+        push_remove: there.minus(merged),
+        local: (merged != here).then(|| file.flags.minus(m).union(merged)),
+        merged,
+    };
+    (sync.pushes() || sync.local.is_some() || merged != base).then_some(sync)
+}
+
+/// The UID in a base carrying this UIDVALIDITY's download marker
+/// (`.R<uidvalidity>U<uid>.`).
+fn marker_uid(base: &str, uidvalidity: u32) -> Option<u32> {
+    let tag = format!(".R{uidvalidity}U");
+    let rest = &base[base.find(&tag)? + tag.len()..];
+    let end = rest.find('.')?;
+    rest[..end].parse().ok()
+}
+
+/// First-pass adoption of a folder mbsync kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adoption {
+    pub state: FolderState,
+    /// Pairs taken from `.mbsyncstate`.
+    pub from_state_file: usize,
+    /// Local files no pair holds that mbsync already decided not to upload.
+    pub local_only: usize,
+    /// Local files left for Message-ID matching (or upload in `pull-push`).
+    pub leftovers: Vec<LocalFile>,
+}
+
+/// Adopt from a parsed `.mbsyncstate`: far UID → near UID → file base, the
+/// state line's flags as the agreed flags, `MaxPulledUid` as the mark.
+///
+/// # Errors
+/// When the state file belongs to another UIDVALIDITY.
+pub fn adopt_from_mbsync(
+    st: &MbsyncState,
+    uidvalidity: u32,
+    local: &[LocalFile],
+) -> Result<Adoption, String> {
+    if st.far_uidvalidity != uidvalidity {
+        return Err(format!(
+            ".mbsyncstate is for UIDVALIDITY {}, the server now has {uidvalidity}",
+            st.far_uidvalidity
+        ));
+    }
+    let by_near: FxHashMap<u32, &LocalFile> = local
+        .iter()
+        .filter_map(|f| near_uid_of(&f.base).map(|n| (n, f)))
+        .collect();
+    let mut pairs = Vec::new();
+    let mut taken: FxHashSet<&str> = FxHashSet::default();
+    for e in &st.entries {
+        if e.far == 0 || e.near == 0 {
+            continue;
+        }
+        if let Some(f) = by_near.get(&e.near)
+            && taken.insert(f.base.as_str())
+        {
+            pairs.push(Pair {
+                uid: e.far,
+                base: f.base.clone(),
+                flags: e.flags,
+            });
+        }
+    }
+    let from_state_file = pairs.len();
+    let mut local_only = 0;
+    let mut leftovers = Vec::new();
+    for f in local.iter().filter(|f| !taken.contains(f.base.as_str())) {
+        match near_uid_of(&f.base) {
+            Some(n) if n <= st.max_pushed => {
+                local_only += 1;
+                pairs.push(Pair {
+                    uid: 0,
+                    base: f.base.clone(),
+                    flags: f.flags,
+                });
+            }
+            _ => leftovers.push(f.clone()),
+        }
+    }
+    Ok(Adoption {
+        state: FolderState {
+            uidvalidity,
+            highest: st.max_pulled,
+            pairs,
+        },
+        from_state_file,
+        local_only,
+        leftovers,
+    })
+}
+
+/// Adoption with no state file: every local file is a leftover.
+#[must_use]
+pub fn adopt_fresh(uidvalidity: u32, local: &[LocalFile]) -> Adoption {
+    Adoption {
+        state: FolderState {
+            uidvalidity,
+            highest: 0,
+            pairs: Vec::new(),
+        },
+        from_state_file: 0,
+        local_only: 0,
+        leftovers: local.to_vec(),
+    }
+}
+
+/// Pair leftover local files with unpaired server UIDs by Message-ID, one to
+/// one, within this folder.  The local flags become the agreed flags, so
+/// adoption itself never writes to the server.
+#[must_use]
+pub fn match_by_message_id(
+    leftovers: &[(LocalFile, Option<String>)],
+    remote: &[(u32, Option<String>)],
+) -> Vec<Pair> {
+    let mut by_id: FxHashMap<&str, Vec<u32>> = FxHashMap::default();
+    for (uid, mid) in remote {
+        if let Some(mid) = mid {
+            by_id.entry(mid.as_str()).or_default().push(*uid);
+        }
+    }
+    for uids in by_id.values_mut() {
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+    }
+    let mut out = Vec::new();
+    for (file, mid) in leftovers {
+        if let Some(uid) = mid
+            .as_deref()
+            .and_then(|m| by_id.get_mut(m))
+            .and_then(Vec::pop)
+        {
+            out.push(Pair {
+                uid,
+                base: file.base.clone(),
+                flags: file.flags,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::mbsync::parse_mbsync_state;
+
+    fn f(s: &str) -> Flags {
+        Flags::from_letters(s)
+    }
+
+    fn file(base: &str, flags: &str) -> LocalFile {
+        LocalFile {
+            base: base.into(),
+            flags: f(flags),
+            path: PathBuf::from(format!("/m/cur/{base}:2,{flags}")),
+        }
+    }
+
+    fn pair(uid: u32, base: &str, flags: &str) -> Pair {
+        Pair {
+            uid,
+            base: base.into(),
+            flags: f(flags),
+        }
+    }
+
+    fn remote(uid: u32, flags: &str) -> RemoteMsg {
+        RemoteMsg {
+            uid,
+            flags: f(flags),
+        }
+    }
+
+    fn state(highest: u32, pairs: Vec<Pair>) -> FolderState {
+        FolderState {
+            uidvalidity: 5,
+            highest,
+            pairs,
+        }
+    }
+
+    #[test]
+    fn in_sync_folder_plans_nothing() {
+        let st = state(2, vec![pair(1, "a", "S"), pair(2, "b", "")]);
+        let local = [file("a", "S"), file("b", "")];
+        let rem = [remote(1, "S"), remote(2, "")];
+        for mode in [SyncMode::Pull, SyncMode::TwoWay, SyncMode::PullPush] {
+            assert_eq!(plan_folder(mode, &st, &rem, &local), Plan::default());
+        }
+    }
+
+    #[test]
+    fn new_mail_above_the_mark_downloads_in_uid_order() {
+        let st = state(2, vec![pair(1, "a", "S")]);
+        let rem = [remote(9, "S\\"), remote(4, ""), remote(2, "")];
+        let p = plan_folder(SyncMode::Pull, &st, &rem, &[file("a", "S")]);
+        assert_eq!(p.new.iter().map(|n| n.uid).collect::<Vec<_>>(), vec![4, 9]);
+        assert_eq!(p.new[1].flags, f("S"));
+        assert_eq!(p.counts().downloads, 2);
+    }
+
+    #[test]
+    fn unpaired_uid_below_the_mark_is_never_fetched() {
+        let st = state(10, vec![pair(3, "a", "")]);
+        let rem = [remote(3, ""), remote(7, ""), remote(11, "")];
+        let p = plan_folder(SyncMode::TwoWay, &st, &rem, &[file("a", "")]);
+        assert_eq!(p.new.iter().map(|n| n.uid).collect::<Vec<_>>(), vec![11]);
+        assert_eq!(p.skipped, 1);
+    }
+
+    #[test]
+    fn imap_star_quirk_returning_the_last_message_downloads_nothing() {
+        let st = state(8, vec![pair(8, "a", "")]);
+        let p = plan_folder(SyncMode::Pull, &st, &[remote(8, "")], &[file("a", "")]);
+        assert!(p.new.is_empty());
+    }
+
+    #[test]
+    fn download_whose_commit_was_lost_is_recovered_not_refetched() {
+        let st = state(3, vec![]);
+        let leftover = file("1700.R5U4.host", "S");
+        let other_validity = file("1700.R6U5.host", "");
+        let p = plan_folder(
+            SyncMode::PullPush,
+            &st,
+            &[remote(4, "S"), remote(5, "")],
+            &[leftover.clone(), other_validity.clone()],
+        );
+        assert_eq!(p.new[0].present.as_ref(), Some(&leftover));
+        assert_eq!(p.new[1].present, None);
+        assert_eq!(p.uploads, vec![other_validity]);
+        let c = p.counts();
+        assert_eq!((c.downloads, c.recovered), (1, 1));
+    }
+
+    #[test]
+    fn local_flag_change_is_pushed() {
+        let st = state(1, vec![pair(1, "a", "")]);
+        let p = plan_folder(SyncMode::TwoWay, &st, &[remote(1, "")], &[file("a", "FS")]);
+        assert_eq!(p.flags.len(), 1);
+        let fs = &p.flags[0];
+        assert_eq!(
+            (fs.push_add, fs.push_remove, fs.local),
+            (f("FS"), f(""), None)
+        );
+        assert_eq!(fs.merged, f("FS"));
+    }
+
+    #[test]
+    fn server_flag_change_is_pulled_keeping_other_letters() {
+        let st = state(1, vec![pair(1, "a", "S")]);
+        let p = plan_folder(SyncMode::TwoWay, &st, &[remote(1, "F")], &[file("a", "PS")]);
+        let fs = &p.flags[0];
+        assert!(!fs.pushes());
+        assert_eq!(fs.local, Some(f("FP")));
+        assert_eq!(fs.merged, f("F"));
+    }
+
+    #[test]
+    fn both_sides_changing_merge_per_flag() {
+        // Local read it, server flagged it: both get both.
+        let st = state(1, vec![pair(1, "a", "")]);
+        let p = plan_folder(SyncMode::TwoWay, &st, &[remote(1, "F")], &[file("a", "S")]);
+        let fs = &p.flags[0];
+        assert_eq!((fs.push_add, fs.push_remove), (f("S"), f("")));
+        assert_eq!(fs.local, Some(f("FS")));
+        // Both marked it unread: only the remembered flags move.
+        let st = state(1, vec![pair(1, "a", "S")]);
+        let p = plan_folder(SyncMode::TwoWay, &st, &[remote(1, "")], &[file("a", "")]);
+        let fs = &p.flags[0];
+        assert!(!fs.pushes() && fs.local.is_none());
+        assert_eq!(fs.merged, f(""));
+        // Local unread, server answered: S removed up, R added down.
+        let st = state(1, vec![pair(1, "a", "S")]);
+        let p = plan_folder(SyncMode::TwoWay, &st, &[remote(1, "RS")], &[file("a", "")]);
+        let fs = &p.flags[0];
+        assert_eq!((fs.push_add, fs.push_remove), (f(""), f("S")));
+        assert_eq!(fs.local, Some(f("R")));
+    }
+
+    #[test]
+    fn deleted_and_draft_never_travel() {
+        let st = state(1, vec![pair(1, "a", "")]);
+        let p = plan_folder(SyncMode::TwoWay, &st, &[remote(1, "D")], &[file("a", "T")]);
+        assert!(p.flags.is_empty());
+    }
+
+    #[test]
+    fn flags_only_move_in_two_way() {
+        let st = state(1, vec![pair(1, "a", "")]);
+        for mode in [SyncMode::Pull, SyncMode::PullPush] {
+            let p = plan_folder(mode, &st, &[remote(1, "S")], &[file("a", "F")]);
+            assert!(p.flags.is_empty());
+        }
+    }
+
+    #[test]
+    fn deleted_locally_is_forgotten_not_deleted_on_server() {
+        let st = state(2, vec![pair(1, "a", ""), pair(2, "b", "")]);
+        let p = plan_folder(
+            SyncMode::TwoWay,
+            &st,
+            &[remote(1, ""), remote(2, "")],
+            &[file("b", "")],
+        );
+        assert_eq!(p.drop_rows, vec!["a".to_string()]);
+        assert!(p.flags.is_empty() && p.new.is_empty());
+    }
+
+    #[test]
+    fn gone_on_server_leaves_a_tombstone_never_uploaded() {
+        let st = state(2, vec![pair(1, "a", "S"), pair(2, "b", "")]);
+        let p = plan_folder(
+            SyncMode::TwoWay,
+            &st,
+            &[remote(2, "")],
+            &[file("a", "S"), file("b", "")],
+        );
+        assert_eq!(p.rows, vec![pair(0, "a", "S")]);
+        let st = state(2, vec![pair(0, "a", "S"), pair(2, "b", "")]);
+        let p = plan_folder(
+            SyncMode::PullPush,
+            &st,
+            &[],
+            &[file("a", "S"), file("b", "")],
+        );
+        assert!(p.uploads.is_empty());
+    }
+
+    #[test]
+    fn pull_push_uploads_only_files_no_row_knows() {
+        let st = state(4, vec![pair(4, "a", "S")]);
+        let p = plan_folder(
+            SyncMode::PullPush,
+            &st,
+            &[],
+            &[file("a", "S"), file("sent1", "S")],
+        );
+        assert_eq!(p.uploads, vec![file("sent1", "S")]);
+        for mode in [SyncMode::Pull, SyncMode::TwoWay] {
+            let p = plan_folder(
+                mode,
+                &st,
+                &[remote(4, "S")],
+                &[file("a", "S"), file("sent1", "S")],
+            );
+            assert!(p.uploads.is_empty());
+        }
+    }
+
+    const STATE: &str = "FarUidValidity 5\nNearUidValidity 99\nMaxPulledUid 30\nMaxPushedUid 3\n\n10 1 S\n20 2 FS\n25 9 S\n0 3 \n";
+
+    #[test]
+    fn adoption_from_state_file_maps_far_to_file_and_plans_zero() {
+        let st = parse_mbsync_state(STATE).expect("state");
+        let local = [
+            file("t.1_1.h,U=1", "S"),
+            file("t.1_2.h,U=2", "FS"),
+            file("t.1_3.h,U=3", ""),
+            file("t.1_4.h,U=4", ""),
+        ];
+        let a = adopt_from_mbsync(&st, 5, &local).expect("adopt");
+        assert_eq!(a.state.highest, 30);
+        assert_eq!(a.from_state_file, 2);
+        assert_eq!(a.local_only, 1);
+        assert_eq!(a.leftovers, vec![file("t.1_4.h,U=4", "")]);
+        assert!(a.state.pairs.contains(&pair(20, "t.1_2.h,U=2", "FS")));
+        assert!(a.state.pairs.contains(&pair(0, "t.1_3.h,U=3", "")));
+        // Far UID 25's file is gone: below the mark, so not fetched again.
+        let rem = [remote(10, "S"), remote(20, "FS"), remote(25, "S")];
+        let p = plan_folder(SyncMode::TwoWay, &a.state, &rem, &local);
+        assert_eq!(
+            p.counts(),
+            PlanCounts {
+                skipped: 1,
+                ..PlanCounts::default()
+            }
+        );
+    }
+
+    #[test]
+    fn adoption_refuses_another_uidvalidity() {
+        let st = parse_mbsync_state(STATE).expect("state");
+        assert!(adopt_from_mbsync(&st, 6, &[]).is_err());
+    }
+
+    #[test]
+    fn message_id_adoption_pairs_one_to_one_with_local_flags() {
+        let leftovers = vec![
+            (file("x", "S"), Some("m1@a".to_string())),
+            (file("y", ""), Some("m1@a".to_string())),
+            (file("z", ""), Some("m9@a".to_string())),
+            (file("w", ""), None),
+        ];
+        let rem = vec![
+            (7, Some("m1@a".to_string())),
+            (8, Some("m1@a".to_string())),
+            (9, None),
+        ];
+        let pairs = match_by_message_id(&leftovers, &rem);
+        assert_eq!(pairs, vec![pair(7, "x", "S"), pair(8, "y", "")]);
+        // Adopted with no state file: matched ones plan nothing, the rest download.
+        let mut st = adopt_fresh(5, &[]).state;
+        st.pairs = pairs;
+        let rem = [remote(7, "S"), remote(8, "F"), remote(9, "")];
+        let local = [file("x", "S"), file("y", ""), file("z", ""), file("w", "")];
+        let p = plan_folder(SyncMode::Pull, &st, &rem, &local);
+        assert_eq!(p.new.iter().map(|n| n.uid).collect::<Vec<_>>(), vec![9]);
+    }
+}

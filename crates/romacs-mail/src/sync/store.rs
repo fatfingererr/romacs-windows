@@ -1,0 +1,289 @@
+//! Sync state in the index database, and the writer-thread side of a folder
+//! pass: index its downloads, apply its flag renames, remember its pairs.
+
+use super::flags::Flags;
+use super::plan::{FolderState, Pair};
+use crate::db::index::index_files;
+use crate::db::tag::apply_tags_to;
+use crate::maildir::{apply_flag_rename, plan_flag_rename};
+use crate::model::{MailConfig, MailError};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::{Path, PathBuf};
+
+/// Sync tables: one row per folder, one per paired (or local-only) file.
+pub const SYNC_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sync_folders (
+    account     TEXT NOT NULL,
+    folder      TEXT NOT NULL,
+    uidvalidity INTEGER NOT NULL,
+    highest     INTEGER NOT NULL,
+    PRIMARY KEY (account, folder)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS sync_files (
+    account TEXT NOT NULL,
+    folder  TEXT NOT NULL,
+    base    TEXT NOT NULL,
+    uid     INTEGER NOT NULL,
+    flags   TEXT NOT NULL,
+    PRIMARY KEY (account, folder, base)
+) WITHOUT ROWID;
+";
+
+/// Load a folder's state; `None` before its first (adopting) pass.
+///
+/// # Errors
+/// `MailError::Db` on failure.
+pub fn load_folder(
+    conn: &Connection,
+    account: &str,
+    folder: &str,
+) -> Result<Option<FolderState>, MailError> {
+    let head: Option<(u32, u32)> = conn
+        .query_row(
+            "SELECT uidvalidity, highest FROM sync_folders WHERE account = ?1 AND folder = ?2",
+            params![account, folder],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((uidvalidity, highest)) = head else {
+        return Ok(None);
+    };
+    let mut stmt =
+        conn.prepare("SELECT uid, base, flags FROM sync_files WHERE account = ?1 AND folder = ?2")?;
+    let pairs = stmt
+        .query_map(params![account, folder], |r| {
+            Ok(Pair {
+                uid: r.get(0)?,
+                base: r.get(1)?,
+                flags: Flags::from_letters(&r.get::<_, String>(2)?),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(FolderState {
+        uidvalidity,
+        highest,
+        pairs,
+    }))
+}
+
+/// What one folder pass hands the writer thread.
+#[derive(Debug, Clone, Default)]
+pub struct SyncCommit {
+    pub account: String,
+    /// Server folder name.
+    pub folder: String,
+    /// Folder path relative to the mail root, as the index names folders.
+    pub local_folder: String,
+    pub uidvalidity: u32,
+    pub highest: u32,
+    pub rows: Vec<Pair>,
+    pub drop_rows: Vec<String>,
+    /// Files delivered (or recovered) by this pass, to index.
+    pub new_files: Vec<PathBuf>,
+    /// Local files whose flags change to these.
+    pub flag_pulls: Vec<(PathBuf, Flags)>,
+}
+
+/// Threads the commit touched.
+#[derive(Debug, Clone, Default)]
+pub struct CommitOutcome {
+    pub changed_threads: Vec<i64>,
+    /// Threads of `new_files`.
+    pub new_threads: Vec<i64>,
+}
+
+/// Apply a folder pass on the writer thread.
+///
+/// # Errors
+/// `MailError::Db` or `MailError::Io`.
+pub fn apply_commit(
+    conn: &mut Connection,
+    config: &MailConfig,
+    commit: &SyncCommit,
+) -> Result<CommitOutcome, MailError> {
+    let mut out = CommitOutcome::default();
+    if !commit.new_files.is_empty() {
+        let files: Vec<(String, PathBuf)> = commit
+            .new_files
+            .iter()
+            .map(|p| (commit.local_folder.clone(), p.clone()))
+            .collect();
+        out.changed_threads = index_files(conn, config, &files)?.changed_threads;
+        out.new_threads = threads_of(conn, &commit.new_files)?;
+    }
+    for (path, flags) in &commit.flag_pulls {
+        out.changed_threads.extend(pull_flags(conn, path, *flags)?);
+    }
+    out.changed_threads.sort_unstable();
+    out.changed_threads.dedup();
+
+    let tx = conn.transaction()?;
+    {
+        let mut del = tx.prepare_cached(
+            "DELETE FROM sync_files WHERE account = ?1 AND folder = ?2 AND base = ?3",
+        )?;
+        for base in &commit.drop_rows {
+            del.execute(params![commit.account, commit.folder, base])?;
+        }
+        let mut up = tx.prepare_cached(
+            "INSERT OR REPLACE INTO sync_files (account, folder, base, uid, flags)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for row in &commit.rows {
+            up.execute(params![
+                commit.account,
+                commit.folder,
+                row.base,
+                row.uid,
+                row.flags.letters()
+            ])?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO sync_folders (account, folder, uidvalidity, highest)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                commit.account,
+                commit.folder,
+                commit.uidvalidity,
+                commit.highest
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
+fn threads_of(conn: &Connection, paths: &[PathBuf]) -> Result<Vec<i64>, MailError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.thread_id FROM files f JOIN messages m ON m.id = f.message_id WHERE f.path = ?1",
+    )?;
+    let mut out = Vec::new();
+    for p in paths {
+        if let Some(t) = stmt
+            .query_row([p.to_string_lossy().as_ref()], |r| r.get::<_, i64>(0))
+            .optional()?
+        {
+            out.push(t);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// Take a server flag change into the index (its tags, and every file of the
+/// message renamed to match), or just rename the file the index lacks.
+fn pull_flags(conn: &mut Connection, path: &Path, flags: Flags) -> Result<Vec<i64>, MailError> {
+    let key = path.to_string_lossy().into_owned();
+    let target: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT f.message_id, m.thread_id FROM files f JOIN messages m ON m.id = f.message_id
+             WHERE f.path = ?1",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let mut threads = Vec::new();
+    if let Some(t) = target {
+        let (add, remove) = flag_tag_edits(flags);
+        threads = apply_tags_to(conn, vec![t], &add, &remove, false)?.changed_threads;
+    }
+    if path.is_file() {
+        let tags = flag_tags(flags);
+        if let Some(new_path) = plan_flag_rename(path, &tags) {
+            apply_flag_rename(path, &new_path)?;
+            conn.execute(
+                "UPDATE files SET path = ?1 WHERE path = ?2",
+                params![new_path.to_string_lossy().as_ref(), key],
+            )?;
+        }
+    }
+    Ok(threads)
+}
+
+fn flag_tag_edits(flags: Flags) -> (Vec<String>, Vec<String>) {
+    let mut add = Vec::new();
+    let mut remove = Vec::new();
+    for (tag, on) in [
+        ("unread", !flags.contains(Flags::SEEN)),
+        ("flagged", flags.contains(Flags::FLAGGED)),
+        ("replied", flags.contains(Flags::ANSWERED)),
+    ] {
+        if on { &mut add } else { &mut remove }.push(tag.to_owned());
+    }
+    (add, remove)
+}
+
+/// The tags `plan_flag_rename` reads the `S F R T` letters from.
+fn flag_tags(flags: Flags) -> Vec<String> {
+    let mut tags = flag_tag_edits(flags).0;
+    if flags.contains(Flags::from_letters("T")) {
+        tags.push("deleted".into());
+    }
+    tags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::schema::open_writer;
+
+    #[test]
+    fn commit_round_trips_folder_state() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let mut conn = open_writer(&dir.path().join("i.sqlite")).expect("open");
+        assert_eq!(load_folder(&conn, "A", "INBOX").expect("load"), None);
+        let commit = SyncCommit {
+            account: "A".into(),
+            folder: "INBOX".into(),
+            uidvalidity: 9,
+            highest: 12,
+            rows: vec![
+                Pair {
+                    uid: 3,
+                    base: "a".into(),
+                    flags: Flags::from_letters("FS"),
+                },
+                Pair {
+                    uid: 0,
+                    base: "b".into(),
+                    flags: Flags::EMPTY,
+                },
+            ],
+            ..SyncCommit::default()
+        };
+        apply_commit(&mut conn, &MailConfig::default(), &commit).expect("commit");
+        let again = SyncCommit {
+            drop_rows: vec!["b".into()],
+            highest: 13,
+            rows: Vec::new(),
+            ..commit
+        };
+        apply_commit(&mut conn, &MailConfig::default(), &again).expect("commit");
+        let st = load_folder(&conn, "A", "INBOX")
+            .expect("load")
+            .expect("state");
+        assert_eq!((st.uidvalidity, st.highest), (9, 13));
+        assert_eq!(
+            st.pairs,
+            vec![Pair {
+                uid: 3,
+                base: "a".into(),
+                flags: Flags::from_letters("FS")
+            }]
+        );
+    }
+
+    #[test]
+    fn flag_pull_renames_an_unindexed_file() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let mut conn = open_writer(&dir.path().join("i.sqlite")).expect("open");
+        let cur = dir.path().join("m/cur");
+        std::fs::create_dir_all(&cur).expect("cur");
+        let path = cur.join("b1:2,PS");
+        std::fs::write(&path, "x").expect("write");
+        pull_flags(&mut conn, &path, Flags::from_letters("FP")).expect("pull");
+        assert!(cur.join("b1:2,FP").is_file());
+    }
+}

@@ -516,11 +516,13 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
         .unwrap();
     assert_eq!(tag_res["messages"], 1);
 
-    // send and sync return unsupported
+    // send is unsupported; sync with no syncing accounts is a no-op, and an
+    // unknown account is an error.
     let send_err = client.call("send", &json!({})).unwrap_err();
     assert_eq!(send_err.kind(), "unsupported");
-    let sync_err = client.call("sync", &json!({})).unwrap_err();
-    assert_eq!(sync_err.kind(), "unsupported");
+    assert_eq!(client.call("sync", &json!({})).unwrap(), json!({}));
+    let sync_err = client.call("sync", &json!({ "account": "nope" })).unwrap_err();
+    assert_eq!(sync_err.kind(), "invalid");
 
     // Bad query returns kind=query, connection stays open.
     let q_err = client.call("search", &json!({ "query": "(unclosed" })).unwrap_err();

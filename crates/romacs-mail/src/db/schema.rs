@@ -130,6 +130,7 @@ pub fn open_writer(path: &Path) -> Result<Connection, MailError> {
     configure_connection(&conn, true)?;
     conn.execute_batch(BASE_SCHEMA)?;
     conn.execute_batch(SECONDARY_INDEXES)?;
+    conn.execute_batch(crate::sync::store::SYNC_SCHEMA)?;
     Ok(conn)
 }
 

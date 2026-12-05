@@ -15,6 +15,7 @@ pub const CAPABILITIES: &[&str] = &[
     "tag",
     "configure",
     "status",
+    "sync",
 ];
 
 /// Incoming JSON-RPC 2.0 request.
@@ -100,7 +101,7 @@ pub fn format_event_line(method: &str, params: &Value) -> String {
     line
 }
 
-/// Format an `arrived` event line (stub ready for IMAP sync).
+/// Format an `arrived` event line.
 #[must_use]
 pub fn format_arrived_event(account: &str, folder: &str, count: usize, threads: &[i64]) -> String {
     format_event_line(

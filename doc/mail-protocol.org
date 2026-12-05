@@ -138,8 +138,64 @@ it syncs that folder at once to pull the server's copy.  It deletes =path=
 on success and keeps it on failure.  Errors: =kind= =refused= (recipient
 allowlist, below), =auth=, =network=, =smtp=.
 
-** sync ={account}=
+** sync ={account, dry_run}=
 → ={}= at once; the sync runs in the background.  No =account=: all.
+An account that does not sync here (no =imap=, unknown) is =kind=
+=invalid=.
+
+With =dry_run= true, the daemon plans every folder against the server
+and replies when done, writing nothing anywhere (it works under
+=readonly=, so it is how a real =~/Mail= is checked before cutover):
+
+#+begin_src json
+{"accounts": [{"name": "Work", "error": null, "folders": [
+  {"folder": "INBOX", "local": "Work/Inbox", "mode": "two-way",
+   "adopted": {"from_state_file": 1807, "by_message_id": 0, "local_only": 2},
+   "downloads": 1, "recovered": 0, "uploads": 0,
+   "flag_pushes": 0, "flag_pulls": 0,
+   "tombstones": 0, "forgotten": 0, "skipped": 0},
+  {"folder": "Spam", "error": "UIDVALIDITY changed from 4 to 9; ..."}]}]}
+#+end_src
+
+=adopted= is null once the folder has sync state.  =recovered=: new
+server messages whose download is already on disk (a pass cut short);
+=tombstones=: pairs whose server message is gone (the file stays, never
+uploaded); =forgotten=: pairs whose local file is gone (nothing happens on
+the server); =skipped=: unpaired server messages at or below the folder's
+high-water mark, never fetched.  =romacs-mail sync --dry-run [ACCOUNT]=
+prints it.
+
+How sync works (=crates/romacs-mail/src/sync/=):
+
+- One thread per account with =imap=, a pass over its folders at start,
+  on =sync=, on an IDLE event in its =idle= folder (its own read-only
+  connection, IDLE re-issued every 10 minutes), and every 5 minutes.  A
+  failed pass retries with backoff (30 s doubling to 15 min).
+- Folders: =LIST "" "*"=, the first matching =folders= pattern (exact,
+  =*=, or =prefix*=).  Local path: =<maildir>/Inbox= for =INBOX=, else
+  =<maildir>/<name>= with the server's delimiter as =/= (mbsync's
+  =SubFolders Verbatim=).
+- State per folder in the index: UIDVALIDITY, a high-water mark, and
+  pairs (server UID, file name without its =:2,= flags, last agreed
+  flags).  A changed UIDVALIDITY stops the folder (=failed=); nothing is
+  fetched again.
+- New mail: UIDs above the mark that no pair holds, written to =tmp/=
+  then renamed into =new/= (or =cur/= when seen), named
+  =<secs>.R<uidvalidity>U<uid>.<host>:2,FLAGS=, indexed with the usual
+  tags; the =idle= folder's downloads send =arrived=.
+- =two-way= merges flags =F R S= per flag against the last agreed ones
+  (a flag either side changed changes on both; both sides changing it
+  agree).  =T= (=\Deleted=) and =D= never go up: sync never deletes on the
+  server.  Server changes rename the file and retag the message.
+- =pull-push= uploads local files no pair holds (the Sent copy =send=
+  writes), after checking the server for the Message-ID first.
+- Adoption: a folder's first pass reads mbsync's =.mbsyncstate= (far UID
+  → near UID → file =,U=near=, the line's flags as agreed flags,
+  =MaxPulledUid= as the mark).  Without one, local files are paired with
+  server messages by Message-ID.  The archive is never downloaded again.
+- Test-only: =ROMACS_MAIL_TEST_STORE_ONLY_SUBJECT_PREFIX= limits STORE
+  and APPEND to messages whose Subject starts with it (lane tests on real
+  accounts).
 
 ** status ={}=
 → the =status= event's params, now.

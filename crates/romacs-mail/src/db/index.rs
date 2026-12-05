@@ -300,6 +300,36 @@ where
     Ok(stats)
 }
 
+/// Index exactly these `(folder, path)` files (sync's downloads), skipping
+/// paths the index already has.
+///
+/// # Errors
+/// Returns `MailError::Db` on failure.
+pub fn index_files(
+    conn: &mut Connection,
+    config: &MailConfig,
+    files: &[(String, PathBuf)],
+) -> Result<IndexStats, MailError> {
+    let own_addrs = collect_own_addresses(config);
+    let mut fresh = Vec::with_capacity(files.len());
+    for (folder, path) in files {
+        let key = path.to_string_lossy();
+        let known: bool = conn
+            .query_row("SELECT 1 FROM files WHERE path = ?1", [key.as_ref()], |_| Ok(()))
+            .is_ok();
+        if !known {
+            fresh.push((folder, path));
+        }
+    }
+    let parsed: Vec<ParsedFile> = fresh
+        .par_iter()
+        .filter_map(|(folder, path)| parse_one_file(folder, path))
+        .collect();
+    let mut stats = IndexStats::default();
+    stats.changed_threads = apply_incremental_changes(conn, parsed, &[], &own_addrs, &mut stats)?;
+    Ok(stats)
+}
+
 struct DirDiff {
     new_files: Vec<(String, PathBuf)>,
     removed_paths: Vec<String>,

@@ -38,6 +38,21 @@ pub fn apply_tags(
 ) -> Result<TagResult, MailError> {
     let (msg_where, args) = compile_message_where(query, now_unix, false)?;
     let targets = find_matching_messages(conn, &msg_where, &args)?;
+    apply_tags_to(conn, targets, add, remove, readonly)
+}
+
+/// Apply `add` and `remove` tags to the given `(message, thread)` ids, mirroring
+/// Maildir flags as [`apply_tags`] does.
+///
+/// # Errors
+/// Returns `MailError::Db` or `MailError::Io`.
+pub fn apply_tags_to(
+    conn: &mut Connection,
+    targets: Vec<(i64, i64)>,
+    add: &[String],
+    remove: &[String],
+    readonly: bool,
+) -> Result<TagResult, MailError> {
     if targets.is_empty() || (add.is_empty() && remove.is_empty()) {
         return Ok(TagResult {
             messages_changed: 0,

@@ -11,3 +11,4 @@ pub mod net;
 pub mod proto;
 pub mod query;
 pub mod server;
+pub mod sync;
