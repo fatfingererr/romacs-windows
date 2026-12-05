@@ -303,6 +303,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
 
     let listener = UnixListener::bind(&paths.socket_path)?;
     drop(startup);
+    crate::warm::spawn(&paths.index_path);
     let (writer_tx, writer_rx) = unbounded::<WriteCmd>();
     let shutdown = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(SharedState::new(

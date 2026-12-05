@@ -11,6 +11,9 @@ service, NDJSON).
 - =romacs-mail serve= is the daemon.  It listens on
   =$XDG_RUNTIME_DIR/romacs/services/mail.sock=, creating the directory with
   mode 0700.  A second =serve= finds a live socket and exits 0.
+- Once bound, =serve= reads the index (and its =-wal=) through once on a
+  background thread at nice 19, so the first threads opened after a
+  restart do not wait on cold pages.  Errors end it quietly.
 - The daemon is the only writer of the index and of the Maildirs.  It
   outlives Romacs: Lisp starts it detached when no socket answers, and
   connects to the running one otherwise.
