@@ -45,6 +45,9 @@
 (declare-function gnosis-inbox-add "gnosis-inbox" (drafts))
 (declare-function gnosis-inbox-file "gnosis-inbox" ())
 (declare-function gnosis-inbox-entries "gnosis-inbox" (&optional state limit))
+(declare-function gnosis-inbox-parse "gnosis-inbox" (text))
+(declare-function gnosis-inbox--read "gnosis-inbox" (file))
+(declare-function gnosis-leech--close-requests "gnosis-leech" (id state &optional revision))
 (declare-function gnosis-agent-model-status "gnosis-agent-model" ())
 (declare-function gnosis-agent-model-scenes "gnosis-agent-model" ())
 (declare-function gnosis-agent-model-describe "gnosis-agent-model" (resource))
@@ -418,21 +421,45 @@ apply (atomically apply plan-token)."
           :target (plist-get raw :target)
           :target-revision (plist-get raw :target-revision))))
 
+(defun romacs-agent-gnosis--pending-rework-p (entries key target revision)
+  "Return non-nil if ENTRIES has a pending rework draft for KEY, TARGET, REVISION."
+  (seq-some (lambda (entry)
+              (and (eq (plist-get entry :state) 'pending)
+                   (equal (plist-get entry :key) key)
+                   (eql (plist-get entry :target) target)
+                   (equal (plist-get entry :target-revision) revision)))
+            entries))
+
 (defun romacs-agent-gnosis--close-rework-requests (drafts results)
-  "Close pending leech requests for rework targets added in DRAFTS/RESULTS."
-  (let (targets)
+  "Close pending leech requests for rework targets/revisions in DRAFTS/RESULTS.
+Retries returning `duplicate' still close a matching open request when the
+existing draft with the same key, target and revision is pending in the inbox."
+  (let ((entries nil) (entries-loaded nil) pairs)
     (cl-mapc (lambda (draft result)
-               (let ((target (plist-get draft :target)))
+               (let ((target (plist-get draft :target))
+                     (revision (plist-get draft :target-revision))
+                     (status (plist-get result :status)))
                  (when (and (integerp target)
+                            (stringp revision)
+                            (not (string-empty-p revision))
                             (member (plist-get draft :kind)
                                     '("rework-replace" "rework-split" "rework-annotate"))
-                            (eq (plist-get result :status) 'added)
-                            (not (memq target targets)))
-                   (push target targets))))
+                            (or (eq status 'added)
+                                (and (eq status 'duplicate)
+                                     (progn
+                                       (unless entries-loaded
+                                         (setq entries (gnosis-inbox-parse
+                                                        (gnosis-inbox--read (gnosis-inbox-file)))
+                                               entries-loaded t))
+                                       (romacs-agent-gnosis--pending-rework-p
+                                        entries (plist-get result :key) target revision)))))
+                   (let ((pair (cons target revision)))
+                     (unless (member pair pairs)
+                       (push pair pairs))))))
              drafts results)
-    (when (and targets (require 'gnosis-leech nil t))
-      (dolist (target (nreverse targets))
-        (gnosis-leech--close-requests target 'proposed)))))
+    (when (and pairs (require 'gnosis-leech nil t))
+      (dolist (pair (nreverse pairs))
+        (gnosis-leech--close-requests (car pair) 'proposed (cdr pair))))))
 
 (defun romacs-agent-gnosis--cards-propose (arguments)
   "Stage draft cards from ARGUMENTS into `gnosis-inbox' without opening the DB."

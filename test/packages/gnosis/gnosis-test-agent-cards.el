@@ -495,5 +495,70 @@ Return the reply's decoded payload and whether it is an error."
         (should (equal "added" (plist-get (aref (plist-get result :results) 0) :status)))
         (should-not (gnosis-leech-requests))))))
 
+(ert-deftest gnosis-test-cards-propose-rework-respects-revision-and-retries ()
+  "Stale rework drafts never close newer requests; duplicate retries recover closure."
+  (require 'gnosis-leech)
+  (gnosis-test-with-db
+    (gnosis-add-thema-fields "basic" "Deltoid nerve?" nil '("axillary") "" '("anatomy")
+                             0 nil nil 101)
+    (let ((old-rev (gnosis-inbox--revision 101)))
+      (gnosis-update 'themata '(= keimenon "Deltoid and teres minor nerve?") '(= id 101))
+      (let ((new-rev (gnosis-inbox--revision 101)))
+        (should-not (equal old-rev new-rev))
+        (gnosis-leech-request 101)
+        (let ((stale-payload
+               (json-serialize
+                (romacs-mcp--object
+                 "name" "gnosis_cards"
+                 "arguments"
+                 (romacs-mcp--object
+                  "action" "propose"
+                  "drafts" (vector
+                            (romacs-mcp--object
+                             "type" "basic"
+                             "question" "Stale prompt?"
+                             "answer" ["axillary"]
+                             "tags" ["anatomy"]
+                             "kind" "rework-replace"
+                             "target" 101
+                             "target-revision" old-rev
+                             "agent" "claude/rework"
+                             "reason" "stale"))))))
+              (fresh-payload
+               (json-serialize
+                (romacs-mcp--object
+                 "name" "gnosis_cards"
+                 "arguments"
+                 (romacs-mcp--object
+                  "action" "propose"
+                  "drafts" (vector
+                            (romacs-mcp--object
+                             "type" "basic"
+                             "question" "Fresh deltoid prompt?"
+                             "answer" ["axillary"]
+                             "tags" ["anatomy"]
+                             "kind" "rework-replace"
+                             "target" 101
+                             "target-revision" new-rev
+                             "agent" "claude/rework"
+                             "reason" "fresh")))))))
+          ;; Stale revision must leave the newer request open.
+          (pcase-let ((`(,err ,res) (gnosis-test-cards--call stale-payload)))
+            (should-not err)
+            (should (equal "added" (plist-get (aref (plist-get res :results) 0) :status)))
+            (should (equal (list new-rev)
+                           (mapcar (lambda (r) (plist-get r :revision))
+                                   (gnosis-leech-requests)))))
+          ;; Simulate draft written while request closure failed; duplicate retry closes it.
+          (cl-letf (((symbol-function 'gnosis-leech--close-requests) #'ignore))
+            (pcase-let ((`(,err ,res) (gnosis-test-cards--call fresh-payload)))
+              (should-not err)
+              (should (equal "added" (plist-get (aref (plist-get res :results) 0) :status)))
+              (should (gnosis-leech-requests))))
+          (pcase-let ((`(,err ,res) (gnosis-test-cards--call fresh-payload)))
+            (should-not err)
+            (should (equal "duplicate" (plist-get (aref (plist-get res :results) 0) :status)))
+            (should-not (gnosis-leech-requests))))))))
+
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here

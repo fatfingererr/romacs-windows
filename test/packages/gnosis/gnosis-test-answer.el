@@ -176,6 +176,10 @@
   "Spaced compound SI units stay case-sensitive; prose words and codes stay case-insensitive."
   (should-not (gnosis-answer-match-p "10 kJ / mmol" "10 kJ / Mmol" nil 0))
   (should (gnosis-answer-match-p "10 kJ / mmol" "10 kJ/mmol" nil 0))
+  (should-not (gnosis-answer-match-p "1 mcd" "1 Mcd" nil 0))
+  (should-not (gnosis-answer-match-p "1 mU" "1 MU" nil 0))
+  (should-not (gnosis-answer-match-p "1 mrad" "1 Mrad" nil 0))
+  (should-not (gnosis-answer-match-p "1 mX" "1 MX" nil 0))
   (should (gnosis-answer-match-p "3 cranial nerves" "3 Cranial Nerves" nil 0))
   (should (gnosis-answer-match-p "C6" "c6" nil 1))
   (should (gnosis-answer-match-p "C5" "c5" nil 1)))

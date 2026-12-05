@@ -73,8 +73,11 @@ Require a proper list of nonempty, single-line, non-whitespace strings."
 (defconst gnosis-answer--si-unit-regexp
   (concat
    "\\`\\(?:da\\|[QRYZEPTGMkhdcmunpfazyqrμµ]\\)?"
-   "\\(?:mol\\|kat\\|mmHg\\|cmH2O\\|mEq\\|Eq\\|Osm\\|Hz\\|Pa\\|Wb\\|lm\\|lx\\|Bq\\|Gy\\|Sv\\|eV\\|IU\\|bar\\|cal\\|min\\|hr\\|wk\\|mo\\|yr"
-   "\\|[gmMsAKNJWCVFΩSTHLlBbh]\\)"
+   "\\(?:mol\\|kat\\|cd\\|rad\\|sr\\|mmHg\\|cmH2O\\|Torr\\|atm"
+   "\\|mEq\\|Eq\\|eq\\|Osm\\|osm\\|Da\\|Hz\\|Pa\\|Wb\\|lm\\|lx\\|Bq\\|Gy\\|Sv"
+   "\\|eV\\|IU\\|bar\\|Cal\\|cal\\|Ci\\|rem\\|amu\\|au\\|ly\\|pc\\|dyn\\|erg"
+   "\\|Gs\\|Oe\\|Mx\\|St\\|bit\\|bps\\|bp\\|nt\\|min\\|hr\\|wk\\|mo\\|yr"
+   "\\|[gmMsAKNJWCVFΩSTHLlBbhUdR]\\)"
    "\\(?:\\^?-?[0-9]+\\|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+\\)?\\'")
   "An SI or scientific unit atom whose prefix case is significant.")
 
@@ -158,12 +161,13 @@ so letters glued to digits are never scanned as standalone Roman numerals."
     i))
 
 (defun gnosis-answer--normalize-unit-atom (atom)
-  "Normalize unit ATOM: preserve SI prefix case, fold liter and prose."
+  "Normalize unit ATOM: preserve SI/symbol case, fold liter and prose."
   (let ((case-fold-search nil))
     (cond
      ((string-match gnosis-answer--liter-atom-regexp atom)
       (concat (match-string 1 atom) "L"))
-     ((string-match-p gnosis-answer--si-unit-regexp atom)
+     ((or (string-match-p gnosis-answer--si-unit-regexp atom)
+          (string-match-p "[a-zμµ][A-Z]" atom))
       atom)
      (t (downcase atom)))))
 

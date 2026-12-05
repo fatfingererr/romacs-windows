@@ -213,9 +213,13 @@ Never writes."
   "Return ENTRIES whose rework target is ID."
   (seq-filter (lambda (entry) (eql (plist-get entry :target) id)) entries))
 
-(defun gnosis-leech--request-entry (id entries)
-  "Return the open request for ID among ENTRIES, or nil."
-  (seq-find (lambda (entry) (eq (plist-get entry :state) 'requested))
+(defun gnosis-leech--request-entry (id entries &optional revision)
+  "Return the open request for ID among ENTRIES, or nil.
+When REVISION is non-nil, only match a request with that :target-revision."
+  (seq-find (lambda (entry)
+              (and (eq (plist-get entry :state) 'requested)
+                   (or (null revision)
+                       (equal (plist-get entry :target-revision) revision))))
             (gnosis-leech--target-entries id entries)))
 
 (defun gnosis-leech--proposals (id entries)
@@ -389,10 +393,11 @@ STATUS is `added' or `exists'.  Writes only the inbox file."
                "\n" (gnosis-leech--request-text id (gnosis-inbox--revision id) reason)))
       (list :status 'added))))
 
-(defun gnosis-leech--close-requests (id state)
-  "Close every open request for thema ID with ledger STATE."
+(defun gnosis-leech--close-requests (id state &optional revision)
+  "Close every open request for thema ID with ledger STATE.
+When REVISION is non-nil, only close requests matching REVISION."
   (while-let ((text (gnosis-inbox--read (gnosis-inbox-file)))
-              (entry (gnosis-leech--request-entry id (gnosis-inbox-parse text))))
+              (entry (gnosis-leech--request-entry id (gnosis-inbox-parse text) revision)))
     (gnosis-inbox--replace-entry (gnosis-inbox-file) (gnosis-inbox--hash text) entry
                                  (gnosis-inbox--ledger-text entry state))))
 
