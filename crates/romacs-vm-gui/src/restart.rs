@@ -195,13 +195,14 @@ impl Stream {
         Ok(Self { file: fd.into(), kept: Vec::new(), open: true })
     }
 
-    /// One turn's read of what the stream holds now, [`TURN`] bytes at
-    /// most, never waiting for more: a writer that never stops cannot keep
-    /// the other stream, the child's end or the deadline from their turn.
-    /// Its first [`OUTPUT_KEPT`] bytes are kept; how many it read.
-    fn take(&mut self) -> usize {
-        if !self.open { return 0; }
-        let mut buffer = vec![0; TURN];
+    /// One turn's read of what the stream holds now, LIMIT bytes and a
+    /// [`TURN`] at most, never waiting for more: a writer that never stops
+    /// cannot keep the other stream, the child's end or the deadline from
+    /// their turn.  Its first [`OUTPUT_KEPT`] bytes are kept; how many it
+    /// read.
+    fn take(&mut self, limit: usize) -> usize {
+        if !self.open || limit == 0 { return 0; }
+        let mut buffer = vec![0; limit.min(TURN)];
         match std::io::Read::read(&mut self.file, &mut buffer) {
             Ok(0) => { self.open = false; 0 }
             Ok(read) => {
@@ -219,9 +220,15 @@ impl Stream {
     /// descendant writing on.  Where the count cannot be read, a turn.
     fn finish(&mut self) {
         let queued = rustix::io::ioctl_fionread(&self.file).ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(TURN);
+        self.finish_to(queued);
+    }
+
+    /// Read QUEUED bytes, the stream's count when its child ended, and no
+    /// more: fewer at its end, or once nothing more is there.
+    fn finish_to(&mut self, queued: usize) {
         let mut left = queued;
         while self.open && left > 0 {
-            let read = self.take();
+            let read = self.take(left);
             if read == 0 { break; }
             left = left.saturating_sub(read);
         }
@@ -258,7 +265,7 @@ fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, Stri
         Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(error.to_string()); }
     };
     loop {
-        for stream in &mut streams { stream.take(); }
+        for stream in &mut streams { stream.take(TURN); }
         match child.try_wait() {
             Ok(Some(status)) => {
                 for stream in &mut streams { stream.finish(); }
@@ -694,9 +701,9 @@ mod tests {
         while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
         assert!(written > 64 << 10, "only {written} bytes fit");
         let mut stream = Stream::new(reader).unwrap();
-        assert_eq!(stream.take(), TURN, "one turn");
+        assert_eq!(stream.take(TURN), TURN, "one turn");
         assert_eq!(stream.kept.len(), TURN);
-        stream.take();
+        stream.take(TURN);
         assert_eq!(stream.kept.len(), (128 << 10).min(written));
         assert!(stream.open);
     }
@@ -718,6 +725,21 @@ mod tests {
         stream.kept.clear();
         stream.finish();
         assert_eq!(stream.kept, b"after");
+    }
+
+    /// The bytes a descendant writes after the count was read stay unread,
+    /// however soon after they come.
+    #[test]
+    fn an_ended_childs_stream_is_read_to_its_count_and_no_further() {
+        use std::io::Write;
+        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer.write_all(b"the reply").unwrap();
+        writer.write_all(b"and more!").unwrap();
+        let mut stream = Stream::new(reader).unwrap();
+        stream.finish_to(9);
+        assert_eq!(stream.kept, b"the reply");
+        assert_eq!(stream.take(TURN), 9, "the later bytes left unread");
+        assert_eq!(&stream.kept[9..], b"and more!");
     }
 
     /// A client that enlarged its pipe and filled it past a turn before it
