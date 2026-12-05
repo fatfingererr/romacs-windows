@@ -574,5 +574,80 @@ Return the reply's decoded payload and whether it is an error."
             (should (equal "duplicate" (plist-get (aref (plist-get res :results) 0) :status)))
             (should (gnosis-leech-requests))))))))
 
+(ert-deftest gnosis-test-cards-inbox-write-lock-serializes-rejection-and-closure ()
+  "Inbox write lock serializes hash check and rename against concurrent rejection."
+  (require 'gnosis-leech)
+  (gnosis-test-with-db
+    (gnosis-add-thema-fields "basic" "Deltoid nerve?" nil '("axillary") "" '("anatomy")
+                             0 nil nil 101)
+    (gnosis-leech-request 101)
+    (let* ((rev (gnosis-inbox--revision 101))
+           (file (gnosis-inbox-file))
+           (payload (json-serialize
+                     (romacs-mcp--object
+                      "name" "gnosis_cards"
+                      "arguments"
+                      (romacs-mcp--object
+                       "action" "propose"
+                       "drafts" (vector
+                                 (romacs-mcp--object
+                                  "type" "basic"
+                                  "question" "Which nerve innervates the deltoid?"
+                                  "answer" ["axillary"]
+                                  "tags" ["anatomy"]
+                                  "kind" "rework-replace"
+                                  "target" 101
+                                  "target-revision" rev
+                                  "agent" "claude/rework"
+                                  "reason" "clarify")))))))
+      ;; Stage draft while leaving the request open.
+      (cl-letf (((symbol-function 'gnosis-leech--close-requests) #'ignore))
+        (gnosis-test-cards--call payload))
+      ;; Interleaving 1: a concurrent rejection commits just before the retry
+      ;; acquires the write lock -> the retry's locked hash check aborts, so
+      ;; the rejected draft is never restored and the request stays open.
+      (let* ((snap (gnosis-inbox--read file))
+             (entries (gnosis-inbox-parse snap))
+             (draft (seq-find (lambda (e) (eq (plist-get e :state) 'pending)) entries))
+             (req (seq-find (lambda (e) (eq (plist-get e :state) 'requested)) entries))
+             (injected nil)
+             (orig-acquire (symbol-function 'gnosis-inbox--acquire-lock)))
+        (cl-letf (((symbol-function 'gnosis-inbox--acquire-lock)
+                   (lambda (lock)
+                     (unless injected
+                       (setq injected t)
+                       (gnosis-inbox--replace-entry
+                        file (gnosis-inbox--hash snap) draft
+                        (gnosis-inbox--ledger-text draft 'rejected)))
+                     (funcall orig-acquire lock))))
+          (should-error
+           (gnosis-inbox--replace-entry
+            file (gnosis-inbox--hash snap) req
+            (gnosis-inbox--ledger-text req 'proposed))
+           :type 'user-error))
+        (let ((after (gnosis-inbox-parse (gnosis-inbox--read file))))
+          (should (eq 'rejected
+                      (plist-get (seq-find (lambda (e)
+                                             (equal (plist-get e :key) (plist-get draft :key)))
+                                           after)
+                                 :state)))
+          (should (eq 'requested
+                      (plist-get (seq-find (lambda (e)
+                                             (equal (plist-get e :key) (plist-get req :key)))
+                                           after)
+                                 :state)))))
+      ;; Interleaving 2: while one writer holds the lock between hash check and
+      ;; rename, a second writer cannot commit in the gap.
+      (let* ((snap (gnosis-inbox--read file))
+             (gnosis-inbox-lock-timeout 0.05))
+        (gnosis-inbox--with-write-lock
+         file
+         (lambda ()
+           (should-error
+            (gnosis-inbox--write file (gnosis-inbox--hash snap) (concat snap "\n"))
+            :type 'user-error)))
+        (should (equal snap (gnosis-inbox--read file)))
+        (should-not (file-exists-p (gnosis-inbox--lock-file file)))))))
+
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here

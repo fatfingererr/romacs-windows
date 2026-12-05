@@ -380,9 +380,44 @@ either :thema (parsed native thema with valid provenance) or :error
           "# Agent drafts awaiting approval.  Review with M-x gnosis-inbox.\n"
           "# Append drafts with gnosis-inbox-add or gnosis-inbox-batch-add.\n"))
 
+(defvar gnosis-inbox-lock-timeout 2.0
+  "Seconds to wait for the inbox write lock before failing.")
+
+(defun gnosis-inbox--lock-file (file)
+  "Return the sibling lockfile path serializing writes to FILE."
+  (expand-file-name (concat "." (file-name-nondirectory file) ".lock")
+                    (file-name-directory file)))
+
+(defun gnosis-inbox--acquire-lock (lock)
+  "Atomically create exclusive LOCK file, retrying until timeout."
+  (let ((deadline (+ (float-time) gnosis-inbox-lock-timeout))
+        (acquired nil))
+    (while (not acquired)
+      (condition-case nil
+          (progn
+            (write-region (format "%d\n" (emacs-pid)) nil lock nil 'silent nil 'excl)
+            (setq acquired t))
+        (file-already-exists
+         (when (>= (float-time) deadline)
+           (user-error "Inbox is locked by another writer; retry"))
+         (sleep-for 0.01))))))
+
+(defun gnosis-inbox--with-write-lock (file fn)
+  "Run FN while holding the exclusive write lock for FILE."
+  (let* ((directory (file-name-directory file))
+         (lock (gnosis-inbox--lock-file file)))
+    (make-directory directory t)
+    (gnosis-inbox--acquire-lock lock)
+    (unwind-protect
+        (funcall fn)
+      (when (file-exists-p lock)
+        (ignore-errors (delete-file lock))))))
+
 (defun gnosis-inbox--write (file expected text)
   "Atomically replace FILE with TEXT if FILE still hashes to EXPECTED.
-EXPECTED is the hash of the contents the change was computed from."
+EXPECTED is the hash of the contents the change was computed from.
+An exclusive sibling lockfile serializes the hash check and rename across
+concurrent inbox writers."
   (let ((directory (file-name-directory file)))
     (make-directory directory t)
     (let ((temp (make-temp-file (expand-file-name ".inbox-" directory) nil ".tmp")))
@@ -390,9 +425,12 @@ EXPECTED is the hash of the contents the change was computed from."
           (progn
             (let ((coding-system-for-write 'utf-8-unix))
               (write-region text nil temp nil 'silent))
-            (unless (equal expected (gnosis-inbox--hash (gnosis-inbox--read file)))
-              (user-error "Inbox changed on disk; reload and retry"))
-            (rename-file temp file t))
+            (gnosis-inbox--with-write-lock
+             file
+             (lambda ()
+               (unless (equal expected (gnosis-inbox--hash (gnosis-inbox--read file)))
+                 (user-error "Inbox changed on disk; reload and retry"))
+               (rename-file temp file t))))
         (when (file-exists-p temp) (delete-file temp))))))
 
 (defun gnosis-inbox--ledger-text (entry state &optional ids extra)
