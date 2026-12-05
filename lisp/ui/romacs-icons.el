@@ -97,11 +97,12 @@ off one place's."
   :init-value t
   (run-hooks 'romacs-icons-refresh-hook))
 
-(defcustom romacs-icons-surfaces '(dired ibuffer completion)
+(defcustom romacs-icons-surfaces '(dired ibuffer completion vc)
   "The places icons show in while `romacs-icons-mode' is on: `dired',
 beside each file; `ibuffer', beside each buffer; `completion', beside
-files, buffers and modes as completion offers them."
-  :type '(set (const dired) (const ibuffer) (const completion))
+files, buffers and modes as completion offers them; `vc', beside each
+file of a change view (vc-change.el)."
+  :type '(set (const dired) (const ibuffer) (const completion) (const vc))
   :set (lambda (symbol value)
          (set-default symbol value)
          (run-hooks 'romacs-icons-refresh-hook)))

@@ -1,0 +1,248 @@
+;;; vc-change-tests.el --- Change views  -*- lexical-binding: t -*-
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;; Maintainer: Thanos Apollo <public@thanosapollo.org>
+
+(require 'ert)
+(require 'cl-lib)
+(require 'vc-change)
+(require 'vc-git)
+
+;;;; Pure layout
+
+(ert-deftest vc-change-endpoint-labels ()
+  (should (equal (vc-change--endpoint-label nil nil) "empty tree"))
+  (should (equal (vc-change--endpoint-label :worktree nil) "working tree"))
+  (should (equal (substring-no-properties (vc-change--endpoint-label "beta" "0123456789abcdef0123"))
+                 "beta 0123456"))
+  (should (equal (substring-no-properties (vc-change--endpoint-label "0123456789abcdef" "0123456789abcdef0123"))
+                 "0123456")))
+
+(ert-deftest vc-change-bars-and-totals ()
+  (should (equal (substring-no-properties (vc-change--bar 3 1 4)) "■■■■"))
+  (should (eq (get-text-property 2 'face (vc-change--bar 3 1 4)) 'diff-indicator-added))
+  (should (eq (get-text-property 3 'face (vc-change--bar 3 1 4)) 'diff-indicator-removed))
+  (should (equal (vc-change--totals '((:added 2 :deleted 1) (:added nil :deleted nil) (:added 3 :deleted 0)))
+                 '(5 . 1))))
+
+(ert-deftest vc-change-hunks-of-a-patch ()
+  (with-temp-buffer
+    (insert "diff x\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@ ctx\n a\n-b\n+c\n@@ -9 +9,2 @@\n z\n+y\n")
+    (let ((hunks (vc-change--hunks (point-min) (point-max))))
+      (should (equal (mapcar #'car hunks) '("@@ -1,2 +1,2 @@ ctx" "@@ -9 +9,2 @@")))
+      (should (equal (buffer-substring (cadr (car hunks)) (cddr (car hunks))) " a\n-b\n+c\n"))
+      (should (equal (vc-change--hunk-data (car (nth 1 hunks))) '(:hunk t :old 9 :new 9))))
+    (should (equal (vc-change--patch-notes (point-min) (point-min)) nil)))
+  (with-temp-buffer
+    (insert "diff x\nindex 1..2\nBinary files a/f and b/f differ\n")
+    (should (equal (vc-change--patch-notes (point-min) (point-max)) '("Binary files a/f and b/f differ")))))
+
+;;;; Against a repository
+
+(defmacro vc-change-tests--with-repo (&rest body)
+  "BODY with `root', a repository of one commit (a.txt, b.txt), git
+configured only there; views made are killed after."
+  (declare (indent 0))
+  `(let* ((scratch (make-temp-file "vc-change-" t))
+          (root (file-name-as-directory (expand-file-name "repo" scratch)))
+          (process-environment
+           (append (list (concat "HOME=" scratch)
+                         (concat "GIT_CONFIG_GLOBAL=" (expand-file-name "gitconfig" scratch))
+                         "GIT_CONFIG_NOSYSTEM=1")
+                   process-environment))
+          (before (buffer-list)))
+     (unwind-protect
+         (save-window-excursion
+           (make-directory root)
+           (vc-change-tests--git root "init" "-q")
+           (vc-change-tests--git root "config" "user.name" "t")
+           (vc-change-tests--git root "config" "user.email" "t@t")
+           (vc-change-tests--git root "config" "commit.gpgsign" "false")
+           (vc-change-tests--write root "a.txt" "1\n2\n3\n4\n5\n")
+           (vc-change-tests--write root "b.txt" "bee\n")
+           (vc-change-tests--git root "add" "a.txt" "b.txt")
+           (vc-change-tests--git root "commit" "-q" "-m" "one")
+           ,@body)
+       (dolist (buffer (buffer-list))
+         (unless (memq buffer before) (kill-buffer buffer)))
+       (delete-directory scratch t))))
+
+(defun vc-change-tests--git (root &rest args)
+  "Run git ARGS in ROOT and return its output."
+  (with-temp-buffer
+    (let ((default-directory root))
+      (should (zerop (apply #'call-process "git" nil t nil args)))
+      (buffer-string))))
+
+(defun vc-change-tests--write (root file text)
+  "Write TEXT to FILE in ROOT."
+  (write-region text nil (expand-file-name file root) nil 'silent))
+
+(defun vc-change-tests--settle (&optional buffer)
+  "Wait until the change view BUFFER (default this one) has its answers."
+  (let ((buffer (or buffer (current-buffer))) (deadline (+ (float-time) 20)))
+    (while (and (vc-change-busy-p buffer) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (should-not (vc-change-busy-p buffer))))
+
+(defun vc-change-tests--shown ()
+  "The view's text that shows, invisible text left out."
+  (let ((pos (point-min)) (out ""))
+    (while (< pos (point-max))
+      (let ((next (next-single-property-change pos 'invisible nil (point-max))))
+        (unless (invisible-p pos) (setq out (concat out (buffer-substring-no-properties pos next))))
+        (setq pos next)))
+    out))
+
+(defun vc-change-tests--file (name)
+  "The section of file NAME in this view."
+  (seq-find (lambda (s) (equal (plist-get (romacs-section-data s) :file) name)) (romacs-sections-roots)))
+
+(defun vc-change-tests--edit (root)
+  "Edit a.txt's third line and add c.txt, untracked, in ROOT."
+  (vc-change-tests--write root "a.txt" "1\n2\nthree\n4\n5\n")
+  (vc-change-tests--write root "c.txt" "sea\n"))
+
+(ert-deftest vc-change-shows-folded-files ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (should (derived-mode-p 'vc-change-mode))
+      (vc-change-tests--settle)
+      (should (equal (mapcar (lambda (s) (plist-get (romacs-section-data s) :file)) (romacs-sections-roots))
+                     '("a.txt" "c.txt")))
+      (let ((shown (vc-change-tests--shown)))
+        (should (string-match-p "HEAD [[:xdigit:]]\\{7\\} → working tree" shown))
+        (should (string-match-p "2 files  \\+1 −1" shown))
+        (should (string-match-p " 0/2" shown))
+        (should-not (string-match-p "three" shown)))
+      ;; Unfolding fetches the patch once; its hunk is a section of its own.
+      (let ((a (vc-change-tests--file "a.txt")))
+        (romacs-sections-expand a)
+        (vc-change-tests--settle)
+        (should (string-match-p "^-3\n\\+three$" (vc-change-tests--shown)))
+        (should (= (length (romacs-section-children a)) 1))
+        (romacs-sections-collapse a)
+        (romacs-sections-expand a)
+        (should-not (vc-change-busy-p))
+        (should (= (length (romacs-section-children a)) 1))))))
+
+(ert-deftest vc-change-expand-all-in-one-call ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (vc-change-tests--write root "b.txt" "bee\nhive\n")
+    (let ((each 0) (all 0))
+      (advice-add 'vc-git-change-patch :before (lambda (&rest _) (cl-incf each)) '((name . vc-change-tests)))
+      (advice-add 'vc-git-change-patches :before (lambda (&rest _) (cl-incf all)) '((name . vc-change-tests)))
+      (unwind-protect
+          (with-current-buffer (vc-change-show root "HEAD" :worktree)
+            (vc-change-tests--settle)
+            (romacs-sections-expand-all)
+            (vc-change-tests--settle)
+            (should (= all 1))
+            ;; Only the untracked file, which the one call leaves out, alone.
+            (should (= each 1))
+            (let ((shown (vc-change-tests--shown)))
+              (should (string-match-p "^\\+three$" shown))
+              (should (string-match-p "^\\+hive$" shown))
+              (should (string-match-p "^\\+sea$" shown))))
+        (advice-remove 'vc-git-change-patch 'vc-change-tests)
+        (advice-remove 'vc-git-change-patches 'vc-change-tests)))))
+
+(ert-deftest vc-change-reviewed-marks ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (goto-char (romacs-section-start (vc-change-tests--file "a.txt")))
+      (vc-change-toggle-reviewed)
+      (should (string-match-p " 1/2" (vc-change-tests--shown)))
+      ;; On to the next file not reviewed.
+      (should (eq (romacs-sections-at) (vc-change-tests--file "c.txt")))
+      (should (eq (get-text-property (1+ (romacs-section-start (vc-change-tests--file "a.txt"))) 'romacs-section)
+                  (vc-change-tests--file "a.txt")))
+      (vc-change-next-unreviewed)
+      (should (eq (romacs-sections-at) (vc-change-tests--file "c.txt")))
+      (goto-char (romacs-section-start (vc-change-tests--file "a.txt")))
+      (vc-change-toggle-reviewed)
+      (should (string-match-p " 0/2" (vc-change-tests--shown))))))
+
+(ert-deftest vc-change-refresh-keeps-open-files ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (romacs-sections-expand (vc-change-tests--file "a.txt"))
+      (vc-change-tests--settle)
+      (vc-change-tests--write root "a.txt" "1\n2\nTHREE\n4\n5\n")
+      (vc-change-refresh)
+      ;; Asked again before the first answer: only the last one counts.
+      (vc-change-refresh)
+      (vc-change-tests--settle)
+      (let ((shown (vc-change-tests--shown)) (case-fold-search nil))
+        (should (string-match-p "^\\+THREE$" shown))
+        (should-not (string-match-p "^\\+three$" shown))
+        (should (= (length (romacs-sections-roots)) 2))))))
+
+(ert-deftest vc-change-visits-the-source ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (vc-change-tests--git root "commit" "-q" "-am" "two")
+    (vc-change-tests--write root "a.txt" "1\n2\nthree\nfour\n5\n")
+    ;; The working tree: the file itself, at the added line.
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (romacs-sections-expand (vc-change-tests--file "a.txt"))
+      (vc-change-tests--settle)
+      (goto-char (point-min))
+      (re-search-forward "^\\+four$")
+      (vc-change-visit)
+      (should (equal buffer-file-name (expand-file-name "a.txt" root)))
+      (should (= (line-number-at-pos) 4)))
+    ;; A commit: the file as each side has it, at the line.
+    (let ((view (vc-change-show root "HEAD~1" "HEAD")))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (romacs-sections-expand (vc-change-tests--file "a.txt"))
+        (vc-change-tests--settle)
+        (goto-char (point-min))
+        (re-search-forward "^-3$")
+        (vc-change-visit)
+        (vc-change-tests--settle view))
+      (set-buffer (window-buffer (selected-window)))
+      (should (string-match-p "\\`a.txt.~[[:xdigit:]]\\{7\\}~\\'" (buffer-name)))
+      (should (= (line-number-at-pos) 3))
+      (should (looking-at-p "3$")))))
+
+(ert-deftest vc-change-a-root-commit ()
+  (vc-change-tests--with-repo
+    (let ((default-directory root))
+      (vc-change-show-revision "HEAD")
+      (let ((deadline (+ (float-time) 20)))
+        (while (and (not (with-current-buffer (window-buffer (selected-window)) (derived-mode-p 'vc-change-mode)))
+                    (< (float-time) deadline))
+          (accept-process-output nil 0.05)))
+      (set-buffer (window-buffer (selected-window)))
+      (should (derived-mode-p 'vc-change-mode))
+      (vc-change-tests--settle)
+      (should (string-match-p "empty tree → [[:xdigit:]]\\{7\\}" (vc-change-tests--shown)))
+      (should (equal (mapcar (lambda (s) (plist-get (romacs-section-data s) :status)) (romacs-sections-roots))
+                     '(added added))))))
+
+(ert-deftest vc-change-faces-as-lines-show ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (romacs-sections-expand (vc-change-tests--file "a.txt"))
+      (vc-change-tests--settle)
+      (vc-change--fontify (point-min) (point-max))
+      (goto-char (point-min))
+      (re-search-forward "^\\+three$")
+      (should (eq (get-text-property (line-beginning-position) 'face) 'diff-added))
+      (re-search-forward "^ 4$")
+      (should (eq (get-text-property (line-beginning-position) 'face) 'diff-context))
+      (should (eq (gethash (car (romacs-section-children (vc-change-tests--file "a.txt"))) vc-change--refined)
+                  'queued)))))
+
+(provide 'vc-change-tests)
+;;; vc-change-tests.el ends here
