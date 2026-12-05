@@ -212,6 +212,7 @@ their change is in the index."
 
 (defun vc-status--arrived (state data error)
   "Show DATA, the backend's status, or ERROR, keeping STATE."
+  (vc-change-end-write)
   (setq vc-status--data (if data (vc-status--fingerprint data) vc-status--data) vc-status--error error)
   (vc-status--render)
   (vc-status--restore state))
@@ -269,70 +270,115 @@ where point is not on one."
   "Call backend FN on this repository with ARGS and a callback saying VERB
 and refreshing."
   (let ((view (current-buffer)) (change vc-change--change))
+    (vc-change-begin-write)
     (apply #'vc-call-backend (vc-change-backend change) fn (vc-change-root change)
            (append args (list (lambda (error) (vc-change-applied view change verb error)))))))
 
 ;;;; Staging
 
+(defun vc-status--section-paths (kind)
+  "The paths of section KIND's files, both sides of a rename."
+  (mapcan #'vc-status--paths (vc-status--files kind)))
+
+(defun vc-status--stage-paths (paths)
+  "Stage PATHS, refusing when there are none."
+  (if paths (vc-status--backend 'stage "staged" paths) (user-error "Nothing to stage")))
+
 (defun vc-status-stage ()
   "Stage what point is on: the region's lines in a hunk, a hunk, a file,
-or every file of the section on its heading."
+or the files of the section on its heading, only those."
   (interactive nil vc-status-mode)
   (pcase-let ((`(,kind ,file ,hunk) (vc-status--at)))
     (cond ((eq kind 'staged) (user-error "Already staged"))
           ((not (memq kind '(untracked unstaged conflict))) (user-error "Nothing to stage here"))
           ((and hunk (eq kind 'unstaged))
            (vc-change-apply-hunk (vc-status--entry file) hunk "staged" :cached t))
-          (file (vc-status--backend 'stage "staged" (vc-status--paths (vc-status--entry file))))
-          ((eq kind 'unstaged) (vc-status--backend 'stage "staged" nil))
-          (t (vc-status--backend 'stage "staged" (mapcar (lambda (f) (plist-get f :file)) (vc-status--files kind)))))))
+          (file (vc-status--stage-paths (vc-status--paths (vc-status--entry file))))
+          (t (vc-status--stage-paths (vc-status--section-paths kind))))))
 
 (defun vc-status-unstage ()
   "Unstage what point is on: the region's lines in a staged hunk, a hunk, a
-file, or every staged file on the section's heading."
+file, or the staged files on the section's heading, only those."
   (interactive nil vc-status-mode)
   (pcase-let ((`(,kind ,file ,hunk) (vc-status--at)))
     (cond ((not (eq kind 'staged)) (user-error "Nothing staged here"))
           (hunk (vc-change-apply-hunk (vc-status--entry file) hunk "unstaged" :cached t :reverse t))
           (file (vc-status--backend 'unstage "unstaged" (vc-status--paths (vc-status--entry file))))
-          (t (vc-status--backend 'unstage "unstaged" nil)))))
+          (t (vc-status-unstage-all)))))
 
 (defun vc-status-stage-all (&optional untracked)
-  "Stage every change of a tracked file; with UNTRACKED (the prefix
-argument), the untracked files too."
+  "Stage the files the Unstaged section lists; with UNTRACKED (the prefix
+argument), the Untracked section's too.  Conflicts are left alone."
   (interactive "P" vc-status-mode)
-  (vc-status--backend 'stage "staged" (and untracked 'all)))
+  (vc-status--stage-paths (append (vc-status--section-paths 'unstaged)
+                                  (and untracked (vc-status--section-paths 'untracked)))))
 
 (defun vc-status-unstage-all ()
-  "Unstage everything staged."
+  "Unstage the files the Staged section lists, only those."
   (interactive nil vc-status-mode)
-  (vc-status--backend 'unstage "unstaged" nil))
+  (let ((paths (vc-status--section-paths 'staged)))
+    (if paths (vc-status--backend 'unstage "unstaged" paths) (user-error "Nothing staged"))))
 
-(defun vc-status--delete (entry)
-  "Delete ENTRY's untracked file or directory, to the trash when
-`delete-by-moving-to-trash' says so; then refresh."
-  (let ((path (expand-file-name (plist-get entry :file) (vc-status--root))))
-    (if (file-directory-p path)
-        (delete-directory path t delete-by-moving-to-trash)
-      (delete-file path delete-by-moving-to-trash))
-    (vc-change-applied (current-buffer) vc-change--change "discarded" nil)))
+(defun vc-status--remove-empty-directories (directory)
+  "Remove DIRECTORY and the directories in it that are empty, deepest
+first; one holding anything is kept."
+  (dolist (dir (sort (seq-filter #'file-directory-p (directory-files-recursively directory "" t))
+                     (lambda (a b) (> (length a) (length b)))))
+    (ignore-errors (delete-directory dir)))
+  (ignore-errors (delete-directory directory)))
+
+(defun vc-status--delete (status change files &optional directory)
+  "Delete FILES, untracked paths of STATUS's repository, to the trash when
+`delete-by-moving-to-trash' says so, then DIRECTORY's directories left
+empty; then refresh STATUS while it shows CHANGE."
+  (with-current-buffer status
+    (vc-change-begin-write)
+    (let ((root (vc-status--root)))
+      (dolist (file files)
+        (let ((path (expand-file-name file root)))
+          (when (or (file-symlink-p path) (file-regular-p path))
+            (delete-file path delete-by-moving-to-trash))))
+      (when directory (vc-status--remove-empty-directories (expand-file-name directory root))))
+    (vc-change-applied status change "discarded" nil)))
+
+(defun vc-status--confirm-delete (status change directory files error)
+  "Ask to delete FILES, the untracked files listed in DIRECTORY, then do;
+ERROR says why they could not be listed.  STATUS must still show CHANGE."
+  (cond (error (message "Not discarded: %s" error))
+        ((not (vc-change--current-p status change)))
+        ((null files) (message "No untracked file in %s" directory))
+        ((y-or-n-p (format "Delete the %d untracked %s in %s? " (length files)
+                           (if (cdr files) "files" "file") directory))
+         (vc-status--delete status change files directory))))
+
+(defun vc-status--discard-untracked (entry)
+  "Delete ENTRY's untracked file after asking; for a directory, list its
+untracked files first, ignored ones left out, and ask with their count."
+  (let ((file (plist-get entry :file))
+        (status (current-buffer))
+        (change vc-change--change))
+    (cond ((not (string-suffix-p "/" file))
+           (when (y-or-n-p (format "Delete %s? " file)) (vc-status--delete status change (list file))))
+          (t (message "Listing the untracked files in %s…" file)
+             (vc-call-backend (vc-change-backend change) 'untracked-files (vc-status--root) file
+                              (lambda (files error)
+                                ;; Asked outside the process's callback.
+                                (run-at-time 0 nil #'vc-status--confirm-delete status change file files error)))))))
 
 (defun vc-status-discard ()
   "Throw away what point is on, after asking: the region's lines in a hunk,
-a hunk or a file; an untracked file is deleted.  A staged change leaves
-the index and the working tree both.  Only a file still as the buffer
-listed it, and a hunk only where its lines are."
+a hunk or a file; untracked files are deleted, never ignored ones.  A
+staged change leaves the index and the working tree both.  Only a file
+still as the buffer listed it, and a hunk only where its lines are."
   (interactive nil vc-status-mode)
   (pcase-let* ((`(,kind ,file ,hunk) (vc-status--at))
                (entry (and file (vc-status--entry file)))
                (keys (if (eq kind 'staged) '(:reverse t :index t) '(:reverse t))))
     (cond ((not entry) (user-error "Not on a file"))
           ((eq kind 'conflict) (user-error "Resolve the conflict, then stage it"))
-          ((not (y-or-n-p (format (cond ((eq kind 'untracked) "Delete %s? ")
-                                        (hunk "Discard this hunk of %s? ")
-                                        (t "Discard the changes of %s? "))
+          ((eq kind 'untracked) (vc-status--discard-untracked entry))
+          ((not (y-or-n-p (format (if hunk "Discard this hunk of %s? " "Discard the changes of %s? ")
                                   (plist-get entry :file)))))
-          ((eq kind 'untracked) (vc-status--delete entry))
           (t (vc-change-check-disk entry hunk)
              (if hunk (apply #'vc-change-apply-hunk entry hunk "discarded" keys)
                (apply #'vc-change-apply-file entry "discarded" keys))))))
@@ -362,29 +408,43 @@ listed it, and a hunk only where its lines are."
     (special-mode)
     (display-buffer (current-buffer))))
 
-(defun vc-status--committed (status message-buffer error)
-  "A commit for STATUS ended with ERROR or nil: on success drop
-MESSAGE-BUFFER and its staged change, on failure show the output and
-the message again; then refresh STATUS."
+(defun vc-status--drop-draft (message-buffer message)
+  "Drop MESSAGE-BUFFER and its staged change, unless it holds another draft
+than MESSAGE, written since."
+  (when (and (buffer-live-p message-buffer)
+             (equal (with-current-buffer message-buffer (buffer-string)) message))
+    (let ((view (buffer-local-value 'vc-status--commit-view message-buffer)))
+      (when (buffer-live-p view) (quit-windows-on view t)))
+    (quit-windows-on message-buffer t)))
+
+(defun vc-status--committed (status message-buffer message error)
+  "A commit for STATUS of MESSAGE ended with ERROR or nil: on success drop
+MESSAGE-BUFFER (`vc-status--drop-draft'), on failure show git's words and
+the message again; then refresh STATUS, its write over."
   (if error
       (progn (vc-status--output error)
-             (message "Not committed")
+             (message "Not committed: %s" (car (split-string error "\n")))
              (when (buffer-live-p message-buffer) (pop-to-buffer message-buffer)))
     (message "Committed")
-    (when (buffer-live-p message-buffer)
-      (let ((view (buffer-local-value 'vc-status--commit-view message-buffer)))
-        (when (buffer-live-p view) (quit-windows-on view t)))
-      (quit-windows-on message-buffer t)))
-  (when (buffer-live-p status) (with-current-buffer status (vc-status-refresh))))
+    (vc-status--drop-draft message-buffer message))
+  (when (buffer-live-p status)
+    (with-current-buffer status
+      (setq vc-change--writing 'done)
+      (vc-status-refresh))))
 
 (defun vc-status--run-commit (status message keys &optional message-buffer)
   "Commit for STATUS, a status buffer, with MESSAGE and the backend's
 `commit' KEYS, without waiting; then `vc-status--committed'."
   (with-current-buffer status
+    (vc-change-begin-write)
     (message "Committing…")
     (apply #'vc-call-backend (vc-change-backend vc-change--change) 'commit (vc-status--root) message
-           (lambda (error) (vc-status--committed status message-buffer error))
+           (lambda (error) (vc-status--committed status message-buffer message error))
            keys)))
+
+(defun vc-status--head-keys ()
+  "The `commit' keys that hold a commit to HEAD as this buffer shows it."
+  (list :head (plist-get vc-status--data :oid) :branch (plist-get vc-status--data :branch)))
 
 (defun vc-status--message-done ()
   "Commit with the message buffer's text: `log-edit''s callback, which
@@ -454,32 +514,46 @@ a revision, gives the message to start from."
 (defun vc-status-amend ()
   "Rewrite the last commit with what is staged and an edited message."
   (interactive nil vc-status-mode)
-  (vc-status--compose '(:amend t) "HEAD"))
+  (vc-status--compose (append '(:amend t) (vc-status--head-keys)) "HEAD"))
 
 (defun vc-status-reword ()
   "Rewrite only the last commit's message, nothing staged taken in."
   (interactive nil vc-status-mode)
-  (vc-status--compose '(:reword t) "HEAD"))
+  (vc-status--compose (append '(:reword t) (vc-status--head-keys)) "HEAD"))
 
 (defun vc-status-extend ()
   "Add what is staged to the last commit, its message kept."
   (interactive nil vc-status-mode)
   (vc-status--require-staged)
-  (vc-status--run-commit (current-buffer) nil '(:extend t)))
+  (vc-status--run-commit (current-buffer) nil (append '(:extend t) (vc-status--head-keys))))
 
 (defun vc-status-fixup (revision)
   "Commit what is staged as a fixup of REVISION, to fold into it later."
   (interactive (progn (vc-status--require-staged)
                       (list (vc-change-read-revision "Fixup commit: " (vc-status--root))))
                vc-status-mode)
-  (vc-status--run-commit (current-buffer) nil (list :fixup revision)))
+  (vc-status--fold-into :fixup revision))
 
 (defun vc-status-squash (revision)
   "Commit what is staged as a squash into REVISION, to fold in later."
   (interactive (progn (vc-status--require-staged)
                       (list (vc-change-read-revision "Squash into commit: " (vc-status--root))))
                vc-status-mode)
-  (vc-status--run-commit (current-buffer) nil (list :squash revision)))
+  (vc-status--fold-into :squash revision))
+
+(defun vc-status--fold-into (how revision)
+  "Commit what is staged to fold into REVISION later, HOW `:fixup' or
+`:squash': REVISION named by its object name first, HEAD held as shown."
+  (let ((status (current-buffer)) (keys (vc-status--head-keys)))
+    ;; Held from now: the commit takes the write over once the name comes.
+    (vc-change-begin-write)
+    (vc-call-backend (vc-change-backend vc-change--change) 'change-resolve (vc-status--root) (list revision)
+                     (lambda (ids error)
+                       (when (buffer-live-p status)
+                         (with-current-buffer status (setq vc-change--writing nil))
+                         (cond (error (message "Not committed: %s" error))
+                               ((null (car ids)) (message "No revision %s" revision))
+                               (t (vc-status--run-commit status nil (append (list how (car ids)) keys)))))))))
 
 (keymap-popup-define vc-status-commit-map
   "Commit"

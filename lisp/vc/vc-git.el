@@ -3054,8 +3054,17 @@ Also note that there are git stash commands available in the
 (defconst vc-git--change-diff '("diff" "--no-ext-diff" "--no-color" "-M" "--src-prefix=a/" "--dst-prefix=b/")
   "The diff command every change runs, whatever the user's configuration.")
 
-(defun vc-git--async-done (process out err callback okstatus)
-  "PROCESS ended: give CALLBACK its output OUT, or the error in ERR."
+(defun vc-git--drain (pipe)
+  "Read what is left of PIPE, a process's standard error, then close it."
+  (let ((tries 40))
+    (while (and (process-live-p pipe) (> tries 0) (accept-process-output pipe 0.05 nil t))
+      (cl-decf tries)))
+  (when (process-live-p pipe) (delete-process pipe)))
+
+(defun vc-git--async-done (process out err callback okstatus &optional pipe)
+  "PROCESS ended: give CALLBACK its output OUT, or the error in ERR, its
+standard error's buffer, whole once PIPE, its standard error, is read."
+  (when pipe (vc-git--drain pipe))
   (unwind-protect
       (if (and (eq (process-status process) 'exit)
                (memq (process-exit-status process) (or okstatus '(0))))
@@ -3082,19 +3091,24 @@ Output is decoded with CODING.  The returned function stops git."
          (process-environment (append '("GIT_OPTIONAL_LOCKS=0" "GIT_LITERAL_PATHSPECS=1") process-environment))
          (out (generate-new-buffer " *vc-git-change*" t))
          (err (generate-new-buffer " *vc-git-change-error*" t))
+         ;; A pipe of its own, so no "Process ... finished" lands in its text.
+         (stderr (make-pipe-process :name "vc-git-change-error" :buffer err :noquery t
+                                    :coding coding :sentinel #'ignore))
          (process (make-process
-                   :name "vc-git-change" :buffer out :stderr err :noquery t
+                   :name "vc-git-change" :buffer out :stderr stderr :noquery t
                    :connection-type 'pipe :coding coding
                    :command (append (list vc-git-program "--no-pager" "-c" "core.quotepath=false") args)
                    :sentinel (lambda (process _)
                                (unless (process-live-p process)
-                                 (vc-git--async-done process out err callback okstatus))))))
+                                 (vc-git--async-done process out err callback okstatus stderr))))))
     (when input
       (if (bufferp input)
           (with-current-buffer input (process-send-region process (point-min) (point-max)))
         (process-send-string process input))
       (process-send-eof process))
-    (lambda () (when (process-live-p process) (delete-process process)))))
+    (lambda ()
+      (when (process-live-p process) (delete-process process))
+      (when (process-live-p stderr) (delete-process stderr)))))
 
 (defun vc-git--change-rank (endpoint)
   "How far from the commits ENDPOINT is: a revision 0, the index 1, the files 2."
@@ -3668,21 +3682,30 @@ the status's failing fails it."
 git's error.  Return a stopper."
   (vc-git--async root args (lambda (_out error) (funcall callback error)) :input input))
 
+(defun vc-git--paths (files)
+  "FILES as git reads paths on its standard input: each ended by a NUL."
+  (mapconcat (lambda (file) (concat file "\0")) files ""))
+
 (defun vc-git-stage (root files callback)
-  "Start staging FILES of ROOT as they are on disk, new and deleted ones
-too; with FILES nil, every tracked file's change; with `all', untracked
-files too.  CALLBACK gets nil or an error.  Return a stopper."
-  (vc-git--status-run root (pcase files
-                             ('nil '("add" "-u"))
-                             ('all '("add" "-A"))
-                             (_ (append '("add" "-A" "--") files)))
-                      callback))
+  "Start staging FILES of ROOT, a list of paths, as they are on disk, new
+and deleted ones too; nothing else.  CALLBACK gets nil or an error.
+Return a stopper."
+  (vc-git--status-run root '("add" "-A" "--pathspec-from-file=-" "--pathspec-file-nul") callback
+                      (vc-git--paths files)))
 
 (defun vc-git-unstage (root files callback)
-  "Start taking FILES of ROOT, every file with FILES nil, out of the index
-back to HEAD (out of it on an unborn branch).  CALLBACK gets nil or an
+  "Start taking FILES of ROOT, a list of paths, out of the index back to
+HEAD (out of it on an unborn branch); nothing else.  CALLBACK gets nil
+or an error.  Return a stopper."
+  (vc-git--status-run root '("reset" "-q" "--pathspec-from-file=-" "--pathspec-file-nul") callback
+                      (vc-git--paths files)))
+
+(defun vc-git-untracked-files (root directory callback)
+  "Start listing the untracked files of ROOT under DIRECTORY, each one,
+ignored ones left out.  CALLBACK gets the paths and nil, or nil and an
 error.  Return a stopper."
-  (vc-git--status-run root (append '("reset" "-q") (and files (cons "--" files))) callback))
+  (vc-git--async root (list "ls-files" "-z" "--others" "--exclude-standard" "--" directory)
+                 (vc-git--change-output callback (lambda (text) (split-string text "\0" t)))))
 
 (defun vc-git-commit-message (root revision callback)
   "Start reading REVISION's message in ROOT; CALLBACK gets it and nil, or
@@ -3690,13 +3713,41 @@ nil and an error.  Return a stopper."
   (vc-git--async root (list "log" "-1" "--format=%B" revision "--")
                  (vc-git--change-output callback #'string-trim-right)))
 
-(cl-defun vc-git-commit (root message callback &key amend reword extend fixup squash)
+(defun vc-git--commit-head-check (root head branch then)
+  "Call THEN with nil when ROOT's HEAD is HEAD and on BRANCH (nil for a
+detached HEAD), else with why not.  Return a stopper."
+  (vc-git--async root '("rev-parse" "HEAD" "--abbrev-ref" "HEAD")
+                 (lambda (out error)
+                   (funcall then
+                            (or error
+                                (pcase (with-current-buffer out (split-string (buffer-string) "\n" t))
+                                  (`(,id ,name)
+                                   (unless (and (equal id head) (equal name (or branch "HEAD")))
+                                     (format "HEAD moved since: it is %s on %s now" (substring id 0 7) name)))
+                                  (_ "HEAD could not be read")))))))
+
+(cl-defun vc-git-commit (root message callback &key amend reword extend fixup squash head branch)
   "Start committing the index of ROOT with MESSAGE; return a stopper.
 AMEND rewrites HEAD with the index and MESSAGE; REWORD only HEAD's
 message; EXTEND adds the index to HEAD, its message kept; FIXUP or
-SQUASH, a revision, commits the index to be folded into it later.  Git
-signs as configured, through the agent's graphical pinentry, and never
-waits on an editor.  CALLBACK gets nil, or git's error output."
+SQUASH, a revision, commits the index to be folded into it later.  With
+HEAD, an object name, git runs only while HEAD is still it, on BRANCH.
+Git signs as configured, through the agent's graphical pinentry, and
+never waits on an editor.  CALLBACK gets nil, or git's error output."
+  (if head
+      (let ((stop nil))
+        (setq stop (vc-git--commit-head-check
+                    root head branch
+                    (lambda (error)
+                      (if error (funcall callback error)
+                        (setq stop (vc-git-commit root message callback :amend amend :reword reword
+                                                  :extend extend :fixup fixup :squash squash))))))
+        (lambda () (funcall stop)))
+    (vc-git--commit-run root message callback amend reword extend fixup squash)))
+
+(defun vc-git--commit-run (root message callback amend reword extend fixup squash)
+  "Run the commit of `vc-git-commit' in ROOT with MESSAGE, its CALLBACK and
+keys AMEND, REWORD, EXTEND, FIXUP and SQUASH."
   (let ((process-environment (cons "GIT_EDITOR=true" process-environment)))
     (vc-git--status-run root
                         (append '("commit")

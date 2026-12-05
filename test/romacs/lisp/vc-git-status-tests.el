@@ -156,7 +156,13 @@ only there."
     (should (equal (vc-git-status-tests--git root "log" "-1" "--format=%s") "squash! two again\n"))
     ;; A failure comes with git's words.
     (pcase-let ((`(,error) (vc-git-status-tests--wait (lambda (k) (vc-git-commit root "empty" k)))))
-      (should (string-match-p "nothing" error)))))
+      (should (string-match-p "nothing" error))
+      (should-not (string-match-p "Process" error)))
+    ;; A commit held to a HEAD that moved is refused, nothing written.
+    (pcase-let ((`(,error) (vc-git-status-tests--wait
+                            (lambda (k) (vc-git-commit root "x" k :reword t :head (make-string 40 ?0) :branch "main")))))
+      (should (string-match-p "HEAD moved" error)))
+    (should (equal (vc-git-status-tests--git root "log" "-1" "--format=%s") "squash! two again\n"))))
 
 (ert-deftest vc-git-status-unborn-branch ()
   (let* ((scratch (make-temp-file "vc-git-status-" t))

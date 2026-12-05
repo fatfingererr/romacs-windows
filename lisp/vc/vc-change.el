@@ -90,6 +90,9 @@
 (defvar-local vc-change--refine-queue nil "Hunks waiting to be refined, oldest last.")
 (defvar-local vc-change-patch-functions nil
   "Functions called with a file section once its patch is its body.")
+(defvar-local vc-change--writing nil
+  "Non-nil while a write to the repository runs from this buffer: t, then
+`done' once it ended and the refresh it asked for is under way.")
 (defvar-local vc-change-unfold-limit nil
   "Nil, or a number: as the files come, unfold them all when at most that
 many, as a commit message's staged change does.")
@@ -528,6 +531,10 @@ an empty side names the line before it, a side with lines its first."
   "The hunk of HEADER, its @@ line, and LINES, its body lines, cut to the
 changes of lines FROM to TO (`vc-change--subset-lines'), its line counts
 made the cut's, as text; nil when no change is in it."
+  (cl-loop for (line next) on lines for index from 0
+           when (and next (string-prefix-p "\\" next) (string-match-p "\\`[-+]" line)
+                     (not (<= from index to)))
+           do (user-error "Select through the end of the file: its last line's newline changes"))
   (let ((cut (vc-change--subset-lines lines from to reverse)))
     (when (and (seq-some (lambda (l) (string-match-p "\\`[-+]" l)) cut)
                (string-match "\\`@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@\\(.*\\)" header))
@@ -551,11 +558,12 @@ starts, else where point is; nil where there is none."
 
 (defun vc-change--region-lines (hunk)
   "(FROM . TO), the indices of HUNK's body lines the active region covers,
-or nil when the region is not active or not in HUNK's body."
+or nil when the region is not active; a region with none of them is
+refused, never widened to the whole hunk."
   (when (use-region-p)
     (let ((beg (max (region-beginning) (romacs-section-body hunk)))
           (end (min (region-end) (romacs-section-end hunk))))
-      (when (< beg end)
+      (if (>= beg end) (user-error "No change in the region")
         (cons (vc-change--line-index hunk beg)
               (vc-change--line-index hunk (if (= end (save-excursion (goto-char end) (line-beginning-position)))
                                               (max beg (1- end))
@@ -623,14 +631,29 @@ out instead."
   "Whether VIEW still shows CHANGE, not made again for another since."
   (and (buffer-live-p view) (eq (buffer-local-value 'vc-change--change view) change)))
 
+(defun vc-change-begin-write ()
+  "Refuse while a write from this buffer, or the refresh after it, runs;
+else mark one running.  Every write ends in `vc-change-applied'."
+  (when vc-change--writing (user-error "Busy with the last change; try again when it shows"))
+  (setq vc-change--writing t))
+
+(defun vc-change-end-write ()
+  "The refresh a write asked for came: writes may start again."
+  (when (eq vc-change--writing 'done) (setq vc-change--writing nil)))
+
 (defun vc-change-applied (view change verb error)
   "An operation VERB names, as `reverted', ended with ERROR, or nil: say so,
-and refresh VIEW if it still shows CHANGE."
+and refresh VIEW if it still shows CHANGE, its write over once that
+refresh comes (`vc-change-end-write')."
   (if error
       (message "%s" (format "Not %s: %s" verb error))
-    (message "%s" (capitalize verb))
-    (when (vc-change--current-p view change)
-      (with-current-buffer view (funcall revert-buffer-function nil t)))))
+    (message "%s" (capitalize verb)))
+  (when (buffer-live-p view)
+    (with-current-buffer view
+      (if (not (vc-change--current-p view change))
+          (setq vc-change--writing nil)
+        (setq vc-change--writing 'done)
+        (funcall revert-buffer-function nil t)))))
 
 (defun vc-change--apply (view change entry patch verb keys)
   "Apply PATCH, a buffer, in ENTRY's repository, KEYS the keys of the
@@ -647,20 +670,45 @@ dropped if the view was made again for another change meanwhile."
   (let ((target (vc-change--entry-change entry))
         (view (current-buffer))
         (change vc-change--change))
+    (vc-change-begin-write)
     (apply #'vc-call-backend (vc-change-backend target) 'change-patch (vc-change-root target)
            (append (vc-change--change-ends target)
                    (list entry
                          (lambda (out error)
-                           (cond (error (vc-change-applied view change verb error))
-                                 ((vc-change--current-p view change)
-                                  (vc-change--apply view change entry out verb keys))))
+                           (let ((error (or error (vc-change--moved-on entry out))))
+                             (if (or error (not (vc-change--current-p view change)))
+                                 (vc-change-applied view change verb error)
+                               (vc-change--apply view change entry out verb keys))))
                          t)))))
+
+(defun vc-change--oid-like-p (listed seen)
+  "Whether SEEN, an object name maybe shortened, names LISTED; a LISTED
+of nil is not known, and matches."
+  (or (null listed) (string-prefix-p seen listed)))
+
+(defun vc-change--moved-on (entry patch)
+  "Why ENTRY's file moved on from what the view listed, PATCH (a buffer)
+its patch fetched now, or nil: the file on disk changed, or the patch's
+object names are not ENTRY's."
+  (or (and (plist-member entry :fingerprint)
+           (not (equal (plist-get entry :fingerprint)
+                       (vc-change--disk-print entry (vc-change-root (vc-change--entry-change entry)))))
+           (format "%s changed on disk since; refresh" (plist-get entry :file)))
+      (with-current-buffer patch
+        (save-excursion
+          (goto-char (point-min))
+          (and (re-search-forward "^index \\([0-9a-f]+\\)\\.\\.\\([0-9a-f]+\\)" nil t)
+               (not (and (vc-change--oid-like-p (plist-get entry :old-oid) (match-string 1))
+                         (vc-change--oid-like-p (plist-get entry :new-oid) (match-string 2))))
+               (format "%s changed since it was listed; refresh" (plist-get entry :file)))))))
 
 (defun vc-change-apply-hunk (entry hunk verb &rest keys)
   "Apply HUNK of ENTRY's, or the changes of its lines the region covers,
 with KEYS (`vc-change--apply'), then refresh the view."
   (let ((patch (vc-change--patch-of entry hunk (vc-change--region-lines hunk) (plist-get keys :reverse))))
     (deactivate-mark)
+    (condition-case err (vc-change-begin-write)
+      (user-error (kill-buffer patch) (signal (car err) (cdr err))))
     (unwind-protect (vc-change--apply (current-buffer) vc-change--change entry patch verb keys)
       (kill-buffer patch))))
 
@@ -750,6 +798,7 @@ what a revert checks, and a working-tree file's reviewed mark is kept by."
 (defun vc-change--files-arrived (files error)
   "Show FILES, or ERROR; unfold the files kept open and go back to the one
 point was on (`vc-change--keep')."
+  (vc-change-end-write)
   (let ((root (vc-change-root vc-change--change)))
     (setq vc-change--files (mapcar (lambda (entry) (vc-change-fingerprint entry root)) files)
           vc-change--error error))
