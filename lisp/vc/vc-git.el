@@ -4356,13 +4356,13 @@ first bad commit once found.  Each commit is (ID . SUBJECT).  Commits
 marked with the terms new and old count as bad and good."
   (let ((state (list :good nil :bad nil :skip nil :first-bad nil)))
     (dolist (line (split-string text "\n" t))
-      (when (string-match "\\`# \\([a-z ]+\\): \\[\\([0-9a-f]+\\)\\] ?\\(.*\\)\\'" line)
+      (when (string-match "\\`# \\([a-z' ]+\\): \\[\\([0-9a-f]+\\)\\] ?\\(.*\\)\\'" line)
         (let ((commit (cons (match-string 2 line) (match-string 3 line))))
-          (pcase (match-string 1 line)
+          (pcase (string-replace "'" "" (match-string 1 line))
             ((or "good" "old") (plist-put state :good (append (plist-get state :good) (list commit))))
             ((or "bad" "new") (plist-put state :bad commit))
             ("skip" (plist-put state :skip (append (plist-get state :skip) (list commit))))
-            ("first bad commit" (plist-put state :first-bad commit))))))
+            ((or "first bad commit" "first new commit") (plist-put state :first-bad commit))))))
     state))
 
 (defun vc-git-ops-bisect-state (root)

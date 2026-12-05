@@ -89,6 +89,18 @@ them the lanes are cut, so a merge of many leaves its subject room."
 (defface vc-log-graph-ref '((t :inherit shadow :box (:line-width (-1 . -1))))
   "The chip of any other ref in a log.")
 
+(defface vc-log-graph-bisect-bad '((t :inherit error :box (:line-width (-1 . -1))))
+  "The chip of a commit a bisect marked bad, or found the first bad.")
+
+(defface vc-log-graph-bisect-good '((t :inherit success :box (:line-width (-1 . -1))))
+  "The chip of a commit a bisect marked good.")
+
+(defface vc-log-graph-bisect-skip '((t :inherit shadow :box (:line-width (-1 . -1))))
+  "The chip of a commit a bisect skipped.")
+
+(defface vc-log-graph-bisect-current '((t :inherit (bold warning) :box (:line-width (-1 . -1))))
+  "The chip of the commit a bisect checked out to test.")
+
 (defface vc-log-graph-marked '((t :inherit secondary-selection :extend t))
   "The marked commit's line in a log.")
 
@@ -109,6 +121,9 @@ them the lanes are cut, so a merge of many leaves its subject room."
 
 (defconst vc-log-graph--chips
   '((current vc-log-graph-current branch) (head vc-log-graph-current commit)
+    (bisect-first vc-log-graph-bisect-bad nil) (bisect-current vc-log-graph-bisect-current nil)
+    (bisect-bad vc-log-graph-bisect-bad nil) (bisect-good vc-log-graph-bisect-good nil)
+    (bisect-skip vc-log-graph-bisect-skip nil)
     (branch vc-log-graph-branch branch) (remote vc-log-graph-remote branch)
     (tag vc-log-graph-tag tag) (other vc-log-graph-ref nil))
   "Each ref kind's chip, in the order chips show: (KIND FACE ICON-ROLE).")
@@ -217,6 +232,28 @@ ref's name, for filters, chips shown or not."
     ("Subject" 2 fill)
     ("Author" 3 ,vc-log-graph-author-width :face vc-log-graph-author)
     ("Age" 4 4 :align right :face vc-log-graph-age)))
+
+(defun vc-log-graph-bisect-refs (state)
+  "STATE, a bisect's (the backend's `ops-bisect-state'), as a table of
+commit ids to the chips a log adds them: a list of (KIND . NAME) each."
+  (let ((table (make-hash-table :test #'equal)))
+    (cl-flet ((add (id kind name) (when id (push (cons kind name) (gethash id table)))))
+      (add (car (plist-get state :first-bad)) 'bisect-first "first bad")
+      (add (plist-get state :current) 'bisect-current "testing")
+      (add (car (plist-get state :bad)) 'bisect-bad "bad")
+      (dolist (good (plist-get state :good)) (add (car good) 'bisect-good "good"))
+      (dolist (skip (plist-get state :skip)) (add (car skip) 'bisect-skip "skip")))
+    table))
+
+(defun vc-log-graph--bisect-parse (parse refs)
+  "PARSE, a backend's line parser, its commits given their chips of REFS
+\(`vc-log-graph-bisect-refs') too; PARSE itself when REFS has none."
+  (if (zerop (hash-table-count refs)) parse
+    (lambda (line)
+      (let ((record (funcall parse line)))
+        (if-let* ((more (gethash (plist-get record :id) refs)))
+            (plist-put record :refs (append more (plist-get record :refs)))
+          record)))))
 
 ;;; The feed: a stream's lines, made rows as they are asked for
 
@@ -351,7 +388,7 @@ A filter matches the cells a view shows and every ref's name besides."
     (vc-ops-branch-map-popup . "branch") (vc-ops-cherry-pick-map-popup . "pick")
     (vc-ops-revert-map-popup . "revert") (vc-ops-reset-map-popup . "reset")
     (vc-ops-rebase-map-popup . "rebase") (vc-ops-merge-map-popup . "merge")
-    (vc-ops-tag-map-popup . "tag") (vc-ops-stash-map-popup . "stash")
+    (vc-ops-tag-map-popup . "tag") (vc-ops-bisect-map-popup . "bisect") (vc-ops-stash-map-popup . "stash")
     (vc-ops-fetch-map-popup . "fetch") (vc-ops-pull-map-popup . "pull") (vc-ops-push-map-popup . "push"))
   "The commands the header hints at.")
 
@@ -451,7 +488,8 @@ each window stays on its commit."
   (vc-log-graph--stay)
   (let* ((buffer (current-buffer))
          (feed (vc-log-graph--feed-make
-                :parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse)
+                :parse (vc-log-graph--bisect-parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse)
+                                                   (vc-log-graph-bisect-refs (ignore-errors (vc-ops-bisect-state vc-log-graph--root))))
                 :width (lambda () (and (buffer-live-p buffer) (with-current-buffer buffer (vc-log-graph--fill-width)))))))
     (setq vc-log-graph--feed feed vc-log-graph--fitted nil
           romacs-list-rows-columns (vc-log-graph--columns 9))
@@ -599,6 +637,7 @@ without the rows between; any command meanwhile stays where it is."
   "V" #'vc-ops-revert-map-popup
   "X" #'vc-ops-reset-map-popup
   "t" #'vc-ops-tag-map-popup
+  "B" #'vc-ops-bisect-map-popup
   "z" #'vc-ops-stash-map-popup
   "f" #'vc-ops-fetch-map-popup
   "F" #'vc-ops-pull-map-popup

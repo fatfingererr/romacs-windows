@@ -30166,7 +30166,12 @@ show the log of the current fileset (`vc-print-log'), with its prompts.
 
 (autoload 'vc-ops-dispatch "vc-ops"
 "Show the popup of the current repository's operations: branches,
-merges, rebases, picks, resets, tags, stashes and remotes." t)
+merges, rebases, picks, resets, tags, bisects, stashes and remotes." t)
+
+
+;;; Generated autoloads from vc/vc-ops-bisect.el
+
+(register-definition-prefixes "vc-ops-bisect" '("vc-ops-"))
 
 
 ;;; Generated autoloads from vc/vc-ops-branch.el
