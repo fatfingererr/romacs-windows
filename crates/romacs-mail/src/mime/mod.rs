@@ -63,6 +63,26 @@ pub struct ExtractedPart {
     pub data: Vec<u8>,
 }
 
+/// Extract a normalized lowercase email address from `"Name <addr>"` or `"addr"`.
+#[must_use]
+pub fn normalize_address(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>')) {
+        if lt < gt { &trimmed[lt + 1..gt] } else { trimmed }
+    } else {
+        trimmed
+    };
+    let clean = candidate.trim().trim_matches('"').trim();
+    if clean.contains('@') && !clean.contains(char::is_whitespace) {
+        Some(clean.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
 /// Parse an RFC 5322 message for indexing.
 #[must_use]
 pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {

@@ -51,6 +51,15 @@ pub enum MailError {
     /// Recipient blocked by `ROMACS_MAIL_ALLOW_RCPT` (`kind: "refused"`).
     #[error("{0}")]
     Refused(String),
+    /// Credential or authentication failure (`kind: "auth"`).
+    #[error("{0}")]
+    Auth(String),
+    /// Network or TLS transport failure (`kind: "network"`).
+    #[error("{0}")]
+    Network(String),
+    /// SMTP protocol rejection (`kind: "smtp"`).
+    #[error("{0}")]
+    Smtp(String),
     /// Filesystem I/O failure (`kind: "io"`).
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -65,6 +74,19 @@ pub enum MailError {
     Internal(String),
 }
 
+impl From<crate::net::NetError> for MailError {
+    fn from(err: crate::net::NetError) -> Self {
+        match err.kind {
+            crate::net::ErrorKind::Refused => Self::Refused(err.message),
+            crate::net::ErrorKind::Auth => Self::Auth(err.message),
+            crate::net::ErrorKind::Network => Self::Network(err.message),
+            crate::net::ErrorKind::Smtp => Self::Smtp(err.message),
+            crate::net::ErrorKind::Config => Self::Invalid(err.message),
+            crate::net::ErrorKind::Imap => Self::Internal(err.message),
+        }
+    }
+}
+
 impl MailError {
     /// Stable protocol error kind string.
     #[must_use]
@@ -75,6 +97,9 @@ impl MailError {
             Self::Invalid(_) | Self::Json(_) => "invalid",
             Self::Unsupported(_) => "unsupported",
             Self::Refused(_) => "refused",
+            Self::Auth(_) => "auth",
+            Self::Network(_) => "network",
+            Self::Smtp(_) => "smtp",
             Self::Io(_) => "io",
             Self::Db(_) => "db",
             Self::Internal(_) => "internal",
@@ -89,6 +114,9 @@ impl MailError {
             Self::Unsupported(_) => -32601,
             Self::NotFound(_) => -32004,
             Self::Refused(_) => -32003,
+            Self::Auth(_) => -32001,
+            Self::Network(_) => -32002,
+            Self::Smtp(_) => -32005,
             Self::Io(_) | Self::Db(_) | Self::Internal(_) => -32000,
         }
     }
@@ -118,23 +146,47 @@ pub struct MailConfig {
 }
 
 impl MailConfig {
+    /// Parse configured account JSON objects using `net::config::AccountConfig`.
+    #[must_use]
+    pub fn parsed_accounts(&self) -> Vec<crate::net::AccountConfig> {
+        self.accounts
+            .iter()
+            .filter_map(|v| serde_json::from_value::<crate::net::AccountConfig>(v.clone()).ok())
+            .collect()
+    }
+
+    /// Find the typed `net::AccountConfig` whose `address` matches `from`.
+    ///
+    /// # Errors
+    /// Returns `MailError::Invalid` if `from` is invalid, an account fails to parse,
+    /// or no configured account owns `from`.
+    pub fn find_account_by_from(&self, from: &str) -> Result<crate::net::AccountConfig, MailError> {
+        let target = crate::mime::normalize_address(from)
+            .ok_or_else(|| MailError::Invalid(format!("invalid sender address: {from:?}")))?;
+        for raw in &self.accounts {
+            let acc: crate::net::AccountConfig = serde_json::from_value(raw.clone())?;
+            if crate::mime::normalize_address(&acc.address).as_deref() == Some(&target) {
+                return Ok(acc);
+            }
+        }
+        Err(MailError::Invalid(format!(
+            "no configured account for sender '{target}'"
+        )))
+    }
+
     /// Account `"name"` strings from `accounts` for `status`.
     #[must_use]
     pub fn account_names(&self) -> Vec<String> {
-        self.accounts
-            .iter()
-            .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
-            .collect()
+        self.parsed_accounts().into_iter().map(|a| a.name).collect()
     }
 
     /// Account `"address"` strings from `accounts` for own-sender tagging.
     #[must_use]
     pub fn account_addresses(&self) -> Vec<String> {
-        self.accounts
-            .iter()
-            .filter_map(|v| v.get("address").and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
+        self.parsed_accounts()
+            .into_iter()
+            .map(|a| a.address)
+            .filter(|a| !a.is_empty())
             .collect()
     }
 }

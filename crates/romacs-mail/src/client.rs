@@ -105,6 +105,9 @@ fn decode_rpc_error(err: &Value) -> MailError {
         "invalid" => MailError::Invalid(message),
         "unsupported" => MailError::Unsupported(message),
         "refused" => MailError::Refused(message),
+        "auth" => MailError::Auth(message),
+        "network" => MailError::Network(message),
+        "smtp" => MailError::Smtp(message),
         _ => MailError::Internal(message),
     }
 }

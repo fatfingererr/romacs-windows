@@ -1,9 +1,14 @@
 //! Maildir scanning, ignore filtering, flag decoding, and pure flag-rename planning.
 
+use crate::db::schema::expand_tilde;
 use crate::model::MailError;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
+
+static SENT_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Default ignore entries matching standard Maildir metadata and notmuch excludes.
 pub const DEFAULT_IGNORES: &[&str] = &[
@@ -278,6 +283,69 @@ pub fn apply_flag_rename(from: &Path, to: &Path) -> Result<(), MailError> {
     }
     std::fs::rename(from, to)?;
     Ok(())
+}
+
+/// Resolve an account's local sent Maildir path and its folder path relative to `root`.
+#[must_use]
+pub fn resolve_sent_folder(root: &Path, account_maildir: &str, sent_folder: &str) -> (PathBuf, String) {
+    let account_dir = if account_maildir.is_empty() {
+        root.to_path_buf()
+    } else {
+        let expanded = expand_tilde(account_maildir);
+        if expanded.is_absolute() {
+            expanded
+        } else {
+            root.join(expanded)
+        }
+    };
+    let sent_dir = account_dir.join(sent_folder);
+    let rel = sent_dir
+        .strip_prefix(root)
+        .map_or_else(|_| sent_folder.to_owned(), |p| p.to_string_lossy().into_owned());
+    (sent_dir, rel)
+}
+
+/// Atomically write a sent message copy into `sent_dir/cur/<unique>:2,S` via `tmp/`.
+///
+/// # Errors
+/// Returns `MailError::Io` if creating Maildir subdirs, writing, or renaming fails.
+pub fn write_sent_maildir_copy(sent_dir: &Path, raw: &[u8]) -> Result<PathBuf, MailError> {
+    let tmp_dir = sent_dir.join("tmp");
+    let cur_dir = sent_dir.join("cur");
+    let new_dir = sent_dir.join("new");
+    std::fs::create_dir_all(&tmp_dir)?;
+    std::fs::create_dir_all(&cur_dir)?;
+    std::fs::create_dir_all(&new_dir)?;
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let seq = SENT_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let unique = format!(
+        "{}.M{}P{}Q{}.romacs",
+        now.as_secs(),
+        now.subsec_micros(),
+        std::process::id(),
+        seq,
+    );
+    let tmp_path = tmp_dir.join(&unique);
+    let cur_path = cur_dir.join(format!("{unique}:2,S"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(raw)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, &cur_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(cur_path)
 }
 
 fn extract_info_flags(name: &str) -> Option<&str> {

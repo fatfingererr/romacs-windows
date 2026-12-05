@@ -2,19 +2,23 @@
 //! MIME/HTML parsing, query compiler, recipient allowlist, Maildir flag renames,
 //! threading, incremental rescan, `import-notmuch`, and live Unix-socket JSON-RPC daemon.
 
-use romacs_mail::allowlist::{allow_recipients, normalize_address};
 use romacs_mail::client::MailClient;
 use romacs_mail::db::fast_index::FastIndex;
-use romacs_mail::db::index::index_maildir;
+use romacs_mail::db::index::{index_maildir, index_sent_file};
 use romacs_mail::db::notmuch::{import_notmuch_dump, parse_notmuch_dump_line};
 use romacs_mail::db::schema::open_writer;
 use romacs_mail::db::search::{execute_count, execute_search, read_thread_page, read_thread_page_after};
 use romacs_mail::db::show::{extract_message_part, show_thread};
 use romacs_mail::db::tag::apply_tags;
-use romacs_mail::maildir::{IgnoreSet, plan_flag_rename, tags_from_maildir_flags};
+use romacs_mail::maildir::{
+    IgnoreSet, plan_flag_rename, resolve_sent_folder, tags_from_maildir_flags,
+    write_sent_maildir_copy,
+};
+use romacs_mail::mime::normalize_address;
 use romacs_mail::mime::html::html_to_text;
 use romacs_mail::mime::{extract_part, parse_for_index, parse_for_show};
 use romacs_mail::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailConfig};
+use romacs_mail::net::{NetError, allow_recipients};
 use romacs_mail::query::compiler::{CompiledSearch, compile_message_where, compile_search};
 use romacs_mail::query::date::{
     days_from_civil, local_utc_offset, parse_date_range, parse_date_range_with_offset,
@@ -38,19 +42,29 @@ fn write_msg(dir: &Path, subdir: &str, name: &str, content: &str) -> PathBuf {
 
 #[test]
 fn allow_recipients_enforces_allowlist() {
-    assert!(allow_recipients(None, &["anyone@example.org"]).is_ok());
+    let any = vec!["anyone@example.org".to_owned()];
+    assert!(allow_recipients(None, &any).is_ok());
 
     let env = Some("alice@example.com, Bob <BOB@example.org>");
-    assert!(allow_recipients(env, &["Alice <alice@example.com>", "bob@example.org"]).is_ok());
+    let ok_rcpts = vec![
+        "Alice <alice@example.com>".to_owned(),
+        "bob@example.org".to_owned(),
+    ];
+    assert!(allow_recipients(env, &ok_rcpts).is_ok());
 
-    let err = allow_recipients(env, &["alice@example.com", "stranger@evil.test"]).unwrap_err();
-    assert_eq!(err.kind(), "refused");
+    let bad_rcpts = vec![
+        "alice@example.com".to_owned(),
+        "stranger@evil.test".to_owned(),
+    ];
+    let err = allow_recipients(env, &bad_rcpts).unwrap_err();
+    let mail_err: romacs_mail::model::MailError = NetError::refused(&err).into();
+    assert_eq!(mail_err.kind(), "refused");
 
-    let empty_err = allow_recipients(Some("  , "), &["alice@example.com"]).unwrap_err();
-    assert_eq!(empty_err.kind(), "refused");
+    let empty_err = allow_recipients(Some("  , "), &["alice@example.com".to_owned()]).unwrap_err();
+    assert_eq!(empty_err.disallowed, vec!["alice@example.com".to_owned()]);
 
-    let bad_err = allow_recipients(env, &["not-an-email"]).unwrap_err();
-    assert_eq!(bad_err.kind(), "refused");
+    let invalid_err = allow_recipients(env, &["not-an-email".to_owned()]).unwrap_err();
+    assert_eq!(invalid_err.disallowed, vec!["not-an-email".to_owned()]);
 
     assert_eq!(
         normalize_address("\"Display Name\" <User@Example.NET>"),
@@ -706,9 +720,9 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
         .unwrap();
     assert_eq!(tag_res["messages"], 1);
 
-    // send and sync return unsupported
+    // send validates params; sync still returns unsupported
     let send_err = client.call("send", &json!({})).unwrap_err();
-    assert_eq!(send_err.kind(), "unsupported");
+    assert_eq!(send_err.kind(), "invalid");
     let sync_err = client.call("sync", &json!({})).unwrap_err();
     assert_eq!(sync_err.kind(), "unsupported");
 
@@ -998,4 +1012,178 @@ fn broadcast_keeps_slow_client_subscribed_after_full_queue() {
     assert_eq!(ev["method"], "changed");
 
     handle.stop();
+}
+
+#[test]
+fn sent_copy_writes_atomic_cur_s_and_indexes_sent_only() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    let scratch_tmp = tmp.path().join("tmp");
+
+    let (sent_dir, rel_folder) = resolve_sent_folder(&mail_root, "Work", "Sent");
+    assert_eq!(rel_folder, "Work/Sent");
+    let raw = concat!(
+        "Message-ID: <sent-copy-1@example.org>\r\n",
+        "From: Me <me@example.org>\r\n",
+        "To: Friend <friend@example.net>\r\n",
+        "Subject: Sent Copy Test\r\n",
+        "Date: Sat, 05 Dec 2026 07:00:00 +0000\r\n\r\n",
+        "Sent body text.\r\n"
+    );
+    let cur_path = write_sent_maildir_copy(&sent_dir, raw.as_bytes()).expect("write sent copy");
+    let fname = cur_path.file_name().unwrap().to_str().unwrap();
+    assert!(cur_path.parent().unwrap().ends_with("cur"));
+    assert!(fname.ends_with(":2,S"), "expected :2,S flag, got {fname}");
+    assert!(std::fs::read_dir(sent_dir.join("tmp")).unwrap().next().is_none());
+
+    let mut conn = open_writer(&db_path).expect("open db");
+    let changed = index_sent_file(&mut conn, &cur_path, &rel_folder).expect("index sent");
+    assert_eq!(changed.len(), 1);
+
+    let fast = FastIndex::load(&conn).expect("fast");
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:sent", 1_800_000_000).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:inbox", 1_800_000_000).unwrap(), 0);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:unread", 1_800_000_000).unwrap(), 0);
+
+    let msgs = show_thread(&conn, changed[0], &scratch_tmp).expect("show");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].tags, vec!["sent".to_owned()]);
+}
+
+#[test]
+fn daemon_send_refuses_disallowed_and_keeps_serving_concurrently() {
+    let bin = env!("CARGO_BIN_EXE_romacs-mail");
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let run = tmp.path().join("run");
+    let data = tmp.path().join("data");
+    let mail_root = tmp.path().join("Mail");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&mail_root).unwrap();
+
+    // Local TCP listener that pauses 150ms before replying without STARTTLS,
+    // proving send runs on its own thread while the socket serves other RPCs.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let smtp_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let _ = stream.write_all(b"220 mock.local ESMTP\r\n");
+            let _ = stream.flush();
+            let mut line = String::new();
+            let mut rdr = BufReader::new(stream.try_clone().unwrap());
+            let _ = rdr.read_line(&mut line);
+            let _ = stream.write_all(b"250 mock.local\r\n");
+            let _ = stream.flush();
+        }
+    });
+
+    std::fs::write(
+        home.join(".netrc"),
+        format!("machine 127.0.0.1 login me@example.org port {port} password dummy\n"),
+    )
+    .unwrap();
+
+    let sock = run.join("romacs/services/mail.sock");
+    let mut child = std::process::Command::new(bin)
+        .arg("serve")
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &run)
+        .env("XDG_DATA_HOME", &data)
+        .env("ROMACS_MAIL_ALLOW_RCPT", "allowed@example.org")
+        .spawn()
+        .expect("spawn romacs-mail serve");
+
+    let mut connected = false;
+    for _ in 0..100 {
+        if sock.exists() && UnixStream::connect(&sock).is_ok() {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(connected, "daemon socket did not appear");
+
+    let mut client = MailClient::connect(&sock).expect("connect");
+    assert!(client.hello().capabilities.iter().any(|c| c == "send"));
+    client
+        .call(
+            "configure",
+            &json!({
+                "root": mail_root.to_string_lossy(),
+                "ignore": [],
+                "readonly": false,
+                "accounts": [{
+                    "name": "Test",
+                    "address": "me@example.org",
+                    "display": "Me",
+                    "maildir": "Test",
+                    "smtp": {"host": "127.0.0.1", "port": port, "tls": "starttls",
+                             "user": "me@example.org", "pass": null},
+                    "imap": null,
+                    "sent": "Sent"
+                }]
+            }),
+        )
+        .expect("configure");
+
+    // 1. Disallowed recipient refused before connect, spool file kept.
+    let refused_spool = tmp.path().join("refused.eml");
+    std::fs::write(
+        &refused_spool,
+        "From: me@example.org\nTo: blocked@example.invalid\nSubject: Refused\n\nHi\n",
+    )
+    .unwrap();
+    let refused_err = client
+        .call(
+            "send",
+            &json!({ "path": refused_spool.to_string_lossy(), "from": "me@example.org" }),
+        )
+        .unwrap_err();
+    assert_eq!(refused_err.kind(), "refused");
+    assert!(refused_spool.exists(), "spool must be kept on failure");
+
+    // 2. Allowed recipient starts send on its own thread; status replies first on same socket.
+    let slow_spool = tmp.path().join("slow.eml");
+    std::fs::write(
+        &slow_spool,
+        "From: me@example.org\nTo: allowed@example.org\nSubject: Slow\n\nHi\n",
+    )
+    .unwrap();
+    assert_concurrent_send_and_status(&sock, &slow_spool);
+
+    let _ = smtp_thread.join();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn assert_concurrent_send_and_status(sock: &Path, slow_spool: &Path) {
+    let mut raw = UnixStream::connect(sock).unwrap();
+    let mut rdr = BufReader::new(raw.try_clone().unwrap());
+    let mut line = String::new();
+    rdr.read_line(&mut line).unwrap();
+
+    let send_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"send\",\"params\":{{\"path\":{},\"from\":\"me@example.org\"}}}}\n",
+        serde_json::to_string(&slow_spool.to_string_lossy()).unwrap()
+    );
+    let status_req = "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"status\",\"params\":{}}\n";
+    raw.write_all(send_req.as_bytes()).unwrap();
+    raw.write_all(status_req.as_bytes()).unwrap();
+    raw.flush().unwrap();
+
+    let mut replies = Vec::new();
+    while replies.len() < 2 {
+        line.clear();
+        rdr.read_line(&mut line).unwrap();
+        let val: Value = serde_json::from_str(&line).unwrap();
+        if val.get("id").is_some() {
+            replies.push(val);
+        }
+    }
+    assert_eq!(replies[0]["id"], 11, "status must answer while send is in flight");
+    assert_eq!(replies[1]["id"], 10);
+    assert_eq!(replies[1]["error"]["data"]["kind"], "smtp");
+    assert!(slow_spool.exists(), "spool must be kept when SMTP fails");
 }
