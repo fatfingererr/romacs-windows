@@ -7,43 +7,43 @@
 
 ;;; Commentary:
 
-;; Agents never write themata.  They append drafts to an Org inbox next
-;; to the database; the learner approves each one with a single key.
+;; Gnosis has two explicit agent card-authoring workflows:
+;; - Direct idempotent creation (`gnosis_cards' action `create' /
+;;   `gnosis-agent-content-create'): explicit user-authorized creation,
+;;   all-or-none, idempotent by `agent:key:KEY' in `themata.source_guid'.
+;; - Staged approval drafts (`gnosis_cards' action `propose' /
+;;   `gnosis-inbox-add' / `gnosis-inbox-batch-add'): autonomous or
+;;   background proposals (lectures, contrast cards, leech rework).
+;;   Agents append drafts to `gnosis-inbox-file' ("inbox.org" in
+;;   `gnosis-dir') without opening the learner database; the learner
+;;   approves, edits or rejects each one in `M-x gnosis-inbox'.
 ;;
-;; File: `gnosis-inbox-file', by default "inbox.org" in `gnosis-dir'.
 ;; Every level-1 heading is one entry.  A pending entry is a native thema
-;; in the export codec (`gnosis-export--insert-thema' shape, GNOSIS_ID
-;; NEW) whose property drawer also carries provenance:
+;; (`gnosis-export--insert-thema', GNOSIS_ID NEW) with provenance:
 ;;
 ;;   :GNOSIS_PROPOSAL: lecture | contrast | rework-replace | rework-split
 ;;                     | rework-annotate
 ;;   :GNOSIS_SOURCE:   absolute source file, or thema:ID for rework
 ;;   :GNOSIS_PAGE:     physical PDF page or slide number (lecture)
-;;   :GNOSIS_SPAN:     optional anchor inside the page (dedupe identity);
-;;                     required to keep two questions with the same
-;;                     answers on one page apart
+;;   :GNOSIS_SPAN:     optional anchor inside the page (dedupe identity)
 ;;   :GNOSIS_AGENT:    who drafted it, e.g. claude/default
 ;;   :GNOSIS_REASON:   one line: why this card, e.g. "slide 13 step 1"
 ;;   :GNOSIS_CREATED:  ISO time
 ;;   :GNOSIS_KEY:      dedupe key (`gnosis-inbox-key'), filled by Gnosis
-;;   :GNOSIS_TARGET:   rework only: thema ID being replaced, split or
-;;                     annotated (an annotation only appends to its
-;;                     explanation and keeps its schedule)
+;;   :GNOSIS_TARGET:   rework only: thema ID replaced, split or annotated
 ;;   :GNOSIS_TARGET_REVISION: rework only: content revision when drafted
 ;;
-;; Approval, direct or after editing, saves through `gnosis-save-thema',
-;; the same validation and writer as the native editor, refuses entries
-;; with invalid provenance, and replaces the entry with a ledger
-;; heading (GNOSIS_STATE applied, rejected or duplicate) that keeps only
-;; its key and provenance, so re-running an agent cannot re-propose it.
-;; Other non-pending headings, such as `gnosis-leech' rework requests
-;; (GNOSIS_STATE requested), are never shown for approval.
+;; Approval saves through `gnosis-save-thema', stamps non-annotation
+;; themata with `inbox:key:KEY' in `themata.source_guid' inside the same
+;; SQLite transaction (so a crash before rewriting `inbox.org' reconciles
+;; without duplicating cards, even after editing or splitting), and
+;; replaces the entry with a ledger heading (GNOSIS_STATE applied,
+;; rejected or duplicate).  Non-pending headings such as `gnosis-leech'
+;; requests (GNOSIS_STATE requested) are never shown for approval.
 ;;
-;; Producer entry points: `gnosis-inbox-add' (plists, from Lisp),
-;; `gnosis-inbox-add-file' (an Org file of drafts) and the batch command
-;; `gnosis-inbox-batch-add', which needs no running Emacs and never opens
-;; the learner database: validation runs the native writer against a
-;; disposable scratch database.  Reviewer entry point: `gnosis-inbox'.
+;; Producers: `gnosis-inbox-add', `gnosis-inbox-add-file',
+;; `gnosis-inbox-entries' (read-only) and `gnosis-inbox-batch-add'
+;; (validates against a scratch DB).  Reviewer: `gnosis-inbox'.
 
 ;;; Code:
 
@@ -649,17 +649,38 @@ inbox update did not, so accepting again only closes the entry."
   "Return the ID of a stored thema sharing only THEMA's question and answer."
   (car (gnosis-inbox--candidates thema)))
 
-(defun gnosis-inbox--entry-existing-id (entry thema)
-  "Return the ID already storing ENTRY's effective THEMA, or nil.
-An annotation edits its target only, so only that target, holding
-exactly the annotated content, counts: another card with the same text
-cannot satisfy it.  Other entries use `gnosis-inbox--existing-id'."
+(defun gnosis-inbox--proposal-guid (key)
+  "Return the durable `themata.source_guid' receipt string for proposal KEY."
+  (when (and (stringp key) (not (string-empty-p key)))
+    (concat "inbox:key:" key)))
+
+(defun gnosis-inbox--committed-ids (entry)
+  "Return saved thema IDs already committed for ENTRY's proposal key, or nil.
+Annotations edit an existing target rather than stamping a new `source_guid'."
+  (unless (equal (plist-get entry :kind) "rework-annotate")
+    (when-let* ((guid (gnosis-inbox--proposal-guid (plist-get entry :key))))
+      (mapcar #'car
+              (sqlite-select (gnosis--ensure-db)
+                             "SELECT id FROM themata WHERE source_guid = ? ORDER BY id"
+                             (list guid))))))
+
+(defun gnosis-inbox--entry-existing-ids (entry thema)
+  "Return stored thema IDs already satisfying ENTRY's effective THEMA, or nil.
+For non-annotations, check ENTRY's durable `inbox:key:' receipt first (which
+recognizes even edited or split commits after a crash before rewriting
+`inbox.org'), then fall back to exact content matching."
   (if (equal (plist-get entry :kind) "rework-annotate")
       (let ((target (plist-get entry :target)))
-        (and (memql target (gnosis-inbox--candidates thema))
-             (gnosis-inbox--stores-p target thema)
-             target))
-    (gnosis-inbox--existing-id thema)))
+        (when (and (memql target (gnosis-inbox--candidates thema))
+                   (gnosis-inbox--stores-p target thema))
+          (list target)))
+    (or (gnosis-inbox--committed-ids entry)
+        (when-let* ((id (gnosis-inbox--existing-id thema)))
+          (list id)))))
+
+(defun gnosis-inbox--entry-existing-id (entry thema)
+  "Return the first stored ID already satisfying ENTRY's effective THEMA, or nil."
+  (car (gnosis-inbox--entry-existing-ids entry thema)))
 
 (defun gnosis-inbox--annotation (target thema)
   "Return THEMA as an edit of TARGET limited to its explanation.
@@ -690,40 +711,50 @@ not extend TARGET's explanation."
       (setf (nth 0 edit) target)
       edit)))
 
+(defun gnosis-inbox--check-target (target expected-revision)
+  "Verify rework TARGET still exists with EXPECTED-REVISION."
+  (unless (gnosis-get 'id 'themata `(= id ,target))
+    (user-error "Rework target #%s no longer exists" target))
+  (unless (equal (gnosis-inbox--revision target) expected-revision)
+    (user-error "Rework target #%s changed since the proposal; reject it" target)))
+
+(defun gnosis-inbox--save-themata (db themata target annotate guid)
+  "Write THEMATA into DB, stamping GUID on new rows; return saved IDs."
+  (let (ids)
+    (dolist (thema themata)
+      (let ((result (gnosis-save-thema
+                     (if annotate (gnosis-inbox--annotation target thema) thema) t)))
+        (when (stringp result) (user-error "%s" result))
+        (when (and guid (not annotate))
+          (dolist (id result)
+            (sqlite-execute db "UPDATE themata SET source_guid = ? WHERE id = ?"
+                            (list guid id))))
+        (setq ids (append ids result))))
+    (when (and target (not annotate))
+      (gnosis-toggle-suspend-themata (list target) 1 t))
+    ids))
+
 (defun gnosis-inbox--commit (entry themata &optional validate)
   "Save THEMATA for pending ENTRY in one transaction; return their IDs.
-Refuse an entry with a parse or provenance error.  Call VALIDATE, if
-non-nil, inside the transaction before any write.  For rework entries,
-refuse a changed or deleted target.  Suspend a replaced or split target
-in the same transaction; save an annotation into its target instead
-\(see `gnosis-inbox--annotation').  Do not run `gnosis-save-hook'."
-  (when-let* ((error (plist-get entry :error)))
-    (user-error "Invalid draft: %s" error))
+Call VALIDATE, if non-nil, inside the transaction before writing.  If
+ENTRY's proposal key is already committed in `themata.source_guid',
+return those IDs without creating duplicates."
+  (when-let* ((error (plist-get entry :error))) (user-error "Invalid draft: %s" error))
   (gnosis-inbox--check-provenance
-   (gnosis-inbox--thema-draft
-    (or (plist-get entry :thema) (user-error "Not a pending draft"))
-    entry))
+   (gnosis-inbox--thema-draft (or (plist-get entry :thema) (user-error "Not a pending draft")) entry))
   (unless themata (user-error "Draft holds no thema"))
-  (let ((target (plist-get entry :target))
+  (let ((db (gnosis--ensure-db))
+        (target (plist-get entry :target))
         (annotate (equal (plist-get entry :kind) "rework-annotate"))
+        (guid (gnosis-inbox--proposal-guid (plist-get entry :key)))
         ids)
-    (when (and annotate (cdr themata))
-      (user-error "An annotation holds exactly one thema"))
-    (gnosis-sqlite-with-transaction (gnosis--ensure-db)
+    (when (and annotate (cdr themata)) (user-error "An annotation holds exactly one thema"))
+    (gnosis-sqlite-with-transaction db
       (when validate (funcall validate))
-      (when target
-        (unless (gnosis-get 'id 'themata `(= id ,target))
-          (user-error "Rework target #%s no longer exists" target))
-        (unless (equal (gnosis-inbox--revision target)
-                       (plist-get entry :target-revision))
-          (user-error "Rework target #%s changed since the proposal; reject it" target)))
-      (dolist (thema themata)
-        (let ((result (gnosis-save-thema
-                       (if annotate (gnosis-inbox--annotation target thema) thema) t)))
-          (when (stringp result) (user-error "%s" result))
-          (setq ids (append ids result))))
-      (when (and target (not annotate))
-        (gnosis-toggle-suspend-themata (list target) 1 t)))
+      (setq ids (or (and (not annotate) (gnosis-inbox--committed-ids entry))
+                    (progn
+                      (when target (gnosis-inbox--check-target target (plist-get entry :target-revision)))
+                      (gnosis-inbox--save-themata db themata target annotate guid)))))
     ids))
 
 (defun gnosis-inbox-apply (entry &optional thema)
@@ -895,12 +926,14 @@ EXTRA is a plist of additional ledger properties."
          (_ (unless (plist-get entry :thema)
               (user-error "Invalid draft: %s; k to reject" (plist-get entry :error))))
          (thema (gnosis-inbox--effective-thema entry))
-         (existing (gnosis-inbox--entry-existing-id entry thema)))
+         (existing (gnosis-inbox--entry-existing-ids entry thema)))
     (if existing
         (progn
-          (setq gnosis-inbox--last (format "Already saved as #%s · nothing added: “%s”"
-                                           existing (gnosis-inbox--title entry)))
-          (gnosis-inbox--close entry 'duplicate (list existing)))
+          (setq gnosis-inbox--last
+                (format "Already saved as #%s · nothing added: “%s”"
+                        (mapconcat #'number-to-string existing ", #")
+                        (gnosis-inbox--title entry)))
+          (gnosis-inbox--close entry 'duplicate existing))
       (let ((ids (gnosis-inbox--commit entry (list thema))))
         (setq gnosis-inbox--last
               (format "Saved #%s: “%s”" (mapconcat #'number-to-string ids ", #")
@@ -1234,6 +1267,103 @@ Fill to WIDTH columns."
                          '(("g" . "reload") ("q" . "quit")))
                        "   "))))
 
+(defun gnosis-inbox--render-empty ()
+  "Insert the empty-inbox notice and session tally."
+  (insert (propertize "Inbox empty" 'face 'bold) "\n\n"
+          (propertize
+           (if gnosis-inbox--tally
+               (mapconcat (lambda (state)
+                            (format "%d %s" (alist-get state gnosis-inbox--tally) state))
+                          (seq-filter (lambda (state) (alist-get state gnosis-inbox--tally))
+                                      '(applied duplicate rejected))
+                          "  ·  ")
+             "No drafts waiting.  Agents add drafts with gnosis-inbox-add.")
+           'face 'gnosis-inbox-dim)
+          "\n"))
+
+(defun gnosis-inbox--render-rework (entry annotate width)
+  "Insert rework target context for ENTRY when it targets a thema.
+ANNOTATE is non-nil for explanation-only annotations; fill to WIDTH."
+  (when-let* ((target (plist-get entry :target))
+              (old (gnosis-get 'keimenon 'themata `(= id ,target))))
+    (insert "\n" (propertize (if annotate
+                                 (format "adds to #%s's explanation · schedule kept" target)
+                               (format "replaces #%s (suspended on accept)" target))
+                             'face 'gnosis-inbox-dim)
+            "\n")
+    (unless annotate
+      (insert (gnosis-inbox--fill (gnosis-inbox--strip-links old) width
+                                  '(gnosis-inbox-dim italic))
+              "\n"))
+    (when-let* ((evidence (gnosis-inbox--leech-evidence target width)))
+      (insert evidence "\n"))))
+
+(defun gnosis-inbox--render-parathema (entry thema annotate width)
+  "Insert THEMA's explanation for ENTRY, highlighting additions when ANNOTATE.
+Fill prose to WIDTH columns."
+  (let* ((parathema (string-trim (or (nth 5 thema) "")))
+         (before (and annotate
+                      (string-trim (or (gnosis-get 'parathema 'extras
+                                                   `(= id ,(plist-get entry :target)))
+                                       ""))))
+         (added (and before (string-prefix-p before parathema)
+                     (string-trim (substring parathema (length before))))))
+    (unless (string-empty-p parathema)
+      (insert "\n")
+      (if (not added)
+          (insert (gnosis-inbox--fill (gnosis-inbox--strip-links parathema)
+                                      width 'gnosis-inbox-dim)
+                  "\n")
+        (unless (string-empty-p before)
+          (insert (gnosis-inbox--fill (gnosis-inbox--strip-links before)
+                                      width 'gnosis-inbox-dim)
+                  "\n\n"))
+        (insert (gnosis-inbox--fill (gnosis-inbox--strip-links added)
+                                    width 'gnosis-inbox-added)
+                "\n")))))
+
+(defun gnosis-inbox--render-warnings (existing similar)
+  "Insert duplicate warnings for EXISTING IDs or SIMILAR ID."
+  (when existing
+    (insert (propertize (format "⚠ already in collection as #%s; a only closes the draft"
+                                (mapconcat #'number-to-string existing ", #"))
+                        'face 'gnosis-inbox-warning)
+            "\n"))
+  (when similar
+    (insert (propertize (format "⚠ #%s has the same question and answer; a adds this one too"
+                                similar)
+                        'face 'gnosis-inbox-warning)
+            "\n")))
+
+(defun gnosis-inbox--render-entry (entry width)
+  "Insert pending ENTRY preview formatted to WIDTH columns."
+  (let* ((thema (plist-get entry :thema))
+         (annotate (equal (plist-get entry :kind) "rework-annotate"))
+         (effective (and thema (gnosis-inbox--effective-thema entry)))
+         (existing (and thema (gnosis-inbox--entry-existing-ids entry effective)))
+         (similar (and thema (not existing) (gnosis-inbox--similar-id effective))))
+    (when (eql similar (plist-get entry :target)) (setq similar nil))
+    (insert (propertize (upcase (if thema (downcase (nth 1 thema)) "invalid"))
+                        'face 'gnosis-inbox-kind)
+            (propertize (format "  ·  %s" (plist-get entry :kind)) 'face 'gnosis-inbox-kind)
+            (if (and thema (nth 6 thema))
+                (propertize (format "  ·  %s" (mapconcat #'identity (nth 6 thema) " "))
+                            'face 'gnosis-inbox-kind)
+              "")
+            "\n\n")
+    (if (not thema)
+        (insert (propertize (format "Invalid draft: %s" (plist-get entry :error))
+                            'face 'gnosis-inbox-warning)
+                "\n" (propertize "k rejects it; fix the agent output and re-add."
+                                 'face 'gnosis-inbox-dim) "\n")
+      (insert (gnosis-inbox--keimenon thema width) "\n\n"
+              (gnosis-inbox--body thema width) "\n")
+      (gnosis-inbox--render-rework entry annotate width)
+      (gnosis-inbox--render-parathema entry thema annotate width))
+    (insert "\n" (propertize (make-string (min width 24) ?─) 'face 'gnosis-inbox-dim) "\n"
+            (gnosis-inbox--provenance entry) "\n")
+    (gnosis-inbox--render-warnings existing similar)))
+
 (defun gnosis-inbox--render ()
   "Render the current draft, centered in the selected window."
   (let* ((window (or (get-buffer-window (current-buffer)) (selected-window)))
@@ -1246,85 +1376,8 @@ Fill to WIDTH columns."
     (setq header-line-format (gnosis-inbox--header))
     (insert "\n\n\n")
     (if (null entry)
-        (insert (propertize "Inbox empty" 'face 'bold) "\n\n"
-                (propertize
-                 (if gnosis-inbox--tally
-                     (mapconcat (lambda (state)
-                                  (format "%d %s" (alist-get state gnosis-inbox--tally) state))
-                                (seq-filter (lambda (state) (alist-get state gnosis-inbox--tally))
-                                            '(applied duplicate rejected))
-                                "  ·  ")
-                   "No drafts waiting.  Agents add drafts with gnosis-inbox-add.")
-                 'face 'gnosis-inbox-dim)
-                "\n")
-      (let* ((thema (plist-get entry :thema))
-             (annotate (equal (plist-get entry :kind) "rework-annotate"))
-             (effective (and thema (gnosis-inbox--effective-thema entry)))
-             (existing (and thema (gnosis-inbox--entry-existing-id entry effective)))
-             (similar (and thema (not existing) (gnosis-inbox--similar-id effective))))
-        ;; A rework naturally shares its target's question.
-        (when (eql similar (plist-get entry :target)) (setq similar nil))
-        (insert (propertize (upcase (if thema (downcase (nth 1 thema)) "invalid"))
-                            'face 'gnosis-inbox-kind)
-                (propertize (format "  ·  %s" (plist-get entry :kind)) 'face 'gnosis-inbox-kind)
-                (if (and thema (nth 6 thema))
-                    (propertize (format "  ·  %s" (mapconcat #'identity (nth 6 thema) " "))
-                                'face 'gnosis-inbox-kind)
-                  "")
-                "\n\n")
-        (if (not thema)
-            (insert (propertize (format "Invalid draft: %s" (plist-get entry :error))
-                                'face 'gnosis-inbox-warning)
-                    "\n" (propertize "k rejects it; fix the agent output and re-add."
-                                     'face 'gnosis-inbox-dim) "\n")
-          (insert (gnosis-inbox--keimenon thema width) "\n\n"
-                  (gnosis-inbox--body thema width) "\n")
-          (when-let* ((target (plist-get entry :target))
-                      (old (gnosis-get 'keimenon 'themata `(= id ,target))))
-            (insert "\n" (propertize (if annotate
-                                         (format "adds to #%s's explanation · schedule kept"
-                                                 target)
-                                       (format "replaces #%s (suspended on accept)" target))
-                                     'face 'gnosis-inbox-dim)
-                    "\n")
-            (unless annotate
-              (insert (gnosis-inbox--fill (gnosis-inbox--strip-links old) width
-                                          '(gnosis-inbox-dim italic))
-                      "\n"))
-            (when-let* ((evidence (gnosis-inbox--leech-evidence target width)))
-              (insert evidence "\n")))
-          (let* ((parathema (string-trim (or (nth 5 thema) "")))
-                 (before (and annotate
-                              (string-trim (or (gnosis-get 'parathema 'extras
-                                                           `(= id ,(plist-get entry :target)))
-                                               ""))))
-                 (added (and before (string-prefix-p before parathema)
-                             (string-trim (substring parathema (length before))))))
-            (unless (string-empty-p parathema)
-              (insert "\n")
-              (if (not added)
-                  (insert (gnosis-inbox--fill (gnosis-inbox--strip-links parathema)
-                                              width 'gnosis-inbox-dim)
-                          "\n")
-                (unless (string-empty-p before)
-                  (insert (gnosis-inbox--fill (gnosis-inbox--strip-links before)
-                                              width 'gnosis-inbox-dim)
-                          "\n\n"))
-                (insert (gnosis-inbox--fill (gnosis-inbox--strip-links added)
-                                            width 'gnosis-inbox-added)
-                        "\n")))))
-        (insert "\n" (propertize (make-string (min width 24) ?─) 'face 'gnosis-inbox-dim) "\n"
-                (gnosis-inbox--provenance entry) "\n")
-        (when existing
-          (insert (propertize (format "⚠ already in collection as #%s; a only closes the draft"
-                                      existing)
-                              'face 'gnosis-inbox-warning)
-                  "\n"))
-        (when similar
-          (insert (propertize (format "⚠ #%s has the same question and answer; a adds this one too"
-                                      similar)
-                              'face 'gnosis-inbox-warning)
-                  "\n"))))
+        (gnosis-inbox--render-empty)
+      (gnosis-inbox--render-entry entry width))
     (when gnosis-inbox--last
       (insert "\n" (propertize (concat "Previous: " gnosis-inbox--last)
                                'face 'gnosis-inbox-dim)
@@ -1381,6 +1434,56 @@ Fill to WIDTH columns."
           gnosis-inbox--last nil)
     (gnosis-inbox--load)
     (gnosis-inbox--render)))
+
+(defun gnosis-inbox--restore-buffer (buffer &optional file current)
+  "Passively restore a Gnosis inbox view in BUFFER without stealing focus.
+Lazily opens `gnosis-db', binds FILE (default `gnosis-inbox-file') and
+optional CURRENT proposal key, then loads and renders the view."
+  (when (and (buffer-live-p buffer) (not (buffer-file-name buffer)))
+    (let ((db (gnosis--ensure-db))
+          (path (or file (gnosis-inbox-file))))
+      (with-current-buffer buffer
+        (gnosis-inbox-mode)
+        (setq gnosis-inbox--db db
+              gnosis-inbox--occurrence (list 'gnosis-inbox)
+              gnosis-inbox--file path
+              gnosis-inbox--current current
+              gnosis-inbox--tally nil
+              gnosis-inbox--last nil)
+        (gnosis-inbox--load)
+        (gnosis-inbox--render)))))
+
+;;;###autoload
+(defun gnosis-inbox-entries (&optional state limit)
+  "Return inbox counts and proposals without opening the learner database.
+STATE filters to `pending', `applied', `rejected' or `duplicate' (nil for
+all, pending first then recent closed).  LIMIT bounds returned entries
+\(default 50)."
+  (unless (memq state '(nil pending applied rejected duplicate))
+    (user-error "Unknown inbox state: %s" state))
+  (let ((limit (or limit 50)))
+    (unless (and (integerp limit) (> limit 0))
+      (user-error "limit must be a positive integer"))
+    (let* ((file (gnosis-inbox-file))
+           (all (gnosis-inbox-parse (gnosis-inbox--read file)))
+           (by (lambda (s) (seq-filter (lambda (e) (eq (plist-get e :state) s)) all)))
+           (pending (funcall by 'pending))
+           (applied (funcall by 'applied))
+           (rejected (funcall by 'rejected))
+           (duplicate (funcall by 'duplicate))
+           (ordered (if state
+                        (let ((matched (funcall by state)))
+                          (if (eq state 'pending) matched (nreverse matched)))
+                      (append pending
+                              (nreverse (seq-filter
+                                         (lambda (e) (memq (plist-get e :state)
+                                                           '(applied rejected duplicate)))
+                                         all))))))
+      (list :inbox file
+            :counts (list :pending (length pending) :applied (length applied)
+                          :rejected (length rejected) :duplicate (length duplicate))
+            :total (length ordered)
+            :entries (seq-take ordered limit)))))
 
 ;;;###autoload
 (defun gnosis-inbox-count ()

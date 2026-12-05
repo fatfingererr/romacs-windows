@@ -276,7 +276,7 @@ Return the reply's decoded payload and whether it is an error."
 (ert-deftest gnosis-test-cards-through-the-mcp-tool ()
   "An agent's tools/call creates cards, retries idempotently, and dry-runs."
   (gnosis-test-with-db
-    (let ((request "{\"name\": \"gnosis_cards_create\", \"arguments\": {%s\"cards\": [
+    (let ((request "{\"name\": \"gnosis_cards\", \"arguments\": {\"action\": \"create\", %s\"cards\": [
                      {\"type\": \"basic\", \"question\": \"2 + 2?\", \"answer\": [\"4\"],
                       \"tags\": [\"math\"]},
                      {\"type\": \"mcq\", \"question\": \"Pick the prime\",
@@ -301,7 +301,7 @@ Return the reply's decoded payload and whether it is an error."
       ;; An invalid card is the tool's ordinary result, not an error.
       (pcase-let ((`(,error ,result)
                    (gnosis-test-cards--call
-                    "{\"name\": \"gnosis_cards_create\", \"arguments\": {\"cards\": [
+                    "{\"name\": \"gnosis_cards\", \"arguments\": {\"action\": \"create\", \"cards\": [
                       {\"type\": \"basic\", \"question\": \"Q\", \"answer\": []}]}}")))
         (should-not error)
         (should (eq :false (plist-get result :written)))
@@ -311,13 +311,54 @@ Return the reply's decoded payload and whether it is an error."
       (should (equal '(romacs-mcp-protocol-error -32602 "Wrong argument type: cards" nil)
                      (condition-case err
                          (gnosis-test-cards--call
-                          "{\"name\": \"gnosis_cards_create\", \"arguments\": {\"cards\": {}}}")
+                          "{\"name\": \"gnosis_cards\", \"arguments\": {\"action\": \"create\", \"cards\": {}}}")
                        (romacs-mcp-protocol-error err))))
       (pcase-let ((`(,error ,result)
                    (gnosis-test-cards--call
-                    "{\"name\": \"gnosis_cards_create\", \"arguments\": {\"cards\": []}}")))
+                    "{\"name\": \"gnosis_cards\", \"arguments\": {\"action\": \"create\", \"cards\": []}}")))
         (should error)
         (should (string-match-p "cards must be an array of 1 to 500" result))))))
+
+(ert-deftest gnosis-test-cards-propose-and-inbox-through-mcp ()
+  "The `gnosis_cards' propose and inbox actions stage and inspect drafts without opening DB."
+  (let* ((dir (make-temp-file "gnosis-mcp-inbox-" t))
+         (gnosis-dir (file-name-as-directory dir))
+         (gnosis-db nil)
+         (pdf (expand-file-name "Slides.pdf" gnosis-dir)))
+    (unwind-protect
+        (progn
+          (write-region "%PDF-1.4\n" nil pdf nil 'silent)
+          (pcase-let ((`(,error ,result)
+                       (gnosis-test-cards--call
+                        (json-serialize
+                         (romacs-mcp--object
+                          "name" "gnosis_cards"
+                          "arguments" (romacs-mcp--object
+                                       "action" "propose"
+                                       "drafts" (vector
+                                                 (romacs-mcp--object
+                                                  "type" "basic"
+                                                  "question" "Capital of Greece?"
+                                                  "answer" ["Athens"]
+                                                  "tags" ["geo"]
+                                                  "kind" "lecture"
+                                                  "source" pdf
+                                                  "page" 4
+                                                  "agent" "claude/test"
+                                                  "reason" "slide 4"))))))))
+            (should-not error)
+            (should-not gnosis-db)
+            (should (equal "added" (plist-get (aref (plist-get result :results) 0) :status))))
+          (pcase-let ((`(,error ,result)
+                       (gnosis-test-cards--call
+                        "{\"name\": \"gnosis_cards\", \"arguments\": {\"action\": \"inbox\", \"state\": \"pending\"}}")))
+            (should-not error)
+            (should-not gnosis-db)
+            (should (= 1 (plist-get (plist-get result :counts) :pending)))
+            (should (= 1 (plist-get result :total)))
+            (should (equal "Capital of Greece?"
+                           (plist-get (aref (plist-get result :items) 0) :question)))))
+      (delete-directory dir t))))
 
 (ert-deftest gnosis-test-cards-fast-validator-skips-org-and-matches-editor ()
   "Clean cards skip Org round-trip while suspect cards match the Org editor exactly."
