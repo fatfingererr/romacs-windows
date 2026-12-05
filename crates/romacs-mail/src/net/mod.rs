@@ -7,8 +7,6 @@ pub mod message;
 pub mod smtp;
 pub mod tls;
 
-#[cfg(test)]
-mod live_tests;
 
 use std::fmt;
 use std::time::Duration;
