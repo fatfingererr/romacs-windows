@@ -27,7 +27,7 @@
 (declare-function romacs-mail-reply "romacs-mail-send" (message &optional all))
 (declare-function romacs-mail-forward "romacs-mail-send" (message))
 (declare-function romacs-mail-search "romacs-mail-search" (query))
-(declare-function romacs-mail-tree "romacs-mail-tree" (thread-id))
+(declare-function romacs-mail-tree "romacs-mail-tree" (thread-id &optional query))
 (declare-function romacs-mail-tree-pane-step "romacs-mail-tree" (tree n))
 (declare-function romacs-mail-tree-message-read "romacs-mail-tree" (tree id))
 (declare-function romacs-mail-tree-selected-target "romacs-mail-tree" (tree))
@@ -493,6 +493,30 @@ view however far the message scrolls."
         (concat " " subj-str)
       (concat " " subj-str "   " hints))))
 
+(defvar-local romacs-mail-show-terms nil
+  "Words this buffer's messages were found by (a search's, a filter's),
+marked where they show; a trailing `*' marks a prefix.")
+
+(defconst romacs-mail-show--most-marks 500
+  "Most places one word is marked: a one-letter filter is not worth more.")
+
+(defun romacs-mail-show-mark-terms (terms)
+  "Mark TERMS, words, where this buffer shows them, as `romacs-mail-show-terms'."
+  (setq romacs-mail-show-terms terms)
+  (remove-overlays (point-min) (point-max) 'romacs-mail-term t)
+  (let ((case-fold-search t))
+    (dolist (term terms)
+      (let ((word (string-trim-right term "\\*"))
+            (left romacs-mail-show--most-marks))
+        (unless (string-empty-p word)
+          (save-excursion
+            (goto-char (point-min))
+            (while (and (> left 0) (search-forward word nil t))
+              (setq left (1- left))
+              (let ((ov (make-overlay (match-beginning 0) (match-end 0))))
+                (overlay-put ov 'romacs-mail-term t)
+                (overlay-put ov 'face 'romacs-mail-match)))))))))
+
 (defun romacs-mail-show--render (&optional keep-id)
   "Render all messages in `romacs-mail-show--messages', keeping point on KEEP-ID.
 Non-reentrant: a refresh arriving while EPG decodes is deferred until
@@ -538,7 +562,9 @@ render ends."
                (target-id
                 (when-let* ((pos (text-property-any (point-min) (point-max)
                                                     'romacs-mail-message-id target-id)))
-                  (goto-char pos))))))
+                  (goto-char pos))))
+              (when romacs-mail-show-terms
+                (romacs-mail-show-mark-terms romacs-mail-show-terms))))
         (romacs-mail-show--flush-pending buf)))))
 
 ;;; Loading and live refresh
@@ -908,13 +934,14 @@ way does not yet show."
               revert-buffer-function (lambda (&rest _) (romacs-mail-show-refresh))))
 
 ;;;###autoload
-(defun romacs-mail-show (thread-id)
-  "Display mail thread THREAD-ID as `romacs-mail-thread-view' says."
+(defun romacs-mail-show (thread-id &optional query)
+  "Display mail thread THREAD-ID as `romacs-mail-thread-view' says.
+QUERY, the search it was found by, marks the messages it matches in a tree."
   (interactive "nThread ID: ")
   (if (eq romacs-mail-thread-view 'flat)
       (romacs-mail-show-flat thread-id)
     (require 'romacs-mail-tree)
-    (romacs-mail-tree thread-id)))
+    (romacs-mail-tree thread-id query)))
 
 (defun romacs-mail-show-flat (thread-id &optional keep-unread)
   "Display every message of thread THREAD-ID in `romacs-mail-show-mode'.
