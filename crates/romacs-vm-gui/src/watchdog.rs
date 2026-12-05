@@ -348,6 +348,7 @@ pub fn input_taken() {
 /// The evaluator's loop ran an idle round (timers and process output,
 /// `timers::idle`).
 pub fn idle_round() {
+    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return; }
     IDLE_ROUNDS.fetch_add(1, Ordering::Relaxed);
 }
 

@@ -193,21 +193,21 @@ impl Stream {
         Ok(Self { file: fd.into(), kept: Vec::new(), open: true })
     }
 
-    /// Read what the stream holds now, keeping its first [`OUTPUT_KEPT`]
-    /// bytes, never waiting for more.
+    /// One turn's read of what the stream holds now, a pipe's worth at
+    /// most, never waiting for more: a writer that never stops cannot keep
+    /// the other stream, the child's end or the deadline from their turn.
+    /// Its first [`OUTPUT_KEPT`] bytes are kept.
     fn take(&mut self) {
-        let mut buffer = [0; 16 << 10];
-        while self.open {
-            match std::io::Read::read(&mut self.file, &mut buffer) {
-                Ok(0) => self.open = false,
-                Ok(read) => {
-                    let room = OUTPUT_KEPT.saturating_sub(self.kept.len());
-                    self.kept.extend_from_slice(&buffer[..read.min(room)]);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
-                Err(_) => self.open = false,
+        if !self.open { return; }
+        let mut buffer = vec![0; 64 << 10];
+        match std::io::Read::read(&mut self.file, &mut buffer) {
+            Ok(0) => self.open = false,
+            Ok(read) => {
+                let room = OUTPUT_KEPT.saturating_sub(self.kept.len());
+                self.kept.extend_from_slice(&buffer[..read.min(room)]);
             }
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => {}
+            Err(_) => self.open = false,
         }
     }
 }
@@ -226,8 +226,9 @@ fn ready(streams: &[Stream], exited: Option<&std::os::fd::OwnedFd>, deadline: In
 }
 
 /// Run COMMAND for at most LIMIT, its output read meanwhile on this thread:
-/// its status and its output, or why not.  Once it ends, what its streams
-/// hold then is its output: a descendant holding them open is not waited
+/// its status and its output, or why not.  Once it ends, one more turn of
+/// what its streams hold is its output: all it wrote, a pipe holding no
+/// more, and a descendant holding them open or writing on is not waited
 /// for.  Past LIMIT it is killed and reaped.
 fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, String), String> {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
@@ -664,6 +665,43 @@ mod tests {
         let begun = Instant::now();
         assert_eq!(run(held, Duration::from_secs(10)), Ok((0, "done\n".into())), "what it wrote, kept");
         assert!(begun.elapsed() < Duration::from_millis(200), "took {:?}", begun.elapsed());
+    }
+
+    /// One turn reads a pipe's worth at most, however much more is there:
+    /// the other stream, the child's end and the deadline come round.
+    #[test]
+    fn a_turn_reads_a_pipes_worth_at_most() {
+        use std::io::Write;
+        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let mut written = 0;
+        while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
+        assert!(written > 64 << 10, "only {written} bytes fit");
+        let mut stream = Stream::new(reader).unwrap();
+        stream.take();
+        assert_eq!(stream.kept.len(), 64 << 10, "one turn");
+        stream.take();
+        assert_eq!(stream.kept.len(), (128 << 10).min(written));
+        assert!(stream.open);
+    }
+
+    /// A client writing without end meets its deadline all the same; a
+    /// descendant writing without end after the client ended is not read
+    /// to its end.
+    #[test]
+    fn endless_output_keeps_no_deadline_or_end_waiting() {
+        let mut endless = std::process::Command::new("sh");
+        endless.args(["-c", "exec yes"]);
+        let begun = Instant::now();
+        assert_eq!(run(endless, Duration::from_millis(150)), Err("no answer within 0s".into()));
+        assert!(begun.elapsed() < Duration::from_millis(500), "took {:?}", begun.elapsed());
+        let mut writing = std::process::Command::new("sh");
+        writing.args(["-c", "yes >&2 & echo done"]);
+        let begun = Instant::now();
+        let (code, out) = run(writing, Duration::from_secs(10)).unwrap();
+        assert!(begun.elapsed() < Duration::from_millis(200), "took {:?}", begun.elapsed());
+        assert_eq!(code, 0);
+        assert!(out.starts_with("done\n"), "{:?}", &out[..out.len().min(20)]);
     }
 
     /// A reply is kept whole and private, over a link without following it.
