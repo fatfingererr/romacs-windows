@@ -681,11 +681,10 @@ and `fake-toasts'."
                      '("inbox" "unread" "flagged" "replied" "zeta" "alpha" "beta") hidden 16))))
     (should-not (string-match-p "inbox\\|unread\\|flagged\\|replied" tags-str))
     (should (string-match-p " alpha " tags-str))
-    (should (string-match-p " beta " tags-str))
-    ;; No room left for zeta, cut or counted.
-    (should-not (string-match-p "zet\\|\\+" tags-str)))
-  ;; What fits shows; nothing at all below a chip's width.
-  (should (equal (substring-no-properties (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6)) " beta "))
+    ;; No room for zeta: beta gives way so the rest is counted, never lost.
+    (should (string-match-p " alpha +\\+2 \\'" tags-str)))
+  ;; Too narrow for a chip: a count, else nothing.
+  (should (equal (substring-no-properties (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6)) " +2 "))
   (should (equal (romacs-mail-format-tags-bounded '("alpha" "beta") nil 3) ""))
   ;; Round 2 #3: narrow thread header drops whole key+label pairs (no bare "r").
   (let ((hdr (substring-no-properties
@@ -693,7 +692,8 @@ and `fake-toasts'."
                "[PATCH] Emacs hermes chat: open the command menu with /" 78))))
     (should (string-match-p "RET toggle" hdr))
     (should-not (string-match-p "· r\\'" hdr))
-    (should-not (string-match-p "reply" hdr)))
+    ;; U4: a long subject gives up its end, with `…', so hints still show.
+    (should (string-match-p "…   RET toggle · r reply" hdr)))
   ;; L2 + Round 3 #1: state cell starts with space, authors truncated with …, subject anchored via :align-to.
   (let* ((row (romacs-mail-search--format-row
                '(7 1764900300 "🎉 Huge celebration subject line that is quite long"
@@ -959,28 +959,45 @@ and `fake-toasts'."
                    (romacs-mail-author-face "Ann <ann@example.org>")))
     (should (memq (romacs-mail-author-face "Ann <ann@example.org>") (append romacs-mail-author-faces nil)))))
 
-(ert-deftest romacs-mail-tag-chips-pass-over-only-what-does-not-fit ()
+(ert-deftest romacs-mail-tag-chips-keep-their-order ()
+  "Whole chips while they fit, the next cut with `…', the rest counted:
+the same order at every width."
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") nil 20))))
-    (should (string-match-p "a-very-long-lis…" chips))
+    (should (string-match-p "\\` a-very.*… +\\+1 \\'" chips))
     (should (<= (string-width chips) 20)))
-  ;; Room left: the tag passed over shows cut, not as `+1'.
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-long-tag-name" "alpha") nil 16))))
-    (should (string-match-p " alpha " chips))
-    (should (string-match-p "a-lo.*…" chips))
-    (should-not (string-match-p "\\+" chips))
+    (should (string-match-p "\\` a-lo.*… +\\+1 \\'" chips))
+    (should-not (string-match-p "alpha" chips))
     (should (<= (string-width chips) 16)))
-  ;; Two passed over and room for one: it shows cut, the other counts.
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("b-long-tag-name" "c-long-tag-name" "alpha") nil 22))))
-    (should (string-match-p "…" chips))
-    (should (string-match-p "\\+1" chips))
+    (should (string-match-p "\\` alpha +b-.*… +\\+1 \\'" chips))
     (should (<= (string-width chips) 22)))
+  ;; Wide enough: all of them, in order.
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") '("inbox") 40))))
-    (should (string-match-p "a-very-long-lis…" chips))
-    (should (string-match-p "short" chips))))
+    (should (string-match-p "a-very-long-lis….* short " chips))))
+
+(ert-deftest romacs-mail-pane-strip-leaves-the-sender-to-the-header-line ()
+  "A pane showing one message names the sender once, in its header line;
+its strip keeps the address and the tree's compact date."
+  (let ((msg (make-hash-table :test #'equal)))
+    (puthash "id" 7 msg)
+    (puthash "from" "Grace Ito <grace@example.org>" msg)
+    (puthash "date" (- (float-time) (* 3 86400)) msg)
+    (with-temp-buffer
+      (setq-local romacs-mail-show--message-id 7)
+      (let ((strip (substring-no-properties
+                    (romacs-mail-show--build-header-line msg t nil nil 80))))
+        (should (string-match-p "grace@example.org" strip))
+        (should-not (string-match-p "Grace Ito" strip))
+        (should (string-match-p "\\b3d\\b" strip))))
+    (with-temp-buffer
+      (let ((strip (substring-no-properties
+                    (romacs-mail-show--build-header-line msg t nil nil 80))))
+        (should (string-match-p "Grace Ito" strip))))))
 
 (ert-deftest romacs-mail-author-palette-keeps-a-view-apart ()
   (let* ((msg (lambda (from date)
@@ -1186,8 +1203,6 @@ and `fake-toasts'."
           (should (derived-mode-p 'romacs-mail-show-mode))
           (should-not (get-buffer-window pane)))))))
 
-(provide 'romacs-mail-tests)
-;;; romacs-mail-tests.el ends here
 
 (ert-deftest romacs-mail-tree-acts-on-what-shows-and-what-is-selected ()
   "`*' tags only a filter's matches, a filter is worked out again when tags
@@ -1228,7 +1243,7 @@ change, and a pane acts on the tree's selection before its body comes."
                                           (when (eql (gethash "id" r) 3) (puthash "tags" ["inbox"] r))
                                           r))
                                       rows)))
-          (romacs-mail-tree-refresh)
+          (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
           (should (romacs-mail-tests--wait (lambda () (= (length romacs-mail-tree--visible) 0))))
           (romacs-mail-tree--set-filter nil)
           (with-selected-window (get-buffer-window tree)
@@ -1259,3 +1274,6 @@ page after page, not only those drawn."
       ;; No filter: the query as it is.
       (setq-local romacs-list-rows--view nil)
       (should (equal (romacs-mail-search--shown-query) "tag:inbox")))))
+
+(provide 'romacs-mail-tests)
+;;; romacs-mail-tests.el ends here

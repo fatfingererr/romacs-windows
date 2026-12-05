@@ -286,9 +286,13 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
 (defun romacs-mail-show--build-header-line (msg expanded sig-status sig-info max-w)
   "Build a single-line header strip for MSG fitting inside MAX-W columns.
 Drops tag chips first, then truncates sender with `…' so narrow windows
-never wrap."
-  (let* ((from (or (gethash "from" msg) ""))
-         (date (romacs-mail-relative-date (gethash "date" msg)))
+never wrap.  A pane showing one message names its sender in the header
+line already, so the strip keeps the address, and the tree's dates."
+  (let* ((one romacs-mail-show--message-id)
+         (from (or (gethash "from" msg) ""))
+         (date (if one
+                   (romacs-mail-compact-date (gethash "date" msg))
+                 (romacs-mail-relative-date (gethash "date" msg))))
          (tags (romacs-mail-show--msg-tags msg))
          (atts (gethash "attachments" msg))
          (att-count (if (vectorp atts) (length atts) 0))
@@ -297,7 +301,8 @@ never wrap."
                                " ")
                              (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count)
                              " "))
-         (prefix (concat disclosure (romacs-mail-sender-chip from) " "))
+         (prefix (if one disclosure (concat disclosure (romacs-mail-sender-chip from) " ")))
+         (from (if (and one (string-match "<\\([^>]+\\)>" from)) (match-string 1 from) from))
          (meta (concat "  "
                        (propertize date 'face 'romacs-mail-date)
                        (romacs-mail-show--crypto-badges msg sig-status sig-info)
@@ -473,10 +478,16 @@ view however far the message scrolls."
                                (propertize name 'face (romacs-mail-author-face from))
                                (propertize " · " 'face 'romacs-mail-muted)))
                    ""))
+         ;; Subject uses :height 1.1; its columns count that much more.
+         (avail (- max-w 1 (string-width sender)))
+         (whole (ceiling (* 1.1 (string-width subject))))
+         ;; A subject too long for the hints too gives up its end, with
+         ;; `…', for three fifths of the room at most.
+         (subject (if (<= (+ whole 3 24) avail)
+                      subject
+                    (romacs-mail-truncate-width subject (max 8 (floor (* 0.6 avail) 1.1)))))
          (subj-str (concat sender (propertize subject 'face 'romacs-mail-header-subject)))
-         ;; Subject uses :height 1.1; scale its column footprint accordingly.
-         (subj-cols (+ 1 (string-width sender) (ceiling (* 1.1 (string-width subject)))))
-         (room (- max-w subj-cols 3))
+         (room (- avail (ceiling (* 1.1 (string-width subject))) 3))
          (hints (if (> room 6)
                     (romacs-mail-fit-key-hints romacs-mail-show--header-hints room 'romacs-mail-muted)
                   "")))

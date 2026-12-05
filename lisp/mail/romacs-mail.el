@@ -446,31 +446,40 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
 
 (defun romacs-mail-format-tags-bounded (tags hidden max-cols)
   "Format visible TAGS (excluding HIDDEN), sorted, within MAX-COLS columns.
-A tag too wide for what is left is passed over, not the ones after it.
-The first passed over then takes the room left, cut with `…'; a `+N'
-chip counts any more, when it fits."
-  (let ((kept nil) (used 0) (passed nil))
-    (dolist (tag (romacs-mail-visible-tags tags hidden))
-      (let* ((chip (romacs-mail-format-tag tag))
-             (need (+ (if kept 1 0) (string-width chip))))
-        (if (<= (+ used need) max-cols)
-            (setq kept (cons chip kept) used (+ used need))
-          (push tag passed))))
-    (setq passed (nreverse passed))
-    (let* ((more (lambda (n) (propertize (format " +%d " n) 'face 'romacs-mail-tag)))
-           (reserve (if (cdr passed) (1+ (string-width (funcall more (length passed)))) 0))
-           (room (- max-cols used (if kept 1 0) reserve)))
-      (when (and passed (>= room romacs-mail--chip-least))
-        (setq kept (cons (romacs-mail-format-tag (car passed) (min room romacs-mail-tag-chip-cols)) kept)
-              used (+ used (if (cdr kept) 1 0) (string-width (car kept)))
-              passed (cdr passed)))
-      (let ((line (mapconcat #'identity (nreverse kept) " ")))
-        (if (null passed)
-            line
-          (let ((tail (funcall more (length passed))))
-            (cond ((string-empty-p line) (if (<= (string-width tail) max-cols) tail ""))
-                  ((<= (+ used 1 (string-width tail)) max-cols) (concat line " " tail))
-                  (t line))))))))
+Chips keep their order at every width: whole ones while they fit, then
+the next takes the room left, cut with `…', and a `+N' chip counts any
+more.  A whole chip gives way when what follows it could not show."
+  (let* ((tags (romacs-mail-visible-tags tags hidden))
+         (chips (mapcar #'romacs-mail-format-tag tags))
+         (whole 0) (used 0) (line nil))
+    (while (and (< whole (length chips))
+                (<= (+ used (if (> whole 0) 1 0) (string-width (nth whole chips))) max-cols))
+      (setq used (+ used (if (> whole 0) 1 0) (string-width (nth whole chips)))
+            whole (1+ whole)))
+    (while (not (setq line (romacs-mail--chips-ending chips tags whole max-cols)))
+      (setq whole (1- whole)))
+    line))
+
+(defun romacs-mail--chips-ending (chips tags whole max-cols)
+  "The first WHOLE of CHIPS, then the next of TAGS cut to the room left and
+a `+N' for the rest, in MAX-COLS; nil when what follows the whole chips
+cannot show, unless there are none."
+  (let* ((more (lambda (n) (propertize (format " +%d " n) 'face 'romacs-mail-tag)))
+         (line (mapconcat #'identity (take whole chips) " "))
+         (rest (nthcdr whole tags))
+         (sep (if (> whole 0) 1 0))
+         (reserve (if (cdr rest) (1+ (string-width (funcall more (length (cdr rest))))) 0))
+         (room (- max-cols (string-width line) sep reserve)))
+    (when (and rest (>= room romacs-mail--chip-least))
+      (setq line (concat line (make-string sep ?\s)
+                         (romacs-mail-format-tag (car rest) (min room romacs-mail-tag-chip-cols)))
+            sep 1 rest (cdr rest)))
+    (if (null rest)
+        line
+      (let ((tail (funcall more (length rest))))
+        (cond ((<= (+ (string-width line) (if (string-empty-p line) 0 1) (string-width tail)) max-cols)
+               (concat line (if (string-empty-p line) "" " ") tail))
+              ((= whole 0) (if (string-empty-p line) "" line)))))))
 
 (defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
   "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.

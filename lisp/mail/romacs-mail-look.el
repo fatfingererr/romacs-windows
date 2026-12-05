@@ -74,16 +74,18 @@ month and day this year (`Nov 24'), else the year."
 on the selected row too."
   :group 'romacs-mail)
 
-(defface romacs-mail-selected '((t :inherit hl-line :extend t))
-  "The row being read, while its list has the focus."
+(defface romacs-mail-selected '((t :inherit romacs-list-row))
+  "The row being read, while its list has the focus: as any list's."
   :group 'romacs-mail)
 
-(defface romacs-mail-selected-away '((t :inherit hl-line :extend t))
-  "The row being read, while the focus is elsewhere (its message)."
+(defface romacs-mail-selected-away '((t :inherit romacs-list-row))
+  "The row being read, while the focus is elsewhere (its message): half
+as strong as `romacs-mail-selected'."
   :group 'romacs-mail)
 
-(defface romacs-mail-selected-mark '((t :inherit link :underline nil))
-  "The `selected' glyph at the row or message being read."
+(defface romacs-mail-selected-mark '((t :inherit minibuffer-prompt :weight normal))
+  "The `selected' glyph at the row or message being read: the theme's
+accent, as its prompt has it."
   :group 'romacs-mail)
 
 (defconst romacs-mail--author-hues '(70 110 150 185 220 255 290 325)
@@ -191,18 +193,27 @@ near-black.  Nil when the theme has no colours."
           (setq lightness (+ lightness step)))
         colour))))
 
+(defun romacs-mail--selection-background ()
+  "The background of a selected list row, or nil when it has none."
+  (romacs-color-hex (face-background 'romacs-list-row nil t)))
+
 (defun romacs-mail--blend (amount &optional contrast)
   "The default foreground AMOUNT of the way to the background, readable at
-CONTRAST (4.5:1 by default), or nil when either is no colour."
+CONTRAST (4.5:1 by default) on the background and on a selected row's,
+or nil when either is no colour."
   (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
-        (bg (romacs-color-hex (face-background 'default nil t))))
-    (and fg bg (romacs-color-legible (romacs-color-mix fg bg amount) bg (or contrast 4.5)))))
+        (bg (romacs-color-hex (face-background 'default nil t)))
+        (selected (romacs-mail--selection-background))
+        (contrast (or contrast 4.5)))
+    (when (and fg bg)
+      (let ((colour (romacs-color-legible (romacs-color-mix fg bg amount) bg contrast)))
+        (if selected (romacs-color-legible colour selected contrast) colour)))))
 
-(defun romacs-mail--tint (amount)
-  "The default background AMOUNT of the way to the theme's accent, or nil."
+(defun romacs-mail--half-selection ()
+  "Half of the way from the background to a selected row's, or nil."
   (let ((bg (romacs-color-hex (face-background 'default nil t)))
-        (accent (romacs-color-hex (face-foreground 'romacs-mail-selected-mark nil t))))
-    (and bg accent (romacs-color-mix bg accent amount))))
+        (selected (romacs-mail--selection-background)))
+    (and bg selected (romacs-color-mix bg selected 0.5))))
 
 (defun romacs-mail--set-spec (face attrs fallback)
   "Make ATTRS FACE's default spec, else FALLBACK's when ATTRS has a nil value.
@@ -237,12 +248,13 @@ A face not defined yet is left to its `defface'."
     (romacs-mail--set-spec 'romacs-mail-quoted (list :foreground (romacs-mail--blend 0.2 5.5))
                            '(:inherit romacs-mail-snippet))
     (romacs-mail--set-spec 'romacs-mail-snippet (list :foreground (romacs-mail--blend 0.3)) '(:inherit shadow))
-    (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 2.0)) '(:inherit shadow))
+    ;; Counts and read senders: secondary, never faint.
+    (romacs-mail--set-spec 'romacs-mail-muted (list :foreground (romacs-mail--blend 0.3)) '(:inherit font-lock-doc-face))
+    (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 3.0)) '(:inherit shadow))
     (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5 3.0)) '(:inherit shadow))
-    (romacs-mail--set-spec 'romacs-mail-selected (list :background (romacs-mail--tint 0.3) :extend t)
-                           '(:inherit hl-line :extend t))
-    (romacs-mail--set-spec 'romacs-mail-selected-away (list :background (romacs-mail--tint 0.14) :extend t)
-                           '(:inherit hl-line :extend t))))
+    (romacs-mail--set-spec 'romacs-mail-selected-away
+                           (list :background (romacs-mail--half-selection) :extend t)
+                           '(:inherit romacs-list-row))))
 
 (add-hook 'enable-theme-functions #'romacs-mail--derive-faces)
 (add-hook 'disable-theme-functions #'romacs-mail--derive-faces)

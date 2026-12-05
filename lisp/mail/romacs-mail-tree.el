@@ -478,7 +478,11 @@ refresh in place gives the rows new objects."
     (when (and romacs-mail-tree--source
                (not (eq (romacs-mail-tree--narrow-p (romacs-list-columns (current-buffer)))
                         (eq romacs-list-rows-columns romacs-mail-tree--narrow-columns))))
-      (romacs-mail-tree--redisplay (romacs-mail-tree--id-at-point))
+      ;; The pane's message stays the selected row: the buffer's point
+      ;; need not be this window's.
+      (romacs-mail-tree--redisplay
+       (or romacs-mail-tree--wanted
+           (save-excursion (goto-char (window-point window)) (romacs-mail-tree--id-at-point))))
       (set-window-point window (point)))))
 
 (defun romacs-mail-tree--refresh-in-place (&optional ids)

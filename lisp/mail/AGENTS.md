@@ -12,7 +12,9 @@ lists directly from its read-only SQLite index.
 - `lisp/mail/romacs-mail-look.el` owns what views draw with: the
   `romacs-mail-glyphs` defcustom, compact dates, and faces derived from the
   theme (author, chip and flag hues in Oklch, snippet, rail, context,
-  selection) as defface specs.  An author's face is the one their address
+  muted) as defface specs, legible on the default and the selected-row
+  background.  The selected row is the list's `romacs-list-row` with the
+  accent (`minibuffer-prompt`) bar, as in the search list.  An author's face is the one their address
   hashes to, unless the view's `romacs-mail-author-palette` (set by a tree
   and its pane, or a flat thread) moved them to a free one; the tree's
   formatter binds it, since it may run outside the tree's buffer.
