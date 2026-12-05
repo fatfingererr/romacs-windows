@@ -96,15 +96,15 @@
   (should-not (vc-review-rows nil "beta" nil (make-hash-table)))
   (should-not (vc-review-rows '(:error "boom") "beta" nil (make-hash-table))))
 
-(ert-deftest vc-review-age-is-compact ()
-  (should (equal (vc-review-age 100 130) "now"))
-  (should (equal (vc-review-age 0 (* 5 60)) "5m"))
-  (should (equal (vc-review-age 0 (* 3 3600)) "3h"))
-  (should (equal (vc-review-age 0 (* 2 86400)) "2d"))
-  (should (equal (vc-review-age 0 (* 21 86400)) "3w"))
-  (should (equal (vc-review-age 0 (* 90 86400)) "3mo"))
-  (should (equal (vc-review-age 0 (* 800 86400)) "2y"))
-  (should (equal (vc-review-age nil 10) "")))
+(ert-deftest vc-change-age-is-compact ()
+  (should (equal (vc-change-age 100 130) "now"))
+  (should (equal (vc-change-age 0 (* 5 60)) "5m"))
+  (should (equal (vc-change-age 0 (* 3 3600)) "3h"))
+  (should (equal (vc-change-age 0 (* 2 86400)) "2d"))
+  (should (equal (vc-change-age 0 (* 21 86400)) "3w"))
+  (should (equal (vc-change-age 0 (* 90 86400)) "3mo"))
+  (should (equal (vc-change-age 0 (* 800 86400)) "2y"))
+  (should (equal (vc-change-age nil 10) "")))
 
 (ert-deftest vc-review-lines-show-counts-and-work-with-icons-off ()
   (let ((romacs-icons-surfaces nil)
@@ -220,14 +220,18 @@ HOME and global config, signing off."
               (while (and (not vc-review--work) (< (float-time) end)) (accept-process-output nil 0.05))
               (should (equal vc-review--trunk "main"))
               (should (romacs-list-goto (list 'worktree (directory-file-name (file-truename tree)))))
-              (vc-review-log)
-              (let ((log (get-buffer "*vc-change-log*")))
-                (while (and (process-live-p (get-buffer-process log)) (< (float-time) end))
-                  (accept-process-output nil 0.05))
-                (with-current-buffer log
-                  (should (string-match-p "feature work" (buffer-string)))
-                  (should-not (string-match-p "trunk work" (buffer-string))))
-                (kill-buffer log)))
+              (let ((log (save-window-excursion (vc-review-log))))
+                (unwind-protect
+                    (save-window-excursion
+                      (set-window-buffer (selected-window) log)
+                      (with-current-buffer log
+                        (should (equal vc-log-graph--scope '(:revisions ("feat") :exclude ("main"))))
+                        (while (and (or (not (vc-log-graph--feed-done vc-log-graph--feed)) romacs-list-rows--ticket)
+                                    (< (float-time) end))
+                          (accept-process-output nil 0.05))
+                        (should (string-match-p "feature work" (buffer-string)))
+                        (should-not (string-match-p "trunk work" (buffer-string)))))
+                  (kill-buffer log))))
           (kill-buffer buffer))))))
 
 ;;; The buffer, over a backend of the tests' own

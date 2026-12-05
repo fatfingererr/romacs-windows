@@ -38,7 +38,6 @@ saying how many it holds.  A filtered list may go past it by a slice."
   :type 'natnum
   :group 'romacs-list)
 
-(defconst romacs-list-rows--slice 500 "The rows one slice of growth asks for.")
 (defconst romacs-list-rows--budget 0.002 "The seconds a turn of growth takes.")
 (defconst romacs-list-rows--rest 1 "The seconds growth rests after its source changed or failed.")
 (defconst romacs-list-rows--often 0.1 "The seconds from a draw because rows changed to the next.")
@@ -49,6 +48,10 @@ saying how many it holds.  A filtered list may go past it by a slice."
 in a row of the column's cell: a string, an integer or nil.  WIDTH is its
 columns, or `fill' for what the others leave, or nil, the last, for as many as
 it takes.  PROPS are :align, `right' or `left', and :face.")
+
+(defvar-local romacs-list-rows-slice 500
+  "The rows one slice of growth asks for.  A list whose rows take Lisp to
+make or print asks for fewer, so that no slice outlasts a key.")
 
 (defvar-local romacs-list-rows--source nil "The source whose rows the list shows.")
 (defvar-local romacs-list-rows--view nil "What it shows of them, as `romacs-rows-ask' takes it.")
@@ -279,7 +282,7 @@ With END, whether that one does."
 `changed' when the source has changed since the stretch was read: nothing
 is added, and CHANGED called, by default to draw the list again."
   (let* ((ends romacs-list-rows--ends) (before (eq end 'less)) (stale nil)
-         (n (min (or n romacs-list-rows--slice) (- romacs-list-rows-limit (plist-get ends :rows))))
+         (n (min (or n romacs-list-rows-slice) (- romacs-list-rows-limit (plist-get ends :rows))))
          (now (romacs-list-rows--ask (if before `(before . ,(plist-get ends :first)) `(after . ,(plist-get ends :last))) n
                                      (lambda (page)
                                        (cond ((not (eq buffer-undo-list t))) ; Asked for again, once it may be.
