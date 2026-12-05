@@ -24,6 +24,7 @@
 (require 'log-edit)
 (require 'keymap-popup)
 (require 'vc-change)
+(require 'vc-ops)
 
 (defgroup vc-status nil
   "A repository's status: what to stage and commit."
@@ -97,8 +98,26 @@ progress, or why there is no status."
    (when-let* ((operation (plist-get data :operation)))
      (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
              (propertize (format "%s in progress" (capitalize (symbol-name operation))) 'face 'vc-status-banner)
+             (if-let* ((hints (vc-status--operation-hints operation))) (concat "  " hints) "")
              "\n"))
    "\n"))
+
+(defconst vc-status--operation-popups
+  '((merge vc-status-mode-map--enter-vc-ops-merge-map vc-ops-merge-map)
+    (rebase vc-status-mode-map--enter-vc-ops-rebase-map vc-ops-rebase-map)
+    (am vc-status-mode-map--enter-vc-ops-rebase-map vc-ops-rebase-map)
+    (cherry-pick vc-status-mode-map--enter-vc-ops-cherry-pick-map vc-ops-cherry-pick-map)
+    (revert vc-status-mode-map--enter-vc-ops-revert-map vc-ops-revert-map))
+  "Operations in progress, each with the command opening its popup here
+and the popup: (OPERATION ENTER MAP).")
+
+(defun vc-status--operation-hints (operation)
+  "The keys going on with OPERATION, in progress, or giving it up, or nil."
+  (pcase (assq operation vc-status--operation-popups)
+    (`(,_ ,enter ,map)
+     (vc-ops-popup-hints enter (symbol-value map) (if (eq operation 'merge) '(vc-ops-continue vc-ops-abort)
+                                     '(vc-ops-continue vc-ops-skip vc-ops-abort))
+                         'shadow))))
 
 (defun vc-status--heading (kind count)
   "The heading of section KIND, of COUNT items."
@@ -246,6 +265,18 @@ when they show, else when they next show."
   (with-current-buffer (window-buffer window)
     (when (and (derived-mode-p 'vc-status-mode) vc-status--stale) (vc-status-refresh))))
 
+(defun vc-status--repository-changed (key)
+  "An operation ended in the repository KEY names: refresh its status
+buffers now when they show, else when they next show."
+  (dolist (buffer vc-status--buffers)
+    (when (and (buffer-live-p buffer)
+               (equal (vc-ops-repository (buffer-local-value 'default-directory buffer)) key))
+      (if (get-buffer-window buffer 'visible)
+          (with-current-buffer buffer (vc-status-refresh))
+        (with-current-buffer buffer (setq vc-status--stale t))))))
+
+(add-hook 'vc-ops-changed-functions #'vc-status--repository-changed)
+
 (defun vc-status--forget ()
   "Drop this buffer from the live status buffers."
   (setq vc-status--buffers (delq (current-buffer) vc-status--buffers))
@@ -276,6 +307,29 @@ and refreshing."
      verb (lambda ()
             (apply #'vc-call-backend (vc-change-backend change) fn (vc-change-root change)
                    (append args (list (lambda (error) (vc-change-applied view change verb error)))))))))
+
+;;;; What the operations act on
+
+(defun vc-status--commit-at-point ()
+  "The commit point is on, or nil; a stash is none."
+  (when-let* ((section (romacs-sections-at))
+              (commit (plist-get (romacs-section-data section) :commit)))
+    (unless (plist-get commit :name) (plist-get commit :id))))
+
+(defun vc-status--stash-at-point ()
+  "The stash point is on, a plist of its :name :id and :subject, or nil."
+  (when-let* ((section (romacs-sections-at))
+              (commit (plist-get (romacs-section-data section) :commit)))
+    (and (plist-get commit :name) commit)))
+
+(defun vc-status--shows-p (id)
+  "Whether a row of this status shows commit ID."
+  (cl-labels ((in (sections)
+                (seq-some (lambda (section)
+                            (or (equal id (plist-get (plist-get (romacs-section-data section) :commit) :id))
+                                (in (romacs-section-children section))))
+                          sections)))
+    (in (romacs-sections-roots))))
 
 ;;;; Staging
 
@@ -598,6 +652,19 @@ a revision, gives the message to start from."
   "U" ("Unstage all" vc-status-unstage-all)
   :group "Commit"
   "c" ("Commit…" :keymap vc-status-commit-map)
+  "z" ("Stash…" :keymap vc-ops-stash-map)
+  :group "History"
+  "b" ("Branch…" :keymap vc-ops-branch-map)
+  "m" ("Merge…" :keymap vc-ops-merge-map)
+  "r" ("Rebase…" :keymap vc-ops-rebase-map)
+  "A" ("Cherry-pick…" :keymap vc-ops-cherry-pick-map)
+  "V" ("Revert…" :keymap vc-ops-revert-map)
+  "X" ("Reset…" :keymap vc-ops-reset-map)
+  "t" ("Tag…" :keymap vc-ops-tag-map)
+  :group "Remotes"
+  "f" ("Fetch…" :keymap vc-ops-fetch-map)
+  "F" ("Pull…" :keymap vc-ops-pull-map)
+  "P" ("Push…" :keymap vc-ops-push-map)
   :group "View"
   "RET" ("Visit" vc-status-visit)
   "g" ("Refresh" vc-status-refresh)
@@ -608,7 +675,10 @@ a revision, gives the message to start from."
 stashes and commits not pushed or pulled.
 \\{vc-status-mode-map}"
   (setq-local revert-buffer-function (lambda (&rest _) (vc-status-refresh)))
-  (setq header-line-format '(:eval (vc-status--hints)))
+  (setq header-line-format '(:eval (vc-status--hints))
+        vc-ops-revision-function #'vc-status--commit-at-point
+        vc-ops-stash-function #'vc-status--stash-at-point
+        vc-ops-shows-function #'vc-status--shows-p)
   (push (current-buffer) vc-status--buffers)
   (add-hook 'after-save-hook #'vc-status--saved)
   (add-hook 'window-buffer-change-functions #'vc-status--shown nil t)
