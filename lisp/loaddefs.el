@@ -30132,6 +30132,21 @@ branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
 (register-definition-prefixes "vc-review" '("vc-review-"))
 
 
+;;; Generated autoloads from vc/vc-status.el
+
+(autoload 'vc-status "vc-status"
+"Show the status of DIRECTORY's repository, by default `default-directory''s.
+One buffer per repository root; showing it again reads the status again.
+
+(fn &optional DIRECTORY)" t)
+(autoload 'vc-status-or-dir "vc-status"
+"Show DIRECTORY's repository's status where its backend reads one
+(`vc-status'), else its files in `vc-dir'.
+
+(fn DIRECTORY)" t)
+(register-definition-prefixes "vc-status" '("vc-status-"))
+
+
 ;;; Generated autoloads from vcursor.el
 
 (register-definition-prefixes "vcursor" '("vcursor-"))

@@ -1031,7 +1031,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "c r" #'vc-change-show-revision
   "c R" #'vc-change-show-range
   "c w" #'vc-change-show-worktree
-  "d"   #'vc-dir
+  "d"   #'vc-status-or-dir
   "g"   #'vc-annotate
   "G"   #'vc-ignore
   "h"   #'vc-region-history
