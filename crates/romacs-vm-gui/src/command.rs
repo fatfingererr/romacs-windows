@@ -286,6 +286,10 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_frame_geometry(800, 280, 20, 10).unwrap();
         crate::startup::initialize(&mut vm).unwrap();
+        // Point visibility asks the layout: a batch session's, in cells.
+        let (line, column) = vm.canonical_cell();
+        let engine = std::rc::Rc::new(std::cell::RefCell::new(romacs_layout::LayoutEngine::cells(line, column)));
+        vm.set_layout_host(Some(Box::new(crate::measure::Host { engine })));
         vm.eval_source(r#"(romacs-gui-delete-other-windows) (erase-buffer)
             (let ((i 1)) (while (<= i 60) (insert (format "line %d λ\n" i)) (setq i (1+ i))))
             (goto-char (point-min))"#).unwrap();
