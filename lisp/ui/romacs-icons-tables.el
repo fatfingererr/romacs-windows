@@ -852,6 +852,7 @@ suffixes."
     (gnosis-dashboard-tags-mode "nf-md-brain" romacs-icons-magenta)
     (gnosis-dashboard-history-mode "nf-md-brain" romacs-icons-magenta)
     (gnosis-dashboard-nodes-mode "nf-md-brain" romacs-icons-magenta)
+    (gnosis-dashboard-weak-mode "nf-md-brain" romacs-icons-magenta)
     (gnosis-inbox-mode "nf-md-brain" romacs-icons-magenta)
     (gnosis-exam-mode "nf-md-brain" romacs-icons-magenta)
     (gnosis-feed-end-mode "nf-md-brain" romacs-icons-magenta)
