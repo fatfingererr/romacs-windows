@@ -45,15 +45,7 @@ impl AccountConfig {
     /// Effective sync mode for this account's sent folder, or `None` when no IMAP rule applies.
     #[must_use]
     pub fn sent_sync_mode(&self) -> Option<SyncMode> {
-        let imap = self.imap.as_ref()?;
-        let sent = self.sent_folder();
-        if let Some((_, mode)) = imap.folders.iter().find(|(pat, _)| pat == sent) {
-            return Some(mode.unwrap_or(imap.sync));
-        }
-        if let Some((_, mode)) = imap.folders.iter().find(|(pat, _)| pat == "*") {
-            return Some(mode.unwrap_or(imap.sync));
-        }
-        imap.folders.is_empty().then_some(imap.sync)
+        self.imap.as_ref()?.folder_mode(self.sent_folder())
     }
 
     /// Return true when `send` writes a local sent copy (no IMAP, or sent folder syncs `pull-push`).
@@ -91,6 +83,34 @@ pub struct ImapConfig {
     pub folders: Vec<(String, Option<SyncMode>)>,
     #[serde(default)]
     pub idle: Option<String>,
+}
+
+impl ImapConfig {
+    /// The mode server folder `name` syncs in, or `None` when no pattern
+    /// selects it.  Patterns are exact names (`INBOX` in any case), `prefix*`
+    /// or `*`; the most specific match wins (exact, then the longest prefix,
+    /// then `*`), so `[["*", null], ["Sent", "pull-push"]]` pushes Sent.  No
+    /// patterns means every folder in the account's mode.
+    #[must_use]
+    pub fn folder_mode(&self, name: &str) -> Option<SyncMode> {
+        if self.folders.is_empty() {
+            return Some(self.sync);
+        }
+        let inbox = |n: &str| n.eq_ignore_ascii_case("INBOX");
+        self.folders
+            .iter()
+            .filter_map(|(pattern, mode)| {
+                let rank = match pattern.strip_suffix('*') {
+                    Some(prefix) if name.starts_with(prefix) => prefix.len(),
+                    Some(_) => return None,
+                    None if pattern == name || (inbox(pattern) && inbox(name)) => usize::MAX,
+                    None => return None,
+                };
+                Some((rank, mode.unwrap_or(self.sync)))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, mode)| mode)
+    }
 }
 
 /// Transport TLS negotiation mode.
@@ -195,6 +215,48 @@ mod tests {
             ]
         );
         assert_eq!(imap.idle.as_deref(), Some("INBOX"));
+    }
+
+    fn imap(sync: SyncMode, folders: &[(&str, Option<SyncMode>)]) -> ImapConfig {
+        ImapConfig {
+            host: "imap.example.org".into(),
+            port: 993,
+            tls: TlsMode::Tls,
+            user: "me".into(),
+            pass: None,
+            sync,
+            folders: folders.iter().map(|(p, m)| ((*p).to_string(), *m)).collect(),
+            idle: Some("INBOX".into()),
+        }
+    }
+
+    #[test]
+    fn folder_patterns_pick_the_most_specific_mode() {
+        let own = imap(SyncMode::Pull, &[("INBOX", None), ("Sent", Some(SyncMode::PullPush))]);
+        assert_eq!(own.folder_mode("inbox"), Some(SyncMode::Pull));
+        assert_eq!(own.folder_mode("Sent"), Some(SyncMode::PullPush));
+        assert_eq!(own.folder_mode("Trash"), None);
+        let star_first = imap(SyncMode::TwoWay, &[("*", None), ("Sent", Some(SyncMode::PullPush))]);
+        assert_eq!(star_first.folder_mode("Sent"), Some(SyncMode::PullPush));
+        assert_eq!(star_first.folder_mode("[Gmail]/All Mail"), Some(SyncMode::TwoWay));
+        let prefixes = imap(
+            SyncMode::Pull,
+            &[("*", None), ("[Gmail]/*", Some(SyncMode::TwoWay)), ("[Gmail]/Spam", Some(SyncMode::Pull))],
+        );
+        assert_eq!(prefixes.folder_mode("[Gmail]/Drafts"), Some(SyncMode::TwoWay));
+        assert_eq!(prefixes.folder_mode("[Gmail]/Spam"), Some(SyncMode::Pull));
+        assert_eq!(imap(SyncMode::TwoWay, &[]).folder_mode("x"), Some(SyncMode::TwoWay));
+        let acct = AccountConfig {
+            name: "W".into(),
+            address: "me@example.org".into(),
+            display: None,
+            maildir: "W".into(),
+            smtp: None,
+            imap: Some(star_first),
+            sent: None,
+        };
+        assert_eq!(acct.sent_sync_mode(), Some(SyncMode::PullPush));
+        assert!(acct.saves_local_sent());
     }
 
     #[test]

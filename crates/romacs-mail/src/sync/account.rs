@@ -2,8 +2,8 @@
 //! passes on wake-ups and polls, and the IDLE thread that wakes it.
 
 use super::folder::{FolderError, FolderJob, FolderReport, Run, sync_folder};
-use super::layout::{folder_mode, local_name, selectable};
-use super::{SyncHost, Wake};
+use super::layout::{local_name, selectable};
+use super::{Statuses, StopSignal, SyncHost, Wake};
 use crate::db::schema::open_reader;
 use crate::model::AccountStatus;
 use crate::net::imap::ImapClient;
@@ -14,7 +14,6 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Folders other than the IDLE one are polled this often.
@@ -66,7 +65,7 @@ pub fn list_jobs<S: std::io::Read + std::io::Write>(
         .iter()
         .filter(|info| selectable(info))
         .filter_map(|info| {
-            let mode = folder_mode(&ctx.imap, &info.name)?;
+            let mode = ctx.imap.folder_mode(&info.name)?;
             let name = local_name(info)?;
             let local_rel = if ctx.maildir.is_empty() {
                 name
@@ -148,46 +147,73 @@ pub fn run_account(
     ctx: AccountCtx,
     rx: Receiver<Wake>,
     tx: Sender<Wake>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     host: Arc<dyn SyncHost>,
+    statuses: Statuses,
+) {
+    let mut idle = None;
+    account_loop(&ctx, &rx, &tx, &stop, host.as_ref(), &statuses, &mut idle);
+    stop.set();
+    if let Some(idle) = idle {
+        let _ = idle.join();
+    }
+}
+
+fn account_loop(
+    ctx: &AccountCtx,
+    rx: &Receiver<Wake>,
+    tx: &Sender<Wake>,
+    stop: &Arc<StopSignal>,
+    host: &dyn SyncHost,
+    statuses: &Statuses,
+    idle: &mut Option<std::thread::JoinHandle<()>>,
 ) {
     let mut client: Option<ImapClient> = None;
     let mut reader: Option<Connection> = None;
     let mut failures = 0u32;
-    let mut idle_started = false;
     let mut wake = Wake::All;
     let mut last = None;
+    // A stopped thread's last word would overwrite what replaced it.
+    let set_status = |s: AccountStatus| {
+        if let Ok(mut map) = statuses.lock()
+            && !stop.is_set()
+        {
+            map.insert(s.name.clone(), s);
+        }
+        host.status_changed();
+    };
     loop {
-        if stop.load(Ordering::SeqCst) {
+        if stop.is_set() {
             return;
         }
-        host.set_status(status(&ctx.name, "syncing", None, last));
-        match pass(&mut client, &mut reader, &ctx, &wake, host.as_ref()) {
+        set_status(status(&ctx.name, "syncing", None, last));
+        match pass(&mut client, &mut reader, ctx, &wake, host, stop) {
             Ok(errors) => {
                 failures = 0;
                 last = Some(now_unix());
                 let state = if errors.is_empty() { "idle" } else { "failed" };
                 let error = (!errors.is_empty()).then(|| errors.join("; "));
-                host.set_status(status(&ctx.name, state, error, last));
+                set_status(status(&ctx.name, state, error, last));
             }
             Err(e) => {
                 client = None;
                 failures += 1;
-                host.set_status(status(&ctx.name, "failed", Some(e), last));
+                set_status(status(&ctx.name, "failed", Some(e), last));
             }
         }
-        if !idle_started
+        if idle.is_none()
             && let Some(folder) = ctx.idle_folder()
             && client.as_ref().is_some_and(|c| c.has_capability("IDLE"))
         {
-            idle_started = true;
             let (imap, folder, tx, stop) = (
                 ctx.imap.clone(),
                 folder.to_owned(),
                 tx.clone(),
-                Arc::clone(&stop),
+                Arc::clone(stop),
             );
-            std::thread::spawn(move || run_idle(&imap, &folder, &tx, &stop));
+            *idle = Some(std::thread::spawn(move || {
+                run_idle(&imap, &folder, &tx, &stop);
+            }));
         }
         let wait = if failures > 0 {
             backoff(failures)
@@ -213,23 +239,26 @@ fn pass(
     ctx: &AccountCtx,
     wake: &Wake,
     host: &dyn SyncHost,
+    stop: &StopSignal,
 ) -> Result<Vec<String>, String> {
     if client.as_mut().is_some_and(|c| c.noop().is_err()) {
         *client = None;
     }
-    if client.is_none() {
-        *client = Some(
+    let c = match client {
+        Some(c) => c,
+        None => client.insert(
             ImapClient::connect(&ctx.imap, NetTimeouts::default()).map_err(|e| e.to_string())?,
-        );
-    }
-    if reader.is_none() {
-        *reader = Some(open_reader(&ctx.index_path).map_err(|e| e.to_string())?);
-    }
-    let (Some(c), Some(r)) = (client.as_mut(), reader.as_ref()) else {
-        return Err("no connection".into());
+        ),
+    };
+    let r = match reader {
+        Some(r) => &*r,
+        None => reader.insert(open_reader(&ctx.index_path).map_err(|e| e.to_string())?),
     };
     let mut errors = Vec::new();
     for job in list_jobs(c, ctx).map_err(|e| e.to_string())? {
+        if stop.is_set() {
+            break;
+        }
         if let Wake::Folder(only) = wake
             && *only != job.server
         {
@@ -245,24 +274,26 @@ fn pass(
 }
 
 /// Hold IDLE on `folder` (read-only) on its own connection and wake the
-/// account thread on any mailbox event.  Ends when stopped or the account
-/// thread is gone.
-fn run_idle(imap: &ImapConfig, folder: &str, tx: &Sender<Wake>, stop: &AtomicBool) {
+/// account thread on any mailbox event.  Ends when stopped (which cuts its
+/// socket) or the account thread is gone.  Failures count until an IDLE
+/// round completes, so a server that refuses IDLE is retried ever later.
+fn run_idle(imap: &ImapConfig, folder: &str, tx: &Sender<Wake>, stop: &StopSignal) {
     let mut failures = 0u32;
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.is_set() {
         if let Ok(mut client) = ImapClient::connect(imap, NetTimeouts::default())
+            && stop.hold_idle(client.socket().ok())
             && client.examine(folder).is_ok()
         {
-            failures = 0;
             loop {
-                if stop.load(Ordering::SeqCst) {
+                if stop.is_set() {
                     return;
                 }
                 match client.idle(IDLE_SLICE) {
-                    Ok(IdleEvent::Timeout) => {}
+                    Ok(IdleEvent::Timeout) => failures = 0,
                     Ok(IdleEvent::Event(crate::net::imap_parse::UntaggedEvent::Bye(_)))
                     | Err(_) => break,
                     Ok(IdleEvent::Event(_)) => {
+                        failures = 0;
                         if tx.send(Wake::Folder(folder.to_owned())).is_err() {
                             return;
                         }
@@ -270,14 +301,15 @@ fn run_idle(imap: &ImapConfig, folder: &str, tx: &Sender<Wake>, stop: &AtomicBoo
                 }
             }
         }
+        stop.hold_idle(None);
         failures += 1;
         sleep_unless_stopped(backoff(failures), stop);
     }
 }
 
-fn sleep_unless_stopped(d: Duration, stop: &AtomicBool) {
+fn sleep_unless_stopped(d: Duration, stop: &StopSignal) {
     let end = Instant::now() + d;
-    while Instant::now() < end && !stop.load(Ordering::SeqCst) {
+    while Instant::now() < end && !stop.is_set() {
         std::thread::sleep(
             Duration::from_secs(1).min(end.saturating_duration_since(Instant::now())),
         );

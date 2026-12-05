@@ -3,7 +3,7 @@
 
 use super::flags::Flags;
 use super::plan::{FolderState, Pair};
-use crate::db::index::index_files;
+use crate::db::index::{index_files, indexed_message_of};
 use crate::db::tag::apply_tags_to;
 use crate::maildir::{apply_flag_rename, plan_flag_rename};
 use crate::model::{MailConfig, MailError};
@@ -112,13 +112,28 @@ pub fn apply_commit(
 ) -> Result<CommitOutcome, MailError> {
     let mut out = CommitOutcome::default();
     if !commit.new_files.is_empty() {
-        let files: Vec<(String, PathBuf)> = commit
-            .new_files
-            .iter()
-            .map(|p| (commit.local_folder.clone(), p.clone()))
-            .collect();
+        let mut files: Vec<(String, PathBuf)> = Vec::with_capacity(commit.new_files.len());
+        let mut known = Vec::new();
+        for path in &commit.new_files {
+            let path = match indexed_message_of(conn, path)? {
+                Some(msg) => {
+                    known.push(msg);
+                    match_message_flags(conn, path, msg.0)?
+                }
+                None => path.clone(),
+            };
+            files.push((commit.local_folder.clone(), path));
+        }
         out.changed_threads = index_files(conn, config, &files, sync_tags)?.changed_threads;
-        out.new_threads = threads_of(conn, &commit.new_files)?;
+        if is_inbox_folder(&commit.local_folder) && !known.is_empty() {
+            let inbox = ["inbox".to_owned()];
+            out.changed_threads
+                .extend(apply_tags_to(conn, known, &inbox, &[], false)?.changed_threads);
+            out.changed_threads.sort_unstable();
+            out.changed_threads.dedup();
+        }
+        let paths: Vec<PathBuf> = files.into_iter().map(|(_, p)| p).collect();
+        out.new_threads = threads_of(conn, &paths)?;
     }
     // A file renamed since the pass listed it (the user retagged it) keeps
     // its old agreed flags, so the next pass merges both changes.
@@ -188,12 +203,36 @@ fn sync_tags(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'
         tags.push("spam");
     } else if leaf == "drafts" || leaf == "draft" {
         tags.push("draft");
-    } else if !from_own || leaf == "inbox" {
+    } else if !from_own || is_inbox_folder(folder) {
         tags.push("inbox");
     }
     tags.sort_unstable();
     tags.dedup();
     tags
+}
+
+fn is_inbox_folder(folder: &str) -> bool {
+    folder
+        .rsplit('/')
+        .next()
+        .is_some_and(|leaf| leaf.eq_ignore_ascii_case("inbox"))
+}
+
+/// A new file of a message the index already has takes the message's flags
+/// (its tags win over the copy's), so later two-way passes agree.  Returns
+/// the file's path after the rename.
+fn match_message_flags(conn: &Connection, path: &Path, message: i64) -> Result<PathBuf, MailError> {
+    let mut stmt = conn.prepare_cached("SELECT tag FROM tags WHERE message_id = ?1")?;
+    let tags = stmt
+        .query_map([message], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    match plan_flag_rename(path, &tags) {
+        Some(to) => {
+            apply_flag_rename(path, &to)?;
+            Ok(to)
+        }
+        None => Ok(path.to_path_buf()),
+    }
 }
 
 fn threads_of(conn: &Connection, paths: &[PathBuf]) -> Result<Vec<i64>, MailError> {
@@ -443,5 +482,58 @@ mod tests {
         std::fs::write(&path, "x").expect("write");
         pull_flags(&mut conn, &path, Flags::from_letters("FP")).expect("pull");
         assert!(cur.join("b1:2,FP").is_file());
+    }
+
+    #[test]
+    fn a_new_copy_of_a_known_message_keeps_its_tags() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let mut conn = open_writer(&dir.path().join("i.sqlite")).expect("open");
+        let msg = "Message-ID: <k1@example.org>\nFrom: a@example.org\nSubject: s\n\nbody\n";
+        let put = |folder: &str, name: &str| {
+            let new = dir.path().join(folder).join("new");
+            std::fs::create_dir_all(&new).expect("new");
+            let path = new.join(name);
+            std::fs::write(&path, msg).expect("write");
+            path
+        };
+        let commit = |folder: &str, path: PathBuf| SyncCommit {
+            account: "A".into(),
+            folder: folder.into(),
+            local_folder: format!("Acct/{folder}"),
+            uidvalidity: 1,
+            highest: 1,
+            new_files: vec![path],
+            ..SyncCommit::default()
+        };
+        let tags = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT group_concat(tag, ' ') FROM (SELECT tag FROM tags ORDER BY tag)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("tags")
+        };
+        // Indexed from All Mail first, then read, flagged and archived.
+        let all = put("All", "a1:2,");
+        apply_commit(&mut conn, &MailConfig::default(), &commit("All", all)).expect("commit");
+        conn.execute_batch(
+            "DELETE FROM tags WHERE tag IN ('unread', 'inbox');
+             INSERT INTO tags (message_id, tag) SELECT id, 'flagged' FROM messages;",
+        )
+        .expect("retag");
+
+        // Another unread copy in All Mail: tags stay, the file takes them.
+        let again = put("All", "a2:2,");
+        apply_commit(&mut conn, &MailConfig::default(), &commit("All", again)).expect("commit");
+        assert_eq!(tags(&conn), "flagged");
+        assert!(dir.path().join("All/cur/a2:2,FS").is_file());
+
+        // The same message arriving in the Inbox: back in the inbox, still read.
+        let inbox = put("Inbox", "i1:2,");
+        let out = apply_commit(&mut conn, &MailConfig::default(), &commit("Inbox", inbox))
+            .expect("commit");
+        assert_eq!(tags(&conn), "flagged inbox");
+        assert_eq!(out.changed_threads.len(), 1);
+        assert!(dir.path().join("Inbox/cur/i1:2,FS").is_file());
     }
 }

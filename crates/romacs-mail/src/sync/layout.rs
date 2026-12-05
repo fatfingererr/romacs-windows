@@ -6,24 +6,6 @@
 //! (Gmail's `[Gmail]/Sent Mail` → `<maildir>/[Gmail]/Sent Mail`).
 
 use crate::net::imap_parse::MailboxInfo;
-use crate::net::{ImapConfig, SyncMode};
-
-/// The mode `name` syncs in, or `None` when no pattern selects it.  Patterns
-/// are exact names, `*` (all), or `prefix*`; the first match wins.  No
-/// patterns means all.
-#[must_use]
-pub fn folder_mode(imap: &ImapConfig, name: &str) -> Option<SyncMode> {
-    if imap.folders.is_empty() {
-        return Some(imap.sync);
-    }
-    imap.folders.iter().find_map(|(pattern, mode)| {
-        let hit = match pattern.strip_suffix('*') {
-            Some(prefix) => name.starts_with(prefix),
-            None => pattern == name || (is_inbox(pattern) && is_inbox(name)),
-        };
-        hit.then(|| mode.unwrap_or(imap.sync))
-    })
-}
 
 fn is_inbox(name: &str) -> bool {
     name.eq_ignore_ascii_case("INBOX")
@@ -67,22 +49,6 @@ mod tests {
         }
     }
 
-    fn imap(sync: SyncMode, folders: Vec<(&str, Option<SyncMode>)>) -> ImapConfig {
-        ImapConfig {
-            host: "imap.example.org".into(),
-            port: 993,
-            tls: crate::net::TlsMode::Tls,
-            user: "me".into(),
-            pass: None,
-            sync,
-            folders: folders
-                .into_iter()
-                .map(|(p, m)| (p.to_string(), m))
-                .collect(),
-            idle: Some("INBOX".into()),
-        }
-    }
-
     #[test]
     fn layout_matches_mbsync_subfolders_verbatim() {
         assert_eq!(
@@ -104,28 +70,5 @@ mod tests {
             Some("/"),
             &["\\HasChildren", "\\Noselect"]
         )));
-    }
-
-    #[test]
-    fn patterns_pick_modes() {
-        let own = imap(
-            SyncMode::Pull,
-            vec![("INBOX", None), ("Sent", Some(SyncMode::PullPush))],
-        );
-        assert_eq!(folder_mode(&own, "INBOX"), Some(SyncMode::Pull));
-        assert_eq!(folder_mode(&own, "Sent"), Some(SyncMode::PullPush));
-        assert_eq!(folder_mode(&own, "Trash"), None);
-        let gmail = imap(SyncMode::TwoWay, vec![("*", None)]);
-        assert_eq!(
-            folder_mode(&gmail, "[Gmail]/All Mail"),
-            Some(SyncMode::TwoWay)
-        );
-        assert_eq!(
-            folder_mode(&imap(SyncMode::TwoWay, vec![]), "x"),
-            Some(SyncMode::TwoWay)
-        );
-        let pre = imap(SyncMode::Pull, vec![("[Gmail]/*", Some(SyncMode::TwoWay))]);
-        assert_eq!(folder_mode(&pre, "[Gmail]/Spam"), Some(SyncMode::TwoWay));
-        assert_eq!(folder_mode(&pre, "INBOX"), None);
     }
 }
