@@ -22,10 +22,10 @@
 (declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
 (declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
+(declare-function romacs-agent-events-after "romacs-agent-events" (session seq &optional limit))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
-(declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end begin))
+(declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
@@ -61,10 +61,9 @@ an imported session's, SQLite's or its journal's past them."
       (or (file-attribute-size (file-attributes journal)) 0))))
 
 (defun romacs-agent--journal-after (session seq &optional limit)
-  "The place after SESSION's record SEQ, or nil when it has none; for a
-journal, with LIMIT, as `romacs-agent--journal-file-after' says.  SQLite
-finds any seq at once: never `beyond'."
-  (if (romacs-agent-events-p session) (romacs-agent-events-after session seq)
+  "The place after SESSION's record SEQ, or nil when it has none; with
+LIMIT, as `romacs-agent--journal-file-after' says, of whichever holds it."
+  (if (romacs-agent-events-p session) (romacs-agent-events-after session seq limit)
     (romacs-agent--journal-file-after session seq limit)))
 
 (defun romacs-agent--journal-file-after (session seq &optional limit at)
@@ -240,25 +239,24 @@ last turns go further back starts at the earliest turn within it, so no
 first show reads or replays more; a last turn longer than that is all
 read.")
 
-(defun romacs-agent--journal-tail (session turns &optional end begin budget)
+(defun romacs-agent--journal-tail (session turns &optional end)
   "Where to replay SESSION's records from to draw its last TURNS prompts
-between places BEGIN and END: (FROM . PROMPTS), as
-`romacs-agent--journal-file-tail' says (BUDGET its), of whichever holds
-them: a journal's tail is read from its end, within BUDGET."
+before place END: (FROM . PROMPTS), as `romacs-agent--journal-file-tail'
+says, of whichever holds them: a journal's tail is read from its end."
   (if (romacs-agent-events-p session)
-      (romacs-agent-events-tail session turns end begin)
-    (romacs-agent--journal-file-tail session turns end begin budget)))
+      (romacs-agent-events-tail session turns end)
+    (romacs-agent--journal-file-tail session turns end)))
 
 (defun romacs-agent-tail-start (session turns records &optional end)
   "Where a reader of SESSION's last TURNS turns before place END, its end
 by default, begins: the place of the TURNSth latest turn's start
 \(`romacs-agent--journal-tail'), nil for its start; but no more than
-RECORDS of SQLite's records before END (`romacs-agent-events-p'), within
-a turn longer than that.  A chat begins there, and so does the history
-the agents service reads for one."
+RECORDS of an imported session's records before END (`romacs-agent-events-p'),
+within a turn longer than that.  A chat begins there, and so does the
+history the agents service reads for one."
   (let ((from (car (romacs-agent--journal-tail session turns end))))
     (if-let* (((romacs-agent-events-p session))
-              (end (or end (romacs-agent-events-end session)))
+              (end (or end (romacs-agent--journal-end session)))
               ((> (- end (or from 0)) records)))
         (- end records)
       from)))

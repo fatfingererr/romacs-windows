@@ -110,11 +110,17 @@ over (`romacs-agent--read-journal'): with it they are all held at once."
                     (when (hash-table-p record) (funcall function record))))))
           (sqlite-finalize rows))))))
 
-(defun romacs-agent-events-after (session seq)
-  "The place after SESSION's record SEQ, or nil when it has none."
-  (when-let* ((db (romacs-agent-events--db))
-              ((sqlite-select db "select 1 from events where session = ? and seq = ?" (list (romacs-agent-id session) seq))))
-    (1+ seq)))
+(defun romacs-agent-events-after (session seq &optional limit)
+  "The place after SESSION's record SEQ, or nil when it has none: before
+its seam (`romacs-agent-events-seam') in SQLite, past it in its journal,
+`beyond' with LIMIT as `romacs-agent--journal-file-after' says."
+  (pcase-let ((`(,end . ,at) (romacs-agent-events-seam session)))
+    (cond ((< seq end)
+           (when-let* ((db (romacs-agent-events--db))
+                       ((sqlite-select db "select 1 from events where session = ? and seq = ?" (list (romacs-agent-id session) seq))))
+             (1+ seq)))
+          (at (let ((after (romacs-agent--journal-file-after session seq limit)))
+                (if (integerp after) (1+ seq) after))))))
 
 (defun romacs-agent-events-end (session)
   "The place after SESSION's last record (1 when it has none)."
@@ -266,19 +272,32 @@ Uses the `events_kind' index, bounded by SESSION's note count."
                                     " and json_extract(record, '$.note.type') = ?")
                          (list (romacs-agent-id session) end type)))))
 
-(defun romacs-agent-events-tail (session turns &optional end begin)
-  "As `romacs-agent--journal-tail', in places that are seqs: (FROM .
-PROMPTS), FROM the seq of a prompt that started its turn with none under
-way, at least TURNS back between BEGIN and END, or nil to replay all of
-them, which hold PROMPTS prompts."
+(defun romacs-agent-events-tail (session turns &optional end)
+  "As `romacs-agent--journal-tail', in places that are seqs: its last
+TURNS prompts before END looked for in its journal past its seam
+\(`romacs-agent-events-seam') first, then in SQLite before it for those
+still wanted.  None is cut at its journal's first prompt there: what
+came before that prompt is SQLite's."
+  (pcase-let* ((`(,seam . ,at) (romacs-agent-events-seam session))
+               (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+               (size (file-attribute-size (file-attributes journal)))
+               (stop (and at size (or (null end) (> end seam))
+                          (or (and end (car (romacs-agent-events--past journal end))) size)))
+               (`(,cut . ,seen) (if stop (romacs-agent--journal-file-tail session turns stop at) (cons nil 0))))
+    (if cut (cons (cdr (romacs-agent-events--line-at journal size cut)) seen)
+      (pcase-let ((`(,from . ,prompts)
+                   (romacs-agent-events--sqlite-tail session (max 1 (- turns seen)) (if end (min end seam) seam))))
+        (cons from (+ prompts seen))))))
+
+(defun romacs-agent-events--sqlite-tail (session turns end)
+  "As `romacs-agent-events-tail', of SQLite's records before seq END alone."
   (if-let* ((db (romacs-agent-events--db)))
       (romacs-agent-events--reading db
         (let* ((id (romacs-agent-id session)) (probe (romacs-agent--scratch session))
-               (end (or end most-positive-fixnum)) (begin (or begin 0))
                (prompts (mapcar #'car (sqlite-select
-                                       db (concat "select seq from events where session = ? and kind = 'in' and seq >= ? and seq < ?"
+                                       db (concat "select seq from events where session = ? and kind = 'in' and seq < ?"
                                                   " and json_extract(record, '$.in.romacsRequest') is not null order by seq desc limit ?")
-                                       (list id begin end (+ turns 16)))))
+                                       (list id end (+ turns 16)))))
                (seen 0) (found nil))
           (while (and prompts (not found))
             (let ((seq (pop prompts)))
@@ -286,8 +305,8 @@ them, which hold PROMPTS prompts."
               (when (and (>= seen turns)
                          (let ((before (mapcar (lambda (row) (romacs-agent-events--parse (car row)))
                                                (sqlite-select db (concat "select record from events where session = ?"
-                                                                         " and seq >= ? and seq < ? order by seq desc limit ?")
-                                                              (list id begin seq romacs-agent--turn-free-reach)))))
+                                                                         " and seq < ? order by seq desc limit ?")
+                                                              (list id seq romacs-agent--turn-free-reach)))))
                            ;; Fewer than it looks at: it reached their start.
                            (romacs-agent--turn-free-records-p
                             session probe before (< (length before) romacs-agent--turn-free-reach))))
