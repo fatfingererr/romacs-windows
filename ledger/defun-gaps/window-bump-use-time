@@ -1,3 +1,0 @@
-Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
-called: lisp/window.el display-buffer-use-least-recent-window
-called: lisp/window.el window--display-buffer

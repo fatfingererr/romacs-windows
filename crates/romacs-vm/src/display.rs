@@ -49,6 +49,11 @@ pub(super) struct FaceTable {
     /// space, since a band's handle outlives the window text it came with.
     // CELL(Plain)
     merged: std::cell::RefCell<std::collections::HashMap<u64, Vec<u32>>>,
+    /// The faces of the face reference lists text and overlays show, by
+    /// the lists as data (`Vm::known_face`), for a query, which cannot
+    /// make a face.
+    // CELL(Plain)
+    layered: std::cell::RefCell<std::collections::HashMap<String, u32>>,
     /// The definitions and the buffer's `face-remapping-alist' its faces
     /// realize through (xfaces.c lookup_basic_face, get_lface_attributes).
     // CELL(Plain)
@@ -198,9 +203,11 @@ struct ElementFaces {
     buffer: Value,
     face: Value,
     /// The face overlays over the span, each with its sort item and range.
-    overlays: Vec<(SortItem, usize, usize, Value)>,
+    overlays: Vec<FaceOverlay>,
     /// The text whose property runs bound RUN.
     end: usize,
+    /// The misspelled words over the span (`crate::spell_frames`).
+    spell: Option<crate::spell_frames::SpellPaint>,
     run: (usize, usize, FaceHandle, Vec<Value>),
     /// No `char-property-alias-alist' entry or `default-text-properties'
     /// can give text a face.
@@ -224,21 +231,7 @@ impl ElementFaces {
 
     /// The layers covering AT, ordered by priority, and the first byte
     /// at which an overlay can join or leave that set.
-    fn layers_at(&self, at: usize) -> (Vec<Value>, usize) {
-        let mut next = self.end.max(at + 1);
-        let mut covering = Vec::new();
-        for &(item, start, end, face) in &self.overlays {
-            if at < start {
-                next = next.min(start);
-            } else if at < end {
-                next = next.min(end);
-                covering.push((item, face));
-            }
-        }
-        let layers = crate::overlay_order::sort_overlays(covering, |o| o.0).into_iter().rev()
-            .map(|(_, face)| face).filter(|&face| face != Value::NIL).collect();
-        (layers, next)
-    }
+    fn layers_at(&self, at: usize) -> (Vec<Value>, usize) { overlay_layers(&self.overlays, self.end, at) }
 
     /// For WINDOW's BUFFER over the bytes SPAN.
     fn new(vm: &mut Vm, window: Value, buffer: Value, span: std::ops::Range<usize>) -> Result<Self> {
@@ -260,8 +253,83 @@ impl ElementFaces {
         let aliases = vm.list_values(vm.annotation_variable("char-property-alias-alist"))?;
         let plain = vm.annotation_variable("default-text-properties") == Value::NIL
             && !aliases.into_iter().any(|entry| vm.cons_pair(entry).is_ok_and(|(key, _)| key == face));
-        Ok(ElementFaces { buffer, face, overlays, end,
+        let spell = vm.spell_paint(buffer, span);
+        Ok(ElementFaces { buffer, face, overlays, end, spell,
             run: (0, 0, FaceHandle(0), vec![]), plain, cursor: (0, 0), merged: Default::default(), layered: Default::default(), extended: Default::default() })
+    }
+}
+
+/// A face overlay over a span: its sort item, its bytes and its `face'.
+pub(crate) type FaceOverlay = (SortItem, usize, usize, Value);
+
+/// The faces of OVERLAYS covering AT, the highest priority first, and
+/// the first byte after AT, at most END, where one starts or ends.
+pub(crate) fn overlay_layers(overlays: &[FaceOverlay], end: usize, at: usize) -> (Vec<Value>, usize) {
+    let mut next = end.max(at + 1);
+    let mut covering = Vec::new();
+    for &(item, start, end, face) in overlays {
+        if at < start {
+            next = next.min(start);
+        } else if at < end {
+            next = next.min(end);
+            covering.push((item, face));
+        }
+    }
+    if covering.len() < 2 { return (covering.into_iter().map(|(_, face)| face).filter(|&face| face != Value::NIL).collect(), next); }
+    let layers = crate::overlay_order::sort_overlays(covering, |o| o.0).into_iter().rev()
+        .map(|(_, face)| face).filter(|&face| face != Value::NIL).collect();
+    (layers, next)
+}
+
+impl Vm {
+    /// The handle TABLE holds for the face references LAYERS (no nil
+    /// among them), as `layered_face' makes it, or None while it holds
+    /// none: a lookup that realizes nothing, for a query reading faces
+    /// while TABLE's rows are lent to it (`layout_view::ViewFaces`).
+    pub(crate) fn known_face(&self, table: &FaceTable, layers: &[Value]) -> Option<FaceHandle> {
+        if layers.is_empty() { return Some(FaceHandle(0)); }
+        if let [one] = layers && let NodeView::Symbol(name) = Graph(self).view(one.0) {
+            return table.index.borrow().get(name).map(|known| FaceHandle(known.unwrap_or(0)));
+        }
+        match self.layers_key(layers) {
+            Some(key) => table.layered.borrow().get(&key).map(|&handle| FaceHandle(handle)),
+            None => Some(FaceHandle(0)),
+        }
+    }
+    /// Make in TABLE the face `known_face' lacked for LAYERS.
+    pub(crate) fn realize_face(&self, table: &FaceTable, layers: &[Value]) {
+        if let [one] = layers && let NodeView::Symbol(name) = Graph(self).view(one.0) {
+            self.named(table, name);
+        } else if let Some(key) = self.layers_key(layers) {
+            let handle = self.layers_face(table, layers);
+            table.layered.borrow_mut().insert(key, handle.0);
+        }
+    }
+    /// LAYERS' face references as data, the key `known_face' finds their
+    /// face by: None where one is no face reference.
+    fn layers_key(&self, layers: &[Value]) -> Option<String> {
+        use std::fmt::Write;
+        let graph = Graph(self);
+        let mut key = String::new();
+        for layer in layers {
+            let datum = BoundedDatum::from_graph(&graph, layer.0).ok()?;
+            let _ = write!(key, "{:?}\u{1}", *datum);
+        }
+        Some(key)
+    }
+    /// The face of the face references LAYERS (one, or several, the
+    /// first taking precedence), made in TABLE; the default's handle where
+    /// they make no face.
+    fn layers_face(&self, table: &FaceTable, layers: &[Value]) -> FaceHandle {
+        let graph = Graph(self);
+        let datum = match layers {
+            [one] => BoundedDatum::from_graph(&graph, one.0).ok(),
+            _ => layers.iter().map(|v| BoundedDatum::from_graph(&graph, v.0).ok().map(|d| (*d).clone())).collect::<Option<Vec<_>>>()
+                .and_then(|items| BoundedDatum::new(&romacs_face::Datum::List(items)).ok()),
+        };
+        datum.and_then(|datum| romacs_face::remap::parse_face_ref(&datum).ok())
+            .and_then(|face_ref| face_of_attrs(&self.realized_ref(table, &face_ref), "merged face").ok())
+            .map_or(FaceHandle(0), |face| table.add(face))
     }
 }
 
@@ -376,6 +444,10 @@ pub(super) struct DisplayState {
     /// are display state no buffer modification tick counts, and each
     /// buffer's windows read its own revision.
     pub(super) overlays: u64,
+    /// The last overlay revision `Vm::overlays_only_face` read, and its
+    /// answer: a revision names one buffer's overlays as they were.
+    #[snapshot(fresh)]
+    pub(crate) only_face: Option<(u64, bool)>,
     /// Per window id, how its last publication's display text maps to
     /// buffer text, when overlay strings were spliced in.
     #[snapshot(fresh)]
@@ -565,6 +637,23 @@ impl DisplayState {
     pub(super) fn base(&self, id: u64) -> usize {
         self.bases.get(&id).copied().unwrap_or(0)
     }
+    /// The buffer bytes window ID's last publication showed, in order,
+    /// contiguous ones joined: what it hid (a fold) lies between them.
+    #[expect(clippy::single_range_in_vec_init, reason = "text shown whole is one span")]
+    pub(super) fn published_spans(&self, id: u64) -> Vec<std::ops::Range<usize>> {
+        let Some(shown) = self.shown.get(&id) else { return Vec::new() };
+        let Some(segments) = self.segments(id) else { return vec![self.base(id)..self.base(id) + shown.len] };
+        // The walk ends its segments with one past the text published.
+        let mut text: Vec<_> = segments.iter().filter(|s| !s.string && s.display < shown.len).map(|s| s.buffer..s.buffer + s.len).collect();
+        text.sort_by_key(|r| r.start);
+        text.into_iter().fold(Vec::new(), |mut spans: Vec<std::ops::Range<usize>>, r| {
+            match spans.last_mut() {
+                Some(last) if last.end >= r.start => last.end = last.end.max(r.end),
+                _ => spans.push(r),
+            }
+            spans
+        })
+    }
     /// The byte window ID's last published text shows buffer byte BYTE at,
     /// or None where that text does not show it.
     pub(super) fn published_byte(&self, id: u64, byte: usize) -> Option<usize> {
@@ -629,6 +718,7 @@ impl DisplayState {
             walks: std::collections::BTreeMap::new(),
             hooked: None,
             overlays: 0,
+            only_face: None,
             segments: std::collections::BTreeMap::new(),
             bases: std::collections::BTreeMap::new(),
             face_revision: 0,
@@ -2904,15 +2994,7 @@ impl Vm {
             _ => return FaceHandle(0),
         }
         if let Some(&handle) = merged.get(&value.0) { return handle; }
-        let face = BoundedDatum::from_graph(&graph, value.0).ok()
-            .and_then(|datum| romacs_face::remap::parse_face_ref(&datum).ok())
-            .and_then(|face_ref| {
-                face_of_attrs(&self.realized_ref(table, &face_ref), "merged face").ok()
-            });
-        let handle = match face {
-            Some(face) => table.add(face),
-            None => FaceHandle(0),
-        };
+        let handle = self.layers_face(table, &[value]);
         merged.insert(value.0, handle);
         handle
     }
@@ -3941,6 +4023,7 @@ impl Vm {
             index: std::cell::RefCell::new(std::iter::once(("default".to_owned(), Some(0))).collect()),
             over: Default::default(),
             merged: Default::default(),
+            layered: Default::default(),
             view: std::cell::RefCell::new(view),
             id,
             floor: Default::default(),
@@ -4168,22 +4251,14 @@ impl Vm {
         if !(sources.run.0..sources.run.1).contains(&at) {
             // face_at_buffer_position sorts the overlays covering AT.
             let (mut layers, mut next) = sources.layers_at(at);
-            // Only keys consulted for this face can end its run.
-            let text_face = if at < sources.end {
-                use crate::properties::Plist;
-                use crate::store_val::StoreRunAt;
-                let b = self.shown_text(sources.buffer)?;
-                let raw = StoreRunAt::new(b.store(), &self.store_pool, at, next);
-                let face = if sources.plain && raw.property(Key::CATEGORY).is_none() {
-                    raw.property(Key::FACE).unwrap_or(Value::NIL)
-                } else { self.annotation_resolve(&raw, sources.face)? };
-                next = raw.end();
-                // The unibyte buffer owns its property runs in its original byte coordinates.
-                if matches!(self.object_if(sources.buffer), Some(Object::ByteBuffer(_))) {
-                    next = self.next_property_boundary(sources.buffer, ByteOffset(at), ByteOffset(next))?.0.max(at + 1);
-                }
-                face
-            } else { Value::NIL };
+            let (text_face, text_next) = self.text_face_at(sources, at, next)?;
+            next = text_next;
+            // A misspelling shows over its text's face, under the overlays.
+            if let Some(spell) = &sources.spell {
+                let (shown, edge) = spell.at(at, &self.face_symbols(text_face));
+                next = next.min(edge);
+                layers.extend(shown);
+            }
             layers.push(text_face);
             let handle = self.layered_face(table, sources, &layers);
             sources.run = (at, next, handle, layers);
@@ -4200,6 +4275,25 @@ impl Vm {
         let layers: Vec<Value> = (glyph != Value::NIL).then_some(glyph).into_iter().chain(std::iter::once(own)).chain(base.iter().copied()).collect();
         Ok(self.layered_face(table, sources, &layers))
     }
+    /// The text's `face` at byte AT of the shown buffer, with the byte its
+    /// run ends at, no later than NEXT; nil past the text's end. Only keys
+    /// consulted for this face can end its run.
+    fn text_face_at(&self, sources: &ElementFaces, at: usize, next: usize) -> Result<(Value, usize)> {
+        use crate::properties::Plist;
+        use crate::store_val::StoreRunAt;
+        if at >= sources.end { return Ok((Value::NIL, next)); }
+        let b = self.shown_text(sources.buffer)?;
+        let raw = StoreRunAt::new(b.store(), &self.store_pool, at, next);
+        let face = if sources.plain && raw.property(Key::CATEGORY).is_none() {
+            raw.property(Key::FACE).unwrap_or(Value::NIL)
+        } else { self.annotation_resolve(&raw, sources.face)? };
+        let mut next = raw.end();
+        // The unibyte buffer owns its property runs in its original byte coordinates.
+        if matches!(self.object_if(sources.buffer), Some(Object::ByteBuffer(_))) {
+            next = self.next_property_boundary(sources.buffer, ByteOffset(at), ByteOffset(next))?.0.max(at + 1);
+        }
+        Ok((face, next))
+    }
     /// The face of the face references LAYERS, the first taking precedence.
     fn layered_face(&self, table: &FaceTable, sources: &mut ElementFaces, layers: &[Value]) -> FaceHandle {
         let layers: Vec<Value> = layers.iter().copied().filter(|&v| v != Value::NIL).collect();
@@ -4210,17 +4304,7 @@ impl Vm {
         }
         let key: Vec<u64> = layers.iter().map(|v| v.0).collect();
         if let Some(&handle) = sources.layered.get(&key) { return handle; }
-        let graph = Graph(self);
-        let face = layers.iter().map(|v| BoundedDatum::from_graph(&graph, v.0).ok().map(|d| (*d).clone())).collect::<Option<Vec<_>>>()
-            .and_then(|items| BoundedDatum::new(&romacs_face::Datum::List(items)).ok())
-            .and_then(|datum| romacs_face::remap::parse_face_ref(&datum).ok())
-            .and_then(|face_ref| {
-                face_of_attrs(&self.realized_ref(table, &face_ref), "merged face").ok()
-            });
-        let handle = match face {
-            Some(face) => table.add(face),
-            None => FaceHandle(0),
-        };
+        let handle = self.layers_face(table, &layers);
         sources.layered.insert(key, handle);
         handle
     }

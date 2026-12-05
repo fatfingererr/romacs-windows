@@ -309,6 +309,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "nobreak-char-display", gnu: "xdisp.c:38653", kind: Kind::Lisp(Init::True) },
     CVariable { name: "open-paren-in-column-0-is-defun-start", gnu: "syntax.c:3792", kind: Kind::Bool(true) },
     CVariable { name: "other-window-scroll-buffer", gnu: "window.c:9284", kind: Kind::Lisp(Init::Nil) },
+    CVariable { name: "other-window-scroll-default", gnu: "window.c:9288", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "overflow-newline-into-fringe", gnu: "fringe.c:1770", kind: Kind::Lisp(Init::True) },
     CVariable { name: "fringe-bitmaps", gnu: "fringe.c:1779", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "overlay-arrow-position", gnu: "xdisp.c:38705", kind: Kind::Lisp(Init::Nil) },

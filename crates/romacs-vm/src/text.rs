@@ -117,6 +117,11 @@ pub struct TextBody {
     /// of it (`crate::markdown::Index`), which every change edits.
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
+    /// The spell checking of this text (`crate::spell`), off until a
+    /// language is set, which every change edits. A copy keeps the
+    /// languages and checks anew (`SpellText::copied`).
+    // CELL(Plain)
+    pub(crate) spell: std::cell::RefCell<crate::spell::SpellText>,
 }
 
 impl TextBody {
@@ -135,6 +140,7 @@ impl TextBody {
             unshown: Default::default(),
             syntax: Default::default(),
             markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
+            spell: std::cell::RefCell::default(),
         }
     }
     fn empty() -> Self {
@@ -1353,6 +1359,7 @@ impl TextBody {
     fn edit_derived(&mut self, start: usize, end: usize, inserted: usize) {
         self.syntax.get_mut().edit(start, end, inserted);
         self.markdown.get_mut().edit(start, end, inserted);
+        self.spell.get_mut().edit(start, end, inserted);
     }
     fn append_body(&mut self, s: &str, chars: usize, before_markers: bool) -> Result<()> {
         self.sync_syntax_properties();

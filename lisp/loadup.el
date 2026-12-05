@@ -280,6 +280,8 @@
 (load "progmodes/prog-mode")
 (load "emacs-lisp/lisp-mode")
 (load "textmodes/text-mode")
+(load "textmodes/ispell")
+(load "textmodes/flyspell") ; `global-flyspell-mode', on by default
 (load "textmodes/fill")
 (load "newcomment")
 

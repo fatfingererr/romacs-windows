@@ -42,12 +42,17 @@ impl Vm {
             Some(&slot) => self.overlay_get(overlay, Value::reference(slot + 1, 7))?,
             None => Value::NIL,
         };
+        let (priority, secondary) = self.sort_priority(priority);
+        Ok(SortItem { overlay, start, end, priority, secondary, inserted: self.overlay(overlay)?.inserted })
+    }
+    /// An overlay's `priority' PRIORITY as it sorts: (PRIMARY . SECONDARY),
+    /// or a number with no secondary.
+    pub(crate) fn sort_priority(&self, priority: Value) -> (i64, i64) {
         let fixnum = |v: Value| v.integer_value().unwrap_or(0);
-        let (priority, secondary) = match self.cons_pair(priority) {
+        match self.cons_pair(priority) {
             Ok((primary, secondary)) => (fixnum(primary), fixnum(secondary)),
             Err(_) => (fixnum(priority), 0),
-        };
-        Ok(SortItem { overlay, start, end, priority, secondary, inserted: self.overlay(overlay)?.inserted })
+        }
     }
 
     /// buffer.c sort_overlays: OVERLAYS in increasing precedence, without
@@ -440,7 +445,7 @@ impl Vm {
         if o.buffer != Value::NIL { self.overlay_buffer_changed(o.buffer); }
         Ok(())
     }
-    fn overlay_buffer_changed(&mut self, buffer: Value) {
+    pub(crate) fn overlay_buffer_changed(&mut self, buffer: Value) {
         self.display_state.overlays += 1;
         let revision = self.display_state.overlays;
         // A buffer with no store yet (unibyte, never shown) shows nothing.

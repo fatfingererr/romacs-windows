@@ -270,6 +270,16 @@ pub struct Face {
     pub decor: Decor,
 }
 
+impl Face {
+    /// Whether text in this face lays out as in OTHER: the same font asked
+    /// for and the same box. Colours and lines only paint.
+    #[must_use]
+    pub fn lays_out_as(&self, other: &Face) -> bool {
+        self.family == other.family && self.pixel_size.to_bits() == other.pixel_size.to_bits() && self.weight == other.weight
+            && self.italic == other.italic && self.width == other.width && self.decor.boxed == other.decor.boxed
+    }
+}
+
 /// A face's lines, GNU's `:underline', `:overline' and `:strike-through'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct Decor {

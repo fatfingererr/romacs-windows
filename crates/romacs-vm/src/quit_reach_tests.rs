@@ -210,6 +210,12 @@ fn a_digest_quits_between_chunks() {
 }
 
 #[test]
+fn a_line_scan_quits_between_chunks() {
+    let setup = "(progn (setq big (mapconcat #'identity (make-list 200000 \"some line of text\") \"\\n\")) (insert big))";
+    reaches("buffer-line-statistics", setup, "nil", "t");
+}
+
+#[test]
 fn a_native_sort_quits_and_leaves_its_list() {
     // A list quits in the walk that reads it, before the native sort.
     let setup = "(setq l (let (l) (dotimes (i 20000) (push (% (* i 7919) 10007) l)) l) copy (copy-sequence l))";

@@ -1,0 +1,23 @@
+[package]
+name = "romacs-spell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "In-process spell checking over hunspell dictionaries: words, marks and the checking thread"
+
+# No evaluator: text arrives as strings with character offsets, and results
+# leave as character ranges, so the VM keeps every Lisp decision.
+
+[dependencies]
+# What a world image may hold of a text's spelling state.
+romacs-snapshot = { path = "../romacs-snapshot" }
+# Pure-Rust hunspell checker; agrees with libhunspell on en_US and on the
+# polytonic el_GR dictionary except hunspell's final-sigma bug.
+spellbook = "=0.4.2"
+# NFC for words typed with combining marks: no dictionary accepts NFD.
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+unicode-script.workspace = true
+unicode-general-category.workspace = true
+
+[lints]
+workspace = true
