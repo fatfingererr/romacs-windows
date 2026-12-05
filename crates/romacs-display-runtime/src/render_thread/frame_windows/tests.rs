@@ -312,6 +312,7 @@ fn secondary_frame_cursor_target_uses_top_level_frame_identity() {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
 
     let target = GuiFrameWindowManager::cursor_target_for_frame(0x42, &frame).expect("cursor");

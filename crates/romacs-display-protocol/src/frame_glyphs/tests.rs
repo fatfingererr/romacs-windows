@@ -164,6 +164,7 @@ fn clear_all_resets_glyphs_and_metadata() {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
     assert!(!buf.glyphs.is_empty());
     assert!(!buf.window_infos.is_empty());
@@ -1028,6 +1029,7 @@ fn box_cursor((x, y, width, height): (f32, f32, f32, f32)) -> WindowCursor {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: Some((x, width)),
     }
 }
 
@@ -1071,6 +1073,49 @@ fn covers_no_neighbour_sharing_an_edge_or_another_window() {
     let cursor = box_cursor((18.000_002, 19.999_998, 8.0, 16.0));
     let covered: Vec<bool> = buf.glyphs.iter().map(|g| cursor.covers(g)).collect();
     assert_eq!(covered, vec![false, true, false, false]);
+}
+
+/// Which of BUF's characters CURSOR draws inverse.
+fn covered(buf: &FrameGlyphBuffer, cursor: &WindowCursor) -> Vec<char> {
+    buf.glyphs
+        .iter()
+        .filter(|g| cursor.covers(g))
+        .filter_map(|g| match g {
+            FrameGlyph::Char { char, .. } => Some(*char),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn covers_the_partly_scrolled_out_character_its_clamped_box_shows_on() {
+    // A left fringe 8 wide and a row scrolled so its first character
+    // starts at 5: the cursor clamps to the text's edge, 8, but shows on
+    // that character, not the one after it at 15.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    buf.add_char('a', 5.0, 0.0, 10.0, 16.0, 12.0, false);
+    buf.add_char('b', 15.0, 0.0, 10.0, 16.0, 12.0, false);
+    let cursor = WindowCursor { char_cell: Some((5.0, 10.0)), ..box_cursor((8.0, 0.0, 10.0, 16.0)) };
+    assert_eq!(covered(&buf, &cursor), vec!['a']);
+}
+
+#[test]
+fn covers_no_line_number_band_character_or_cell_less_point() {
+    // An oversized current line number's digit, and a header line's
+    // character settled down across the text's top, both at the body
+    // character's place.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::LineNumber, None);
+    buf.add_char('7', 20.0, 20.0, 12.0, 16.0, 12.0, false);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::HeaderLine, None);
+    buf.add_char('H', 20.0, 18.0, 8.0, 16.0, 12.0, false);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    buf.add_char('a', 20.0, 20.0, 8.0, 16.0, 12.0, false);
+    let cursor = box_cursor((20.0, 20.0, 8.0, 16.0));
+    assert_eq!(covered(&buf, &cursor), vec!['a'], "only the body character");
+    let at_eol = WindowCursor { char_cell: None, ..cursor };
+    assert!(covered(&buf, &at_eol).is_empty(), "a line's end shows on no character");
 }
 
 #[test]
@@ -1359,6 +1404,7 @@ fn full_frame_simulation() {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
 
     // Vertical border

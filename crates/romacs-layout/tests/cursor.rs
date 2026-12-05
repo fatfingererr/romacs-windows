@@ -233,3 +233,40 @@ fn a_cursor_under_a_tall_header_line_is_its_settled_glyph_s_cell() {
     let covered: Vec<_> = frame.glyphs.iter().filter(|g| cursor.covers(g)).collect();
     assert!(matches!(covered.as_slice(), [FrameGlyph::Char { char: 'x', .. }]), "{covered:?}");
 }
+
+/// An oversized `line-number-current-line` (2.5 times the text's size):
+/// its label's second digit lands in the cell of the first character
+/// after the gutter, where point is. The box draws that character inverse,
+/// never the digit.
+#[test]
+fn an_oversized_current_line_number_is_not_what_the_box_inverts() {
+    use romacs_display_protocol::{FrameGlyph, GlyphRowRole};
+    use romacs_layout_input::{FaceHandle, LineNumbers};
+    let mut vm = Vm::new();
+    let face = vm.display_default_face().unwrap();
+    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
+    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    vm.eval_source("(set-buffer (get-buffer-create \"numbered\")) (insert \"abc\\n\") (set-window-buffer nil (current-buffer)) (goto-char 1)").unwrap();
+    let mut snap = vm.frame_snapshot(800, 600).unwrap();
+    let window = &mut snap.windows[0].snapshot;
+    let big = romacs_layout_input::Face { pixel_size: window.faces[0].pixel_size * 2.5, ..window.faces[0].clone() };
+    window.faces.push(big);
+    let current = FaceHandle(u32::try_from(window.faces.len() - 1).unwrap());
+    window.line_numbers = Some(LineNumbers { columns: 2, face: FaceHandle(0), current, labels: vec![(0, "11".into(), true)] });
+    let id = window.id;
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, id, Color::WHITE).unwrap();
+    let cursor = frame.active_cursor().unwrap();
+    let (x, width) = cursor.char_cell.expect("point is on a");
+    let in_cell = |glyph: &&FrameGlyph| matches!(glyph, FrameGlyph::Char { x: at, y, height, .. }
+        if *at >= x - 0.5 && *at < x + width - 0.5 && cursor.y + 0.5 >= *y && cursor.y + 0.5 < *y + *height);
+    let there: Vec<(char, GlyphRowRole)> = frame.glyphs.iter().filter(in_cell).filter_map(|g| match g {
+        FrameGlyph::Char { char, row_role, .. } => Some((*char, *row_role)),
+        _ => None,
+    }).collect();
+    assert_eq!(there, vec![('a', GlyphRowRole::Text), ('1', GlyphRowRole::LineNumber)], "the digit lands in a's cell");
+    let covered: Vec<char> = frame.glyphs.iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
+        FrameGlyph::Char { char, .. } => Some(*char),
+        _ => None,
+    }).collect();
+    assert_eq!(covered, vec!['a']);
+}

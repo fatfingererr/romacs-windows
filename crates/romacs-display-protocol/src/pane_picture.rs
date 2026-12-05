@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 /// The format word: bytes 0..2 of every encoding, little-endian, before the
 /// Postcard body. A change to the picture's shape takes a new one.
-pub const PANE_PICTURE_FORMAT: u16 = 1;
+pub const PANE_PICTURE_FORMAT: u16 = 2;
 
 /// The largest width or height a picture's box may have, logical px.
 pub const PANE_BOX_LIMIT: u32 = 16_384;

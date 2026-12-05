@@ -92,6 +92,7 @@ fn cursor(window: DisplayWindowId) -> WindowCursor {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: Some((0.0, 8.0)),
     }
 }
 
@@ -272,6 +273,16 @@ fn an_unknown_format_word_is_refused() {
     bytes[..2].copy_from_slice(&other.to_le_bytes());
     let result = PanePicture::decode(&bytes, SLOT);
     assert!(matches!(result, Err(PictureError::UnknownFormat(word)) if word == other), "{result:?}");
+}
+
+#[test]
+fn a_version_1_picture_with_a_cursor_is_refused() {
+    // Version 1's cursor carried a slot and an ascent, and no character cell.
+    let mut bytes = picture().encode().unwrap();
+    assert_eq!(PANE_PICTURE_FORMAT, 2);
+    bytes[..2].copy_from_slice(&1_u16.to_le_bytes());
+    let result = PanePicture::decode(&bytes, SLOT);
+    assert!(matches!(result, Err(PictureError::UnknownFormat(1))), "{result:?}");
 }
 
 #[test]

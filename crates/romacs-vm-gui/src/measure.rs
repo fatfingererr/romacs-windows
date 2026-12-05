@@ -1249,7 +1249,8 @@ mod tests {
         // (buffer.c:1163); Romacs's keeps the last case's.
         h.eval(&format!("(progn (erase-buffer) (delete-all-overlays) (kill-all-local-variables) (setq buffer-invisibility-spec t truncate-partial-width-windows nil) {insert} (goto-char 1) (set-window-start nil 1))"));
         let paint = h.paint();
-        let mut text: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text).copied().collect();
+        // A row as it shows, its line number's gutter first.
+        let mut text: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).copied().collect();
         text.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
         let row_of = |y: f32| paint.rows.iter().position(|r| r.y == y).unwrap();
         let mut painted = vec![String::new(); paint.rows.len()];
@@ -1316,7 +1317,7 @@ mod tests {
         // A line after hidden ones shows its own, longer number.
         h.eval(r#"(progn (erase-buffer) (setq buffer-invisibility-spec t display-line-numbers t) (insert "a\n" (propertize (make-string 120 ?\n) 'invisible t) "b") (goto-char 1) (set-window-start nil 1))"#);
         let paint = h.paint();
-        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text).collect();
+        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).collect();
         glyphs.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
         let second: String = glyphs.iter().filter(|g| g.2 > 0.0).map(|g| g.0).collect();
         assert_eq!(second, "122 b");
@@ -1325,7 +1326,7 @@ mod tests {
         // A continued row's gutter is blanks in the line numbers' face.
         h.eval(r#"(progn (erase-buffer) (setq truncate-partial-width-windows nil display-line-numbers t) (insert (make-string 40 ?x)) (goto-char 1) (set-window-start nil 1))"#);
         let paint = h.paint();
-        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text).collect();
+        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).collect();
         glyphs.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
         let second: String = glyphs.iter().filter(|g| g.2 > 0.0).map(|g| g.0).collect();
         assert!(second.starts_with("    x"), "{second:?}");

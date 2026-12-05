@@ -190,6 +190,7 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
         active: true,
+        char_cell: Some((2.0 + col as f32 * CELL, CELL)),
     });
     // The other window's cursor, unselected: drawn hollow.
     frame.window_cursors.push(WindowCursor {
@@ -202,6 +203,7 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::BLACK,
         active: false,
+        char_cell: None,
     });
     frame
 }
@@ -548,6 +550,7 @@ fn typing_frame(lines: [&str; 2], (row, col): (u32, u16)) -> FrameGlyphBuffer {
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: Some((2.0 + f32::from(col) * CELL, CELL)),
     });
     frame
 }
@@ -602,6 +605,7 @@ fn a_cursor_moving_under_a_tall_header_line_patches_as_drawn_whole() {
     let mut on_a = on_icon.clone();
     let cursor = &mut on_a.window_cursors[0];
     (cursor.x, cursor.y, cursor.width, cursor.height) = (7.0, 16.0, 7.0, 12.0);
+    cursor.char_cell = Some((7.0, 7.0));
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     let mut painted = Vec::new();
     for (name, frame) in [("first", &on_icon), ("pictured", &on_icon), ("moved", &on_a), ("back", &on_icon)] {
@@ -636,7 +640,39 @@ fn a_box_smaller_than_its_character_patches_all_of_it() {
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     let mut moved = frame.clone();
     moved.window_cursors[0].x = 60.0;
+    moved.window_cursors[0].char_cell = None;
     for (name, frame) in [("first", &frame), ("pictured", &frame), ("moved", &moved), ("back", &frame)] {
+        let mapping = mapping_for(frame, W, H);
+        h.atlas.set_current_frame_fonts(frame.font_bindings());
+        let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
+        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, true, None);
+        let whole = read_tex(&h.renderer, &whole_texture);
+        let (texture, view) = make_tex(&h.renderer, "through-picture");
+        let target = PaintTarget { view: &view, mapping, cursor_visible: true };
+        picture.paint(&mut h.renderer, &mut h.atlas, frame, target);
+        assert_eq!(whole, read_tex(&h.renderer, &texture), "{name}: the picture differs from the whole pass");
+    }
+}
+
+/// A box clamped to the text area's edge off the character it shows on,
+/// partly scrolled out on the left (`cursor_test::scrolled_frame`), and
+/// moved there from the character after it: the picture shows each frame
+/// as the whole pass draws it.
+#[test]
+fn a_cursor_clamped_off_its_character_patches_as_drawn_whole() {
+    let Some(mut h) = try_harness() else {
+        return;
+    };
+    h.renderer.cursor_look = romacs_display_protocol::CursorLookConfig {
+        style: romacs_display_protocol::CursorLookStyle::Plain,
+        ..Default::default()
+    };
+    let on_b = super::cursor_test::scrolled_frame(Color::BLACK);
+    let mut on_c = on_b.clone();
+    let cursor = &mut on_c.window_cursors[0];
+    (cursor.x, cursor.char_cell) = (15.0, Some((15.0, 10.0)));
+    let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
+    for (name, frame) in [("first", &on_c), ("pictured", &on_c), ("moved", &on_b), ("back", &on_c)] {
         let mapping = mapping_for(frame, W, H);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");

@@ -39,6 +39,9 @@ pub enum GlyphRowRole {
     TabBar,
     /// Frame-level status bar row (VM2-STATUS-BAR).
     StatusBar,
+    /// A text row's line-number gutter: drawn with the text, but no
+    /// character of the buffer.
+    LineNumber,
 }
 
 impl GlyphRowRole {
@@ -48,6 +51,12 @@ impl GlyphRowRole {
             self,
             Self::TabLine | Self::HeaderLine | Self::ModeLine | Self::TabBar | Self::StatusBar
         )
+    }
+
+    /// True for a window's text rows, their line-number gutter included.
+    #[must_use]
+    pub fn is_text_row(self) -> bool {
+        matches!(self, Self::Text | Self::LineNumber)
     }
 }
 
@@ -700,6 +709,12 @@ pub struct WindowCursor {
     pub cursor_fg: Color,
     /// True for the selected window's cursor.
     pub active: bool,
+    /// The x and width, frame-absolute and unclipped, of the buffer
+    /// character the cursor shows on, which its box draws inverse: layout
+    /// names it, as the cursor may be clamped off it (a character partly
+    /// scrolled out on the left). None on no character (a line's end, a
+    /// stretch, an image).
+    pub char_cell: Option<(f32, f32)>,
 }
 
 impl WindowCursor {
@@ -709,19 +724,28 @@ impl WindowCursor {
         (self.x, self.y, self.width, self.height)
     }
 
-    /// Whether GLYPH is a character this cursor's box covers: a character of
-    /// its window whose cell begins within the box's columns and holds the
-    /// box's top edge. Half a pixel of slack absorbs float rounding, so a
-    /// neighbour sharing an edge (the glyph before, the row above) never is.
+    /// Where the character the box draws inverse may be: its cell's
+    /// columns, half a pixel to the left for float rounding, by the
+    /// cursor's rows. Every glyph [`Self::covers`] takes overlaps it.
+    #[must_use]
+    pub fn inverse_bounds(&self) -> Option<Rect> {
+        self.char_cell.map(|(x, width)| Rect::new(x - 0.5, self.y, width, self.height))
+    }
+
+    /// Whether GLYPH is the buffer character this cursor's box draws
+    /// inverse: a body character of its window whose x is in the char
+    /// cell's columns and whose cell holds the box's top edge. The slack
+    /// keeps a neighbour sharing an edge (the glyph after, the row above)
+    /// out; a gutter digit or band character never is one.
     #[must_use]
     pub fn covers(&self, glyph: &FrameGlyph) -> bool {
-        let FrameGlyph::Char { window_id, x, y, height, .. } = glyph else {
+        let (Some(bounds), FrameGlyph::Char { window_id, row_role: GlyphRowRole::Text, x, y, height, .. }) = (self.inverse_bounds(), glyph) else {
             return false;
         };
         let top = self.y + 0.5;
         *window_id == self.window_id
-            && *x >= self.x - 0.5
-            && *x < self.x + self.width - 0.5
+            && *x >= bounds.x
+            && *x < bounds.x + bounds.width
             && top >= *y
             && top < *y + *height
     }
@@ -1885,6 +1909,7 @@ impl FrameGlyphBuffer {
             color,
             cursor_fg: Color::BLACK,
             active: false,
+            char_cell: None,
         });
     }
 

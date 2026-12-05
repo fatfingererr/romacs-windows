@@ -16,6 +16,7 @@ fn bar(id: i64, x: f32, active: bool) -> WindowCursor {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active,
+        char_cell: None,
     }
 }
 
@@ -76,9 +77,58 @@ pub(super) fn tall_header_frame(style: CursorStyle, cursor_fg: Option<Color>) ->
             color: Color::rgb(1.0, 0.5, 0.0),
             cursor_fg,
             active: true,
+            char_cell: Some((0.0, 7.0)),
         });
     }
     frame
+}
+
+/// A row scrolled so its first character, `M` 10 wide, starts at 5, left
+/// of a text area clipped from 8 (a left fringe), and the next `M` at 15;
+/// a box clamped to the text area's edge, 8..18, shows on the first in
+/// the given foreground.
+pub(super) fn scrolled_frame(cursor_fg: Color) -> FrameGlyphBuffer {
+    let window = DisplayWindowId::new(1);
+    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    (frame.char_width, frame.char_height) = (10.0, 12.0);
+    frame.background = Color::rgb(0.10, 0.12, 0.16);
+    frame.set_face(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, 400, false, 0, None, 0, None, 0, None);
+    frame.set_draw_context(window, GlyphRowRole::Text, Some(romacs_display_protocol::Rect::new(8.0, 0.0, W as f32 - 8.0, H as f32)));
+    frame.add_char('M', 5.0, 16.0, 10.0, 12.0, 9.0, false);
+    frame.add_char('M', 15.0, 16.0, 10.0, 12.0, 9.0, false);
+    frame.window_cursors.push(WindowCursor {
+        window_id: window,
+        x: 8.0,
+        y: 16.0,
+        width: 10.0,
+        height: 12.0,
+        style: CursorStyle::FilledBox,
+        color: Color::rgb(1.0, 0.5, 0.0),
+        cursor_fg,
+        active: true,
+        char_cell: Some((5.0, 10.0)),
+    });
+    frame
+}
+
+/// Whether A and B differ anywhere in columns LEFT..RIGHT of rows 16..28.
+fn differs_in_columns(a: &[u8], b: &[u8], (left, right): (u32, u32)) -> bool {
+    (16..28).any(|y| (left..right).any(|x| pxb(a, x, y) != pxb(b, x, y)))
+}
+
+/// A box clamped off the character it shows on draws that character in
+/// its foreground, and the next character, which starts under the box,
+/// in its own.
+#[test]
+fn a_box_clamped_off_its_character_inverts_that_one_not_the_next() {
+    let Some(mut h) = try_harness() else {
+        return;
+    };
+    h.renderer.cursor_look = CursorLookConfig { style: CursorLookStyle::Plain, ..Default::default() };
+    let black = draw(&mut h, &scrolled_frame(Color::BLACK), "scrolled-black");
+    let white = draw(&mut h, &scrolled_frame(Color::WHITE), "scrolled-white");
+    assert!(differs_in_columns(&black, &white, (8, 15)), "the first character takes the cursor's foreground");
+    assert!(!differs_in_columns(&black, &white, (15, 18)), "the next keeps its own under the box");
 }
 
 /// Whether DRAWN and BARE, the frame without its cursor, differ anywhere in

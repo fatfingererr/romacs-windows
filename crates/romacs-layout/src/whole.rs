@@ -3,7 +3,7 @@
 //! its start's line, rows broken and glyphs emitted in one loop
 //! (`append_window'), and the measurement that shares its geometry
 //! (`measure_inner').
-use super::{fringe, glyphless, ink, advance, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
+use super::{fringe, glyphless, ink, add_cursor, advance, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
 
 /// Paint SNAPSHOT's window at OX, OY, its ink reaching into PADDING beside
 /// its box, and report its rows (`WindowEnd`).
@@ -195,7 +195,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         if drawing || starting { end_byte = byte + ch.len_utf8(); }
         let at_point = (drawing || starting) && byte == snapshot.point_byte;
         if at_point && ch == '\n' {
-            point_rect = Some((cursor_x(x, x0, shift, hidden, cut), y, metrics[0].2, row_height, metrics[0].0));
+            point_rect = Some((cursor_x(x, x0, shift, hidden, cut), y, metrics[0].2, row_height, metrics[0].0, None));
             place = Some(PointPlace { x: cursor_x(x, x0, shift, hidden, cut), line_x: x + continued, gutter: x0,
                 truncated_left: shift > 0.0, truncated_right: hidden, at_eol: true });
         }
@@ -247,7 +247,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         let measuring = hidden && drawing && row_start >= point_line && byte < snapshot.point_byte;
         if hidden && !measuring {
             if at_point {
-                point_rect = Some((cut - shift, y, metrics[0].2, row_height, metrics[0].0));
+                point_rect = Some((cut - shift, y, metrics[0].2, row_height, metrics[0].0, Some((cut - shift, metrics[0].2))));
                 place = Some(PointPlace { x: cut - shift, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
             }
             continue;
@@ -307,7 +307,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             // Continued past the last row, this character is not shown.
             if drawing && y >= body_height { end_byte = byte; }
             advance_px = width(frame, x0, x0 + continued, x0) + lead + trail;
-            if at_point { point_rect = Some((x, y, metrics[0].2, row_height, metrics[0].0)); }
+            if at_point { point_rect = Some((x, y, metrics[0].2, row_height, metrics[0].0, None)); }
         }
         if starting {
             // A start inside a row (the motion refuses one): the row
@@ -317,7 +317,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             x0 = gutter(byte).0;
             (drawing, x, y, row_height, hpos) = (true, x0, top, metrics[0].1, 0);
             advance_px = width(frame, x0, x0 + continued, x0) + lead + trail;
-            if at_point { point_rect = Some((x, y, metrics[0].2, row_height, metrics[0].0)); }
+            if at_point { point_rect = Some((x, y, metrics[0].2, row_height, metrics[0].0, None)); }
         }
         row_height = row_height.max(height);
         row_mixed |= own_mixed;
@@ -326,7 +326,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             if visible && glyphs_mark { glyph(frame, special, ox + x - shift, oy + y, metrics[0], default_id)?; }
             (hidden, cut) = (true, x);
             if at_point {
-                point_rect = Some((x - shift, y, metrics[0].2, row_height, ascent));
+                point_rect = Some((x - shift, y, metrics[0].2, row_height, ascent, Some((x - shift, metrics[0].2))));
                 place = Some(PointPlace { x: x - shift, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
             }
             // The rest of the line still counts toward point's x on it.
@@ -478,7 +478,8 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             // Point inside a composed sequence shows on its glyph.
             let (x, cursor) = if matches!(shown, Shown::Inside) { composed } else { (x, cursor) };
             let at = cursor_x(x, x0, shift, false, cut);
-            point_rect = Some((at, y, if at == x - shift { cursor } else { metrics[0].2 }, row_height, ascent));
+            let cell = matches!(shown, Shown::Glyphs(_) | Shown::Composed { .. } | Shown::Inside).then_some((x - shift, cursor));
+            point_rect = Some((at, y, if at == x - shift { cursor } else { metrics[0].2 }, row_height, ascent, cell));
             place = Some(PointPlace { x: at, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: false, at_eol: false });
         }
         if !matches!(shown, Shown::Stretch(_)) || advance_px > 0.0 { hpos += 1; }
@@ -486,7 +487,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
     }
     if snapshot.point_byte == text.len() && end_byte == text.len() {
         let at = cursor_x(x, x0, shift, hidden, cut);
-        point_rect = Some((at, y, metrics[0].2, row_height, metrics[0].0));
+        point_rect = Some((at, y, metrics[0].2, row_height, metrics[0].0, None));
         // An empty last row shows no character: GNU truncates it on neither side.
         let empty = row_start == text.len();
         place = Some(PointPlace { x: at, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0 && !empty, truncated_right: hidden, at_eol: true });
@@ -520,6 +521,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
     // A row starting a numbered line shows its label; any other, blanks,
     // in the face of line numbers.
     if let Some(numbers) = &snapshot.line_numbers {
+        frame.set_draw_context(DisplayWindowId::new(snapshot.id.cast_signed()), GlyphRowRole::LineNumber, Some(area));
         for row in rows.iter().filter(|r| r.y < body_height && r.y + r.height > 0.0) {
             // A continuation row of point's line keeps its face, in blanks.
             let (x0, label, current) = gutter(row.start);
@@ -535,33 +537,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             }
         }
     }
-    if let (Some((active, color)), Some((x, y, width, height, _))) = (cursor, point_rect) {
-        // No cursor may bleed into the mode line or another window.
-        // With a right fringe, a cursor after a row that fills the text
-        // area shows in the fringe (`overflow-newline-into-fringe').
-        let right = snapshot.width as f32 + snapshot.chrome.right_fringe as f32;
-        if x >= 0.0 && x < right && y >= 0.0 && y + height <= body_height {
-            use romacs_display_protocol::CursorStyle;
-            use romacs_layout_input::CursorKind;
-            let width = width.min(right - x);
-            // A bar no wider than its glyph, an hbar no taller than its row
-            // (GNU's draw_bar_cursor clamps both).
-            let style = match if active { snapshot.cursor.selected } else { snapshot.cursor.unselected } {
-                CursorKind::Box => Some(CursorStyle::FilledBox),
-                CursorKind::Hollow => Some(CursorStyle::Hollow),
-                CursorKind::Bar(thick) => Some(CursorStyle::Bar((thick as f32).min(width))),
-                CursorKind::Hbar(thick) => Some(CursorStyle::Hbar((thick as f32).min(height))),
-                CursorKind::None => None,
-            };
-            if let Some(style) = style {
-                frame.add_cursor(DisplayWindowId::new(snapshot.id as i64), ox + x, oy + y,
-                    width, height, style, color);
-                if let Some(published) = frame.window_cursors.last_mut() {
-                    published.active = active;
-                }
-            }
-        }
-    }
+    add_cursor(frame, snapshot, (ox, oy, body_height), cursor, point_rect);
     // Each band's faces are the next table after the window's, so the
     // next window's faces start after them.
     // The header and mode lines span the whole window, margins and

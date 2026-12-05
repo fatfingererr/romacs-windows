@@ -16,6 +16,7 @@ fn cursor_frame() -> FrameGlyphBuffer {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
     frame
 }

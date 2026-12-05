@@ -35,11 +35,17 @@ fn window(text: &str, point: usize, (hscroll, point_row): (u32, u32), fringes: b
 /// Rows' text, the cursor, the fringe bitmaps and the window end.
 type LaidOut = (Vec<String>, Option<(f32, f32)>, Vec<(u16, FringeSide)>, WindowEnd);
 
-fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
+/// SNAPSHOT placed in a frame right of its left fringe.
+fn frame_of(snapshot: WindowSnapshot) -> FrameSnapshot {
     let width = snapshot.width + snapshot.chrome.left_fringe + snapshot.chrome.right_fringe;
     let x = snapshot.chrome.left_fringe;
-    let frame = FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width, height: 200,
-        windows: vec![PlacedWindowSnapshot { buffer_id: None, x, y: 0, snapshot }], background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None };
+    FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width, height: 200,
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x, y: 0, snapshot }], background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None }
+}
+
+fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
+    let x = snapshot.chrome.left_fringe;
+    let frame = frame_of(snapshot);
     let color = romacs_display_protocol::Color::from_pixel(0xffffff);
     let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&frame, 1, Some((1, color))).unwrap();
     let mut rows: Vec<(i64, Vec<(i64, char)>)> = vec![];
@@ -116,4 +122,44 @@ fn a_left_truncation_glyph_stays_on_its_own_row() {
     let line = romacs_layout::frame_metrics(&face()).unwrap().0 as f32;
     assert_eq!(marks.first(), Some(&0.0), "the first row's mark is at its row's top");
     assert!(marks.len() == 2 && marks[1] >= line, "the second row's mark is on the second row: {marks:?}");
+}
+
+/// Point on a character partly scrolled out on the left, with a fringe and
+/// no line numbers: the cursor clamps to the text area's edge, but shows
+/// on that character, which its box draws inverse, never on the one after
+/// it that starts under the box; a point-only move to it, the cursor alone
+/// placed on the last layout, publishes the same cursor.
+#[test]
+fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
+    let c = cell();
+    // 15 px: one cell and a half, near enough, of any font that shows `b'
+    // partly (asserted below).
+    let half = |mut snapshot: WindowSnapshot| {
+        snapshot.hscroll = Hscroll { rows: 15, point_row: 15 };
+        snapshot
+    };
+    let color = romacs_display_protocol::Color::WHITE;
+    let on_b = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 1, (0, 0), true)));
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&on_b, 1, 1, color).unwrap();
+    let char_x = |want: char| frame.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { char, x, row_role: GlyphRowRole::Text, .. } if *char == want => Some(*x),
+        _ => None,
+    });
+    let (b, edge) = (char_x('b').expect("b partly shows"), 8.0);
+    assert!(b < edge && b + c > edge, "b starts left of the text area ({b}) and shows its rest");
+    let cursor = frame.active_cursor().unwrap();
+    assert_eq!(cursor.x, edge, "the cursor clamps to the text area");
+    assert_eq!(cursor.char_cell, Some((b, c)), "on b, unclipped");
+    let covered: Vec<char> = frame.glyphs.iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
+        FrameGlyph::Char { char, .. } => Some(*char),
+        _ => None,
+    }).collect();
+    assert_eq!(covered, vec!['b'], "not c, under the box at {}", char_x('c').unwrap());
+    // From point on e, a move to b places only the cursor anew.
+    let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+    let on_e = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 4, (0, 0), true)));
+    let (first, _) = engine.layout_frame(&on_e, 1, Some((1, color))).unwrap();
+    let (moved, _) = engine.layout_frame(&on_b, 2, Some((1, color))).unwrap();
+    assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
+    assert_eq!(moved.window_cursors, frame.window_cursors, "as a whole layout places it");
 }

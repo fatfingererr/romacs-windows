@@ -142,6 +142,7 @@ fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
     frame
 }
@@ -159,6 +160,7 @@ fn frame_with_cursor_at(window: i64, x: f32, y: f32) -> FrameGlyphBuffer {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
     frame
 }

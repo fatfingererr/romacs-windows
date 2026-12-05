@@ -482,16 +482,17 @@ fn adopt_presentation(shown: &mut FrameGlyphBuffer, frame: &FrameGlyphBuffer) {
     shown.frame_placement = frame.frame_placement;
 }
 
-/// EXTENT, where CURSOR draws, grown over the cells of the characters its
-/// box covers (`WindowCursor::covers`). They start inside the box, so only
-/// the runs of SHOWN it touches are read.
+/// EXTENT, where CURSOR draws, grown over the cell of the character its
+/// box draws inverse (`WindowCursor::covers`): only the runs of SHOWN that
+/// touch where that character may be are read.
 fn with_covered(shown: &Indexed, cursor: &WindowCursor, extent: Rect) -> Rect {
-    let (x, y, width, height) = cursor.rect();
-    let rect = Rect::new(x, y, width, height);
+    let Some(bounds) = cursor.inverse_bounds() else {
+        return extent;
+    };
     shown
         .runs
         .iter()
-        .filter(|run| damage::overlaps(run.bounds, rect))
+        .filter(|run| damage::overlaps(run.bounds, bounds))
         .flat_map(|run| shown.frame.glyphs.range(run.glyphs.clone()))
         .filter(|glyph| cursor.covers(glyph))
         .filter_map(FrameGlyph::geometry)

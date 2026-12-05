@@ -32,6 +32,7 @@ fn text(second: &str) -> FrameGlyphBuffer {
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
         active: true,
+        char_cell: None,
     });
     frame
 }

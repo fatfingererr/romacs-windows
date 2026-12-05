@@ -42,6 +42,7 @@ fn two_windows(presentation: u64, selected: i64) -> FrameGlyphBuffer {
             color: Color::WHITE,
             cursor_fg: Color::BLACK,
             active: id == selected,
+            char_cell: None,
         });
     }
     frame

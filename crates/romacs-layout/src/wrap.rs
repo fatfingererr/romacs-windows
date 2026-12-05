@@ -225,10 +225,12 @@ pub(crate) struct Clip {
 }
 
 /// Point on a row: its cursor's x on the row, width, height and ascent
-/// (the row's top is its y, before the row is settled), and its place.
+/// (the row's top is its y, before the row is settled), the x on the row
+/// and width of the character it shows on, unclipped, and its place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pointed {
     pub(crate) rect: (f32, f32, f32, f32),
+    pub(crate) cell: Option<(f32, f32)>,
     pub(crate) place: PointPlace,
 }
 
@@ -492,6 +494,7 @@ impl Walk<'_> {
         let mut horizon = from.at;
         let mut point: Option<PointPlace> = None;
         let mut rect: Option<(f32, f32, f32, f32)> = None;
+        let mut on: Option<(f32, f32)> = None;
         // The cursor's x on a row scrolled by SHIFT for a position at
         // unscrolled X: on the truncation glyph past the row's last
         // position, or on its first glyph when scrolled out on the left
@@ -522,6 +525,7 @@ impl Walk<'_> {
             if s.hidden && !measuring {
                 if at_point {
                     rect = Some((s.cut - shift, default.2, s.row_height, default.0));
+                    on = Some((s.cut - shift, default.2));
                     point = Some(PointPlace { x: s.cut - shift, line_x: s.x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
                 }
                 // Nothing more of the row is read but point; a walk to a
@@ -611,6 +615,7 @@ impl Walk<'_> {
                 (s.hidden, s.cut) = (true, s.x);
                 if at_point {
                     rect = Some((s.x - shift, default.2, s.row_height, ascent));
+                    on = Some((s.x - shift, default.2));
                     point = Some(PointPlace { x: s.x - shift, line_x: s.x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
                 }
                 // The rest of the line still counts toward point's x on it.
@@ -644,6 +649,7 @@ impl Walk<'_> {
                 let (x, cursor) = if matches!(shown, Shown::Inside) { s.composed } else { (s.x, cursor) };
                 let at = cursor_x(x, x0, false, s.cut);
                 rect = Some((at, if at == x - shift { cursor } else { default.2 }, s.row_height, ascent));
+                on = matches!(shown, Shown::Glyphs(_) | Shown::Composed { .. } | Shown::Inside).then_some((x - shift, cursor));
                 point = Some(PointPlace { x: at, line_x: x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: false, at_eol: false });
             }
             if !matches!(shown, Shown::Stretch(_)) || advance_px > 0.0 { s.hpos += 1; }
@@ -666,6 +672,7 @@ impl Walk<'_> {
             if ask.point == Some(line.len()) {
                 let at = cursor_x(s.x, x0, s.hidden, s.cut);
                 rect = Some((at, default.2, s.row_height, default.0));
+                on = None;
                 // An empty last row shows no character: GNU truncates it on neither side.
                 let empty = line.newline.is_none() && restart.at == line.len();
                 point = Some(PointPlace { x: at, line_x: s.x + s.continued, gutter: x0, truncated_left: shift > 0.0 && !empty, truncated_right: s.hidden, at_eol: true });
@@ -694,7 +701,7 @@ impl Walk<'_> {
             _ => (raw_height, None),
         };
         let row = Row { restart, end, horizon, raw_height, height, settled, continued, truncated: s.hidden, mixed: s.mixed, pen: s.x, x0, ops: None };
-        let point = point.zip(rect).map(|(place, rect)| Pointed { rect, place });
+        let point = point.zip(rect).map(|(place, rect)| Pointed { rect, cell: on, place });
         Walked::Row { row, next, point, unsettled: unsettled && ask.ops.is_none(), started }
     }
 

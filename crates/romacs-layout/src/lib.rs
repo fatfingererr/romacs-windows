@@ -1205,8 +1205,42 @@ fn box_step(faces: &[Face], text: &TextSlice, (default, index): (usize, usize), 
 
 /// One face's font metrics as the row loop collects them.
 type FaceMetrics = (f32, f32, f32, f32);
-/// The point's cursor rectangle as the row loop tracks it.
-type CursorRect = (f32, f32, f32, f32, f32);
+/// The point's cursor rectangle as the row loop tracks it: x, y, width,
+/// height, ascent, and the x and width of the character it shows on.
+type CursorRect = (f32, f32, f32, f32, f32, Option<(f32, f32)>);
+
+/// The window's cursor at RECT, CURSOR saying whether the window is
+/// selected and its colour, in a text area at OX, OY, BODY tall.
+fn add_cursor(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, (ox, oy, body_height): (f32, f32, f32), cursor: Option<(bool, Color)>, rect: Option<CursorRect>) {
+    let window = DisplayWindowId::new(snapshot.id.cast_signed());
+    if let (Some((active, color)), Some((x, y, width, height, _, cell))) = (cursor, rect) {
+        // No cursor may bleed into the mode line or another window.
+        // With a right fringe, a cursor after a row that fills the text
+        // area shows in the fringe (`overflow-newline-into-fringe`).
+        let right = px::of(snapshot.width) + px::of(snapshot.chrome.right_fringe);
+        if x >= 0.0 && x < right && y >= 0.0 && y + height <= body_height {
+            use romacs_display_protocol::CursorStyle;
+            use romacs_layout_input::CursorKind;
+            let width = width.min(right - x);
+            // A bar no wider than its glyph, an hbar no taller than its row
+            // (GNU's draw_bar_cursor clamps both).
+            let style = match if active { snapshot.cursor.selected } else { snapshot.cursor.unselected } {
+                CursorKind::Box => Some(CursorStyle::FilledBox),
+                CursorKind::Hollow => Some(CursorStyle::Hollow),
+                CursorKind::Bar(thick) => Some(CursorStyle::Bar(px::of(thick).min(width))),
+                CursorKind::Hbar(thick) => Some(CursorStyle::Hbar(px::of(thick).min(height))),
+                CursorKind::None => None,
+            };
+            if let Some(style) = style {
+                frame.add_cursor(window, ox + x, oy + y, width, height, style, color);
+                if let Some(published) = frame.window_cursors.last_mut() {
+                    published.active = active;
+                    published.char_cell = cell.map(|(x, width)| (ox + x, width));
+                }
+            }
+        }
+    }
+}
 
 /// Settle the row at TOP, HEIGHT tall, whose glyphs start at FROM, on one
 /// baseline, as produce_glyphs's row ascent is the largest of its glyphs'

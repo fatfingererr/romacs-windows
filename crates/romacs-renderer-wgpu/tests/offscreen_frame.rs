@@ -224,6 +224,7 @@ fn frame_with_cursor(cursor_color: Color) -> FrameGlyphBuffer {
         color: cursor_color,
         cursor_fg: Color::BLACK,
         active: true,
+        char_cell: None,
     });
     frame
 }
@@ -1231,6 +1232,7 @@ fn filled_box_frame() -> FrameGlyphBuffer {
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
         active: true,
+        char_cell: Some((20.0, 10.0)),
     });
     frame
 }
