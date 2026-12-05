@@ -1,1 +1,4 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/emacs-lisp/disass.el disassemble-internal
+called: lisp/loadup.el load--fixup-all-elns
+called: lisp/subr.el symbol-file

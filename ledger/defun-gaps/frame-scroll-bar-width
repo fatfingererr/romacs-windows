@@ -1,1 +1,4 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/which-key.el which-key--text-width-to-total
+called: lisp/which-key.el which-key--total-width-to-text
+called: lisp/window.el window--dump-frame

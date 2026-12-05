@@ -1,1 +1,7 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/thread.el thread-list--get-status
+called: lisp/thread.el thread-list--send-signal
+called: lisp/thread.el thread-list-backtrace--insert-header
+called: lisp/thread.el thread-list-backtrace--revert-hook-function
+called: lisp/thread.el thread-list-pop-to-backtrace
+called: lisp/url/url-http.el url-http-find-free-connection

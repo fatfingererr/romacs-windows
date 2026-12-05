@@ -445,7 +445,7 @@ impl Vm {
         if o.buffer != Value::NIL { self.overlay_buffer_changed(o.buffer); }
         Ok(())
     }
-    fn overlay_buffer_changed(&mut self, buffer: Value) {
+    pub(crate) fn overlay_buffer_changed(&mut self, buffer: Value) {
         self.display_state.overlays += 1;
         let revision = self.display_state.overlays;
         // A buffer with no store yet (unibyte, never shown) shows nothing.

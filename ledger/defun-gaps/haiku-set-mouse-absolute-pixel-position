@@ -1,1 +1,2 @@
 platform: Haiku build only
+called: lisp/frame.el set-mouse-absolute-pixel-position

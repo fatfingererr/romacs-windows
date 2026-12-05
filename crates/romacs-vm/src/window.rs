@@ -2048,6 +2048,25 @@ impl<'a> Windows<'a> {
         let w = self.live(window)?;
         Self::int(self.get(w)?.use_time as i64)
     }
+    /// GNU `CHECK_LIVE_WINDOW`: WINDOW, a live window (nil is none).
+    pub(crate) fn check_live_window(&mut self, window: Value) -> Out {
+        if window == Value::NIL { return Err(Fault::Wrong("window-live-p", window)); }
+        self.live(window)
+    }
+    /// window.c:783: live WINDOW becomes second most recently used when it
+    /// is not selected and the selected window is the most recent: WINDOW
+    /// takes the selected window's use time, which the selected window
+    /// passes by one. WINDOW's new use time, else nil.
+    pub(crate) fn window_bump_use_time(&mut self, window: Value) -> Out {
+        let w = self.live(window)?;
+        let selected = self.vm.window_root(SELECTED);
+        let count = self.vm.window_state.select_count;
+        if w == selected || self.get(selected)?.use_time != count { return Ok(Value::NIL); }
+        self.get_mut(w)?.use_time = count;
+        self.vm.window_state.select_count = count + 1;
+        self.get_mut(selected)?.use_time = count + 1;
+        Self::int(i64::try_from(count).map_err(|e| internal(e.to_string()))?)
+    }
     pub(crate) fn window_dedicated_p(&mut self, window: Value) -> Out {
         let w = self.live(window)?;
         Ok(self.get(w)?.dedicated)
@@ -2236,15 +2255,21 @@ impl<'a> Windows<'a> {
         let (begv, zv) = (char_at(accessible.start)?, char_at(accessible.end)?);
         Ok((w, b.len_chars() as i64 + 1 - distance, top.clamp(begv, zv)))
     }
+    /// Live WINDOW and its buffer, mirrored for display, once a hosted
+    /// frame has its layout host: what [`Self::text_area`] checks first.
+    pub(crate) fn shown_buffer(&mut self, window: Value, caller: &str) -> std::result::Result<(Value, Value), Fault> {
+        let w = self.live(window)?;
+        if self.vm.display_state.hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
+        let buffer = self.get(w)?.buffer;
+        self.vm.mirror_shown(buffer).map_err(internal)?;
+        Ok((w, buffer))
+    }
     /// decode_live_window and what xdisp.c init_iterator reads of the
     /// window. The terminal frame model holds until a host lays the frame
     /// out; then the host's layout answers, if one is attached (VM2-WTPS1).
     pub(crate) fn text_area(&mut self, window: Value, caller: &str) -> std::result::Result<TextArea, Fault> {
-        let w = self.live(window)?;
+        let w = self.shown_buffer(window, caller)?.0;
         let hosted = self.vm.display_state.hosted;
-        if hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
-        let buffer = self.get(w)?.buffer;
-        self.vm.mirror_shown(buffer).map_err(internal)?;
         let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
         let mut mode_line = if wants_mode_line { i64::from(self.vm.window_state.line) } else { 0 };
         if hosted && mode_line != 0 {
@@ -2598,10 +2623,13 @@ impl<'a> Windows<'a> {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         Ok(self.vm.frame(frame).map_err(internal)?.terminal)
     }
+    /// GNU `decode_terminal`: OBJECT's live terminal, OBJECT a terminal or a
+    /// frame (nil the selected one). A deleted frame has none, as GNU's
+    /// `delete_frame` clears its terminal.
     fn terminal(&mut self, object: Value) -> Option<Value> {
         let object = if object == Value::NIL { self.frame() } else { object };
         let terminal = match self.vm.object_if(object) {
-            Some(Object::Frame(f)) => f.terminal,
+            Some(Object::Frame(f)) if f.live => f.terminal,
             Some(Object::Terminal(_)) => object,
             _ => return None,
         };

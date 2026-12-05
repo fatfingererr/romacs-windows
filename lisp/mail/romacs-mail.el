@@ -13,6 +13,7 @@
 (require 'subr-x)
 (require 'romacs-agent-rpc)
 (require 'romacs-icons)
+(require 'romacs-key-hint)
 
 (declare-function romacs-layer-notify "romacs-layer" (text &optional kind))
 (declare-function sqlite-open "sqlite.c")
@@ -65,16 +66,20 @@ on every connect as `configure'."
 (defcustom romacs-mail-saved-searches
   '((:name "Inbox"  :query "tag:inbox"  :key "i" :icon mail-inbox  :face romacs-icons-blue)
     (:name "Unread" :query "tag:unread" :key "u" :icon mail-unread :face romacs-icons-cyan)
-    (:name "Today"  :query "date:today" :key "t" :icon mail-today  :face romacs-icons-yellow)
+    (:name "Today"  :query "date:today" :key "t" :icon mail-today  :face romacs-working-waiting)
     (:name "Sent"   :query "tag:sent"   :key "S" :icon mail-sent   :face romacs-icons-green)
-    (:name "Drafts" :query "tag:draft"  :key "d" :icon mail-draft  :face romacs-icons-orange)
-    (:name "All"    :query "*"          :key "a" :icon mail-all    :face romacs-icons-dim))
+    (:name "Drafts" :query "tag:draft"  :key "d" :icon mail-draft  :face font-lock-constant-face)
+    (:name "All"    :query "*"          :key "a" :icon mail-all    :face romacs-mail-muted))
   "Saved searches displayed in the `romacs-mail' home view.
 Each element is a plist with :name, :query, :key, optional :icon and :face."
   :type '(repeat (plist :key-type symbol :value-type sexp))
   :group 'romacs-mail)
 
 ;;; Faces
+
+(defface romacs-mail-muted '((t :inherit font-lock-doc-face))
+  "Face for legible secondary metadata in mail views."
+  :group 'romacs-mail)
 
 (defface romacs-mail-subject '((t :inherit default))
   "Face for a read thread's subject."
@@ -88,23 +93,23 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for an unread thread's authors."
   :group 'romacs-mail)
 
-(defface romacs-mail-author-read '((t :inherit shadow))
+(defface romacs-mail-author-read '((t :inherit romacs-mail-muted))
   "Face for a read thread's authors."
   :group 'romacs-mail)
 
-(defface romacs-mail-date '((t :inherit shadow))
+(defface romacs-mail-date '((t :inherit romacs-mail-muted))
   "Face for dates in mail views."
   :group 'romacs-mail)
 
-(defface romacs-mail-count '((t :inherit shadow))
+(defface romacs-mail-count '((t :inherit romacs-mail-muted))
   "Face for message counts in mail views."
   :group 'romacs-mail)
 
-(defface romacs-mail-section '((t :inherit (bold font-lock-keyword-face)))
+(defface romacs-mail-section '((t :inherit bold))
   "Face for section headings in mail views."
   :group 'romacs-mail)
 
-(defface romacs-mail-header-label '((t :inherit shadow))
+(defface romacs-mail-header-label '((t :inherit romacs-mail-muted))
   "Face for message header field names."
   :group 'romacs-mail)
 
@@ -116,47 +121,56 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for the thread subject banner."
   :group 'romacs-mail)
 
-(defface romacs-mail-header-strip '((t :inherit romacs-layer-glass :extend t))
-  "Full-width surface strip for message headers in thread view."
+(defface romacs-mail-header-strip '((t :inherit mode-line-inactive :box nil :extend t))
+  "Full-width surface strip for collapsed message headers in thread view."
   :group 'romacs-mail)
 
-(defface romacs-mail-attachment '((t :inherit link))
+(defface romacs-mail-header-strip-open '((t :inherit hl-line :box nil :extend t))
+  "Full-width surface strip for expanded message headers in thread view."
+  :group 'romacs-mail)
+
+(defface romacs-mail-attachment '((t :inherit romacs-icons-blue :underline t))
   "Face for clickable attachment lines."
   :group 'romacs-mail)
 
-(defface romacs-mail-quoted '((t :inherit font-lock-comment-face))
+(defface romacs-mail-quoted '((t :inherit romacs-mail-muted))
   "Face for quoted reply lines in message bodies."
   :group 'romacs-mail)
 
-(defface romacs-mail-unread-mark '((t :inherit romacs-working-running))
+(defface romacs-mail-unread-mark '((t :inherit romacs-icons-blue))
   "Face for the unread indicator icon."
   :group 'romacs-mail)
 
-(defface romacs-mail-flag-mark '((t :inherit warning))
+(defface romacs-mail-flag-mark '((t :inherit romacs-icons-green :weight bold))
   "Face for the flagged indicator icon."
+  :group 'romacs-mail)
+
+(defface romacs-mail-replied-mark '((t :inherit romacs-mail-muted))
+  "Face for the replied indicator icon."
   :group 'romacs-mail)
 
 (defface romacs-mail-spam-mark '((t :inherit error))
   "Face for the spam indicator icon."
   :group 'romacs-mail)
 
-(defface romacs-mail-attach-mark '((t :inherit shadow))
+(defface romacs-mail-attach-mark '((t :inherit romacs-mail-muted))
   "Face for the attachment indicator icon."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag '((t :inherit romacs-layer-glass))
+(defface romacs-mail-tag
+  '((t :inherit romacs-layer-glass :box (:line-width (-1 . -1) :style flat-button)))
   "Base face for mail tag chips."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-inbox '((t :inherit (romacs-working-running romacs-mail-tag)))
+(defface romacs-mail-tag-inbox '((t :inherit (romacs-icons-blue romacs-mail-tag)))
   "Tag chip face for `inbox'."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-unread '((t :inherit (font-lock-keyword-face romacs-mail-tag) :weight bold))
+(defface romacs-mail-tag-unread '((t :inherit (romacs-icons-blue romacs-mail-tag) :weight bold))
   "Tag chip face for `unread'."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-flagged '((t :inherit (warning romacs-mail-tag) :weight bold))
+(defface romacs-mail-tag-flagged '((t :inherit (romacs-icons-green romacs-mail-tag) :weight bold))
   "Tag chip face for `flagged'."
   :group 'romacs-mail)
 
@@ -176,7 +190,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Tag chip face for `draft'."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-replied '((t :inherit (shadow romacs-mail-tag)))
+(defface romacs-mail-tag-replied '((t :inherit (romacs-mail-muted romacs-mail-tag)))
   "Tag chip face for `replied'."
   :group 'romacs-mail)
 
@@ -184,32 +198,33 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Tag chip face for `attachment'."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-0 '((t :inherit (font-lock-type-face romacs-mail-tag)))
+(defface romacs-mail-tag-0 '((t :inherit (romacs-icons-blue romacs-mail-tag)))
   "Theme-derived palette chip face 0."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-1 '((t :inherit (font-lock-function-name-face romacs-mail-tag)))
+(defface romacs-mail-tag-1 '((t :inherit (romacs-icons-cyan romacs-mail-tag)))
   "Theme-derived palette chip face 1."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-2 '((t :inherit (font-lock-string-face romacs-mail-tag)))
+(defface romacs-mail-tag-2 '((t :inherit (romacs-icons-green romacs-mail-tag)))
   "Theme-derived palette chip face 2."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-3 '((t :inherit (font-lock-builtin-face romacs-mail-tag)))
+(defface romacs-mail-tag-3 '((t :inherit (font-lock-constant-face romacs-mail-tag)))
   "Theme-derived palette chip face 3."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-4 '((t :inherit (font-lock-constant-face romacs-mail-tag)))
+(defface romacs-mail-tag-4 '((t :inherit (font-lock-type-face romacs-mail-tag)))
   "Theme-derived palette chip face 4."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-5 '((t :inherit (font-lock-variable-name-face romacs-mail-tag)))
+(defface romacs-mail-tag-5 '((t :inherit (romacs-working-waiting romacs-mail-tag)))
   "Theme-derived palette chip face 5."
   :group 'romacs-mail)
 
-(defface romacs-mail-avatar '((t :weight bold :inverse-video t))
-  "Base face for sender initial chips."
+(defface romacs-mail-avatar
+  '((t :inherit romacs-layer-glass :weight bold :box (:line-width (-1 . -1) :style flat-button)))
+  "Base face for softened sender initial pills."
   :group 'romacs-mail)
 
 (defconst romacs-mail--tag-faces
@@ -230,9 +245,9 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Theme-derived faces cycled for custom tags.")
 
 (defconst romacs-mail--avatar-faces
-  [font-lock-keyword-face font-lock-function-name-face font-lock-type-face
-   font-lock-constant-face font-lock-string-face font-lock-builtin-face]
-  "Theme-derived faces cycled for sender initial chips.")
+  [romacs-icons-blue romacs-icons-cyan romacs-icons-green
+   font-lock-constant-face font-lock-type-face romacs-working-waiting]
+  "Theme-derived non-error faces cycled for sender initial chips.")
 
 ;;; Account configuration (pure expansion)
 
@@ -404,6 +419,75 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
 (defun romacs-mail-format-tags (tags)
   "Format TAGS (a list or vector of strings) as space-separated chips."
   (mapconcat #'romacs-mail-format-tag (append tags nil) " "))
+
+(defun romacs-mail-visible-tags (tags hidden)
+  "Return deduplicated sorted TAGS excluding any string in HIDDEN."
+  (let ((kept nil))
+    (dolist (tag (append tags nil))
+      (when (and (stringp tag) (not (string-empty-p tag))
+                 (not (member tag hidden)) (not (member tag kept)))
+        (push tag kept)))
+    (sort kept #'string<)))
+
+(defun romacs-mail-format-tags-bounded (tags hidden max-cols)
+  "Format visible TAGS (excluding HIDDEN) whole within MAX-COLS columns.
+Tags are sorted stably; any that do not fit whole collapse into a `+N' chip."
+  (let ((vis (romacs-mail-visible-tags tags hidden))
+        (parts nil)
+        (used 0)
+        (left 0))
+    (while vis
+      (let* ((chip (romacs-mail-format-tag (car vis)))
+             (cw (string-width chip))
+             (sep (if parts 1 0))
+             (more (cdr vis))
+             (reserve (if more (+ 1 (length (format " +%d " (length more)))) 0)))
+        (if (<= (+ used sep cw reserve) max-cols)
+            (progn (push chip parts)
+                   (setq used (+ used sep cw)
+                         vis more))
+          (setq left (length vis) vis nil))))
+    (when (> left 0)
+      (let ((overflow (propertize (format " +%d " left) 'face 'romacs-mail-tag)))
+        (when (<= (+ used (if parts 1 0) (string-width overflow)) max-cols)
+          (push overflow parts))))
+    (mapconcat #'identity (nreverse parts) " ")))
+
+(defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
+  "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.
+Each element of PAIRS is passed to `romacs-key-hint' with LABEL-FACE."
+  (let ((face (or label-face 'romacs-mail-muted))
+        (kept nil)
+        (used 0))
+    (while pairs
+      (let* ((piece (romacs-key-hint (car pairs) face))
+             (pw (string-width piece))
+             (sep (if kept 3 0)))
+        (if (<= (+ used sep pw) max-cols)
+            (progn (push piece kept)
+                   (setq used (+ used sep pw)
+                         pairs (cdr pairs)))
+          (setq pairs nil))))
+    (mapconcat #'identity (nreverse kept) (propertize " · " 'face face))))
+
+(defun romacs-mail-truncate-width (text max-cols)
+  "Truncate TEXT to at most MAX-COLS display columns using `…'."
+  (let ((s (or text "")))
+    (cond
+     ((<= max-cols 0) "")
+     ((<= (string-width s) max-cols) s)
+     ((= max-cols 1) "…")
+     (t (concat (truncate-string-to-width s (1- max-cols)) "…")))))
+
+(defun romacs-mail-relative-ago (unix-seconds &optional now)
+  "Format elapsed time since UNIX-SECONDS relative to NOW as e.g. `2m' or `1h'."
+  (if (not (numberp unix-seconds))
+      "idle"
+    (let ((diff (max 0 (truncate (- (or now (float-time)) unix-seconds)))))
+      (cond ((< diff 60) "now")
+            ((< diff 3600) (format "%dm" (/ diff 60)))
+            ((< diff 86400) (format "%dh" (/ diff 3600)))
+            (t (format "%dd" (/ diff 86400)))))))
 
 (defvar romacs-mail--date-cache nil
   "Cached date boundaries `(MINUTE . CTX)' for fast per-row formatting.")

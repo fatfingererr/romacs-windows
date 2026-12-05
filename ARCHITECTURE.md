@@ -38,6 +38,7 @@ frozen snapshots.
 | Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
 | Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
 | JSON scanning and sorted compact copy | `crates/romacs-json` (no evaluator) |
+| Spell checking: dictionaries, words, marks, the checking thread | `crates/romacs-spell` (no evaluator) |
 | Syntax tables and scanning | `crates/romacs-vm/src/syntax_scan.rs`, `syntax_index.rs` |
 | Processes and timers | `crates/romacs-vm/src/subprocess.rs`, `crates/romacs-vm-gui/src/timers.rs` |
 | Worker VMs (isolates) | `crates/romacs-vm/src/isolate.rs`, `crates/romacs-vm-gui/src/isolate_worker.rs` |
@@ -52,6 +53,7 @@ frozen snapshots.
 | The browser's frames: DMA-BUF import into the renderer's device, and the thread that copies each paint | `crates/romacs-dmabuf`; `crates/romacs-display-runtime/src/browser_frames.rs` |
 | The mode line's icon font, the logo | `crates/romacs-icon-font`, `crates/romacs-logo` |
 | Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach`; harness logs read as transcript pages `crates/romacs-agent-log` |
+| Built-in mail: the index, search, sync and send daemon, and its UI | `crates/romacs-mail`, `lisp/mail/` |
 | The Lisp | `lisp/` by subsystem, ours (GNU's files at GNU's paths; GNU's later changes: `tools/lisp-upstream`); Romacs's own directories and `lisp/packages/` in `lisp/bundled.json` |
 | What a session loads, in order | `lisp/session/romacs-loadup-bootstrap.el` |
 | Runtime data Lisp reads (`data-directory`) | `etc/` |

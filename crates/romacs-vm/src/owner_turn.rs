@@ -274,6 +274,13 @@ impl Vm {
         *longest = (*longest).max(buried);
     }
 
+    /// Whether FD is a parked turn's own (`WaitRecord::held`): only that
+    /// turn's wait reads it, so its output wakes the turn rather than going
+    /// to whatever wait runs meanwhile.
+    pub(crate) fn held_by_parked_turn(&self, fd: std::os::fd::RawFd) -> bool {
+        self.owner_turns.all().any(|turn| turn.wait.as_ref().is_some_and(|wait| wait.held == Some(fd)))
+    }
+
     /// Waiting turns kept buried by a fallback block: how many, and the
     /// total and longest time from ready to resumed.
     pub(crate) fn turns_buried(&self) -> (u64, std::time::Duration, std::time::Duration) {

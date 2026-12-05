@@ -1,1 +1,5 @@
 platform: X11 build only (Romacs frames are Wayland, pgtk-style)
+called: lisp/faces.el x-handle-named-frame-geometry
+called: lisp/image/wallpaper.el wallpaper--x-monitor-name
+called: lisp/term/pgtk-win.el window-system-initialization
+called: lisp/term/x-win.el window-system-initialization

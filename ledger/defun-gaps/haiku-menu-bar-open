@@ -1,1 +1,2 @@
 platform: Haiku build only
+called: lisp/menu-bar.el menu-bar-open

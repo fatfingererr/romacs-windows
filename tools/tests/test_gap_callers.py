@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""tools/lib/gap_callers.py: what an unguarded call to a missing DEFUN is,
+and how the gaps' `called:` lines are held to the tree."""
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import gap_callers as gc  # noqa: E402
+
+NAMES = {'gone', 'other'}
+
+
+def sites(text):
+    """(name, caller) of each unguarded call in TEXT."""
+    return [(c.name, c.caller) for c in gc.calls('lisp/x.el', text, NAMES)]
+
+
+class CallsTest(unittest.TestCase):
+    def test_a_call_and_a_function_quote_count_with_their_definition(self):
+        text = "(defun f () (gone 1))\n(mapc #'gone l)\n(mapc (function other) l)\n"
+        self.assertEqual(sites(text), [('gone', 'f'), ('gone', 'top-level'), ('other', 'top-level')])
+
+    def test_data_binding_names_and_arglists_are_no_calls(self):
+        text = "(defun f (gone) (let ((gone 1)) '(gone) (cl-flet ((gone () 1)) (cond (gone 2)))))"
+        self.assertEqual(sites(text), [])
+
+    def test_a_test_that_proves_the_name_guards_what_it_decides(self):
+        text = """(defun f ()
+  (when (fboundp 'gone) (setq x 1) (gone))
+  (and (functionp #'gone) (gone))
+  (when (fboundp (quote gone)) (gone))
+  (when (and x (fboundp 'gone)) (gone))
+  (if (not (fboundp 'gone)) nil (gone))
+  (unless (not (fboundp 'gone)) (gone))
+  (cond ((not (fboundp 'gone)) nil) ((gone))))"""
+        self.assertEqual(sites(text), [])
+
+    def test_a_test_guards_neither_another_name_nor_its_other_branch(self):
+        text = "(defun f () (if (fboundp 'other) (gone) (other)) (unless (fboundp 'gone) (gone)))"
+        self.assertEqual(sites(text), [('gone', 'f'), ('other', 'f'), ('gone', 'f')])
+
+    def test_or_and_unmodelled_tests_prove_nothing(self):
+        text = """(defun f ()
+  (when (or t (fboundp 'gone)) (gone))
+  (if (and x (not (fboundp 'gone))) nil (gone))
+  (when (my-pred (fboundp 'gone)) (gone)))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 3)
+
+    def test_a_test_that_may_change_something_drops_what_earlier_tests_proved(self):
+        text = """(defun f ()
+  (when (and (fboundp 'gone) (fmakunbound 'gone)) (gone))
+  (and (fboundp 'gone) (fmakunbound 'gone) (gone))
+  (when (and (fboundp 'gone) (eq window-system 'pgtk) (memq x '(a b))) (gone)))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 2)
+
+    def test_a_test_that_may_change_something_drops_an_enclosing_proof(self):
+        text = """(defun f ()
+  (and (fboundp 'gone) (and (fmakunbound 'gone) (gone)))
+  (cond ((not (fboundp 'gone)) nil) ((fmakunbound 'gone) (gone)))
+  (when (fboundp 'gone) (when (fmakunbound 'gone) (gone)))
+  (when (fboundp 'gone) (when (eq x 1) (setq y 2)) (if (stringp x) (gone) (gone))))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 3)
+
+    def test_a_form_that_may_change_something_drops_the_proof_for_the_forms_after_it(self):
+        text = """(defun f ()
+  (when (fboundp 'gone) (when (fmakunbound 'gone) nil) (gone))
+  (when (fboundp 'gone) (fmakunbound 'gone) (gone))
+  (when (fboundp 'gone) (let ((x (fmakunbound 'gone))) (gone)))
+  (if (not (fboundp 'gone)) nil (setq x 1) (unknown) (gone))
+  (cond ((fboundp 'gone) (unknown) (gone)))
+  (when (fboundp 'gone) (gone) (gone))
+  (when (fboundp 'gone) (setq x (fmakunbound 'gone)) (gone))
+  (when (fboundp 'gone) (if (list (fmakunbound 'gone)) nil) (gone)))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 8)
+
+    def test_reading_setting_and_building_keep_the_proof(self):
+        text = """(defun f ()
+  (when (fboundp 'gone) (setq x (list 1 (length l))) (list (lambda (y) (unknown)) (gone)))
+  (when (fboundp 'gone) (progn (setq x (cons 1 (append l nil)))) (let ((y (car l))) (gone))))"""
+        self.assertEqual(sites(text), [])
+
+    def test_a_guard_s_evaluated_argument_is_code(self):
+        self.assertEqual(sites("(defun f () (when (fboundp (gone)) 1))"), [('gone', 'f')])
+
+    def test_a_cond_clause_test_guards_its_body_only(self):
+        text = "(defun f () (cond ((fboundp 'gone) (gone)) (t (gone))))"
+        self.assertEqual(sites(text), [('gone', 'f')])
+
+    def test_a_backquoted_template_is_data_outside_its_unquotes(self):
+        text = "(defun f (v) (list `(gone ,v) `(x ,(gone)) `(a `(b ,(gone))) `(c ,@(other))))"
+        self.assertEqual(sites(text), [('gone', 'f'), ('other', 'f')])
+
+    def test_a_method_s_qualifiers_and_arglist_are_no_calls(self):
+        text = """(cl-defmethod m :around (gone) 1)
+(cl-defmethod m :extra "x" :before ((gone integer)) (other))"""
+        self.assertEqual(sites(text), [('other', 'm')])
+
+    def test_an_escaped_name_is_the_name_the_reader_makes(self):
+        self.assertEqual(sites("(defun f () (gon\\e) #'oth\\er)"), [('gone', 'f'), ('other', 'f')])
+
+
+class TreeTest(unittest.TestCase):
+    def test_the_quick_filter_keeps_blank_and_escaped_spellings(self):
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(['git', 'init', '-q', root], check=True)
+            (Path(root) / 'lisp').mkdir()
+            (Path(root) / 'lisp/a.el').write_text('(defun f ()\n  (\n   gone))\n')
+            (Path(root) / 'lisp/b.el').write_text('(defun g () (oth\\er))\n')
+            (Path(root) / 'lisp/c.el').write_text('(defun h () (gonex))\n')
+            (Path(root) / 'lisp/d.el').write_text('(defun i () (; comment\ngone))\n')
+            (Path(root) / 'lisp/e.el').write_text("(mapc (function ; comment\n gone) l)\n")
+            (Path(root) / 'lisp/f.el').write_text("(mapc (functio\\n gone) l)\n")
+            found, errors = gc.tree_calls(root, NAMES)
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted((c.file, c.name) for c in found),
+                         [('lisp/a.el', 'gone'), ('lisp/b.el', 'other'), ('lisp/d.el', 'gone'),
+                          ('lisp/e.el', 'gone'), ('lisp/f.el', 'gone')])
+
+
+class ProblemsTest(unittest.TestCase):
+    def known(self, *called, malformed=()):
+        return {'gone': gc.Gap('pending', set(called), list(malformed)), 'other': gc.Gap('platform', set(), [])}
+
+    def test_a_listed_call_passes(self):
+        found = [gc.Call('gone', 'lisp/x.el', 'f', 3), gc.Call('gone', 'lisp/x.el', 'f', 9)]
+        self.assertEqual(gc.problems(found, self.known(('lisp/x.el', 'f'))), [])
+
+    def test_an_unlisted_call_fails_with_its_fix(self):
+        (line,) = gc.problems([gc.Call('gone', 'lisp/x.el', 'f', 3)], self.known())
+        self.assertTrue(line.startswith('lisp/x.el:3: f calls gone, which Romacs lacks (pending)'), line)
+        self.assertIn('`called: lisp/x.el f` to ledger/defun-gaps/gone', line)
+
+    def test_a_listed_call_that_is_gone_fails(self):
+        (line,) = gc.problems([], self.known(('lisp/x.el', 'f')))
+        self.assertTrue(line.startswith('ledger/defun-gaps/gone: lists lisp/x.el f, which no longer calls'), line)
+
+    def test_a_fragment_is_its_reason_then_its_calls(self):
+        gap = gc.fragment('platform: X11 only\ncalled: lisp/x.el f\ncalled: lisp/y.el g\n')
+        self.assertEqual(gap, gc.Gap('platform: X11 only', {('lisp/x.el', 'f'), ('lisp/y.el', 'g')}, []))
+
+    def test_a_malformed_line_is_named_with_its_place(self):
+        gap = gc.fragment('pending\ncalled: lisp/x.el\ncalled: lisp/x.el f g\ncalled:  f\nstray\n'
+                          'called: lisp/x.el f\tg\ncalled: lisp/x.el\tf\ncalled: lisp/x.el  f\n')
+        self.assertEqual([n for n, _ in gap.malformed], [2, 3, 4, 5, 6, 7, 8])
+        lines = gc.problems([], {'gone': gap})
+        self.assertTrue(lines[0].startswith("ledger/defun-gaps/gone:2: 'called: lisp/x.el' is no "
+                                            "`called: FILE FUNCTION`"), lines[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

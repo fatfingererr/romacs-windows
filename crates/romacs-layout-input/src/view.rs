@@ -270,6 +270,9 @@ pub struct MotionRows {
     pub height: f32,
     /// Start byte of the row immediately after `pos` when stepping forward, if any.
     pub next: Option<usize>,
+    /// Whether the reached row wraps onto the next (GNU's continued row);
+    /// false when stepping back.
+    pub continued: bool,
 }
 
 /// Result of `Query::RowsBetween`.

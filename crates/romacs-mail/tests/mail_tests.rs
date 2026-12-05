@@ -415,6 +415,10 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
         parse_notmuch_dump_line("+inbox +jev-x +new -- id:a%20b").unwrap(),
         ("a b".into(), vec!["inbox".into()])
     );
+    assert_eq!(
+        parse_notmuch_dump_line(" -- id:untagged@example.test").unwrap(),
+        ("untagged@example.test".into(), Vec::<String>::new())
+    );
     let imp = import_notmuch_dump(&mut conn, Cursor::new(dump)).unwrap();
     assert_eq!(imp.messages_matched, 2);
     let fast2 = FastIndex::load(&conn).unwrap();

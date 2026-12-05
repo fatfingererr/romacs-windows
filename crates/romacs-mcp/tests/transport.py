@@ -16,6 +16,71 @@ import unittest
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 BUDGET = 300
+MODERN = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}}}
+
+
+class Lines:
+    """One end of a line-framed stream, read a message at a time; SEEN keeps
+    every message read, RAW its line's bytes, the LF aside."""
+
+    def __init__(self, read, write=None):
+        self.read, self.write, self.buffer, self.seen, self.raw = read, write, b"", [], []
+
+    def next(self, seconds):
+        deadline = time.monotonic() + seconds
+        while b"\n" not in self.buffer:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            part = self.read(left)
+            if part == b"":
+                return None
+            self.buffer += part or b""
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        self.raw.append(line)
+        self.seen.append(json.loads(line))
+        return self.seen[-1]
+
+    def wait(self, method=None, id=None, seconds=5):
+        deadline = time.monotonic() + seconds
+        while (message := self.next(deadline - time.monotonic())) is not None:
+            if (method is None or message.get("method") == method) and (id is None or message.get("id") == id):
+                return message
+        raise AssertionError(f"no {method or ''} {id if id is not None else ''}")
+
+    def quiet(self, method, seconds=.5):
+        """Nothing of METHOD comes within SECONDS."""
+        deadline = time.monotonic() + seconds
+        while (message := self.next(deadline - time.monotonic())) is not None:
+            assert message.get("method") != method, message
+
+    def send(self, message):
+        self.write(json.dumps(message).encode() + b"\n")
+
+
+def editor_end(peer):
+    """The fixture editor's end of a relay's connection."""
+    peer.setblocking(True)
+
+    def read(left):
+        ready, _, _ = select.select([peer], [], [], min(left, .1))
+        return peer.recv(1 << 16) if ready else None
+    return Lines(read, peer.sendall)
+
+
+def harness_end(child):
+    """The harness's end of a relay: its stdin and stdout."""
+    def read(left):
+        ready, _, _ = select.select([child.stdout], [], [], min(left, .1))
+        return os.read(child.stdout.fileno(), 1 << 16) if ready else None
+
+    def write(data):
+        child.stdin.write(data)
+        child.stdin.flush()
+    return Lines(read, write)
+
+
 
 
 class Transport(unittest.TestCase):
@@ -365,12 +430,13 @@ class Transport(unittest.TestCase):
         self.assertIn("outcome unknown", reply["result"]["content"][0]["text"])
 
     def test_reconnect_a_call_queued_behind_a_stuck_socket_is_withdrawn(self):
+        # Lines the editor frames, a socket's worth and more.
         child, _ = self.relay("1")
-        big = "x" * (1 << 20)
-        for n in range(100, 110):
+        big = "x" * 120_000
+        for n in range(100, 160):
             self.say(child, {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "t", "arguments": {"code": big}}})
-        reply = self.hear(child, 109)
-        self.assertIn("not executed", reply["result"]["content"][0]["text"])
+        reply = self.hear(child, 159)
+        self.assertIn("withdrawn before it ran", reply["result"]["content"][0]["text"])
 
     def test_reconnect_a_session_that_answers_lists_both(self):
         child, peer = self.relay()
@@ -566,15 +632,15 @@ class Transport(unittest.TestCase):
         # A server that takes the first call and stops reading, then goes:
         # the calls queued behind it reach its successor in the order made.
         child, peer = self.relay()
-        big = "x" * (1 << 21)
-        self.say(child, {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "t", "arguments": {"code": big}}})
-        for n in range(21, 26):
-            self.say(child, {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "t"}})
+        big = "x" * 120_000
+        for n in range(10, 26):
+            self.say(child, {"jsonrpc": "2.0", "id": n, "method": "tools/call",
+                             "params": {"name": "t", **({"arguments": {"code": big}} if n < 20 else {})}})
         time.sleep(.5)
         self.listener.close()
         os.unlink(self.path)
         peer.close()
-        self.assertIn("outcome unknown", self.hear(child, 20, 10)["result"]["content"][0]["text"])
+        self.assertIn("outcome unknown", self.hear(child, 10, 10)["result"]["content"][0]["text"])
         successor = socket.socket(socket.AF_UNIX)
         successor.bind(self.path)
         successor.listen(4)
@@ -582,7 +648,11 @@ class Transport(unittest.TestCase):
         self.listener = successor
         back, _ = successor.accept()
         self.sockets.append(back)
-        self.assertEqual(self.calls_received(back, 5), [21, 22, 23, 24, 25])
+        again = editor_end(back)
+        again.wait("tools/call", 25, seconds=10)
+        ids = [m["id"] for m in again.seen if m.get("method") == "tools/call"]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(ids[-5:], [21, 22, 23, 24, 25])
 
     def test_reconnect_a_held_call_cancelled_is_never_sent(self):
         later = str(self.root / "later")
@@ -708,6 +778,598 @@ class Transport(unittest.TestCase):
         self.assertEqual(len(self.hear(child, 2)["result"]["tools"]), 1)
         threading.Thread(target=self.answer_probes, args=(peer, 20), daemon=True).start()
         self.hear_method(child, "notifications/tools/list_changed", 20)
+
+    # The relay's own answer to ping, against a fixture standing for the editor.
+    def ends(self):
+        child, peer = self.relay()
+        return harness_end(child), editor_end(peer)
+
+    def ping(self, harness, id, params=None):
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "ping", **({"params": params} if params is not None else {})})
+
+    def local(self, harness, editor, id, params=None):
+        """ping ID's answer, given here: the editor, if any, is never asked."""
+        self.ping(harness, id, params)
+        answer = harness.wait(id=id, seconds=1)
+        if editor:
+            editor.quiet("ping")
+        return answer
+
+    def forwarded(self, harness, editor, id, params=None, answer=None):
+        """ping ID goes to the editor, which answers it ANSWER."""
+        self.ping(harness, id, params)
+        asked = editor.wait("ping", id)
+        editor.send({"jsonrpc": "2.0", "id": asked["id"], **(answer or {"result": {}})})
+        return harness.wait(id=id)
+
+    def offer(self, harness, editor, id="i", name="t", params=None, taken=True):
+        """The harness's initialize, answered by the editor: TAKEN, or refused."""
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "initialize",
+                      "params": params or {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": name}}})
+        asked = editor.wait("initialize", id)
+        editor.send({"jsonrpc": "2.0", "id": asked["id"],
+                     **({"result": {"protocolVersion": "2025-06-18"}} if taken else
+                        {"error": {"code": -32602, "message": "Expected fresh legacy initialization"}})})
+        harness.wait(id=id)
+
+    def initialized(self, harness, editor, params=None):
+        harness.send({"jsonrpc": "2.0", "method": "notifications/initialized", **({"params": params} if params else {})})
+        editor.wait("notifications/initialized")
+
+    def test_reconnect_ping_is_answered_here_at_each_stage_the_editor_confirmed(self):
+        harness, editor = self.ends()
+        self.assertEqual(self.local(harness, editor, 1)["error"]["code"], -32602)
+        self.assertEqual(self.local(harness, editor, 2, MODERN)["result"], {"resultType": "complete"})
+        # An offer the editor has not answered: its stage is the editor's to say.
+        harness.send({"jsonrpc": "2.0", "id": "i", "method": "initialize",
+                      "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}}})
+        asked = editor.wait("initialize")
+        self.ping(harness, 3)
+        pinged = editor.wait("ping", 3)
+        self.assertEqual(self.local(harness, editor, 4, MODERN)["result"], {"resultType": "complete"})
+        editor.send({"jsonrpc": "2.0", "id": asked["id"], "result": {}})
+        editor.send({"jsonrpc": "2.0", "id": pinged["id"], "error": {"code": -32600, "message": "from the editor"}})
+        self.assertEqual(harness.wait(id=3)["error"]["message"], "from the editor")
+        self.assertEqual(self.local(harness, editor, 5)["error"],
+                         {"code": -32600, "message": "Legacy initialization is incomplete"})
+        self.initialized(harness, editor)
+        # Sent is not taken: the editor's result to a plain request says so.
+        self.assertEqual(self.forwarded(harness, editor, 6)["result"], {})
+        self.assertEqual(self.local(harness, editor, 7)["result"], {})
+        self.assertEqual(self.local(harness, editor, 8, {"_meta": {"progressToken": "p"}})["result"], {})
+
+    def test_reconnect_an_initialized_the_editor_refuses_leaves_ping_incomplete(self):
+        # Sol's MCP3-01: an unsupported explicit version, refused by the editor.
+        harness, editor = self.ends()
+        self.offer(harness, editor)
+        self.initialized(harness, editor, {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01",
+                                                     "io.modelcontextprotocol/clientCapabilities": {}}})
+        self.assertEqual(self.local(harness, editor, 1)["error"]["code"], -32600)
+        self.initialized(harness, editor, MODERN)
+        self.forwarded(harness, editor, 2)
+        self.assertEqual(self.local(harness, editor, 3)["result"], {})
+
+    def test_reconnect_with_no_editor_plain_ping_waits_for_the_replay(self):
+        harness, editor = self.ends()
+        self.offer(harness, editor)
+        self.initialized(harness, editor)
+        self.listener.close()
+        os.unlink(self.path)
+        self.sockets[-1].close()
+        time.sleep(.3)
+        self.assertEqual(self.local(harness, None, 1, MODERN)["result"], {"resultType": "complete"})
+        self.ping(harness, 2)
+        self.assertIsNone(harness.next(1), "a plain ping answered with no editor to confirm its stage")
+        successor = socket.socket(socket.AF_UNIX)
+        successor.bind(self.path)
+        successor.listen(4)
+        successor.settimeout(10)
+        self.listener = successor
+        back, _ = successor.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        replay = again.wait("initialize")
+        again.wait("notifications/initialized")
+        held = again.wait("ping", 2)
+        again.send({"jsonrpc": "2.0", "id": held["id"], "result": {"from": "successor"}})
+        self.assertEqual(harness.wait(id=2)["result"], {"from": "successor"})
+        again.send({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
+        time.sleep(.2)
+        self.assertEqual(self.local(harness, again, 3)["result"], {})
+
+    def test_reconnect_a_refused_offer_is_never_replayed(self):
+        harness, editor = self.ends()
+        self.offer(harness, editor)
+        self.initialized(harness, editor)
+        self.offer(harness, editor, "m", params={"protocolVersion": "v"}, taken=False)
+        self.offer(harness, editor, "d", name="duplicate", taken=False)
+        self.forwarded(harness, editor, 1)
+        self.assertEqual(self.local(harness, editor, 11)["result"], {})
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        replay = again.wait("initialize")
+        self.assertEqual(replay["params"]["clientInfo"], {"name": "t"})
+        again.wait("notifications/initialized")
+        # Until the editor answers the replay, a plain ping is its own.
+        self.forwarded(harness, again, 2, answer={"result": {"from": "editor"}})
+        again.send({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
+        time.sleep(.2)
+        self.assertEqual(self.local(harness, again, 3)["result"], {})
+
+    def test_reconnect_an_oversized_ping_goes_to_the_editor(self):
+        # Which ends the connection unanswered: the relay says it never ran.
+        harness, editor = self.ends()
+        self.offer(harness, editor)
+        self.initialized(harness, editor)
+        self.forwarded(harness, editor, 0)
+        self.ping(harness, 1, {"pad": "x" * 131072})
+        editor.wait("ping", 1)
+        self.assertIn("not executed", harness.wait(id=1)["error"]["message"])
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"from": "nowhere"}})
+        self.assertEqual(self.local(harness, editor, 2, {"pad": "x" * 131000})["result"], {})
+
+    def test_reconnect_ids_up_to_the_editor_s_limit_are_answered_here(self):
+        harness, editor = self.ends()
+        for id in ["", "é" * 511, 2 ** 63]:
+            self.assertEqual(self.local(harness, editor, id, MODERN)["id"], id)
+        # Past the limit the editor answers under no id.
+        self.ping(harness, "é" * 511 + "x", MODERN)
+        editor.wait("ping", "é" * 511 + "x")
+        editor.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Request ID is too long"}})
+        self.assertEqual(harness.next(2)["error"]["message"], "Request ID is too long")
+        self.forwarded(harness, editor, "a\nb", MODERN)
+
+    def test_reconnect_an_offer_under_an_id_the_editor_may_take_is_never_guessed(self):
+        # An id with an escape: the editor takes the offer; the relay cannot
+        # say so, and leaves plain pings to the editor until a replay.
+        harness, editor = self.ends()
+        self.offer(harness, editor, id='a"b')
+        self.initialized(harness, editor)
+        self.forwarded(harness, editor, 1, answer={"result": {"from": "editor"}})
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        replay = again.wait("initialize")
+        again.wait("notifications/initialized")
+        again.send({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
+        self.forwarded(harness, again, 2)
+        self.assertEqual(self.local(harness, again, 3)["result"], {})
+
+    def test_reconnect_a_retired_initialized_is_never_taken_for_ready(self):
+        # Sol's MCP3-01a: a cancellation naming no request retires the
+        # queued initialized; the editor stays initializing.
+        harness, editor = self.ends()
+        self.offer(harness, editor)
+        self.initialized(harness, editor)
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}})
+        editor.wait("notifications/cancelled")
+        incomplete = {"error": {"code": -32600, "message": "Legacy initialization is incomplete"}}
+        self.assertEqual(self.forwarded(harness, editor, 1, answer=incomplete)["error"]["code"], -32600)
+        self.assertEqual(self.forwarded(harness, editor, 2, answer=incomplete)["error"]["code"], -32600)
+        # A modern list's result says nothing of the legacy handshake.
+        harness.send({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": MODERN})
+        editor.send({"jsonrpc": "2.0", "id": editor.wait("tools/list", 3)["id"], "result": {"tools": []}})
+        harness.wait(id=3)
+        self.forwarded(harness, editor, 4, answer=incomplete)
+        # A plain one's does: ping is answered here from then on.
+        harness.send({"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}})
+        editor.send({"jsonrpc": "2.0", "id": editor.wait("tools/list", 5)["id"], "result": {"tools": []}})
+        harness.wait(id=5)
+        for id in range(6, 9):
+            self.assertEqual(self.local(harness, editor, id)["result"], {})
+
+    def test_reconnect_overlapping_offers_replay_the_one_taken(self):
+        # Sol's MCP3-01b: B, refused, never displaces A, taken.
+        harness, editor = self.ends()
+        for id, name in [("a", "A"), ("b", "B")]:
+            harness.send({"jsonrpc": "2.0", "id": id, "method": "initialize",
+                          "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": name}}})
+        editor.wait("initialize", "a")
+        editor.wait("initialize", "b")
+        editor.send({"jsonrpc": "2.0", "id": "a", "result": {"protocolVersion": "2025-06-18"}})
+        editor.send({"jsonrpc": "2.0", "id": "b", "error": {"code": -32602, "message": "Expected fresh legacy initialization"}})
+        self.assertIn("result", harness.wait(id="a"))
+        self.assertIn("error", harness.wait(id="b"))
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        self.assertEqual(editor_end(back).wait("initialize")["params"]["clientInfo"], {"name": "A"})
+
+    def test_reconnect_a_waiting_id_s_duplicate_is_refused_here(self):
+        # Sol's Round 3: one call per id on the wire, so a reply under it,
+        # however the editor orders its answers, is that call's.
+        harness, editor = self.ends()
+        self.offer(harness, editor)
+        self.initialized(harness, editor)
+        harness.send({"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}})
+        editor.wait("tools/list", 7)
+        for method, params in [("ping", {}), ("notifications/foo", {}), ("romacs/cancel", {"id": 7}), ("tools/list", {}),
+                               ("tools/call", {"name": "romacs_debug_inspect"})]:
+            harness.send({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+            self.assertEqual(harness.wait(id=7)["error"], {"code": -32600, "message": "Duplicate in-flight request id"})
+        editor.send({"jsonrpc": "2.0", "id": 7, "result": {"tools": [{"name": "romacs_eval"}]}})
+        names = [tool["name"] for tool in harness.wait(id=7)["result"]["tools"]]
+        self.assertEqual(names, ["romacs_eval", "romacs_debug_inspect"])
+        self.assertEqual([m["method"] for m in editor.seen if m.get("id") == 7], ["tools/list"])
+        harness.send({"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}})
+        self.assertEqual(editor.wait("tools/list", 7)["id"], 7)
+
+    def test_reconnect_a_withdrawn_call_s_id_reused_goes_under_the_relay_s(self):
+        # Sol's Round 3: call 1, withdrawn but running, may never answer;
+        # call 2 under its id gets its own reply, and call 1's is dropped.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+
+        def withdrawn(wire):
+            asked = editor.wait("romacs/cancel", seconds=5)
+            self.assertEqual(asked["params"], {"id": wire})
+            editor.send({"jsonrpc": "2.0", "id": asked["id"], "result": {"cancelled": False}})
+            return harness.wait(id=1)["result"]["content"][0]["text"]
+        harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "first"}})
+        editor.wait("tools/call", 1)
+        self.assertIn("(request id 1)", withdrawn(1))
+        harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "second"}})
+        second = editor.wait("tools/call")
+        self.assertTrue(second["id"].startswith("romacs-relay-u-"), second)
+        self.assertIn(json.dumps(second["id"]), withdrawn(second["id"]))
+        harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "third"}})
+        third = editor.wait("tools/call")
+        self.assertNotIn(third["id"], [1, second["id"]])
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"from": "first"}})
+        editor.send({"jsonrpc": "2.0", "id": second["id"], "result": {"from": "second"}})
+        editor.send({"jsonrpc": "2.0", "id": third["id"], "result": {"from": "third"}})
+        self.assertEqual(harness.wait(id=1), {"jsonrpc": "2.0", "id": 1, "result": {"from": "third"}})
+        self.assertIsNone(harness.next(.5))
+
+    def withdrawn_running(self, harness, editor, ids):
+        """Calls IDS, sent and withdrawn as they ran: the relay sends the
+        calls after them under ids of its own."""
+        for id in ids:
+            harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "t"}})
+            editor.wait("tools/call", id)
+        for _ in ids:
+            asked = editor.wait("romacs/cancel", seconds=5)
+            editor.send({"jsonrpc": "2.0", "id": asked["id"], "result": {"cancelled": False}})
+        for id in ids:
+            self.assertIn("outcome unknown", harness.wait(id=id)["result"]["content"][0]["text"])
+
+    def test_reconnect_a_line_the_editor_refuses_goes_as_written(self):
+        # Sol's Round 4: never rewired, so the editor refuses it as it would.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        self.withdrawn_running(harness, editor, [1, 2])
+        crlf = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t"}}).encode() + b"\r"
+        harness.write(crlf + b"\n")
+        editor.wait("tools/call", 1)
+        self.assertEqual(editor.raw[-1], crlf)
+        big = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "t"}}).encode()
+        big += b" " * (131073 - len(big))
+        harness.write(big + b"\n")
+        editor.wait("tools/call", 2)
+        self.assertEqual(editor.raw[-1], big)
+        harness.send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "t"}})
+        self.assertTrue(editor.wait("tools/call")["id"].startswith("romacs-relay-u-"))
+
+    def test_reconnect_a_cancellation_the_editor_would_refuse_cancels_nothing(self):
+        # Sol's Round 4: a 1.0 one, and one with an id, null or not.
+        harness, editor = self.ends()
+        harness.send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "t"}})
+        editor.wait("tools/call", 3)
+        lines = [{"jsonrpc": "1.0", "method": "notifications/cancelled", "params": {"requestId": 3}},
+                 {"jsonrpc": "2.0", "id": None, "method": "notifications/cancelled", "params": {"requestId": 3}}]
+        for line in lines:
+            harness.send(line)
+            self.assertEqual(editor.wait("notifications/cancelled"), line)
+        editor.send({"jsonrpc": "2.0", "id": 3, "result": {"from": "editor"}})
+        self.assertEqual(harness.wait(id=3)["result"], {"from": "editor"})
+
+    def test_reconnect_an_initialize_answered_here_is_cancellable_until_sent(self):
+        # Sol's Round 4: the writer stuck behind a call the editor does not read.
+        harness, editor = self.ends()
+        harness.send({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "t", "arguments": {"code": "x" * (1 << 21)}}})
+        harness.send({"jsonrpc": "2.0", "id": "i", "method": "initialize",
+                      "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}}})
+        self.assertEqual(harness.wait(id="i", seconds=5)["result"]["serverInfo"]["name"], "Romacs")
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "i"}})
+        time.sleep(.3)
+        while editor.next(1) is not None:
+            pass
+        self.assertIn(20, [m.get("id") for m in editor.seen])
+        self.assertNotIn("initialize", [m.get("method") for m in editor.seen])
+        self.assertNotIn("notifications/cancelled", [m.get("method") for m in editor.seen])
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        again.wait("romacs/hello")
+        again.quiet("initialize", 1)
+
+    def test_reconnect_a_late_withdrawal_answer_is_its_own_call_s(self):
+        # Sol's Round 5: call 1 answered before its withdrawal was, its id
+        # reused by call 2.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "first"}})
+        editor.wait("tools/call", 1)
+        withdrawal = editor.wait("romacs/cancel", seconds=5)
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"from": "first"}})
+        self.assertEqual(harness.wait(id=1)["result"], {"from": "first"})
+        harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "second"}})
+        self.assertEqual(editor.wait("tools/call", 1)["params"]["name"], "second")
+        editor.send({"jsonrpc": "2.0", "id": withdrawal["id"], "result": {"cancelled": True}})
+        self.assertIsNone(harness.next(.3))
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"from": "second"}})
+        self.assertEqual(harness.wait(id=1)["result"], {"from": "second"})
+
+    def test_reconnect_a_call_with_no_fresh_id_to_go_under_is_refused(self):
+        # Sol's Round 5: 131072 bytes, compact, has no room for one.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        self.withdrawn_running(harness, editor, [1])
+
+        def request(pad):
+            return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t", "pad": "x" * pad}},
+                              separators=(",", ":")).encode()
+        line = request(131072 - len(request(0)))
+        self.assertEqual(len(line), 131072)
+        harness.write(line + b"\n")
+        self.assertEqual(harness.wait(id=1)["error"]["code"], -32600)
+        editor.quiet("tools/call")
+
+    def test_reconnect_an_offer_the_editor_refuses_as_framed_is_never_replayed(self):
+        # Sol's Round 5: a CR before the LF.
+        harness, editor = self.ends()
+        offer = json.dumps({"jsonrpc": "2.0", "id": "i", "method": "initialize",
+                            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}}})
+        harness.write(offer.encode() + b"\r\n")
+        editor.wait("initialize", "i")
+        editor.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+        harness.wait(seconds=2)
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        again.wait("romacs/hello")
+        again.quiet("initialize", 1)
+
+    def test_reconnect_a_line_the_editor_refuses_waits_on_nothing(self):
+        # Sol's Round 6: a retired call's late result is no CRLF ping's,
+        # and says nothing of the handshake.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        self.withdrawn_running(harness, editor, [1])
+        harness.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode() + b"\r\n")
+        editor.wait("ping", 1)
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"from": "the retired call"}})
+        self.assertIsNone(harness.next(.5))
+        self.assertEqual(self.local(harness, editor, 2)["error"]["code"], -32602)
+
+    def test_reconnect_an_offer_under_an_id_the_editor_refuses_is_never_replayed(self):
+        # Sol's Round 6.
+        harness, editor = self.ends()
+        harness.send({"jsonrpc": "2.0", "id": True, "method": "initialize",
+                      "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}}})
+        editor.wait("initialize", True)
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        again.wait("romacs/hello")
+        again.quiet("initialize", 1)
+
+    def test_reconnect_an_offer_under_a_float_id_is_never_replayed(self):
+        # Sol's Round 7: 1e30 is a float to the editor, whatever it rounds to.
+        harness, editor = self.ends()
+        harness.write(b'{"jsonrpc":"2.0","id":1e30,"method":"initialize","params":{"protocolVersion":"2025-06-18",'
+                      b'"capabilities":{},"clientInfo":{"name":"t"}}}\n')
+        editor.wait("initialize", 1e30)
+        self.sockets[-1].close()
+        back, _ = self.listener.accept()
+        self.sockets.append(back)
+        again = editor_end(back)
+        again.wait("romacs/hello")
+        again.quiet("initialize", 1)
+
+    def test_reconnect_ids_past_64_bits_are_calls_of_their_own(self):
+        # Sol's Round 7: 2^64 and 2^64 + 1, both waiting, each answered with
+        # its own reply, under the harness's ids and then under the relay's.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        ids = [2**64, 2**64 + 1]
+
+        def both(relayed):
+            for id in ids:
+                harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": str(id)}})
+            asked = {editor.wait("tools/call")["params"]["name"]: editor.seen[-1]["id"] for _ in ids}
+            self.assertEqual(sorted(asked), sorted(map(str, ids)))
+            self.assertEqual(all(isinstance(wire, str) for wire in asked.values()), relayed, asked)
+            for id in reversed(ids):
+                editor.send({"jsonrpc": "2.0", "id": asked[str(id)], "result": {"from": str(id)}})
+            answers = {answer["id"]: answer for answer in (harness.next(5), harness.next(5))}
+            self.assertEqual({id: answers[id]["result"] for id in ids}, {id: {"from": str(id)} for id in ids})
+        both(False)
+        self.withdrawn_running(harness, editor, [1])
+        both(True)
+        self.assertIsNone(harness.next(.5))
+
+    def test_reconnect_a_cancellation_and_a_withdrawal_name_ids_past_64_bits(self):
+        # Sol's Round 7: the harness's cancellation and the relay's
+        # withdrawal name the very call, its outcome its own id.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        a, b = 2**64, 2**64 + 1
+        for id in (a, b):
+            harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "t"}})
+            editor.wait("tools/call", id)
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": a}})
+        self.assertEqual(editor.wait("notifications/cancelled")["params"]["requestId"], a)
+        asked = editor.wait("romacs/cancel", seconds=5)
+        self.assertEqual(asked["params"], {"id": b})
+        editor.send({"jsonrpc": "2.0", "id": asked["id"], "result": {"cancelled": False}})
+        self.assertIn(f"(request id {b})", harness.wait(id=b)["result"]["content"][0]["text"])
+        editor.send({"jsonrpc": "2.0", "id": a, "result": {}})
+        self.assertIsNone(harness.next(.5))
+
+    def test_reconnect_an_id_past_a_float_s_range_waits_as_one_call(self):
+        # An integer of 400 digits, which the editor reads whole.
+        child, peer = self.relay()
+        harness, editor = harness_end(child), editor_end(peer)
+        id = int("9" * 400)
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "t"}})
+        editor.wait("tools/call", id)
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "again"}})
+        self.assertEqual(harness.wait(id=id)["error"]["code"], -32600)
+        editor.send({"jsonrpc": "2.0", "id": id, "result": {"from": "first"}})
+        self.assertEqual(harness.wait(id=id)["result"], {"from": "first"})
+        editor.quiet("tools/call")
+
+    def rewired_call(self, id):
+        """A relay whose calls go under ids of its own, and call ID, sent:
+        the ends, and the id the editor knows the call by."""
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        self.withdrawn_running(harness, editor, [1])
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "t"}})
+        wire = editor.wait("tools/call")["id"]
+        self.assertTrue(wire.startswith("romacs-relay-u-"), wire)
+        return harness, editor, wire
+
+    def again(self, harness, editor, id):
+        """Call ID is waited on no longer: a call under it is the editor's."""
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "again"}})
+        editor.send({"jsonrpc": "2.0", "id": editor.wait("tools/call")["id"], "result": {"from": "again"}})
+        self.assertEqual(harness.wait(id=id)["result"], {"from": "again"})
+        self.assertIsNone(harness.next(.5))
+
+    def test_reconnect_a_cancellation_naming_an_id_past_a_float_s_range_cancels_it(self):
+        # Sol's Round 8: 10^309, which the editor reads whole.
+        huge = 10**309
+        harness, editor, wire = self.rewired_call(huge)
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": huge, "reason": "x"}})
+        self.assertEqual(editor.wait("notifications/cancelled")["params"], {"requestId": wire, "reason": "x"})
+        editor.send({"jsonrpc": "2.0", "id": wire, "result": {"from": "cancelled"}})
+        self.again(harness, editor, huge)
+
+    def test_reconnect_a_reply_past_a_float_s_range_is_its_call_s(self):
+        # Sol's Round 8: 10^309 in the result, as written, under the
+        # harness's id.
+        huge = 10**309
+        harness, editor, wire = self.rewired_call(7)
+        editor.send({"jsonrpc": "2.0", "id": wire, "result": {"n": huge}})
+        self.assertEqual(harness.wait(id=7)["result"], {"n": huge})
+        self.assertIn(str(huge).encode(), harness.raw[-1])
+        self.again(harness, editor, 7)
+
+    # Params the editor refuses as a parse error: a float past its range,
+    # alone or as a duplicate key's first value (Sol's Rounds 9 and 10).
+    UNPARSED = [b'"n":1e400', b'"n":1e400,"n":0']
+
+    def test_reconnect_a_ping_with_a_float_past_its_range_is_the_editor_s(self):
+        # Never a local pong: the editor's parse error.
+        for pad in self.UNPARSED:
+            with self.subTest(pad=pad):
+                harness, editor = self.ends()
+                editor.wait("romacs/hello")
+                line = b'{"jsonrpc":"2.0","id":5,"method":"ping","params":' + json.dumps(MODERN)[:-1].encode() + b',' + pad + b'}}'
+                harness.write(line + b"\n")
+                editor.wait("ping")
+                self.assertEqual(editor.raw[-1], line)
+                editor.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+                self.assertEqual(harness.wait()["error"]["code"], -32700)
+
+    def test_reconnect_a_cancellation_with_a_float_past_its_range_cancels_nothing(self):
+        # The editor's parse error; the call still waits.
+        for pad in self.UNPARSED:
+            with self.subTest(pad=pad):
+                harness, editor, wire = self.rewired_call(3)
+                line = b'{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,' + pad + b'}}'
+                harness.write(line + b"\n")
+                editor.wait("notifications/cancelled")
+                self.assertEqual(editor.raw[-1], line)
+                editor.send({"jsonrpc": "2.0", "id": wire, "result": {"from": "the call"}})
+                self.assertEqual(harness.wait(id=3)["result"], {"from": "the call"})
+                self.again(harness, editor, 3)
+
+    def test_reconnect_a_line_the_editor_cannot_parse_leaves_its_stage(self):
+        # Sol's Round 10: refused before dispatch, it moves no handshake.
+        for pad in self.UNPARSED:
+            with self.subTest(pad=pad):
+                harness, editor = self.ends()
+                editor.wait("romacs/hello")
+                unparsed = b'{"jsonrpc":"2.0","id":9,"method":"initialize","params":{' + pad + b'}}\n'
+                harness.write(unparsed)
+                editor.wait("initialize", 9)
+                self.assertEqual(self.local(harness, editor, 1)["error"]["code"], -32602)
+                self.offer(harness, editor)
+                harness.write(unparsed)
+                editor.wait("initialize", 9)
+                self.assertEqual(self.local(harness, editor, 2)["error"]["code"], -32600)
+
+    def test_reconnect_a_cancellation_rewritten_stays_within_the_frame_limit(self):
+        # Sol's Round 9: a compact cancellation of 131072 bytes, its reason
+        # the pad, under a wire id longer than the harness's.
+        harness, editor, wire = self.rewired_call(1)
+        line = lambda reason: json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                          "params": {"requestId": 1, "reason": reason}}, separators=(",", ":"))
+        full = line("x" * (131072 - len(line(""))))
+        self.assertEqual(len(full), 131072)
+        harness.write(full.encode() + b"\n")
+        self.assertEqual(editor.wait("notifications/cancelled")["params"], {"requestId": wire})
+        self.assertLessEqual(len(editor.raw[-1]), 131072)
+        editor.send({"jsonrpc": "2.0", "id": wire, "result": {"from": "cancelled"}})
+        self.again(harness, editor, 1)
+
+    def test_reconnect_the_relay_s_own_ids_are_its_own(self):
+        harness, editor = self.ends()
+        hello = editor.wait("romacs/hello")["id"]
+        harness.send({"jsonrpc": "2.0", "id": hello, "method": "tools/list", "params": {}})
+        self.assertEqual(harness.wait(id=hello)["error"]["message"], "Request ID is reserved by the relay")
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": hello}})
+        editor.send({"jsonrpc": "2.0", "id": hello, "result": {}})
+        self.assertIsNone(harness.next(.5))
+        editor.quiet("tools/list")
+        self.assertNotIn("notifications/cancelled", [m.get("method") for m in editor.seen])
+        # Sol's Round 3: nor may it withdraw one of the relay's calls.
+        harness.send({"jsonrpc": "2.0", "id": 5, "method": "romacs/cancel", "params": {"id": "romacs-relay-initialize-1"}})
+        self.assertEqual(harness.wait(id=5)["error"]["code"], -32600)
+        editor.quiet("romacs/cancel")
+
+    def test_reconnect_a_line_with_a_cr_reaches_the_editor_as_written(self):
+        # Sol's MCP3-05: the editor counts a CR toward its frame, and its
+        # UTF-8 check refuses one at any length.
+        harness, editor = self.ends()
+
+        def ping(id, width):
+            line = json.dumps({"jsonrpc": "2.0", "id": id, "method": "ping", "params": MODERN}).encode()
+            return line + b" " * (width - len(line))
+        for id, width in [(1, 131072), (2, 1000)]:
+            harness.write(ping(id, width) + b"\r\n")
+            self.assertEqual(editor.wait("ping", id)["id"], id)
+            self.assertEqual(editor.raw[-1], ping(id, width) + b"\r")
+        harness.write(ping(3, 131072) + b"\n")
+        self.assertEqual(harness.wait(id=3)["result"], {"resultType": "complete"})
+        editor.quiet("ping")
+
+    def test_reconnect_a_sent_call_the_harness_cancels_is_no_longer_waited_on(self):
+        # The editor never answers a cancelled call: the relay neither
+        # withdraws it past the reply timeout nor answers it itself.
+        child, peer = self.relay("1")
+        harness, editor = harness_end(child), editor_end(peer)
+        harness.send({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "t"}})
+        editor.wait("tools/call", 9)
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}})
+        editor.wait("notifications/cancelled")
+        editor.quiet("romacs/cancel", 2.5)
+        self.assertIsNone(harness.next(.2))
+
+    def test_reconnect_a_last_line_with_no_lf_is_read(self):
+        harness, editor = self.ends()
+        harness.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": MODERN}).encode())
+        self.children[-1].stdin.close()
+        self.assertEqual(harness.wait(id=1)["result"], {"resultType": "complete"})
 
     def test_cli_requires_one_absolute_socket(self):
         for args in [["--socket", "relative"], ["--socket"], ["--server"], ["--server", "a/b"],

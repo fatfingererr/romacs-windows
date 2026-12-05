@@ -878,6 +878,39 @@ fn internal_lisp_face_equal_p(cx, face1: Value, face2: Value; optional frame: Va
     Ok(if equal { Value::TRUE } else { Value::NIL })
 }}
 
+defsubr! { name = "internal-lisp-face-empty-p", gnu = "xfaces.c:4600", effect = Reads,
+fn internal_lisp_face_empty_p(cx, face: Value; optional frame: Value) {
+    // FRAME t: the defaults for new frames; nil: the selected frame.
+    let frame = if frame == Value::TRUE { Value::NIL } else { cx.face_frame(frame, true)? };
+    let resolved = resolve(cx, face, true)?;
+    let lface = cx.face_lookup(resolved, frame)?;
+    if lface == Value::NIL { return Err(signal(cx, "Invalid face", resolved)); }
+    Ok(if empty_lface(cx, lface)? { Value::TRUE } else { Value::NIL })
+}}
+
+// xfaces.c:812: a string (a file name), or (WIDTH HEIGHT DATA) whose
+// positive fixnum sizes DATA's bytes hold, rows of (WIDTH + 7) / 8 bytes.
+defsubr! { name = "bitmap-spec-p", gnu = "xfaces.c:812", effect = Pure,
+fn bitmap_spec_p(cx, object: Value) {
+    let valid = match cx.kind(object) {
+        Kind::String | Kind::Bytes => true,
+        _ => bitmap_list(cx, object)?,
+    };
+    Ok(if valid { Value::TRUE } else { Value::NIL })
+}}
+
+/// Whether OBJECT is a list (WIDTH HEIGHT DATA ...) of a bitmap DATA holds.
+fn bitmap_list(cx: &mut Leaf<'_>, object: Value) -> std::result::Result<bool, Fault> {
+    let Some((width, rest)) = cx.pair(object) else { return Ok(false) };
+    let Some((height, rest)) = cx.pair(rest) else { return Ok(false) };
+    let Some((data, _)) = cx.pair(rest) else { return Ok(false) };
+    let size = |v: Value| v.integer_value().filter(|n| (1..=i64::from(i32::MAX)).contains(n));
+    let (Some(width), Some(height)) = (size(width), size(height)) else { return Ok(false) };
+    if !matches!(cx.kind(data), Kind::String | Kind::Bytes) { return Ok(false); }
+    let bytes = i64::try_from(cx.string_view_from(data, 0)?.bytes().len()).unwrap_or(i64::MAX);
+    Ok(height <= bytes / ((width + 7) / 8))
+}
+
 /// xfaces.c face_attr_equal_p: lface attributes X and Y of one type,
 /// strings by their bytes, numbers and symbols only when `eq', other
 /// objects `equal'.

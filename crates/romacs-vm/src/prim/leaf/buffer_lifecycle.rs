@@ -74,6 +74,14 @@ impl Leaf<'_> {
         let bytes = text.all_internal_bytes();
         Ok(f(&bytes, text.multibyte()))
     }
+    /// VISIT each chunk of BUFFER's whole text, narrowing aside, in GNU's
+    /// internal form and in order, until it returns false; whether every
+    /// chunk was visited.
+    pub fn for_each_buffer_chunk(&self, buffer: Value, mut visit: impl FnMut(&[u8]) -> bool) -> std::result::Result<bool, Fault> {
+        let text = self.vm.text(buffer).map_err(|_| Fault::Wrong("bufferp", buffer))?;
+        let all = 0..text.len_bytes();
+        Ok(text.for_each_chunk::<std::convert::Infallible>(all, |chunk, _| Ok(visit(chunk))).unwrap_or(true))
+    }
     /// F of BUFFER's whole text in GNU's internal form, as its gap holds it.
     pub fn with_buffer_internal_bytes<T>(&self, buffer: Value, f: impl FnOnce(&[u8]) -> T) -> std::result::Result<T, Fault> {
         let text = self

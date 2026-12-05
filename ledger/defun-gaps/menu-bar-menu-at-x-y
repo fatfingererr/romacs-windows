@@ -1,1 +1,3 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/menu-bar.el menu-bar-open
+called: lisp/menu-bar.el popup-menu

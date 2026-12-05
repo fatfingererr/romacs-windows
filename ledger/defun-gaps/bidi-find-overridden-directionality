@@ -1,1 +1,3 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/international/mule-cmds.el highlight-confusing-reorderings
+called: lisp/international/textsec.el textsec-bidi-controls-suspicious-p
