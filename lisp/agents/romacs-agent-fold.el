@@ -422,9 +422,9 @@ start, so sessions survive it."
     (pcase (condition-case err (pcase-let ((`(,dirs . ,quick) (romacs-agent--start-choice)))
                                  (cons 'chosen (romacs-agent--to-load dirs quick)))
              ;; Not chosen: no start under way, so the next view's asks again.
-             ;; The store not read yet (the writer making it again for this
-             ;; build) is no rows unknown: chosen once it is, never every
-             ;; session loaded as unlisted.
+             ;; A session's queue not read (an I/O error) is no rows
+             ;; unknown: chosen once it is, never every session loaded as
+             ;; unlisted.
              (romacs-agent-store-unread
               (setq romacs-agent--restoring nil romacs-agent--rows-seen nil)
               (romacs-agent--restore-later)
@@ -438,8 +438,6 @@ start, so sessions survive it."
       ;; Its tail waits for sessions loaded earlier and folded aside still.
       (`(chosen . ,_) (romacs-agent--restore-finish)))))
 
-(defvar romacs-agent-store-readable-hook)
-
 (defvar romacs-agent--restore-retry nil
   "The timer trying a start's restore again, held by an unread store.")
 
@@ -447,18 +445,14 @@ start, so sessions survive it."
   "Seconds after which a restore an unread store held is tried again.")
 
 (defun romacs-agent--restore-later ()
-  "Restore once the store is read: when its writer says so, or, a read
-that failed for a moment having no writer to answer it, a while later,
-whichever comes first."
-  (add-hook 'romacs-agent-store-readable-hook #'romacs-agent--restore-when-readable)
+  "Restore a while later: a read that failed for a moment goes again."
   (unless (timerp romacs-agent--restore-retry)
     (setq romacs-agent--restore-retry
           (run-at-time romacs-agent--restore-retry-after nil #'romacs-agent--restore-when-readable))))
 
 (defun romacs-agent--restore-when-readable ()
-  "The store is read now, or a while has passed: the start's restore it
-held goes on, once, unless one ran meanwhile."
-  (remove-hook 'romacs-agent-store-readable-hook #'romacs-agent--restore-when-readable)
+  "A while has passed: the start's restore an unread store held goes on,
+once, unless one ran meanwhile."
   (when (timerp romacs-agent--restore-retry) (cancel-timer romacs-agent--restore-retry))
   (setq romacs-agent--restore-retry nil)
   (unless (or romacs-agent--restoring romacs-agent--restore-pending

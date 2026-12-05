@@ -39,7 +39,6 @@
 (require 'romacs-agent-index)
 (require 'romacs-agent-wire)
 (require 'romacs-agent-events)
-(require 'romacs-agent-turns)
 (require 'romacs-agent-renew)
 (require 'romacs-mcp)
 
@@ -1718,17 +1717,12 @@ meanwhile, or a read after a place would fold too many."
 
 (defun romacs-agent-service--turn-start (session end)
   "The seq of the start of the turn SESSION's records before seq END end
-in.  A turn starts at each row's first seq (romacs-agent-turns, each
-turn's kept exactly), and past the newest such row's end: records there,
-a turn under way or not yet written, begin with no turn under way; with
-no row before END, at the session's start (nil).  The rows are read in
-one statement, one snapshot of them."
-  (when-let* ((row (car (and-let* ((db (romacs-agent-turns--db)))
-                          (sqlite-select db (concat "select first_seq, last_seq from turns where session = ? and first_seq > 0"
-                                                    " and first_seq < ? order by first_seq desc limit 1")
-                                         (list (romacs-agent-id session) end))))))
-    (let ((after (1+ (or (cadr row) (car row)))))
-      (if (< after end) after (car row)))))
+in: its last prompt before END (a turn begins at one), or nil, its
+start, with none."
+  (when-let* ((db (romacs-agent-events--db)))
+    (caar (sqlite-select db (concat "select max(seq) from events where session = ? and kind = 'in' and seq < ?"
+                                    " and json_extract(record, '$.in.romacsRequest') is not null")
+                         (list (romacs-agent-id session) end)))))
 
 (defun romacs-agent-service--history-reply (rpc session upto epoch units reset from)
   "A history reply of UNITS (each (SEQ . SENT)) through UPTO under EPOCH, or

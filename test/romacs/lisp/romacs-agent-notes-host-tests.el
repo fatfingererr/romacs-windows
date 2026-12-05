@@ -67,7 +67,7 @@ state and runtime directories its own."
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
                                             (concat "XDG_RUNTIME_DIR=" run))
                                       process-environment))
-         (romacs-agent-events-store nil)
+
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent--launched (make-hash-table :test #'equal))
          (romacs-agent--held-notes (make-hash-table :test #'equal))
@@ -178,7 +178,7 @@ state and runtime directories its own."
        (with-temp-buffer
          (call-process (expand-file-name invocation-name invocation-directory) nil t nil "--batch"
                        "-l" "romacs-agent" "-l" "romacs-agent-writer"
-                       "--eval" (format "(progn (setq romacs-agent-events-store nil) (romacs-agent--load %S) (romacs-agent--note (romacs-agent-get %S) (romacs-mcp--object \"type\" \"plan\")))"
+                       "--eval" (format "(progn (romacs-agent--load %S) (romacs-agent--note (romacs-agent-get %S) (romacs-mcp--object \"type\" \"plan\")))"
                                         (romacs-agent-dir session) id)))
        (romacs-agent-notes-host-tests--check session '("plan"))
        ;; Its host ends a moment after the process that attached to it.

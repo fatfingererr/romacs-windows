@@ -409,7 +409,7 @@ line's `env' sets only its own configuration variable."
             (should-not (memq feat (romacs-agent--driver-features)))
             (should (member file (plist-get (romacs-agent--driver-sources) :files)))
             (should (member file (plist-get (alist-get 'romacs-agent--fold-drivers
-                                                       (romacs-agent-store--writer-bindings))
+                                                       (romacs-agent--fold-bindings (mapcar #'car romacs-agent--drivers)))
                                             :files)))))
       (delete-file file))))
 

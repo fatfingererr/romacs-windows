@@ -1,19 +1,19 @@
-;;; romacs-agent-store.el --- Per-session queued prompts and shared SQLite store open  -*- lexical-binding: t -*-
+;;; romacs-agent-store.el --- Per-session queued prompts and the old SQLite store, read  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
 ;; Per-session atomic JSON persistence (`DIR/queued.json') for queued user
 ;; drafts (with one-time lazy migration from the legacy SQLite `queued'
-;; table), shared SQLite open/writer plumbing (`sessions.sqlite' in WAL mode)
-;; for the remaining tables (`events' and `turns'), plus pure row-tuple
-;; helpers over the 23-element rows returned by `romacs-agent-index'.
+;; table), the agents' `sessions.sqlite' opened to read (an earlier build's
+;; store, which nothing writes now: romacs-agent-events.el reads the
+;; records it holds), plus pure row-tuple helpers over the 23-element rows
+;; returned by `romacs-agent-index'.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'romacs-agent)
-(require 'romacs-agent-writer)
 
 (declare-function romacs--agent-owner-lock "crates/romacs-vm/src/prims/agent_log.rs" (root action))
 
@@ -33,131 +33,28 @@ Return non-nil when held by this process."
   (romacs--agent-owner-lock (romacs-agent--state-root) 'release))
 
 (defvar romacs-agent-store--db nil
-  "The open database, as ((FILE . QUEUED) . DB), or nil: QUEUED when it
-was opened to read, its writes queued to the writer.")
+  "The store opened to read, as (FILE . DB), or nil.")
 
 (defun romacs-agent-store--file ()
   "Path to the shared SQLite file under the agents' state root."
   (expand-file-name "sessions.sqlite" (romacs-agent--state-root)))
 
-(defvar romacs-agent-store--readonly nil
-  "Whether this process's connection only reads: the editor's, whose
-writes go to the writer (`romacs-agent-writer-queued-p').  Its tables are
-the writer's to make.")
-
-(defun romacs-agent-store-readonly-p ()
-  "Whether this process only reads the store (`romacs-agent-store--readonly')."
-  romacs-agent-store--readonly)
-
-(defun romacs-agent-store--open ()
-  "The database of the current state root, opened and made once; nil when
-this build has no SQLite or it cannot be opened.  In the editor, whose
-writes are queued to the writer, it is opened to read, once the writer
-has made it."
-  (let* ((file (romacs-agent-store--file)) (queued (romacs-agent-writer-queued-p))
-         ;; Opened as this process writes: one opened to write before its
-         ;; writes were queued (early in a start) is opened again, to read.
-         (key (cons file queued)))
-    (if (equal (car romacs-agent-store--db) key) (cdr romacs-agent-store--db)
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
-      (setq romacs-agent-store--db nil)
-      (if queued (romacs-agent-store--open-to-read file) (romacs-agent-store--open-to-write file)))))
-
 (define-error 'romacs-agent-store-unread "The agents' store could not be read")
 
-(defconst romacs-agent-store-patient 60000
-  "The milliseconds a process off the editor waits for the store's lock:
-the writer and migration workers wait for each other rather than lose a write.")
-
-(defvar romacs-agent-store-patience 200
-  "The milliseconds this process's connection waits for the store's lock,
-from its first statement: short in the editor, which must not stall,
-`romacs-agent-store-patient' off it.")
-
-(defun romacs-agent-store--open-to-read (file)
-  "FILE opened to read, or nil while the writer has not made its tables.
-The writer is asked to then, once (`romacs-agent-store--made')."
-  (if (not (file-exists-p file))
-      (progn (romacs-agent-store--make-soon) nil)
-    (condition-case err
-        (let ((db (sqlite-open file t)))
-          (sqlite-pragma db (format "busy_timeout = %d" romacs-agent-store-patience))
-          (if (< (caar (sqlite-select db "select count(*) from sqlite_master where type = 'table' and name in ('events', 'turns')"))
-                 2)
-              (progn (sqlite-close db) (romacs-agent-store--make-soon) nil)
-            (setq romacs-agent-store--readonly t)
-            (setq romacs-agent-store--db (cons (cons file t) db))
-            db))
-      (error (message "romacs-agent-store: %s" (error-message-string err)) nil))))
-
-(defvar romacs-agent-store--making nil "Whether the writer is making the store.")
-
-(defvar romacs-agent-store-readable-hook nil
-  "Run in the editor once the writer has answered its asking to make the
-store (`romacs-agent-store--make-soon'): what waited for the store to be
-read here goes on.")
-
-(defun romacs-agent-store--make-soon ()
-  "Ask the writer to make the store, once until it has."
-  (unless romacs-agent-store--making
-    (setq romacs-agent-store--making t)
-    (romacs-agent-write 'romacs-agent-store--made nil
-                        (lambda (_answer)
-                          (setq romacs-agent-store--making nil)
-                          (romacs-agent--run-hook 'romacs-agent-store-readable-hook)))))
-
-(defvar romacs-agent-store-made-functions nil
-  "Functions that make the tables of the store's other modules, called by
-the writer once it has opened it (`romacs-agent-store--made').")
-
-(defun romacs-agent-store--writer-open ()
-  "In a writer: the store opened, its directory made first."
-  (make-directory (file-name-directory (romacs-agent-store--file)) t)
-  (romacs-agent-store--open))
-
-(defun romacs-agent-store--made ()
-  "In a writer: the store opened, every module's tables made."
-  (when (romacs-agent-store--writer-open) (run-hooks 'romacs-agent-store-made-functions) t))
-
-(defun romacs-agent-store--writer-start ()
-  "The writer's start: the store opened, its tables made, its waits long,
-its commits not synced one by one (`synchronous=NORMAL')."
-  (when-let* ((db (let ((romacs-agent-store-patience romacs-agent-store-patient)) (romacs-agent-store--writer-open))))
-    (sqlite-pragma db "synchronous = NORMAL")
-    (romacs-agent-store--made)))
-
-(add-hook 'romacs-agent-writer-start-functions #'romacs-agent-store--writer-start)
-
-(defun romacs-agent-store--writer-bindings ()
-  "What the writer starts with: the editor's agents' options, registered
-driver sources, and the long wait for the store's lock."
-  (cons (cons 'romacs-agent-store-patience romacs-agent-store-patient)
-        (romacs-agent--fold-bindings (mapcar #'car romacs-agent--drivers))))
-
-(setq romacs-agent-writer-bindings-function #'romacs-agent-store--writer-bindings)
-
-(defconst romacs-agent-store--wal-limit (ash 64 20)
-  "The longest the store's WAL file stays once it is reset, in bytes
-\(crates/romacs-mcp/src/host.rs says the same).")
-
-(defun romacs-agent-store--open-to-write (file)
-  "FILE opened to write and its tables made; nil when it cannot be."
-  (setq romacs-agent-store--readonly nil)
-  (when (and (fboundp 'sqlite-available-p) (sqlite-available-p)
-             (file-directory-p (file-name-directory file)))
-    (condition-case err
-        (let ((db (sqlite-open file)))
-          (sqlite-pragma db (format "busy_timeout = %d" romacs-agent-store-patience))
-          (sqlite-pragma db "journal_mode = WAL")
-          (sqlite-pragma db (format "journal_size_limit = %d" romacs-agent-store--wal-limit))
-          (set-file-modes file #o600)
-          (setq romacs-agent-store--db (cons (cons file nil) db))
-          db)
-      (sqlite-locked-error
-       (if (>= romacs-agent-store-patience romacs-agent-store-patient) (signal (car err) (cdr err))
-         (message "romacs-agent-store: %s" (error-message-string err))
-         nil))
-      (error (message "romacs-agent-store: %s" (error-message-string err)) nil))))
+(defun romacs-agent-store--open ()
+  "The store of the current state root, opened to read, or nil when there
+is none or this build has no SQLite.  Nothing makes or writes it now."
+  (let ((file (romacs-agent-store--file)))
+    (if (equal (car romacs-agent-store--db) file) (cdr romacs-agent-store--db)
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      (setq romacs-agent-store--db nil)
+      (when (and (fboundp 'sqlite-available-p) (sqlite-available-p) (file-exists-p file))
+        (condition-case err
+            (let ((db (sqlite-open file t)))
+              (sqlite-pragma db "busy_timeout = 200")
+              (setq romacs-agent-store--db (cons file db))
+              db)
+          (error (message "romacs-agent-store: %s" (error-message-string err)) nil))))))
 
 (defun romacs-agent-store--last-seq (journal)
   "The seq of JOURNAL's last record, read from its last bytes alone, or nil."
@@ -276,18 +173,12 @@ Signals `romacs-agent-store-unread' if FILE cannot be read or parsed."
 
 (defun romacs-agent-store--legacy-rows (table sql &optional args)
   "Query legacy SQLite TABLE with SQL and ARGS if `sessions.sqlite' has it.
-Leaves the table untouched.  Signals on I/O or SQLite error."
-  (let ((db-file (romacs-agent-store--file)))
-    (when (and (file-attributes db-file) (fboundp 'sqlite-available-p) (sqlite-available-p))
-      (let* ((cached (and (equal (caar romacs-agent-store--db) db-file) (cdr romacs-agent-store--db)))
-             (db (or cached (let ((handle (or (sqlite-open db-file t)
-                                              (error "Cannot open legacy store %s" db-file))))
-                              (sqlite-pragma handle (format "busy_timeout = %d" romacs-agent-store-patience))
-                              handle))))
-        (unwind-protect
-            (when (sqlite-select db "select 1 from sqlite_master where type = 'table' and name = ?" (list table))
-              (sqlite-select db sql args))
-          (unless cached (ignore-errors (sqlite-close db))))))))
+Signals when it is there but cannot be read: what it holds is not taken
+for nothing."
+  (when (and (file-attributes (romacs-agent-store--file)) (fboundp 'sqlite-available-p) (sqlite-available-p))
+    (let ((db (or (romacs-agent-store--open) (error "Cannot open legacy store %s" (romacs-agent-store--file)))))
+      (when (sqlite-select db "select 1 from sqlite_master where type = 'table' and name = ?" (list table))
+        (sqlite-select db sql args)))))
 
 (defun romacs-agent-store--legacy-queued (id file)
   "Migrate legacy queued rows for session ID from `sessions.sqlite' into FILE

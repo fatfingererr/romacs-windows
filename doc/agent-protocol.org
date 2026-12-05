@@ -36,13 +36,14 @@ work.  Status: slice 0 built.
 
 ** The supervisor: =romacs-agent-host=
 =crates/romacs-mcp/src/host.rs= (1,329 lines) runs one harness per
-session, owns its stdio, and keeps every line as a record:
-=events= rows in =sessions.sqlite= (=--store=), or =journal.jsonl= for a
-session not yet imported.
+session, owns its stdio, and keeps every line as a record: in
+=journal.jsonl=, or in a ring in memory (=--ring=).  Records an earlier
+build moved to =events= rows in =sessions.sqlite= are read there, and
+written to no more.
 
 - *Records:* ={"seq":N,"t":T,"out"|"in"|"note"|"exit":...}=.  A line that
   parses as JSON is kept as JSON.  Thinking-token counter lines and
-  Claude's =input_json_delta= events are dropped in SQLite.  A record that
+  Claude's =input_json_delta= events are dropped in a ring.  A record that
   ends a turn (Claude =result=, Codex =turn/completed=), a note and an exit
   are synced.
 - *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=.
@@ -346,9 +347,8 @@ JSON-RPC errors with numeric codes and =data.kind=:
 - *Epochs are read where history is.*  An open and each page carry the
   cursor with its epoch and adapter; a page of another than the open's
   makes the client discard its history and open again.  A live event
-  carries its seq alone.  Records a client was sent live can still be
-  compacted once the harness stops; its next history read sees the
-  epoch move.
+  carries its seq alone.  A client sent records live by one run sees
+  the epoch move at its next history read once another runs.
 - *A client's resume cursor* is the end of what it holds without a gap:
   the highest seq below which it holds every record unit.  Live events
   past a gap it is still pulling never advance it, so a second
@@ -480,8 +480,9 @@ paging ever holds live delivery back.
   cursor's seq where: the client asks on from there.  The epoch is read
   before and after the replay: moved, the reply is =reset=.  A client
   compares a reply's epoch and adapter with those its history was read
-  under, and draws afresh on any other.  A session still in a journal
-  (one an install found running) has none served (=unsupported=).
+  under, and draws afresh on any other.  Only a session whose records
+  an earlier build moved to SQLite has history served; another has
+  none (=unsupported=).
 
 ** Pending requests
 - *Request (normative):*

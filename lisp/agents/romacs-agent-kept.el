@@ -16,7 +16,6 @@
 
 (defvar romacs-agent-loaded-functions)
 (declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
-(declare-function romacs-agent-turns-first-seqs "romacs-agent-turns" (session n &optional before))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
 (declare-function romacs-agent-events-last-prompt "romacs-agent-events" (session))
@@ -241,14 +240,9 @@ read.")
   "Where to replay SESSION's records from to draw its last TURNS prompts
 between places BEGIN and END: (FROM . PROMPTS), as
 `romacs-agent--journal-file-tail' says (BUDGET its), of whichever holds
-them.  SQLite's records' last turns, when it has rows for them, are where
-its turns' rows say they begin (romacs-agent-turns): no record is read to
-find it.  A journal's tail is read from its end, within BUDGET: its rows
-would only name a seq to search the same bytes for, further back when
-they lag."
+them: a journal's tail is read from its end, within BUDGET."
   (if (romacs-agent-events-p session)
-      (or (and (not begin) (romacs-agent--turns-tail session turns budget end))
-          (romacs-agent-events-tail session turns end begin))
+      (romacs-agent-events-tail session turns end begin)
     (romacs-agent--journal-file-tail session turns end begin budget)))
 
 (defun romacs-agent-tail-start (session turns records &optional end)
@@ -264,28 +258,6 @@ the agents service reads for one."
               ((> (- end (or from 0)) records)))
         (- end records)
       from)))
-
-(defun romacs-agent--turns-tail (session turns &optional budget before)
-  "(FROM . TURNS), FROM the place of SESSION's TURNSth latest turn's first
-record, from its turns' rows (those before seq BEFORE when given, of
-SQLite's records); nil when it has fewer rows than that, none earlier
-\(all of it is then drawn), or for a journal when it begins more than
-BUDGET bytes before the journal's end (`romacs-agent-journal-tail-bytes'
-by default; `none', no bound)."
-  ;; Bounded as the journal's own tail is (`none', not at all): looked for
-  ;; only within the bound's bytes.
-  (let ((bound (cond ((eq budget 'none) nil) (budget) (t romacs-agent-journal-tail-bytes))))
-    (when-let* (((fboundp 'romacs-agent-turns-first-seqs))
-                (seqs (romacs-agent-turns-first-seqs session (1+ turns) before))
-                ;; One turn more than drawn: what is before it is earlier turns.
-                ((> (length seqs) turns))
-                (seq (nth (1- turns) seqs))
-                (from (if (romacs-agent-events-p session) seq
-                        (romacs-agent--journal-file-after session seq bound t)))
-                ((integerp from))
-                ((or (romacs-agent-events-p session) (not bound)
-                     (<= (- (romacs-agent--journal-end session) from) bound))))
-      (cons from turns))))
 
 (defvar romacs-agent--scan-deadline nil
   "A `float-time' a scan of a journal for its last turns must end by, or
@@ -378,13 +350,16 @@ first turn, read from its start in growing spans."
 
 (defun romacs-agent--journal-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first."
-  (if (romacs-agent-events-p session) (romacs-agent-events-notes session type end)
-    (romacs-agent--journal-file-notes session type end)))
+  (if (not (romacs-agent-events-p session)) (romacs-agent--journal-file-notes session type end)
+    ;; Its notes past SQLite's are its journal's (`romacs-agent--seq-floor').
+    (append (romacs-agent-events-notes session type end)
+            (unless end (romacs-agent--journal-file-notes session type nil (romacs-agent-events-end session))))))
 
-(defun romacs-agent--journal-file-notes (session type &optional end)
-  "SESSION's journal's notes of TYPE (a string) before byte END, oldest
-first, each a hash table: their lines are found by the type's text, which
-no string in a record can hold, and only those are parsed."
+(defun romacs-agent--journal-file-notes (session type &optional end from)
+  "SESSION's journal's notes of TYPE (a string) before byte END, from seq
+FROM when given, oldest first, each a hash table: their lines are found
+by the type's text, which no string in a record can hold, and only those
+are parsed."
   (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
         (key (format "\"type\":%s" (json-serialize type))) (notes nil))
     (when (file-readable-p journal)
@@ -396,7 +371,9 @@ no string in a record can hold, and only those are parsed."
                  (record (ignore-errors (json-parse-string line :object-type 'hash-table
                                                            :null-object :null :false-object :false)))
                  (note (and (hash-table-p record) (gethash "note" record))))
-            (when (and (hash-table-p note) (equal (gethash "type" note) type)) (push note notes)))
+            (when (and (hash-table-p note) (equal (gethash "type" note) type)
+                       (or (null from) (>= (gethash "seq" record 0) from)))
+              (push note notes)))
           (forward-line 1))))
     (nreverse notes)))
 
