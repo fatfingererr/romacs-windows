@@ -13,7 +13,7 @@ use std::io::Read;
 const SNIPPET_HEAD_BYTES: u64 = 16 * 1024;
 
 /// Threads reading snippets of one tree.
-const SNIPPET_READERS: usize = 8;
+const SNIPPET_READERS: usize = 16;
 
 /// Ancestor levels drawn before the graph is cut short with `┄`.
 const MAX_GRAPH_LEVELS: usize = 12;

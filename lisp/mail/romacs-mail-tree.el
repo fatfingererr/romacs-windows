@@ -64,8 +64,9 @@
 (defvar-local romacs-mail-tree--by-id nil "Hash table from message id to its row.")
 (defvar-local romacs-mail-tree--visible nil "Vector of the rows shown, in order.")
 (defvar-local romacs-mail-tree--index nil "Hash table from a shown message id to its index in `romacs-mail-tree--visible'.")
-(defvar-local romacs-mail-tree--formatted nil "Vector of the shown rows as list rows.")
-(defvar-local romacs-mail-tree--source nil "The `romacs-rows-sequence' over `romacs-mail-tree--formatted'.")
+(defvar-local romacs-mail-tree--formatted nil
+  "Vector of the shown rows as list rows, each nil until a page asks for it.")
+(defvar-local romacs-mail-tree--source nil "The source of the shown rows.")
 (defvar-local romacs-mail-tree--collapsed nil "Hash table of message ids whose replies are hidden.")
 (defvar-local romacs-mail-tree--only nil "Sender (`from') whose messages alone show, or nil.")
 (defvar-local romacs-mail-tree--pane nil "The buffer showing the selected message.")
@@ -219,45 +220,63 @@ SUMMARY is what `romacs-mail-tree--summary' returns."
 
 ;;; Drawing
 
-(defun romacs-mail-tree--format-visible ()
-  "Format `romacs-mail-tree--visible' into `romacs-mail-tree--formatted'."
+;; Rows are formatted when a page asks for them, not all at once: a long
+;; thread's first rows show without formatting the rest.
+
+(defun romacs-mail-tree--lazy-source (rows format)
+  "A source over the vector ROWS, each made a list row by FORMAT when asked for.
+The list rows are kept in `romacs-mail-tree--formatted'."
+  (let* ((cache (make-vector (length rows) nil))
+         (inner (romacs-rows-sequence cache :id 0)))
+    (setq romacs-mail-tree--formatted cache)
+    (romacs-rows-source
+     (lambda (view anchor n land)
+       (let* ((page (funcall (romacs-rows-source-ask inner) view anchor n land))
+              (start (plist-get page :start)))
+         (dotimes (k (plist-get page :n))
+           (let ((i (+ start k)))
+             (unless (aref cache i) (aset cache i (funcall format (aref rows i))))))
+         page))
+     :id 0
+     :key (romacs-rows-source-key inner))))
+
+(defun romacs-mail-tree--formatter ()
+  "Return a function making a shown row a list row, as this buffer shows it."
   (let ((ctx (romacs-mail-date-context))
-        (index (make-hash-table :test #'eql)))
-    (setq romacs-mail-tree--formatted
-          (vconcat
-           (seq-map-indexed
-            (lambda (row i)
-              (let ((id (gethash "id" row)))
-                (puthash id i index)
-                (romacs-mail-tree--format-row
-                 row ctx
-                 (and romacs-mail-tree--collapsed (gethash id romacs-mail-tree--collapsed)
-                      (romacs-mail-tree--descendants
-                       romacs-mail-tree--rows
-                       (cl-position row romacs-mail-tree--rows :test #'eq))))))
-            romacs-mail-tree--visible))
-          romacs-mail-tree--index index)))
+        (collapsed romacs-mail-tree--collapsed)
+        (rows romacs-mail-tree--rows))
+    (lambda (row)
+      (romacs-mail-tree--format-row
+       row ctx
+       (and collapsed (gethash (gethash "id" row) collapsed)
+            (romacs-mail-tree--descendants rows (cl-position row rows :test #'eq)))))))
+
+(defun romacs-mail-tree--index-visible ()
+  "Map each shown message id to its index in `romacs-mail-tree--visible'."
+  (let ((index (make-hash-table :test #'eql)))
+    (seq-do-indexed (lambda (row i) (puthash (gethash "id" row) i index)) romacs-mail-tree--visible)
+    (setq romacs-mail-tree--index index)))
 
 (defun romacs-mail-tree--redisplay (&optional keep-id)
   "Show the rows that show, point on KEEP-ID's row when it shows."
   (setq romacs-mail-tree--visible
         (romacs-mail-tree--visible-rows romacs-mail-tree--rows romacs-mail-tree--collapsed romacs-mail-tree--only))
-  (romacs-mail-tree--format-visible)
-  (setq romacs-mail-tree--source (romacs-rows-sequence romacs-mail-tree--formatted :id 0))
+  (romacs-mail-tree--index-visible)
+  (setq romacs-mail-tree--source
+        (romacs-mail-tree--lazy-source romacs-mail-tree--visible (romacs-mail-tree--formatter)))
   (romacs-list-rows-show romacs-mail-tree--source)
   (when keep-id (romacs-mail-tree--goto keep-id)))
 
-(defun romacs-mail-tree--refresh-in-place ()
+(defun romacs-mail-tree--refresh-in-place (&optional ids)
   "Draw the shown rows again from their rows' current state, each in its place.
-The source reads the vector it was made over: that one is refilled."
-  (let ((shown romacs-mail-tree--formatted))
-    (setq romacs-mail-tree--visible
-          (vconcat (mapcar (lambda (row) (gethash (gethash "id" row) romacs-mail-tree--by-id row))
-                           romacs-mail-tree--visible)))
-    (romacs-mail-tree--format-visible)
-    (dotimes (i (length shown)) (aset shown i (aref romacs-mail-tree--formatted i)))
-    (setq romacs-mail-tree--formatted shown)
-    (romacs-rows-changed romacs-mail-tree--source)))
+With IDS, only the rows of those message ids changed."
+  (let ((visible romacs-mail-tree--visible))
+    (dotimes (i (length visible))
+      (let ((row (aref visible i)))
+        (when (or (null ids) (memq (gethash "id" row) ids))
+          (aset visible i (gethash (gethash "id" row) romacs-mail-tree--by-id row))
+          (aset romacs-mail-tree--formatted i nil)))))
+  (romacs-rows-changed romacs-mail-tree--source ids))
 
 (defun romacs-mail-tree--goto (id)
   "Move to the row of message ID, growing the list to it; return its start."
@@ -381,7 +400,7 @@ The source reads the vector it was made over: that one is refilled."
   (when (romacs-mail-tree--unread-p row)
     (puthash "tags" (vconcat (remove "unread" (romacs-mail-tree--tags row))) row)
     (cl-incf romacs-mail-tree--own-changes)
-    (romacs-mail-tree--refresh-in-place)))
+    (romacs-mail-tree--refresh-in-place (list (gethash "id" row)))))
 
 (defun romacs-mail-tree--load-pane (tree)
   "Show TREE's wanted message (else the one at point) in its pane."
