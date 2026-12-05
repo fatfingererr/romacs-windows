@@ -790,5 +790,42 @@ Return (VALIDATOR TEXT POINT) as left by SUCCESSOR."
     (should-not (memq (face-attribute face :inherit)
                       '(font-lock-keyword-face font-lock-constant-face)))))
 
+(ert-deftest gnosis-test-exam-zero-counts-use-shadow-and-due-is-non-error ()
+  "Zero counts render in `shadow'; only positive `at risk' uses bold `error';
+`gnosis-exam-due' uses a non-error face."
+  (should-not (memq (face-attribute 'gnosis-exam-due :inherit) '(error warning)))
+  (should (eq (face-attribute 'gnosis-exam-at-risk :inherit) 'error))
+  (should (eq (face-attribute 'gnosis-exam-at-risk :weight) 'bold))
+  (gnosis-test-exam--with-db
+    (let* ((today (gnosis--today-int))
+           (exam-day (gnosis-scheduler--add-days today 20)))
+      ;; Thema 101: reviewed in the past, now due today (1 due, 0 everything else).
+      (gnosis-test-exam--thema 101 '("due-only"))
+      (gnosis-test-exam--review 101 1 20260901)
+      ;; Thema 102: reviewed today so next due is after exam-day with low recall -> at risk.
+      (gnosis-test-exam--thema 102 '("risk-only"))
+      (gnosis-test-exam--review 102 1 today)
+      (gnosis-sqlite-execute
+       gnosis-db
+       "UPDATE scheduler_state SET due_day = ?, stability = 2.0 WHERE thema_id = 102"
+       (list (gnosis-scheduler--add-days exam-day 10)))
+      (gnosis-exam-save "Safe exam" exam-day '(("due-only")) 0.90)
+      (gnosis-exam-save "Risk exam" exam-day '(("risk-only")) 0.95)
+      (gnosis-test-exam--in-view
+        (let ((face-of (lambda (section pattern)
+                         (goto-char (point-min))
+                         (search-forward section)
+                         (search-forward pattern)
+                         (get-text-property (match-beginning 0) 'face))))
+          ;; Safe exam: positive due gets gnosis-exam-due; zero counts all get shadow.
+          (should (eq 'gnosis-exam-due (funcall face-of "Safe exam" "1 due")))
+          (should (eq 'shadow (funcall face-of "Safe exam" "0 at risk")))
+          (should (eq 'shadow (funcall face-of "Safe exam" "0 scheduled before exam")))
+          (should (eq 'shadow (funcall face-of "Safe exam" "0 on track")))
+          (should (eq 'shadow (funcall face-of "Safe exam" "0 unseen")))
+          ;; Risk exam: positive at-risk gets gnosis-exam-at-risk; 0 due gets shadow.
+          (should (eq 'shadow (funcall face-of "Risk exam" "0 due")))
+          (should (eq 'gnosis-exam-at-risk (funcall face-of "Risk exam" "1 at risk"))))))))
+
 (provide 'gnosis-test-exam)
 ;;; gnosis-test-exam.el ends here
