@@ -649,7 +649,7 @@ impl WgpuRenderer {
                     let base_glyph_y = (y_int as f32 - metrics.bearing_y) / sf;
                     let base_glyph_w = content_rect.width() as f32 / sf;
                     let base_glyph_h = content_rect.height() as f32 / sf;
-                    let effective_clip = paint.clip().map(|clip| Rect {
+                    let effective_clip = glyph.ink_clip().map(|clip| Rect {
                         x: clip.x + offset_x,
                         y: clip.y + offset_y,
                         width: clip.width,

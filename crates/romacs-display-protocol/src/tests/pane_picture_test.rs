@@ -120,12 +120,12 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
     frame.glyphs = Glyphs::from(vec![
         FrameGlyph::Background { bounds: Rect::new(0.0, 0.0, 320.0, 200.0), color: colour },
         FrameGlyph::Char {
-            window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 0),
+            window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 0),
             bidi_level: 0, char: 'a', composed: None, x: 0.0, y: 0.0, baseline: 12.0,
             width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges,
         },
         FrameGlyph::Char {
-            window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 1),
+            window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 1),
             bidi_level: 1, char: '\u{2764}', composed: Some(HEART.into()), x: 8.0, y: 0.0,
             baseline: 12.0, width: 16.0, height: 16.0, ascent: 12.0, face_id: EMOJI,
             box_vertical_edges: BoxVerticalEdges::Both,

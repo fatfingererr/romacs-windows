@@ -271,7 +271,7 @@ impl TextTessellator<'_, '_> {
                     *clip_rect,
                 );
                 let face_id = paint.face_id();
-                let effective_clip = paint.clip();
+                let effective_clip = glyph.ink_clip();
                 let rf = match self.glyph_face_cache {
                     Some((id, ref data)) if id == face_id => *data,
                     _ => {

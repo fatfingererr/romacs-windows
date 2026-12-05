@@ -2,14 +2,15 @@
 //!
 //! A glyph's raster can leave its cell: the breathing mark of a capital
 //! polytonic Greek letter or an icon's negative bearing on the left, an
-//! italic's overhang on the right. A row's glyphs are clipped to the text
+//! italic's overhang on the right. A row's characters ink under the text
 //! area widened into the room beside it the window has to itself, its
 //! fringes and margins and a glass layer's unpainted padding, all but its
 //! outermost pixel, where a border, a pane's edge or the layer's rim goes;
 //! on each side the row is not cut on: scrolled on the left, truncated on
-//! the right. Only the clip widens; every position stays the text area's.
+//! the right. Their face paint (backgrounds, boxes, decorations) and every
+//! other glyph keep the text area's clip, and every position stays its.
 use crate::px;
-use romacs_display_protocol::{FrameGlyphBuffer, Rect};
+use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, Rect};
 use romacs_layout_input::WindowChrome;
 
 /// Pixels beside a window's text area, left and right.
@@ -30,22 +31,24 @@ impl Room {
     }
 }
 
-/// Clip the row whose glyphs start at FROM in FRAME, laid out in AREA:
-/// AREA widened by ROOM on each side the row is not cut on, SCROLLED on
-/// the left or TRUNCATED on the right, and its cells keep within.
+/// Let the characters of the row whose glyphs start at FROM in FRAME, laid
+/// out in AREA, ink under AREA widened by ROOM on each side the row is not
+/// cut on, SCROLLED on the left or TRUNCATED on the right, and their cells
+/// keep within.
 pub(crate) fn clip_row(frame: &mut FrameGlyphBuffer, from: usize, area: Rect, room: Room, scrolled: bool, truncated: bool) {
     let (mut left, mut right) = (!scrolled && room.left > 0.0, !truncated && room.right > 0.0);
     let end = frame.glyphs.len();
-    for glyph in frame.glyphs.range(from..end).filter(|g| g.clip_rect() == Some(area)) {
-        let Some(cell) = glyph.box_rect() else { continue };
-        left &= cell.x >= area.x;
-        right &= cell.x + cell.width <= area.x + area.width;
+    for glyph in frame.glyphs.range(from..end) {
+        let FrameGlyph::Char { x, width, clip_rect: Some(clip), .. } = glyph else { continue };
+        if *clip != area { continue; }
+        left &= *x >= area.x;
+        right &= x + width <= area.x + area.width;
     }
     if !left && !right { return; }
     let (dl, dr) = (if left { room.left } else { 0.0 }, if right { room.right } else { 0.0 });
-    let clip = Rect::new(area.x - dl, area.y, area.width + dl + dr, area.height);
+    let widened = Rect::new(area.x - dl, area.y, area.width + dl + dr, area.height);
     for at in from..end {
-        if let Some(rect) = frame.glyphs[at].clip_rect_mut().filter(|r| **r == Some(area)) { *rect = Some(clip); }
+        if let FrameGlyph::Char { clip_rect: Some(clip), ink_clip, .. } = &mut frame.glyphs[at] && *clip == area { *ink_clip = Some(widened); }
     }
 }
 

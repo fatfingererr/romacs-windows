@@ -2,7 +2,7 @@
 //! the window has to itself, its fringes and a glass layer's padding, all
 //! but the outermost pixel; never past a row's cut, a divider, or the layer.
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, Rect, frame_glyphs::GlyphRowRole};
-use romacs_layout_input::{BandStretches, ChildFrameSnapshot, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontSelectionState, FrameChrome, FrameSnapshot, Hscroll,
+use romacs_layout_input::{BandStretches, BoxLine, FaceRun, Stretch, StretchWidth, ChildFrameSnapshot, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontSelectionState, FrameChrome, FrameSnapshot, Hscroll,
     LineWrap, NoFont, PlacedWindowSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
 
 fn face() -> Face {
@@ -32,10 +32,10 @@ fn placed(x: u32, snapshot: WindowSnapshot) -> PlacedWindowSnapshot {
     PlacedWindowSnapshot { buffer_id: None, x, y: 0, snapshot }
 }
 
-/// The clip of each text character of window ID in FRAME.
+/// The clip each text character of window ID in FRAME inks under.
 fn clips(frame: &FrameGlyphBuffer, id: i64) -> Vec<(char, Rect)> {
     frame.glyphs.iter().filter_map(|g| match g {
-        FrameGlyph::Char { char, window_id, row_role: GlyphRowRole::Text, clip_rect: Some(clip), .. } if window_id.get() == id => Some((*char, *clip)),
+        FrameGlyph::Char { char, window_id, row_role: GlyphRowRole::Text, .. } if window_id.get() == id => Some((*char, g.ink_clip()?)),
         _ => None,
     }).collect()
 }
@@ -113,4 +113,24 @@ fn side_by_side_windows_keep_their_ink_apart() {
     let frame = engine.layout_frame(&root(233, vec![placed(8, left), placed(125, right)], vec![]), 1, None).unwrap().0;
     for (_, clip) in clips(&frame, 1) { assert_eq!((clip.x, clip.x + clip.width), (1.0, 115.0), "{clip:?}"); }
     for (_, clip) in clips(&frame, 2) { assert_eq!((clip.x, clip.x + clip.width), (118.0, 232.0), "{clip:?}"); }
+}
+
+#[test]
+fn face_paint_keeps_the_text_area() {
+    let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+    // A pixel-wide stretch at column 0 boxed 8 pixels in, then a Greek capital.
+    let mut boxed = window(1, " \u{1F1D}", 8);
+    let mut face = face();
+    face.decor = Decor { boxed: Some(BoxLine { vertical: -8, horizontal: -1, color: None, style: 1 }), ..Decor::default() };
+    boxed.faces.push(face);
+    boxed.text.face_runs = vec![FaceRun { bytes: 0..1, face: FaceHandle(1) }];
+    boxed.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 1, zero_ok: false } }];
+    let frame = engine.layout_frame(&root(116, vec![placed(8, boxed)], vec![]), 1, None).unwrap().0;
+    let area = Some(Rect::new(8.0, 0.0, 100.0, 60.0));
+    let text: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::Text) && g.window_id().is_some_and(|w| w.get() == 1)
+        && !matches!(g, FrameGlyph::FringeBitmap { .. } | FrameGlyph::Border { .. })).collect();
+    assert!(text.iter().any(|g| matches!(g, FrameGlyph::Stretch { .. })), "{text:?}");
+    for glyph in &text { assert_eq!(glyph.clip_rect(), area, "{glyph:?}"); }
+    let ink = clip_of(&frame, 1, '\u{1F1D}');
+    assert_eq!((ink.x, ink.x + ink.width), (1.0, 115.0), "{ink:?}");
 }

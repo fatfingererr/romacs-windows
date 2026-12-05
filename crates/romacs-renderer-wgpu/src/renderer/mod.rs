@@ -746,7 +746,7 @@ impl WgpuRenderer {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &rounded_rect_shader,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some("fs_stencil"),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: target_format,
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),

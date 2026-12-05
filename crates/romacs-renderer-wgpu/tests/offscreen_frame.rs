@@ -14,6 +14,8 @@ use romacs_display_protocol::face::BoxVerticalEdges;
 mod cursor_test;
 #[path = "offscreen_frame/gl33_test.rs"]
 mod gl33_test;
+#[path = "offscreen_frame/ink_test.rs"]
+mod ink_test;
 #[path = "offscreen_frame/menu_test.rs"]
 mod menu_test;
 #[path = "offscreen_frame/opacity_test.rs"]

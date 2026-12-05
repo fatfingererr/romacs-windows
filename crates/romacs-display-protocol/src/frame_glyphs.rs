@@ -166,6 +166,11 @@ pub enum FrameGlyph {
         row_role: GlyphRowRole,
         /// Authoritative clip rect in frame coordinates.
         clip_rect: Option<Rect>,
+        /// Where the character's own raster may draw, when wider than
+        /// `clip_rect`, which still bounds its face paint (background, box,
+        /// decorations): ink past the text area into its window's fringe.
+        #[serde(default)]
+        ink_clip: Option<Rect>,
         /// Stable identity of the covered display slot.
         slot_id: DisplaySlotId,
         /// Bidirectional resolved level for this displayed glyph.
@@ -566,18 +571,13 @@ impl FrameGlyph {
         }
     }
 
-    /// Mutable counterpart to [`Self::clip_rect`], for a producer that
-    /// learns a row's clip only once the row is laid out.
-    pub fn clip_rect_mut(&mut self) -> Option<&mut Option<Rect>> {
+    /// The clip a character's raster draws under: its `ink_clip`, or its
+    /// `clip_rect` where it has none; another glyph's `clip_rect`.
+    #[must_use]
+    pub fn ink_clip(&self) -> Option<Rect> {
         match self {
-            FrameGlyph::Char { clip_rect, .. }
-            | FrameGlyph::Stretch { clip_rect, .. }
-            | FrameGlyph::Image { clip_rect, .. }
-            | FrameGlyph::Surface { clip_rect, .. }
-            | FrameGlyph::FringeBitmap { clip_rect, .. }
-            | FrameGlyph::Border { clip_rect, .. }
-            | FrameGlyph::ScrollBar { clip_rect, .. } => Some(clip_rect),
-            FrameGlyph::Background { .. } => None,
+            FrameGlyph::Char { ink_clip: Some(ink), .. } => Some(*ink),
+            _ => self.clip_rect(),
         }
     }
 
@@ -1700,6 +1700,7 @@ impl FrameGlyphBuffer {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
+            ink_clip: None,
             slot_id: DisplaySlotId { window_id: self.current_window_id, row, col },
             bidi_level: 0,
             char,
@@ -1732,6 +1733,7 @@ impl FrameGlyphBuffer {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
+            ink_clip: None,
             slot_id: self.current_slot_id(x, y),
             bidi_level: 0,
             char: base_char,
