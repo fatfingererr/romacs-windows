@@ -244,5 +244,45 @@ configured only there; views made are killed after."
       (should (eq (gethash (car (romacs-section-children (vc-change-tests--file "a.txt"))) vc-change--refined)
                   'queued)))))
 
+;; Two files of one name in a commit: each RET shows its own.
+(ert-deftest vc-change-visits-files-of-one-name ()
+  (vc-change-tests--with-repo
+    (make-directory (expand-file-name "x" root))
+    (make-directory (expand-file-name "y" root))
+    (vc-change-tests--write root "x/f.txt" "in x\n")
+    (vc-change-tests--write root "y/f.txt" "in y\n")
+    (vc-change-tests--git root "add" "x" "y")
+    (vc-change-tests--git root "commit" "-q" "-m" "two")
+    (let ((view (vc-change-show root "HEAD~1" "HEAD")) (seen nil))
+      (dolist (file '("x/f.txt" "y/f.txt"))
+        (with-current-buffer view
+          (vc-change-tests--settle)
+          (romacs-sections-expand (vc-change-tests--file file))
+          (vc-change-tests--settle)
+          (goto-char (romacs-section-start (vc-change-tests--file file)))
+          (re-search-forward "^\\+in ")
+          (vc-change-visit)
+          (vc-change-tests--settle view))
+        (with-current-buffer (window-buffer (selected-window))
+          (push (buffer-string) seen)))
+      (should (equal seen '("in y\n" "in x\n"))))))
+
+(ert-deftest vc-change-refines-shown-hunks ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--write root "a.txt" "1\n2\n3 old word\n4\n5\n")
+    (vc-change-tests--git root "commit" "-q" "-am" "two")
+    (vc-change-tests--write root "a.txt" "1\n2\n3 new word\n4\n5\n")
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (romacs-sections-expand (vc-change-tests--file "a.txt"))
+      (vc-change-tests--settle)
+      (vc-change--fontify (point-min) (point-max))
+      (vc-change--refine (current-buffer))
+      (should-not vc-change--refine-queue)
+      (let ((fine (seq-filter (lambda (o) (eq (overlay-get o 'diff-mode) 'fine))
+                              (overlays-in (point-min) (point-max)))))
+        (should fine)
+        (should (seq-some (lambda (o) (equal (buffer-substring (overlay-start o) (overlay-end o)) "new")) fine))))))
+
 (provide 'vc-change-tests)
 ;;; vc-change-tests.el ends here

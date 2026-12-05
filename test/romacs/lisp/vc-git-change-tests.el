@@ -173,7 +173,11 @@ new mode 100755
                                  (lambda (k) (vc-git-change-parent root "HEAD" k)))))
       (should-not error)
       (should (= (length (car ids)) 40))
-      (should-not (cadr ids)))))
+      (should-not (cadr ids))
+      (pcase-let ((`(,base ,error) (vc-git-change-tests--await
+                                    (lambda (k) (vc-git-change-merge-base root "HEAD" "HEAD" k)))))
+        (should-not error)
+        (should (equal base (car ids)))))))
 
 (provide 'vc-git-change-tests)
 ;;; vc-git-change-tests.el ends here

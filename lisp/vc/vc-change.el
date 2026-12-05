@@ -80,6 +80,7 @@
 (defvar-local vc-change--width 0 "The column file lines' counts align to.")
 (defvar-local vc-change--refined nil "Hunks refined, or `queued' for refining.")
 (defvar-local vc-change--refine-timer nil "The idle timer refining the queued hunks.")
+(defvar-local vc-change--refine-queue nil "Hunks waiting to be refined, oldest last.")
 (defvar-local vc-change--keep nil
   "(OPEN . AT) to restore when the files come: the files unfolded and
 the one at point.")
@@ -345,22 +346,31 @@ A file the call has no patch of, as an untracked one, is fetched alone."
   "Refine HUNK word by word when Emacs is next idle, unless done or queued."
   (when (and vc-change-refine (not (gethash hunk vc-change--refined)))
     (puthash hunk 'queued vc-change--refined)
-    (unless vc-change--refine-timer
-      (setq vc-change--refine-timer (run-with-idle-timer 0.1 nil #'vc-change--refine (current-buffer))))))
+    (push hunk vc-change--refine-queue)
+    (vc-change--refine-later)))
+
+(defun vc-change--refine-later ()
+  "Refine the queued hunks when Emacs is next idle."
+  (unless vc-change--refine-timer
+    (setq vc-change--refine-timer (run-with-idle-timer 0.1 nil #'vc-change--refine (current-buffer)))))
+
+(defun vc-change--refine-hunk (hunk)
+  "Refine HUNK word by word, if it is still in its view."
+  (puthash hunk t vc-change--refined)
+  (when (romacs-sections-live-p hunk)
+    (let ((inhibit-read-only t))
+      (save-excursion
+        (diff--refine-hunk (romacs-section-start hunk) (romacs-section-end hunk) t)))))
 
 (defun vc-change--refine (buffer)
-  "Refine BUFFER's queued hunks still there."
+  "Refine BUFFER's queued hunks, the last shown first, until a key is typed;
+the rest wait for the next idle time."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq vc-change--refine-timer nil)
-      (maphash (lambda (hunk state)
-                 (when (eq state 'queued)
-                   (puthash hunk t vc-change--refined)
-                   (when (romacs-sections-live-p hunk)
-                     (let ((inhibit-read-only t))
-                       (save-excursion
-                         (diff--refine-hunk (romacs-section-start hunk) (romacs-section-end hunk) t))))))
-               vc-change--refined))))
+      (while (and vc-change--refine-queue (not (input-pending-p)))
+        (vc-change--refine-hunk (pop vc-change--refine-queue)))
+      (when vc-change--refine-queue (vc-change--refine-later)))))
 
 ;;;; Visiting
 
@@ -405,13 +415,12 @@ A file the call has no patch of, as an untracked one, is fetched alone."
   (let* ((root (vc-change-root vc-change--change))
          (label (if (eq endpoint :index) "index"
                   (vc-change--short (or (cdr (assoc endpoint vc-change--ids)) endpoint))))
-         (name (format "%s.~%s~" (file-name-nondirectory file) label)))
-    (if (get-buffer name)
-        (vc-change--goto (get-buffer name) line)
-      (vc-change--call 'change-file-content (list endpoint file)
-                       (lambda (out error)
-                         (if error (message "%s" error)
-                           (vc-change--show-content out name (expand-file-name file root) line)))))))
+         (name (format "%s.~%s~" file label)))
+    ;; Fetched each time: the index changes, and a name may outlive its text.
+    (vc-change--call 'change-file-content (list endpoint file)
+                     (lambda (out error)
+                       (if error (message "%s" error)
+                         (vc-change--show-content out name (expand-file-name file root) line))))))
 
 (defun vc-change--visit (entry side line)
   "Show ENTRY's file on SIDE, `base' or `target', of the change, at LINE."
@@ -499,7 +508,7 @@ reviewed; on a file marked reviewed, take the mark away."
             (cons (vc-change--open-files)
                   (and (romacs-sections-at) (plist-get (romacs-section-data (vc-change--entry-at-point)) :file)))))
     (vc-change--stop)
-    (setq vc-change--files nil vc-change--error nil
+    (setq vc-change--files nil vc-change--error nil vc-change--refine-queue nil
           vc-change--refined (make-hash-table :test #'eq :weakness 'key))
     (vc-change--call 'change-files (list (vc-change-base change) (vc-change-target change))
                      (lambda (files error) (vc-change--files-arrived files error (car vc-change--keep) (cdr vc-change--keep))))
@@ -551,7 +560,7 @@ reviewed; on a file marked reviewed, take the mark away."
   "ENDPOINT, short, for a buffer name."
   (pcase endpoint
     ('nil "empty") (:index "index") (:worktree "worktree")
-    (_ (if (string-match-p "\\`[[:xdigit:]]\\{13,\\}\\'" endpoint) (vc-change--short endpoint) endpoint))))
+    (_ (if (string-match-p "\\`[0-9a-f]\\{13,\\}\\'" endpoint) (vc-change--short endpoint) endpoint))))
 
 (defun vc-change--same-p (a b)
   "Whether changes A and B compare the same endpoints in the same root."
