@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """tools/lib/gap_callers.py: what an unguarded call to a missing DEFUN is,
 and how the gaps' `called:` lines are held to the tree."""
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,18 +20,21 @@ def sites(text):
 
 class CallsTest(unittest.TestCase):
     def test_a_call_and_a_function_quote_count_with_their_definition(self):
-        self.assertEqual(sites("(defun f () (gone 1))\n(mapc #'gone l)\n"), [('gone', 'f'), ('gone', 'top-level')])
+        text = "(defun f () (gone 1))\n(mapc #'gone l)\n(mapc (function other) l)\n"
+        self.assertEqual(sites(text), [('gone', 'f'), ('gone', 'top-level'), ('other', 'top-level')])
 
     def test_data_binding_names_and_arglists_are_no_calls(self):
         text = "(defun f (gone) (let ((gone 1)) '(gone) (cl-flet ((gone () 1)) (cond (gone 2)))))"
         self.assertEqual(sites(text), [])
 
-    def test_a_test_of_the_same_name_guards_what_it_decides(self):
+    def test_a_test_that_proves_the_name_guards_what_it_decides(self):
         text = """(defun f ()
   (when (fboundp 'gone) (setq x 1) (gone))
   (and (functionp #'gone) (gone))
   (when (fboundp (quote gone)) (gone))
+  (when (and x (fboundp 'gone)) (gone))
   (if (not (fboundp 'gone)) nil (gone))
+  (unless (not (fboundp 'gone)) (gone))
   (cond ((not (fboundp 'gone)) nil) ((gone))))"""
         self.assertEqual(sites(text), [])
 
@@ -37,14 +42,49 @@ class CallsTest(unittest.TestCase):
         text = "(defun f () (if (fboundp 'other) (gone) (other)) (unless (fboundp 'gone) (gone)))"
         self.assertEqual(sites(text), [('gone', 'f'), ('other', 'f'), ('gone', 'f')])
 
+    def test_or_and_unmodelled_tests_prove_nothing(self):
+        text = """(defun f ()
+  (when (or t (fboundp 'gone)) (gone))
+  (if (and x (not (fboundp 'gone))) nil (gone))
+  (when (my-pred (fboundp 'gone)) (gone)))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 3)
+
+    def test_a_guard_s_evaluated_argument_is_code(self):
+        self.assertEqual(sites("(defun f () (when (fboundp (gone)) 1))"), [('gone', 'f')])
+
     def test_a_cond_clause_test_guards_its_body_only(self):
         text = "(defun f () (cond ((fboundp 'gone) (gone)) (t (gone))))"
         self.assertEqual(sites(text), [('gone', 'f')])
 
+    def test_a_backquoted_template_is_data_outside_its_unquotes(self):
+        text = "(defun f (v) (list `(gone ,v) `(x ,(gone)) `(a `(b ,(gone))) `(c ,@(other))))"
+        self.assertEqual(sites(text), [('gone', 'f'), ('other', 'f')])
+
+    def test_a_method_s_qualifiers_and_arglist_are_no_calls(self):
+        text = """(cl-defmethod m :around (gone) 1)
+(cl-defmethod m :extra "x" :before ((gone integer)) (other))"""
+        self.assertEqual(sites(text), [('other', 'm')])
+
+    def test_an_escaped_name_is_the_name_the_reader_makes(self):
+        self.assertEqual(sites("(defun f () (gon\\e) #'oth\\er)"), [('gone', 'f'), ('other', 'f')])
+
+
+class TreeTest(unittest.TestCase):
+    def test_the_quick_filter_keeps_blank_and_escaped_spellings(self):
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(['git', 'init', '-q', root], check=True)
+            (Path(root) / 'lisp').mkdir()
+            (Path(root) / 'lisp/a.el').write_text('(defun f ()\n  (\n   gone))\n')
+            (Path(root) / 'lisp/b.el').write_text('(defun g () (oth\\er))\n')
+            (Path(root) / 'lisp/c.el').write_text('(defun h () (gonex))\n')
+            found, errors = gc.tree_calls(root, NAMES)
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted((c.file, c.name) for c in found), [('lisp/a.el', 'gone'), ('lisp/b.el', 'other')])
+
 
 class ProblemsTest(unittest.TestCase):
-    def known(self, *called):
-        return {'gone': gc.Gap('pending', set(called)), 'other': gc.Gap('platform', set())}
+    def known(self, *called, malformed=()):
+        return {'gone': gc.Gap('pending', set(called), list(malformed)), 'other': gc.Gap('platform', set(), [])}
 
     def test_a_listed_call_passes(self):
         found = [gc.Call('gone', 'lisp/x.el', 'f', 3), gc.Call('gone', 'lisp/x.el', 'f', 9)]
@@ -60,8 +100,15 @@ class ProblemsTest(unittest.TestCase):
         self.assertTrue(line.startswith('ledger/defun-gaps/gone: lists lisp/x.el f, which no longer calls'), line)
 
     def test_a_fragment_is_its_reason_then_its_calls(self):
-        gap = gc.fragment('platform: X11 only\ncalled: lisp/x.el f\ncalled: lisp/y.el cl-m (t)\n')
-        self.assertEqual(gap, gc.Gap('platform: X11 only', {('lisp/x.el', 'f'), ('lisp/y.el', 'cl-m (t)')}))
+        gap = gc.fragment('platform: X11 only\ncalled: lisp/x.el f\ncalled: lisp/y.el g\n')
+        self.assertEqual(gap, gc.Gap('platform: X11 only', {('lisp/x.el', 'f'), ('lisp/y.el', 'g')}, []))
+
+    def test_a_malformed_line_is_named_with_its_place(self):
+        gap = gc.fragment('pending\ncalled: lisp/x.el\ncalled: lisp/x.el f g\ncalled:  f\nstray\n')
+        self.assertEqual([n for n, _ in gap.malformed], [2, 3, 4, 5])
+        lines = gc.problems([], {'gone': gap})
+        self.assertTrue(lines[0].startswith("ledger/defun-gaps/gone:2: 'called: lisp/x.el' is no "
+                                            "`called: FILE FUNCTION`"), lines[0])
 
 
 if __name__ == '__main__':

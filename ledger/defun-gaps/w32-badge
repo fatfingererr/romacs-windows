@@ -1,2 +1,2 @@
 platform: MS-Windows build only
-called: lisp/system-taskbar.el system-taskbar--badge (&context (system-taskbar--back-end (eql 'w32)))
+called: lisp/system-taskbar.el system-taskbar--badge

@@ -5,4 +5,3 @@ called: lisp/info.el Info-mode
 called: lisp/mouse.el mouse-drag-frame-move
 called: lisp/mouse.el mouse-drag-frame-resize
 called: lisp/mouse.el mouse-drag-line
-called: lisp/server.el server-create-tty-frame

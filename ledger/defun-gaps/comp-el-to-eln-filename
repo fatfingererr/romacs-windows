@@ -1,5 +1,5 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
 called: lisp/emacs-lisp/comp-run.el comp--run-async-workers
 called: lisp/emacs-lisp/comp-run.el native--compile-async
-called: lisp/emacs-lisp/comp.el comp--spill-lap-function (string)
+called: lisp/emacs-lisp/comp.el comp--spill-lap-function
 called: lisp/emacs-lisp/package.el package--delete-directory

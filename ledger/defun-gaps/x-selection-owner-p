@@ -1,2 +1,2 @@
 platform: X11 build only (Romacs frames are Wayland, pgtk-style)
-called: lisp/term/x-win.el gui-backend-selection-owner-p (t &context (window-system x))
+called: lisp/term/x-win.el gui-backend-selection-owner-p

@@ -15,4 +15,3 @@ called: lisp/emacs-lisp/elisp-scope.el elisp-scope-rx-1
 called: lisp/emacs-lisp/elisp-scope.el elisp-scope-rx-define
 called: lisp/emacs-lisp/elisp-scope.el elisp-scope-rx-let
 called: lisp/emacs-lisp/elisp-scope.el top-level
-called: lisp/emacs-lisp/macroexp.el macroexp-preserve-posification

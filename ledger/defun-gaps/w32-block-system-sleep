@@ -1,2 +1,2 @@
 platform: MS-Windows build only
-called: lisp/system-sleep.el system-sleep--block-sleep (t t &context (system-sleep--back-end (eql 'w32)))
+called: lisp/system-sleep.el system-sleep--block-sleep
