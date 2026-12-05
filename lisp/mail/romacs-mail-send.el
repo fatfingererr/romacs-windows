@@ -256,8 +256,20 @@ When ALL is non-nil, compose a wide reply."
       (let ((coding-system-for-write (or coding 'utf-8-unix)))
         (write-region (point-min) (point-max) spool-path nil 'silent)))))
 
-(defun romacs-mail-send--reopen-draft (draft-text spool-path)
-  "Reopen failed DRAFT-TEXT (or SPOOL-PATH fallback) in a `message-mode' buffer."
+(defun romacs-mail-send--format-error (reason)
+  "Format a concise send-failure toast string from daemon error REASON."
+  (let ((clean (string-trim (replace-regexp-in-string "[\r\n]+" " " (or reason "unknown error")))))
+    (if (string-match "recipients? refused by ROMACS_MAIL_ALLOW_RCPT:?\\s-*\\(.*\\)" clean)
+        (let ((rcpts (string-trim (match-string 1 clean))))
+          (if (string-empty-p rcpts)
+              "Send failed: recipient refused (allowlist)"
+            (format "Send failed: %s refused (allowlist)"
+                    (romacs-mail-truncate-width rcpts 48))))
+      (format "Send failed: %s" (romacs-mail-truncate-width clean 72)))))
+
+(defun romacs-mail-send--reopen-draft (draft-text spool-path &optional error-reason)
+  "Reopen failed DRAFT-TEXT (or SPOOL-PATH fallback) in a `message-mode' buffer.
+When ERROR-REASON is non-nil, keep the full failure message in the header line."
   (when (or (stringp draft-text) (and (stringp spool-path) (file-readable-p spool-path)))
     (let ((buf (generate-new-buffer "*romacs-mail-failed-draft*")))
       (with-current-buffer buf
@@ -271,6 +283,12 @@ When ALL is non-nil, compose a wide reply."
             (insert "\n" mail-header-separator "\n")))
         (message-mode)
         (romacs-mail-send--setup-buffer)
+        (when (and (stringp error-reason) (not (string-empty-p error-reason)))
+          (let ((icon (romacs-mail-icon 'error 'error)))
+            (setq-local header-line-format
+                        (concat " " (if (string-empty-p icon) "✗" icon) " "
+                                (propertize (format "Send failed: %s" error-reason)
+                                            'face 'error)))))
         (set-buffer-modified-p t))
       (pop-to-buffer buf)
       buf)))
@@ -285,8 +303,8 @@ When ALL is non-nil, compose a wide reply."
          (let ((reason (or (gethash "message" err) "unknown error")))
            (setq romacs-mail-send--last-failed
                  (list :spool spool :from from :draft draft-text))
-           (romacs-mail--notify (format "Failed: %s" reason) 'error)
-           (romacs-mail-send--reopen-draft draft-text spool))
+           (romacs-mail--notify (romacs-mail-send--format-error reason) 'error)
+           (romacs-mail-send--reopen-draft draft-text spool reason))
        (when (equal (plist-get romacs-mail-send--last-failed :spool) spool)
          (setq romacs-mail-send--last-failed nil))
        (romacs-mail--notify "Sent" nil 'mail-sent 'success)))))

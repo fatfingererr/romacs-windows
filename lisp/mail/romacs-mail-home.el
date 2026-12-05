@@ -21,10 +21,10 @@
 (defconst romacs-mail-home-buffer-name "*romacs-mail*"
   "Name of the `romacs-mail' home buffer.")
 
-(defconst romacs-mail-home--working-cols 8
-  "Width in columns of each account's `romacs-working' indicator.")
+(defconst romacs-mail-home--working-cols 6
+  "Width in columns of each syncing account's `romacs-working' indicator.")
 
-(defconst romacs-mail-home--header-cols 6
+(defconst romacs-mail-home--header-cols 8
   "Width in columns of the header indexing `romacs-working' indicator.")
 
 (defvar-local romacs-mail-home--counts nil
@@ -36,24 +36,25 @@
 (defvar-local romacs-mail-home--working-ids nil
   "List of `romacs-working' ids owned by this home buffer.")
 
-(defvar-local romacs-mail-home--account-names nil
-  "Ordered list of account names currently rendered in this home buffer.")
+(defvar-local romacs-mail-home--account-states nil
+  "Ordered alist of (NAME . STATE) currently rendered in this home buffer.")
+
+(defvar-local romacs-mail-home--indexing nil
+  "Non-nil when the rendered home buffer is showing active indexing.")
 
 (defvar-local romacs-mail-home--index-done nil
   "Last `indexing.done' value observed, for advancing the header bead.")
-
-(defun romacs-mail-home--account-work (state)
-  "Map daemon account STATE string to a `romacs-working' state symbol."
-  (pcase state
-    ("syncing" 'running)
-    ("failed" 'failed)
-    (_ 'idle)))
 
 (defun romacs-mail-home--stop-working ()
   "Stop all `romacs-working' indicators owned by the current home buffer."
   (dolist (id romacs-mail-home--working-ids)
     (romacs-working-stop id))
   (setq romacs-mail-home--working-ids nil))
+
+(defun romacs-mail-home--indexing-p (status)
+  "Return non-nil when daemon STATUS reports active indexing."
+  (let ((index (and (hash-table-p status) (gethash "index" status))))
+    (and (hash-table-p index) (hash-table-p (gethash "indexing" index)))))
 
 (defun romacs-mail-home--format-summary (status)
   "Format the index summary string from daemon STATUS hash table."
@@ -69,44 +70,46 @@
       (format "%d threads · %d messages" threads msgs))
      (t "connecting…"))))
 
-(defun romacs-mail-home--indexing-work (status)
-  "Return `running' when STATUS reports active indexing, else `idle'."
-  (let ((index (and (hash-table-p status) (gethash "index" status))))
-    (if (and (hash-table-p index) (hash-table-p (gethash "indexing" index)))
-        'running
-      'idle)))
-
 (defun romacs-mail-home--account-entries (status)
   "Return a list of account status hash tables from STATUS or configured accounts."
   (let ((from-status (and (hash-table-p status) (gethash "accounts" status))))
     (if (and (vectorp from-status) (> (length from-status) 0))
         (append from-status nil)
       (mapcar (lambda (entry)
-                (romacs-agent-rpc-object "name" (car entry) "state" "idle" "error" :null))
+                (romacs-agent-rpc-object "name" (car entry) "state" "idle"
+                                         "error" :null "last" :null))
               romacs-mail-accounts))))
 
 (defun romacs-mail-home--format-account-state (acc)
-  "Format state and optional error string for account hash table ACC."
-  (let* ((state (or (gethash "state" acc) "idle"))
-         (err (gethash "error" acc))
-         (face (pcase state
-                 ("syncing" 'romacs-working-running)
-                 ("failed" 'error)
-                 (_ 'shadow))))
-    (concat (propertize state 'face face)
-            (if (and (stringp err) (not (string-empty-p err)))
-                (concat "  " (propertize err 'face 'error))
-              ""))))
+  "Format state, relative last sync time, or error for account hash table ACC."
+  (let ((state (or (gethash "state" acc) "idle"))
+        (err (gethash "error" acc))
+        (last (gethash "last" acc)))
+    (pcase state
+      ("syncing" (propertize "syncing" 'face 'romacs-working-running))
+      ("failed"
+       (concat (propertize "failed" 'face 'error)
+               (if (and (stringp err) (not (string-empty-p err)))
+                   (concat "  " (propertize err 'face 'error))
+                 "")))
+      (_ (propertize (romacs-mail-relative-ago (and (numberp last) last))
+                     'face 'romacs-mail-muted)))))
 
-(defun romacs-mail-home--insert-search-row (entry count)
-  "Insert one saved-search row for ENTRY with integer COUNT or nil."
+(defun romacs-mail-home--format-count (count indexing-p)
+  "Format saved-search COUNT string, using a dim dash while INDEXING-P."
+  (let ((txt (cond (indexing-p "–")
+                   ((integerp count) (number-to-string count))
+                   (t "…"))))
+    (propertize (format "%8s" txt) 'face 'romacs-mail-count)))
+
+(defun romacs-mail-home--insert-search-row (entry count indexing-p)
+  "Insert one saved-search row for ENTRY with integer COUNT or INDEXING-P."
   (let* ((name (plist-get entry :name))
          (query (plist-get entry :query))
          (key (or (plist-get entry :key) " "))
          (icon-face (or (plist-get entry :face) 'romacs-icons-blue))
          (icon (romacs-mail-icon (or (plist-get entry :icon) 'mail) icon-face))
-         (count-str (format "%8s" (if (integerp count) (number-to-string count) "…")))
-         (name-face (if (and (integerp count) (> count 0))
+         (name-face (if (and (not indexing-p) (integerp count) (> count 0))
                         'romacs-mail-subject-unread
                       'romacs-mail-subject))
          (start (point)))
@@ -119,8 +122,7 @@
                         'face name-face
                         'romacs-mail-home-name query)
             " "
-            (propertize count-str
-                        'face 'romacs-mail-count
+            (propertize (romacs-mail-home--format-count count indexing-p)
                         'romacs-mail-home-count query)
             "\n")
     (add-text-properties start (point)
@@ -128,71 +130,103 @@
                                'mouse-face 'highlight))))
 
 (defun romacs-mail-home--insert-account-row (acc)
-  "Insert one account status row for ACC with a `romacs-working' indicator."
+  "Insert one account status row for ACC.
+Syncing accounts place `romacs-working' at column 0; idle and failed accounts
+show a steady check or error glyph without dotted braille cells."
   (let* ((name (or (gethash "name" acc) ""))
-         (work (romacs-mail-home--account-work (or (gethash "state" acc) "idle")))
-         (wid (list 'romacs-mail-home (current-buffer) name))
-         (start nil))
-    (insert "  ")
-    (setq start (point))
-    (insert (romacs-working-still romacs-mail-home--working-cols work)
-            "  "
-            (propertize (format "%-16s" name) 'face 'romacs-mail-header-value)
-            " "
-            (propertize (romacs-mail-home--format-account-state acc)
-                        'romacs-mail-home-account-state name)
-            "\n")
-    (push wid romacs-mail-home--working-ids)
-    (romacs-working-show wid (current-buffer) start romacs-mail-home--working-cols work)))
+         (state (or (gethash "state" acc) "idle"))
+         (start (point)))
+    (cond
+     ((equal state "syncing")
+      (let ((wid (list 'romacs-mail-home (current-buffer) name)))
+        (insert (romacs-working-still romacs-mail-home--working-cols 'running)
+                "  "
+                (propertize (format "%-16s" name) 'face 'romacs-mail-header-value)
+                " "
+                (propertize (romacs-mail-home--format-account-state acc)
+                            'romacs-mail-home-account-state name)
+                "\n")
+        (push wid romacs-mail-home--working-ids)
+        (romacs-working-show wid (current-buffer) start
+                             romacs-mail-home--working-cols 'running)))
+     (t
+      (let ((glyph (if (equal state "failed")
+                       (romacs-mail-icon 'error 'error)
+                     (romacs-mail-icon 'check 'success))))
+        (insert "  "
+                (if (string-empty-p glyph)
+                    (if (equal state "failed")
+                        (propertize "✖" 'face 'error)
+                      (propertize "✓" 'face 'success))
+                  glyph)
+                "  "
+                (propertize (format "%-16s" name) 'face 'romacs-mail-header-value)
+                " "
+                (propertize (romacs-mail-home--format-account-state acc)
+                            'romacs-mail-home-account-state name)
+                "\n"))))))
 
 (defun romacs-mail-home--goto-first-search ()
   "Place point on the first saved-search line, if present."
   (when-let* ((pos (text-property-not-all (point-min) (point-max) 'romacs-mail-search-query nil)))
     (goto-char pos)))
 
-(defun romacs-mail-home--insert-header ()
-  "Insert the title banner, indexing `romacs-working' thread, and summary."
-  (let* ((icon (romacs-mail-icon 'mail 'romacs-mail-section))
-         (hdr-work (romacs-mail-home--indexing-work romacs-mail--status))
-         (hdr-wid (list 'romacs-mail-home-header (current-buffer)))
-         (hdr-start nil))
-    (insert (if (string-empty-p icon) "" (concat icon " "))
-            (propertize "Mail" 'face 'romacs-mail-header-subject)
-            "  ")
-    (setq hdr-start (point))
-    (insert (romacs-working-still romacs-mail-home--header-cols hdr-work)
-            "  "
-            (propertize (romacs-mail-home--format-summary romacs-mail--status)
-                        'face 'shadow
-                        'romacs-mail-home-summary t)
-            "\n\n")
-    (push hdr-wid romacs-mail-home--working-ids)
-    (romacs-working-show hdr-wid (current-buffer) hdr-start romacs-mail-home--header-cols hdr-work)))
+(defun romacs-mail-home--insert-header (indexing-p)
+  "Insert the title banner and summary; animate at column 0 while INDEXING-P."
+  (let ((icon (romacs-mail-icon 'mail 'romacs-mail-section))
+        (summary (propertize (romacs-mail-home--format-summary romacs-mail--status)
+                             'face 'romacs-mail-muted
+                             'romacs-mail-home-summary t)))
+    (if indexing-p
+        (let ((hdr-wid (list 'romacs-mail-home-header (current-buffer)))
+              (start (point)))
+          (insert (romacs-working-still romacs-mail-home--header-cols 'running)
+                  "  "
+                  (propertize "Mail" 'face 'romacs-mail-header-subject)
+                  "  "
+                  summary
+                  "\n\n")
+          (push hdr-wid romacs-mail-home--working-ids)
+          (romacs-working-show hdr-wid (current-buffer) start
+                               romacs-mail-home--header-cols 'running))
+      (insert (if (string-empty-p icon) "" (concat icon " "))
+              (propertize "Mail" 'face 'romacs-mail-header-subject)
+              "   "
+              summary
+              "\n\n"))))
 
 (defun romacs-mail-home--build (&optional keep-query)
   "Build the `romacs-mail' home buffer layout from scratch.
 Preserves point on KEEP-QUERY when given, else starts on the first search."
-  (let ((inhibit-read-only t)
-        (accounts (romacs-mail-home--account-entries romacs-mail--status)))
+  (let* ((inhibit-read-only t)
+         (indexing-p (romacs-mail-home--indexing-p romacs-mail--status))
+         (accounts (romacs-mail-home--account-entries romacs-mail--status)))
     (romacs-mail-home--stop-working)
+    (setq romacs-mail-home--indexing indexing-p
+          romacs-mail-home--account-states
+          (mapcar (lambda (a) (cons (or (gethash "name" a) "")
+                                    (or (gethash "state" a) "idle")))
+                  accounts))
     (with-silent-modifications
       (erase-buffer)
-      (romacs-mail-home--insert-header)
+      (romacs-mail-home--insert-header indexing-p)
       (insert (propertize "Saved searches" 'face 'romacs-mail-section) "\n")
       (dolist (entry romacs-mail-saved-searches)
         (romacs-mail-home--insert-search-row
-         entry (and romacs-mail-home--counts
-                    (gethash (plist-get entry :query) romacs-mail-home--counts))))
+         entry
+         (and romacs-mail-home--counts
+              (gethash (plist-get entry :query) romacs-mail-home--counts))
+         indexing-p))
       (insert "\n" (propertize "Accounts" 'face 'romacs-mail-section) "\n")
-      (setq romacs-mail-home--account-names
-            (mapcar (lambda (a) (or (gethash "name" a) "")) accounts))
       (if accounts
           (dolist (acc accounts) (romacs-mail-home--insert-account-row acc))
-        (insert "  " (propertize "No accounts configured (use `romacs-mail-account')" 'face 'shadow) "\n"))
+        (insert "  " (propertize "No accounts configured (use `romacs-mail-account')"
+                                 'face 'romacs-mail-muted)
+                "\n"))
       (insert "\n"
               (romacs-key-hint
                "\\<romacs-mail-home-mode-map>\\[romacs-mail-search] search · \\[romacs-mail-compose] compose · \\[romacs-mail-home-refresh] refresh · \\[romacs-mail-home-sync] sync · \\[romacs-mail-home-help] help · \\[quit-window] quit"
-               'shadow)
+               'romacs-mail-muted)
               "\n"))
     (if-let* ((span (and keep-query (romacs-mail-home--find-span 'romacs-mail-search-query keep-query))))
         (goto-char (car span))
@@ -226,64 +260,70 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
 
 (defun romacs-mail-home--update-count (query count)
   "Update saved-search QUERY's displayed COUNT and name weight in place."
-  (romacs-mail-home--replace-span
-   'romacs-mail-home-count query
-   (propertize (format "%8s" (if (integerp count) (number-to-string count) "…"))
-               'face 'romacs-mail-count))
-  (when-let* ((span (romacs-mail-home--find-span 'romacs-mail-home-name query)))
-    (let ((inhibit-read-only t))
-      (with-silent-modifications
-        (put-text-property (car span) (cdr span) 'face
-                           (if (and (integerp count) (> count 0))
-                               'romacs-mail-subject-unread
-                             'romacs-mail-subject))))))
+  (let ((indexing-p romacs-mail-home--indexing))
+    (romacs-mail-home--replace-span
+     'romacs-mail-home-count query
+     (romacs-mail-home--format-count count indexing-p))
+    (when-let* ((span (romacs-mail-home--find-span 'romacs-mail-home-name query)))
+      (let ((inhibit-read-only t))
+        (with-silent-modifications
+          (put-text-property (car span) (cdr span) 'face
+                             (if (and (not indexing-p) (integerp count) (> count 0))
+                                 'romacs-mail-subject-unread
+                               'romacs-mail-subject)))))))
 
 (defun romacs-mail-home--update-status (status)
   "Update header and account indicators in place from STATUS."
   (let* ((accounts (romacs-mail-home--account-entries status))
-         (names (mapcar (lambda (a) (or (gethash "name" a) "")) accounts)))
-    (if (not (equal names romacs-mail-home--account-names))
-        (romacs-mail-home--build (get-text-property (pos-bol) 'romacs-mail-search-query))
-      (let* ((hdr-wid (list 'romacs-mail-home-header (current-buffer)))
-             (hdr-work (romacs-mail-home--indexing-work status))
-             (index (and (hash-table-p status) (gethash "index" status)))
-             (indexing (and (hash-table-p index) (gethash "indexing" index)))
-             (done (and (hash-table-p indexing) (gethash "done" indexing))))
-        (romacs-working-set hdr-wid hdr-work)
-        (when (and (eq hdr-work 'running) (integerp done) (not (eql done romacs-mail-home--index-done)))
-          (setq romacs-mail-home--index-done done)
-          (romacs-working-advance hdr-wid))
-        (romacs-mail-home--replace-span
-         'romacs-mail-home-summary t
-         (propertize (romacs-mail-home--format-summary status) 'face 'shadow))
-        (dolist (acc accounts)
-          (let* ((name (or (gethash "name" acc) ""))
-                 (work (romacs-mail-home--account-work (or (gethash "state" acc) "idle")))
-                 (wid (list 'romacs-mail-home (current-buffer) name)))
-            (romacs-working-set wid work)
-            (when (eq work 'running) (romacs-working-advance wid))
-            (romacs-mail-home--replace-span
-             'romacs-mail-home-account-state name
-             (romacs-mail-home--format-account-state acc))))))))
+         (states (mapcar (lambda (a) (cons (or (gethash "name" a) "")
+                                           (or (gethash "state" a) "idle")))
+                         accounts))
+         (now-indexing (romacs-mail-home--indexing-p status))
+         (was-indexing romacs-mail-home--indexing))
+    (if (or (not (equal states romacs-mail-home--account-states))
+            (not (eq (not (null now-indexing)) (not (null was-indexing)))))
+        (progn
+          (romacs-mail-home--build (get-text-property (pos-bol) 'romacs-mail-search-query))
+          (when (and was-indexing (not now-indexing))
+            (romacs-mail-home--fetch-counts)))
+      (when now-indexing
+        (let* ((hdr-wid (list 'romacs-mail-home-header (current-buffer)))
+               (index (gethash "index" status))
+               (done (gethash "done" (gethash "indexing" index))))
+          (when (and (integerp done) (not (eql done romacs-mail-home--index-done)))
+            (setq romacs-mail-home--index-done done)
+            (romacs-working-advance hdr-wid))))
+      (romacs-mail-home--replace-span
+       'romacs-mail-home-summary t
+       (propertize (romacs-mail-home--format-summary status) 'face 'romacs-mail-muted))
+      (dolist (acc accounts)
+        (let ((name (or (gethash "name" acc) ""))
+              (state (or (gethash "state" acc) "idle")))
+          (when (equal state "syncing")
+            (romacs-working-advance (list 'romacs-mail-home (current-buffer) name)))
+          (romacs-mail-home--replace-span
+           'romacs-mail-home-account-state name
+           (romacs-mail-home--format-account-state acc)))))))
 
 ;;; Async requests and hooks
 
 (defun romacs-mail-home--fetch-counts ()
   "Request live thread counts asynchronously for every saved search."
-  (let ((buf (current-buffer))
-        (gen (cl-incf romacs-mail-home--generation)))
-    (dolist (entry romacs-mail-saved-searches)
-      (let ((query (plist-get entry :query)))
-        (romacs-mail-request
-         "count" (romacs-agent-rpc-object "query" query
-                                          "utc_offset" (or (car (current-time-zone)) 0))
-         (lambda (result err)
-           (when (and (not err) (hash-table-p result) (buffer-live-p buf))
-             (with-current-buffer buf
-               (when (= romacs-mail-home--generation gen)
-                 (let ((n (gethash "count" result)))
-                   (puthash query n romacs-mail-home--counts)
-                   (romacs-mail-home--update-count query n)))))))))))
+  (unless (romacs-mail-home--indexing-p romacs-mail--status)
+    (let ((buf (current-buffer))
+          (gen (cl-incf romacs-mail-home--generation)))
+      (dolist (entry romacs-mail-saved-searches)
+        (let ((query (plist-get entry :query)))
+          (romacs-mail-request
+           "count" (romacs-agent-rpc-object "query" query
+                                            "utc_offset" (or (car (current-time-zone)) 0))
+           (lambda (result err)
+             (when (and (not err) (hash-table-p result) (buffer-live-p buf))
+               (with-current-buffer buf
+                 (when (= romacs-mail-home--generation gen)
+                   (let ((n (gethash "count" result)))
+                     (puthash query n romacs-mail-home--counts)
+                     (romacs-mail-home--update-count query n))))))))))))
 
 (defun romacs-mail-home--fetch-status ()
   "Request current daemon status asynchronously."
