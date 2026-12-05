@@ -20,6 +20,12 @@
 ;;
 ;; Patch lines get their faces, and the hunks their word refinement, as
 ;; they show, so a large change costs what its window shows.
+;;
+;; `vc-change-files-mode' is what every buffer of file sections shares:
+;; `vc-change-insert-files' lays out a change's files in it, each file's
+;; entry naming its change, so one buffer may hold files of several, as
+;; a status buffer does.  Hunks and the region's lines in them become
+;; patches `vc-change-apply-hunk' applies.
 
 ;;; Code:
 
@@ -79,7 +85,6 @@
 (defvar-local vc-change--pending 0 "Backend calls of this generation not answered yet.")
 (defvar-local vc-change--stops nil "Functions stopping the backend calls under way.")
 (defvar-local vc-change--reviewed nil "Files marked reviewed: `vc-change--review-key' keys to t.")
-(defvar-local vc-change--width 0 "The column file lines' counts align to.")
 (defvar-local vc-change--refined nil "Hunks refined, or `queued' for refining.")
 (defvar-local vc-change--refine-timer nil "The idle timer refining the queued hunks.")
 (defvar-local vc-change--refine-queue nil "Hunks waiting to be refined, oldest last.")
@@ -93,14 +98,14 @@ the one at point.")
   "Stop HANDLE, a backend call's stopper; a call already over is left alone."
   (when (functionp handle) (funcall handle)))
 
-(defun vc-change--call (fn args callback)
-  "Call backend FN on this view's root and ARGS, then CALLBACK with its result.
+(defun vc-change--call (change fn args callback)
+  "Call backend FN on CHANGE's root and ARGS, then CALLBACK with its result.
 CALLBACK runs in this buffer, unless it died or was refreshed since."
   (let ((buffer (current-buffer))
         (generation vc-change--generation))
     (cl-incf vc-change--pending)
-    (push (apply #'vc-call-backend (vc-change-backend vc-change--change) fn
-                 (vc-change-root vc-change--change)
+    (push (apply #'vc-call-backend (vc-change-backend change) fn
+                 (vc-change-root change)
                  (append args
                          (list (lambda (&rest result)
                                  (when (buffer-live-p buffer)
@@ -124,6 +129,28 @@ CALLBACK runs in this buffer, unless it died or was refreshed since."
   "This refresh's base and target, resolved, as a list."
   (list (vc-change--resolved (vc-change-base vc-change--change))
         (vc-change--resolved (vc-change-target vc-change--change))))
+
+(defun vc-change--change-ends (change)
+  "CHANGE's base and target, as a list."
+  (list (vc-change-base change) (vc-change-target change)))
+
+(defun vc-change--resolved-change ()
+  "This view's change, its endpoints as this refresh resolved them."
+  (pcase-let ((`(,base ,target) (vc-change--ends))
+              (change vc-change--change))
+    (vc-change--make :root (vc-change-root change) :backend (vc-change-backend change)
+                     :base base :target target :title (vc-change-title change))))
+
+(defun vc-change--entry-change (entry)
+  "The change ENTRY, a file section's data, is of, its endpoints resolved."
+  (plist-get entry :change))
+
+(defun vc-change-file-section (&optional section)
+  "SECTION (default the one at point), or the file section holding it, or nil."
+  (let ((s (or section (romacs-sections-at))))
+    (while (and s (not (plist-get (romacs-section-data s) :file)))
+      (setq s (romacs-section-parent s)))
+    s))
 
 (defun vc-change-busy-p (&optional buffer)
   "Whether the change view BUFFER (default this one) waits for its backend."
@@ -240,17 +267,26 @@ counts and bar (`vc-change--file-stats'); dimmed when marked reviewed."
       (insert (vc-change--header))
       (delete-region (point) (+ (point) (- end (point-min)))))))
 
+(defun vc-change-insert-files (change files)
+  "Insert at point a folded section per entry of FILES, CHANGE's files with
+its endpoints resolved; each section's patch is fetched as it unfolds.
+Return the sections."
+  (let ((width (vc-change--width files))
+        (largest (vc-change--largest files)))
+    (mapcar (lambda (entry)
+              (let ((entry (append entry (list :change change))))
+                (romacs-sections-insert (vc-change--file-heading entry width largest)
+                                        :data entry :fill #'vc-change--fetch-patch)))
+            files)))
+
 (defun vc-change--render ()
   "Lay the view out again: the header and a folded section per file."
-  (let ((inhibit-read-only t)
-        (largest (vc-change--largest vc-change--files)))
+  (let ((inhibit-read-only t))
     (erase-buffer)
     (romacs-sections-reset)
-    (setq vc-change--width (vc-change--width vc-change--files))
     (insert (vc-change--header))
-    (dolist (entry vc-change--files)
-      (romacs-sections-insert (vc-change--file-heading entry vc-change--width largest)
-                              :data entry :fill #'vc-change--fetch-patch))
+    (when vc-change--files
+      (vc-change-insert-files (vc-change--resolved-change) vc-change--files))
     (goto-char (point-min))))
 
 ;;;; Patches
@@ -308,24 +344,28 @@ file's or a mode change's, its diff, index and file name lines left out."
 
 (defun vc-change--fetch-patch (section)
   "Fetch the patch of SECTION's file and make it SECTION's body."
-  (vc-change--call 'change-patch
-                   (append (vc-change--ends) (list (romacs-section-data section)))
+  (let* ((entry (romacs-section-data section))
+         (change (vc-change--entry-change entry)))
+    (vc-change--call change 'change-patch (append (vc-change--change-ends change) (list entry))
                    (lambda (out error)
                      (if error (vc-change--insert-error section error)
                        (let ((start (with-current-buffer out (point-min)))
                              (end (with-current-buffer out (point-max))))
-                         (vc-change--insert-patch section out start end))))))
+                         (vc-change--insert-patch section out start end)))))))
 
 (defun vc-change--fetch-patches (sections)
-  "Fetch every patch in one backend call and give SECTIONS theirs.
-A file the call has no patch of, as an untracked one, is fetched alone."
-  (vc-change--call 'change-patches (vc-change--ends)
-                   (lambda (out spans error)
-                     (dolist (section sections)
-                       (let ((span (and out (assoc (plist-get (romacs-section-data section) :file) spans))))
-                         (cond (span (vc-change--insert-patch section out (cadr span) (cddr span)))
-                               (error (vc-change--insert-error section error))
-                               (t (vc-change--fetch-patch section))))))))
+  "Fetch every patch of SECTIONS in one backend call per change they are of,
+and give each its own.  A file a call has no patch of, as an untracked
+one, is fetched alone."
+  (pcase-dolist (`(,change . ,sections)
+                 (seq-group-by (lambda (s) (vc-change--entry-change (romacs-section-data s))) sections))
+    (vc-change--call change 'change-patches (vc-change--change-ends change)
+                     (lambda (out spans error)
+                       (dolist (section sections)
+                         (let ((span (and out (assoc (plist-get (romacs-section-data section) :file) spans))))
+                           (cond (span (vc-change--insert-patch section out (cadr span) (cddr span)))
+                                 (error (vc-change--insert-error section error))
+                                 (t (vc-change--fetch-patch section)))))))))
 
 ;;;; Faces and refinement as patches show
 
@@ -418,46 +458,113 @@ the rest wait for the next idle time."
       (setq buffer-read-only t))
     (vc-change--goto buffer line)))
 
-(defun vc-change--visit-revision (endpoint file line)
-  "Show FILE as ENDPOINT, a resolved revision or the index, has it, at LINE."
-  (let* ((root (vc-change-root vc-change--change))
+(defun vc-change--visit-revision (change endpoint file line)
+  "Show FILE as ENDPOINT of CHANGE, a resolved revision or the index, has it,
+at LINE."
+  (let* ((root (vc-change-root change))
          (label (if (eq endpoint :index) "index" (vc-change--short endpoint)))
          (name (format "%s.~%s~" file label)))
     ;; Fetched each time: the index changes, and a name may outlive its text.
-    (vc-change--call 'change-file-content (list endpoint file)
+    (vc-change--call change 'change-file-content (list endpoint file)
                      (lambda (out error)
                        (if error (message "%s" error)
                          (vc-change--show-content out name (expand-file-name file root) line))))))
 
 (defun vc-change--visit (entry side line)
   "Show ENTRY's file on SIDE, `base' or `target', of the change, at LINE."
-  (let* ((change vc-change--change)
-         (endpoint (if (eq side 'base) (car (vc-change--ends)) (cadr (vc-change--ends))))
+  (let* ((change (vc-change--entry-change entry))
+         (endpoint (if (eq side 'base) (vc-change-base change) (vc-change-target change)))
          (file (if (eq side 'base) (or (plist-get entry :old) (plist-get entry :file)) (plist-get entry :file))))
     (pcase endpoint
       (:worktree (vc-change--goto (find-file-noselect (expand-file-name file (vc-change-root change))) line))
       ('nil (user-error "%s is not in the empty tree" file))
-      (_ (vc-change--visit-revision endpoint file line)))))
+      (_ (vc-change--visit-revision change endpoint file line)))))
 
-;;;; Reverting
+;;;; Applying hunks and files
 
-(defun vc-change--patch-header (entry)
+(defun vc-change--patch-header (entry &optional partial)
   "The unified diff header of ENTRY's file: its path on the sides it is on,
-the null device on the other."
+the null device on the other; on both with PARTIAL, a patch of part of
+a file's lines, which neither creates nor deletes it."
   (let* ((file (plist-get entry :file))
          ;; A path with a space ends at a tab, as diff writes it.
          (tail (if (string-search " " file) "\t" ""))
-         (status (plist-get entry :status)))
+         (status (and (not partial) (plist-get entry :status))))
     (concat "--- " (if (memq status '(added untracked)) "/dev/null" (concat "a/" file tail)) "\n"
             "+++ " (if (eq status 'deleted) "/dev/null" (concat "b/" file tail)) "\n")))
 
-(defun vc-change--patch-of (entry hunk)
-  "A new buffer holding the patch of HUNK, a section of ENTRY's in this view."
-  (let ((view (current-buffer))
-        (patch (generate-new-buffer " *vc-change-patch*" t)))
+(defun vc-change--subset-lines (lines from to reverse)
+  "LINES, a hunk's body lines, with only the changes of those between indices
+FROM and TO: applied forward, or with REVERSE backward, a change left out
+that would take a line out keeps it as context, one that would bring a
+line in is dropped.  A `\\' line goes with the line before it."
+  (let ((index 0) (dropped nil) (out nil))
+    (dolist (line lines)
+      (let ((char (and (> (length line) 0) (aref line 0))))
+        (cond ((eq char ?\\) (unless dropped (push line out)))
+              ((or (<= from index to) (not (memq char '(?+ ?-))))
+               (setq dropped nil) (push line out))
+              ((eq char (if reverse ?- ?+)) (setq dropped t))
+              (t (setq dropped nil) (push (concat " " (substring line 1)) out))))
+      (cl-incf index))
+    (nreverse out)))
+
+(defun vc-change--subset-start (start before after)
+  "A hunk side's START line, the side BEFORE lines long then AFTER lines:
+an empty side names the line before it, a side with lines its first."
+  (cond ((and (> after 0) (= start 0)) 1)
+        ((and (= after 0) (> before 0)) (max 0 (1- start)))
+        (t start)))
+
+(defun vc-change-hunk-subset (header lines from to reverse)
+  "The hunk of HEADER, its @@ line, and LINES, its body lines, cut to the
+changes of lines FROM to TO (`vc-change--subset-lines'), its line counts
+made the cut's, as text; nil when no change is in it."
+  (let ((cut (vc-change--subset-lines lines from to reverse)))
+    (when (and (seq-some (lambda (l) (string-match-p "\\`[-+]" l)) cut)
+               (string-match "\\`@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@\\(.*\\)" header))
+      (let ((old (seq-count (lambda (l) (string-match-p "\\`[- ]" l)) cut))
+            (new (seq-count (lambda (l) (string-match-p "\\`[+ ]" l)) cut))
+            (count (lambda (n) (if (match-beginning n) (string-to-number (match-string n header)) 1))))
+        (concat (format "@@ -%d,%d +%d,%d @@%s\n"
+                        (vc-change--subset-start (string-to-number (match-string 1 header)) (funcall count 2) old) old
+                        (vc-change--subset-start (string-to-number (match-string 3 header)) (funcall count 4) new) new
+                        (match-string 5 header))
+                (mapconcat (lambda (l) (concat l "\n")) cut ""))))))
+
+(defun vc-change--line-index (hunk pos)
+  "The index of the body line of HUNK POS is on, 0 the first."
+  (count-lines (romacs-section-body hunk) (save-excursion (goto-char pos) (line-beginning-position))))
+
+(defun vc-change--region-lines (hunk)
+  "(FROM . TO), the indices of HUNK's body lines the active region covers,
+or nil when the region is not active or not in HUNK's body."
+  (when (use-region-p)
+    (let ((beg (max (region-beginning) (romacs-section-body hunk)))
+          (end (min (region-end) (romacs-section-end hunk))))
+      (when (< beg end)
+        (cons (vc-change--line-index hunk beg)
+              (vc-change--line-index hunk (if (= end (save-excursion (goto-char end) (line-beginning-position)))
+                                              (max beg (1- end))
+                                            end)))))))
+
+(defun vc-change--patch-of (entry hunk &optional lines reverse)
+  "A new buffer holding the patch of HUNK, a section of ENTRY's in this view;
+with LINES, (FROM . TO), only the changes of those body lines, to apply
+forward or with REVERSE backward (`vc-change-hunk-subset')."
+  (let* ((view (current-buffer))
+         (cut (and lines
+                   (or (vc-change-hunk-subset
+                        (buffer-substring-no-properties (romacs-section-start hunk) (1- (romacs-section-body hunk)))
+                        (split-string (buffer-substring-no-properties (romacs-section-body hunk) (romacs-section-end hunk))
+                                      "\n" t)
+                        (car lines) (cdr lines) reverse)
+                       (user-error "No change in the region"))))
+         (patch (generate-new-buffer " *vc-change-patch*" t)))
     (with-current-buffer patch
-      (insert (vc-change--patch-header entry))
-      (insert-buffer-substring-no-properties view (romacs-section-start hunk) (romacs-section-end hunk)))
+      (insert (vc-change--patch-header entry cut))
+      (if cut (insert cut)
+        (insert-buffer-substring-no-properties view (romacs-section-start hunk) (romacs-section-end hunk))))
     patch))
 
 (defun vc-change--hunk-new-lines (hunk)
@@ -485,12 +592,15 @@ the null device on the other."
                            (forward-line 1)))
                        lines)))))
 
-(defun vc-change--check-disk (change entry &optional hunk)
-  "Refuse to revert ENTRY of CHANGE unless its file on disk is as the view
-listed it and, with HUNK, has HUNK's target lines where HUNK says:
-elsewhere, the backend may take an identical block out instead."
-  (let ((path (expand-file-name (plist-get entry :file) (vc-change-root change))))
-    (unless (and (equal (plist-get entry :fingerprint) (vc-change--disk-print entry (vc-change-root change)))
+(defun vc-change-check-disk (entry &optional hunk)
+  "Refuse to change ENTRY's file on disk unless it is as the view listed it
+\(when the view took its fingerprint) and, with HUNK, has HUNK's target
+lines where HUNK says: elsewhere, the backend may take an identical block
+out instead."
+  (let* ((root (vc-change-root (vc-change--entry-change entry)))
+         (path (expand-file-name (plist-get entry :file) root)))
+    (unless (and (or (not (plist-member entry :fingerprint))
+                     (equal (plist-get entry :fingerprint) (vc-change--disk-print entry root)))
                  (or (null hunk)
                      (vc-change--lines-at-p path (plist-get (romacs-section-data hunk) :new)
                                             (vc-change--hunk-new-lines hunk))))
@@ -500,53 +610,62 @@ elsewhere, the backend may take an identical block out instead."
   "Whether VIEW still shows CHANGE, not made again for another since."
   (and (buffer-live-p view) (eq (buffer-local-value 'vc-change--change view) change)))
 
-(defun vc-change--reverted (view change error)
-  "A revert of CHANGE ended with ERROR, or nil: say so, and refresh VIEW
-if it still shows CHANGE."
+(defun vc-change-applied (view change verb error)
+  "An operation VERB names, as `reverted', ended with ERROR, or nil: say so,
+and refresh VIEW if it still shows CHANGE."
   (if error
-      (message "Not reverted: %s" error)
-    (message "Reverted")
+      (message "%s" (format "Not %s: %s" verb error))
+    (message "%s" (capitalize verb))
     (when (vc-change--current-p view change)
-      (with-current-buffer view (vc-change-refresh)))))
+      (with-current-buffer view (funcall revert-buffer-function nil t)))))
 
-(defun vc-change--apply-reverse (view change patch)
-  "Take PATCH, a buffer, out of CHANGE's working tree, then refresh VIEW."
-  (vc-call-backend (vc-change-backend change) 'apply-patch (vc-change-root change) patch
-                   (lambda (error) (vc-change--reverted view change error))
-                   :reverse t))
+(defun vc-change--apply (view change entry patch verb keys)
+  "Apply PATCH, a buffer, in ENTRY's repository, KEYS the keys of the
+backend's `apply-patch' (:reverse, :cached); then `vc-change-applied'."
+  (let ((target (vc-change--entry-change entry)))
+    (apply #'vc-call-backend (vc-change-backend target) 'apply-patch (vc-change-root target) patch
+           (lambda (error) (vc-change-applied view change verb error))
+           keys)))
 
-(defun vc-change--revert-file (view change ends entry)
-  "Take ENTRY's whole patch between ENDS out of CHANGE's working tree:
-renames, modes and binary contents included, then refresh VIEW.  The
-patch is dropped if VIEW was made again for another change meanwhile."
-  (apply #'vc-call-backend (vc-change-backend change) 'change-patch (vc-change-root change)
-         (append ends
-                 (list entry
-                       (lambda (out error)
-                         (cond (error (vc-change--reverted view change error))
-                               ((vc-change--current-p view change) (vc-change--apply-reverse view change out))))
-                       t))))
+(defun vc-change-apply-file (entry verb &rest keys)
+  "Apply ENTRY's whole patch, renames, modes and binary contents included,
+with KEYS (`vc-change--apply'), then refresh the view.  The patch is
+dropped if the view was made again for another change meanwhile."
+  (let ((target (vc-change--entry-change entry))
+        (view (current-buffer))
+        (change vc-change--change))
+    (apply #'vc-call-backend (vc-change-backend target) 'change-patch (vc-change-root target)
+           (append (vc-change--change-ends target)
+                   (list entry
+                         (lambda (out error)
+                           (cond (error (vc-change-applied view change verb error))
+                                 ((vc-change--current-p view change)
+                                  (vc-change--apply view change entry out verb keys))))
+                         t)))))
+
+(defun vc-change-apply-hunk (entry hunk verb &rest keys)
+  "Apply HUNK of ENTRY's, or the changes of its lines the region covers,
+with KEYS (`vc-change--apply'), then refresh the view."
+  (let ((patch (vc-change--patch-of entry hunk (vc-change--region-lines hunk) (plist-get keys :reverse))))
+    (deactivate-mark)
+    (unwind-protect (vc-change--apply (current-buffer) vc-change--change entry patch verb keys)
+      (kill-buffer patch))))
 
 (defun vc-change-revert ()
-  "Take the hunk at point out of the working tree, or on a file's line its
-whole change, after asking; then refresh the view.  It reverts only a
-file still as the view listed it, a hunk only where its lines are."
-  (interactive nil vc-change-mode)
+  "Take the hunk at point out of the working tree, the changes of its lines
+in the region when it is active, or on a file's line its whole change,
+after asking; then refresh the view.  It reverts only a file still as
+the view listed it, a hunk only where its lines are."
+  (interactive nil vc-change-files-mode)
   (let* ((section (or (romacs-sections-at) (user-error "No file here")))
          (hunk (and (vc-change--hunk-p section) section))
-         (entry (romacs-section-data (romacs-sections-top section)))
-         (change vc-change--change)
-         (ends (vc-change--ends))
-         (view (current-buffer)))
+         (entry (romacs-section-data (or (vc-change-file-section section) (user-error "No file here")))))
     (when (y-or-n-p (format (if hunk "Revert this hunk of %s in the working tree? "
                               "Revert %s in the working tree? ")
                             (plist-get entry :file)))
-      (vc-change--check-disk change entry hunk)
-      (if (not hunk)
-          (vc-change--revert-file view change ends entry)
-        (let ((patch (vc-change--patch-of entry hunk)))
-          (unwind-protect (vc-change--apply-reverse view change patch)
-            (kill-buffer patch)))))))
+      (vc-change-check-disk entry hunk)
+      (if hunk (vc-change-apply-hunk entry hunk "reverted" :reverse t)
+        (vc-change-apply-file entry "reverted" :reverse t)))))
 
 ;;;; Commands
 
@@ -554,9 +673,9 @@ file still as the view listed it, a hunk only where its lines are."
   "Show the source of the line at point: on a removed line, as the base has
 it; else as the target has it, the file itself for the working tree.  On
 a file's line, its first line."
-  (interactive nil vc-change-mode)
+  (interactive nil vc-change-files-mode)
   (let* ((section (or (romacs-sections-at) (user-error "No file here")))
-         (entry (romacs-section-data (romacs-sections-top section)))
+         (entry (romacs-section-data (or (vc-change-file-section section) (user-error "No file here"))))
          (deleted (eq (plist-get entry :status) 'deleted)))
     (pcase-let ((`(,side . ,line) (if (vc-change--hunk-p section)
                                       (vc-change--hunk-line section (point))
@@ -565,7 +684,7 @@ a file's line, its first line."
 
 (defun vc-change--entry-at-point ()
   "The file section at point, or a user error."
-  (romacs-sections-top (or (romacs-sections-at) (user-error "No file here"))))
+  (or (vc-change-file-section) (user-error "No file here")))
 
 (defun vc-change--next-unreviewed (from)
   "The first file section after FROM not marked reviewed, wrapping round."
@@ -590,7 +709,7 @@ reviewed; on a file marked reviewed, take the mark away."
          (entry (romacs-section-data section))
          (key (vc-change--review-key entry)))
     (if (gethash key vc-change--reviewed) (remhash key vc-change--reviewed) (puthash key t vc-change--reviewed))
-    (romacs-sections-set-heading section (vc-change--file-heading entry vc-change--width (vc-change--largest vc-change--files)))
+    (romacs-sections-set-heading section (vc-change--file-heading entry (vc-change--width vc-change--files) (vc-change--largest vc-change--files)))
     (vc-change--replace-header)
     (when (gethash key vc-change--reviewed)
       (romacs-sections-collapse section)
@@ -631,12 +750,12 @@ point was on (`vc-change--keep')."
 
 (defun vc-change--list-files ()
   "List the files between this refresh's resolved endpoints."
-  (vc-change--call 'change-files (vc-change--ends) #'vc-change--files-arrived))
+  (vc-change--call vc-change--change 'change-files (vc-change--ends) #'vc-change--files-arrived))
 
 (defun vc-change--resolve (revisions)
   "Name REVISIONS by their object names, then list the files between them:
 the whole refresh sees one state of the repository, however its refs move."
-  (vc-change--call 'change-resolve (list revisions)
+  (vc-change--call vc-change--change 'change-resolve (list revisions)
                    (lambda (ids error)
                      (let ((missing (cl-loop for rev in revisions for id in ids unless id return rev)))
                        (setq vc-change--ids (cl-mapcar #'cons revisions ids))
@@ -669,27 +788,37 @@ the whole refresh sees one state of the repository, however its refs move."
                                   (vc-change-next-unreviewed . "next unreviewed") (vc-change-refresh . "refresh"))
                                 'shadow)))
 
+(defvar-keymap vc-change-files-mode-map
+  :doc "Keys of `vc-change-files-mode': fold, move and visit."
+  :parent romacs-sections-mode-map
+  "RET" #'vc-change-visit)
+
+(define-derived-mode vc-change-files-mode romacs-sections-mode "Change files"
+  "A buffer of the files of changes, a folded section each, their patches
+fetched as they unfold and faced as they show; the base of change views
+and status buffers.
+\\{vc-change-files-mode-map}"
+  (setq-local romacs-sections-fill-many-function #'vc-change--fetch-patches)
+  (setq vc-change--refined (make-hash-table :test #'eq :weakness 'key))
+  (jit-lock-register #'vc-change--fontify)
+  (add-hook 'kill-buffer-hook #'vc-change--stop nil t)
+  ;; The buffer made again for another change or mode.
+  (add-hook 'change-major-mode-hook #'vc-change--stop nil t))
+
 (defvar-keymap vc-change-mode-map
   :doc "Keys of `vc-change-mode': visit, mark reviewed, refresh."
-  :parent romacs-sections-mode-map
-  "RET" #'vc-change-visit
+  :parent vc-change-files-mode-map
   "g" #'vc-change-refresh
   "k" #'vc-change-revert
   "v" #'vc-change-toggle-reviewed
   "N" #'vc-change-next-unreviewed)
 
-(define-derived-mode vc-change-mode romacs-sections-mode "Change"
+(define-derived-mode vc-change-mode vc-change-files-mode "Change"
   "A change between two states of a repository: a folded section per file.
 \\{vc-change-mode-map}"
-  (setq-local romacs-sections-fill-many-function #'vc-change--fetch-patches)
   (setq-local revert-buffer-function (lambda (&rest _) (vc-change-refresh)))
-  (setq vc-change--reviewed (make-hash-table :test #'equal)
-        vc-change--refined (make-hash-table :test #'eq :weakness 'key))
-  (setq header-line-format '(:eval (vc-change--hints)))
-  (jit-lock-register #'vc-change--fontify)
-  (add-hook 'kill-buffer-hook #'vc-change--stop nil t)
-  ;; The view made again in its buffer for another change.
-  (add-hook 'change-major-mode-hook #'vc-change--stop nil t))
+  (setq vc-change--reviewed (make-hash-table :test #'equal))
+  (setq header-line-format '(:eval (vc-change--hints))))
 
 ;;;; Entry points
 
