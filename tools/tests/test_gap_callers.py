@@ -56,6 +56,14 @@ class CallsTest(unittest.TestCase):
   (when (and (fboundp 'gone) (eq window-system 'pgtk) (memq x '(a b))) (gone)))"""
         self.assertEqual(sites(text), [('gone', 'f')] * 2)
 
+    def test_a_test_that_may_change_something_drops_an_enclosing_proof(self):
+        text = """(defun f ()
+  (and (fboundp 'gone) (and (fmakunbound 'gone) (gone)))
+  (cond ((not (fboundp 'gone)) nil) ((fmakunbound 'gone) (gone)))
+  (when (fboundp 'gone) (when (fmakunbound 'gone) (gone)))
+  (when (fboundp 'gone) (when (eq x 1) (gone)) (if (stringp x) (gone) (gone))))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 3)
+
     def test_a_guard_s_evaluated_argument_is_code(self):
         self.assertEqual(sites("(defun f () (when (fboundp (gone)) 1))"), [('gone', 'f')])
 

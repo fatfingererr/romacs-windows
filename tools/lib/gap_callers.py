@@ -16,9 +16,10 @@ none. A symbol's name is read as the reader reads it (`x\\-y` is `x-y`).
 A call is guarded where a test proves NAME bound before it runs: a test
 `(fboundp 'NAME)` or `(functionp 'NAME)` proves it when true; `(not T)` or
 `(null T)` swaps what T proves when true and when false; `(and T ...)` proves
-when true what each of its tests does, but what a test proved is lost after a
-later test that may change something (a call outside PURE). Nothing else
-proves anything, `or` included. The then-part of an `if` and the body of a
+when true what each of its tests does. A test that may change something (a
+call outside PURE, or an `and` holding one) loses every proof made before
+it, an enclosing form's included. Nothing else proves anything, `or`
+included. The then-part of an `if` and the body of a
 `when` or `while` run when their test is true, the else-part of an `if` and
 the body of an `unless` when it is false; a later form of an `and` after its
 earlier tests are true; a `cond` clause's body when its test is true and every
@@ -134,17 +135,21 @@ def caller_name(form):
     return symbol(name.text) if name.kind == 'atom' else '-'.join(lf.written(name).split())
 
 
-def proves(test):
-    """(TRUE, FALSE): the names TEST proves bound when it is true, and when false."""
+def proves(test, guards):
+    """(TRUE, FALSE): the names proved bound once TEST, run where GUARDS are,
+    is true, and once it is false.  A test that may change something loses
+    GUARDS; a guard adds its name, `not' and `null' swap, `and' runs its
+    tests in turn."""
     h, kids = head(test), test.kids
     if h in GUARDS and len(kids) == 2 and quoted_symbol(kids[1]):
-        return frozenset({quoted_symbol(kids[1])}), EMPTY
+        return guards | {quoted_symbol(kids[1])}, guards
     if h in NEGATIONS and len(kids) == 2:
-        true, false = proves(kids[1])
+        true, false = proves(kids[1], guards)
         return false, true
+    kept = guards if pure(test) else EMPTY
     if h == 'and':
-        return and_proofs(kids[1:])[1], EMPTY
-    return EMPTY, EMPTY
+        return and_guards(kids[1:], guards)[1], kept
+    return kept, kept
 
 
 def pure(node):
@@ -159,28 +164,28 @@ def pure(node):
     return h in PURE and all(pure(k) for k in kids[1:])
 
 
-def and_proofs(tests):
+def and_guards(tests, guards):
     """([names proved bound as each of TESTS, an `and''s, runs], names proved
-    once all were true).  A test that may change something drops what the
-    tests before it proved."""
-    names, before = EMPTY, []
+    once all were true), from GUARDS."""
+    before = []
     for test in tests:
-        before.append(names)
-        names = (names if pure(test) else EMPTY) | proves(test)[0]
-    return before, names
+        before.append(guards)
+        guards = proves(test, guards)[0]
+    return before, guards
 
 
-def guarded_kids(node):
-    """[(kid, names proved bound where it runs)] of NODE, a list, by its tests."""
+def guarded_kids(node, guards):
+    """[(kid, names proved bound where it runs)] of NODE, a list run where
+    GUARDS are, by its tests."""
     h, kids = head(node), node.kids
     if h == 'and':
-        return list(zip(kids, and_proofs(kids)[0]))
+        return list(zip(kids, and_guards(kids, guards)[0]))
     if h in THEN_ONLY + WHEN_TRUE + ('unless',) and len(kids) > 2:
-        true, false = proves(kids[1])
+        true, false = proves(kids[1], guards)
         if h in THEN_ONLY:
-            return [(k, true if i == 2 else false if i > 2 else EMPTY) for i, k in enumerate(kids)]
-        return [(k, (false if h == 'unless' else true) if i >= 2 else EMPTY) for i, k in enumerate(kids)]
-    return [(kid, EMPTY) for kid in kids]
+            return [(k, true if i == 2 else false if i > 2 else guards) for i, k in enumerate(kids)]
+        return [(k, (false if h == 'unless' else true) if i >= 2 else guards) for i, k in enumerate(kids)]
+    return [(kid, guards) for kid in kids]
 
 
 def arglist_at(node):
@@ -194,45 +199,46 @@ def arglist_at(node):
     return 2 if len(node.kids) > 2 and node.kids[2].kind == 'list' else None
 
 
-def evaluated(node):
-    """[(kid, names proved bound)] of NODE's kids that are code, binding
-    names, argument lists, clause patterns and a guard's quoted symbol left out."""
+def evaluated(node, guards):
+    """[(kid, names proved bound where it runs)] of NODE's kids that are
+    code, run where GUARDS are: binding names, argument lists, clause
+    patterns and a guard's quoted symbol left out."""
     h, kids = head(node), node.kids
     if h in GUARDS and len(kids) == 2 and quoted_symbol(kids[1]):
         return []
     if h in lf.DEFINERS:
         skip = arglist_at(node)
-        return [(k, EMPTY) for i, k in enumerate(kids) if i != skip]
-    if h == 'lambda':
-        return [(k, EMPTY) for k in kids[2:]]
-    if h in BINDERS and len(kids) > 1 and kids[1].kind == 'list':
-        values = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]]
-        return [(k, EMPTY) for k in values + kids[2:]]
-    if h in LOCAL_FUNCTIONS and len(kids) > 1:
-        bodies = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[2:]]
-        return [(k, EMPTY) for k in bodies + kids[2:]]
-    if h == 'condition-case':
-        handlers = [v for c in kids[3:] if c.kind == 'list' for v in c.kids[1:]]
-        return [(k, EMPTY) for k in kids[2:3] + handlers]
-    if h in CLAUSES:
-        return clause_kids(node)
-    return guarded_kids(node)
+        code = [k for i, k in enumerate(kids) if i != skip]
+    elif h == 'lambda':
+        code = kids[2:]
+    elif h in BINDERS and len(kids) > 1 and kids[1].kind == 'list':
+        code = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]] + kids[2:]
+    elif h in LOCAL_FUNCTIONS and len(kids) > 1:
+        code = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[2:]] + kids[2:]
+    elif h == 'condition-case':
+        code = kids[2:3] + [v for c in kids[3:] if c.kind == 'list' for v in c.kids[1:]]
+    elif h in CLAUSES:
+        return clause_kids(node, guards)
+    else:
+        return guarded_kids(node, guards)
+    return [(k, guards) for k in code]
 
 
-def clause_kids(node):
-    """[(kid, names proved bound)] of a `cond' or `pcase'-like NODE.  A
-    `cond' clause's test runs once every earlier test was false, its body
-    once its own was true too; other clauses' patterns are no code."""
+def clause_kids(node, guards):
+    """[(kid, names proved bound where it runs)] of a `cond' or `pcase'-like
+    NODE run where GUARDS are.  A `cond' clause's test runs once every
+    earlier test was false, its body once its own was true too; other
+    clauses' patterns are no code."""
     if head(node) != 'cond':
-        return [(k, EMPTY) for k in node.kids[1:2]] + \
-            [(k, EMPTY) for c in node.kids[2:] if c.kind == 'list' for k in c.kids[1:]]
-    out, earlier = [], EMPTY
+        return [(k, guards) for k in node.kids[1:2]] + \
+            [(k, guards) for c in node.kids[2:] if c.kind == 'list' for k in c.kids[1:]]
+    out = []
     for clause in node.kids[1:]:
         if clause.kind != 'list' or not clause.kids:
             continue
-        true, false = proves(clause.kids[0])
-        out += [(clause.kids[0], earlier)] + [(k, earlier | true) for k in clause.kids[1:]]
-        earlier = earlier | false
+        true, false = proves(clause.kids[0], guards)
+        out += [(clause.kids[0], guards)] + [(k, true) for k in clause.kids[1:]]
+        guards = false
     return out
 
 
@@ -276,9 +282,10 @@ def calls(path, text, names):
         if called in names and called not in guarded:
             out.append(Call(called, path, caller, line_of(node.start)))
         inner = caller_name(node) if h in lf.DEFINERS else caller
-        kids = [(k, EMPTY) for k in node.kids[1:] if k.kind == 'list'] if h == 'function' else evaluated(node)
-        for kid, more in kids:
-            visit(kid, inner, guarded | more, 0)
+        kids = [(k, guarded) for k in node.kids[1:] if k.kind == 'list'] if h == 'function' \
+            else evaluated(node, guarded)
+        for kid, guards in kids:
+            visit(kid, inner, guards, 0)
 
     for form in lf.read(text):
         visit(form, TOP, EMPTY, 0)
