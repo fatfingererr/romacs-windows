@@ -1072,6 +1072,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "R"   #'vc-rename-file
   "x"   #'vc-delete-file
   "!"   #'vc-edit-next-command
+  "W"   #'vc-review                     ; Romacs: the work in flight, for review.
   "w c" #'vc-add-working-tree
   "w w" #'vc-switch-working-tree
   "w k" #'vc-kill-other-working-tree-buffers
