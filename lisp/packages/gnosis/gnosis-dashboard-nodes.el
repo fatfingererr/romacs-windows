@@ -557,7 +557,7 @@ Weakest first, without rescheduling."
 (defun gnosis-dashboard-output-weak (&optional node-ids)
   "Display weak notes, weakest first: those among NODE-IDS, or all.
 A note is weak when a linked thema's weakness reaches
-`gnosis-weak-threshold'; Weakest is its weakest thema's score."
+`gnosis-weak-threshold'; Weakness is its weakest thema's."
   (interactive)
   (let* ((database (gnosis--ensure-db))
          (entries (gnosis-dashboard-weak--entries node-ids))
@@ -570,7 +570,7 @@ A note is weak when a linked thema's weakness reaches
           `[("Note" ,(max 16 (/ width 3)) t)
             ("Weak" 6 gnosis-dashboard-sort-count :right-align t)
             ("Scored" 7 gnosis-dashboard-sort-count :right-align t)
-            ("Weakest" 8 gnosis-dashboard-sort-count :right-align t)
+            ("Weakness" 8 gnosis-dashboard-sort-count :right-align t)
             ("Weakest thema" 0 nil)])
     (tabulated-list-init-header)
     (setq tabulated-list-entries entries

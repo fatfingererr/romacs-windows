@@ -81,8 +81,8 @@ table entries for a nonempty list of them.")
   "A nonzero count of themata past their due date."
   :group 'gnosis)
 
-(defface gnosis-dashboard-new '((t :inherit font-lock-doc-face))
-  "Themata never reviewed."
+(defface gnosis-dashboard-new '((t :inherit italic))
+  "Themata never reviewed: nothing due yet, so plain text, set apart."
   :group 'gnosis)
 
 (defface gnosis-dashboard-dim '((t :inherit shadow))

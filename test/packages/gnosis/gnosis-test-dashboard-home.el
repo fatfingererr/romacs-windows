@@ -140,6 +140,34 @@
           (with-current-buffer buffer (gnosis-dashboard--cancel-load))
           (kill-buffer buffer))))))
 
+(ert-deftest gnosis-test-dashboard-home-weak-view-launches-batches ()
+  "Practise and review start the weak themata of the note at point."
+  (gnosis-test-with-db
+    (let ((id (gnosis-test-dashboard-home--weak-node))
+          (gnosis-dashboard-buffer-name " *gnosis-home-weak-batch*")
+          (gnosis-dashboard--history nil)
+          launched)
+      (gnosis-update 'scheduler-state `(= due-day ,(gnosis--date-to-int (gnosis-date 1)))
+                     `(= thema-id ,id))
+      (unwind-protect
+          (save-window-excursion
+            (gnosis-dashboard-output-weak)
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'gnosis-review-loop)
+                       (lambda (ids mode &rest _) (push (list ids mode) launched)))
+                      ((symbol-function 'y-or-n-p) (lambda (_) t)))
+              (call-interactively (key-binding "p"))
+              (should (equal (list (list id) 'practice) (car launched)))
+              ;; Not due until tomorrow: review has nothing to start.
+              (call-interactively (key-binding "r"))
+              (should (= 1 (length launched)))
+              (gnosis-update 'scheduler-state `(= due-day ,(gnosis--today-int))
+                             `(= thema-id ,id))
+              (call-interactively (key-binding "r"))
+              (should (equal (list (list id) 'due) (car launched)))))
+        (when-let* ((buffer (get-buffer gnosis-dashboard-buffer-name)))
+          (kill-buffer buffer))))))
+
 (ert-deftest gnosis-test-dashboard-home-filter-keeps-order ()
   "Keeping IDS found in a query keeps their order and drops the rest."
   (should (equal '(5 3 1) (gnosis-dashboard--keep '(5 4 3 2 1) '(1 3 5 7))))
