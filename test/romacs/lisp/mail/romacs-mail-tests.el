@@ -22,6 +22,8 @@
 (declare-function sqlite-execute "sqlite.c")
 (declare-function sqlite-close "sqlite.c")
 
+(defvar hl-line-overlay)
+
 ;;; Pure account expansion tests
 
 (ert-deftest romacs-mail-account-expansion-defaults-and-tls ()
@@ -588,7 +590,7 @@ and `fake-toasts'."
            (romacs-agent-rpc-error req-id -32000 "smtp" "550 Rejected"))
           (should (romacs-mail-tests--wait
                    (lambda ()
-                     (and (cl-some (lambda (x) (and (equal (car x) "Send failed: 550 Rejected")
+                     (and (cl-some (lambda (x) (and (equal (car x) "Send failed · draft kept")
                                                     (eq (cdr x) 'error)))
                                    fake-toasts)
                           (cl-some (lambda (b)
@@ -600,7 +602,7 @@ and `fake-toasts'."
             (should draft)
             (with-current-buffer draft
               (should (derived-mode-p 'message-mode))
-              (should (string-match-p "550 Rejected" (or header-line-format "")))
+              (should (string-match-p "Send failed: 550 Rejected" (or header-line-format "")))
               (should (string-match-p "Original editable body\\." (buffer-string)))
               (should-not (string-match-p "SIMULATED-SIGNED-MARKER" (buffer-string)))))
           ;; 2. Plain `romacs-mail-resend' retries the exact spooled wire file and toasts Sent.
@@ -679,8 +681,9 @@ and `fake-toasts'."
     (should (string-match-p " alpha " tags-str))
     (should (string-match-p "\\+2" tags-str))
     (should-not (string-match-p "bet\\|zet" tags-str)))
-  ;; Round 2 #3: never emit a bare +N when even the first chip does not fit.
-  (should (equal (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6) ""))
+  ;; Round 3 #4: consistent overflow rule (first chip + +N, or +N when narrow, empty below 4 cols).
+  (should (equal (substring-no-properties (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6)) " +2 "))
+  (should (equal (romacs-mail-format-tags-bounded '("alpha" "beta") nil 3) ""))
   ;; Round 2 #3: narrow thread header drops whole key+label pairs (no bare "r").
   (let ((hdr (substring-no-properties
               (romacs-mail-show--header-line
@@ -688,7 +691,7 @@ and `fake-toasts'."
     (should (string-match-p "TAB toggle" hdr))
     (should-not (string-match-p "· r\\'" hdr))
     (should-not (string-match-p "reply" hdr)))
-  ;; L2 + Round 2 #1/#6: state cell starts with space, authors truncated inside 18 cols with ….
+  ;; L2 + Round 3 #1: state cell starts with space, authors truncated with …, subject anchored via :align-to.
   (let* ((row (romacs-mail-search--format-row
                '(7 1764900300 "🎉 Huge celebration subject line that is quite long"
                    "TikTok For Business" 3 1 "inbox unread flagged replied work" 1)
@@ -706,8 +709,11 @@ and `fake-toasts'."
     (should (string-suffix-p "…" authors))
     (should (eql (plist-get meta :id) 7))
     (should (string-match-p " work " (substring-no-properties subj)))
-    (should (text-property-not-all 0 (length subj) 'display nil subj)))
-  ;; H1/H2 + Round 2 #2: fixed line-1 Mail title, line-2 col-0 spinner, neutral ✓ for idle.
+    (let ((disp-pos (text-property-not-all 0 (length subj) 'display nil subj)))
+      (should disp-pos)
+      (should (equal (get-text-property disp-pos 'display subj)
+                     `(space :align-to ,romacs-mail-search--subject-col)))))
+  ;; H1/H2 + Round 3 #2/#5: fixed line-1 Mail title, "files" unit, hl-line kept after indexing ends.
   (should (equal (romacs-mail-relative-ago 1000 1030) "now"))
   (should (equal (romacs-mail-relative-ago 1000 1120) "2m"))
   (should (equal (romacs-mail-relative-ago 1000 8200) "2h"))
@@ -720,7 +726,7 @@ and `fake-toasts'."
     (with-temp-buffer
       (romacs-mail-home-mode)
       (romacs-mail-home--build)
-      (should (string-match-p "indexing 50/200" (buffer-string)))
+      (should (string-match-p "indexing 50/200 files" (buffer-string)))
       (should (string-match-p "–" (buffer-string)))
       (should (string-match-p "✓  Work" (buffer-string)))
       (goto-char (point-min))
@@ -732,6 +738,16 @@ and `fake-toasts'."
           (goto-char (plist-get el :start))
           (should (= (line-number-at-pos) 2))
           (should (= (current-column) 0))))
+      ;; Transition indexing -> done: hl-line stays active on the Inbox row.
+      (setq romacs-mail--status
+            (romacs-agent-rpc-object
+             "accounts" (vector (romacs-agent-rpc-object "name" "Work" "state" "idle" "error" :null "last" 1764900000))
+             "index" (romacs-agent-rpc-object "messages" 10 "threads" 5 "indexing" :null)))
+      (cl-letf (((symbol-function 'romacs-mail-home--fetch-counts) #'ignore))
+        (romacs-mail-home--update-status romacs-mail--status))
+      (should (bound-and-true-p hl-line-overlay))
+      (should (= (overlay-start hl-line-overlay) (pos-bol)))
+      (should (> (overlay-end hl-line-overlay) (overlay-start hl-line-overlay)))
       (romacs-mail-home--stop-working)))
   ;; T1/T2: collapsed message is 1 line with no rule line, narrow header never wraps, att count 1 omitted.
   (with-temp-buffer
@@ -755,11 +771,15 @@ and `fake-toasts'."
         (should-not (string-match-p " 1\\b" hdr)))
       (romacs-mail-show--render)
       (should-not (string-match-p "────" (buffer-string)))
-      ;; Collapsed m1 occupies strictly line 1; m2 starts on line 2.
+      ;; Collapsed m1 occupies strictly line 1; expanded m2 starts on line 2 with ▼ + open strip.
       (goto-char (point-min))
       (should (eql (get-text-property (point) 'romacs-mail-message-id) 1))
+      (should (string-match-p "▸" (buffer-substring-no-properties (pos-bol) (pos-eol))))
       (forward-line 1)
-      (should (eql (get-text-property (point) 'romacs-mail-message-id) 2))))
+      (should (eql (get-text-property (point) 'romacs-mail-message-id) 2))
+      (should (string-match-p "▼" (buffer-substring-no-properties (pos-bol) (pos-eol))))
+      (should (memq 'romacs-mail-header-strip-open
+                    (let ((f (get-text-property (point) 'face))) (if (listp f) f (list f)))))))
   ;; B1: reentrant `changed' during EPG decode is deferred; all messages render intact.
   (let* ((tmp (make-temp-file "rmail-b1-" t))
          (eml (expand-file-name "signed.eml" tmp))

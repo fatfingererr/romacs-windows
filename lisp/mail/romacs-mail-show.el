@@ -270,7 +270,10 @@ never wrap."
          (tags (romacs-mail-show--msg-tags msg))
          (atts (gethash "attachments" msg))
          (att-count (if (vectorp atts) (length atts) 0))
-         (prefix (concat (if expanded " ▾ " " ▸ ") (romacs-mail-sender-chip from) " "))
+         (disclosure (if expanded
+                         (propertize " ▼ " 'face 'romacs-icons-blue)
+                       (propertize " ▸ " 'face 'romacs-mail-muted)))
+         (prefix (concat disclosure (romacs-mail-sender-chip from) " "))
          (meta (concat "  "
                        (propertize date 'face 'romacs-mail-date)
                        (romacs-mail-show--crypto-badges msg sig-status sig-info)
@@ -279,21 +282,24 @@ never wrap."
          (room (max 4 (- max-w fixed-w)))
          (from-w (string-width from))
          (chips-budget (- room from-w 2))
-         (chips (if (and tags (>= chips-budget 6))
+         (chips (if (and tags (>= chips-budget 4))
                     (romacs-mail-format-tags-bounded tags nil chips-budget)
                   ""))
          (chips-tail (if (string-empty-p chips) "" (concat "  " chips)))
          (from-budget (max 4 (- room (string-width chips-tail))))
          (from-fit (romacs-mail-truncate-width from from-budget))
-         (from-face (if (member "unread" tags) 'romacs-mail-subject-unread 'romacs-mail-author)))
+         (from-face (if (or expanded (member "unread" tags))
+                        'romacs-mail-subject-unread
+                      'romacs-mail-author)))
     (concat prefix (propertize from-fit 'face from-face) meta chips-tail "\n")))
 
 (defun romacs-mail-show--insert-header (msg expanded sig-status sig-info max-w)
   "Insert the single-line summary header strip for MSG sized to MAX-W columns."
   (let ((id (gethash "id" msg))
+        (strip-face (if expanded 'romacs-mail-header-strip-open 'romacs-mail-header-strip))
         (start (point)))
     (insert (romacs-mail-show--build-header-line msg expanded sig-status sig-info max-w))
-    (add-face-text-property start (point) 'romacs-mail-header-strip t)
+    (add-face-text-property start (point) strip-face t)
     (add-text-properties start (point)
                          (list 'romacs-mail-header t
                                'romacs-mail-message msg

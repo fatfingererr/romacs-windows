@@ -17,6 +17,7 @@
 
 (declare-function romacs-mail-search "romacs-mail-search" (query))
 (declare-function romacs-mail-compose "romacs-mail-send" (&optional to subject other-headers continue switch-function yank-action send-actions return-action))
+(declare-function hl-line-highlight "hl-line" ())
 
 (defconst romacs-mail-home-buffer-name "*romacs-mail*"
   "Name of the `romacs-mail' home buffer.")
@@ -64,7 +65,7 @@
          (indexing (and (hash-table-p index) (gethash "indexing" index))))
     (cond
      ((hash-table-p indexing)
-      (format "indexing %s/%s" (or (gethash "done" indexing) 0)
+      (format "indexing %s/%s files" (or (gethash "done" indexing) 0)
               (or (gethash "total" indexing) 0)))
      ((and (integerp threads) (integerp msgs))
       (format "%d threads · %d messages" threads msgs))
@@ -190,6 +191,14 @@ column-0 `romacs-working' indicator so layout never jumps when indexing ends."
                                romacs-mail-home--header-cols 'running))
       (insert "\n"))))
 
+(defun romacs-mail-home--sync-highlight ()
+  "Keep window point and `hl-line' highlight synced after async redraws."
+  (let ((pt (point)))
+    (dolist (win (get-buffer-window-list (current-buffer) nil t))
+      (set-window-point win pt)))
+  (when (bound-and-true-p hl-line-mode)
+    (hl-line-highlight)))
+
 (defun romacs-mail-home--build (&optional keep-query)
   "Build the `romacs-mail' home buffer layout from scratch.
 Preserves point on KEEP-QUERY when given, else starts on the first search."
@@ -225,7 +234,8 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
               "\n"))
     (if-let* ((span (and keep-query (romacs-mail-home--find-span 'romacs-mail-search-query keep-query))))
         (goto-char (car span))
-      (romacs-mail-home--goto-first-search))))
+      (romacs-mail-home--goto-first-search))
+    (romacs-mail-home--sync-highlight)))
 
 ;;; In-place updates
 
@@ -251,7 +261,8 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
             (insert new-text)
             (put-text-property s (point) prop value)
             (when-let* ((q (plist-get keep 'romacs-mail-search-query)))
-              (add-text-properties s (point) (list 'romacs-mail-search-query q 'mouse-face 'highlight)))))))))
+              (add-text-properties s (point) (list 'romacs-mail-search-query q 'mouse-face 'highlight))))))
+      (romacs-mail-home--sync-highlight))))
 
 (defun romacs-mail-home--update-count (query count)
   "Update saved-search QUERY's displayed COUNT and name weight in place."

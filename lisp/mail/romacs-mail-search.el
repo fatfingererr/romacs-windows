@@ -29,12 +29,11 @@
 (defconst romacs-mail-search--columns
   '(("State" 1 8)
     ("Date" 2 10 :align right)
-    ("Authors" 3 18)
-    ("Subject" 4 nil))
+    ("Thread" 4 nil))
   "Display columns of `romacs-mail-search-mode'.")
 
-(defconst romacs-mail-search--fixed-prefix-width 39
-  "Columns occupied by State, Date, Authors and their separators.")
+(defconst romacs-mail-search--subject-col 40
+  "Fixed display column where every row's subject is anchored via `:align-to'.")
 
 (defconst romacs-mail-search--header-hints
   '("\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open"
@@ -135,7 +134,7 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
          (tags (split-string (or (nth 6 raw) "") " " t))
          (attach (or (nth 7 raw) 0))
          (unread-p (or (and (integerp unread) (> unread 0)) (member "unread" tags)))
-         (avail (max 24 (- (or width 100) romacs-mail-search--fixed-prefix-width)))
+         (avail (max 24 (- (or width 100) romacs-mail-search--subject-col)))
          (tags-str (romacs-mail-format-tags-bounded
                     tags (or hidden romacs-mail-search--state-tags)
                     (min 28 (max 10 (/ avail 3)))))
@@ -144,21 +143,23 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
          (count-str (if (and (integerp total) (> total 1))
                         (propertize (format " (%d)" total) 'face 'romacs-mail-count)
                       ""))
+         (author-fit (propertize (romacs-mail-truncate-width authors 17)
+                                 'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read)))
          (subj-styled (propertize subject 'face (if unread-p 'romacs-mail-subject-unread 'romacs-mail-subject)))
          (subj-fit (romacs-mail-search--fit-subject subj-styled count-str subj-budget char-px))
-         (subj-cell (if (> tags-w 0)
-                        (concat subj-fit
-                                (propertize " " 'display `(space :align-to (- right ,(+ tags-w 1))))
-                                tags-str)
-                      subj-fit))
+         (subj-anchor (propertize " " 'display `(space :align-to ,romacs-mail-search--subject-col)))
+         (body-cell (concat author-fit subj-anchor subj-fit
+                            (if (> tags-w 0)
+                                (concat (propertize " " 'display `(space :align-to (- right ,(+ tags-w 1))))
+                                        tags-str)
+                              "")))
          (meta (list :id id :newest newest :subject subject :authors authors
                      :total total :unread unread :tags tags :attach attach)))
     (vector id
             (romacs-mail-search--state-cell unread-p tags attach)
             (propertize (romacs-mail-relative-date newest date-ctx) 'face 'romacs-mail-date)
-            (propertize (romacs-mail-truncate-width authors 17)
-                        'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read))
-            subj-cell
+            author-fit
+            body-cell
             tags-str
             meta
             sql-key)))
