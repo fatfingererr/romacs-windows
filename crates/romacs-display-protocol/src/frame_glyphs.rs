@@ -166,6 +166,11 @@ pub enum FrameGlyph {
         row_role: GlyphRowRole,
         /// Authoritative clip rect in frame coordinates.
         clip_rect: Option<Rect>,
+        /// Where the character's own raster may draw, when wider than
+        /// `clip_rect`, which still bounds its face paint (background, box,
+        /// decorations): ink past the text area into its window's fringe.
+        #[serde(default)]
+        ink_clip: Option<Rect>,
         /// Stable identity of the covered display slot.
         slot_id: DisplaySlotId,
         /// Bidirectional resolved level for this displayed glyph.
@@ -563,6 +568,16 @@ impl FrameGlyph {
             | FrameGlyph::Border { clip_rect, .. }
             | FrameGlyph::ScrollBar { clip_rect, .. } => *clip_rect,
             FrameGlyph::Background { .. } => None,
+        }
+    }
+
+    /// The clip a character's raster draws under: its `ink_clip`, or its
+    /// `clip_rect` where it has none; another glyph's `clip_rect`.
+    #[must_use]
+    pub fn ink_clip(&self) -> Option<Rect> {
+        match self {
+            FrameGlyph::Char { ink_clip: Some(ink), .. } => Some(*ink),
+            _ => self.clip_rect(),
         }
     }
 
@@ -1677,6 +1692,7 @@ impl FrameGlyphBuffer {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
+            ink_clip: None,
             slot_id: DisplaySlotId { window_id: self.current_window_id, row, col },
             bidi_level: 0,
             char,
@@ -1709,6 +1725,7 @@ impl FrameGlyphBuffer {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
+            ink_clip: None,
             slot_id: self.current_slot_id(x, y),
             bidi_level: 0,
             char: base_char,

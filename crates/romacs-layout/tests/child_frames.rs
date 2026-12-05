@@ -97,6 +97,9 @@ fn a_layer_publishes_its_selection_band() {
     assert_eq!((child.layer.radius, child.layer.shadow, child.layer.glow),
                (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd48a20))));
     assert_eq!(child.border_width, 0.0);
+    // Its text's ink reaches into the padding, all but the layer's edge pixel.
+    let clip = child.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'o', .. } => g.ink_clip(), _ => None }).unwrap();
+    assert_eq!((clip.x, clip.x + clip.width), (1.0, child.width - 1.0), "{clip:?}");
     // A layer that names no radius takes the style's, whichever is in force,
     // so a style published later reaches a layer already shown.
     let radius = |vm: &mut romacs_vm::Vm| vm.frame_snapshot(400, 300).unwrap().children[0].radius;

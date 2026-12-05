@@ -10,7 +10,7 @@ use crate::line::{LineText, LineView, Lines};
 use crate::rows::{Cache, drawn};
 use crate::faces::Faces;
 use crate::wrap::{Ask, Clip, Context, Fill, Ink, Mode, Op, Pointed, Restart, Row as Wrapped, Started, Walk, Walked, settled_cursor};
-use crate::{CursorRect, Metrics, px};
+use crate::{CursorRect, Metrics, ink, px};
 use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
 use std::ops::Not;
@@ -277,10 +277,10 @@ pub(crate) fn gutter(line_numbers: Option<&LineNumbers>, cell: f32, byte: usize)
 pub(crate) enum Paint { No, Whole, Cursor }
 
 /// Lay SNAPSHOT's window out and report its rows (`WindowEnd`); with a
-/// FRAME, paint it there at OX, OY, or as PAINT says only its cursor, with
-/// CURSOR where it owns one.
+/// FRAME, paint it there at OX, OY, its ink reaching into PADDING beside
+/// its box, or as PAINT says only its cursor, with CURSOR where it owns one.
 // SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order.
-pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, ox: f32, oy: f32,
+pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, (ox, oy): (f32, f32), padding: ink::Room,
                             cursor: Option<(bool, Color)>, paint: Paint) -> Result<WindowEnd, String> {
     // A body width of zero is legal: an empty body paints nothing and
     // displays nothing, which makes window-end equal window-start.
@@ -345,10 +345,13 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     }
     let (metrics, glyphless) = published.expect("a paint published its faces");
     let ids = Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
+    let (area, room) = (Rect::new(ox, oy, px::of(snapshot.width), body_height), ink::Room::of(&snapshot.chrome, padding));
     for placed in &view.placed {
         let slots = pass.slots(&placed.seen);
         let origin = (ox - placed.shift, oy + placed.y);
+        let from = frame.glyphs.len();
         if let Some(ops) = &placed.row.ops { emit(frame, ops, origin, slots, ids, &kept.cache.line(placed.seen.key), kept.fonts); }
+        ink::clip_row(frame, from, area, room, placed.shift > 0.0, !placed.row.continued && placed.row.truncated);
         if placed.left_mark {
             crate::glyph(frame, left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base))?;
         }

@@ -181,6 +181,24 @@ fn both(engine: &mut LayoutEngine, frame: &FrameSnapshot, presentation: u64) {
     engine.layout_frame(frame, presentation, Some((selected, Color::from_pixel(0x00ff_ffff)))).unwrap();
 }
 
+/// Generated windows in a glass layer, whose padding their ink may reach.
+#[test]
+fn generated_windows_in_a_glass_layer_lay_out_as_whole() {
+    let mut engine = LayoutEngine::new().unwrap();
+    for seed in 1..60u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let window = snapshot(&mut rng, 2);
+        let (left, right) = window.chrome.insets();
+        let (width, height) = (window.width + left + right + 20, window.height + 20);
+        let layer = romacs_layout_input::ChildFrameSnapshot { id: 3, x: 0, y: 0, width, height, border: 10, border_color: [0; 3], background: [20; 3],
+            background_alpha: 1.0, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 10 + left, y: 10, snapshot: window }],
+            selection: None, radius: 8, glow: None, shadow: false, outline: None };
+        let mut root = frame(vec![snapshot(&mut rng, 1)]);
+        root.children = vec![layer];
+        engine.layout_children(&root, seed, None).unwrap();
+    }
+}
+
 #[test]
 fn generated_windows_lay_out_as_whole() {
     let mut engine = LayoutEngine::new().unwrap();

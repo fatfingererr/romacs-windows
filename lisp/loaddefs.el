@@ -30140,10 +30140,9 @@ One buffer per repository root; showing it again reads the status again.
 
 (fn &optional DIRECTORY)" t)
 (autoload 'vc-status-or-dir "vc-status"
-"Show DIRECTORY's repository's status where its backend reads one
-(`vc-status'), else its files in `vc-dir'.
-
-(fn DIRECTORY)" t)
+"Show the status of `default-directory''s repository where its backend
+reads one (`vc-status'; with a prefix argument, of a directory read),
+else run `vc-dir' as a command." t)
 (register-definition-prefixes "vc-status" '("vc-status-"))
 
 

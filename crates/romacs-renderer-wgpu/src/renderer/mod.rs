@@ -44,6 +44,7 @@ mod layer_text;
 mod media;
 mod models;
 mod clip;
+mod overhang;
 mod resources;
 mod root_picture;
 pub use root_picture::{Painted, PaintTarget, RootPicture};
@@ -746,7 +747,7 @@ impl WgpuRenderer {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &rounded_rect_shader,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some("fs_stencil"),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: target_format,
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),

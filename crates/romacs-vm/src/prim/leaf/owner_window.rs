@@ -43,6 +43,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn owner_panes_prepare(&mut self) -> Out {
+        // REENTRY(leaf_lisp, held): the calling engine runs unsuspended, so no run nested in this one may collect (`Vm::may_collect`); no Value is kept across it
         let result = self.vm.leaf_lisp(Vm::panes_prepare);
         self.ran(result)
     }
@@ -54,6 +55,7 @@ impl Leaf<'_> {
             master: natural(master)?, view: natural(view)?, revision: natural(revision)?, catalog: natural(catalog)?,
             selected: selected != Value::NIL,
         };
+        // REENTRY(leaf_lisp, held): as `owner_panes_prepare`'s; WINDOW and REQUEST are plain ids and counts
         let result = self.vm.leaf_lisp(|vm| vm.pane_lay_out(window, request));
         self.ran(result)
     }

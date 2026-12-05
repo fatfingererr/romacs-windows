@@ -78,19 +78,33 @@
   "ROWS' ids."
   (mapcar (lambda (row) (plist-get row :id)) rows))
 
-(ert-deftest vc-review-rows-group-sort-and-hide-merged ()
+(ert-deftest vc-review-rows-review-first-settled-folded ()
   (let ((rows (vc-review-rows vc-review-tests--work "beta" nil (make-hash-table :test #'equal))))
     ;; No main worktree, no trunk, no branch with a worktree; newest first;
-    ;; the merged branch hidden, counted in its group.
+    ;; the work the trunk holds whole folded into one group at the end.
     (should (equal (vc-review-tests--ids rows)
-                   '((group worktrees) (worktree "/w/new") (worktree "/w/done") (worktree "/w/old")
-                     (group branches) (branch "fresh") (branch "lone"))))
-    (should (equal (plist-get (nth 4 rows) :hidden) 1))
-    ;; A merged worktree stays, marked merged.
-    (should (plist-get (nth 2 rows) :merged))
-    (should-not (plist-get (nth 1 rows) :merged)))
+                   '((group worktrees) (worktree "/w/new") (worktree "/w/old")
+                     (group branches) (branch "fresh") (branch "lone") (group settled))))
+    (should (equal (plist-get (car (last rows)) :count) 2))
+    (should (plist-get (car (last rows)) :folded))
+    (should-not (plist-get (nth 1 rows) :settled)))
   (let ((rows (vc-review-rows vc-review-tests--work "beta" t (make-hash-table :test #'equal))))
-    (should (member '(branch "merged") (vc-review-tests--ids rows)))))
+    (should (equal (last (vc-review-tests--ids rows) 3)
+                   '((group settled) (worktree "/w/done") (branch "merged"))))
+    (should (plist-get (car (last rows)) :settled))
+    (should-not (plist-get (nth (- (length rows) 3) rows) :folded)))
+  ;; Uncommitted changes make it work to review; a detached head waits on its counts.
+  (let ((probes (make-hash-table :test #'equal))
+        (work (append (list :worktrees (append (plist-get vc-review-tests--work :worktrees)
+                                               '((:path "/w/detached" :head "ddd" :time 25))))
+                      vc-review-tests--work)))
+    (puthash "/w/done" '(:dirty untracked) probes)
+    (should (equal (seq-take (vc-review-tests--ids (vc-review-rows work "beta" nil probes)) 5)
+                   '((group worktrees) (worktree "/w/new") (worktree "/w/done") (worktree "/w/old")
+                     (group branches))))
+    (puthash "/w/detached" '(:ahead 1 :behind 0 :counts done) probes)
+    (should (member '(worktree "/w/detached")
+                    (seq-take (vc-review-tests--ids (vc-review-rows work "beta" nil probes)) 5)))))
 
 (ert-deftest vc-review-rows-none-while-reading-or-failed ()
   (should-not (vc-review-rows nil "beta" nil (make-hash-table)))
@@ -110,15 +124,24 @@
   (let ((romacs-icons-surfaces nil)
         (row (list :kind 'worktree :path "/w/new" :branch "b" :ahead 1 :behind 3 :time 0 :now 7200
                    :subject "newer" :dirty 'modified)))
-    (let ((line (vc-review--worktree-line row 120 nil)))
-      (should (string-match-p "↑1 ↓3" line))
+    (let ((line (vc-review--worktree-line row 120 nil '(3 . 3))))
+      (should (string-match-p "\\+1 +-3" line))
       (should (string-match-p "2h" line))
       (should (string-match-p "newer" line))
       (should (string-match-p "\\*" line)))
-    (should (string-match-p "≡" (vc-review--counts '(:ahead 0 :behind 0))))
+    (should (string-match-p "≡" (vc-review--counts '(:ahead 0 :behind 0) '(2 . 0))))
     (let ((romacs-icons-mode t) (romacs-icons-ascii t) (romacs-icons-surfaces '(vc)))
       (should (string-match-p "W" (vc-review--head row 'worktree))))
-    (should (equal (vc-review--counts '(:head "ccc")) ""))))
+    (should (equal (vc-review--counts '(:head "ccc") '(2 . 0)) ""))))
+
+(ert-deftest vc-review-counts-cells-share-one-width ()
+  (let* ((rows '((:ahead 13 :behind 1013) (:ahead 1104 :behind 0) (:ahead 0 :behind 0) (:head "ccc")))
+         (widths (vc-review-count-widths rows))
+         (cells (mapcar (lambda (row) (vc-review--counts row widths)) (butlast rows))))
+    (should (equal widths '(5 . 5)))
+    ;; Every cell as wide, each part right-aligned, behind in one column.
+    (should (equal (mapcar #'string-width cells) '(11 11 11)))
+    (should (equal (mapcar #'substring-no-properties cells) '("  +13 -1013" "+1104      " "    ≡      ")))))
 
 ;;; Temp repositories
 
@@ -227,7 +250,16 @@ HOME and global config, signing off."
                 (with-current-buffer log
                   (should (string-match-p "feature work" (buffer-string)))
                   (should-not (string-match-p "trunk work" (buffer-string))))
-                (kill-buffer log)))
+                (kill-buffer log))
+              ;; RET through the real backend reaches the change view.
+              (let (shown)
+                (cl-letf (((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+                  (with-current-buffer buffer
+                    (should (romacs-list-goto (list 'worktree (directory-file-name (file-truename tree)))))
+                    (vc-review-show))
+                  (while (and (not shown) (< (float-time) end)) (accept-process-output nil 0.05)))
+                (should (equal (nth 2 shown) "feat"))
+                (should (stringp (nth 1 shown)))))
           (kill-buffer buffer))))))
 
 ;;; The buffer, over a backend of the tests' own
@@ -309,13 +341,14 @@ dirty, an even one clean."
       (vc-review-refresh)
       (funcall late '(:worktrees nil :branches nil)))))
 
-(ert-deftest vc-review-list-toggles-merged-branches ()
+(ert-deftest vc-review-list-toggles-settled-work ()
   (cl-letf (((symbol-function 'vc-fake-review-work)
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees nil :branches ((:name "done" :ahead 0 :behind 3 :time 1)))))))
     (vc-review-tests--with-list
       (should-not (string-match-p "done" (buffer-string)))
-      (vc-review-toggle-merged)
+      (should (string-match-p "Settled" (buffer-string)))
+      (vc-review-toggle-settled)
       (should (string-match-p "done" (buffer-string))))))
 
 (ert-deftest vc-review-list-shows-owners ()
@@ -323,7 +356,7 @@ dirty, an even one clean."
     (vc-review-tests--with-list
       (should vc-review--owners-p)
       (let ((row (seq-find (lambda (r) (equal (plist-get r :path) "/w/03")) (romacs-list-shown-rows))))
-        (should (string-match-p "Agent three" (vc-review--worktree-line row 160 t)))))))
+        (should (string-match-p "Agent three" (vc-review--worktree-line row 160 t '(2 . 0))))))))
 
 (ert-deftest vc-review-list-hints-name-commands-only ()
   (vc-review-tests--with-list
@@ -334,7 +367,7 @@ dirty, an even one clean."
 (ert-deftest vc-review-show-opens-branch-change-from-merge-base ()
   (let (shown)
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)
-               (lambda (root a b callback) (funcall callback (format "base:%s:%s:%s" root a b))))
+               (lambda (root a b callback) (funcall callback (format "base:%s:%s:%s" root a b) nil)))
               ((symbol-function 'vc-change-show)
                (lambda (&rest args) (setq shown args))))
       (vc-review-tests--with-list
@@ -347,6 +380,43 @@ dirty, an even one clean."
         (should (equal shown '("/w/05" "HEAD" :worktree)))
         (romacs-list-goto '(branch "lone"))
         (should-error (vc-review-show-uncommitted) :type 'user-error)))))
+
+(ert-deftest vc-review-trunk-from-the-invoking-directory-first ()
+  (vc-review-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-review-tests--git repo "worktree" "add" "-q" "-b" "feat" tree)
+      (write-region "((nil . ((vc-review-trunk . \"main\"))))\n" nil (expand-file-name ".dir-locals.el" repo)
+                    nil 'silent)
+      (write-region "((nil . ((vc-review-trunk . \"dev\"))))\n" nil (expand-file-name ".dir-locals.el" tree)
+                    nil 'silent)
+      (let ((buffer nil))
+        (unwind-protect
+            (progn
+              (let ((default-directory (file-name-as-directory tree)))
+                (setq buffer (progn (vc-review) (current-buffer))))
+              (should (equal (buffer-local-value 'vc-review-trunk buffer) "dev"))
+              (let ((default-directory repo)) (vc-review))
+              (should (equal (buffer-local-value 'vc-review-trunk buffer) "main"))
+              ;; Neither names one: the backend's, origin/HEAD else main.
+              (delete-file (expand-file-name ".dir-locals.el" repo))
+              (let ((default-directory repo)) (vc-review))
+              (should-not (buffer-local-value 'vc-review-trunk buffer))
+              (let ((end (+ (float-time) 20)))
+                (while (and (buffer-local-value 'vc-review--loading buffer) (< (float-time) end))
+                  (accept-process-output nil 0.05)))
+              (should (equal (buffer-local-value 'vc-review--trunk buffer) "main")))
+          (when buffer (kill-buffer buffer)))))))
+
+(ert-deftest vc-review-header-tallies-and-point-lands-on-a-row ()
+  (vc-review-tests--with-list
+    (should (equal vc-review--tally '(60 1 nil)))
+    (should (string-match-p "60 worktrees · 1 branches" (vc-review--header)))
+    (should (eq (get-text-property (string-match " beta " (vc-review--header)) 'face (vc-review--header))
+                'vc-review-chip))
+    (should (romacs-list-row))
+    (vc-review--probe-shown (current-buffer))
+    (vc-review--draw)
+    (should (string-match-p "· [0-9]+ dirty" (vc-review--header)))))
 
 (ert-deftest vc-review-trunk-from-dir-locals ()
   (vc-review-tests--with-repo
@@ -361,17 +431,21 @@ dirty, an even one clean."
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
     (vc-review-tests--with-list
-      (should-not (string-match-p "↑1" (buffer-string)))
+      ;; Settled, so folded, until its counts say otherwise: it shows, it is asked.
+      (should-not (string-match-p "ccc" (buffer-string)))
+      (vc-review-toggle-settled)
+      (should-not (string-match-p "\\+1" (buffer-string)))
       (vc-review--probe-shown (current-buffer))
       (should (member '("beta" "ccc") vc-review-tests--asked))
       (vc-review--draw)
-      (should (string-match-p "↑1 ↓2" (buffer-string))))))
+      (should (string-match-p "\\+1 -2" (buffer-string))))))
 
 (ert-deftest vc-review-dropped-counts-probe-is-asked-when-shown-again ()
   (cl-letf (((symbol-function 'vc-fake-review-work)
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
     (vc-review-tests--with-list
+      (vc-review-toggle-settled)
       ;; Its state came back; its counts were queued as it scrolled away.
       (puthash "/w/loose" '(:counts pending :dirty clean) vc-review--probes)
       (setq vc-review--queue (list '(counts "/w/loose" "ccc")))
@@ -413,14 +487,14 @@ dirty, an even one clean."
         (romacs-list-goto '(worktree "/w/05"))
         (vc-review-show)
         ;; The first answer comes after the second action: dropped.
-        (funcall (cdr (assoc "lone" answers)) "base")
+        (funcall (cdr (assoc "lone" answers)) "base" nil)
         (should-not shown)
-        (funcall (cdr (assoc "b05" answers)) "base")
+        (funcall (cdr (assoc "b05" answers)) "base" nil)
         (should (equal shown '("/w/05" "base" "b05")))
         (setq shown nil)
         (vc-review-show))
       ;; The list is gone: its answer is dropped.
-      (funcall (cdar answers) "base")
+      (funcall (cdar answers) "base" nil)
       (should-not shown))))
 
 (ert-deftest vc-review-kill-stops-its-processes ()
@@ -460,15 +534,19 @@ dirty, an even one clean."
          (row (list :kind 'worktree :path "/home/someone/Worktrees/project/agent-0123456789"
                     :branch "agent/a-rather-long-branch-name" :ahead 12 :behind 340 :time 0 :now 7200
                     :subject "Subject first words" :owner "Some agent session"))
-         (line (vc-review--worktree-line row 77 t)))
+         (line (vc-review--worktree-line row 77 t '(3 . 4))))
     (should (<= (string-width line) 77))
     (should (string-match-p "Subject first" line))
-    ;; A cut path keeps its end, the part that names it.
-    (should (string-match-p "0123456789" line))
+    ;; The directory's own name, cut keeping its end; the whole path its help.
+    (should (string-match-p "123456789" line))
+    (should-not (string-match-p "Worktrees" line))
+    (should (equal (get-text-property (string-match "123456789" line) 'help-echo line)
+                   "/home/someone/Worktrees/project/agent-0123456789"))
+    (should (string-match-p " agent-0123456789 " (vc-review--worktree-line row 120 t '(3 . 4))))
     (should (string-match-p "Subject first"
                             (vc-review--branch-line (list :kind 'branch :name (make-string 50 ?b) :ahead 1 :behind 0
                                                           :time 0 :now 60 :subject "Subject first words")
-                                                    77)))))
+                                                    77 '(2 . 0))))))
 
 (provide 'vc-review-tests)
 ;;; vc-review-tests.el ends here

@@ -187,6 +187,29 @@ refusal's text, or nil."
     (should (string-prefix-p "-1\n 2\n" (vc-status-tests--staged root)))
     (should (equal (vc-status-tests--read root "a.txt") "ONE\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\nELEVEN\n"))))
 
+;; The change view's polish reaches status through the shared renderer,
+;; and staging takes the patch text, never its prefixes or colors.
+(ert-deftest vc-status-hunks-colored-and-staged-exactly ()
+  (vc-status-tests--with-repo
+    (vc-status-tests--write root "x.el" "(setq a 1)\n")
+    (vc-status-tests--git root "add" "x.el")
+    (vc-status-tests--git root "commit" "-q" "-m" "el")
+    (vc-status-tests--write root "x.el" "(setq a 1)\n(defun f1 ())\n(defun f2 ())\n")
+    (vc-status-tests--open root)
+    (let* ((file (vc-status-tests--expand 'unstaged "x.el"))
+           (hunk (car (romacs-section-children file)))
+           (vc-change-refine nil)
+           (job (vc-change--refine-hunk hunk)))
+      (while job (setq job (save-excursion (vc-change--syntax-step job))))
+      (vc-status-tests--goto-line file "+(defun f1 ())")
+      (should (equal (get-text-property (point) 'line-prefix) "    "))
+      (should (memq 'font-lock-keyword-face (ensure-list (get-text-property (+ (point) 2) 'face))))
+      (set-mark (point))
+      (forward-line 1)
+      (activate-mark)
+      (should-not (vc-status-tests--do #'vc-status-stage)))
+    (should (equal (vc-status-tests--staged root) " (setq a 1)\n+(defun f1 ())"))))
+
 (ert-deftest vc-status-discards ()
   (vc-status-tests--with-repo
     (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n")
