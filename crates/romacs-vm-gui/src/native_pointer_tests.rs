@@ -12,10 +12,7 @@ fn at(x: f32, y: f32, action: PointerAction) -> InputEvent {
             y,
             target_frame_id: 1,
         },
-        target: PointerTarget::Presented {
-            presentation: 1,
-            hit: None,
-        },
+        target: PointerTarget::Presented { presentation: 1 },
         action,
     })
 }

@@ -37,7 +37,6 @@ pub mod pane_sink;
 pub mod present_mapping;
 pub mod present_trace;
 pub(crate) mod presented_frame;
-pub mod presented_pointer;
 pub mod scroll_input;
 pub mod submission;
 pub mod terminal_color;
@@ -63,7 +62,6 @@ pub use window_chrome::*;
 
 pub use layer::*;
 pub use presented_frame::*;
-pub use presented_pointer::*;
 pub use motion_spec::TransitionEasing;
 pub use scroll_input::*;
 pub use terminal_color::TerminalColor;

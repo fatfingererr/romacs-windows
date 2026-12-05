@@ -25,7 +25,7 @@ use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
 use romacs_display_protocol::{
     DeviceScale, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
-    PresentationFramePoint, PresentationId, PresentedHit, PresentedHitError, PresentedHitQuery,
+    PresentationFramePoint, PresentationId,
     RetainedImageSet, SurfaceState,
 };
 use romacs_renderer_wgpu::WgpuGlyphAtlas;
@@ -664,43 +664,9 @@ impl GuiFrameRenderState {
         Some((&frame.glyphs, point))
     }
 
-    /// Resolve semantic geometry from the exact immutable frame presentation.
-    pub(super) fn presented_region_hit(
-        &self,
-        target_frame_id: u64,
-        presentation: PresentationId,
-        x: f32,
-        y: f32,
-    ) -> Result<Option<PresentedHit>, PresentedHitError> {
-        let Some(frame) = self.frame_for_target(target_frame_id) else {
-            return Ok(None);
-        };
-        let Some(point) = self.inverse_map(frame, x, y) else {
-            return Ok(None);
-        };
-        if point.presentation() != presentation {
-            return Err(PresentedHitError::StalePresentation {
-                expected: point.presentation(),
-                requested: presentation,
-            });
-        }
-        frame.resolve_presented_hit(PresentedHitQuery::new(point))
-    }
-
-    pub(super) fn presented_region_observation(
-        &self,
-        target_frame_id: u64,
-        x: f32,
-        y: f32,
-    ) -> Result<Option<(PresentationId, Option<PresentedHit>)>, PresentedHitError> {
-        let Some(presentation) = self
-            .frame_for_target(target_frame_id)
-            .map(|frame| frame.presentation_id)
-        else {
-            return Ok(None);
-        };
-        let hit = self.presented_region_hit(target_frame_id, presentation, x, y)?;
-        Ok(Some((presentation, hit)))
+    /// The presentation shown for `target_frame_id`, if that frame exists.
+    pub(super) fn presentation_for_target(&self, target_frame_id: u64) -> Option<PresentationId> {
+        self.frame_for_target(target_frame_id).map(|frame| frame.presentation_id)
     }
 
     pub(super) fn set_ime_preedit(&mut self, text: String, cursor_range: Option<(usize, usize)>) {

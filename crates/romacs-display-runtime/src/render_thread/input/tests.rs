@@ -5,46 +5,21 @@ use romacs_display_protocol::types::Color;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameRenderState};
 use crate::render_thread::pointer_events::PointerOwner;
 use crate::render_thread::state::PointerCursorIntent;
-use romacs_display_protocol::{
-    FrameRect, PresentationId, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind,
-};
+use romacs_display_protocol::PresentationId;
 use winit::keyboard::{Key, NamedKey, NativeKey, SmolStr};
 use winit::window::ResizeDirection;
 
 #[test]
-fn presented_window_resize_cursor_intent_maps_both_axes_and_has_typed_precedence() {
-    use romacs_display_protocol::{PresentedRegionKind, PresentedResizeAxis};
+fn native_frame_resize_cursor_intent_wins_over_chrome_action() {
     use winit::cursor::CursorIcon;
 
     assert_eq!(
-        PresentedRegionKind::TextBody.resize_axis(),
-        None,
-        "ordinary presentation regions must not select a resize cursor"
-    );
-    assert_eq!(
-        PointerCursorIntent::resolve(None, PresentedRegionKind::RightDivider.resize_axis(), false,)
-            .icon(),
-        CursorIcon::EwResize
-    );
-    assert_eq!(
-        PointerCursorIntent::resolve(
-            None,
-            PresentedRegionKind::BottomDivider.resize_axis(),
-            false,
-        )
-        .icon(),
-        CursorIcon::NsResize
-    );
-    assert_eq!(
-        PointerCursorIntent::resolve(
-            Some(ResizeDirection::NorthWest),
-            Some(PresentedResizeAxis::Horizontal),
-            true,
-        )
-        .icon(),
+        PointerCursorIntent::resolve(Some(ResizeDirection::NorthWest), true).icon(),
         CursorIcon::NwResize,
         "native frame-edge resize must take precedence at the outer boundary"
     );
+    assert_eq!(PointerCursorIntent::resolve(None, true).icon(), CursorIcon::Pointer);
+    assert_eq!(PointerCursorIntent::resolve(None, false).icon(), CursorIcon::Default);
 }
 
 /// Build a minimal `RenderApp` suitable for testing `detect_resize_edge`
@@ -159,7 +134,7 @@ fn set_test_frame_placement(
 }
 
 #[test]
-fn wheel_input_atomically_carries_its_presented_region() {
+fn wheel_input_atomically_carries_its_presentation() {
     let (mut app, emacs) = make_test_app_with_input(200, 100, 1.0);
     let window_id = winit::window::WindowId::from_raw(1);
     app.frame_windows.primary_winit_id = Some(window_id);
@@ -169,21 +144,6 @@ fn wheel_input_atomically_carries_its_presented_region() {
     window.render.set_mouse_pos((50.0, 40.0));
     let mut frame = FrameGlyphBuffer::with_size(200.0, 100.0);
     frame.presentation_id = PresentationId::new(91);
-    frame
-        .install_presented_hit_index(
-            PresentedHitIndex::from_parts(
-                frame.presentation_id,
-                vec![PresentedHitRegion::new(
-                    Some(romacs_display_protocol::DisplayWindowId::new(1)),
-                    PresentedRegionKind::TextBody,
-                    FrameRect::new(0.0, 0.0, 200.0, 100.0).unwrap(),
-                    0,
-                )],
-                vec![],
-            )
-            .unwrap(),
-        )
-        .unwrap();
     window
         .render
         .set_current_frame(Some(frame));
@@ -207,64 +167,27 @@ fn wheel_input_atomically_carries_its_presented_region() {
                     y: 40.0,
                     target_frame_id: 0x42,
                 },
-                target: crate::thread_comm::PointerTarget::Presented {
-                    presentation: 91,
-                    hit: Some(hit),
-                },
+                target: crate::thread_comm::PointerTarget::Presented { presentation: 91 },
                 action: crate::thread_comm::PointerAction::Scroll {
                     delta: crate::thread_comm::ScrollDelta::Lines { x: 0.0, y: -1.0 },
                     ..
                 },
             }
-        ) if hit.region().window()
-            == Some(romacs_display_protocol::DisplayWindowId::new(1))
+        )
     ));
     assert!(emacs.input_rx.try_recv().is_err());
 }
 
 #[test]
 fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() {
-    let (mut app, emacs) = make_test_app_with_input(200, 128, 1.0);
+    let (mut app, emacs) = make_test_app_with_input(200, 64, 1.0);
     let window_id = winit::window::WindowId::from_raw(1);
     app.frame_windows.primary_winit_id = Some(window_id);
     let window = app.frame_windows.primary_window_mut().unwrap();
     window.render.set_emacs_frame_id(0x42);
     window.render.set_mouse_pos((20.0, 20.0));
-    let mut frame = FrameGlyphBuffer::with_size(200.0, 128.0);
+    let mut frame = FrameGlyphBuffer::with_size(200.0, 64.0);
     frame.presentation_id = PresentationId::new(91);
-    frame
-        .install_presented_hit_index(
-            PresentedHitIndex::from_parts(
-                frame.presentation_id,
-                vec![PresentedHitRegion::new(
-                    Some(romacs_display_protocol::DisplayWindowId::new(1)),
-                    PresentedRegionKind::TextBody,
-                    FrameRect::new(0.0, 0.0, 200.0, 64.0).unwrap(),
-                    0,
-                )],
-                vec![],
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    frame.add_window_info(
-        romacs_display_protocol::DisplayWindowId::new(1),
-        1,
-        1,
-        100,
-        1000,
-        0.0,
-        0.0,
-        200.0,
-        64.0,
-        0.0,
-        0.0,
-        0.0,
-        true,
-        false,
-        16.0,
-        String::new(),
-    );
     window
         .render
         .set_current_frame(Some(frame));
@@ -1466,21 +1389,6 @@ fn a_press_over_a_surface_reaches_the_evaluator_in_logical_pixels_at_any_scale()
         frame.set_frame_identity(DisplayFrameId::new(0x42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
         frame.presentation_id = PresentationId::new(5);
         frame.add_surface(romacs_display_protocol::SurfaceId::new(9), 240.0, 20.0, 80.0, 40.0);
-        frame
-            .install_presented_hit_index(
-                PresentedHitIndex::from_parts(
-                    frame.presentation_id,
-                    vec![PresentedHitRegion::new(
-                        Some(romacs_display_protocol::DisplayWindowId::new(1)),
-                        PresentedRegionKind::TextBody,
-                        FrameRect::new(0.0, 0.0, 800.0, 600.0).unwrap(),
-                        0,
-                    )],
-                    vec![],
-                )
-                .unwrap(),
-            )
-            .unwrap();
         window.render.set_current_frame(Some(frame));
 
         app.handle_cursor_moved(window_id, PhysicalPosition::new(f64::from(260.0 * scale), f64::from(30.0 * scale)));

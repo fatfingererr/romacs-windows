@@ -988,9 +988,6 @@ pub struct FrameGlyphBuffer {
     /// edits them (`Glyphs`).
     pub glyphs: Glyphs,
 
-    /// Presentation-qualified semantic regions and exact text positions.
-    presented_hit_index: crate::presented_pointer::PresentedHitIndex,
-
     /// Per-window metadata
     pub window_infos: Vec<WindowInfo>,
 
@@ -1134,7 +1131,6 @@ impl FrameGlyphBuffer {
             presentation_id: _,
             frame_placement: _,
             layout_identity: _,
-            presented_hit_index: _,
             scroll_input_policy: _,
             status_bar_places: _,
             // Read only by passes that are not a frame's own glyph pass
@@ -1230,39 +1226,6 @@ impl FrameGlyphBuffer {
         self.fonts.clone_from(&source.fonts);
         self.char_fonts.clone_from(&source.char_fonts);
         self.shaped_clusters.clone_from(&source.shaped_clusters);
-    }
-
-    /// Resolve the semantic region, and text or string position, at one point.
-    pub fn resolve_presented_hit(
-        &self,
-        query: crate::presented_pointer::PresentedHitQuery,
-    ) -> Result<
-        Option<crate::presented_pointer::PresentedHit>,
-        crate::presented_pointer::PresentedHitError,
-    > {
-        self.presented_hit_index.resolve(query)
-    }
-
-    #[cfg(test)]
-    /// Semantic hit index installed for this exact rendered presentation.
-    pub(crate) fn presented_hit_index(&self) -> &crate::presented_pointer::PresentedHitIndex {
-        &self.presented_hit_index
-    }
-
-    pub fn install_presented_hit_index(
-        &mut self,
-        index: crate::presented_pointer::PresentedHitIndex,
-    ) -> Result<(), crate::presented_pointer::PresentedHitError> {
-        if index.presentation() != self.presentation_id {
-            return Err(
-                crate::presented_pointer::PresentedHitError::StalePresentation {
-                    expected: self.presentation_id,
-                    requested: index.presentation(),
-                },
-            );
-        }
-        self.presented_hit_index = index;
-        Ok(())
     }
 
     /// Keep the glyphs KEEP says, in order: the one place glyphs leave a
@@ -1393,7 +1356,6 @@ impl FrameGlyphBuffer {
             layer: crate::layer::Layer::default(),
             layout_identity: 0,
             glyphs: Glyphs::default(),
-            presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
             busy_logo_text_area: None,
@@ -1435,8 +1397,6 @@ impl FrameGlyphBuffer {
     /// Called at the start of each frame by the matrix walker.
     pub(crate) fn clear_all(&mut self) {
         self.glyphs.clear();
-        self.presented_hit_index =
-            crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
         self.window_infos.clear();
         self.panes.clear();
         self.busy_logo_text_area = None;

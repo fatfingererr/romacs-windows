@@ -26,8 +26,7 @@ impl PresentationId {
 
 /// A frame rectangle in placement coordinates.
 ///
-/// Unlike [`crate::FrameRect`], whose origin is inside a frame's own nonnegative
-/// coordinate space, a child frame's origin is relative to its parent
+/// A child frame's origin is relative to its parent
 /// and may be negative when the child is clipped at the parent's top or left
 /// edge.
 pub type ParentFrameRect = GeometryRect<ParentFrameSpace, LogicalPixels>;

@@ -187,36 +187,26 @@ impl RenderApp {
         owner: PointerOwner,
         position: PointerPosition,
         action: PointerAction,
-    ) -> Result<InputEvent, romacs_display_protocol::PresentedHitError> {
-        let target = Self::positioned_pointer_target(render, owner, position)?;
-        Ok(InputEvent::PositionedPointer(PositionedPointerInput {
+    ) -> InputEvent {
+        let target = Self::positioned_pointer_target(render, owner, position);
+        InputEvent::PositionedPointer(PositionedPointerInput {
             position,
             target,
             action,
-        }))
+        })
     }
 
     fn positioned_pointer_target(
         render: &super::frame_windows::GuiFrameRenderState,
         owner: PointerOwner,
         position: PointerPosition,
-    ) -> Result<PointerTarget, romacs_display_protocol::PresentedHitError> {
-        let target = if owner.target().is_some() {
-            match render.presented_region_observation(
-                position.target_frame_id,
-                position.x,
-                position.y,
-            )? {
-                Some((presentation, hit)) => PointerTarget::Presented {
-                    presentation: presentation.get(),
-                    hit,
-                },
-                None => PointerTarget::Unpresented,
-            }
-        } else {
-            PointerTarget::Unpresented
-        };
-        Ok(target)
+    ) -> PointerTarget {
+        owner
+            .target()
+            .and_then(|_| render.presentation_for_target(position.target_frame_id))
+            .map_or(PointerTarget::Unpresented, |presentation| {
+                PointerTarget::Presented { presentation: presentation.get() }
+            })
     }
 
     pub(super) fn pointer_owner(
@@ -491,23 +481,12 @@ impl RenderApp {
                         pressed: state == ElementState::Pressed,
                         modifiers: self.modifiers,
                     };
-                    match Self::positioned_pointer_input_event(
+                    event = Some(Self::positioned_pointer_input_event(
                         &window_state.render,
                         pointer_owner,
                         position,
                         action,
-                    ) {
-                        Ok(input) => event = Some(input),
-                        Err(error) => {
-                            tracing::error!(
-                                ?error,
-                                target_fid,
-                                ev_x,
-                                ev_y,
-                                "dropping incoherent mouse-button input"
-                            );
-                        }
-                    }
+                    ));
                 }
             }
             if let Some(event) = event {
@@ -559,28 +538,8 @@ impl RenderApp {
                 }
             }
 
-            let presented_resize = pointer_owner.target().and_then(|(x, y, frame_id)| {
-                match window_state
-                    .render
-                    .presented_region_observation(frame_id, x, y)
-                {
-                    Ok(Some((_, Some(hit)))) => hit.region().kind().resize_axis(),
-                    Ok(Some((_, None)) | None) => None,
-                    Err(error) => {
-                        tracing::error!(
-                            ?error,
-                            frame_id,
-                            x,
-                            y,
-                            "rejecting incoherent presented resize-cursor hit"
-                        );
-                        None
-                    }
-                }
-            });
             let cursor_intent = PointerCursorIntent::resolve(
                 edge,
-                presented_resize,
                 !window_state.chrome().decorations_enabled
                     && matches!(window_state.chrome().titlebar_hover, 2..=4),
             );
@@ -619,25 +578,12 @@ impl RenderApp {
                     y: ev_y,
                     target_frame_id: target_fid,
                 };
-                match Self::positioned_pointer_input_event(
+                event = Some(Self::positioned_pointer_input_event(
                     &window_state.render,
                     pointer_owner,
                     position,
                     PointerAction::Move { modifiers },
-                ) {
-                    Ok(input) => {
-                        event = Some(input);
-                    }
-                    Err(error) => {
-                        tracing::error!(
-                            ?error,
-                            target_fid,
-                            ev_x,
-                            ev_y,
-                            "dropping incoherent mouse-move input"
-                        );
-                    }
-                }
+                ));
             }
             if let Some(event) = event {
                 self.comms.send_input(event);
@@ -730,43 +676,12 @@ impl RenderApp {
                 y: ev_y,
                 target_frame_id: target_fid,
             };
-            let target = match Self::positioned_pointer_target(
-                &window_state.render,
-                pointer_owner,
-                position,
-            ) {
-                Ok(target) => target,
-                Err(error) => {
-                    window_state.render.scroll_input.reset();
-                    tracing::error!(
-                        ?error,
-                        target_fid,
-                        ev_x,
-                        ev_y,
-                        "dropping incoherent mouse-wheel input"
-                    );
-                    return;
-                }
-            };
-            let target_window = match target {
-                PointerTarget::Presented { hit: Some(hit), .. } => hit.region().window(),
-                _ => None,
-            };
+            let target =
+                Self::positioned_pointer_target(&window_state.render, pointer_owner, position);
             let frame = window_state.render.frame_for_target(target_fid);
-            let info = frame.and_then(|frame| {
-                frame
-                    .window_infos
-                    .iter()
-                    .find(|info| Some(info.window_id) == target_window)
-            });
             let scroll_target = super::scroll_input::ScrollTarget {
                 frame: target_fid,
-                window: target_window,
-                buffer: info.map(|info| info.buffer_id),
-                height: info
-                    .map(|info| info.bounds.height)
-                    .or_else(|| frame.map(|frame| frame.height))
-                    .unwrap_or(1.0),
+                height: frame.map_or(1.0, |frame| frame.height),
                 scale,
                 x11_factor: frame
                     .map(|frame| frame.scroll_input_policy.x11_delta_factor)

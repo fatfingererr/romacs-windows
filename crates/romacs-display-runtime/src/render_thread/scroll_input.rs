@@ -2,14 +2,11 @@
 //! integral Lisp scroll boundary. State is bounded to the current input target.
 
 use crate::thread_comm::ScrollDelta;
-use romacs_display_protocol::DisplayWindowId;
 use winit::event::{DeviceId, MouseScrollDelta, TouchPhase};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ScrollTarget {
     pub frame: u64,
-    pub window: Option<DisplayWindowId>,
-    pub buffer: Option<u64>,
     pub height: f32,
     pub scale: f64,
     pub x11_factor: f64,

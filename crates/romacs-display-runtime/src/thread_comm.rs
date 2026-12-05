@@ -41,8 +41,7 @@ pub struct MonitorInfo {
 }
 
 /// Frame-local logical coordinates shared by one pointer action and its
-/// presentation-qualified target. Keeping the coordinates here prevents the
-/// semantic hit and raw action from disagreeing about where the input occurred.
+/// presentation-qualified target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointerPosition {
     pub x: f32,
@@ -56,10 +55,7 @@ pub struct PointerPosition {
 /// accidentally omit presentation state from a pointer action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerTarget {
-    Presented {
-        presentation: u64,
-        hit: Option<romacs_display_protocol::PresentedHit>,
-    },
+    Presented { presentation: u64 },
     Unpresented,
 }
 

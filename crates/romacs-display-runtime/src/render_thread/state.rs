@@ -11,9 +11,7 @@ use crate::clipboard::ClipboardService;
 use crate::host_types::ResolvedImageMetadata;
 pub(crate) use crate::thread_comm::MonitorInfo;
 use crate::thread_comm::RenderComms;
-use romacs_display_protocol::{
-    ImageCacheUsage, ImageId, ImageLoadToken, PresentedResizeAxis, VisualConfig,
-};
+use romacs_display_protocol::{ImageCacheUsage, ImageId, ImageLoadToken, VisualConfig};
 use romacs_renderer_wgpu::{RowRange, WgpuRenderer};
 
 use super::frame_windows::{
@@ -281,7 +279,6 @@ impl Default for FpsCounter {
 pub(super) enum PointerCursorIntent {
     Default,
     ChromeAction,
-    PresentedWindowResize(PresentedResizeAxis),
     NativeFrameResize(winit::window::ResizeDirection),
 }
 
@@ -289,13 +286,10 @@ impl PointerCursorIntent {
     #[must_use]
     pub(super) const fn resolve(
         native_resize: Option<winit::window::ResizeDirection>,
-        presented_resize: Option<PresentedResizeAxis>,
         chrome_action: bool,
     ) -> Self {
         if let Some(direction) = native_resize {
             Self::NativeFrameResize(direction)
-        } else if let Some(axis) = presented_resize {
-            Self::PresentedWindowResize(axis)
         } else if chrome_action {
             Self::ChromeAction
         } else {
@@ -308,10 +302,6 @@ impl PointerCursorIntent {
         match self {
             Self::Default => winit::cursor::CursorIcon::Default,
             Self::ChromeAction => winit::cursor::CursorIcon::Pointer,
-            Self::PresentedWindowResize(axis) => match axis {
-                PresentedResizeAxis::Horizontal => winit::cursor::CursorIcon::EwResize,
-                PresentedResizeAxis::Vertical => winit::cursor::CursorIcon::NsResize,
-            },
             Self::NativeFrameResize(direction) => winit::cursor::CursorIcon::from(direction),
         }
     }
