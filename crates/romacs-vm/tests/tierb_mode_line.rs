@@ -7,6 +7,8 @@
 //! `mode-line.txt` beside it). Where VM2 lacks the C state GNU reads (coding
 //! systems, `mode-name`'s buffer.c default, a save point), the test pins what
 //! VM2 really shows and ledger/divergences VM2-G1B says so.
+#[path = "support/cells.rs"]
+mod cells;
 use romacs_vm::Vm;
 
 const LINE: u32 = 20;
@@ -24,6 +26,7 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 fn probe() -> Vm {
     let mut vm = Vm::new();
     vm.set_frame_geometry(WIDTH, HEIGHT, LINE, COLUMN).unwrap();
+    cells::attach(&mut vm);
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "probe"))
         (let ((i 0)) (while (< i 200)
           (insert (if (= i 2) "κόσμε	x

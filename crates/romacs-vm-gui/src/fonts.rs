@@ -744,9 +744,10 @@ mod tests {
     /// prettify-symbols on in Lisp modes, lets startup finish: prettify asks
     /// `char-displayable-on-frame-p' about λ, which needs `fontp', when
     /// *scratch* takes `initial-major-mode', and then `emacs-startup-hook'
-    /// runs; and the mode line's `%z%Z' show a buffer's coding, as on a
+    /// runs; and the mode line's `%z' shows a buffer's coding, as on a
     /// window-system frame. Pinned GNU pgtk with this init: (pgtk pgtk pgtk
-    /// t (lisp-interaction-mode t) (t t t) "UU:"). Then pgtk-win.el's
+    /// t (lisp-interaction-mode t) (t t t) "UU:") for `%z%Z'; Romacs drops
+    /// `%Z' (ledger/divergences VM2-G1B), so `%z' alone is checked. Then pgtk-win.el's
     /// selection methods keep this session's CLIPBOARD until another
     /// program copies, and frame.el and browse-url dispatch to the pgtk
     /// primitives: GNU pgtk on Wayland reports an undecorated frame at
@@ -763,7 +764,7 @@ mod tests {
             let answer = printed(&mut vm, "(list window-system initial-window-system (framep (selected-frame)) (bound-and-true-p prettify-startup-ran)
                 (with-current-buffer \"*scratch*\" (list major-mode prettify-symbols-mode))
                 (list (fontp (char-displayable-p 955)) (char-displayable-on-frame-p 955) (char-displayable-p ?a))
-                (with-temp-buffer (setq buffer-file-coding-system 'utf-8-unix) (format-mode-line \"%z%Z\")))");
+                (with-temp-buffer (setq buffer-file-coding-system 'utf-8-unix) (format-mode-line \"%z\")))");
             // pgtk-win.el's selection methods: this session's CLIPBOARD until
             // another program copies; frame.el's and browse-url's pgtk
             // dispatch on an undecorated Wayland frame.
@@ -783,7 +784,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
             answer
         }).unwrap().join().unwrap();
-        assert_eq!(answer, r#"(pgtk pgtk pgtk t (lisp-interaction-mode t) (t t t) "UU:") (("A" "A" t) "B" nil (nil nil) (0 0 1200 800) (1200 . 800) (0 . 0) "GdkWaylandDisplay")"#);
+        assert_eq!(answer, r#"(pgtk pgtk pgtk t (lisp-interaction-mode t) (t t t) "U") (("A" "A" t) "B" nil (nil nil) (0 0 1200 800) (1200 . 800) (0 . 0) "GdkWaylandDisplay")"#);
     }
 
     /// A queued decode of a multi-frame image flushed before it starts

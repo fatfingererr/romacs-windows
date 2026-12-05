@@ -33,16 +33,20 @@ impl SurfaceHit {
 }
 
 /// The topmost surface glyph of GLYPHS under POINT (the
-/// `webview_glyph_hit_test` mirror). A glyph's clip rect is not consulted.
+/// `webview_glyph_hit_test` mirror), within the glyph's clip rect too, as
+/// it draws: a point on a clipped-away part reaches what lies beneath. The
+/// place stays measured from the glyph's top-left, clipped or not.
 ///
 /// Takes the witnessed point: a raw surface position stops naming the place
 /// a user points at the moment the surface's pane starts moving.
 pub(in crate::render_thread) fn surface_hit(glyphs: &romacs_display_protocol::Glyphs, point: PresentationFramePoint) -> Option<SurfaceHit> {
     let point = point.in_frame_space();
     let (x, y) = (point.x(), point.y());
+    let within = |left: f32, top: f32, width: f32, height: f32| x >= left && x < left + width && y >= top && y < top + height;
     glyphs.iter().rev().find_map(|glyph| match glyph {
-        FrameGlyph::Surface { surface_id, x: sx, y: sy, width, height, .. }
-            if x >= *sx && x < *sx + *width && y >= *sy && y < *sy + *height =>
+        FrameGlyph::Surface { surface_id, x: sx, y: sy, width, height, clip_rect, .. }
+            if within(*sx, *sy, *width, *height)
+                && clip_rect.is_none_or(|clip| within(clip.x, clip.y, clip.width, clip.height)) =>
         {
             Some(SurfaceHit { surface: surface_id.get(), local: (x - *sx, y - *sy), size: (*width, *height) })
         }

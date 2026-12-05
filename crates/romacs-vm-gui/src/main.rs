@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
+use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, quit, startup, terminal_service, terminal_wait};
 mod latency;
 mod title;
 mod trigger;
@@ -41,7 +41,6 @@ mod world;
 mod isolate_worker;
 mod documents;
 mod exit;
-mod quit;
 mod client;
 mod restart;
 mod snapshot_dump;
@@ -1871,17 +1870,12 @@ fn evaluate(
         let available = sender.input().len();
         romacs_vm_gui::watchdog::input_taken();
         presentation::admit(&mut queue(&host), sender.input().try_iter().take(available).filter(|event| !sender.input_discarded(event)), available);
+        let mut unread_budget = presentation::UNREAD_PER_PASS;
         loop {
-            // read_char returns the quit character for a quit still pending
-            // (keyboard.c:4102), ahead of the keys typed meanwhile.
-            if live && vm.take_quit_key() { queue(&host).push_front(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); }
-            // read_char takes Lisp's unread queues before host input: a key
-            // Lisp read and pushed back (sit-for in a timer) starts the next
-            // command, which the Lisp command loop reads.
-            let unread = live && vm.unread_pending();
-            let event = if unread { None } else {
-                let next = queue(&host).pop_front();
-                match next { Some(event) => Some(event), None => break }
+            let event = match presentation::next_pass_input(&mut vm, live, &mut queue(&host), &mut unread_budget) {
+                presentation::PassInput::Unread => None,
+                presentation::PassInput::Host(event) => Some(event),
+                presentation::PassInput::Yield => break,
             };
             let (received, command_start);
             // A command to run, and the host key starting it if one does.
@@ -2091,7 +2085,7 @@ fn evaluate(
             // A frame left work for the next: built at once when nothing in
             // flight will wake the loop (a kept frame that matched the last).
             if vm.deferred_parse_done() && live_presentation.owe() { continue; }
-            if queue(&host).is_empty() && sender.input().is_empty() {
+            if queue(&host).is_empty() && sender.input().is_empty() && !vm.unread_pending() {
                 // read_char: with no key to read, idle and run ripe timers;
                 // after any ran, check again before blocking, redisplaying
                 // if it left the frame stale (trigger.rs).
