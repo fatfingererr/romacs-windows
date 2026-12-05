@@ -369,6 +369,20 @@ dirty, an even one clean."
       (should (string-match-p "changes" hint))
       (should (eq (get-text-property (string-match "RET" hint) 'face hint) 'help-key-binding)))))
 
+(ert-deftest vc-review-next-row-wraps-and-skips-settled-work ()
+  (let ((rows (list '(:id (group w) :kind group)
+                    '(:id (worktree "/a") :kind worktree)
+                    '(:id (worktree "/b") :kind worktree :settled t)
+                    '(:id (branch "c") :kind branch)
+                    '(:id (branch "d") :kind branch))))
+    (should (equal (plist-get (vc-review-next-row rows '(worktree "/a")) :id) '(branch "c")))
+    (should (equal (plist-get (vc-review-next-row rows '(branch "d")) :id) '(worktree "/a")))
+    ;; Settled since, as once landed: the next after where it is.
+    (should (equal (plist-get (vc-review-next-row rows '(worktree "/b")) :id) '(branch "c")))
+    ;; Gone: the first.
+    (should (equal (plist-get (vc-review-next-row rows '(branch "gone")) :id) '(worktree "/a")))
+    (should-not (vc-review-next-row (list '(:id (branch "c") :kind branch)) '(branch "c")))))
+
 (ert-deftest vc-review-show-opens-branch-change-from-merge-base ()
   (let (shown)
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)

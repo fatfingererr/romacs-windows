@@ -651,6 +651,98 @@ come from the backend as the prompt shows, hold it."
         (should-not (vc-ops-tests--do t #'vc-review-delete-branch))
         (should-not (member "feat" (vc-ops-tests--branches root)))))))
 
+;;;; Reviewing from the change view
+
+(defun vc-ops-tests--open-row (list id)
+  "Open the change of LIST's row ID as RET does; return its view, listed."
+  (let ((deadline (+ (float-time) 20)) (view nil))
+    (with-current-buffer list
+      (should (romacs-list-goto id))
+      (cl-letf (((symbol-function 'vc-change-show)
+                 (let ((show (symbol-function 'vc-change-show)))
+                   (lambda (&rest args) (setq view (apply show args))))))
+        (vc-review-show)
+        (while (and (not view) (< (float-time) deadline)) (accept-process-output nil 0.05))))
+    (with-current-buffer view
+      (while (and (vc-change-busy-p) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+    view))
+
+(defun vc-ops-tests--reviewing (root)
+  "ROOT's review list against main, its work read anew."
+  (with-current-buffer (vc-ops-tests--review root)
+    (setq-local vc-review-trunk "main")
+    (vc-review-refresh)
+    (let ((deadline (+ (float-time) 20)))
+      (while (and vc-review--loading (< (float-time) deadline)) (accept-process-output nil 0.05)))
+    (current-buffer)))
+
+(ert-deftest vc-ops-review-lands-from-the-change-view-saying-what-is-unreviewed ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
+      (vc-ops-tests--commit tree "c.txt" "c\n" "feature c")
+      (let* ((list (vc-ops-tests--reviewing root))
+             (view (vc-ops-tests--open-row list (list 'worktree tree))))
+        (with-current-buffer view
+          (should vc-review-change-mode)
+          (should (string-match-p "b land or drop .*\\] next to review" (vc-change--hints)))
+          (goto-char (romacs-section-start (car (romacs-sections-roots))))
+          (vc-change-toggle-reviewed)
+          ;; Declined: nothing moves; the question counted the unreviewed.
+          (vc-ops-tests--do nil #'vc-review-change-land)
+          (should (string-match-p "Land 2 commits of feat into main, 1 of its 2 files unreviewed"
+                                  (car vc-ops-tests--questions)))
+          (should-not (equal (vc-ops-tests--head root) (vc-ops-tests--head tree)))
+          ;; The work moved on since the view listed it: refused.
+          (vc-ops-tests--commit tree "d.txt" "d\n" "feature d")
+          (vc-ops-tests--reviewing root)
+          (should-error (vc-review-change-land) :type 'user-error)
+          (vc-change-refresh)
+          (let ((deadline (+ (float-time) 20)))
+            (while (and (vc-change-busy-p) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+          (should-not (vc-ops-tests--do t #'vc-review-change-land))
+          (should (string-match-p "2 of its 3 files unreviewed" (car vc-ops-tests--questions)))
+          (should (equal (vc-ops-tests--head root) (vc-ops-tests--head tree))))))))
+
+(ert-deftest vc-ops-review-drops-from-the-change-view ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
+      (with-current-buffer (vc-ops-tests--open-row (vc-ops-tests--reviewing root) (list 'worktree tree))
+        (should-not (vc-ops-tests--do t #'vc-review-change-drop))
+        (should-not (file-exists-p tree))
+        (should-not (member "feat" (vc-ops-tests--branches root)))))))
+
+(ert-deftest vc-ops-review-goes-on-to-the-next-work ()
+  (vc-ops-tests--with-repo
+    (let ((one (expand-file-name "one" scratch))
+          (two (expand-file-name "two" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "first" one)
+      (vc-ops-tests--commit one "b.txt" "b\n" "first work")
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "second" two)
+      (vc-ops-tests--commit two "c.txt" "c\n" "second work")
+      (let* ((list (vc-ops-tests--reviewing root))
+             (rows (with-current-buffer list (vc-review--all-rows)))
+             (first-id (plist-get (seq-find (lambda (r) (eq (plist-get r :kind) 'worktree)) rows) :id))
+             (view (vc-ops-tests--open-row list first-id))
+             (next nil))
+        (cl-letf (((symbol-function 'vc-change-show)
+                   (let ((show (symbol-function 'vc-change-show)))
+                     (lambda (&rest args) (setq next (apply show args))))))
+          (with-current-buffer view (vc-review-next))
+          (let ((deadline (+ (float-time) 20)))
+            (while (and (not next) (< (float-time) deadline)) (accept-process-output nil 0.05))))
+        (should next)
+        (should-not (eq next view))
+        (with-current-buffer next
+          (should vc-review-change-mode)
+          (should-not (equal (cdr vc-review--origin) first-id))
+          (should (equal (vc-change-target vc-change--change) (if (equal first-id (list 'worktree one)) "second" "first"))))
+        (with-current-buffer list
+          (should (equal (plist-get (romacs-list-row) :id) (cdr (buffer-local-value 'vc-review--origin next)))))))))
+
 ;;;; Views refresh after an operation
 
 (ert-deftest vc-ops-refresh-the-repository-s-status-and-log ()
