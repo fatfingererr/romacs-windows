@@ -92,7 +92,9 @@
 (ert-deftest vc-log-graph-graph-is-cut-past-its-width ()
   (let ((vc-log-graph-glyphs nil) (truncate-string-ellipsis "…"))
     (should (equal (substring-no-properties (vc-log-graph--graph "| * | | | | |" 6)) "| * | …"))
-    (should (equal (substring-no-properties (vc-log-graph--graph "| | | | | | *" 6)) "| | | | | | *"))
+    ;; A mark past the width: the columns ending at it, after an ellipsis.
+    (should (equal (substring-no-properties (vc-log-graph--graph "| | | | | | *" 6)) "…| | *"))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| | | | | | * | |" 6)) "…| | *…"))
     (should (equal (substring-no-properties (vc-log-graph--graph "| *" 6)) "| *"))))
 
 ;; At 80 columns the graph takes a quarter, chips are cut, the subject keeps room.
@@ -215,6 +217,21 @@
       (setq width 40)
       (vc-log-graph--feed-read feed 0 1)
       (should (= (aref (aref (vc-log-graph--feed-lines feed) 0) 7) 40)))))
+
+(ert-deftest vc-log-graph-filter-matches-refs-folded-away ()
+  (let ((feed (vc-log-graph--feed-make
+               :parse (lambda (line)
+                        (append (vc-log-graph-tests--parse line)
+                                (and (equal line (vc-log-graph-tests--line 3))
+                                     (list :refs '((branch . "a-long-branch") (tag . "hidden-tag"))))))
+               :now 0 :width (lambda () 30))))
+    (vc-log-graph--feed-add feed (mapcar #'vc-log-graph-tests--line (number-sequence 0 9)))
+    (vc-log-graph--feed-end feed nil)
+    (let ((page (romacs-rows-ask (vc-log-graph-source feed) (list :filter "hidden-tag" :cells '(1 2 3 4)) 'first 10 #'ignore)))
+      (should (equal (mapcar (lambda (row) (aref row 0)) (seq-subseq (plist-get page :rows) (or (plist-get page :start) 0)
+                                                                     (+ (or (plist-get page :start) 0) (or (plist-get page :n) (length (plist-get page :rows))))))
+                     '("c3")))
+      (should-not (string-search "hidden-tag" (aref (car (append (plist-get page :rows) nil)) 2))))))
 
 (ert-deftest vc-log-graph-filter-matches-subject-author-and-id ()
   (let ((feed (vc-log-graph-tests--feed)))
@@ -489,6 +506,11 @@ TARGET) once its files are listed, and the files."
       (should (string-match-p "commit 0 " (buffer-substring-no-properties (pos-bol) (pos-eol))))
       (let ((first (save-excursion (goto-char (point-min)) (buffer-substring-no-properties (pos-bol) (pos-eol)))))
         (should-not (string-match-p "commit 119" first)))
+      ;; The mark waits for the row the jump left; popping it goes there.
+      (let ((this-command 'set-mark-command) (current-prefix-arg '(4)))
+        (run-hooks 'pre-command-hook))
+      (goto-char (mark t))
+      (should (string-match-p "commit 119 " (buffer-substring-no-properties (pos-bol) (pos-eol))))
       (vc-log-graph-refresh)
       (vc-log-graph-last)
       (run-hooks 'pre-command-hook)

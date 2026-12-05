@@ -30142,8 +30142,10 @@ A backend without log graphs shows its root log (`vc-print-root-log').
 (fn &optional ALL)" t)
 (autoload 'vc-log-graph-file "vc-log-graph"
 "Show the log of the current buffer's file, followed through renames.
-Out of a file's buffer, or with a backend without log graphs, show the
-log of the current fileset (`vc-print-log')." t)
+With ASK, out of a file's buffer, or with a backend without log graphs,
+show the log of the current fileset (`vc-print-log'), with its prompts.
+
+(fn &optional ASK)" t)
 (autoload 'vc-log-graph-range "vc-log-graph"
 "Show the log of the commits TARGET has and BASE lacks.
 

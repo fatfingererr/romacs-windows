@@ -121,21 +121,32 @@ them the lanes are cut, so a merge of many leaves its subject room."
 (defconst vc-log-graph--subject-room 24
   "The columns a subject keeps before chips are cut, when it is that long.")
 
+(defun vc-log-graph--graph-span (graph limit)
+  "The columns of GRAPH shown in LIMIT, as (FROM . TO): its first ones,
+or, its commit's mark past them, those ending at the mark, an ellipsis's
+column before them."
+  (let ((mark (string-search "*" graph)))
+    (if (and mark (>= mark limit))
+        (cons (min mark (+ (- mark limit) 2)) (1+ mark))
+      (cons 0 (min limit (length graph))))))
+
 (defun vc-log-graph--graph (graph limit)
   "GRAPH, as `log-graph-parse' gives it, drawn with `vc-log-graph-glyphs'
-in its lanes' faces, the commit's mark in its own, cut past LIMIT columns
-or its mark, whichever is further, an ellipsis after."
-  (let* ((width (max limit (1+ (or (string-search "*" graph) 0))))
-         (pieces nil))
-    (dotimes (i (min width (length graph)))
+in its lanes' faces, the commit's mark in its own: LIMIT columns of it
+\(`vc-log-graph--graph-span'), an ellipsis where it is cut."
+  (pcase-let ((`(,from . ,to) (vc-log-graph--graph-span graph limit))
+              (pieces nil)
+              (ellipsis (propertize (truncate-string-ellipsis) 'face 'shadow)))
+    (cl-loop for i from from below to do
       (let* ((char (aref graph i))
              (lane (get-text-property i 'vc-log-lane graph))
              (face (cond ((eq char ?*) 'vc-log-graph-commit)
                          (lane (aref vc-log-graph--lanes (mod lane (length vc-log-graph--lanes))))))
              (glyph (or (alist-get char vc-log-graph-glyphs) (string char))))
         (push (if face (propertize glyph 'face face) glyph) pieces)))
-    (concat (apply #'concat (nreverse pieces))
-            (if (> (length graph) width) (propertize (truncate-string-ellipsis) 'face 'shadow) ""))))
+    (concat (if (> from 0) ellipsis "")
+            (apply #'concat (nreverse pieces))
+            (if (> (length graph) to) ellipsis ""))))
 
 (defun vc-log-graph--chip (name face role)
   "A chip of NAME in FACE, ROLE's icon in it, and a space after."
@@ -188,14 +199,16 @@ any): chips are left out before the subject is cut, past
 (defun vc-log-graph-row (index record now &optional width)
   "RECORD, line INDEX of a log read at NOW (seconds), as a list row laid
 out for a text cell WIDTH columns wide (nil: any): [ID SHORT TEXT AUTHOR
-AGE INDEX RECORD WIDTH].  ID is the commit's, or INDEX on a line of
-graph alone; TEXT is the graph, the ref chips and the subject."
+AGE INDEX RECORD WIDTH REFS].  ID is the commit's, or INDEX on a line of
+graph alone; TEXT is the graph, the ref chips and the subject; REFS every
+ref's name, for filters, chips shown or not."
   (let ((graph (vc-log-graph--graph (plist-get record :graph) (vc-log-graph--graph-limit width))))
     (if-let* ((id (plist-get record :id)))
         (vector id (plist-get record :short)
                 (vc-log-graph--text graph (vc-log-graph--chips (plist-get record :refs)) (plist-get record :subject) width)
-                (plist-get record :author) (vc-change-age (plist-get record :time) now) index record width)
-      (vector index "" graph "" "" index record width))))
+                (plist-get record :author) (vc-change-age (plist-get record :time) now) index record width
+                (mapconcat #'cdr (plist-get record :refs) " "))
+      (vector index "" graph "" "" index record width ""))))
 
 (defun vc-log-graph--columns (id-width)
   "The log's columns, its ids ID-WIDTH wide."
@@ -302,11 +315,20 @@ not come yet: LAND gets the page when they do."
   (vc-log-graph--feed-land feed))
 
 (defun vc-log-graph-source (feed)
-  "A source of rows (romacs-rows.el) over FEED, each row's KEY its line."
-  (romacs-rows-source (lambda (view anchor n land) (vc-log-graph--ask feed view anchor n land))
-                      :id 0
-                      :key (lambda (row &rest _) (aref row 5))
-                      :cancel (lambda (ticket) (vc-log-graph--feed-cancel feed ticket))))
+  "A source of rows (romacs-rows.el) over FEED, each row's KEY its line.
+A filter matches the cells a view shows and every ref's name besides."
+  (let ((rows (romacs-rows-source (lambda (view anchor n land) (vc-log-graph--ask feed view anchor n land))
+                                  :id 0
+                                  :key (lambda (row &rest _) (aref row 5))
+                                  :cancel (lambda (ticket) (vc-log-graph--feed-cancel feed ticket)))))
+    (romacs-rows-source (lambda (view anchor n land)
+                          (romacs-rows-ask rows (if (plist-get view :filter)
+                                                    (plist-put (copy-sequence view) :cells (append (plist-get view :cells) '(8)))
+                                                  view)
+                                           anchor n land))
+                        :id 0 :filters t
+                        :key (romacs-rows-source-key rows)
+                        :cancel (lambda (ticket) (romacs-rows-cancel rows ticket)))))
 
 ;;; The view
 
@@ -509,11 +531,10 @@ echo area."
   (force-mode-line-update))
 
 (defun vc-log-graph-last ()
-  "Move to the log's last commit.  While the log is still being read, go
-there once it is, its last page shown without the rows between; any
-command meanwhile stays where it is."
+  "Move to the log's last commit, the mark left where point was.  While
+the log is still being read, go there once it is, its last page shown
+without the rows between; any command meanwhile stays where it is."
   (interactive nil vc-log-graph-mode)
-  (push-mark)
   (if (vc-log-graph--feed-done vc-log-graph--feed)
       (romacs-list-rows-show-last)
     (setq vc-log-graph--to-end t)

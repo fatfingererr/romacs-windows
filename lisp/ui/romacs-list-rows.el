@@ -673,16 +673,31 @@ a shorter one's text."
    'more))
 
 (defun romacs-list-rows-show-last ()
-  "Move to the list's last row, by showing its source's last page without
-the rows before it when the list does not reach there yet: those come
-as they are scrolled to."
+  "Move to the list's last row, the mark left on the row point was on, by
+showing its source's last page without the rows before it when the list
+does not reach there yet: those come as they are scrolled to, and the
+mark goes to its row as it comes (`romacs-list-rows--pop-mark')."
   (if (and romacs-list-rows--ends (not romacs-list-rows--due) (not (plist-get romacs-list-rows--ends :more)))
       (romacs-list-rows-last)
-    (romacs-list-rows--show 'last (lambda ()
-                                    (goto-char (point-max))
-                                    (while (and (not (bobp)) (or (eobp) (not (get-text-property (pos-bol) 'romacs-list-row))))
-                                      (forward-line -1))
-                                    (romacs-list-rows--place (point))))))
+    (let ((spot (romacs-list-rows--spot)))
+      (push-mark)
+      (romacs-list-rows--show 'last (lambda ()
+                                      (goto-char (point-max))
+                                      (while (and (not (bobp)) (or (eobp) (not (get-text-property (pos-bol) 'romacs-list-row))))
+                                        (forward-line -1))
+                                      (romacs-list-rows--place (point))
+                                      (when spot (romacs-list-rows--await (list (cons 'mark spot)))))))))
+
+(defun romacs-list-rows--pop-mark ()
+  "Before the mark is popped while its row has not come, show that row
+and put the mark on it, so the pop goes there."
+  (when-let* (((and (eq this-command 'set-mark-command) (consp current-prefix-arg)))
+              (spot (cdr (seq-find (lambda (spot) (and (markerp (car spot)) (romacs-list-rows--here-p (car spot))))
+                                   romacs-list-rows--spots))))
+    (save-excursion
+      (romacs-list-rows--show-spots (list (cons (selected-window) spot)) t)
+      (when (equal (get-text-property (pos-bol) 'romacs-list-id) (car spot))
+        (set-marker (mark-marker) (point))))))
 
 (defun romacs-list-rows-first ()
   "Move to the list's first row."
@@ -725,6 +740,7 @@ as they are scrolled to."
   (setq-local buffer-undo-list t
               romacs-list-redraw-function #'romacs-list-rows-redraw)
   (add-hook 'pre-command-hook #'romacs-list-rows--drop-jump nil t)
+  (add-hook 'pre-command-hook #'romacs-list-rows--pop-mark nil t)
   ;; Widened, shown again or past an error, it goes on.
   (add-hook 'post-command-hook #'romacs-list-rows--schedule nil t)
   (add-hook 'kill-buffer-hook #'romacs-list-rows--leave nil t)
