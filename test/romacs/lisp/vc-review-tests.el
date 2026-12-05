@@ -37,12 +37,10 @@
 
 (ert-deftest vc-review-git-branches-parse-for-each-ref ()
   (should (equal (vc-git-review-parse-branches
-                  (concat "feat/x\0bbb\0" "3 12\0" "1700000000\0/w/one\0Fix: the thing\n"
-                          "old\0ddd\0" "0 40\0" "1600000000\0\0Old work\n"))
-                 '((:name "feat/x" :head "bbb" :ahead 3 :behind 12 :time 1700000000 :worktree "/w/one"
-                          :subject "Fix: the thing")
-                   (:name "old" :head "ddd" :ahead 0 :behind 40 :time 1600000000 :worktree nil
-                          :subject "Old work")))))
+                  (concat "feat/x\0bbb\0" "3 12\0" "1700000000\0Fix: the thing\n"
+                          "old\0ddd\0" "0 40\0" "1600000000\0Old work\n"))
+                 '((:name "feat/x" :head "bbb" :ahead 3 :behind 12 :time 1700000000 :subject "Fix: the thing")
+                   (:name "old" :head "ddd" :ahead 0 :behind 40 :time 1600000000 :subject "Old work")))))
 
 (ert-deftest vc-review-git-status-tells-changes-from-new-files ()
   (should-not (vc-git-review-parse-status ""))
@@ -69,8 +67,8 @@
                 (:path "/w/old" :branch "a" :ahead 2 :behind 0 :time 10 :subject "older")
                 (:path "/w/new" :branch "b" :ahead 1 :behind 3 :time 30 :subject "newer")
                 (:path "/w/done" :branch "c" :ahead 0 :behind 5 :time 20))
-    :branches ((:name "beta" :ahead 0 :behind 0 :time 50 :worktree "/r")
-               (:name "a" :ahead 2 :behind 0 :time 10 :worktree "/w/old")
+    :branches ((:name "beta" :ahead 0 :behind 0 :time 50)
+               (:name "a" :ahead 2 :behind 0 :time 10)
                (:name "lone" :ahead 4 :behind 0 :time 5)
                (:name "fresh" :ahead 1 :behind 0 :time 40)
                (:name "merged" :ahead 0 :behind 9 :time 45)))
@@ -364,6 +362,93 @@ dirty, an even one clean."
       (should (member '("beta" "ccc") vc-review-tests--asked))
       (vc-review--draw)
       (should (string-match-p "↑1 ↓2" (buffer-string))))))
+
+(ert-deftest vc-review-is-one-list-per-repository-from-its-main-worktree ()
+  (vc-review-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-review-tests--git repo "worktree" "add" "-q" "-b" "feat" tree)
+      ;; Untracked in the main worktree, so the linked one lacks it.
+      (write-region "((nil . ((vc-review-trunk . \"main\"))))\n" nil (expand-file-name ".dir-locals.el" repo)
+                    nil 'silent)
+      (should (equal (file-truename (vc-git-review-main-root tree)) (file-truename repo)))
+      (should (equal (vc-git-review-main-root repo) repo))
+      (let* ((default-directory (file-name-as-directory tree))
+             (buffer (progn (vc-review) (current-buffer))))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (equal (file-truename vc-review--root) (file-truename repo)))
+              (should (equal vc-review-trunk "main"))
+              (let ((default-directory repo))
+                (should (eq (progn (vc-review) (current-buffer)) buffer))))
+          (kill-buffer buffer))))))
+
+(ert-deftest vc-review-show-drops-a-late-or-superseded-answer ()
+  (let (shown answers)
+    (cl-letf (((symbol-function 'vc-fake-change-merge-base)
+               (lambda (_root _a b callback) (push (cons b callback) answers) nil))
+              ((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+      (vc-review-tests--with-list
+        (romacs-list-goto '(branch "lone"))
+        (vc-review-show)
+        (romacs-list-goto '(worktree "/w/05"))
+        (vc-review-show)
+        ;; The first answer comes after the second action: dropped.
+        (funcall (cdr (assoc "lone" answers)) "base")
+        (should-not shown)
+        (funcall (cdr (assoc "b05" answers)) "base")
+        (should (equal shown '("/w/05" "base" "b05")))
+        (setq shown nil)
+        (vc-review-show))
+      ;; The list is gone: its answer is dropped.
+      (funcall (cdar answers) "base")
+      (should-not shown))))
+
+(ert-deftest vc-review-kill-stops-its-processes ()
+  (let (jobs)
+    (cl-letf (((symbol-function 'vc-fake-review-dirty)
+               (lambda (&rest _) (car (push (make-pipe-process :name "vc-review-test" :noquery t) jobs)))))
+      (vc-review-tests--with-list
+        (vc-review--probe-shown (current-buffer))
+        (should jobs)
+        (should (cl-every #'process-live-p jobs)))
+      (should-not (cl-some #'process-live-p jobs)))))
+
+(ert-deftest vc-review-probe-out-of-view-is-dropped ()
+  (vc-review-tests--with-list
+    (puthash "/w/59" '(:dirty pending) vc-review--probes)
+    (setq vc-review--queue (list '(dirty "/w/59")))
+    (vc-review--pump)
+    (should-not (member "/w/59" vc-review-tests--asked))
+    ;; Not kept pending: asked once it shows.
+    (should-not (gethash "/w/59" vc-review--probes))))
+
+(ert-deftest vc-review-refresh-keeps-rows-until-new-ones-come ()
+  (let (pending)
+    (vc-review-tests--with-list
+      (romacs-list-goto '(worktree "/w/07"))
+      (cl-letf (((symbol-function 'vc-fake-review-work)
+                 (lambda (_root _trunk callback) (setq pending callback) nil)))
+        (vc-review-refresh))
+      (should vc-review--loading)
+      (should (equal (plist-get (romacs-list-row) :id) '(worktree "/w/07")))
+      (vc-fake-review-work nil nil pending)
+      (should-not vc-review--loading)
+      (should (equal (plist-get (romacs-list-row) :id) '(worktree "/w/07"))))))
+
+(ert-deftest vc-review-narrow-lines-keep-the-subject ()
+  (let* ((romacs-icons-surfaces nil)
+         (row (list :kind 'worktree :path "/home/someone/Worktrees/project/agent-0123456789"
+                    :branch "agent/a-rather-long-branch-name" :ahead 12 :behind 340 :time 0 :now 7200
+                    :subject "Subject first words" :owner "Some agent session"))
+         (line (vc-review--worktree-line row 77 t)))
+    (should (<= (string-width line) 77))
+    (should (string-match-p "Subject first" line))
+    ;; A cut path keeps its end, the part that names it.
+    (should (string-match-p "0123456789" line))
+    (should (string-match-p "Subject first"
+                            (vc-review--branch-line (list :kind 'branch :name (make-string 50 ?b) :ahead 1 :behind 0
+                                                          :time 0 :now 60 :subject "Subject first words")
+                                                    77)))))
 
 (provide 'vc-review-tests)
 ;;; vc-review-tests.el ends here

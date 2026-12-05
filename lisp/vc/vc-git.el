@@ -3122,18 +3122,17 @@ a plist (:path :head :branch :main :prunable), :branch nil when detached,
 (defun vc-git--review-ref-format (trunk)
   "The for-each-ref format of a branch row, counted against TRUNK."
   (concat "--format=%(refname:lstrip=2)%00%(objectname)%00%(ahead-behind:" trunk
-          ")%00%(committerdate:unix)%00%(worktreepath)%00%(subject)"))
+          ")%00%(committerdate:unix)%00%(subject)"))
 
 (defun vc-git-review-parse-branches (text)
   "The branches of TEXT, for-each-ref output in the format
 `vc-git--review-ref-format' gives: each a plist (:name :head :ahead
-:behind :time :worktree :subject)."
+:behind :time :subject)."
   (mapcar (lambda (line)
-            (pcase-let* ((`(,name ,head ,counts ,time ,worktree . ,subject) (vc-git--review-split line))
+            (pcase-let* ((`(,name ,head ,counts ,time . ,subject) (vc-git--review-split line))
                         (`(,ahead ,behind) (mapcar #'string-to-number (split-string (or counts "") " "))))
               (list :name name :head head :ahead ahead :behind behind
                     :time (and time (not (string-empty-p time)) (string-to-number time))
-                    :worktree (and worktree (not (string-empty-p worktree)) worktree)
                     :subject (string-join subject "\0"))))
           (split-string text "\n" t)))
 
@@ -3178,22 +3177,45 @@ BRANCHES and, in one more process when any is detached, their heads' commits."
 Its argument is (:worktrees WORKTREES :branches BRANCHES), each worktree
 from `vc-git-review-parse-worktrees' with its tip's :ahead :behind :time
 :subject, each branch from `vc-git-review-parse-branches'; or (:error
-MESSAGE).  Two processes run at once, a third for detached heads."
+MESSAGE).  Two processes run at once, returned; a third for detached
+heads runs once both are done."
   (let (worktrees branches (left 2) failed)
     (cl-flet ((landed ()
                 (when (zerop (cl-decf left))
                   (if failed
                       (funcall callback (list :error (string-trim failed)))
                     (vc-git--review-detached root worktrees branches callback)))))
-      (vc-git--review-run root '("worktree" "list" "--porcelain" "-z")
-                          (lambda (exit text)
-                            (if (zerop exit) (setq worktrees (vc-git-review-parse-worktrees text)) (setq failed text))
-                            (landed)))
-      (vc-git--review-run root (list "for-each-ref" (vc-git--review-ref-format trunk) "refs/heads/")
-                          (lambda (exit text)
-                            ;; A trunk git cannot find fails the whole query.
-                            (if (zerop exit) (setq branches (vc-git-review-parse-branches text)) (setq failed text))
-                            (landed))))))
+      (list
+       (vc-git--review-run root '("worktree" "list" "--porcelain" "-z")
+                           (lambda (exit text)
+                             (if (zerop exit) (setq worktrees (vc-git-review-parse-worktrees text)) (setq failed text))
+                             (landed)))
+       (vc-git--review-run root (list "for-each-ref" (vc-git--review-ref-format trunk) "refs/heads/")
+                           (lambda (exit text)
+                             ;; A trunk git cannot find fails the whole query.
+                             (if (zerop exit) (setq branches (vc-git-review-parse-branches text)) (setq failed text))
+                             (landed)))))))
+
+(defun vc-git--review-file (file)
+  "FILE's text, trimmed, or nil when it cannot be read."
+  (when (file-readable-p file)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (string-trim (buffer-string)))))
+
+(defun vc-git-review-main-root (root)
+  "The main worktree of the repository whose worktree ROOT is: ROOT,
+unless its .git is a file naming a linked worktree's git directory, whose
+commondir names the main one's.  Read from files, no process."
+  (let* ((dotgit (expand-file-name ".git" root))
+         (link (and (file-regular-p dotgit) (vc-git--review-file dotgit)))
+         (gitdir (and link (string-prefix-p "gitdir: " link)
+                      (expand-file-name (substring link 8) root)))
+         (common (and gitdir (vc-git--review-file (expand-file-name "commondir" gitdir))))
+         (main (and common (directory-file-name (expand-file-name common gitdir)))))
+    (if (and main (equal (file-name-nondirectory main) ".git"))
+        (file-name-directory main)
+      root)))
 
 (defun vc-git-review-parse-status (text)
   "What TEXT, `git status --porcelain' lines, says of a worktree:

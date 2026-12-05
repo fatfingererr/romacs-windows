@@ -10,15 +10,19 @@
 ;; old its last commit is and what it says; a worktree's row marks
 ;; uncommitted changes, and who works there (`vc-review-owner-functions').
 ;;
-;; The backend answers three queries, all asynchronous, each calling back
-;; with plain data: `review-trunk ROOT CALLBACK', the trunk's name;
-;; `review-work ROOT TRUNK CALLBACK', the worktrees and branches;
-;; `review-dirty ROOT WORKTREE CALLBACK', whether a worktree has
-;; uncommitted changes, tracked or new files; `review-counts ROOT TRUNK
-;; REV CALLBACK', a detached head's commits ahead of and behind the trunk.
+;; The backend answers these queries.  `review-main-root ROOT', the
+;; repository's main worktree, is read from files at once: the list is one
+;; per repository, its directory-local variables the main worktree's.  The
+;; rest run asynchronously, call back with plain data and return their
+;; processes, killed with the list: `review-trunk ROOT CALLBACK', the
+;; trunk's name; `review-work ROOT TRUNK CALLBACK', the worktrees and
+;; branches; `review-dirty ROOT WORKTREE CALLBACK', whether a worktree has
+;; uncommitted changes, tracked or new files; `review-counts ROOT TRUNK REV
+;; CALLBACK', a detached head's commits ahead of and behind the trunk.
 ;; The last two run only for the worktree rows a window shows, as the list
-;; opens, scrolls or refreshes, a few at a time, and their answers are kept
-;; until the next refresh: never a poll of every row.
+;; opens, scrolls or refreshes, a few at a time, each checked still shown
+;; as it starts, and their answers are kept until the next refresh: never
+;; a poll of every row.
 ;; A refresh counts a generation; an answer from an older one is dropped.
 ;;
 ;; A row's actions open the change view (vc-change.el) of its branch
@@ -130,9 +134,9 @@ of it as it showed (`vc-review--probes').  Nil while there is no WORK."
   (when (and work (not (plist-get work :error)))
     (let* ((worktrees (vc-review--newest-first
                        (seq-remove (lambda (w) (plist-get w :main)) (plist-get work :worktrees))))
+           (held (cons trunk (mapcar (lambda (w) (plist-get w :branch)) (plist-get work :worktrees))))
            (all (vc-review--newest-first
-                 (seq-remove (lambda (b) (or (plist-get b :worktree) (equal (plist-get b :name) trunk)))
-                             (plist-get work :branches))))
+                 (seq-remove (lambda (b) (member (plist-get b :name) held)) (plist-get work :branches))))
            (branches (if show-merged all (seq-remove #'vc-review--merged-p all))))
       (append
        (when worktrees
@@ -204,24 +208,47 @@ new files alone, a question when that could not be told."
   "The start of ROW's line: its ROLE icon, two columns, or indent alone."
   (concat "  " (romacs-list-cell (vc-review--icon-space role (vc-review--face row nil)) 2)))
 
+(defconst vc-review--subject-room 24
+  "The columns a line keeps for its subject before the others shrink.")
+
+(defun vc-review--share (room fraction low high)
+  "FRACTION of ROOM columns, within LOW and HIGH."
+  (max low (min high (floor (* room fraction)))))
+
+(defun vc-review-worktree-widths (width owners)
+  "The widths (PATH BRANCH OWNER) of a worktree line WIDTH wide, OWNERS
+whether it has an owner column: they shrink first, the subject keeping
+`vc-review--subject-room'."
+  (let ((room (max 0 (- width 4 1 10 4 (if owners 6 5) vc-review--subject-room))))
+    (list (vc-review--share room (if owners 0.4 0.55) 10 30)
+          (vc-review--share room (if owners 0.35 0.45) 8 22)
+          (and owners (vc-review--share room 0.25 6 16)))))
+
+(defun vc-review--path-cell (row width)
+  "ROW's worktree directory in WIDTH columns, its start cut first."
+  (let ((path (abbreviate-file-name (plist-get row :path))))
+    (propertize (if (<= (string-width path) width) path
+                  (concat "…" (substring path (- (length path) (max 0 (1- width))))))
+                'face (vc-review--face row 'vc-review-path))))
+
 (defun vc-review--worktree-line (row width owners)
   "ROW, a worktree's, WIDTH wide; OWNERS, whether there is an owner column."
-  (romacs-list-cells
-   (append (list (cons #'vc-review--dirty-mark 1)
-                 (cons (lambda (r) (propertize (abbreviate-file-name (plist-get r :path))
-                                               'face (vc-review--face r 'vc-review-path)))
-                       30)
-                 (cons #'vc-review--where 22)
-                 (cons #'vc-review--counts 10)
-                 (cons #'vc-review--age-cell 4))
-           (and owners (list (cons #'vc-review--owner 16)))
-           (list (cons #'vc-review--subject 'fill)))
-   row width (vc-review--head row 'worktree)))
+  (pcase-let ((`(,path ,branch ,owner) (vc-review-worktree-widths width owners)))
+    (romacs-list-cells
+     (append (list (cons #'vc-review--dirty-mark 1)
+                   (cons (lambda (r) (vc-review--path-cell r path)) path)
+                   (cons #'vc-review--where branch)
+                   (cons #'vc-review--counts 10)
+                   (cons #'vc-review--age-cell 4))
+             (and owners (list (cons #'vc-review--owner owner)))
+             (list (cons #'vc-review--subject 'fill)))
+     row width (vc-review--head row 'worktree))))
 
 (defun vc-review--branch-line (row width)
-  "ROW, a branch's, WIDTH wide."
+  "ROW, a branch's, WIDTH wide: its name shrinks before its subject."
   (romacs-list-cells
-   (list (cons #'vc-review--where 36)
+   (list (cons #'vc-review--where
+               (vc-review--share (- width 4 10 4 3 vc-review--subject-room) 0.6 10 36))
          (cons #'vc-review--counts 10)
          (cons #'vc-review--age-cell 4)
          (cons #'vc-review--subject 'fill))
@@ -241,7 +268,10 @@ new files alone, a question when that could not be told."
 (defvar-local vc-review--root nil "The repository directory the list is of.")
 (defvar-local vc-review--backend nil "The backend answering the list's queries.")
 (defvar-local vc-review--trunk nil "The trunk the list compares with, once known.")
-(defvar-local vc-review--work nil "What `review-work' gave last, or nil while it is asked.")
+(defvar-local vc-review--work nil "What `review-work' gave last, or nil before its first answer.")
+(defvar-local vc-review--loading nil "Whether a refresh waits on its answer: the rows drawn are the last ones.")
+(defvar-local vc-review--action 0 "The latest action waiting on the backend: an older one's answer is dropped.")
+(defvar-local vc-review--jobs nil "The backend's processes working for the list, killed with it.")
 (defvar-local vc-review--generation 0 "Which refresh is current: older answers are dropped.")
 (defvar-local vc-review--show-merged nil "Whether branches the trunk holds whole show.")
 (defvar-local vc-review--probes nil
@@ -298,7 +328,8 @@ detached one's :ahead and :behind.  A worktree not in it is not asked yet.")
 nothing is in flight."
   (cond ((plist-get vc-review--work :error)
          (propertize (concat "  " (plist-get vc-review--work :error)) 'face 'error))
-        ((null vc-review--work) (propertize "  Reading the work in flight…" 'face 'vc-review-hint))
+        ((or vc-review--loading (null vc-review--work))
+         (propertize "  Reading the work in flight…" 'face 'vc-review-hint))
         (t (propertize (format "  Nothing in flight: every branch is in %s." vc-review--trunk) 'face 'vc-review-hint))))
 
 (defun vc-review--hints (width)
@@ -319,9 +350,29 @@ nothing is in flight."
 
 (defun vc-review--live-p (_rows)
   "Whether the banner moves: while the work is read or worktrees asked."
-  (or (null vc-review--work) (> vc-review--running 0) (and vc-review--queue t)))
+  (or vc-review--loading (> vc-review--running 0) (and vc-review--queue t)))
 
 ;;; Asking
+
+(defun vc-review--track (handle)
+  "Keep HANDLE's processes, what a backend call returned, to kill with the
+list; return HANDLE."
+  (setq vc-review--jobs (nconc (seq-filter #'processp (ensure-list handle))
+                               (seq-filter #'process-live-p vc-review--jobs)))
+  handle)
+
+(defun vc-review--stop ()
+  "Stop the list's work: drop every answer to come, kill its processes and
+timers."
+  (cl-incf vc-review--generation)
+  (cl-incf vc-review--action)
+  (setq vc-review--queue nil)
+  (mapc #'delete-process (seq-filter #'process-live-p vc-review--jobs))
+  (setq vc-review--jobs nil)
+  (when (consp vc-review--timers)
+    (dolist (timer (list (car vc-review--timers) (cdr vc-review--timers)))
+      (when (timerp timer) (cancel-timer timer)))
+    (setq vc-review--timers (cons nil nil))))
 
 (defun vc-review--owned (work)
   "WORK with each worktree's owner, from `vc-review-owner-functions'."
@@ -336,8 +387,12 @@ nothing is in flight."
     (append (list :worktrees worktrees) work)))
 
 (defun vc-review--landed (work)
-  "Show WORK, the backend's answer, and ask the shown worktrees' state."
-  (setq vc-review--work (if (plist-get work :error) work (vc-review--owned work)))
+  "Show WORK, the backend's answer, in place of the rows drawn, and ask
+the shown worktrees' state anew."
+  (setq vc-review--work (if (plist-get work :error) work (vc-review--owned work))
+        vc-review--loading nil
+        vc-review--probes (make-hash-table :test #'equal)
+        vc-review--queue nil)
   (vc-review--draw)
   (vc-review--probe-soon (current-buffer)))
 
@@ -346,45 +401,51 @@ nothing is in flight."
 names it; GENERATION drops an answer a newer refresh made stale."
   (cond (vc-review-trunk (funcall then (setq vc-review--trunk vc-review-trunk)))
         (vc-review--trunk (funcall then vc-review--trunk))
-        (t (vc-call-backend vc-review--backend 'review-trunk vc-review--root
+        (t (vc-review--track
+            (vc-call-backend vc-review--backend 'review-trunk vc-review--root
                             (vc-review--landing
                              (current-buffer) generation
                              (lambda (trunk)
                                (if (not trunk)
                                    (vc-review--landed '(:error "No trunk found: set `vc-review-trunk'"))
-                                 (funcall then (setq vc-review--trunk trunk)))))))))
+                                 (funcall then (setq vc-review--trunk trunk))))))))))
 
 (defun vc-review-refresh ()
   "Read the repository's work in flight anew and draw it, the worktrees'
-uncommitted state asked again as they show."
+uncommitted state asked again as they show.  The rows drawn stay until
+the new ones come."
   (interactive nil vc-review-mode)
   (let ((generation (cl-incf vc-review--generation))
         (buffer (current-buffer)))
-    (setq vc-review--work nil
-          vc-review--probes (make-hash-table :test #'equal)
+    (setq vc-review--loading t
           vc-review--queue nil)
+    (unless vc-review--probes (setq vc-review--probes (make-hash-table :test #'equal)))
     (vc-review--draw)
     (vc-review--with-trunk
      generation
      (lambda (trunk)
-       (vc-call-backend vc-review--backend 'review-work vc-review--root trunk
-                        (vc-review--landing buffer generation #'vc-review--landed))))))
+       (vc-review--track
+        (vc-call-backend vc-review--backend 'review-work vc-review--root trunk
+                         (vc-review--landing buffer generation #'vc-review--landed)))))))
 
 ;;; The worktrees shown: their uncommitted state
 
-(defun vc-review--shown-worktrees (window)
-  "The worktree rows WINDOW shows, from its start over its height, not
-asked yet this refresh."
+(defun vc-review--window-worktrees (window)
+  "The worktree rows WINDOW shows, from its start over its height."
   (save-excursion
     (goto-char (window-start window))
     (let ((rows nil))
       (dotimes (_ (window-body-height window))
         (let ((row (romacs-list-row)))
-          (when (and (eq (plist-get row :kind) 'worktree) (not (plist-get row :prunable))
-                     (not (gethash (plist-get row :path) vc-review--probes)))
+          (when (and (eq (plist-get row :kind) 'worktree) (not (plist-get row :prunable)))
             (cl-pushnew row rows :test #'eq)))
         (forward-line 1))
       (nreverse rows))))
+
+(defun vc-review--shown-paths ()
+  "The worktrees the list's windows show now."
+  (mapcan (lambda (window) (mapcar (lambda (row) (plist-get row :path)) (vc-review--window-worktrees window)))
+          (romacs-list-windows (current-buffer))))
 
 (defun vc-review--learnt (path props)
   "Record PROPS of worktree PATH, over what was known, and draw it soon."
@@ -401,16 +462,23 @@ asked yet this refresh."
                      (when (eql generation vc-review--generation) (vc-review--learnt path props))
                      (vc-review--pump))))))
     (cl-incf vc-review--running)
-    (pcase probe
-      (`(dirty ,_) (vc-call-backend vc-review--backend 'review-dirty vc-review--root path
-                                    (lambda (state) (funcall then (list :dirty (or state 'clean))))))
-      (`(counts ,_ ,rev) (vc-call-backend vc-review--backend 'review-counts vc-review--root vc-review--trunk rev
-                                          then)))))
+    (vc-review--track
+     (pcase probe
+       (`(dirty ,_) (vc-call-backend vc-review--backend 'review-dirty vc-review--root path
+                                     (lambda (state) (funcall then (list :dirty (or state 'clean))))))
+       (`(counts ,_ ,rev) (vc-call-backend vc-review--backend 'review-counts vc-review--root vc-review--trunk rev
+                                           then))))))
 
 (defun vc-review--pump ()
-  "Run the waiting probes, `vc-review-probe-limit' at once."
-  (while (and vc-review--queue (< vc-review--running vc-review-probe-limit))
-    (vc-review--ask (pop vc-review--queue))))
+  "Run the waiting probes, `vc-review-probe-limit' at once.  A probe whose
+worktree scrolled out of view is dropped, to be asked when it shows again."
+  (let ((shown 'unknown))
+    (while (and vc-review--queue (< vc-review--running vc-review-probe-limit))
+      (let ((probe (pop vc-review--queue)))
+        (when (eq shown 'unknown) (setq shown (vc-review--shown-paths)))
+        (cond ((member (nth 1 probe) shown) (vc-review--ask probe))
+              ((equal (gethash (nth 1 probe) vc-review--probes) '(:dirty pending))
+               (remhash (nth 1 probe) vc-review--probes)))))))
 
 (defun vc-review--probes-of (row)
   "The probes ROW, a worktree's, needs: its state, and a detached head's counts."
@@ -423,11 +491,12 @@ asked yet this refresh."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setcdr vc-review--timers nil)
-      (when (and vc-review--work (not (plist-get vc-review--work :error)))
+      (when (and vc-review--work (not vc-review--loading) (not (plist-get vc-review--work :error)))
         (dolist (window (romacs-list-windows buffer))
-          (dolist (row (vc-review--shown-worktrees window))
-            (puthash (plist-get row :path) (list :dirty 'pending) vc-review--probes)
-            (setq vc-review--queue (append vc-review--queue (vc-review--probes-of row)))))
+          (dolist (row (vc-review--window-worktrees window))
+            (unless (gethash (plist-get row :path) vc-review--probes)
+              (puthash (plist-get row :path) (list :dirty 'pending) vc-review--probes)
+              (setq vc-review--queue (append vc-review--queue (vc-review--probes-of row))))))
         (vc-review--pump)))))
 
 (defun vc-review--probe-soon (buffer)
@@ -463,9 +532,15 @@ known only after redisplay."
   (require 'vc-change nil t)
   (let* ((row (vc-review--row))
          (root (vc-review--row-root row))
-         (target (plist-get row :target)))
-    (vc-call-backend vc-review--backend 'change-merge-base root vc-review--trunk target
-                     (lambda (base) (vc-change-show root base target)))))
+         (target (plist-get row :target))
+         (buffer (current-buffer))
+         (action (cl-incf vc-review--action)))
+    (vc-review--track
+     (vc-call-backend vc-review--backend 'change-merge-base root vc-review--trunk target
+                      (lambda (base)
+                        ;; Dropped once the list is gone or a newer action asked.
+                        (when (and (buffer-live-p buffer) (eql action (buffer-local-value 'vc-review--action buffer)))
+                          (vc-change-show root base target)))))))
 
 (defun vc-review-show-uncommitted ()
   "Show the uncommitted changes of the row's worktree: HEAD to the files."
@@ -531,10 +606,12 @@ graph."
               romacs-list-live-function #'vc-review--live-p
               vc-review--timers (cons nil nil)
               header-line-format '((:eval (vc-review--header))))
-  (add-hook 'window-scroll-functions #'vc-review--scrolled nil t))
+  (add-hook 'window-scroll-functions #'vc-review--scrolled nil t)
+  (add-hook 'kill-buffer-hook #'vc-review--stop nil t))
 
 (defun vc-review--buffer (root backend)
-  "The review list of ROOT, a BACKEND repository, made once."
+  "The review list of ROOT, a BACKEND repository's main worktree, made
+once: its directory-local variables are ROOT's."
   (let ((name (format "*vc-review %s*" (abbreviate-file-name (directory-file-name root)))))
     (or (get-buffer name)
         (with-current-buffer (get-buffer-create name)
@@ -553,7 +630,9 @@ branches with commits the trunk (`vc-review-trunk') lacks, for review."
   (let* ((backend (or (vc-deduce-backend) (ignore-errors (vc-responsible-backend default-directory))
                       (user-error "Not in a version-controlled directory")))
          (root (vc-call-backend backend 'root default-directory))
-         (buffer (vc-review--buffer root backend)))
+         ;; One list per repository, from whichever of its worktrees.
+         (main (or (ignore-error vc-not-supported (vc-call-backend backend 'review-main-root root)) root))
+         (buffer (vc-review--buffer main backend)))
     (pop-to-buffer buffer)
     (with-current-buffer buffer (vc-review-refresh))))
 
