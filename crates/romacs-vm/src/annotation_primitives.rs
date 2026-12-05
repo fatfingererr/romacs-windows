@@ -1382,7 +1382,7 @@ impl Vm {
         // validate_interval_range: BEGV..ZV of a buffer, 0..length of a string.
         let (low, high) = if let Some(string) = self.str_view(object) { (0, string.len() as i64) } else {
             let text = self.object_if(object).and_then(|o| crate::text_access::TextRef::of(o).ok());
-            let text = text.ok_or(Fault::Wrong("buffer-or-string-p", object))?;
+            let text = text.ok_or_else(|| Fault::Wrong("buffer-or-string-p", object))?;
             text.bounds().map_err(Fault::Error)?
         };
         if from < low || to > high { return Err(Fault::Range(start, end)); }
