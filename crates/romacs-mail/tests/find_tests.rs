@@ -14,6 +14,9 @@ use romacs_mail::db::thread_text;
 use romacs_mail::model::MailConfig;
 use romacs_mail::query::parser::parse_query;
 use rusqlite::Connection;
+use std::io::Write;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 use tempfile::TempDir;
 
 const NOW: Clock = Clock { now: 1_800_000_000, utc_offset: 0 };
@@ -99,7 +102,7 @@ fn tags_seen_after_a_refresh() {
 #[test]
 fn why_a_thread_matched() {
     let (_dir, conn) = fixture();
-    let fi = FastIndex::load(&conn).unwrap();
+    let fi = RwLock::new(FastIndex::load(&conn).unwrap());
     let thread = thread_of(&conn, "q1@example.org");
     let (q1, a1) = (id_of(&conn, "q1@example.org"), id_of(&conn, "a1@example.org"));
 
@@ -109,8 +112,58 @@ fn why_a_thread_matched() {
     assert_eq!(hits[0].hit.spans, [(0, 3), (34, 37)]);
     assert!(thread_hits(&fi, &conn, &parse_query("from:ann").unwrap(), NOW, &[thread]).unwrap().is_empty(), "no text terms, no line");
 
+    let fi = fi.read().unwrap();
     assert_eq!(thread_matches(&fi, &conn, &parse_query("threading").unwrap(), NOW, &[q1, a1]).unwrap(), [q1, a1]);
     assert_eq!(thread_matches(&fi, &conn, &parse_query("from:bob and seq").unwrap(), NOW, &[q1, a1]).unwrap(), [a1]);
+}
+
+#[test]
+fn an_or_inside_an_and_stays_one_term() {
+    let (_dir, mut conn) = fixture();
+    let fi = FastIndex::load(&conn).unwrap();
+    let (q1, a1) = (id_of(&conn, "q1@example.org"), id_of(&conn, "a1@example.org"));
+    // FTS5 reads `a AND b OR c` as `(a AND b) OR c`: Ann's question has
+    // "threading" but is not from Carl.
+    let query = "from:carl (pizza or threading)";
+    assert_eq!(execute_count(&conn, Some(&fi), query, NOW).unwrap(), 1);
+    let full = execute_search(&mut conn, Some(&fi), query, NOW, 9, None).unwrap();
+    assert_eq!(full.total, None);
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM search_results WHERE search_id = 9", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 1, "only Carl's lunch thread");
+    let bob = parse_query("from:bob (pizza or threading)").unwrap();
+    assert_eq!(thread_matches(&fi, &conn, &bob, NOW, &[q1, a1]).unwrap(), [a1], "the tree marks Bob's only");
+    let thread = thread_of(&conn, "q1@example.org");
+    let lock = RwLock::new(fi);
+    let hits = thread_hits(&lock, &conn, &bob, NOW, &[thread]).unwrap();
+    assert_eq!(hits.iter().map(|h| h.message).collect::<Vec<_>>(), [a1], "the hit line is Bob's");
+}
+
+#[test]
+fn hit_lines_read_files_without_holding_the_index() {
+    let (dir, conn) = fixture();
+    let a1 = id_of(&conn, "a1@example.org");
+    let thread = thread_of(&conn, "q1@example.org");
+    let path: String = conn.query_row("SELECT path FROM files WHERE message_id = ?1", [a1], |r| r.get(0)).unwrap();
+    let body = std::fs::read(&path).unwrap();
+    // A file that cannot be read until written to: a disk that is slow.
+    std::fs::remove_file(&path).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let fi = Arc::new(RwLock::new(FastIndex::load(&conn).unwrap()));
+    let reader = {
+        let fi = Arc::clone(&fi);
+        let index = dir.path().join("index.sqlite");
+        std::thread::spawn(move || {
+            let conn = Connection::open(index).unwrap();
+            thread_hits(&fi, &conn, &parse_query("seq").unwrap(), NOW, &[thread]).unwrap()
+        })
+    };
+    // Once the reader waits on the file, a writer still gets the index.
+    std::thread::sleep(Duration::from_millis(300));
+    let wrote = !reader.is_finished() && fi.try_write().is_ok();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().write_all(&body).unwrap();
+    let hits = reader.join().unwrap();
+    assert!(wrote, "a writer waited for a file read");
+    assert_eq!(hits.len(), 1);
 }
 
 #[test]

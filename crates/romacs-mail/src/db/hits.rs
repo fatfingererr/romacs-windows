@@ -11,6 +11,7 @@ use crate::model::MailError;
 use crate::query::parser::Expr;
 use rusqlite::Connection;
 use serde::Serialize;
+use std::sync::RwLock;
 
 /// Bytes of a message file read to find its hit line.
 const HIT_HEAD_BYTES: u64 = 64 * 1024;
@@ -45,15 +46,35 @@ pub fn thread_matches(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clo
 /// For each of `threads`, the newest message `expr` matches and the line
 /// of its body that shows the query's text terms; threads whose match is
 /// in no body line (a header, the subject) are left out, as are all when
-/// the query has no text terms.  Files are read in parallel.
+/// the query has no text terms.  `fi` is read-locked only to find the
+/// messages: their files, read in parallel, are read without it, so a
+/// cold disk never holds up a writer, nor the readers queued behind it.
 ///
 /// # Errors
-/// Returns `MailError::Query` or `MailError::Db`.
-pub fn thread_hits(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock, threads: &[i64]) -> Result<Vec<ThreadHit>, MailError> {
+/// Returns `MailError::Query`, `MailError::Db` or, its lock poisoned,
+/// `MailError::Internal`.
+pub fn thread_hits(fi: &RwLock<FastIndex>, conn: &Connection, expr: &Expr, clock: Clock, threads: &[i64]) -> Result<Vec<ThreadHit>, MailError> {
     let needles = Needles::new(&expr.text_terms(), Mode::Words);
     if needles.is_empty() {
         return Ok(Vec::new());
     }
+    let found = {
+        let fi = fi.read().map_err(|_| MailError::Internal("index lock poisoned".into()))?;
+        newest_matching(&fi, conn, expr, clock, threads)?
+    };
+    let hits = par_map(&found, |(_, _, path)| {
+        let head = head(path, HIT_HEAD_BYTES);
+        if head.is_empty() { None } else { find(&parse_body(&head), &needles) }
+    });
+    Ok(found
+        .into_iter()
+        .zip(hits)
+        .filter_map(|((thread, message, _), hit)| hit.map(|hit| ThreadHit { thread, message, hit }))
+        .collect())
+}
+
+/// Each of `threads`' newest message `expr` matches, as (thread, message, file).
+fn newest_matching(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock, threads: &[i64]) -> Result<Vec<(i64, i64, String)>, MailError> {
     let scoped = Scoped::new(fi, conn, expr, clock, true);
     let mut stmt = conn.prepare_cached(
         "SELECT m.id, COALESCE((SELECT f.path FROM files f WHERE f.message_id = m.id LIMIT 1), '')
@@ -69,13 +90,5 @@ pub fn thread_hits(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock,
             }
         }
     }
-    let hits = par_map(&found, |(_, _, path)| {
-        let head = head(path, HIT_HEAD_BYTES);
-        if head.is_empty() { None } else { find(&parse_body(&head), &needles) }
-    });
-    Ok(found
-        .into_iter()
-        .zip(hits)
-        .filter_map(|((thread, message, _), hit)| hit.map(|hit| ThreadHit { thread, message, hit }))
-        .collect())
+    Ok(found)
 }

@@ -130,8 +130,10 @@ pub(crate) fn try_pure_fts_match(expr: &Expr) -> Option<String> {
         Expr::Term(t) => term_to_fts(t),
         Expr::And(items) => {
             let mut clauses = Vec::with_capacity(items.len());
+            // FTS5's AND binds tighter than OR: an OR among the children
+            // must stay one child.
             for item in items {
-                clauses.push(try_pure_fts_match(item)?);
+                clauses.push(format!("({})", try_pure_fts_match(item)?));
             }
             Some(clauses.join(" AND "))
         }

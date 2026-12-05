@@ -13,6 +13,8 @@ use crate::model::MailError;
 use crate::query::parser::parse_query;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Threads whose words are kept for `filter`.
@@ -25,15 +27,28 @@ const MAX_ADDRESSES: usize = 50;
 #[derive(Default)]
 pub(super) struct FindState {
     texts: Mutex<Vec<Arc<ThreadText>>>,
-    book: RwLock<Option<Arc<Book>>>,
+    book: Arc<RwLock<Option<Arc<Book>>>>,
+    /// Whether a book is being read: one at a time.
+    reading_book: Arc<AtomicBool>,
 }
 
 impl FindState {
-    /// Drop the address book: new mail came; the next lookup reads it anew.
-    pub(super) fn forget_book(&self) {
-        if let Ok(mut book) = self.book.write() {
-            *book = None;
+    /// Read the address book anew in the background, from the index at
+    /// `index`: new people came.  Lookups answer from the book there is
+    /// until the new one replaces it; a read already going is enough.
+    pub(super) fn refresh_book(&self, index: &Path) {
+        if self.reading_book.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let (slot, reading, index) = (Arc::clone(&self.book), Arc::clone(&self.reading_book), PathBuf::from(index));
+        std::thread::spawn(move || {
+            if let Ok(book) = open_reader(&index).and_then(|conn| Book::load(&conn))
+                && let Ok(mut kept) = slot.write()
+            {
+                *kept = Some(Arc::new(book));
+            }
+            reading.store(false, Ordering::SeqCst);
+        });
     }
 }
 
@@ -55,8 +70,7 @@ pub(super) fn handle_hits(params: &Value, shared: &SharedState) -> Result<Value,
     let expr = parse_query(super::req_str(params, "query")?)?;
     let threads = ids(params, "threads")?;
     let conn = open_reader(&shared.paths.index_path)?;
-    let fi = shared.fast_index.read().map_err(|_| MailError::Internal("index lock poisoned".into()))?;
-    let hits = thread_hits(&fi, &conn, &expr, clock(params), &threads)?;
+    let hits = thread_hits(&shared.fast_index, &conn, &expr, clock(params), &threads)?;
     Ok(json!({ "hits": hits }))
 }
 
@@ -111,19 +125,14 @@ pub(super) fn handle_addresses(params: &Value, shared: &SharedState) -> Result<V
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(MAX_ADDRESSES)
         .min(MAX_ADDRESSES);
+    // Never read on a client's thread: until the book is read, nobody.
     let kept = shared.find.book.read().ok().and_then(|b| b.clone());
-    let book = match kept {
-        Some(book) => book,
-        None => rebuild_book(shared)?,
+    let people = match kept {
+        Some(book) => book.lookup(text, limit),
+        None => {
+            shared.find.refresh_book(&shared.paths.index_path);
+            Vec::new()
+        }
     };
-    Ok(json!({ "addresses": book.lookup(text, limit) }))
-}
-
-/// Read the address book anew and keep it.
-pub(super) fn rebuild_book(shared: &SharedState) -> Result<Arc<Book>, MailError> {
-    let book = Arc::new(Book::load(&open_reader(&shared.paths.index_path)?)?);
-    if let Ok(mut kept) = shared.find.book.write() {
-        *kept = Some(Arc::clone(&book));
-    }
-    Ok(book)
+    Ok(json!({ "addresses": people }))
 }

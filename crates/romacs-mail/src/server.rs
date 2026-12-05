@@ -328,8 +328,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
     if let Some(sync) = shared.sync.get() {
         sync.configure(&initial_cfg);
     }
-    let book_shared = Arc::clone(&shared);
-    std::thread::spawn(move || find::rebuild_book(&book_shared));
+    shared.find.refresh_book(&paths.index_path);
 
     if !initial_cfg.root.is_empty() {
         let _ = writer_tx.send(WriteCmd::TriggerIndex);
@@ -886,6 +885,9 @@ fn write_sync_commit(
 ) {
     let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
     let res = apply_commit(conn, &cfg, commit);
+    if res.is_ok() && !commit.new_files.is_empty() {
+        shared.find.refresh_book(&shared.paths.index_path);
+    }
     if let Ok(out) = &res
         && !out.changed_threads.is_empty()
     {
@@ -912,10 +914,11 @@ fn write_index_sent_file(
             let (msgs, threads) = read_counts(conn);
             shared.msg_count.store(msgs, Ordering::Relaxed);
             shared.thread_count.store(threads, Ordering::Relaxed);
-            if !changed_threads.is_empty()
-                && let Ok(mut fi) = shared.fast_index.write()
-            {
-                let _ = fi.refresh_threads(conn, &changed_threads);
+            if !changed_threads.is_empty() {
+                if let Ok(mut fi) = shared.fast_index.write() {
+                    let _ = fi.refresh_threads(conn, &changed_threads);
+                }
+                shared.find.refresh_book(&shared.paths.index_path);
             }
             let _ = reply.send(Ok(changed_threads.clone()));
             shared.emit_status(false);
@@ -942,14 +945,21 @@ fn run_index_pass(conn: &mut Connection, cfg: &MailConfig, shared: &SharedState)
     let (msgs, threads) = read_counts(conn);
     shared.msg_count.store(msgs, Ordering::Relaxed);
     shared.thread_count.store(threads, Ordering::Relaxed);
-    if let Ok(reloaded) = FastIndex::load(conn)
-        && let Ok(mut fi) = shared.fast_index.write() {
-            *fi = reloaded;
-        }
+    // A pass that found nothing new (every `configure` runs one) leaves
+    // the index as it is: reading it is seconds on a cold disk.
+    let unchanged = res
+        .as_ref()
+        .is_ok_and(|s| s.files_scanned == 0 && s.files_removed == 0 && s.changed_threads.is_empty());
+    if !unchanged
+        && let Ok(reloaded) = FastIndex::load(conn)
+        && let Ok(mut fi) = shared.fast_index.write()
+    {
+        *fi = reloaded;
+    }
     shared.emit_status(true);
     if let Ok(stats) = res {
         if stats.messages_added > 0 {
-            shared.find.forget_book();
+            shared.find.refresh_book(&shared.paths.index_path);
         }
         if !stats.changed_threads.is_empty() {
             shared.emit_changed(&stats.changed_threads, true);
