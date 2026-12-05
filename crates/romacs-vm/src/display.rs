@@ -1976,10 +1976,16 @@ impl Vm {
         Ok(if !continued { LineWrap::Truncate } else if var(Known::WordWrap)? == Value::NIL { LineWrap::Window } else { LineWrap::Word })
     }
     /// WINDOW's line wrap for BUFFER: a horizontally scrolled window
-    /// truncates its lines (init_iterator).
+    /// truncates its lines (`init_iterator`).
     pub(super) fn window_line_wrap(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::LineWrap> {
+        if self.window(window)?.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
+        self.window_options_wrap(window, buffer)
+    }
+    /// How BUFFER's options wrap lines in WINDOW, before a horizontal
+    /// scroll truncates them: `truncate-lines`, `truncate-partial-width-windows`
+    /// and `word-wrap`.
+    pub(crate) fn window_options_wrap(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::LineWrap> {
         let w = self.window(window)?;
-        if w.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
         let (x, width) = (w.x, w.width);
         let root = self.root_of(window)?;
         let full_width = self.window(root).is_ok_and(|r| r.x == x && r.width == width);

@@ -113,7 +113,7 @@ impl Leaf<'_> {
         }
         let column = o.goal_column.or_else(|| self.number(goal)).unwrap_or(0.0);
         let to_eol = o.goal_column.is_none() && goal == ends;
-        let rows = o.visual && o.interactive && self.vm.window_line_wrap(window, buffer).map_err(Fault::Error)? != romacs_layout_input::LineWrap::Truncate;
+        let rows = o.visual && o.interactive && self.vm.window_options_wrap(window, buffer).map_err(Fault::Error)? != romacs_layout_input::LineWrap::Truncate;
         if to_eol || !rows {
             self.scan_to_column(if to_eol { usize::MAX } else { column.max(0.0) as usize })?;
         } else {

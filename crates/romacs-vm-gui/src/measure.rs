@@ -2130,8 +2130,8 @@ mod tests {
     }
 
     /// C-n near the window's bottom in an Org buffer, over tall headings,
-    /// wrapped lines and folded subtrees, goes through `line-move-partial`, which asks
-    /// `display--line-is-continued-p`, and signals nothing; under
+    /// wrapped lines and folded subtrees, moves point on every key and
+    /// signals nothing; under
     /// `visual-line-mode` a word-wrapped row continues. A wrapped heading
     /// continues on its first row, not on its last.
     #[test]
@@ -2156,18 +2156,20 @@ mod tests {
               (font-lock-ensure)
               (goto-char 1)
               (while (re-search-forward "^\\*\\* Folded" nil t) (org-fold-subtree t))
-              (goto-char 1) (set-window-start nil 1)
-              (defvar line-continued-asked 0)
-              (advice-add 'display--line-is-continued-p :before (lambda () (setq line-continued-asked (1+ line-continued-asked)))))"#).unwrap();
+              (goto-char 1) (set-window-start nil 1))"#).unwrap();
             vm.display_apply_layout(&[]).unwrap();
+            let point = |vm: &mut Vm| vm.eval_source("(point)").unwrap().display().unwrap().parse::<i64>().unwrap();
+            let mut at = point(&mut vm);
             for _ in 0..60 {
                 vm.set_host_input(Some(Box::new(Keys([14].into()))));
                 let step = vm.host_command().unwrap();
                 assert!(step.signal.is_none(), "{step:?}");
+                let next = point(&mut vm);
+                assert!(next > at, "C-n moved from {at} to {next}");
+                at = next;
             }
             vm.set_host_input(None);
             assert_eq!(vm.eval_source("last-command").unwrap().display().unwrap(), "next-line");
-            assert_ne!(vm.eval_source("line-continued-asked").unwrap().display().unwrap(), "0", "line-move-partial asked whether a row continues");
             let heading = "(progn (set-window-start nil 1) (list (progn (goto-char 3) (display--line-is-continued-p)) (progn (goto-char 1) (end-of-line) (backward-char) (display--line-is-continued-p))))";
             assert_eq!(vm.eval_source(heading).unwrap().display().unwrap(), "(t nil)", "a wrapped heading's first and last rows");
             let wrapped = r#"(with-current-buffer (switch-to-buffer (get-buffer-create "words")) (visual-line-mode 1)
