@@ -120,11 +120,13 @@ the files; sync takes them to IMAP.
 ** send ={path, from}=
 → ={"message_id":S}= once the server accepted it.  =path= is an RFC 5322
 message Lisp wrote (message.el encodes and signs it).  The daemon picks the
-account whose address is =from=, sends over SMTP, saves the sent copy in the
-account's local Sent folder tagged =sent= (not =inbox=, not =unread=) and,
-for accounts with =append_sent=, APPENDs it to the server's Sent folder.
-It deletes =path= on success and keeps it on failure.  Errors: =kind=
-=refused= (recipient allowlist, below), =auth=, =network=, =smtp=.
+account whose =address= is =from=, sends over SMTP, then keeps the sent
+copy: when the account's =sent= folder syncs =pull-push=, or the account
+does not sync, it writes the copy into that local folder tagged =sent= (not
+=inbox=, not =unread=) and sync pushes it; otherwise (Gmail saves its own)
+it syncs that folder at once to pull the server's copy.  It deletes =path=
+on success and keeps it on failure.  Errors: =kind= =refused= (recipient
+allowlist, below), =auth=, =network=, =smtp=.
 
 ** sync ={account}=
 → ={}= at once; the sync runs in the background.  No =account=: all.
@@ -133,28 +135,44 @@ It deletes =path= on success and keeps it on failure.  Errors: =kind=
 → the =status= event's params, now.
 
 ** configure ={root, ignore, readonly, accounts}=
-→ ={}=.  Lisp sends its option =romacs-mail-accounts= on every connect; the
-daemon keeps the last one in the index, so it syncs without Romacs.
+→ ={}=.  Lisp sends its option =romacs-mail-accounts=, defaults filled
+in, on every connect; the daemon keeps the last one in the index, so it
+syncs without Romacs.  It never stores a password.
 
 #+begin_src json
 {"root": "~/Mail",
  "ignore": [".notmuch", "bin", "git"],
  "readonly": false,
  "accounts": [
-   {"name": "gmail", "address": "ADDRESS", "maildir": "MUSofia",
-    "smtp": {"host": "smtp.gmail.com", "port": 465, "tls": "tls",
-             "user": "ADDRESS", "pass_cmd": "pass some/entry"},
-    "imap": {"host": "imap.gmail.com", "port": 993, "user": "ADDRESS",
-             "pass_cmd": "pass some/entry", "mode": "two-way",
-             "folders": ["*"], "idle": "INBOX"},
-    "sent": "MUSofia/[Gmail]/Sent Mail", "append_sent": false}]}
+   {"name": "Work", "address": "me@example.org", "display": "Me",
+    "maildir": "Work",
+    "smtp": {"host": "smtp.example.org", "port": 587, "tls": "starttls",
+             "user": "me@example.org", "pass": null},
+    "imap": {"host": "imap.example.org", "port": 993, "tls": "tls",
+             "user": "me@example.org", "pass": "mail/work",
+             "sync": "two-way", "folders": [["*", null]], "idle": "INBOX"},
+    "sent": "Sent"}]}
 #+end_src
 
-=tls= is =tls= (implicit) or =starttls=.  =pass_cmd= runs under =sh -c=;
-its first line is the password.  =mode= is =pull= (new messages down,
-nothing up) or =two-way= (new messages down, flags both ways; never expunge,
-never delete on the server).  Every Maildir under =root= not in =ignore= is
-indexed; only accounts with =imap= sync.
+- =tls= is =tls= (implicit) or =starttls=.
+- =pass= is a password-store entry; the password is the first line of
+  =pass show ENTRY=.  =null= means look it up the way auth-source does,
+  in the daemon (never on the editor's main loop): the password-store
+  entries auth-source-pass would match (=HOST=, =USER@HOST=, =HOST:PORT=,
+  also as directories holding =USER=), then =~/.authinfo.gpg=,
+  =~/.authinfo= and =~/.netrc= (=machine HOST login USER [port P]
+  password S=).
+- =maildir= and =sent= are relative to =root= and to the account's
+  =maildir=.  =imap= is null for an account that does not sync (an
+  archive).
+- =sync= is the account's mode: =pull= (new messages down, nothing up),
+  =two-way= (new messages down, flags both ways), or =pull-push= (new
+  messages both ways: the own-domain Sent folder, whose server keeps no sent
+  copy).  Never expunge, never delete on the server.  =folders= is
+  =[[PATTERN, MODE]...]=: server folder names or =*=; MODE null means the
+  account's =sync=, else a per-folder override.
+- Every Maildir under =root= not in =ignore= is indexed; only accounts with
+  =imap= sync.
 
 =readonly= true means the daemon never creates, renames or deletes a file
 under =root=: tags change in the index only, sync and the sent copy are
