@@ -3670,9 +3670,13 @@ git's error.  Return a stopper."
 
 (defun vc-git-stage (root files callback)
   "Start staging FILES of ROOT as they are on disk, new and deleted ones
-too; with FILES nil, every tracked file's change.  CALLBACK gets nil or
-an error.  Return a stopper."
-  (vc-git--status-run root (if files (append '("add" "-A" "--") files) '("add" "-u")) callback))
+too; with FILES nil, every tracked file's change; with `all', untracked
+files too.  CALLBACK gets nil or an error.  Return a stopper."
+  (vc-git--status-run root (pcase files
+                             ('nil '("add" "-u"))
+                             ('all '("add" "-A"))
+                             (_ (append '("add" "-A" "--") files)))
+                      callback))
 
 (defun vc-git-unstage (root files callback)
   "Start taking FILES of ROOT, every file with FILES nil, out of the index

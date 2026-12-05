@@ -153,7 +153,11 @@ refusal's text, or nil."
     (should-not (vc-status-tests--do #'vc-status-unstage-all))
     (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") ""))
     (should-not (vc-status-tests--do #'vc-status-stage-all))
-    (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "b.txt\n"))))
+    (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "b.txt\n"))
+    ;; With the prefix argument, the untracked files too.
+    (let ((current-prefix-arg '(4)))
+      (should-not (vc-status-tests--do #'vc-status-stage-all)))
+    (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "b.txt\nc.txt\n"))))
 
 (ert-deftest vc-status-stages-hunks-and-lines ()
   (vc-status-tests--with-repo
@@ -259,6 +263,12 @@ refusal's text, or nil."
         ;; The message and the staged change both show.
         (should (get-buffer-window message-buffer))
         (should (get-buffer-window vc-status--commit-view))
+        ;; Few staged files: the change beside the message shows them unfolded.
+        (vc-status-tests--settle vc-status--commit-view)
+        (with-current-buffer vc-status--commit-view
+          (should-not (romacs-section-hidden (car (romacs-sections-roots))))
+          (should (string-match-p "^\\+hive$" (buffer-substring-no-properties (point-min) (point-max)))))
+        (should (string-match-p "C-c C-c commit" (substring-no-properties (vc-status--message-hints))))
         (should (get-buffer (format "*change: staged %s*" (abbreviate-file-name (directory-file-name root)))))
         (insert "two\n\nThe body.")
         (log-edit-done)

@@ -297,10 +297,11 @@ file, or every staged file on the section's heading."
           (file (vc-status--backend 'unstage "unstaged" (vc-status--paths (vc-status--entry file))))
           (t (vc-status--backend 'unstage "unstaged" nil)))))
 
-(defun vc-status-stage-all ()
-  "Stage every change of a tracked file."
-  (interactive nil vc-status-mode)
-  (vc-status--backend 'stage "staged" nil))
+(defun vc-status-stage-all (&optional untracked)
+  "Stage every change of a tracked file; with UNTRACKED (the prefix
+argument), the untracked files too."
+  (interactive "P" vc-status-mode)
+  (vc-status--backend 'stage "staged" (and untracked 'all)))
 
 (defun vc-status-unstage-all ()
   "Unstage everything staged."
@@ -400,14 +401,27 @@ something was typed there meanwhile."
                        (with-current-buffer buffer
                          (when (= (buffer-size) 0) (insert text) (goto-char (point-min))))))))
 
+(defcustom vc-status-commit-unfold-limit 30
+  "The most staged files the change beside a commit message shows unfolded."
+  :type 'natnum)
+
 (defun vc-status--show-staged (root base)
   "Show the staged change of ROOT, from BASE, below the selected window,
-listed again when it was showing already; return its buffer."
+its files unfolded when few, listed again when it was showing already;
+return its buffer."
   (save-selected-window
     (let* ((display-buffer-overriding-action '(display-buffer-below-selected))
            (view (vc-change-show root base :index "staged")))
-      (with-current-buffer view (unless (vc-change-busy-p) (vc-change-refresh)))
+      (with-current-buffer view
+        (setq vc-change-unfold-limit vc-status-commit-unfold-limit)
+        (unless (vc-change-busy-p) (vc-change-refresh)))
       view)))
+
+(defun vc-status--message-hints ()
+  "The message buffer's header line: how to commit or give up."
+  (concat " " (romacs-key-hints '((log-edit-done . "commit") (log-edit-kill-buffer . "cancel")
+                                  (log-edit-show-diff . "staged change"))
+                                'shadow)))
 
 (defun vc-status--compose (keys &optional prefill)
   "Write a commit message, the staged change below it, to commit with the
@@ -421,6 +435,8 @@ a revision, gives the message to start from."
     (log-edit #'vc-status--message-done nil nil buffer 'log-edit-mode)
     (with-current-buffer buffer
       (setq default-directory root
+            header-line-format '(:eval (vc-status--message-hints))
+            log-edit-diff-function (lambda () (vc-status--show-staged root base))
             vc-status--commit-status status vc-status--commit-keys keys
             vc-status--commit-view (vc-status--show-staged root base)))
     (message "%s" (romacs-key-hint "Commit with \\[log-edit-done]"))))

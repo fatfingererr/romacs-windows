@@ -90,6 +90,9 @@
 (defvar-local vc-change--refine-queue nil "Hunks waiting to be refined, oldest last.")
 (defvar-local vc-change-patch-functions nil
   "Functions called with a file section once its patch is its body.")
+(defvar-local vc-change-unfold-limit nil
+  "Nil, or a number: as the files come, unfold them all when at most that
+many, as a commit message's staged change does.")
 (defvar-local vc-change--keep nil
   "(OPEN . AT) to restore when the files come: the files unfolded and
 the one at point.")
@@ -242,7 +245,9 @@ by object name or, for a file on disk, by fingerprint."
 counts and bar (`vc-change--file-stats'); dimmed when marked reviewed."
   (let* ((status (assq (plist-get entry :status) vc-change-status-glyphs))
          (reviewed (vc-change--reviewed-p entry))
-         (icon (and (romacs-icons-p 'vc) (romacs-icons-for-file (plist-get entry :file))))
+         (file (plist-get entry :file))
+         (icon (and (romacs-icons-p 'vc)
+                    (if (string-suffix-p "/" file) (romacs-icons-for-directory file) (romacs-icons-for-file file))))
          (path (vc-change--path entry))
          (line (concat (if reviewed (or (romacs-icon 'check) "+") " ") " "
                        (and icon (concat icon " "))
@@ -751,7 +756,9 @@ point was on (`vc-change--keep')."
   (vc-change--render)
   (pcase-let ((`(,open . ,at) vc-change--keep)
               (sections (romacs-sections-roots)))
-    (when-let* ((reopen (seq-filter (lambda (s) (member (plist-get (romacs-section-data s) :file) open)) sections)))
+    (when-let* ((reopen (if (and vc-change-unfold-limit (<= (length sections) vc-change-unfold-limit))
+                            sections
+                          (seq-filter (lambda (s) (member (plist-get (romacs-section-data s) :file) open)) sections))))
       (romacs-sections-expand-all reopen))
     (when-let* ((back (seq-find (lambda (s) (equal (plist-get (romacs-section-data s) :file) at)) sections)))
       (goto-char (romacs-section-start back)))))
