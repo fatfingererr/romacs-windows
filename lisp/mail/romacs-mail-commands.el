@@ -4,7 +4,7 @@
 ;;; Commentary:
 ;; The commands notmuch binds in all its views, written once: tag changes
 ;; (`+', `-', `*', the `k' menu), copying (`c'), searching with completion
-;; over the index's tags and folders (`s', `t', `j'), sync and compose.
+;; of each term (`s', `t', `j'; romacs-mail-find.el), sync and compose.
 ;; Each view says what is at point through `romacs-mail-target-function';
 ;; the views' keymaps bind these commands as notmuch does (lisp/mail/AGENTS.md).
 
@@ -15,6 +15,7 @@
 (require 'crm)
 (require 'keymap-popup)
 (require 'romacs-mail)
+(require 'romacs-mail-find)
 
 (declare-function romacs-mail-search "romacs-mail-search" (query))
 
@@ -82,25 +83,10 @@ Then run `romacs-mail-tags-functions'."
 (defvar romacs-mail-query-history nil "Mail queries read.")
 (defvar romacs-mail-tag-history nil "Mail tags read.")
 
-(defun romacs-mail--folder-term (folder)
-  "Return the query term for FOLDER, quoted when it has blanks."
-  (if (string-match-p "[[:space:]\"]" folder)
-      (format "folder:%S" folder)
-    (concat "folder:" folder)))
-
-(defun romacs-mail-query-terms ()
-  "Return the query terms `s' completes: tags, folders and saved searches."
-  (delete-dups
-   (append (mapcar (lambda (tag) (concat "tag:" tag)) (romacs-mail-known-tags))
-           (mapcar #'romacs-mail--folder-term romacs-mail--folders)
-           (delq nil (mapcar (lambda (entry) (plist-get entry :query)) romacs-mail-saved-searches)))))
-
-(defun romacs-mail-read-query (prompt &optional initial)
-  "Read a mail query with PROMPT, completing each term; INITIAL is its start."
-  (let ((crm-separator "[ \t]+"))
-    (string-join (completing-read-multiple prompt (romacs-mail-query-terms) nil nil initial
-                                           'romacs-mail-query-history)
-                 " ")))
+(defun romacs-mail-read-query (prompt &optional initial on-change)
+  "Read a mail query with PROMPT, completing each term; INITIAL is its start.
+ON-CHANGE hears the query as it is typed (`romacs-mail-find-read-query')."
+  (romacs-mail-find-read-query prompt initial on-change))
 
 (defun romacs-mail-read-tags (prompt candidates)
   "Read tags with PROMPT, completing over CANDIDATES; a leading +/- is dropped."

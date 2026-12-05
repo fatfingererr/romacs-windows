@@ -25,11 +25,12 @@
 
 (defcustom romacs-mail-glyphs
   '((selected . "▌") (unread . "●") (replied . "↩")
-    (open . "▾") (closed . "▸") (deep . "┄"))
+    (open . "▾") (closed . "▸") (deep . "┄") (hit . "◆"))
   "Glyphs mail views draw, by role.
 `selected' marks the row or message being read; `unread' and `replied'
 mark messages; `open' and `closed' lead a fold (a quote, a subtree);
-`deep' stands for reply levels cut from a deep thread's graph."
+`deep' stands for reply levels cut from a deep thread's graph; `hit'
+marks a message a search or filter matched."
   :type '(alist :key-type symbol :value-type string)
   :group 'romacs-mail)
 
@@ -72,9 +73,13 @@ month and day this year (`Nov 24'), else the year."
   "A row shown only for its place in the thread, as a filter's ancestors."
   :group 'romacs-mail)
 
-(defface romacs-mail-match '((t :inherit match :weight bold :underline t))
-  "A filter's match in the rows it keeps: bold and underlined, so it shows
-on the selected row too."
+(defface romacs-mail-match '((t :inherit isearch))
+  "Words a search or filter matched, in lists, trees and messages alike:
+the theme's search highlight, its text kept readable on it."
+  :group 'romacs-mail)
+
+(defface romacs-mail-hit-mark '((t :inherit isearch))
+  "The `hit' glyph before a message a search or filter matched."
   :group 'romacs-mail)
 
 (defface romacs-mail-selected '((t :inherit romacs-list-row))
@@ -225,6 +230,22 @@ A face not defined yet is left to its `defface'."
     (face-spec-set face `((t ,@(if (cl-loop for (_ v) on attrs by #'cddr always v) attrs fallback)))
                    'face-defface-spec)))
 
+(defun romacs-mail--match-colours ()
+  "The match face's (BACKGROUND FOREGROUND), from the theme's `isearch'
+background with whichever of its foreground and the text's reads best
+on it, pushed toward 7:1 (a margin over 4.5 that antialiased glyphs
+need); where black or white cannot reach 5.5:1, the fill moves the rest,
+its hue kept, away from the text.  Nil without colours."
+  (let ((fill (romacs-color-hex (face-background 'isearch nil t)))
+        (candidates (delq nil (list (romacs-color-hex (face-foreground 'isearch nil t))
+                                    (romacs-color-hex (face-foreground 'default nil t))
+                                    (romacs-color-hex (face-background 'default nil t))))))
+    (when (and fill candidates)
+      (let ((best (car (sort candidates (lambda (a b) (> (romacs-color-contrast a fill)
+                                                         (romacs-color-contrast b fill)))))))
+        (let ((text (romacs-color-legible best fill 7.0)))
+          (list (or (romacs-color-legible fill text 5.5) fill) text))))))
+
 (defun romacs-mail--derive-faces (&rest _)
   "Give the author, snippet, rail and selection faces the theme's colours."
   (when (display-graphic-p)
@@ -254,7 +275,20 @@ A face not defined yet is left to its `defface'."
     ;; Counts and read senders: secondary, never faint.
     (romacs-mail--set-spec 'romacs-mail-muted (list :foreground (romacs-mail--blend 0.3)) '(:inherit font-lock-doc-face))
     (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 3.0)) '(:inherit shadow))
-    (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5 3.0)) '(:inherit shadow))
+    ;; A row kept for its place: quieter than a match, still read at 4.5:1.
+    (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5)) '(:inherit shadow))
+    (pcase-let ((`(,fill ,text) (romacs-mail--match-colours))
+                (bg (romacs-color-hex (face-background 'default nil t))))
+      (romacs-mail--set-spec 'romacs-mail-match (list :background fill :foreground text :weight 'bold)
+                             '(:inherit isearch))
+      (romacs-mail--set-spec 'romacs-mail-hit-mark (list :foreground (and fill bg (romacs-color-legible fill bg 3.0)))
+                             '(:inherit isearch)))
+    ;; A subject is the line's text: the theme's, but never as grey as the
+    ;; dates and names beside it, as a dim theme's text can be.
+    (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
+          (bg (romacs-color-hex (face-background 'default nil t))))
+      (romacs-mail--set-spec 'romacs-mail-subject (list :foreground (and fg bg (romacs-color-legible fg bg 7.0)))
+                             '(:inherit default)))
     (romacs-mail--set-spec 'romacs-mail-selected-away
                            (list :background (romacs-mail--half-selection) :extend t)
                            '(:inherit romacs-list-row))))
