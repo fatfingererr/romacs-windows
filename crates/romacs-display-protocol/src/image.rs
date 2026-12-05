@@ -406,8 +406,8 @@ pub struct ImageColorContext {
     background_policy: ImageBackgroundPolicy,
 }
 
-/// Editor images use GNU's face-colored wrapper; chrome icons preserve alpha
-/// so the toolbar and hover/pressed backgrounds remain visible behind them.
+/// Editor images use GNU's face-colored wrapper; transparent images (the busy
+/// logo) preserve alpha so whatever is behind them stays visible.
 #[derive(
     Clone,
     Copy,
@@ -482,8 +482,8 @@ impl ImageColorContext {
 
 impl Default for ImageColorContext {
     /// Preserve the renderer's historical visible fallback for callers that
-    /// have no Emacs face, such as raw pixels. Redisplay and toolbar image
-    /// requests carry their resolved face colors explicitly.
+    /// have no Emacs face, such as raw pixels. Redisplay image requests carry
+    /// their resolved face colors explicitly.
     fn default() -> Self {
         Self::from_pixels(0x00ff_ffff, 0x0000_0000)
     }

@@ -35,21 +35,6 @@ impl WgpuRenderer {
         self.caches.image.memory_usage()
     }
 
-    /// Realize chrome using its owning window's scale, not the last drawn window.
-    pub fn load_toolbar_icon(&mut self, key: &romacs_display_protocol::ToolBarIconKey) -> ImageId {
-        match key.source() {
-            romacs_display_protocol::ToolBarImageSource::File { path } => {
-                self.caches.image.load_file(
-                    path,
-                    key.size_spec(),
-                    ImageRotation::None,
-                    key.colors(),
-                    key.realization().device_scale(),
-                )
-            }
-        }
-    }
-
     /// Load image from data with pre-allocated ID (for threaded mode)
     #[allow(clippy::too_many_arguments)]
     pub fn load_image_data_with_id(

@@ -1,6 +1,6 @@
 use crate::geometry::{
-    DeviceScale, FrameSpace, GeometryError, GeometryPoint, GeometryRect, GeometrySize,
-    GeometryUnit, LayoutRect, LogicalPixels, ParentFrameSpace, RootSurfaceSpace, SpaceTranslation,
+    DeviceScale, GeometryError, GeometryPoint, GeometryRect, GeometrySize,
+    GeometryUnit, LogicalPixels, ParentFrameSpace, RootSurfaceSpace, SpaceTranslation,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -21,16 +21,6 @@ fn device_scale_rejects_invalid_values() {
     assert!(DeviceScale::new(0.0).is_err());
     assert!(DeviceScale::new(f32::NAN).is_err());
     assert!(DeviceScale::new(f32::INFINITY).is_err());
-}
-
-#[test]
-fn generic_layout_rect_keeps_its_zero_default() {
-    let rect = LayoutRect::<FrameSpace>::default();
-
-    assert_eq!(rect.x().to_px(), 0.0);
-    assert_eq!(rect.y().to_px(), 0.0);
-    assert_eq!(rect.width().to_px(), 0.0);
-    assert_eq!(rect.height().to_px(), 0.0);
 }
 
 #[test]

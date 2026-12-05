@@ -14,14 +14,12 @@ use romacs_display_protocol::{
     ImageLoadAttempt, ImageLoadToken, ImageMaskPolicy,
     ImageRasterExtent, ImageRealization, ImageRotation, ImageSequenceId, ImageSizeSpec, ResolvedImageGeometry, RetainedImageSet,
 };
-use romacs_display_protocol::pane_picture::ImageIdSpace;
 #[cfg(test)]
 use romacs_display_protocol::{ImageNativeExtent, ImageSequenceRetirement};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
@@ -270,6 +268,7 @@ struct ImageLoadLifecycle {
 }
 
 impl ImageLoadLifecycle {
+    #[cfg(test)]
     fn generated_token(&mut self, image: ImageId) -> ImageLoadToken {
         self.next_attempt = self
             .next_attempt
@@ -369,9 +368,6 @@ impl ImageResidencyLifecycle {
 pub struct ImageCache {
     /// Budget accounting events since the last drain (texture create/free).
     accounting: Vec<crate::media_budget::MediaAccounting>,
-    /// How many image ids the renderer has allocated for itself (its
-    /// toolbar), in `ImageIdSpace::Renderer`.
-    next_id: AtomicU32,
     /// Cached textures: id -> CachedImage
     textures: HashMap<ImageId, CachedImage>,
     /// Image states: id -> state
@@ -443,7 +439,6 @@ struct DecodeRequest {
 /// decode path for every job, not only the failing ones.
 fn failure_source_of(source: &ImageSource) -> DecodeFailureSource {
     match source {
-        ImageSource::File { path, .. } => DecodeFailureSource::File { path: path.clone() },
         ImageSource::Data { data, .. } => DecodeFailureSource::Bytes { data: data.clone() },
         ImageSource::RawArgb32 { .. } => DecodeFailureSource::Raw,
         #[cfg(test)]
@@ -453,10 +448,6 @@ fn failure_source_of(source: &ImageSource) -> DecodeFailureSource {
 
 /// Image source
 enum ImageSource {
-    File {
-        path: String,
-        sequence: ImageSequenceId,
-    },
     Data {
         data: EncodedBytes,
         resources: crate::svg::SvgResourceContext,
@@ -586,7 +577,6 @@ impl ImageCache {
         }
 
         Self {
-            next_id: AtomicU32::new(0),
             textures: HashMap::new(),
             states: HashMap::new(),
             loads: ImageLoadLifecycle::default(),
@@ -626,16 +616,6 @@ impl ImageCache {
         }
         self.pending_dimensions.remove(&image);
         self.loads.begin(load)
-    }
-
-    fn allocate_image_id(&self) -> ImageId {
-        self.next_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                current.checked_add(1)
-            })
-            .ok()
-            .and_then(|index| ImageIdSpace::Renderer.id(index))
-            .expect("image identity space exhausted")
     }
 
     /// Background decoder thread (pooled version)
@@ -698,19 +678,6 @@ impl ImageCache {
                     let result = catch_unwind(AssertUnwindSafe(|| match source {
                         #[cfg(test)]
                         ImageSource::Panic => panic!("injected decoder panic"),
-                        ImageSource::File { path, sequence } => Decode::decode_file(
-                            &path,
-                            size,
-                            rotation,
-                            colors,
-                            realization,
-                            mask,
-                            animation,
-                            frame,
-                            &sequence_cache,
-                            sequence,
-                            sink,
-                        ),
                         ImageSource::Data {
                             data,
                             resources,
@@ -899,18 +866,6 @@ impl ImageCache {
         &self.sampler
     }
 
-    fn query_file_intrinsic_extent(path: &str) -> Option<ImageIntrinsicExtent> {
-        if let Some(extent) = crate::image_probe::probe_intrinsic_extent(
-            crate::image_probe::ImageProbeSource::File(path),
-        ) {
-            return Some(extent);
-        }
-
-        // Fallback: try SVG.
-        let data = std::fs::read(path).ok()?;
-        crate::svg::query_intrinsic_extent(&data)
-    }
-
     #[cfg(test)]
     /// Query image data dimensions.
     ///
@@ -930,35 +885,6 @@ impl ImageCache {
     fn unscaled_dimensions(intrinsic: ImageIntrinsicExtent) -> ImageNativeExtent {
         let (width, height) = intrinsic.dimensions();
         ImageNativeExtent::new(width.ceil() as u32, height.ceil() as u32)
-    }
-
-    /// Load image from file (async)
-    /// Returns image ID immediately, texture loads in background
-    pub fn load_file(
-        &mut self,
-        path: &str,
-        size: ImageSizeSpec,
-        rotation: ImageRotation,
-        colors: ImageColorContext,
-        raster_scale: f32,
-    ) -> ImageId {
-        let image = self.allocate_image_id();
-        let load = self.loads.generated_token(image);
-        self.load_file_with_id(
-            load,
-            path,
-            size,
-            rotation,
-            ImageRealization::with_device_scale(1.0, raster_scale),
-            colors,
-            ImageMaskPolicy::default(),
-            ImageAnimationPolicy::disabled(),
-            ImageFrameIndex::default(),
-            ImageSequenceId::new(u64::from(image.get()))
-                .expect("allocated image identity is non-zero"),
-            ImageLoadIdentity::unspecified(),
-        );
-        image
     }
 
     /// Load image from data with a pre-allocated ID (for threaded mode)
@@ -999,52 +925,6 @@ impl ImageCache {
             source: ImageSource::Data {
                 data,
                 resources,
-                sequence,
-            },
-            size,
-            rotation,
-            realization,
-            colors,
-            mask,
-            animation,
-            frame,
-            identity,
-        });
-    }
-
-    /// Load image from file with a pre-allocated ID (for threaded mode)
-    /// This allows the calling code to allocate the ID before sending a command.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_file_with_id(
-        &mut self,
-        load: ImageLoadToken,
-        path: &str,
-        size: ImageSizeSpec,
-        rotation: ImageRotation,
-        realization: ImageRealization,
-        colors: ImageColorContext,
-        mask: ImageMaskPolicy,
-        animation: ImageAnimationPolicy,
-        frame: ImageFrameIndex,
-        sequence: ImageSequenceId,
-        identity: ImageLoadIdentity,
-    ) {
-        let load = self.begin_load(load);
-        let image = load.image();
-        // Query dimensions for the pending-image placeholder.
-        if let Some(dims) = Self::query_file_intrinsic_extent(path) {
-            self.pending_dimensions.insert(
-                image,
-                realization.resolve_geometry(size, dims, rotation).layout(),
-            );
-        }
-
-        // Queue for async decode
-        self.states.insert(image, ImageState::Pending);
-        let _ = self.decode_tx.send(DecodeRequest {
-            load,
-            source: ImageSource::File {
-                path: path.to_string(),
                 sequence,
             },
             size,

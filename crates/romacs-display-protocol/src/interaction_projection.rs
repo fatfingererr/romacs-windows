@@ -7,7 +7,7 @@
 //! an [`InteractionProjection`]. There is no constructor that takes two `f32`s,
 //! so a hit test always names the presentation its point belongs to.
 
-use crate::frame_chrome::PresentationId;
+use crate::PresentationId;
 use crate::geometry::{FrameSpace, GeometryPoint, LogicalPixels, RootSurfaceSpace};
 
 /// The coordinate space of one presentation's frame.

@@ -123,26 +123,16 @@ impl RenderApp {
         let Some(event) = publish_image_cache_event(&self.image_metadata, event) else {
             return;
         };
-        if self
-            .toolbar
-            .textures()
-            .values()
-            .any(|image| *image == event.image())
-        {
-            self.frame_windows.mark_top_level_dirty();
-        }
         match event {
             crate::thread_comm::ImageStateEvent::Evicted(image) => self.comms.tell(crate::thread_comm::Fact::ImageEvicted(image.get())),
             event => self.comms.send_input(crate::thread_comm::InputEvent::ImageStateChanged { event }),
         }
     }
 
-    /// Publish the complete set of image identities which can still be drawn.
-    /// Accepted presentations and renderer-owned toolbar chrome participate in
-    /// the same lifetime fence.
+    /// Publish the complete set of image identities which can still be drawn:
+    /// those of the accepted presentations.
     pub(super) fn synchronize_image_residency(&mut self) {
-        let mut retained = self.frame_windows.retained_images();
-        retained.extend(self.toolbar.textures().values().copied());
+        let retained = self.frame_windows.retained_images();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.synchronize_retained_images(retained);
         }

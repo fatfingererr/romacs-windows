@@ -902,7 +902,7 @@ pub struct RoundedFill {
 pub struct FrameGlyphBuffer {
     pub scroll_input_policy: crate::ScrollInputPolicy,
     /// Evaluator interaction snapshot paired with these exact pixels.
-    pub presentation_id: crate::frame_chrome::PresentationId,
+    pub presentation_id: crate::PresentationId,
     /// Canonical frame ancestry/placement for this presentation.
     pub frame_placement: crate::presented_frame::PresentedFramePlacement,
     /// Frame dimensions
@@ -945,9 +945,6 @@ pub struct FrameGlyphBuffer {
     /// All glyphs to render this frame, shared by its copies until one
     /// edits them (`Glyphs`).
     pub glyphs: Glyphs,
-
-    /// Authoritative frame-level chrome bands and interaction geometry.
-    pub frame_chrome: crate::frame_chrome::FrameChrome,
 
     /// Presentation-qualified semantic regions and exact text positions.
     presented_hit_index: crate::presented_pointer::PresentedHitIndex,
@@ -1076,7 +1073,6 @@ impl FrameGlyphBuffer {
             font_pixel_size,
             background,
             background_alpha,
-            frame_chrome,
             panes,
             status_bar,
             rounded_fills,
@@ -1129,7 +1125,6 @@ impl FrameGlyphBuffer {
             && font_pixel_size.to_bits() == other.font_pixel_size.to_bits()
             && *background == other.background
             && background_alpha.to_bits() == other.background_alpha.to_bits()
-            && *frame_chrome == other.frame_chrome
             && *panes == other.panes
             && *status_bar == other.status_bar
             && *rounded_fills == other.rounded_fills
@@ -1152,7 +1147,6 @@ impl FrameGlyphBuffer {
             font_pixel_size: self.font_pixel_size,
             background: self.background,
             background_alpha: self.background_alpha,
-            frame_chrome: self.frame_chrome.clone(),
             panes: self.panes.clone(),
             status_bar: self.status_bar,
             rounded_fills: self.rounded_fills.clone(),
@@ -1338,7 +1332,7 @@ impl FrameGlyphBuffer {
     fn unreserved() -> Self {
         Self {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
-            presentation_id: crate::frame_chrome::PresentationId::default(),
+            presentation_id: crate::PresentationId::default(),
             frame_placement: crate::presented_frame::PresentedFramePlacement::default(),
             width: 0.0,
             height: 0.0,
@@ -1357,7 +1351,6 @@ impl FrameGlyphBuffer {
             layer: crate::layer::Layer::default(),
             layout_identity: 0,
             glyphs: Glyphs::default(),
-            frame_chrome: crate::frame_chrome::FrameChrome::default(),
             presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
@@ -1400,7 +1393,6 @@ impl FrameGlyphBuffer {
     /// Called at the start of each frame by the matrix walker.
     pub(crate) fn clear_all(&mut self) {
         self.glyphs.clear();
-        self.frame_chrome = crate::frame_chrome::FrameChrome::default();
         self.presented_hit_index =
             crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
         self.window_infos.clear();

@@ -151,20 +151,6 @@ impl RenderApp {
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     ) -> Option<ActivePresentationTransition> {
-        use romacs_display_protocol::frame_chrome::FrameChromeKind;
-        if frame.frame_chrome.band(FrameChromeKind::MenuBar).is_none() {
-            render.chrome.interaction.clear_menu_bar();
-        }
-        if frame.frame_chrome.band(FrameChromeKind::ToolBar).is_none() {
-            render.chrome.interaction.clear_toolbar();
-        }
-        if frame
-            .frame_chrome
-            .band(FrameChromeKind::CompactBar)
-            .is_none()
-        {
-            render.chrome.interaction.clear_compact_bar();
-        }
         let presentation = render.set_current_frame(Some(frame));
         Self::sync_render_cursor(render);
         render.mark_dirty();

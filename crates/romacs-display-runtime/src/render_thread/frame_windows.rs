@@ -19,7 +19,7 @@ use super::cursor::{CursorState, CursorTarget};
 pub(crate) use super::frame_compositor::{FrameCompositor, RetainedStatic};
 use super::{PixelPolicy, geometry_hints::apply_window_geometry_hints};
 use super::state::{
-    FpsCounter, GuiChromeInteractionState, ImeCursorArea, WindowChrome,
+    FpsCounter, ImeCursorArea, WindowChrome,
 };
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
@@ -248,8 +248,6 @@ pub(crate) struct GuiFrameRenderState {
     /// The one resolved relationship between the live root surface and the
     /// immutable root presentation. Updated only at surface/presentation edges.
     present_state: GuiFramePresentState,
-    /// GUI chrome (menu bar, tool bar, compact bar) for this frame window.
-    pub chrome: ChromeState,
     /// Transient renderer-owned overlays (popup, tooltip, bell, fps, typing, idle).
     pub overlays: OverlayState,
     /// Intermediate composition target while a full-frame post shader is
@@ -286,12 +284,6 @@ enum GuiFramePresentState {
         surface: romacs_display_protocol::DrawableSurface,
         mapping: Option<PresentMapping>,
     },
-}
-
-/// GUI chrome state for a frame window.
-#[derive(Default)]
-pub(crate) struct ChromeState {
-    pub interaction: GuiChromeInteractionState,
 }
 
 /// Transient overlay state for a frame window.
@@ -338,23 +330,6 @@ impl InputMethodState {
     pub(super) fn has_preedit(&self) -> bool {
         self.preedit.is_some()
     }
-}
-
-impl ChromeState {
-    /// Apply a mouse press on a chrome hit during a popup interaction.
-    /// Dismisses popup-related state and records the interaction.
-    pub(crate) fn press_with_popup(&mut self, press: &ChromePress) {
-        self.interaction.menu_bar_active = None;
-        self.interaction.compact_bar_menu_active = None;
-        let ChromePress::ToolBar(idx) = press;
-        self.interaction.toolbar_pressed = Some(*idx);
-    }
-}
-
-/// Result of a chrome interaction press.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ChromePress {
-    ToolBar(u32),
 }
 
 /// Per-window state for a top-level GUI frame.
@@ -448,7 +423,6 @@ impl GuiFrameRenderState {
             reported_presentation: 0,
             compositor: FrameCompositor::new(glyph_atlas),
             present_state: GuiFramePresentState::Suspended,
-            chrome: ChromeState::default(),
             overlays: OverlayState {
                 visual_bell_start: None,
                 fps: FpsCounter {
@@ -761,13 +735,6 @@ impl GuiFrameRenderState {
         self.compositor.dirty = dirty;
     }
 
-    pub(super) fn clear_all_chrome_pressed(&mut self) {
-        self.chrome.interaction.compact_bar_tool_pressed = None;
-        self.chrome.interaction.toolbar_pressed = None;
-        self.chrome.interaction.toolbar_press_captured = false;
-        self.mark_dirty();
-    }
-
     pub(super) fn set_emacs_frame_id(&mut self, frame_id: u64) {
         self.emacs_frame_id = frame_id;
     }
@@ -782,15 +749,7 @@ impl GuiFrameRenderState {
     }
 
     pub(super) fn cancel_pointer_interaction(&mut self) {
-        let previous_chrome = self.chrome.interaction;
         self.pointer_inside = false;
-        self.chrome.interaction.clear_menu_bar();
-        self.chrome.interaction.clear_toolbar();
-        self.chrome.interaction.toolbar_press_captured = false;
-        self.chrome.interaction.clear_compact_bar();
-        if self.chrome.interaction != previous_chrome {
-            self.mark_dirty();
-        }
     }
 
     pub(super) fn set_current_frame(
