@@ -757,6 +757,32 @@ come from the backend as the prompt shows, hold it."
           (should (string-match-p "the trunk changed; reopen the view" (vc-ops-tests--do t #'vc-review-change-land))))
         (should-not (equal (vc-ops-tests--head root) (vc-ops-tests--head tree)))))))
 
+(ert-deftest vc-ops-land-names-the-trunk-by-its-branch-and-carries-its-id ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
+      (let* ((view (vc-ops-tests--open-row (vc-ops-tests--reviewing root) (list 'worktree tree)))
+             (head (vc-ops-tests--head tree))
+             (old (vc-ops-tests--head root)))
+        ;; A tag named as the trunk, elsewhere: the branch is what lands.
+        (vc-ops-tests--git root "tag" "main" head)
+        (cl-flet ((land-at (old)
+                    (let ((got 'waiting))
+                      (vc-git--ops-land-at root head "main" old (lambda (error) (setq got error)))
+                      (let ((deadline (+ (float-time) 20)))
+                        (while (and (eq got 'waiting) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+                      got)))
+          ;; Found at another commit than the one checked: refused, checked out or not.
+          (should (string-match-p "main moved since" (land-at (vc-ops-tests--head root "HEAD^{tree}"))))
+          (vc-ops-tests--git root "checkout" "-q" "--detach")
+          (should (land-at (vc-ops-tests--head root "HEAD^{tree}")))
+          (should (equal (vc-ops-tests--head root "refs/heads/main") old))
+          (vc-ops-tests--git root "checkout" "-q" "main"))
+        (with-current-buffer view
+          (should-not (vc-ops-tests--do t #'vc-review-change-land)))
+        (should (equal (vc-ops-tests--head root "refs/heads/main") head))))))
+
 (ert-deftest vc-ops-review-goes-on-to-the-next-work ()
   (vc-ops-tests--with-repo
     (let ((one (expand-file-name "one" scratch))

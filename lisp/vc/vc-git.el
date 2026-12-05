@@ -4037,45 +4037,61 @@ CALLBACK gets nil or git's output: conflicts too.  Return a stopper."
                                 (list revision))
                    callback))
 
-(defun vc-git-ops-land (root revision trunk callback)
-  "Start moving TRUNK, a local branch, up to REVISION, a commit's id, in
-ROOT's repository, only when that is a fast-forward: where a worktree
-has TRUNK out, as a merge there; else the branch itself, only from the
-commit it was found at.  CALLBACK gets nil or why not.  Return a stopper."
-  (let ((stop nil))
+(defun vc-git--ops-land-why-not (trunk old fork base)
+  "Why TRUNK, found at OLD, cannot move up to a commit leaving it at
+FORK, the work's view having compared from BASE; nil when it can."
+  (cond ((and base (not (equal fork base))) "the trunk changed; reopen the view")
+        ((not (equal fork old)) (format "%s has commits the work lacks: not a fast-forward" trunk))))
+
+(cl-defun vc-git-ops-land (root revision trunk callback &key base)
+  "Start moving TRUNK, a local branch named by its full ref, up to
+REVISION, a commit's id, in ROOT's repository, only when that is a
+fast-forward from the commit TRUNK is found at, and with BASE, only
+while REVISION leaves TRUNK at BASE (`vc-git--ops-land-why-not'); then
+from that commit only (`vc-git--ops-land-at').  CALLBACK gets nil or
+why not.  Return a stopper."
+  (let* ((stop nil)
+         (check (lambda (old)
+                  (setq stop (vc-git--async
+                              root (list "merge-base" old revision)
+                              (vc-git--ops-then
+                               callback
+                               (lambda (out)
+                                 (if-let* ((why (vc-git--ops-land-why-not trunk old (string-trim (vc-git--ops-text out)) base)))
+                                     (funcall callback why)
+                                   (setq stop (vc-git--ops-land-at root revision trunk old callback))))))))))
+    (setq stop (vc-git-change-resolve
+                root (list (concat "refs/heads/" trunk))
+                (vc-git--ops-then
+                 callback
+                 (lambda (ids)
+                   (cond ((not revision) (funcall callback "No commit to land"))
+                         ((not (car ids)) (funcall callback (format "No branch %s" trunk)))
+                         (t (funcall check (car ids))))))))
+    (lambda () (funcall stop))))
+
+(defun vc-git--ops-land-at (root revision trunk old callback)
+  "Move TRUNK, found at OLD, to REVISION in ROOT's repository: where a
+worktree has it out, as a fast-forward merge there once TRUNK is seen
+still at OLD; else its ref, from OLD only.  CALLBACK gets nil or why
+not.  Return a stopper."
+  (let ((stop nil) (ref (concat "refs/heads/" trunk)))
     (setq stop (vc-git-ops-worktrees
                 root (vc-git--ops-then
                       callback
                       (lambda (worktrees)
-                        (let ((there (seq-find (lambda (w) (equal (plist-get w :branch) trunk)) worktrees)))
-                          (setq stop (cond ((not revision) (funcall callback "No commit to land") #'ignore)
-                                           (there (vc-git--ops-run (plist-get there :path)
-                                                                   (list "merge" "--ff-only" revision) callback))
-                                           (t (vc-git--ops-land-ref root revision trunk callback)))))))))
-    (lambda () (funcall stop))))
-
-(defun vc-git--ops-land-ref (root revision trunk callback)
-  "Move TRUNK, checked out nowhere, to REVISION in ROOT when that is a
-fast-forward, and only from the commit it is found at; CALLBACK gets nil
-or why not.  Return a stopper."
-  (let* ((stop nil) (ref (concat "refs/heads/" trunk))
-         (update (lambda (old)
-                   (setq stop (vc-git--ops-run root (list "update-ref" "-m" (concat "land " revision) ref revision old)
-                                               callback)))))
-    (setq stop (vc-git-change-resolve
-                root (list ref)
-                (vc-git--ops-then
-                 callback
-                 (lambda (ids)
-                   (if-let* ((old (car ids)))
-                       (setq stop (vc-git--async
-                                   root (list "merge-base" "--is-ancestor" old revision)
-                                   (vc-git--ops-then
-                                    (lambda (_error)
-                                      (funcall callback (format "%s has commits the work lacks: not a fast-forward"
-                                                                trunk)))
-                                    (lambda (_out) (funcall update old)))))
-                     (funcall callback (format "No branch %s" trunk)))))))
+                        (if-let* ((there (seq-find (lambda (w) (equal (plist-get w :branch) trunk)) worktrees)))
+                            (setq stop (vc-git-change-resolve
+                                        root (list ref)
+                                        (vc-git--ops-then
+                                         callback
+                                         (lambda (ids)
+                                           (if (equal (car ids) old)
+                                               (setq stop (vc-git--ops-run (plist-get there :path)
+                                                                           (list "merge" "--ff-only" revision) callback))
+                                             (funcall callback (format "%s moved since; try again" trunk)))))))
+                          (setq stop (vc-git--ops-run root (list "update-ref" "-m" (concat "land " revision) ref revision old)
+                                                      callback)))))))
     (lambda () (funcall stop))))
 
 (cl-defun vc-git-ops-rebase (root onto callback &key autosquash)

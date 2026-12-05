@@ -783,7 +783,8 @@ are not reviewed; else the empty string."
 (defun vc-review--land (row &optional counts base)
   "Move the trunk up to ROW's commit after asking, the question saying
 how many of COUNTS, (REVIEWED . TOTAL) files, are not reviewed.  With
-BASE, refused unless ROW's commit still leaves the trunk at BASE."
+BASE, the backend refuses unless ROW's commit still leaves the trunk at
+BASE."
   (let* ((target (plist-get row :target))
          (trunk (or vc-review--trunk (user-error "The trunk is not known yet")))
          (ahead (or (plist-get row :ahead) 0))
@@ -794,15 +795,9 @@ BASE, refused unless ROW's commit still leaves the trunk at BASE."
           ((zerop ahead) (user-error "%s has no commit %s lacks" target trunk)))
     (vc-ops-run root (format "Landing %s" target) (format "landed %s into %s" target trunk)
                 (lambda (finish)
-                  (let ((ask (lambda ()
-                               (vc-ops-ask finish (format "Land %d commits of %s into %s%s? " ahead target trunk
-                                                          (vc-review--unreviewed-note counts))
-                                           (lambda () (vc-ops-step finish root 'ops-land head trunk finish))))))
-                    (if (not base) (funcall ask)
-                      (vc-ops-step finish root 'change-merge-base trunk head
-                                   (vc-ops-then finish (lambda (id)
-                                                         (if (equal id base) (funcall ask)
-                                                           (funcall finish "the trunk changed; reopen the view")))))))))))
+                  (vc-ops-ask finish (format "Land %d commits of %s into %s%s? " ahead target trunk
+                                             (vc-review--unreviewed-note counts))
+                              (lambda () (vc-ops-step finish root 'ops-land head trunk finish :base base)))))))
 
 (defun vc-review-drop ()
   "Drop the row's work, after one question listing what goes: its
