@@ -119,12 +119,15 @@ The value should lie between 0 and romacs-complete-count/2."
   "Where the minibuffer's panel shows, vertically.
 `top': near the frame's top.  `center': centred on the frame.
 `bottom': near its bottom, above the mode line of the window the
-minibuffer was entered from.  The panel is the same in each: centred
+minibuffer was entered from.  `window': over the header line (else the
+top line) of that window, as wide as it, so a reader that filters the
+window's rows covers none of them while it offers no candidates; bind
+it around such a read.  The panel is otherwise the same in each: centred
 across the frame, `romacs-complete-center-width' of it wide, glass
 \(`romacs-layer-glass'), its input on top and its candidates below.
 Its input stays where the tallest panel would start, so it grows
 downward as candidates come and go."
-  :type '(choice (const top) (const center) (const bottom)))
+  :type '(choice (const top) (const center) (const bottom) (const window)))
 
 (defcustom romacs-complete-center-width 0.42
   "Width of the centred panel, as a fraction of the frame's width."
@@ -1143,6 +1146,23 @@ above, but at least one."
                     (* 2 (or (frame-parameter frame 'child-frame-border-width) 0)))))
       (max 1 (min romacs-complete-count (/ room ch))))))
 
+(defun romacs-complete--window-placement (frame rows)
+  "FRAME's (LEFT TOP WIDTH HEIGHT) for `window' with ROWS candidate rows:
+its input over the header line of the window the minibuffer was entered
+from (else that window's top line), its bottom on that line's, as wide
+as the window; the candidates below it.  Nil without that window."
+  (let ((window (minibuffer-selected-window)) (root (frame-parent frame)))
+    (when (and window (eq (window-frame window) root))
+      (pcase-let* ((border (or (frame-parameter frame 'child-frame-border-width) 0))
+                   (`(,left ,top . ,_) (window-edges window nil nil t))
+                   (line (max (window-header-line-height window) (frame-char-height root)))
+                   (mini (window-pixel-height (minibuffer-window root))))
+        (list left
+              ;; At the frame's top, its top border goes above the frame's edge.
+              (- (+ top (window-tab-line-height window) line) mini (* 2 border))
+              (max (frame-char-width root) (- (window-pixel-width window) (* 2 border)))
+              (+ (* rows (frame-char-height root)) mini))))))
+
 (defun romacs-complete--placement (frame rows)
   "Where FRAME goes with ROWS candidate rows below the minibuffer
 window: (LEFT TOP WIDTH HEIGHT) in pixels, the outer position in the
@@ -1181,9 +1201,15 @@ when the setting changed."
 
 (defun romacs-complete--place (frame rows)
   "Move and size FRAME for ROWS candidate rows (`romacs-complete--placement')."
-  (pcase-let ((`(,left ,top ,width ,height) (romacs-complete--placement frame rows)))
+  (pcase-let ((`(,left ,top ,width ,height)
+               (or (and (eq romacs-complete-position 'window) (romacs-complete--window-placement frame rows))
+                   (romacs-complete--placement frame rows))))
     (unless (equal (frame-position frame) (cons left top))
-      (set-frame-position frame left top))
+      (if (< top 0)
+          ;; Above the parent's top edge: a bare negative top counts from
+          ;; its bottom.
+          (modify-frame-parameters frame `((left . ,left) (top . (+ ,top))))
+        (set-frame-position frame left top)))
     (unless (and (= (frame-text-width frame) width) (= (frame-text-height frame) height))
       (set-frame-size frame width height t))))
 
