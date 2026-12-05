@@ -30190,6 +30190,19 @@ merges, rebases, picks, resets, tags, stashes and remotes." t)
 (register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
 
 
+;;; Generated autoloads from vc/vc-rebase.el
+
+(autoload 'vc-rebase-interactive "vc-rebase"
+"Plan a rewrite of HEAD's commits after BASE in a buffer of its own:
+reorder, reword, edit, squash, fix up or drop each, then rewrite.  With
+TARGET, the newer end of a marked range, refused unless it is HEAD.
+Interactively, the marked range in a log, else the commit at point, else
+one read.
+
+(fn BASE &optional TARGET)" t)
+(register-definition-prefixes "vc-rebase" '("vc-rebase-"))
+
+
 ;;; Generated autoloads from vc/vc-review.el
 
 (autoload 'vc-review "vc-review"

@@ -3886,11 +3886,12 @@ and nil, or nil and an error."
                    (format "git ended: %s %s" (process-status process) (process-exit-status process))
                  text)))))
 
-(defun vc-git--ops-run (root args callback)
+(defun vc-git--ops-run (root args callback &optional environment)
   "Run git ARGS in ROOT, its input closed; return a stopper.
-CALLBACK gets nil, or git's output, both streams, when it fails."
+CALLBACK gets nil, or git's output, both streams, when it fails.
+ENVIRONMENT, variables as `process-environment' has them, comes first."
   (let* ((default-directory (file-name-as-directory root))
-         (process-environment (append vc-git--ops-environment process-environment))
+         (process-environment (append environment vc-git--ops-environment process-environment))
          (out (generate-new-buffer " *vc-git-ops*" t))
          (process (make-process
                    :name "vc-git-ops" :buffer out :noquery t :connection-type 'pipe :coding 'utf-8-unix
@@ -4255,6 +4256,108 @@ or the one its commondir file names.  Read from files, no process."
   "The file ROOT's repository keeps its change views' reviewed marks in:
 romacs/reviewed under the git directory its worktrees share."
   (expand-file-name "romacs/reviewed" (vc-git--common-dir root)))
+
+(defun vc-git-rebase-parse-commits (text)
+  "TEXT, `git log -z' of each commit's id NUL message, as (:id :subject
+:message) plists in its order."
+  (let ((fields (split-string text "\0")) (commits nil))
+    (while (cdr fields)
+      (let ((message (string-trim-right (cadr fields))))
+        (push (list :id (car fields) :subject (car (split-string message "\n")) :message message) commits))
+      (setq fields (cddr fields)))
+    (nreverse commits)))
+
+(defun vc-git--rebase-list (root base head callback)
+  "List the commits after BASE up to HEAD in ROOT for CALLBACK, as
+`vc-git-rebase-commits' gives them; return a stopper."
+  (vc-git--async root (list "log" "-z" "--reverse" "--no-merges" "--topo-order" "--format=%H%x00%B"
+                            (concat base ".." head) "--")
+                 (vc-git--ops-then
+                  (lambda (error) (funcall callback nil error))
+                  (lambda (out)
+                    (funcall callback (list :head head :commits (vc-git-rebase-parse-commits
+                                                                 (with-current-buffer out (buffer-string))))
+                             nil)))))
+
+(cl-defun vc-git-rebase-commits (root base callback &key target)
+  "Start listing the commits after BASE up to ROOT's HEAD, oldest first,
+merges left out, as an interactive rebase rewrites them; refused unless
+BASE is in HEAD's history, and with TARGET, unless it is HEAD.  CALLBACK
+gets (:head ID :commits COMMITS) and nil, COMMITS as
+`vc-git-rebase-parse-commits' reads them, or nil and an error.  Return a
+stopper."
+  (let* ((stop nil)
+         (fail (lambda (error) (funcall callback nil error))))
+    (setq stop (vc-git-change-resolve
+                root (list "HEAD" (concat (or target "HEAD") "^{commit}"))
+                (vc-git--ops-then
+                 fail
+                 (lambda (ids)
+                   (pcase-let ((`(,head ,end) ids))
+                     (cond ((not head) (funcall fail "No commit yet"))
+                           ((not (equal head end))
+                            (funcall fail (format "%s is not HEAD: only HEAD's commits are rewritten here" target)))
+                           (t (setq stop (vc-git--async
+                                          root (list "merge-base" "--is-ancestor" base head)
+                                          (lambda (_out error)
+                                            (if error (funcall fail (format "%s is not in HEAD's history" base))
+                                              (setq stop (vc-git--rebase-list root base head callback)))))))))))))
+    (lambda () (funcall stop))))
+
+(defun vc-git-rebase-todo-text (todo files)
+  "TODO, an interactive rebase's plan, as the text git reads: each item
+\(pick ID), (edit ID), (fixup ID), (drop ID), or (message TEXT), the
+commit before it given TEXT as its message, read from the next of FILES
+by a commit the plan runs."
+  (mapconcat (lambda (item)
+               (pcase item
+                 (`(message ,_)
+                  (format "exec %s commit --amend --only --allow-empty --quiet --file=%s\n"
+                          (shell-quote-argument vc-git-program) (shell-quote-argument (pop files))))
+                 (`(,action ,id) (format "%s %s\n" action id))))
+             todo ""))
+
+(defun vc-git--rebase-files (root todo)
+  "Write TODO's messages, and its text, to files under ROOT's own git
+directory, the last ones gone first; return the plan's file."
+  (let ((dir (file-name-as-directory (expand-file-name "romacs/rebase" (vc-git--status-git-dir root))))
+        (coding-system-for-write 'utf-8-unix)
+        (files nil))
+    (when (file-directory-p dir)
+      (dolist (file (directory-files dir t "\\`[^.]")) (delete-file file)))
+    (make-directory dir t)
+    (cl-loop for item in todo for n from 0
+             when (eq (car item) 'message)
+             do (let ((file (expand-file-name (format "message-%d" n) dir)))
+                  (write-region (cadr item) nil file nil 'silent)
+                  (push file files)))
+    (let ((plan (expand-file-name "todo" dir)))
+      (write-region (vc-git-rebase-todo-text todo (nreverse files)) nil plan nil 'silent)
+      plan)))
+
+(defun vc-git-ops-rebase-interactive (root base head todo callback)
+  "Start rewriting the commits after BASE up to HEAD in ROOT as TODO plans
+them (`vc-git-rebase-todo-text'), refused unless HEAD is still HEAD and
+nothing is in progress there.  The plan is copied over git's own, never
+edited; each new message is the one TODO holds.  CALLBACK gets nil, git
+stopped at an edit too, or git's output: conflicts too.  Return a stopper."
+  (let ((stop nil))
+    (setq stop (vc-git-change-resolve
+                root '("HEAD")
+                (vc-git--ops-then
+                 callback
+                 (lambda (ids)
+                   (cond ((not (equal (car ids) head))
+                          (funcall callback "HEAD moved since the plan was made; plan again"))
+                         ((vc-git-ops-operation root)
+                          (funcall callback (format "A %s is in progress here" (vc-git-ops-operation root))))
+                         (t (let ((plan (vc-git--rebase-files root todo)))
+                              (setq stop (vc-git--ops-run
+                                          root (list "-c" "rebase.missingCommitsCheck=error"
+                                                     "rebase" "--interactive" "--no-autosquash" "--no-update-refs" base)
+                                          callback
+                                          (list (concat "GIT_SEQUENCE_EDITOR=cp " (shell-quote-argument plan))))))))))))
+    (lambda () (funcall stop))))
 
 (provide 'vc-git)
 
