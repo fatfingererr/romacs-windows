@@ -70,6 +70,16 @@ impl TlsStream {
         self.socket_ref().set_write_timeout(timeout)
     }
 
+    /// A second handle on the underlying socket, to shut it down from
+    /// another thread.
+    ///
+    /// # Errors
+    ///
+    /// Propagates `try_clone` I/O errors.
+    pub fn try_clone_socket(&self) -> io::Result<TcpStream> {
+        self.socket_ref().try_clone()
+    }
+
     fn socket_ref(&self) -> &TcpStream {
         match self {
             Self::Plain(tcp) => tcp,

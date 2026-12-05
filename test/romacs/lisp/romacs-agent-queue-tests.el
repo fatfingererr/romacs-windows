@@ -621,7 +621,6 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; (a tool's delivery) is not kept.
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "b0b0b0b0-0000-4000-8000-000000000000")
            (mark (expand-file-name (format "%s.queued" id) (romacs-agent--marks-dir)))
            (session (romacs-agent-test-attach
@@ -664,7 +663,6 @@ error event raised on a session, newest first, and `sent' each line written."
   (require 'romacs-agent-tools)
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "b2b2b2b2-0000-4000-8000-000000000000")
            (parent (romacs-agent--make :id "b3b3b3b3-0000-4000-8000-000000000000" :harness 'claude
                                        :state 'idle :title "lead"))
@@ -688,7 +686,6 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; its turn, its failure said on the session, what is behind it written.
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "b1b1b1b1-0000-4000-8000-000000000000")
            (session (romacs-agent-test-attach
                      (romacs-agent--make :id id :harness 'claude :state 'running :title "kept")
@@ -719,7 +716,7 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; `romacs-agent-test-with-store' makes one.
   (let* ((store-root (file-name-as-directory (make-temp-file "romacs-store-" t)))
          (process-environment (cons (concat "XDG_STATE_HOME=" store-root) process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-events--made nil)
+         (romacs-agent-store--db nil)
          (romacs-agent-events--imported (make-hash-table :test #'equal)))
     (unwind-protect
      (let* ((id "c1c1c1c1-0000-4000-8000-000000000000")
@@ -729,7 +726,6 @@ error event raised on a session, newest first, and `sent' each line written."
            (told nil)
            (romacs-agent-moved-functions (list (lambda (_s from to _l &optional _k) (push (cons from to) told)))))
       (make-directory (file-name-directory (romacs-agent-store--file)) t)
-      (should (romacs-agent-store--open))
       (make-directory dir t)
       (write-region "" nil (expand-file-name "journal.jsonl" dir) nil 'silent)
       (cl-letf (((symbol-function 'run-at-time) #'ignore))
@@ -800,12 +796,13 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; Written to its harness, its id in the journal's input record, then
   ;; the editor ends before its kept row is let go: the session made
   ;; again sends it no second time, and its row goes.  Its records in
-  ;; their journal, or moved to SQLite.
-  (dolist (where '(journal store))
+  ;; their journal, or moved to SQLite, or an old chat's resumed: its
+  ;; input in the journal past SQLite's records.
+  (dolist (where '(journal store resumed))
     (romacs-agent-test-with-store
       (make-directory (file-name-directory (romacs-agent-store--file)) t)
-      (should (romacs-agent-store--open))
-      (let* ((id (if (eq where 'journal) "b1b1b1b1-0000-4000-8000-000000000000" "b2b2b2b2-0000-4000-8000-000000000000"))
+      (let* ((id (pcase where ('journal "b1b1b1b1-0000-4000-8000-000000000000") ('store "b2b2b2b2-0000-4000-8000-000000000000")
+                   (_ "b4b4b4b4-0000-4000-8000-000000000000")))
              (dir (expand-file-name id (romacs-agent--state-root)))
              (session (progn (make-directory dir t)
                              (romacs-agent-test-attach
@@ -822,15 +819,20 @@ error event raised on a session, newest first, and `sent' each line written."
                   ((symbol-function 'romacs-agent-store-queued-delete) #'ignore))
           (romacs-agent--dispatch session))
         (should (gethash "romacsQueued" journaled))
-        (write-region (concat (json-serialize (romacs-mcp--object "seq" 1 "t" 1.0 "in" journaled)) "\n")
+        (when (eq where 'resumed)
+          (write-region (concat (json-serialize (romacs-mcp--object "note" (romacs-mcp--object "type" "run") "seq" 1 "t" 1.0)) "\n")
+                        nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+          (remhash id romacs-agent-events--imported)
+          (should (romacs-agent-test-import session)))
+        (write-region (concat (json-serialize (romacs-mcp--object "seq" (if (eq where 'resumed) 2 1) "t" 1.0 "in" journaled)) "\n")
                       nil (expand-file-name "journal.jsonl" dir) nil 'silent)
         (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("once")))
         (let ((again (romacs-agent-test-attach
                       (romacs-agent--make :id id :harness 'claude :state 'idle :title "once" :dir dir) t)))
           (when (eq where 'store)
             (remhash id romacs-agent-events--imported)
-            (should (romacs-agent-events-import again t))
-            (should (romacs-agent-events-p again)))
+            (should (romacs-agent-test-import again t)))
+          (unless (eq where 'journal) (should (romacs-agent-events-p again)))
           (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
           (should-not sent)
           (should-not (romacs-agent-queue again)))
@@ -842,7 +844,6 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; to be told).
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "b3b3b3b3-0000-4000-8000-000000000000")
            (dir (expand-file-name id (romacs-agent--state-root)))
            (session (progn (make-directory dir t)
@@ -930,7 +931,6 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; the mark; the next restore, finding nothing, takes it away.
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "d5d5d5d5-0000-4000-8000-000000000000")
            (mark (expand-file-name (format "%s.queued" id) (romacs-agent--marks-dir)))
            (session (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'running :title "s") t)))
@@ -954,7 +954,6 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; mark when the last message in memory goes.
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "d2d2d2d2-0000-4000-8000-000000000000")
            (mark (expand-file-name (format "%s.queued" id) (romacs-agent--marks-dir)))
            (session (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'running :title "m") t))
@@ -965,35 +964,12 @@ error event raised on a session, newest first, and `sent' each line written."
       (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("left")))
       (should (file-exists-p mark)))))
 
-(ert-deftest romacs-agent-queue-the-fill-never-restores-a-queue ()
-  ;; The batch that fills turn rows loads sessions without restoring
-  ;; their queues: only the editor writes them.
-  (romacs-agent-test-with-store
-    (let* ((id "d3d3d3d3-0000-4000-8000-000000000000")
-           (dir (expand-file-name id (romacs-agent--state-root)))
-           (restored nil))
-      (make-directory dir t)
-      (with-temp-file (expand-file-name "manifest.json" dir)
-        (insert (json-serialize (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "title" "f"))))
-      (let* ((loaded nil)
-             (romacs-agent-loaded-functions (cons (lambda (session _) (push (romacs-agent-id session) loaded))
-                                                  romacs-agent-loaded-functions)))
-        (cl-letf (((symbol-function 'romacs-agent-store--requeue) (lambda (&rest _) (setq restored t)))
-                  ((symbol-function 'princ) #'ignore))
-          (let ((command-line-args-left (list id)))
-            (romacs-agent-turns-fill-batch)))
-        ;; Loaded, its other hooks run; its queue not restored.
-        (should (member id loaded)))
-      (should-not restored)
-      (remhash id romacs-agent--sessions))))
-
-(ert-deftest romacs-agent-queued-prompt-commits-synchronously-without-writer-drain ()
+(ert-deftest romacs-agent-queued-prompt-commits-synchronously ()
   ;; SP-01: queued prompts commit synchronously to `DIR/queued.json' without
-  ;; SQLite or the async writer, so exit and warm restart never discard them.
+  ;; SQLite, so exit and warm restart never discard them.
   (let* ((root (make-temp-file "romacs-sync-queue-" t))
          (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
          (romacs-agent-store--db nil)
-         (romacs-agent-writer-queued nil)
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (id "d4d4d4d4-0000-4000-8000-000000000000")
          (dir (expand-file-name id (romacs-agent--state-root)))
@@ -1010,21 +986,14 @@ error event raised on a session, newest first, and `sent' each line written."
           (write-region "{\"seq\":1,\"in\":{\"prompt\":\"already\",\"romacsRequest\":\"r1\"}}\n" nil journal)
           (let ((session (romacs-agent-get id)))
             (setf (romacs-agent-state session) 'running)
-            (let ((romacs-agent-writer-queued t)
-                  (romacs-agent-writer--pending (make-hash-table))
-                  (romacs-agent-writer--failed (make-hash-table))
-                  (romacs-agent-writer--unsent nil)
-                  (romacs-agent-writer--unsent-tail nil)
-                  (romacs-agent-writer--here-running t))
-              (cl-letf (((symbol-function 'romacs-agent--open) #'ignore)
-                        ((symbol-function 'romacs-agent--dispatch) #'ignore))
-                (romacs-agent-send-later session "pending-only-user-prompt"))
-              (should (romacs-agent-item-kept (car (romacs-agent-queue session))))
-              (should (= (hash-table-count romacs-agent-writer--pending) 0))
-              (should (file-exists-p (expand-file-name "queued.json" dir)))
-              (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id))
-                             '("pending-only-user-prompt"))))
-            ;; Reloading after discarding all uncommitted writer state keeps it.
+            (cl-letf (((symbol-function 'romacs-agent--open) #'ignore)
+                      ((symbol-function 'romacs-agent--dispatch) #'ignore))
+              (romacs-agent-send-later session "pending-only-user-prompt"))
+            (should (romacs-agent-item-kept (car (romacs-agent-queue session))))
+            (should (file-exists-p (expand-file-name "queued.json" dir)))
+            (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id))
+                           '("pending-only-user-prompt")))
+            ;; Reloaded, it is still kept.
             (remhash id romacs-agent--sessions)
             (let ((reloaded (romacs-agent-get id)))
               (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue reloaded))

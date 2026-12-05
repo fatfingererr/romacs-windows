@@ -370,8 +370,8 @@
       (setq pending 0)
       (should-not (warm-restart--obstacles (list :force t))))))
 
-;; What the handover hooks do while they wait (the agents' writer drains,
-;; timers and process output run) is in the plan the image is written from.
+;; What the handover hooks do while they wait (timers and process output
+;; run) is in the plan the image is written from.
 (defun warm-restart-test--restart-with-hook (hook &optional answer)
   "`romacs-restart' with HOOK on the handover hooks: the plan it writes, or
 nil when it refused first.  ANSWER, when given, answers its questions

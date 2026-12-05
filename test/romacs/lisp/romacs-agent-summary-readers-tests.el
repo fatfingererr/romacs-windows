@@ -36,7 +36,6 @@
            (romacs-agent--children (make-hash-table :test #'equal))
            (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal))
            (romacs-agent-watch--watches (make-hash-table :test #'equal))
-           (romacs-agent-writer-queued nil)
            (romacs-agent-board-source romacs-agent-log-local)
            (romacs-agent-glyphs nil))
        (cl-letf (((symbol-function 'romacs-agent-history-items) #'ignore)

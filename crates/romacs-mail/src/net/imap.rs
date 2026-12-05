@@ -90,6 +90,16 @@ impl ImapClient<TlsStream> {
         Ok(client)
     }
 
+    /// A second handle on the connection's socket (see
+    /// [`TlsStream::try_clone_socket`]).
+    ///
+    /// # Errors
+    ///
+    /// Propagates `try_clone` I/O errors.
+    pub fn socket(&self) -> std::io::Result<std::net::TcpStream> {
+        self.reader.get_ref().try_clone_socket()
+    }
+
     fn upgrade_starttls(mut self, host: &str) -> Result<Self, NetError> {
         let (_, code) = self.run_simple("STARTTLS", ErrorKind::Imap)?;
         let _ = code;

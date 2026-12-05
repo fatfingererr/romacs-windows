@@ -7,7 +7,7 @@ use super::{Fault, Leaf, Value};
 
 /// NAME's text, a name being ASCII.
 fn name_text(cx: &Leaf<'_>, name: Value) -> std::result::Result<String, Fault> {
-    let view = cx.string_ref(name).ok_or(Fault::Wrong("stringp", name))?;
+    let view = cx.string_ref(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
     Ok(String::from_utf8_lossy(view.bytes()).into_owned())
 }
 
