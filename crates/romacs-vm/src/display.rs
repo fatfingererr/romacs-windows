@@ -201,6 +201,8 @@ struct ElementFaces {
     overlays: Vec<(SortItem, usize, usize, Value)>,
     /// The text whose property runs bound RUN.
     end: usize,
+    /// The misspelled words over the span (`crate::spell_frames`).
+    spell: Option<crate::spell_frames::SpellPaint>,
     run: (usize, usize, FaceHandle, Vec<Value>),
     /// No `char-property-alias-alist' entry or `default-text-properties'
     /// can give text a face.
@@ -260,7 +262,8 @@ impl ElementFaces {
         let aliases = vm.list_values(vm.annotation_variable("char-property-alias-alist"))?;
         let plain = vm.annotation_variable("default-text-properties") == Value::NIL
             && !aliases.into_iter().any(|entry| vm.cons_pair(entry).is_ok_and(|(key, _)| key == face));
-        Ok(ElementFaces { buffer, face, overlays, end,
+        let spell = vm.spell_paint(buffer, span);
+        Ok(ElementFaces { buffer, face, overlays, end, spell,
             run: (0, 0, FaceHandle(0), vec![]), plain, cursor: (0, 0), merged: Default::default(), layered: Default::default(), extended: Default::default() })
     }
 }
@@ -564,6 +567,23 @@ impl DisplayState {
     /// The buffer byte window ID's last publication starts at.
     pub(super) fn base(&self, id: u64) -> usize {
         self.bases.get(&id).copied().unwrap_or(0)
+    }
+    /// The buffer bytes window ID's last publication showed, in order,
+    /// contiguous ones joined: what it hid (a fold) lies between them.
+    #[expect(clippy::single_range_in_vec_init, reason = "text shown whole is one span")]
+    pub(super) fn published_spans(&self, id: u64) -> Vec<std::ops::Range<usize>> {
+        let Some(shown) = self.shown.get(&id) else { return Vec::new() };
+        let Some(segments) = self.segments(id) else { return vec![self.base(id)..self.base(id) + shown.len] };
+        // The walk ends its segments with one past the text published.
+        let mut text: Vec<_> = segments.iter().filter(|s| !s.string && s.display < shown.len).map(|s| s.buffer..s.buffer + s.len).collect();
+        text.sort_by_key(|r| r.start);
+        text.into_iter().fold(Vec::new(), |mut spans: Vec<std::ops::Range<usize>>, r| {
+            match spans.last_mut() {
+                Some(last) if last.end >= r.start => last.end = last.end.max(r.end),
+                _ => spans.push(r),
+            }
+            spans
+        })
     }
     /// The byte window ID's last published text shows buffer byte BYTE at,
     /// or None where that text does not show it.
@@ -4168,22 +4188,14 @@ impl Vm {
         if !(sources.run.0..sources.run.1).contains(&at) {
             // face_at_buffer_position sorts the overlays covering AT.
             let (mut layers, mut next) = sources.layers_at(at);
-            // Only keys consulted for this face can end its run.
-            let text_face = if at < sources.end {
-                use crate::properties::Plist;
-                use crate::store_val::StoreRunAt;
-                let b = self.shown_text(sources.buffer)?;
-                let raw = StoreRunAt::new(b.store(), &self.store_pool, at, next);
-                let face = if sources.plain && raw.property(Key::CATEGORY).is_none() {
-                    raw.property(Key::FACE).unwrap_or(Value::NIL)
-                } else { self.annotation_resolve(&raw, sources.face)? };
-                next = raw.end();
-                // The unibyte buffer owns its property runs in its original byte coordinates.
-                if matches!(self.object_if(sources.buffer), Some(Object::ByteBuffer(_))) {
-                    next = self.next_property_boundary(sources.buffer, ByteOffset(at), ByteOffset(next))?.0.max(at + 1);
-                }
-                face
-            } else { Value::NIL };
+            let (text_face, text_next) = self.text_face_at(sources, at, next)?;
+            next = text_next;
+            // A misspelling shows over its text's face, under the overlays.
+            if let Some(spell) = &sources.spell {
+                let (shown, edge) = spell.at(at, &self.face_symbols(text_face));
+                next = next.min(edge);
+                layers.extend(shown);
+            }
             layers.push(text_face);
             let handle = self.layered_face(table, sources, &layers);
             sources.run = (at, next, handle, layers);
@@ -4199,6 +4211,25 @@ impl Vm {
         // A string's glyph shows in its own face over the string's.
         let layers: Vec<Value> = (glyph != Value::NIL).then_some(glyph).into_iter().chain(std::iter::once(own)).chain(base.iter().copied()).collect();
         Ok(self.layered_face(table, sources, &layers))
+    }
+    /// The text's `face` at byte AT of the shown buffer, with the byte its
+    /// run ends at, no later than NEXT; nil past the text's end. Only keys
+    /// consulted for this face can end its run.
+    fn text_face_at(&self, sources: &ElementFaces, at: usize, next: usize) -> Result<(Value, usize)> {
+        use crate::properties::Plist;
+        use crate::store_val::StoreRunAt;
+        if at >= sources.end { return Ok((Value::NIL, next)); }
+        let b = self.shown_text(sources.buffer)?;
+        let raw = StoreRunAt::new(b.store(), &self.store_pool, at, next);
+        let face = if sources.plain && raw.property(Key::CATEGORY).is_none() {
+            raw.property(Key::FACE).unwrap_or(Value::NIL)
+        } else { self.annotation_resolve(&raw, sources.face)? };
+        let mut next = raw.end();
+        // The unibyte buffer owns its property runs in its original byte coordinates.
+        if matches!(self.object_if(sources.buffer), Some(Object::ByteBuffer(_))) {
+            next = self.next_property_boundary(sources.buffer, ByteOffset(at), ByteOffset(next))?.0.max(at + 1);
+        }
+        Ok((face, next))
     }
     /// The face of the face references LAYERS, the first taking precedence.
     fn layered_face(&self, table: &FaceTable, sources: &mut ElementFaces, layers: &[Value]) -> FaceHandle {

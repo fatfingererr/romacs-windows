@@ -285,6 +285,8 @@ mod regexp;
 mod line_events;
 mod syntax_index;
 mod markdown;
+mod spell;
+mod spell_frames;
 mod syntax_scan;
 mod syntax_summary;
 mod surface;

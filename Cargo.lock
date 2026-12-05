@@ -3888,6 +3888,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-spell"
+version = "0.0.22"
+dependencies = [
+ "icu_normalizer",
+ "romacs-snapshot",
+ "spellbook",
+ "unicode-general-category",
+ "unicode-script",
+]
+
+[[package]]
 name = "romacs-store"
 version = "0.0.22"
 dependencies = [
@@ -3940,6 +3951,7 @@ dependencies = [
  "romacs-record",
  "romacs-regex",
  "romacs-snapshot",
+ "romacs-spell",
  "romacs-store",
  "romacs-vm",
  "romacs-vm-test-build",
@@ -4508,6 +4520,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]

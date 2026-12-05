@@ -16,7 +16,8 @@
 # Environment overrides (useful for offline or CI testing):
 #
 #   ROMACS_RELEASES         base URL for Romacs release downloads
-#   ROMACS_OS_RELEASE       path to os-release file (default: /etc/os-release)
+#   ROMACS_OS_RELEASE       colon-separated os-release files, the first readable
+#                           one read (default: /etc/os-release:/usr/lib/os-release)
 #   ROMACS_CEF_URL          override CEF minimal tarball URL
 #   ROMACS_CEF_SHA256       expected SHA-256 hex digest for the CEF archive
 #   ROMACS_CEF_SEARCH_PATH  colon-separated CEF runtime search directories
@@ -48,7 +49,16 @@ esac
 cef_dir=$data_home/romacs/cef
 cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
+install_lock=$HOME/.local/.romacs-install.lock
+desktop_file=$share/applications/romacs.desktop
+icon_file=$share/icons/hicolor/scalable/apps/romacs.svg
+# The files outside $prefix a release writes; a rollback puts each back.
+integration=("$launcher" "$desktop_file" "$icon_file")
 staging=''
+icon_tmp=''
+desktop_tmp=''
+placing=0
+release_committed=0
 cef_staging=''
 cef_old=''
 work=''
@@ -143,9 +153,23 @@ version_at_least() {
     [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
 }
 
+# The os-release file: /etc's, else the vendor one os-release(5) falls back to.
+os_release_file() {
+    local file
+    local -a files=()
+    IFS=: read -r -a files <<<"${ROMACS_OS_RELEASE:-/etc/os-release:/usr/lib/os-release}"
+    for file in "${files[@]}"; do
+        if [ -r "$file" ]; then
+            printf '%s' "$file"
+            return
+        fi
+    done
+}
+
 # Read a KEY=VALUE field from os-release without sourcing untrusted code.
 read_os_release_field() {
-    local file=${ROMACS_OS_RELEASE:-/etc/os-release} key=$1 line val=''
+    local file key=$1 line val=''
+    file=$(os_release_file)
     [ -r "$file" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         case $line in
@@ -174,6 +198,14 @@ detect_distro() {
         *' void '*) distro_family=void ;;
         *) distro_family=unknown ;;
     esac
+    # A derivative that names no parent still has its parent's package manager.
+    if [ "$distro_family" = unknown ]; then
+        if command -v pacman >/dev/null 2>&1; then
+            distro_family=arch
+        elif command -v apt-get >/dev/null 2>&1; then
+            distro_family=debian
+        fi
+    fi
 }
 
 check_platform() {
@@ -201,6 +233,8 @@ distro_packages() {
             printf '%s\n' 'fontconfig freetype zlib wayland libxkbcommon libxkbcommon-x11 libX11 libxcb libXi vulkan-loader dejavu-fonts-ttf' ;;
         arch:cef)
             printf '%s\n' 'nss nspr at-spi2-core libcups libdrm mesa alsa-lib dbus libxcomposite libxdamage libxfixes libxrandr pango cairo' ;;
+        # The t64 names are right on every apt system glibc $min_glibc admits
+        # (Ubuntu 24.04+, Debian 13+); the plain names are virtual there.
         debian:cef)
             printf '%s\n' 'libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libasound2t64 libdbus-1-3 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 libatspi2.0-0t64' ;;
         fedora:cef)
@@ -212,22 +246,42 @@ distro_packages() {
     esac
 }
 
-# Human-readable sudo package command for FAMILY and space-separated PKGS.
-sudo_install_command() {
-    local family=$1 pkgs=$2
-    [ -n "$pkgs" ] || return 0
-    case $family in
-        arch)     printf 'sudo pacman -S --needed %s\n' "$pkgs" ;;
-        debian)   printf 'sudo apt-get update && sudo apt-get install -y %s\n' "$pkgs" ;;
-        fedora)   printf 'sudo dnf install -y %s\n' "$pkgs" ;;
-        opensuse) printf 'sudo zypper --non-interactive install %s\n' "$pkgs" ;;
-        void)     printf 'sudo xbps-install -Sy %s\n' "$pkgs" ;;
-    esac
+is_root() {
+    [ "$(id -u)" -eq 0 ]
 }
 
-# Human-readable sudo package command for FAMILY and KIND (core or cef).
-sudo_package_command() {
-    sudo_install_command "$1" "$(distro_packages "$1" "$2")"
+# True when this script can run a command as root: it is root, or has sudo.
+# Stock Debian with a root password has no sudo.
+can_run_as_root() {
+    is_root || command -v sudo >/dev/null 2>&1
+}
+
+# The command a person runs to install FAMILY's space-separated PKGS: plain
+# as root, through sudo where there is one, else through su.
+install_command() {
+    local family=$1 pkgs=$2 sudo='' command
+    [ -n "$pkgs" ] || return 0
+    if ! is_root && command -v sudo >/dev/null 2>&1; then
+        sudo='sudo '
+    fi
+    case $family in
+        arch)     command="${sudo}pacman -S --needed $pkgs" ;;
+        debian)   command="${sudo}apt-get update && ${sudo}apt-get install -y $pkgs" ;;
+        fedora)   command="${sudo}dnf install -y $pkgs" ;;
+        opensuse) command="${sudo}zypper --non-interactive install $pkgs" ;;
+        void)     command="${sudo}xbps-install -Sy $pkgs" ;;
+        *)        return 0 ;;
+    esac
+    if is_root || [ -n "$sudo" ]; then
+        printf '%s\n' "$command"
+    else
+        printf 'su -c "%s"\n' "$command"
+    fi
+}
+
+# The install command for FAMILY and KIND (core or cef).
+package_command() {
+    install_command "$1" "$(distro_packages "$1" "$2")"
 }
 
 # True when the controlling terminal can be opened, whatever stdout is.
@@ -235,12 +289,20 @@ have_tty() {
     { : </dev/tty; } 2>/dev/null
 }
 
+# Run "$@" as root, its input the terminal when there is one (stdin may be
+# the piped script).
+# A command ended by Ctrl-C (130) ends the install as one.
 run_sudo() {
+    local status=0
+    local -a elevate=()
+    is_root || elevate=(sudo)
     if [ -z "${ROMACS_TTY:-}" ] && have_tty; then
-        sudo "$@" </dev/tty
+        "${elevate[@]}" "$@" </dev/tty || status=$?
     else
-        sudo "$@"
+        "${elevate[@]}" "$@" || status=$?
     fi
+    [ "$status" -ne 130 ] || interrupted
+    return "$status"
 }
 
 # Install pacman packages "$@", unattended under --yes.
@@ -252,6 +314,16 @@ pacman_install() {
     run_sudo pacman "${flags[@]}" "$@"
 }
 
+# One broken third-party repository fails `apt-get update' (apt's error
+# status, 100); the lists it did fetch still serve the install.  Any other
+# failure (sudo refused, Ctrl-C at its prompt) stops.
+apt_update() {
+    local status=0
+    run_sudo apt-get update || status=$?
+    [ "$status" -ne 100 ] && return "$status"
+    warn "apt-get update failed; installing from the package lists apt has."
+}
+
 run_install_packages() {
     local family=$1 pkgs=$2
     local -a pkg_list=()
@@ -259,7 +331,10 @@ run_install_packages() {
     read -r -a pkg_list <<<"$pkgs"
     case $family in
         arch)     pacman_install "${pkg_list[@]}" ;;
-        debian)   run_sudo apt-get update && run_sudo apt-get install -y "${pkg_list[@]}" ;;
+        debian)
+            apt_update || return
+            run_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkg_list[@]}"
+            ;;
         fedora)   run_sudo dnf install -y "${pkg_list[@]}" ;;
         opensuse) run_sudo zypper --non-interactive install "${pkg_list[@]}" ;;
         void)     run_sudo xbps-install -Sy "${pkg_list[@]}" ;;
@@ -267,8 +342,17 @@ run_install_packages() {
     esac
 }
 
-run_package_install() {
-    run_install_packages "$1" "$(distro_packages "$1" "$2")"
+# Ask to run COMMAND, which installs FAMILY's PKGS, and run it on yes.  False
+# when declined, impossible (no sudo, no terminal) or failed.
+offer_install() {
+    local family=$1 pkgs=$2 command=$3
+    can_run_as_root || return 1
+    confirm_no "Run '$command'?" || return 1
+    run_install_packages "$family" "$pkgs" && return 0
+    if [ "$family" = arch ]; then
+        warn "pacman failed; if a mirror returned 404, run 'sudo pacman -Syu' first."
+    fi
+    return 1
 }
 
 is_interactive() {
@@ -326,14 +410,33 @@ install_libraries() {
     missing=$(missing_from_list "${libraries[@]}")
     [ -n "$missing" ] || return 0
     warn "missing system libraries: $(tr '\n' ' ' <<<"$missing")"
-    command=$(sudo_package_command "$distro_family" core)
+    command=$(package_command "$distro_family" core)
     [ -n "$command" ] || die "install them with your package manager, then run this again."
-    if confirm_no "Run '$command'?"; then
-        run_package_install "$distro_family" core ||
-            die "package install failed; run '$command', then run this again."
-    else
+    offer_install "$distro_family" "$(distro_packages "$distro_family" core)" "$command" ||
         die "run '$command', then run this again."
-    fi
+    ok "System libraries installed"
+}
+
+# Refuse early, naming the package, when a tool the install runs is missing
+# (a minimal container, or `wget | bash').
+check_tools() {
+    local tool command
+    local -a missing=() pkgs=()
+    for tool in curl tar gzip sha256sum mktemp flock; do
+        command -v "$tool" >/dev/null 2>&1 && continue
+        missing+=("$tool")
+        case $tool in
+            sha256sum | mktemp) pkgs+=(coreutils) ;;
+            flock)     pkgs+=(util-linux) ;;
+            *)         pkgs+=("$tool") ;;
+        esac
+    done
+    [ ${#missing[@]} -eq 0 ] && return 0
+    warn "the installer needs ${missing[*]}, which this system lacks."
+    command=$(install_command "$distro_family" "${pkgs[*]}")
+    [ -n "$command" ] || die "install ${missing[*]} with your package manager, then run this again."
+    offer_install "$distro_family" "${pkgs[*]}" "$command" ||
+        die "run '$command', then run this again."
 }
 
 # True when DIR holds a valid CEF runtime (flat or Release/Resources layout).
@@ -394,15 +497,27 @@ curl_download() {
     fi
 }
 
+# FILE with $HOME shown as ~, for messages.
+tilde() {
+    case $1 in
+        "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 # Download the release to directory $2 and verify it.
 fetch_release() {
-    local url
+    local url size
     url=$(release_url "$1")
     say "Downloading Romacs ($1)"
-    curl_download "$2/$name.tar.gz" "$url/$name.tar.gz"
-    curl -fsSL -o "$2/SHA256SUMS" "$url/SHA256SUMS"
+    curl_download "$2/$name.tar.gz" "$url/$name.tar.gz" ||
+        die "couldn't download $url/$name.tar.gz; check your connection and run this again."
+    curl -fsSL -o "$2/SHA256SUMS" "$url/SHA256SUMS" ||
+        die "couldn't download $url/SHA256SUMS; check your connection and run this again."
     (cd "$2" && sha256sum --check --quiet SHA256SUMS >/dev/null 2>&1) ||
         die "the download doesn't match its SHA256SUMS; nothing was installed."
+    size=$(du -h --apparent-size "$2/$name.tar.gz" | cut -f1)
+    ok "Verified $name.tar.gz ($size) against SHA256SUMS"
 }
 
 # True when the launcher path is this installer's link.
@@ -413,29 +528,128 @@ launcher_is_ours() {
 # Refuse to replace a `romacs' this installer didn't put there.
 check_launcher() {
     [ ! -e "$launcher" ] && [ ! -L "$launcher" ] && return 0
-    launcher_is_ours || die "$launcher already exists and isn't this installer's; move it and run this again."
+    launcher_is_ours || die "$(tilde "$launcher") already exists and isn't this installer's; move it and run this again."
+}
+
+# LAUNCHER as one Exec argument of a desktop entry (Desktop Entry spec, "The
+# Exec key"): quoted, with " ` $ \ escaped inside the quotes and % doubled,
+# then every backslash doubled again and newline, return and tab escaped for
+# the string value.
+desktop_exec_arg() {
+    local arg=$1
+    arg=${arg//\\/\\\\}
+    arg=${arg//\"/\\\"}
+    arg=${arg//\`/\\\`}
+    arg=${arg//\$/\\\$}
+    arg=${arg//%/%%}
+    arg=${arg//\\/\\\\}
+    arg=${arg//$'\n'/\\n}
+    arg=${arg//$'\r'/\\r}
+    arg=${arg//$'\t'/\\t}
+    printf '"%s"' "$arg"
+}
+
+# The release's desktop entry, its Exec running the launcher by path (a
+# desktop session's PATH often lacks ~/.local/bin).
+write_desktop_entry() {
+    local line exec
+    exec=$(desktop_exec_arg "$launcher")
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            'Exec=romacs' | 'Exec=romacs '*) line="Exec=$exec${line#Exec=romacs}" ;;
+        esac
+        printf '%s\n' "$line"
+    done <"$prefix/share/applications/romacs.desktop"
+}
+
+# Hold the install lock until this installer exits, so that two installs,
+# or an install and an uninstall, never look at or change a release at once.
+lock_install() {
+    mkdir -p -- "${install_lock%/*}"
+    exec 7>>"$install_lock"
+    flock -n 7 && return 0
+    say "Waiting for another Romacs install to finish"
+    flock -w 600 7 || die "another Romacs install held $(tilde "$install_lock") for 10 minutes; nothing was changed."
 }
 
 # Replace the installation with the tree in archive $1, so no file of an
-# older release remains; any failure leaves the old one working.
+# older release remains.  Nothing counts until `release_committed': a
+# failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
-    mkdir -p "$opt" "$bin" "$share"
+    local i
+    lock_install
+    mkdir -p -- "$opt" "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
-    tar -xzf "$1" -C "$staging"
+    tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
     [ -x "$staging/$name/bin/romacs" ] || die "the archive holds no bin/romacs; nothing was installed."
-    [ ! -e "$prefix" ] || mv "$prefix" "$staging/old"
-    if ! mv "$staging/$name" "$prefix"; then
-        [ ! -e "$staging/old" ] || mv "$staging/old" "$prefix"
-        die "couldn't place the new release; nothing was installed."
-    fi
-    ln -sfn "$prefix/bin/romacs" "$launcher"
-    cp -r -- "$prefix/share/applications" "$prefix/share/icons" "$share/"
-    # A desktop session's PATH often lacks ~/.local/bin.
-    sed -i "s|^Exec=romacs|Exec=\"$launcher\"|" "$share/applications/romacs.desktop"
+    for i in "${!integration[@]}"; do
+        if [ -e "${integration[i]}" ] || [ -L "${integration[i]}" ]; then
+            cp -P -- "${integration[i]}" "$staging/saved.$i"
+        fi
+    done
+    if [ -e "$prefix" ]; then mv -T -- "$prefix" "$staging/old"; fi
+    placing=1
+    mv -T -- "$staging/$name" "$prefix" || die "couldn't place the new release."
+    ln -sfn -- "$prefix/bin/romacs" "$launcher"
+    # Each is written beside its destination and renamed into place: one
+    # that is a symlink is replaced, never written through.
+    icon_tmp=$(mktemp "${icon_file%/*}/.romacs-install.XXXXXX")
+    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_tmp"
+    chmod 0644 -- "$icon_tmp"
+    mv -T -- "$icon_tmp" "$icon_file"
+    icon_tmp=''
+    desktop_tmp=$(mktemp "${desktop_file%/*}/.romacs-install.XXXXXX")
+    write_desktop_entry >"$desktop_tmp"
+    chmod 0644 -- "$desktop_tmp"
+    mv -T -- "$desktop_tmp" "$desktop_file"
+    desktop_tmp=''
     if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database -q "$share/applications" || true
+        update-desktop-database -q "${desktop_file%/*}" || true
     fi
-    ok "Romacs installed to $prefix"
+    release_committed=1
+    ok "Installed to $(tilde "$prefix")"
+}
+
+# Undo an uncommitted `place_release': its release out, and the release
+# and launcher and desktop files it moved aside or replaced back.  Every step
+# is checked; when one fails, what it saved stays in $staging, each path
+# printed, and this is false so that the caller keeps $staging.
+rollback_release() {
+    local i ok=1 restored=0
+    [ -n "$staging" ] && [ "$release_committed" -eq 0 ] || return 0
+    if [ -n "$icon_tmp" ]; then rm -f -- "$icon_tmp" || ok=0; fi
+    if [ -n "$desktop_tmp" ]; then rm -f -- "$desktop_tmp" || ok=0; fi
+    if [ "$placing" -eq 1 ] && [ -e "$prefix" ]; then
+        mv -T -- "$prefix" "$staging/failed" || ok=0
+    fi
+    if [ -e "$staging/old" ] && [ ! -e "$prefix" ]; then
+        if mv -T -- "$staging/old" "$prefix"; then restored=1; else ok=0; fi
+    fi
+    if [ "$placing" -eq 1 ]; then
+        for i in "${!integration[@]}"; do
+            if [ -e "$staging/saved.$i" ] || [ -L "$staging/saved.$i" ]; then
+                mv -T -- "$staging/saved.$i" "${integration[i]}" || ok=0
+            else
+                rm -f -- "${integration[i]}" || ok=0
+            fi
+        done
+    fi
+    if [ "$ok" -eq 0 ]; then
+        warn "couldn't roll the install back fully."
+        [ ! -e "$staging/old" ] || warn "the earlier installation is at $staging/old"
+        for i in "${!integration[@]}"; do
+            if [ -e "$staging/saved.$i" ] || [ -L "$staging/saved.$i" ]; then
+                warn "the earlier ${integration[i]} is at $staging/saved.$i"
+            fi
+        done
+        return 1
+    fi
+    [ "$placing" -eq 1 ] || return 0
+    if [ "$restored" -eq 1 ]; then
+        warn "rolled back; the earlier installation is as it was."
+    else
+        warn "rolled back; nothing was installed."
+    fi
 }
 
 check_cef_libraries() {
@@ -443,17 +657,13 @@ check_cef_libraries() {
     missing=$(missing_from_list "${cef_libraries[@]}")
     [ -n "$missing" ] || return 0
     warn "CEF browser runtime needs missing system libraries: $(tr '\n' ' ' <<<"$missing")"
-    command=$(sudo_package_command "$distro_family" cef)
+    command=$(package_command "$distro_family" cef)
     if [ -z "$command" ]; then
         warn "install those libraries with your package manager to use the built-in browser."
         return 0
     fi
-    if confirm_no "Run '$command'?"; then
-        if run_package_install "$distro_family" cef; then
-            ok "CEF runtime libraries installed"
-        else
-            warn "could not install CEF libraries; run '$command' to use the built-in browser."
-        fi
+    if offer_install "$distro_family" "$(distro_packages "$distro_family" cef)" "$command"; then
+        ok "CEF runtime libraries installed"
     else
         warn "the built-in browser needs those libraries; install them later with: $command"
     fi
@@ -466,7 +676,10 @@ place_cef() {
     local archive=$1 sha256=$2 parent=${cef_dir%/*} unpack root='' candidate
     mkdir -p -- "$parent" || return 1
     # One installer at a time places CEF; the lock goes with the process.
-    exec 8<"$parent" && flock -w 600 8 || { warn "couldn't lock $parent for the CEF runtime"; return 1; }
+    if ! { exec 8<"$parent" && flock -w 600 8; }; then
+        warn "couldn't lock $parent for the CEF runtime"
+        return 1
+    fi
     cef_staging=$(mktemp -d "$parent/.cef-new.XXXXXX") || return 1
     unpack=$cef_staging/unpack
     mkdir -- "$unpack" || return 1
@@ -515,18 +728,14 @@ ensure_bzip2() {
     local command
     command -v bzip2 >/dev/null 2>&1 && return 0
     warn "bzip2 is required to unpack the CEF archive."
-    command=$(sudo_install_command "$distro_family" bzip2)
+    command=$(install_command "$distro_family" bzip2)
     if [ -z "$command" ]; then
         warn "install bzip2 with your package manager and run again."
         return 1
     fi
-    if confirm_no "Run '$command'?"; then
-        if run_install_packages "$distro_family" bzip2 && command -v bzip2 >/dev/null 2>&1; then
-            ok "bzip2 installed"
-            return 0
-        fi
-        warn "could not install bzip2; run '$command' and run again."
-        return 1
+    if offer_install "$distro_family" bzip2 "$command" && command -v bzip2 >/dev/null 2>&1; then
+        ok "bzip2 installed"
+        return 0
     fi
     warn "install bzip2 and run again: $command"
     return 1
@@ -552,7 +761,7 @@ install_cef_tarball() {
     printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --quiet - >/dev/null 2>&1 ||
         { warn "the CEF download doesn't match its SHA-256"; return 1; }
     place_cef "$archive" "$sha256" || return 1
-    ok "CEF runtime installed at $cef_dir"
+    ok "CEF runtime installed at $(tilde "$cef_dir")"
 }
 
 setup_cef() {
@@ -620,7 +829,7 @@ setup_cef() {
     [ "$want_cef" -eq 1 ] || { say "Skipping CEF browser runtime"; return 0; }
     if [ -z "${ROMACS_CEF_URL:-}" ] && [ "$distro_family" = arch ] &&
        command -v pacman >/dev/null 2>&1 && pacman -Si cef >/dev/null 2>&1; then
-        if confirm_no "Run 'sudo pacman -S --needed cef'?"; then
+        if can_run_as_root && confirm_no "Run '$(install_command arch cef)'?"; then
             if pacman_install cef; then
                 ok "CEF runtime installed via pacman"
                 check_cef_libraries
@@ -637,6 +846,8 @@ setup_cef() {
 }
 
 # True when a Vulkan driver other than Mesa's CPU one (lavapipe) is installed.
+# Installed, not usable: an X220's Sandy Bridge has intel_icd.json and no
+# Vulkan device but llvmpipe.
 gpu_vulkan_driver() {
     local icd
     if [ -n "${ROMACS_VULKAN_ICD_DIR:-}" ]; then
@@ -670,7 +881,7 @@ print_summary() {
     printf '    %sPlatform:%s x86_64 Linux (glibc %s)\n' "$c_bold" "$c_reset" "$detected_glibc"
     printf '    %sDistro:%s   %s\n' "$c_bold" "$c_reset" "$distro_name"
     if gpu_vulkan_driver; then
-        printf '    %sGPU:%s      %s✓%s Vulkan GPU driver detected\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
+        printf '    %sGPU:%s      %s✓%s Vulkan GPU driver installed\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
     else
         printf '    %sGPU:%s      %s!%s no hardware Vulkan ICD found\n' "$c_bold" "$c_reset" "$c_yellow" "$c_reset"
     fi
@@ -688,11 +899,21 @@ print_summary() {
     printf '\n'
 }
 
-report_session() {
-    case :$PATH: in
-        *":$bin:"*) ;;
-        *) warn "$bin isn't on your PATH; add it to your shell's profile." ;;
+bin_on_path() {
+    case :$PATH: in *":$bin:"*) return 0 ;; *) return 1 ;; esac
+}
+
+# The line that puts ~/.local/bin on PATH for the user's login shell.
+path_advice() {
+    case ${SHELL##*/} in
+        fish) printf '%s' "fish_add_path ~/.local/bin" ;;
+        zsh)  printf '%s' "echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" ;;
+        *)    printf '%s' "echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" ;;
     esac
+}
+
+report_session() {
+    bin_on_path || warn "$(tilde "$bin") isn't on your PATH; add it with: $(path_advice)"
     [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || warn "set WAYLAND_DISPLAY or DISPLAY to open a Romacs window."
     if ! gpu_vulkan_driver; then
         warn "no Vulkan driver for your GPU found; Romacs draws with OpenGL, or on the CPU, slowly. Install your GPU's ($(gpu_vulkan_advice "$distro_family"))."
@@ -700,18 +921,28 @@ report_session() {
 }
 
 print_cheatsheet() {
+    local run=romacs
+    bin_on_path || run=$(tilde "$launcher")
     printf '\n'
-    ok "Romacs is ready."
-    printf '  %sromacs%s      launch Romacs %s(first start prepares its startup image)%s\n' \
-        "$c_bold" "$c_reset" "$c_dim" "$c_reset"
-    printf '  %sC-x w o%s     open a URL in the built-in browser\n' "$c_bold" "$c_reset"
-    printf '  %sC-x C-a%s     open the Romacs agent\n' "$c_bold" "$c_reset"
+    ok "Romacs is ready. Start it from your app launcher, or run:"
+    printf '\n    %s%s%s\n\n' "$c_bold" "$run" "$c_reset"
+    printf '  %sThe first start prepares its startup image.%s\n' "$c_dim" "$c_reset"
+    printf '  %sC-x w o%s   open a URL in the built-in browser\n' "$c_bold" "$c_reset"
+    printf '  %sC-x C-a%s   open the Romacs agent\n' "$c_bold" "$c_reset"
 }
 
 uninstall() {
+    lock_install
+    if ! launcher_is_ours && [ ! -e "$prefix" ] && [ ! -f "$cef_dir/$cef_marker" ]; then
+        ok "Romacs isn't installed in $(tilde "$opt"); nothing to remove."
+        return 0
+    fi
     if launcher_is_ours; then rm -f -- "$launcher"; fi
     rm -rf -- "$prefix"
-    rm -f -- "$share/applications/romacs.desktop" "$share/icons/hicolor/scalable/apps/romacs.svg"
+    rm -f -- "$desktop_file" "$icon_file"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q "${desktop_file%/*}" 2>/dev/null || true
+    fi
     # Only a CEF runtime this installer placed; never a hand-installed one.
     if [ -f "$cef_dir/$cef_marker" ]; then
         rm -rf -- "$cef_dir"
@@ -721,11 +952,22 @@ uninstall() {
 
 cleanup() {
     restore_cef
-    rm -rf -- "$work" "$staging" "$cef_staging"
+    if rollback_release; then
+        rm -rf -- "$staging"
+    fi
+    rm -rf -- "$work" "$cef_staging"
+}
+
+interrupted() {
+    printf '\n' >&2
+    warn "interrupted."
+    exit 130
 }
 
 main() {
     local channel=stable cef_mode=auto do_uninstall=0
+    trap cleanup EXIT
+    trap interrupted INT TERM HUP
     while [ $# -gt 0 ]; do
         case $1 in
             --nightly)    channel=nightly ;;
@@ -752,10 +994,9 @@ main() {
     check_launcher
     print_banner
     print_summary
+    check_tools
     install_libraries
     work=$(mktemp -d)
-    trap cleanup EXIT
-    trap 'exit 1' INT TERM HUP
     fetch_release "$channel" "$work"
     place_release "$work/$name.tar.gz"
     setup_cef "$work" "$cef_mode"

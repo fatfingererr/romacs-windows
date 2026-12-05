@@ -38,6 +38,7 @@ frozen snapshots.
 | Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
 | Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
 | JSON scanning and sorted compact copy | `crates/romacs-json` (no evaluator) |
+| Spell checking: dictionaries, words, marks, the checking thread | `crates/romacs-spell` (no evaluator) |
 | Syntax tables and scanning | `crates/romacs-vm/src/syntax_scan.rs`, `syntax_index.rs` |
 | Processes and timers | `crates/romacs-vm/src/subprocess.rs`, `crates/romacs-vm-gui/src/timers.rs` |
 | Worker VMs (isolates) | `crates/romacs-vm/src/isolate.rs`, `crates/romacs-vm-gui/src/isolate_worker.rs` |

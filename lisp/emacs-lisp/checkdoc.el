@@ -102,10 +102,8 @@
 ;; advantage of the spell checking.  You can instead use the
 ;; interactive functions `checkdoc-ispell-*' to check the spelling of
 ;; your documentation.
-;;   There is a list of Lisp-specific words which checkdoc will
-;; install into Ispell on the fly, but only if Ispell is not already
-;; running.  Use `ispell-kill-ispell' to make checkdoc restart it with
-;; these words enabled.
+;;   The Lisp-specific words of `checkdoc-ispell-lisp-words' are
+;; spelled right in documentation.
 ;;   See also the `flyspell-prog-mode' minor mode.
 ;;
 ;; Checking parameters:
@@ -245,10 +243,8 @@ system.  Possible values are:
   interactive - Spell-check during any interactive check.
   t           - Always spell-check.
 
-There is a list of Lisp-specific words which checkdoc will
-install into Ispell on the fly, but only if Ispell is not already
-running.  Use `ispell-kill-ispell' to make checkdoc restart it
-with these words enabled."
+The Lisp-specific words of `checkdoc-ispell-lisp-words' are spelled
+right in documentation."
   :type '(choice (const nil)
           (const defun)
           (const buffer)
@@ -2223,35 +2219,65 @@ If the offending word is in a piece of quoted text, then it is skipped."
 
 ;;; Ispell engine
 ;;
-(defvar ispell-process)
-(declare-function ispell-buffer-local-words "ispell" ())
-(declare-function ispell-correct-p "ispell" (&optional following))
-(declare-function ispell-set-spellchecker-params "ispell" ())
-(declare-function ispell-accept-buffer-local-defs "ispell" ())
-(declare-function ispell-error-checking-word "ispell" (word))
+(declare-function ispell--languages "ispell" (&optional dictionary))
+(declare-function ispell-word "ispell" (&optional following quietly continue region))
 
 (defun checkdoc-ispell-init ()
-  "Initialize Ispell process (default version) with Lisp words.
-The words used are from `checkdoc-ispell-lisp-words'.  If `ispell'
-cannot be loaded, then set `checkdoc-spellcheck-documentation-flag' to
-nil."
+  "Load `ispell'.
+If no dictionary is found, set `checkdoc-spellcheck-documentation-flag'
+to nil."
   (require 'ispell)
-  (unless ispell-process
-    (condition-case nil
-	(progn
-          (ispell-set-spellchecker-params)    ; Initialize variables and dict alists.
-          (ispell-accept-buffer-local-defs)   ; Use the correct dictionary.
-	  (dolist (w checkdoc-ispell-lisp-words)
-	    (process-send-string ispell-process (concat "@" w "\n"))))
-      (error (setq checkdoc-spellcheck-documentation-flag nil)))))
+  (condition-case nil
+      (ispell--languages)
+    (error (setq checkdoc-spellcheck-documentation-flag nil))))
+
+(defun checkdoc--docstring-words (end)
+  "The words of the doc string between point and END worth checking.
+Each is (WORD START END).  Lists describing meta-syntax or bound
+variables, bound symbols, capitals and keymap expressions are left out."
+  (save-excursion
+    (skip-chars-forward "^a-zA-Z")
+    (let (words case-fold-search)
+      (while (< (point) end)
+        (if (save-excursion (forward-char -1) (looking-at "[('`]"))
+            (forward-sexp 1)
+          (let* ((start (point))
+                 (word (buffer-substring-no-properties
+                        start (progn (skip-chars-forward "a-zA-Z-") (point))))
+                 (sym (intern-soft word)))
+            (unless (or (and sym (or (boundp sym) (fboundp sym)))
+                        ;; All caps with th, or s tacked on the end for
+                        ;; pluralization or number.
+                        (string-match "^[A-Z][A-Z]+\\(s\\|th\\)?$" word)
+                        (looking-at "}")) ; a keymap expression
+              (push (list word start (point)) words))))
+        (skip-chars-forward "^a-zA-Z"))
+      (nreverse words))))
+
+(defun checkdoc--misspelled (words)
+  "The misspelled words of WORDS, each (WORD START END), as (WORD START END):
+a word of a hyphenated one is itself.  `checkdoc-ispell-lisp-words' are
+spelled right."
+  (let* ((text (mapconcat #'car words " "))
+         (bad (romacs-spell-misspelled text (ispell--languages)))
+         (at 0) found)
+    (dolist (w words)
+      (let ((s at) (e (+ at (length (car w)))))
+        (setq at (1+ e))
+        (pcase-dolist (`(,bs . ,be) bad)
+          (when (and (<= s bs) (<= be e))
+            (let ((word (substring text bs be)))
+              (unless (member-ignore-case word checkdoc-ispell-lisp-words)
+                (push (list word (+ (nth 1 w) (- bs s)) (+ (nth 1 w) (- be s))) found)))))))
+    (nreverse found)))
 
 (defun checkdoc-ispell-docstring-engine (end &optional take-notes)
-  "Run the Ispell tools on the doc string between point and END.
-Since Ispell isn't Lisp-smart, we must pre-process the doc string
-before using the Ispell engine on it.
+  "Check the spelling of the doc string between point and END.
+Since a spell checker isn't Lisp-smart, the doc string's symbols and
+meta-syntax are left out first.
 
 With a non-nil TAKE-NOTES, store all errors found in a warnings
-buffer, otherwise stop after the first error."
+buffer, otherwise offer corrections word by word."
   (when (and checkdoc-spellcheck-documentation-flag
              ;; If the user wants no questions or fixing, then we must
              ;; disable spell checking as not useful.
@@ -2260,44 +2286,19 @@ buffer, otherwise stop after the first error."
                       (not (eq checkdoc-autofix-flag 'never)))))
     (checkdoc-ispell-init)
     (unless checkdoc-spellcheck-documentation-flag
-      ;; this happens when (checkdoc-ispell-init) can't start `ispell-program-name'
-      (user-error "No spellchecker installed: check the variable `ispell-program-name'"))
-    (save-excursion
-      (skip-chars-forward "^a-zA-Z")
-      (let (word sym case-fold-search word-beginning word-end) ;; err
-        (while (and (< (point) end)) ;; (not err)
-          (if (save-excursion (forward-char -1) (looking-at "[('`]"))
-              ;; Skip lists describing meta-syntax, or bound variables
-              (forward-sexp 1)
-            (setq word-beginning (point)
-                  word-end (progn
-                             (skip-chars-forward "a-zA-Z-")
-                             (point))
-                  word (buffer-substring-no-properties word-beginning word-end)
-                  sym (intern-soft word))
-            (unless (and sym (or (boundp sym) (fboundp sym)))
-              ;; Find out how we spell-check this word.
-              (unless (or
-                       ;; All caps with option th, or s tacked on the
-                       ;; end for pluralization or number.
-                       (string-match "^[A-Z][A-Z]+\\(s\\|th\\)?$" word)
-                       (looking-at "}") ; a keymap expression
-                       )
-                (save-excursion
-                  (let ((lk last-input-event))
-                    (if take-notes
-                        (progn
-                          (unless (ispell-correct-p)
-                            (checkdoc-create-error
-                             (ispell-error-checking-word word)
-                             word-beginning word-end)))
-                      (ispell-word nil t))
-                    (if (not (equal last-input-event lk))
-                        (progn
-                          (sit-for 0)
-                          (message "Continuing..."))))))))
-          (skip-chars-forward "^a-zA-Z"))
-        nil)))) ;; err
+      ;; This happens when `checkdoc-ispell-init' finds no dictionary.
+      (user-error "No spelling dictionary found: check the variable `ispell-dictionary'"))
+    (let ((misspelled (checkdoc--misspelled (checkdoc--docstring-words end))))
+      (if take-notes
+          (pcase-dolist (`(,word ,start ,end) misspelled)
+            (checkdoc-create-error (format "Misspelled word: %s" word) start end))
+        (let ((marks (mapcar (lambda (w) (copy-marker (nth 1 w))) misspelled)))
+          (dolist (mark marks)
+            (save-excursion
+              (goto-char mark)
+              (ispell-word t t))
+            (set-marker mark nil)))))
+    nil))
 
 ;;; Rogue space checking engine
 ;;
