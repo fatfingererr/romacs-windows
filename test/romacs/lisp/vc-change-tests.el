@@ -496,6 +496,61 @@ the refusal."
       (should (string-match-p " 1/2" (vc-change-tests--shown)))
       (should (vc-change--reviewed-p (romacs-section-data (vc-change-tests--file "c.txt")))))))
 
+(ert-deftest vc-change-reverts-a-hunk-of-crlf-lines ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--write root "w.txt" "a\r\nb\r\nc\r\n")
+    (vc-change-tests--git root "add" "w.txt")
+    (vc-change-tests--git root "commit" "-q" "-m" "two")
+    (vc-change-tests--write root "w.txt" "a\r\nB\r\nc\r\n")
+    (let ((view (vc-change-show root "HEAD" :worktree)))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (romacs-sections-expand (vc-change-tests--file "w.txt"))
+        (vc-change-tests--settle)
+        (goto-char (point-min))
+        (re-search-forward "^\\+B")
+        (should-not (vc-change-tests--revert-at view))))
+    (should (equal (with-temp-buffer (insert-file-contents-literally (expand-file-name "w.txt" root)) (buffer-string))
+                   "a\r\nb\r\nc\r\n"))))
+
+(ert-deftest vc-change-revert-checks-the-disk-for-any-target ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (vc-change-tests--git root "commit" "-q" "-am" "two")
+    (let ((view (vc-change-show root "HEAD~1" "HEAD")))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (romacs-sections-expand (vc-change-tests--file "a.txt"))
+        (vc-change-tests--settle)
+        ;; Edited after the listing, the hunk's lines still in place.
+        (vc-change-tests--write root "a.txt" "1\n2\nthree\n4\n5\n6\n")
+        (goto-char (point-min))
+        (re-search-forward "^\\+three$")
+        (should-error (vc-change-tests--revert-at view) :type 'user-error)
+        (should (equal (vc-change-tests--read root "a.txt") "1\n2\nthree\n4\n5\n6\n"))))))
+
+(ert-deftest vc-change-revert-dropped-when-the-view-is-reused ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (let ((view (vc-change-show root "HEAD" :worktree "reused")))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (goto-char (romacs-section-start (vc-change-tests--file "a.txt")))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (vc-change-revert)))
+      ;; Made again for another change before the patch came.
+      (should (eq (vc-change-show root nil "HEAD" "reused") view))
+      (vc-change-tests--settle view)
+      (let ((deadline (+ (float-time) 1)))
+        (while (< (float-time) deadline) (accept-process-output nil 0.05)))
+      (should (equal (vc-change-tests--read root "a.txt") "1\n2\nthree\n4\n5\n")))))
+
+(ert-deftest vc-change-views-of-two-roots ()
+  (let ((a (vc-change--make :root "/w/one/romacs/" :base "HEAD" :target :worktree))
+        (b (vc-change--make :root "/w/two/romacs/" :base "HEAD" :target :worktree)))
+    (should-not (equal (vc-change--buffer-name a) (vc-change--buffer-name b)))
+    (should (string-match-p "/w/one/romacs" (vc-change--buffer-name a)))))
+
 (ert-deftest vc-change-patch-headers ()
   (should (equal (vc-change--patch-header '(:file "a b" :status modified)) "--- a/a b\t\n+++ b/a b\t\n"))
   (should (equal (vc-change--patch-header '(:file "n" :status untracked)) "--- /dev/null\n+++ b/n\n"))

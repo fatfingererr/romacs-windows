@@ -476,7 +476,8 @@ the null device on the other."
   (or (null lines)
       (and (file-readable-p path)
            (with-temp-buffer
-             (insert-file-contents path)
+             ;; Decoded as patches are: a CR stays at a CRLF line's end.
+             (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents path))
              (forward-line (1- start))
              (cl-every (lambda (line)
                          (prog1 (and (not (eobp))
@@ -484,65 +485,67 @@ the null device on the other."
                            (forward-line 1)))
                        lines)))))
 
-(defun vc-change--check-hunk (entry hunk)
-  "Refuse to revert HUNK unless ENTRY's file has its target lines where the
-hunk says: elsewhere, the backend may take an identical block out instead."
-  (unless (vc-change--lines-at-p (expand-file-name (plist-get entry :file) (vc-change-root vc-change--change))
-                                 (plist-get (romacs-section-data hunk) :new)
-                                 (vc-change--hunk-new-lines hunk))
-    (user-error "%s changed since; refresh the view" (plist-get entry :file))))
+(defun vc-change--check-disk (change entry &optional hunk)
+  "Refuse to revert ENTRY of CHANGE unless its file on disk is as the view
+listed it and, with HUNK, has HUNK's target lines where HUNK says:
+elsewhere, the backend may take an identical block out instead."
+  (let ((path (expand-file-name (plist-get entry :file) (vc-change-root change))))
+    (unless (and (equal (plist-get entry :fingerprint) (vc-change--disk-print entry (vc-change-root change)))
+                 (or (null hunk)
+                     (vc-change--lines-at-p path (plist-get (romacs-section-data hunk) :new)
+                                            (vc-change--hunk-new-lines hunk))))
+      (user-error "%s changed since; refresh the view" (plist-get entry :file)))))
 
-(defun vc-change--reverted (view error)
-  "A revert in VIEW ended with ERROR, or nil: say so, and refresh VIEW."
+(defun vc-change--current-p (view change)
+  "Whether VIEW still shows CHANGE, not made again for another since."
+  (and (buffer-live-p view) (eq (buffer-local-value 'vc-change--change view) change)))
+
+(defun vc-change--reverted (view change error)
+  "A revert of CHANGE ended with ERROR, or nil: say so, and refresh VIEW
+if it still shows CHANGE."
   (if error
       (message "Not reverted: %s" error)
     (message "Reverted")
-    (when (buffer-live-p view)
+    (when (vc-change--current-p view change)
       (with-current-buffer view (vc-change-refresh)))))
 
-(defun vc-change--apply-reverse (patch)
-  "Take PATCH, a buffer, out of the working tree, then refresh this view."
-  (let ((change vc-change--change)
-        (view (current-buffer)))
-    (vc-call-backend (vc-change-backend change) 'apply-patch (vc-change-root change) patch
-                     (lambda (error) (vc-change--reverted view error))
-                     :reverse t)))
+(defun vc-change--apply-reverse (view change patch)
+  "Take PATCH, a buffer, out of CHANGE's working tree, then refresh VIEW."
+  (vc-call-backend (vc-change-backend change) 'apply-patch (vc-change-root change) patch
+                   (lambda (error) (vc-change--reverted view change error))
+                   :reverse t))
 
-(defun vc-change--revert-file (entry)
-  "Take ENTRY's whole patch out of the working tree: renames, modes and
-binary contents included, then refresh this view."
-  (let ((change vc-change--change)
-        (view (current-buffer)))
-    ;; The patch is fetched now: the file must be as the view showed it.
-    (when-let* ((seen (plist-get entry :fingerprint)))
-      (unless (equal seen (vc-change--disk-print entry (vc-change-root change)))
-        (user-error "%s changed since; refresh the view" (plist-get entry :file))))
-    (apply #'vc-call-backend (vc-change-backend change) 'change-patch (vc-change-root change)
-           (append (vc-change--ends)
-                   (list entry
-                         (lambda (out error)
-                           (cond (error (vc-change--reverted view error))
-                                 ((buffer-live-p view)
-                                  (with-current-buffer view (vc-change--apply-reverse out)))))
-                         t)))))
+(defun vc-change--revert-file (view change ends entry)
+  "Take ENTRY's whole patch between ENDS out of CHANGE's working tree:
+renames, modes and binary contents included, then refresh VIEW.  The
+patch is dropped if VIEW was made again for another change meanwhile."
+  (apply #'vc-call-backend (vc-change-backend change) 'change-patch (vc-change-root change)
+         (append ends
+                 (list entry
+                       (lambda (out error)
+                         (cond (error (vc-change--reverted view change error))
+                               ((vc-change--current-p view change) (vc-change--apply-reverse view change out))))
+                       t))))
 
 (defun vc-change-revert ()
   "Take the hunk at point out of the working tree, or on a file's line its
-whole change, after asking; then refresh the view.  A hunk reverts only
-where the file has its target lines, a file only where it has the
-target's content."
+whole change, after asking; then refresh the view.  It reverts only a
+file still as the view listed it, a hunk only where its lines are."
   (interactive nil vc-change-mode)
   (let* ((section (or (romacs-sections-at) (user-error "No file here")))
          (hunk (and (vc-change--hunk-p section) section))
-         (entry (romacs-section-data (romacs-sections-top section))))
-    (when hunk (vc-change--check-hunk entry hunk))
+         (entry (romacs-section-data (romacs-sections-top section)))
+         (change vc-change--change)
+         (ends (vc-change--ends))
+         (view (current-buffer)))
     (when (y-or-n-p (format (if hunk "Revert this hunk of %s in the working tree? "
                               "Revert %s in the working tree? ")
                             (plist-get entry :file)))
+      (vc-change--check-disk change entry hunk)
       (if (not hunk)
-          (vc-change--revert-file entry)
+          (vc-change--revert-file view change ends entry)
         (let ((patch (vc-change--patch-of entry hunk)))
-          (unwind-protect (vc-change--apply-reverse patch)
+          (unwind-protect (vc-change--apply-reverse view change patch)
             (kill-buffer patch)))))))
 
 ;;;; Commands
@@ -608,11 +611,9 @@ ENTRY's counts."
           (plist-get entry :added) (plist-get entry :deleted))))
 
 (defun vc-change--fingerprint (entry root)
-  "ENTRY with a :fingerprint (`vc-change--disk-print') when it has no new
-object name, as a working tree's file has not."
-  (if (plist-get entry :new-oid)
-      entry
-    (append entry (list :fingerprint (vc-change--disk-print entry root)))))
+  "ENTRY with a :fingerprint, its file on disk now (`vc-change--disk-print'):
+what a revert checks, and a working-tree file's reviewed mark is kept by."
+  (append entry (list :fingerprint (vc-change--disk-print entry root))))
 
 (defun vc-change--files-arrived (files error)
   "Show FILES, or ERROR; unfold the files kept open and go back to the one
@@ -693,13 +694,13 @@ the whole refresh sees one state of the repository, however its refs move."
 ;;;; Entry points
 
 (defun vc-change--buffer-name (change)
-  "The name of CHANGE's view."
-  (format "*change: %s*"
+  "The name of CHANGE's view: its title or endpoints, and its root."
+  (format "*change: %s %s*"
           (or (vc-change-title change)
-              (format "%s..%s %s"
+              (format "%s..%s"
                       (vc-change--name-endpoint (vc-change-base change))
-                      (vc-change--name-endpoint (vc-change-target change))
-                      (file-name-nondirectory (directory-file-name (vc-change-root change)))))))
+                      (vc-change--name-endpoint (vc-change-target change))))
+          (abbreviate-file-name (directory-file-name (vc-change-root change)))))
 
 (defun vc-change--name-endpoint (endpoint)
   "ENDPOINT, short, for a buffer name."

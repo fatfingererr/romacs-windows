@@ -108,6 +108,22 @@ new mode 100755
         (should (string-match-p "^\\+keep.txt" (buffer-substring (car link) (cdr link)))))
       (should (= (cddr (car (last spans))) (point-max))))))
 
+(ert-deftest vc-git-change-only-its-own-patch ()
+  (let ((out (generate-new-buffer " *patch*")) got)
+    (unwind-protect
+        (progn
+          (with-current-buffer out (insert vc-git-change-tests--patches))
+          (funcall (vc-git--change-only "keep.txt" (lambda (b e) (setq got (list (and b (with-current-buffer b (buffer-string))) e))))
+                   out nil)
+          (should-not (car got))
+          (should (string-match-p "not in this change" (cadr got)))
+          (with-current-buffer out (widen))
+          (funcall (vc-git--change-only "gone.txt" (lambda (b e) (setq got (list (and b (with-current-buffer b (buffer-string))) e))))
+                   out nil)
+          (should (string-prefix-p "diff --git a/gone.txt" (car got)))
+          (should-not (string-match-p "link" (car got))))
+      (kill-buffer out))))
+
 ;;;; Against a repository
 
 (defmacro vc-git-change-tests--with-repo (&rest body)
