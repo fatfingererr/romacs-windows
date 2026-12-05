@@ -1,6 +1,8 @@
 //! A character's ink past its text area: it draws under its own ink clip,
 //! while its row's face paint (a box) keeps the text area's clip; and a
 //! rounded layer's content never touches its rim or the corners outside it.
+//! Past the text area a character's ink blends over what is there, never
+//! over its face's background.
 
 use super::*;
 use romacs_display_protocol::types::Rect;
@@ -36,7 +38,7 @@ fn overhang_frame() -> FrameGlyphBuffer {
     frame
 }
 
-fn green(p: [u8; 4]) -> bool { p[1] > 120 && p[1] > p[0] + 60 && p[1] > p[2] + 60 }
+fn green(p: [u8; 4]) -> bool { p[1] > 120 && p[1] > p[0].saturating_add(60) && p[1] > p[2].saturating_add(60) }
 fn lit(p: [u8; 4]) -> bool { p[0] > 100 && p[1] > 100 && p[2] > 100 }
 
 /// Where PIXELS show the box and the `M`: green left of the text area, any
@@ -56,8 +58,81 @@ fn a_character_inks_past_the_text_area_where_its_box_does_not() {
     let frame = overhang_frame();
     h.renderer.render_frame_glyphs(&h.view, &frame, &mut h.atlas, mapping_for(&frame, W, H), false, None);
     assert_eq!(overhang_seen(&read_back(&h)), (false, true, true, false), "root frame");
+    clear(&mut h, Color::BLACK);
     h.renderer.render_frame_content(&h.view, &frame, &mut h.atlas, W, H, 0.0, 0.0, false, 0.0, None, 1.0);
     assert_eq!(overhang_seen(&read_back(&h)), (false, true, true, false), "child frame content");
+}
+
+/// Paint the whole target COLOR.
+fn clear(h: &mut Harness, color: Color) {
+    let mut frame = FrameGlyphBuffer::with_size(SIZE.0, SIZE.1);
+    frame.background = color;
+    h.renderer.render_frame_glyphs(&h.view, &frame, &mut h.atlas, mapping_for(&frame, W, H), false, None);
+}
+
+/// A `W` on a bright blue highlight whose cell starts 6 pixels left of the
+/// text area, over a dark gray fringe, inking under INK.
+fn highlighted_frame() -> FrameGlyphBuffer {
+    let mut frame = FrameGlyphBuffer::with_size(SIZE.0, SIZE.1);
+    frame.background = Color::rgb(0.2, 0.2, 0.2);
+    frame.set_face(FaceId::new(33), Color::WHITE, Some(Color::rgb(0.0, 0.3, 1.0)), 400, false, 0, None, 0, None, 0, None);
+    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, Some(AREA));
+    frame.add_char('W', 10.0, 34.0, 10.0, 18.0, 14.0, false);
+    if let Some(FrameGlyph::Char { ink_clip, .. }) = frame.glyphs.last_mut() { *ink_clip = Some(INK); }
+    frame
+}
+
+fn blue(p: [u8; 4]) -> bool { p[2] > p[0].saturating_add(24) }
+
+/// The pixels of columns XS in PIXELS.
+fn columns(pixels: &[u8], xs: std::ops::Range<u32>) -> Vec<[u8; 4]> {
+    xs.flat_map(|x| (0..64).map(move |y| px(pixels, x, y))).collect()
+}
+
+/// What PIXELS show of the highlighted `W`: blue past the text area, the
+/// glyph lit there (over a fringe 124 bright), blue in the text area.
+fn highlight_seen(pixels: &[u8]) -> (bool, bool, bool) {
+    let (past, inside) = (columns(pixels, 8..16), columns(pixels, 16..26));
+    (past.iter().any(|&p| blue(p)), past.iter().any(|p| p[0] > 180), inside.iter().any(|&p| blue(p)))
+}
+
+/// Whether PIXELS left of INK are all the fringe's.
+fn fringe_untouched(pixels: &[u8]) -> bool {
+    columns(pixels, 0..8).iter().all(|&p| p == px(pixels, 0, 0))
+}
+
+#[test]
+fn a_characters_ink_past_the_text_area_blends_over_the_fringe_not_its_highlight() {
+    let Some(mut h) = try_harness() else {
+        eprintln!("SKIP: no GPU adapter");
+        return;
+    };
+    let frame = highlighted_frame();
+    h.renderer.render_frame_glyphs(&h.view, &frame, &mut h.atlas, mapping_for(&frame, W, H), false, None);
+    let pixels = read_back(&h);
+    assert_eq!((highlight_seen(&pixels), fringe_untouched(&pixels)), ((false, true, true), true), "root frame");
+    clear(&mut h, frame.background);
+    h.renderer.render_frame_content(&h.view, &frame, &mut h.atlas, W, H, 0.0, 0.0, false, 0.0, None, 1.0);
+    let pixels = read_back(&h);
+    assert_eq!((highlight_seen(&pixels), fringe_untouched(&pixels)), ((false, true, true), true), "child frame content");
+}
+
+/// The same in a rounded layer, its content drawn under a stencil: the ink
+/// past the text area blends over the layer's padding.
+#[test]
+fn a_rounded_layers_ink_past_the_text_area_blends_over_its_padding() {
+    let Some(mut h) = try_harness() else {
+        eprintln!("SKIP: no GPU adapter");
+        return;
+    };
+    clear(&mut h, Color::BLACK);
+    let mut child = highlighted_frame();
+    child.layer.radius = 24.0;
+    child.layer.outline = Some(Color::RED);
+    h.renderer.render_child_frame(&h.view, &child, 0.0, 0.0,
+        romacs_display_protocol::RootSurfaceRect::new(0.0, 0.0, SIZE.0, SIZE.1).unwrap(),
+        &mut h.atlas, W, H, false, 0.0, false, 0, 0.0, 0.0, 1.0).expect("child picture admitted");
+    assert_eq!(highlight_seen(&read_back(&h)), (false, true, true));
 }
 
 /// The signed distance from pixel (X, Y)'s centre to the target's box
@@ -73,9 +148,7 @@ fn rounded_distance(x: u16, y: u16, inset: f32, radius: f32) -> f32 {
 /// A glass layer the whole target, corners 24 round and a red hairline
 /// round it, under white `M`s everywhere when INKED, unclipped.
 fn glass(h: &mut Harness, inked: bool) -> Vec<u8> {
-    let mut parent = FrameGlyphBuffer::with_size(SIZE.0, SIZE.1);
-    parent.background = Color::BLACK;
-    h.renderer.render_frame_glyphs(&h.view, &parent, &mut h.atlas, mapping_for(&parent, W, H), false, None);
+    clear(h, Color::BLACK);
     let mut child = FrameGlyphBuffer::with_size(SIZE.0, SIZE.1);
     child.background = Color::rgb(0.1, 0.1, 0.3);
     child.layer.radius = 24.0;

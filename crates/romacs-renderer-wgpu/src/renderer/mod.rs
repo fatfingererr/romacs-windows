@@ -44,6 +44,7 @@ mod layer_text;
 mod media;
 mod models;
 mod clip;
+mod overhang;
 mod resources;
 mod root_picture;
 pub use root_picture::{Painted, PaintTarget, RootPicture};

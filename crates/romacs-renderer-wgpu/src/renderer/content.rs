@@ -13,6 +13,7 @@ use super::super::glyph_atlas::{
 };
 use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
 use super::GlyphRenderStats;
+use super::overhang::{CoverageQuad, draw_coverage, push_coverage};
 use super::WgpuRenderer;
 use super::frame_pass::{BoxSpan, collect_frame_box_spans};
 use super::glyphs::{
@@ -530,6 +531,7 @@ impl WgpuRenderer {
         let mut mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])> = Vec::new();
+        let mut overhang_data: Vec<CoverageQuad> = Vec::new();
         let opaque_text = frame.background_alpha == 1.0;
         let enable_subpixel = glyph_atlas.subpixel_enabled() && opaque_text;
 
@@ -773,60 +775,19 @@ impl WgpuRenderer {
                         None
                     };
 
-                    let Some(subpixel_vertices) = super::clip::clip_subpixel_quad(
-                        build_coverage_vertices(
-                            glyph_x,
-                            glyph_y,
-                            glyph_w,
-                            glyph_h,
-                            tex_u_min,
-                            tex_u_max,
-                            tex_v_min,
-                            tex_v_max,
-                            subpixel_fg,
-                            subpixel_bg,
-                        ),
-                        effective_clip.as_ref(),
-                    ) else {
-                        continue;
-                    };
-
-                    let overstrike_subpixel_vertices = if overstrike {
-                        let ox = 1.0 / sf;
-                        super::clip::clip_subpixel_quad(
-                            build_coverage_vertices(
-                                glyph_x + ox,
-                                glyph_y,
-                                glyph_w,
-                                glyph_h,
-                                tex_u_min,
-                                tex_u_max,
-                                tex_v_min,
-                                tex_v_max,
-                                subpixel_fg,
-                                subpixel_bg,
-                            ),
-                            effective_clip.as_ref(),
-                        )
-                    } else {
-                        None
-                    };
-
                     if is_color {
                         color_data.push((entry, vertices));
                         if let Some(ov) = overstrike_vertices {
                             color_data.push((entry, ov));
                         }
-                    } else if matches!(entry, AnyAtlasEntry::Subpixel(_)) {
-                        subpixel_data.push((entry, subpixel_vertices));
-                        if let Some(ov) = overstrike_subpixel_vertices {
-                            subpixel_data.push((entry, ov));
-                        }
-                    } else {
-                        mask_data.push((entry, subpixel_vertices));
-                        if let Some(ov) = overstrike_subpixel_vertices {
-                            mask_data.push((entry, ov));
-                        }
+                        continue;
+                    }
+                    let opaque = if matches!(entry, AnyAtlasEntry::Subpixel(_)) { &mut subpixel_data } else { &mut mask_data };
+                    let strict = clip_rect.map(|clip| Rect { x: clip.x + offset_x, y: clip.y + offset_y, ..clip });
+                    for ox in [Some(0.0), overstrike.then_some(1.0 / sf)].into_iter().flatten() {
+                        let quad = build_coverage_vertices(glyph_x + ox, glyph_y, glyph_w, glyph_h,
+                            tex_u_min, tex_u_max, tex_v_min, tex_v_max, subpixel_fg, subpixel_bg);
+                        push_coverage((entry, quad), (strict, effective_clip), opaque, &mut overhang_data);
                     }
                 }
             }
@@ -1167,6 +1128,11 @@ impl WgpuRenderer {
         } else {
             &self.pipelines.grayscale_glyph
         };
+        let overhang_pl = if use_stencil {
+            &self.pipelines.stencil_transparent_glyph
+        } else {
+            &self.pipelines.transparent_glyph
+        };
         let subpixel_pl = if use_stencil {
             &self.pipelines.stencil_subpixel_glyph
         } else {
@@ -1323,94 +1289,12 @@ impl WgpuRenderer {
                 pass.draw(0..rounded_border_vertices.len() as u32, 0..1);
             }
 
-            // --- Draw mask text glyphs ---
-            if !mask_data.is_empty() {
-                let all_vertices: Vec<CoverageGlyphVertex> = mask_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-
-                let mask_upload =
-                    self.arenas
-                        .coverage
-                        .upload(&self.device, &self.queue, &all_vertices);
-                stats.glyph_vertex_buffer_creations += 1;
-
-                pass.set_pipeline(glyph_pl);
-                pass.set_bind_group(0, draw.binding(), &[]);
-                if let Some(ref upload) = mask_upload {
-                    pass.set_vertex_buffer(0, self.arenas.coverage.slice(upload));
-                }
-
-                let mut i = 0;
-                while i < mask_data.len() {
-                    let (entry, _) = &mask_data[i];
-                    let page_id = entry.binding_id_value();
-                    let batch_start = i;
-                    i += 1;
-                    while i < mask_data.len() && mask_data[i].0.binding_id_value() == page_id {
-                        i += 1;
-                    }
-                    let bg = match glyph_atlas.atlas_bind_group(*entry) {
-                        Ok(bg) => bg,
-                        Err(err) => {
-                            tracing::warn!(?err, "skipping stale content mask glyph batch");
-                            continue;
-                        }
-                    };
-                    let vert_start = (batch_start * 6) as u32;
-                    let vert_end = (i * 6) as u32;
-                    pass.set_bind_group(1, bg, &[]);
-                    stats.glyph_bind_group_changes += 1;
-                    pass.draw(vert_start..vert_end, 0..1);
-                    stats.glyph_draw_calls += 1;
-                }
-            }
-
-            // --- Draw subpixel LCD text glyphs ---
-            if !subpixel_data.is_empty() {
-                let all_vertices: Vec<CoverageGlyphVertex> = subpixel_data
-                    .iter()
-                    .flat_map(|(_, verts)| verts.iter().copied())
-                    .collect();
-
-                let subpixel_upload =
-                    self.arenas
-                        .coverage
-                        .upload(&self.device, &self.queue, &all_vertices);
-                stats.glyph_vertex_buffer_creations += 1;
-
-                pass.set_pipeline(subpixel_pl);
-                pass.set_bind_group(0, draw.binding(), &[]);
-                if let Some(ref upload) = subpixel_upload {
-                    pass.set_vertex_buffer(0, self.arenas.coverage.slice(upload));
-                }
-
-                let mut i = 0;
-                while i < subpixel_data.len() {
-                    let (entry, _) = &subpixel_data[i];
-                    let page_id = entry.binding_id_value();
-                    let batch_start = i;
-                    i += 1;
-                    while i < subpixel_data.len()
-                        && subpixel_data[i].0.binding_id_value() == page_id
-                    {
-                        i += 1;
-                    }
-                    let bg = match glyph_atlas.atlas_bind_group(*entry) {
-                        Ok(bg) => bg,
-                        Err(err) => {
-                            tracing::warn!(?err, "skipping stale content subpixel glyph batch");
-                            continue;
-                        }
-                    };
-                    let vert_start = (batch_start * 6) as u32;
-                    let vert_end = (i * 6) as u32;
-                    pass.set_bind_group(1, bg, &[]);
-                    stats.glyph_bind_group_changes += 1;
-                    pass.draw(vert_start..vert_end, 0..1);
-                    stats.glyph_draw_calls += 1;
-                }
+            // --- Draw mask and subpixel LCD text glyphs, then their ink past
+            // the text area over the padding already there ---
+            pass.set_bind_group(0, draw.binding(), &[]);
+            for (pipeline, quads) in [(glyph_pl, &mask_data), (subpixel_pl, &subpixel_data), (overhang_pl, &overhang_data)] {
+                let arena = (&*self.device, &*self.queue, &mut self.arenas.coverage);
+                draw_coverage(&mut pass, pipeline, quads, arena, glyph_atlas, &mut stats);
             }
 
             // --- Draw color text glyphs (emoji) ---
