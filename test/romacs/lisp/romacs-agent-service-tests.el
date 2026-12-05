@@ -1002,6 +1002,34 @@ a state root of its own, and a service of its own on `socket'."
       (should (equal (car (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 19 "after" 17)))
                      (seq-filter (lambda (unit) (> (car unit) 17)) live))))))
 
+;; An old chat resumed: its turns past SQLite's records are its journal's,
+;; and its history and open serve them, its cursor no further than read.
+(ert-deftest romacs-agent-service-history-reads-on-past-sqlite ()
+  (romacs-agent-service-tests--with-stored
+    (write-region (romacs-agent-service-tests--turn 20 4) nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+    (romacs-agent-service-start socket)
+    (let ((client (romacs-agent-client-connect socket)) (live (romacs-agent-service-tests--live session)))
+      (should (wait (romacs-agent-client-revision client)))
+      (let ((answer nil))
+        (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" 25 "after" 19)
+                                     (lambda (result) (setq answer result)))
+        (should (wait answer))
+        (should (car answer))
+        (should (equal (gethash "seq" (car (last (car answer)))) 25))
+        (should (= (romacs-agent-service--last-seq session) 25))
+        (should (equal (mapcar (lambda (unit) (cons (gethash "seq" unit) (json-serialize (gethash "events" unit)))) (car answer))
+                       (seq-filter (lambda (unit) (> (car unit) 19)) live)))
+        (should (= (gethash "seq" (nth 1 answer)) 25)))
+      ;; Asked past what there is: its cursor says how far it read.
+      (let ((answer nil))
+        (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" 40 "after" 22)
+                                     (lambda (result) (setq answer result)))
+        (should (wait answer))
+        (should (= (gethash "seq" (nth 1 answer)) 25)))
+      ;; Read from the end: the turn past SQLite's comes.
+      (let ((units (car (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 25 "turns" 1)))))
+        (should (equal (last units 2) (last live 2)))))))
+
 (ert-deftest romacs-agent-service-a-remote-chat-draws-as-the-local-one ()
   ;; A chat of the session drawn through the service (another machine's,
   ;; here this one's) is the chat this editor draws of it: its history,

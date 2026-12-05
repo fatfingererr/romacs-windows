@@ -300,12 +300,15 @@ query for those in SQLite, a journal's size for the others."
                                    most-positive-fixnum
                                  (or (gethash "seq" status) 0))
                             ends))
-                  ((romacs-agent-events-p (romacs-agent--quiet-session dir))
-                   (push id in-sqlite))
-                  (t (puthash id (romacs-agent--journal-end (romacs-agent--quiet-session dir)) ends)))))
+                  ;; Its store not read: not looked at until it is.
+                  (t (ignore-error romacs-agent-store-unread
+                       (if (romacs-agent-events-p (romacs-agent--quiet-session dir)) (push id in-sqlite)
+                         (puthash id (romacs-agent--journal-end (romacs-agent--quiet-session dir)) ends)))))))
              romacs-agent--quiet)
-    (when in-sqlite
-      (pcase-dolist (`(,id . ,end) (romacs-agent-events-ends in-sqlite)) (puthash id end ends)))
+    ;; Past SQLite's records, an old chat resumed writes its journal.
+    (pcase-dolist (`(,id . ,end) (and in-sqlite (romacs-agent-events-ends in-sqlite)))
+      (let ((journal (expand-file-name "journal.jsonl" (expand-file-name id (romacs-agent--state-root)))))
+        (puthash id (max end (1+ (or (romacs-agent-store--last-seq journal) 0))) ends)))
     ends))
 
 (defun romacs-agent--quiet-tick ()

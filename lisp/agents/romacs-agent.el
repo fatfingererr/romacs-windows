@@ -48,11 +48,11 @@
 (declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 (declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate))
+(declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate &optional end))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-pager "romacs-agent-events" (session))
+(declare-function romacs-agent-events-pager "romacs-agent-events" (session &optional from))
 (declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
-(declare-function romacs-agent-events-journal-start "romacs-agent-events" (session))
+(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent--draft-written "romacs-agent-queue" (id))
@@ -3162,9 +3162,12 @@ Records in SQLite are read a page of seqs at a time
          (fold (lambda (record) (romacs-agent--record scratch record))))
     (if (not (romacs-agent-events-p session))
         (romacs-agent--read-journal session fold from end)
-      (let ((end (or end (romacs-agent-events-end session))))
-        (cl-loop for page from (or from 0) below end by romacs-agent--events-page
-                 do (romacs-agent--read-journal session fold page (min end (+ page romacs-agent--events-page))))))
+      ;; Its journal's records past them read at once.
+      (let ((end (or end (romacs-agent--journal-end session))) (seam (car (romacs-agent-events-seam session))))
+        (cl-loop for page from (or from 0) below (min end seam) by romacs-agent--events-page
+                 do (romacs-agent--read-journal session fold page (min end seam (+ page romacs-agent--events-page))))
+        (when (< (max (or from 0) seam) end)
+          (romacs-agent--read-journal session fold (max (or from 0) seam) end))))
     (nreverse events)))
 
 (defconst romacs-agent--journal-slice (* 1024 1024)
@@ -3258,11 +3261,9 @@ FETCH called with a place giving (LINES . NEXT) as
   "The last record of SESSION's records that PREDICATE holds for, or nil.
 Only a record holding one of NEEDLES, strings, is parsed: from SQLite
 \(`romacs-agent-events-last') or a journal (`romacs-agent--journal-file-last')."
-  (if (romacs-agent-events-p session)
-      ;; Records past SQLite's are in its journal (`romacs-agent--seq-floor').
-      (or (when-let* ((from (romacs-agent-events-journal-start session)))
-            (romacs-agent--journal-file-last session needles predicate from))
-          (romacs-agent-events-last session needles predicate))
+  (if-let* ((seam (romacs-agent-events-seam session)))
+      (or (and (cdr seam) (romacs-agent--journal-file-last session needles predicate (cdr seam)))
+          (romacs-agent-events-last session needles predicate (car seam)))
     (romacs-agent--journal-file-last session needles predicate)))
 
 (defun romacs-agent--journal-file-last (session needles predicate &optional from)
@@ -3318,17 +3319,17 @@ SQLite, `romacs-agent-events-p'), passed on without looking inside.
 SKIP, called in a buffer of the records read, one a line, returns a
 function of a line's start and end, or nil: the lines it says yes to are
 passed over, unparsed."
-  (if (not (romacs-agent-events-p session)) (romacs-agent--read-journal-file session function from end skip)
-    (romacs-agent-events-read session function from end skip)
-    ;; Its records past SQLite's are its journal's, places seqs still.
-    (when-let* ((floor (max (or from 0) (romacs-agent-events-end session)))
-                ((or (null end) (< floor end)))
-                (start (romacs-agent-events-journal-start session)))
-      (romacs-agent--read-journal-file
-       session (lambda (record)
-                 (let ((seq (gethash "seq" record)))
-                   (when (and (integerp seq) (>= seq floor) (or (null end) (< seq end))) (funcall function record))))
-       start nil skip))))
+  (if-let* ((seam (romacs-agent-events-seam session)))
+      ;; SQLite's records before its seam, then its journal's, places seqs still.
+      (let ((floor (max (or from 0) (car seam))))
+        (romacs-agent-events-read session function from (if end (min end (car seam)) (car seam)) skip)
+        (when (and (cdr seam) (or (null end) (< floor end)))
+          (romacs-agent--read-journal-file
+           session (lambda (record)
+                     (let ((seq (gethash "seq" record)))
+                       (when (and (integerp seq) (>= seq floor) (or (null end) (< seq end))) (funcall function record))))
+           (cdr seam) nil skip)))
+    (romacs-agent--read-journal-file session function from end skip)))
 
 (defun romacs-agent--read-lines (function skip)
   "Call FUNCTION with each record of the current buffer's lines, in order,

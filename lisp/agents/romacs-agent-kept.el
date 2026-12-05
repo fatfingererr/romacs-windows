@@ -20,7 +20,7 @@
 (declare-function romacs-agent-events-last-prompt "romacs-agent-events" (session))
 (declare-function romacs-agent-events-journal-page "romacs-agent-events" (session items more))
 (declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
-(declare-function romacs-agent-events-journal-start "romacs-agent-events" (session))
+(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
@@ -354,11 +354,11 @@ first turn, read from its start in growing spans."
 
 (defun romacs-agent--journal-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first."
-  (if (not (romacs-agent-events-p session)) (romacs-agent--journal-file-notes session type end)
-    ;; Its notes past SQLite's are its journal's (`romacs-agent--seq-floor').
-    (append (romacs-agent-events-notes session type end)
-            (when-let* (((null end)) (from (romacs-agent-events-journal-start session)))
-              (romacs-agent--journal-file-notes session type nil from)))))
+  (if-let* ((seam (romacs-agent-events-seam session)))
+      (append (romacs-agent-events-notes session type (if end (min end (car seam)) (car seam)))
+              (when-let* (((null end)) (from (cdr seam)))
+                (romacs-agent--journal-file-notes session type nil from)))
+    (romacs-agent--journal-file-notes session type end)))
 
 (defun romacs-agent--journal-file-notes (session type &optional end from)
   "SESSION's journal's notes of TYPE (a string) from byte FROM, a
@@ -525,7 +525,7 @@ Signals on an unreadable journal; returns non-nil when handled."
                                                                                   :null-object :null :false-object :false))))
                                                     (and (hash-table-p rec) rec))))
                                               (if journal (cdr journal) (plist-get page :items))))))
-              (unless (and journal (not (romacs-agent-events-journal-turn-p (cdr journal))))
+              (unless (and (car journal) (not (romacs-agent-events-journal-turn-p (cdr journal))))
                 ;; Its turns before this page, or in SQLite, are counted when asked.
                 (when (or large journal)
                   (puthash session t romacs-agent--turns-partial))

@@ -748,7 +748,7 @@ a journal begun anew, not from what a reader of the last run held."
   "The seq of SESSION's last record as kept, journal or store: what an open
 answers, whatever the editor has folded so far."
   (if (romacs-agent-events-p session)
-      (1- (romacs-agent-events-end session))
+      (1- (romacs-agent--journal-end session))
     (or (romacs-agent-store--last-seq (expand-file-name "journal.jsonl" (romacs-agent-dir session))) 0)))
 
 (defun romacs-agent-service--pointer (path key)
@@ -1697,7 +1697,7 @@ meanwhile, or a read after a place would fold too many."
            ;; those turns begins, within a turn longer than RECORDS.
            (from (cond ((not after)
                         (or (romacs-agent-tail-start session turns records
-                                                     (and (< (1+ upto) (romacs-agent-events-end session)) (1+ upto)))
+                                                     (and (< (1+ upto) (romacs-agent--journal-end session)) (1+ upto)))
                             0))
                        ((<= (- upto after) romacs-agent-service--catch-up)
                         (or (romacs-agent-service--turn-start session (+ after 2)) 0)))))
@@ -1719,10 +1719,10 @@ meanwhile, or a read after a place would fold too many."
   "The seq of the start of the turn SESSION's records before seq END end
 in: its last prompt before END (a turn begins at one), or nil, its
 start, with none."
-  (when-let* ((db (romacs-agent-events--db)))
-    (caar (sqlite-select db (concat "select max(seq) from events where session = ? and kind = 'in' and seq < ?"
-                                    " and json_extract(record, '$.in.romacsRequest') is not null")
-                         (list (romacs-agent-id session) end)))))
+  (when-let* ((prompt (romacs-agent--journal-last
+                       session '("\"romacsRequest\"")
+                       (lambda (record) (and (< (gethash "seq" record 0) end) (romacs-agent--record-request record))))))
+    (gethash "seq" prompt)))
 
 (defun romacs-agent-service--history-reply (rpc session upto epoch units reset from)
   "A history reply of UNITS (each (SEQ . SENT)) through UPTO under EPOCH, or
@@ -1764,14 +1764,15 @@ whole units up to the budget, at least one, and a token continuing it."
 \(`romacs-agent-replay-copy', `romacs-agent-replay-record'),
 `romacs-agent-service--replay-batch' records between the editor's other
 work, then call THEN with the units of those past AFTER, each (SEQ .
-SENT), and the seq it stopped at: UPTO, or the last unit's once their
-bytes reach `romacs-agent-service--history-bytes'.  FAIL with why, should
+SENT), and the seq it stopped at: UPTO, the last unit's once their bytes
+reach `romacs-agent-service--history-bytes', or its last record's when
+they end before UPTO.  FAIL with why, should
 the store not be read or a step fail.  It stops, answering nothing, once
 RPC's connection or the service is gone."
   (let* ((scratch (romacs-agent-replay-copy session from))
-         (pager (romacs-agent-events-pager session))
+         (pager (romacs-agent-events-pager session from))
          (place (cons (1- from) most-positive-fixnum)) (lines nil) (done nil)
-         (units nil) (unit nil) (bytes 0) (stopped upto) (step nil))
+         (units nil) (unit nil) (bytes 0) (stopped nil) (read after) (step nil))
     (setq step
           (lambda ()
             (let ((scheduled nil))
@@ -1803,14 +1804,17 @@ RPC's connection or the service is gone."
                             (when-let* ((line (and (not done) (pop lines)))
                                         (record (ignore-errors (json-parse-string line :object-type 'hash-table
                                                                                   :null-object :null :false-object :false))))
-                              (if (> (gethash "seq" record 0) upto) (setq done t)
-                                (romacs-agent-replay-record scratch record)))))
+                              (let ((seq (gethash "seq" record 0)))
+                                (cond ((> seq upto) (setq done t stopped upto))
+                                      ;; Its journal's from its seam on: those before FROM folded already.
+                                      ((>= seq from) (setq read seq) (romacs-agent-replay-record scratch record)))))))
                         (if (and (not done) (or lines place))
                             (progn (run-at-time 0 nil step) (setq scheduled t))
                           (setq done 'whole))))
                     (error (setq done (error-message-string err))))
                 (unless scheduled (funcall (cdr pager))))
-              (cond ((memq done '(whole t)) (funcall then (nreverse units) stopped))
+              ;; Read to its end before UPTO: what it read is all it says.
+              (cond ((memq done '(whole t)) (funcall then (nreverse units) (or stopped (max read after))))
                     ((stringp done) (funcall fail done))))))
     (funcall step)))
 

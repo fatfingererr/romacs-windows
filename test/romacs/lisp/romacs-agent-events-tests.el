@@ -149,12 +149,12 @@ turns, and its journal's file; a state root of its own."
            (romacs-agent-test-append session (json-parse-string line)))
          (setf (romacs-agent-seq session) 16)
          ;; All its journal holds, if it is kept, SQLite holds: none of it is read.
-         (should-not (romacs-agent-events-journal-start session))
+         (should (equal (romacs-agent-events-seam session) '(17)))
          (let ((kept-bytes (or (file-attribute-size (file-attributes journal)) 0)))
            (romacs-agent--note session (romacs-mcp--object "type" "selection"))
            (should (string-search "\"seq\":17" (with-temp-buffer (insert-file-contents journal) (buffer-string))))
            ;; Read from the note on: the copy kept before it is not read.
-           (should (= (romacs-agent-events-journal-start session) kept-bytes)))
+           (should (equal (romacs-agent-events-seam session) (cons 17 kept-bytes))))
          (let ((dir (romacs-agent-dir session)) (id (romacs-agent-id session)))
            (clrhash romacs-agent--sessions)
            (romacs-agent--load dir)
@@ -168,6 +168,59 @@ turns, and its journal's file; a state root of its own."
                      (should (equal (list kept n (romacs-agent-events-tests--count (format "question %d" n) text))
                                     (list kept n 1)))))
                (kill-buffer chat)))))))))
+
+(ert-deftest romacs-agent-events-earlier-draws-each-turn-once ()
+  ;; An old chat resumed, its journal kept by its import, paged back with
+  ;; Earlier: each prompt once, in order, whether SQLite went on past the
+  ;; copy kept (turns 4 and 5) or not.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (require 'romacs-agent-log)
+  (dolist (in-sqlite '(nil (4 5)))
+    (let ((romacs-agent-store--db nil)
+          (romacs-agent-events--imported (make-hash-table :test #'equal))
+          (romacs-agent-log--chats (make-hash-table :test #'equal)))
+      (romacs-agent-events-tests--with-session
+       3
+       (lambda (session journal)
+         (should (romacs-agent-test-import session t))
+         (dolist (n in-sqlite)
+           (dolist (line (split-string (romacs-agent-events-tests--turn n (+ 2 (* 3 (1- n)))) "\n" t))
+             (romacs-agent-test-append session (json-parse-string line))))
+         (dolist (n (number-sequence (if in-sqlite 6 4) 20))
+           (write-region (romacs-agent-events-tests--turn n (+ 2 (* 3 (1- n)))) nil journal t 'silent))
+         (let ((dir (romacs-agent-dir session)))
+           (clrhash romacs-agent--sessions)
+           (let ((chat (romacs-agent-log-show (romacs-agent--load dir))))
+             (unwind-protect
+                 (with-current-buffer chat
+                   (let ((pages 0) (prompts nil))
+                     (while (and romacs-agent-log--from (< pages 30))
+                       (setq pages (1+ pages))
+                       (romacs-agent-log-earlier))
+                     (goto-char (point-min))
+                     (while (re-search-forward "question \\([0-9]+\\)" romacs-agent-log--end t)
+                       (push (string-to-number (match-string 1)) prompts))
+                     (should (equal (list in-sqlite (nreverse prompts)) (list in-sqlite (number-sequence 1 20))))))
+               (kill-buffer chat)))))))))
+
+(ert-deftest romacs-agent-events-turns-count-both-parts ()
+  ;; An old chat resumed, loaded from its tail: its turns are SQLite's
+  ;; and its journal's past them.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (require 'romacs-agent-tools)
+  (let ((romacs-agent-store--db nil)
+        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+    (romacs-agent-events-tests--with-session
+     3
+     (lambda (session journal)
+       (should (romacs-agent-test-import session))
+       (write-region (romacs-agent-events-tests--turn 4 11) nil journal nil 'silent)
+       (let ((dir (romacs-agent-dir session)))
+         (clrhash romacs-agent--sessions)
+         (let ((loaded (romacs-agent--load dir)))
+           (puthash loaded t romacs-agent--turns-partial)
+           (romacs-agent-tools--count-turns loaded)
+           (should (= (romacs-agent-turns loaded) 4))))))))
 
 (ert-deftest romacs-agent-events-long-session-loads-from-its-last-prompt ()
   ;; An ended session SQLite holds is read from its last prompt on, not

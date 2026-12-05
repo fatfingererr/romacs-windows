@@ -2367,7 +2367,7 @@ imported session's holds no turn past SQLite's records
                  (items (if journal (cdr journal) (plist-get page :items))))
             ;; An imported session's journal with no turn past SQLite's:
             ;; SQLite's last turns are read, then its journal past them.
-            (unless (and journal (not (romacs-agent-events-journal-turn-p items)))
+            (unless (and (car journal) (not (romacs-agent-events-journal-turn-p items)))
               (cond
                (more
                 (setq keep t)
