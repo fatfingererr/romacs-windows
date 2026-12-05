@@ -168,6 +168,7 @@ for a name Romacs Icons lacks."
     (vc-branch "nf-oct-git_branch" "⎇" "~") (vc-agent "nf-oct-sparkle_fill" "✦" "A")
     (vc-modified "nf-oct-dot_fill" "●" "*") (vc-ahead "nf-oct-arrow_up" "+" "+")
     (vc-behind "nf-oct-arrow_down" "-" "-")
+    (vc-settled "nf-oct-check_circle" "≡" "=")
     (mail-inbox "nf-md-inbox_outline" "▣" "I") (mail-unread "nf-cod-circle_filled" "●" "*")
     (mail-flag "nf-md-flag" "⚑" "F") (mail-attach "nf-fa-paperclip" "‡" "@")
     (mail-replied "nf-md-reply" "↩" "R")

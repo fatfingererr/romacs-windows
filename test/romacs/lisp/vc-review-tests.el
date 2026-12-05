@@ -78,19 +78,33 @@
   "ROWS' ids."
   (mapcar (lambda (row) (plist-get row :id)) rows))
 
-(ert-deftest vc-review-rows-group-sort-and-hide-merged ()
+(ert-deftest vc-review-rows-review-first-settled-folded ()
   (let ((rows (vc-review-rows vc-review-tests--work "beta" nil (make-hash-table :test #'equal))))
     ;; No main worktree, no trunk, no branch with a worktree; newest first;
-    ;; the merged branch hidden, counted in its group.
+    ;; the work the trunk holds whole folded into one group at the end.
     (should (equal (vc-review-tests--ids rows)
-                   '((group worktrees) (worktree "/w/new") (worktree "/w/done") (worktree "/w/old")
-                     (group branches) (branch "fresh") (branch "lone"))))
-    (should (equal (plist-get (nth 4 rows) :hidden) 1))
-    ;; A merged worktree stays, marked merged.
-    (should (plist-get (nth 2 rows) :merged))
-    (should-not (plist-get (nth 1 rows) :merged)))
+                   '((group worktrees) (worktree "/w/new") (worktree "/w/old")
+                     (group branches) (branch "fresh") (branch "lone") (group settled))))
+    (should (equal (plist-get (car (last rows)) :count) 2))
+    (should (plist-get (car (last rows)) :folded))
+    (should-not (plist-get (nth 1 rows) :settled)))
   (let ((rows (vc-review-rows vc-review-tests--work "beta" t (make-hash-table :test #'equal))))
-    (should (member '(branch "merged") (vc-review-tests--ids rows)))))
+    (should (equal (last (vc-review-tests--ids rows) 3)
+                   '((group settled) (worktree "/w/done") (branch "merged"))))
+    (should (plist-get (car (last rows)) :settled))
+    (should-not (plist-get (nth (- (length rows) 3) rows) :folded)))
+  ;; Uncommitted changes make it work to review; a detached head waits on its counts.
+  (let ((probes (make-hash-table :test #'equal))
+        (work (append (list :worktrees (append (plist-get vc-review-tests--work :worktrees)
+                                               '((:path "/w/detached" :head "ddd" :time 25))))
+                      vc-review-tests--work)))
+    (puthash "/w/done" '(:dirty untracked) probes)
+    (should (equal (seq-take (vc-review-tests--ids (vc-review-rows work "beta" nil probes)) 5)
+                   '((group worktrees) (worktree "/w/new") (worktree "/w/done") (worktree "/w/old")
+                     (group branches))))
+    (puthash "/w/detached" '(:ahead 1 :behind 0 :counts done) probes)
+    (should (member '(worktree "/w/detached")
+                    (seq-take (vc-review-tests--ids (vc-review-rows work "beta" nil probes)) 5)))))
 
 (ert-deftest vc-review-rows-none-while-reading-or-failed ()
   (should-not (vc-review-rows nil "beta" nil (make-hash-table)))
@@ -327,13 +341,14 @@ dirty, an even one clean."
       (vc-review-refresh)
       (funcall late '(:worktrees nil :branches nil)))))
 
-(ert-deftest vc-review-list-toggles-merged-branches ()
+(ert-deftest vc-review-list-toggles-settled-work ()
   (cl-letf (((symbol-function 'vc-fake-review-work)
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees nil :branches ((:name "done" :ahead 0 :behind 3 :time 1)))))))
     (vc-review-tests--with-list
       (should-not (string-match-p "done" (buffer-string)))
-      (vc-review-toggle-merged)
+      (should (string-match-p "Settled" (buffer-string)))
+      (vc-review-toggle-settled)
       (should (string-match-p "done" (buffer-string))))))
 
 (ert-deftest vc-review-list-shows-owners ()
@@ -416,6 +431,9 @@ dirty, an even one clean."
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
     (vc-review-tests--with-list
+      ;; Settled, so folded, until its counts say otherwise: it shows, it is asked.
+      (should-not (string-match-p "ccc" (buffer-string)))
+      (vc-review-toggle-settled)
       (should-not (string-match-p "\\+1" (buffer-string)))
       (vc-review--probe-shown (current-buffer))
       (should (member '("beta" "ccc") vc-review-tests--asked))
@@ -427,6 +445,7 @@ dirty, an even one clean."
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
     (vc-review-tests--with-list
+      (vc-review-toggle-settled)
       ;; Its state came back; its counts were queued as it scrolled away.
       (puthash "/w/loose" '(:counts pending :dirty clean) vc-review--probes)
       (setq vc-review--queue (list '(counts "/w/loose" "ccc")))
@@ -518,8 +537,12 @@ dirty, an even one clean."
          (line (vc-review--worktree-line row 77 t '(3 . 4))))
     (should (<= (string-width line) 77))
     (should (string-match-p "Subject first" line))
-    ;; A cut path keeps its end, the part that names it.
-    (should (string-match-p "0123456789" line))
+    ;; The directory's own name, cut keeping its end; the whole path its help.
+    (should (string-match-p "123456789" line))
+    (should-not (string-match-p "Worktrees" line))
+    (should (equal (get-text-property (string-match "123456789" line) 'help-echo line)
+                   "/home/someone/Worktrees/project/agent-0123456789"))
+    (should (string-match-p " agent-0123456789 " (vc-review--worktree-line row 120 t '(3 . 4))))
     (should (string-match-p "Subject first"
                             (vc-review--branch-line (list :kind 'branch :name (make-string 50 ?b) :ahead 1 :behind 0
                                                           :time 0 :now 60 :subject "Subject first words")

@@ -109,48 +109,61 @@ colour on the glass background.")
   (sort (copy-sequence entries)
         (lambda (a b) (> (or (plist-get a :time) -1) (or (plist-get b :time) -1)))))
 
-(defun vc-review--merged-p (entry)
-  "Whether ENTRY's branch has no commit the trunk lacks."
-  (eql (plist-get entry :ahead) 0))
+(defun vc-review--settled-p (row)
+  "Whether ROW is settled work: no commit known that the trunk lacks and,
+for a worktree, no uncommitted change known.  A detached head is settled
+until its counts, asked as it shows, say otherwise."
+  (not (or (> (or (plist-get row :ahead) 0) 0) (memq (plist-get row :dirty) '(modified untracked)))))
 
 (defun vc-review--worktree-row (worktree probes)
   "WORKTREE as a row, with what PROBES learnt of it: its uncommitted state
 and, detached, its counts."
-  (append (list :id (list 'worktree (plist-get worktree :path)) :kind 'worktree
-                :target (or (plist-get worktree :branch) (plist-get worktree :head))
-                :merged (and (plist-get worktree :branch) (vc-review--merged-p worktree)))
-          (gethash (plist-get worktree :path) probes)
-          worktree))
+  (let ((row (append (list :id (list 'worktree (plist-get worktree :path)) :kind 'worktree
+                           :target (or (plist-get worktree :branch) (plist-get worktree :head)))
+                     (gethash (plist-get worktree :path) probes)
+                     worktree)))
+    (append (list :settled (vc-review--settled-p row)) row)))
 
 (defun vc-review--branch-row (branch)
   "BRANCH as a row."
   (append (list :id (list 'branch (plist-get branch :name)) :kind 'branch
-                :target (plist-get branch :name) :merged (vc-review--merged-p branch))
+                :target (plist-get branch :name) :settled (vc-review--settled-p branch))
           branch))
 
-(defun vc-review-rows (work trunk show-merged probes)
+(defun vc-review-rows (work trunk show-settled probes)
   "The rows of WORK, what the backend's `review-work' gave, against TRUNK.
-A group row, then a row per worktree but the main one; a group row, then
-a row per branch other than TRUNK with no worktree, those TRUNK holds
-whole only with SHOW-MERGED.  PROBES maps a worktree to what was learnt
-of it as it showed (`vc-review--probes').  Nil while there is no WORK."
+The work to review first: a group row, then a row per worktree but the
+main one with commits the trunk lacks or uncommitted changes; a group
+row, then a row per branch other than TRUNK with no worktree and commits
+the trunk lacks.  Then a group row of the settled rest, its rows only
+with SHOW-SETTLED.  Each newest first.  PROBES maps a worktree to what
+was learnt of it as it showed (`vc-review--probes').  Nil while there is
+no WORK."
   (when (and work (not (plist-get work :error)))
-    (let* ((worktrees (vc-review--newest-first
-                       (seq-remove (lambda (w) (plist-get w :main)) (plist-get work :worktrees))))
-           (held (cons trunk (mapcar (lambda (w) (plist-get w :branch)) (plist-get work :worktrees))))
-           (all (vc-review--newest-first
-                 (seq-remove (lambda (b) (member (plist-get b :name) held)) (plist-get work :branches))))
-           (branches (if show-merged all (seq-remove #'vc-review--merged-p all))))
-      (append
-       (when worktrees
-         (cons (list :id '(group worktrees) :kind 'group :title "Worktrees" :icon 'worktree
-                     :count (length worktrees))
-               (mapcar (lambda (w) (vc-review--worktree-row w probes)) worktrees)))
-       (when all
-         (cons (list :id '(group branches) :kind 'group :title "Branches" :icon 'vc-branch
-                     :count (length branches)
-                     :hidden (- (length all) (length branches)))
-               (mapcar #'vc-review--branch-row branches)))))))
+    (let* ((held (cons trunk (mapcar (lambda (w) (plist-get w :branch)) (plist-get work :worktrees))))
+           (worktrees (mapcar (lambda (w) (vc-review--worktree-row w probes))
+                              (vc-review--newest-first
+                               (seq-remove (lambda (w) (plist-get w :main)) (plist-get work :worktrees)))))
+           (branches (mapcar #'vc-review--branch-row
+                             (vc-review--newest-first
+                              (seq-remove (lambda (b) (member (plist-get b :name) held))
+                                          (plist-get work :branches)))))
+           (settled (append (seq-filter #'vc-review--settled-p worktrees)
+                            (seq-filter #'vc-review--settled-p branches))))
+      (cl-flet ((group (id title icon rows &rest props)
+                  (append (list :id (list 'group id) :kind 'group :title title :icon icon
+                                :count (length rows))
+                          props)))
+        (append
+         (when worktrees
+           (let ((rows (seq-remove #'vc-review--settled-p worktrees)))
+             (cons (group 'worktrees "Worktrees to review" 'worktree rows) rows)))
+         (when branches
+           (let ((rows (seq-remove #'vc-review--settled-p branches)))
+             (cons (group 'branches "Branches to review" 'vc-branch rows) rows)))
+         (when settled
+           (cons (group 'settled "Settled" 'vc-settled settled :folded (not show-settled))
+                 (and show-settled settled))))))))
 
 ;;; Lines: pure but for the icons' options
 
@@ -167,7 +180,7 @@ of it as it showed (`vc-review--probes').  Nil while there is no WORK."
 
 (defun vc-review--face (row face)
   "FACE for a cell of ROW, the merged face for a merged ROW."
-  (if (plist-get row :merged) 'vc-review-merged face))
+  (if (plist-get row :settled) 'vc-review-merged face))
 
 (defun vc-review-count-widths (rows)
   "The widths (AHEAD . BEHIND) of the ahead and behind parts of ROWS' counts
@@ -256,16 +269,18 @@ A worktree an agent works in shows the agent's icon instead."
 whether it has an owner column, COUNTS the counts cell's width: they
 shrink first, the subject keeping `vc-review--subject-room'."
   (let ((room (max 0 (- width 4 1 counts 4 (if owners 6 5) vc-review--subject-room))))
-    (list (vc-review--share room (if owners 0.4 0.55) 10 30)
-          (vc-review--share room (if owners 0.35 0.45) 8 22)
+    (list (vc-review--share room (if owners 0.3 0.4) 10 24)
+          (vc-review--share room (if owners 0.4 0.6) 8 32)
           (and owners (vc-review--share room 0.25 6 16)))))
 
 (defun vc-review--path-cell (row width)
-  "ROW's worktree directory in WIDTH columns, its start cut first."
-  (let ((path (abbreviate-file-name (plist-get row :path))))
-    (propertize (if (<= (string-width path) width) path
-                  (concat "…" (substring path (- (length path) (max 0 (1- width))))))
-                'face (vc-review--face row 'vc-review-path))))
+  "ROW's worktree directory's own name in WIDTH columns, its start cut
+first; the whole path as its help."
+  (let ((name (file-name-nondirectory (directory-file-name (plist-get row :path)))))
+    (propertize (if (<= (string-width name) width) name
+                  (concat "…" (substring name (- (length name) (max 0 (1- width))))))
+                'face (vc-review--face row 'vc-review-path)
+                'help-echo (abbreviate-file-name (plist-get row :path)))))
 
 (defun vc-review--worktree-line (row width owners counts)
   "ROW, a worktree's, WIDTH wide; OWNERS, whether there is an owner column;
@@ -300,8 +315,7 @@ COUNTS, the counts cells' widths (`vc-review-count-widths')."
    (concat (vc-review--icon-space (plist-get row :icon) 'vc-review-group)
            (propertize (plist-get row :title) 'face 'vc-review-group)
            (propertize (format "  %d" (plist-get row :count)) 'face 'vc-review-hint)
-           (when (> (or (plist-get row :hidden) 0) 0)
-             (propertize (format " · %d merged hidden" (plist-get row :hidden)) 'face 'vc-review-hint)))
+           (when (plist-get row :folded) (propertize " · hidden" 'face 'vc-review-hint)))
    width))
 
 ;;; The buffer's state
@@ -317,7 +331,7 @@ COUNTS, the counts cells' widths (`vc-review-count-widths')."
 (defvar-local vc-review--action 0 "The latest action waiting on the backend: an older one's answer is dropped.")
 (defvar-local vc-review--jobs nil "The backend's processes working for the list, killed with it.")
 (defvar-local vc-review--generation 0 "Which refresh is current: older answers are dropped.")
-(defvar-local vc-review--show-merged nil "Whether branches the trunk holds whole show.")
+(defvar-local vc-review--show-settled nil "Whether the settled rows show, not only their group's count.")
 (defvar-local vc-review--probes nil
   "What each worktree shown this refresh was asked, as a plist: :dirty,
 `modified', `untracked', `clean', `unknown' or `pending' while asked; a
@@ -359,7 +373,7 @@ to have uncommitted changes, nil while none was asked."
   "Draw the list from what is known now."
   (let* ((now (float-time))
          (rows (mapcar (lambda (row) (if (eq (plist-get row :kind) 'group) row (append (list :now now) row)))
-                       (vc-review-rows vc-review--work vc-review--trunk vc-review--show-merged
+                       (vc-review-rows vc-review--work vc-review--trunk vc-review--show-settled
                                        vc-review--probes))))
     (setq vc-review--count-widths (vc-review-count-widths rows)
           vc-review--tally (vc-review-tally rows))
@@ -394,7 +408,7 @@ nothing is in flight."
   (concat "\n" (romacs-key-hints '((vc-review-show . "changes") (vc-review-show-uncommitted . "uncommitted")
                                    (vc-review-log . "log") (vc-review-dired . "files")
                                    (vc-review-copy-branch . "copy branch")
-                                   (vc-review-toggle-merged . "merged") (vc-review-refresh . "refresh"))
+                                   (vc-review-toggle-settled . "settled") (vc-review-describe . "where") (vc-review-refresh . "refresh"))
                                  'vc-review-hint width)))
 
 (defun vc-review--header ()
@@ -409,8 +423,7 @@ rows hold: worktrees, branches, and those with changes once known."
             (when worktrees
               (propertize (concat (format "  %d worktrees · %d branches" worktrees branches)
                                   (and dirty (format " · %d dirty" dirty)))
-                          'face 'vc-review-hint))
-            (and vc-review--show-merged (propertize " · merged shown" 'face 'vc-review-hint)))))
+                          'face 'vc-review-hint)))))
 
 (defun vc-review--live-p (_rows)
   "Whether the banner moves: while the work is read or worktrees asked."
@@ -667,10 +680,20 @@ graph."
     (kill-new target)
     (message "Copied %s" target)))
 
-(defun vc-review-toggle-merged ()
-  "Show or hide the branches the trunk holds whole."
+(defun vc-review-describe ()
+  "Say where the row's work is: its worktree directory and branch."
   (interactive nil vc-review-mode)
-  (setq vc-review--show-merged (not vc-review--show-merged))
+  (let ((row (vc-review--row)))
+    (message "%s" (string-join (delq nil (list (and (plist-get row :path) (abbreviate-file-name (plist-get row :path)))
+                                               (plist-get row :target) (plist-get row :owner)))
+                               " · "))))
+
+(defun vc-review-toggle-settled ()
+  "Show or hide the settled work: worktrees and branches the trunk holds
+whole, with no uncommitted change known.  The shown worktrees are asked
+their state as they show, and move up should one have changes."
+  (interactive nil vc-review-mode)
+  (setq vc-review--show-settled (not vc-review--show-settled))
   (vc-review--draw)
   (vc-review--probe-soon (current-buffer)))
 
@@ -684,7 +707,8 @@ graph."
   "l" #'vc-review-log
   "d" #'vc-review-dired
   "w" #'vc-review-copy-branch
-  "m" #'vc-review-toggle-merged
+  "m" #'vc-review-toggle-settled
+  "i" #'vc-review-describe
   "g" #'vc-review-refresh)
 
 (define-derived-mode vc-review-mode romacs-list-mode "Review"
