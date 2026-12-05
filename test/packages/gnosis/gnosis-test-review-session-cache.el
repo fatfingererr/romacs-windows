@@ -77,6 +77,27 @@
       (should (equal committed (gnosis-review--stored-session-data)))
       (gnosis-review--content-check 222 owner))))
 
+(ert-deftest gnosis-test-session-cache-survives-raw-savepoint-rollback ()
+  "A raw SQLite SAVEPOINT + ROLLBACK TO bypasses transaction tracking yet
+leaves the cache aligned with the committed row."
+  (gnosis-test-session-cache--with
+    (let ((owner (gnosis-review--content-owner 222))
+          (committed (gnosis-review--state-data gnosis-review--state)))
+      (should (equal committed (gnosis-review--stored-session-data)))
+      (sqlite-execute gnosis-db "SAVEPOINT sp_raw")
+      (unwind-protect
+          (progn
+            (gnosis-review--save-session (gnosis-test-session-cache--replacement))
+            (should-not (equal committed (gnosis-review--stored-session-data)))
+            (should-error (gnosis-review--content-check 222 owner)
+                          :type 'gnosis-review-content-changed)
+            (sqlite-execute gnosis-db "ROLLBACK TO SAVEPOINT sp_raw"))
+        (sqlite-execute gnosis-db "RELEASE SAVEPOINT sp_raw"))
+      (should (equal committed (gnosis-review--stored-session-data)))
+      (gnosis-review--content-check 222 owner)
+      (should (= 0 (gnosis-test-session-cache--decodes
+                    (lambda () (dotimes (_ 5) (gnosis-review--content-check 222 owner)))))))))
+
 (ert-deftest gnosis-test-session-cache-follows-the-connection ()
   "Another connection to the same file decodes afresh."
   (gnosis-test-session-cache--with

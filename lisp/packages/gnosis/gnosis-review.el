@@ -583,16 +583,19 @@ requests failed feedback instead of masking remaining blanks."
 
 (defun gnosis-display-basic-answer (answer success user-input &optional label)
   "Display ANSWER and, unless SUCCESS, the literal USER-INPUT.
-A nil USER-INPUT omits the response line.  LABEL defaults to Answer; an
-explicit label leaves reference prose uncolored."
+A nil USER-INPUT omits the response line.  Without LABEL, a correct
+result is labelled Correct Answer and an incorrect one Answer, with
+`gnosis-face-correct' on ANSWER; an explicit LABEL (such as Reference)
+leaves reference prose uncolored."
   (with-current-buffer (or gnosis-review--display-buffer gnosis-review-buffer-name)
     (let ((validate (gnosis-review--display-validator)))
       (if-let* ((custom (gnosis-review--verdict
                          (list :part 'answer :answer answer :success success
                                :response user-input :label label))))
           (gnosis-review--append-section custom validate "")
-        (let* ((text (gnosis-review--format-string
-                      (concat (propertize (concat (or label "Answer") ":") 'face 'gnosis-face-directions)
+        (let* ((heading (or label (if success "Correct Answer" "Answer")))
+               (text (gnosis-review--format-string
+                      (concat (propertize (concat heading ":") 'face 'gnosis-face-directions)
                               " " (propertize (gnosis-image-format-string answer)
                                               'face (unless label 'gnosis-face-correct))) t))
                (wrong (unless (or success (null user-input))
@@ -1095,33 +1098,23 @@ Nil retains the legacy one-retry session policy."
     (gnosis-review--decode-session data)))
 
 (defvar gnosis-review--stored-session-cache nil
-  "(REVISION . DATA): the retained session's normalized data, or nil, as
-read at database REVISION (`gnosis-review--database-revision').")
-
-(defun gnosis-review--database-revision (db)
-  "DB with the count of its rows this connection changed and SQLite's
-count of other connections' commits: equal while nothing wrote to DB."
-  (list db (caar (gnosis-sqlite-select db "SELECT total_changes()"))
-        (caar (gnosis-sqlite-select db "PRAGMA data_version"))))
+  "((DB . RAW) . DATA): the retained session's normalized data, or nil,
+decoded from raw `study_session' column value RAW on database DB.")
 
 (defun gnosis-review--stored-session-data ()
   "The retained session's normalized data, or nil.
-Decoded once per database revision: an encounter checks its checkpoint
-many times while nothing writes.  Inside a transaction it is read
-afresh, since a rollback rewinds neither count of the revision."
-  (let ((db (gnosis--ensure-db)))
-    (if (memq db gnosis-sqlite--transaction-dbs)
-        (gnosis-review--read-session-data)
-      (let ((revision (gnosis-review--database-revision db)))
-        (unless (equal revision (car gnosis-review--stored-session-cache))
-          (setq gnosis-review--stored-session-cache
-                (cons revision (gnosis-review--read-session-data))))
-        (cdr gnosis-review--stored-session-cache)))))
-
-(defun gnosis-review--read-session-data ()
-  "The retained session's normalized data, read and decoded now, or nil."
-  (when-let* ((stored (gnosis-review--read-session)))
-    (gnosis-review--state-data stored)))
+Fetch the raw `study_session' text column and skip `read-from-string' and
+session decoding while both the connection and stored text match the cache."
+  (let* ((db (gnosis--ensure-db))
+         (raw (caar (sqlite-select db "SELECT data FROM study_session WHERE id = 1")))
+         (cached gnosis-review--stored-session-cache))
+    (if (and cached (eq db (caar cached)) (equal raw (cdar cached)))
+        (cdr cached)
+      (let ((data (when-let* ((decoded (gnosis-sqlite--decode raw)))
+                    (gnosis-review--state-data
+                     (gnosis-review--decode-session decoded)))))
+        (setq gnosis-review--stored-session-cache (cons (cons db raw) data))
+        data))))
 
 (defun gnosis-review--session-target ()
   "Return the current database and normalized checkpoint, ignoring buffers."
@@ -2266,7 +2259,7 @@ RESULT permits an identical retry of the last committed persistent attempt."
                   (gnosis--with-bottom-prompt
                     (read-char-choice "Recall first; press SPC to reveal: " '(?\s)))
                   (gnosis-review--content-check id owner)
-                  (gnosis-display-basic-answer answer t "")
+                  (gnosis-display-basic-answer answer t nil "Reference")
                   (gnosis-display-parathema parathema)
                   (= (gnosis--with-bottom-prompt
                        (read-char-choice "Recalled the checklist?  y yes, n no: " '(?y ?n)))

@@ -359,8 +359,10 @@ Keys: :name :exam-day :days-left :target :total :unseen :due :scheduled
 (defface gnosis-exam-at-risk '((t :inherit error :weight bold))
   "At-risk bucket in the coverage view: recall at the exam is predicted
 below target.")
-(defface gnosis-exam-due '((t :inherit warning))
-  "Due bucket in the coverage view: to review now.")
+(defface gnosis-exam-due '((t :inherit completions-common-part :weight normal))
+  "Due bucket in the coverage view: routine review work to do now.
+Uses a non-error accent face so due items never read as errors even in
+themes whose `warning' shares red with `error'.")
 (defface gnosis-exam-scheduled '((t :inherit default))
   "Review-scheduled-before-exam bucket in the coverage view: nothing to
 do yet, so the theme's plain foreground.")
@@ -420,8 +422,9 @@ theme draws two faces alike.")
   (let* ((coverage (gnosis-exam-exam-coverage exam gnosis-exam--database today))
          (days (gnosis-exam-days-until today (plist-get exam :exam-day)))
          (count (lambda (key face label)
-                  (propertize (format "%d %s" (length (plist-get coverage key)) label)
-                              'face face)))
+                  (let ((n (length (plist-get coverage key))))
+                    (propertize (format "%d %s" n label)
+                                'face (if (zerop n) 'shadow face)))))
          (start (point)))
     (insert (propertize (plist-get exam :name) 'face 'gnosis-exam-title)
             (propertize

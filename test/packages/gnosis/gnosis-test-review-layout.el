@@ -289,6 +289,23 @@ Padding is a `before-string' stretch: Neomacs ignores overlay `line-prefix'."
     (gnosis-display-basic-answer "Inferior angle" nil "Right humerus")
     (should (string-match-p "Your answer: Right humerus" (buffer-string)))))
 
+(ert-deftest gnosis-review-layout-correct-and-reference-labels-differ ()
+  "Accepted typed answers show Correct Answer highlighted; ungraded
+self-grade reveals show Reference in neutral prose."
+  (gnosis-test-review-layout--with-buffer
+    (gnosis-display-basic-answer "pericardiocentesis" t "pericardiocentesis")
+    (should (string-match-p "Correct Answer: pericardiocentesis" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "pericardiocentesis")
+    (should (eq 'gnosis-face-correct (get-text-property (match-beginning 0) 'face))))
+  (gnosis-test-review-layout--with-buffer
+    (gnosis-display-basic-answer "pericardiocentesis" t nil "Reference")
+    (should (string-match-p "Reference: pericardiocentesis" (buffer-string)))
+    (should-not (string-match-p "Correct Answer:\\|\\bAnswer:" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "pericardiocentesis")
+    (should-not (get-text-property (match-beginning 0) 'face))))
+
 (ert-deftest gnosis-review-layout-answer-blocks-preserve-media-and-literals ()
   "Keep media geometry and literal typed links when formatting feedback."
   (dolist (center '(nil t))
