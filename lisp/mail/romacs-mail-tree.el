@@ -249,12 +249,16 @@ last LEVELS levels."
 (defun romacs-mail-tree--slots (glyphs)
   "GLYPHS (strings or nil) in slots two columns apart from column 1, each
 slot ending at a fixed column: a glyph a font draws wider than its one
-column then moves nothing after it.  As wide as the State column."
-  (let ((col 1) (out (list (propertize " " 'display '(space :align-to 1)))))
+column then moves nothing after it.  An empty slot is two plain spaces,
+so a row with no glyph has no display property, and the list prints it
+natively.  As wide as the State column."
+  (let ((col 1) (out (list " ")))
     (dolist (glyph glyphs)
       (setq col (+ col 2))
-      (push (or glyph " ") out)
-      (push (propertize " " 'display `(space :align-to ,col)) out))
+      (push (if glyph
+                (concat glyph (propertize " " 'display `(space :align-to ,col)))
+              "  ")
+            out))
     (apply #'concat (nreverse out))))
 
 (defun romacs-mail-tree--state-cell (tags narrow)

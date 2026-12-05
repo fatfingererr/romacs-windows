@@ -132,29 +132,39 @@ spare.")
   "Return a palette for the senders of MESSAGES, a sequence of the
 daemon's message tables.  From the earliest, each sender takes the face
 they prefer, else the next one no earlier sender took, so that authors of
-one view differ; a later message never moves an earlier sender's colour."
-  (let* ((count (length romacs-mail-author-faces))
-         (taken (make-vector count nil))
-         (palette (make-hash-table :test #'equal))
-         (froms (mapcar (lambda (m) (gethash "from" m))
-                        (seq-sort (lambda (a b) (< (or (gethash "date" a) 0) (or (gethash "date" b) 0)))
-                                  messages))))
-    (dolist (from froms palette)
-      (let ((key (romacs-mail--author-key from)))
-        (unless (gethash key palette)
-          (let* ((slot (romacs-mail--author-slot key))
-                 (free (cl-loop for i below count
-                                for s = (mod (+ slot i) count)
-                                unless (aref taken s) return s)))
-            (when free (aset taken free t))
-            (puthash key (aref romacs-mail-author-faces (or free slot)) palette)))))))
+one view differ; a later message never moves an earlier sender's colour.
+It maps each address, and each From as given, to its face."
+  (let ((count (length romacs-mail-author-faces))
+        (first (make-hash-table :test #'equal))
+        (froms (make-hash-table :test #'equal))
+        (palette (make-hash-table :test #'equal)))
+    ;; Each sender's first date, and the Froms they write as.
+    (seq-doseq (message messages)
+      (let* ((from (or (gethash "from" message) ""))
+             (key (or (gethash from froms) (puthash from (romacs-mail--author-key from) froms)))
+             (date (or (gethash "date" message) 0)))
+        (when (< date (gethash key first most-positive-fixnum))
+          (puthash key date first))))
+    (let ((taken (make-vector count nil))
+          (keys (sort (hash-table-keys first)
+                      (lambda (a b) (< (gethash a first) (gethash b first))))))
+      (dolist (key keys)
+        (let* ((slot (romacs-mail--author-slot key))
+               (free (cl-loop for i below count
+                              for s = (mod (+ slot i) count)
+                              unless (aref taken s) return s)))
+          (when free (aset taken free t))
+          (puthash key (aref romacs-mail-author-faces (or free slot)) palette))))
+    (maphash (lambda (from key) (puthash from (gethash key palette) palette)) froms)
+    palette))
 
 (defun romacs-mail-author-face (from)
   "Return the face of sender FROM: theirs in `romacs-mail-author-palette',
 else the one they prefer."
-  (let ((key (romacs-mail--author-key from)))
-    (or (and romacs-mail-author-palette (gethash key romacs-mail-author-palette))
-        (aref romacs-mail-author-faces (romacs-mail--author-slot key)))))
+  (or (and romacs-mail-author-palette
+           (or (gethash from romacs-mail-author-palette)
+               (gethash (romacs-mail--author-key from) romacs-mail-author-palette)))
+      (aref romacs-mail-author-faces (romacs-mail--author-slot (romacs-mail--author-key from)))))
 
 (defun romacs-mail--hue-colour (degrees)
   "The colour at Oklch hue DEGREES that sits with the theme's text: the
