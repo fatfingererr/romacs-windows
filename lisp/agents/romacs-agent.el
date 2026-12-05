@@ -5419,18 +5419,19 @@ run is of that login (`romacs-agent--attempt-stamp')."
 
 (defun romacs-agent--host-command (session argv input images)
   "Build `romacs-agent-host' argv for SESSION running ARGV with INPUT/IMAGES.
-Uses memory-only `--ring' mode (with `--log' when known and `--seq-floor')
-for ring-capable harnesses, keeping `--store' / journal otherwise."
+Uses memory-only `--ring' mode (with `--log' when known) for ring-capable
+harnesses, keeping `--store' / journal otherwise.  `--seq-floor' numbers
+the run on from SESSION's last seq: an imported agy session's new journal
+goes on from its SQLite records."
   (let* ((host (romacs-agent--program "romacs-agent-host"))
          (ring (romacs-agent--ring-launch-p session)))
     (append (list host "--dir" (romacs-agent-dir session)
                   "--socket" (romacs-agent-host-socket session)
                   "--note" (romacs-agent--run-note session))
+            (and (> (romacs-agent-seq session) 0)
+                 (list "--seq-floor" (number-to-string (romacs-agent-seq session))))
             (if ring
-                (append (list "--ring")
-                        (and (stringp ring) (list "--log" ring))
-                        (and (> (romacs-agent-seq session) 0)
-                             (list "--seq-floor" (number-to-string (romacs-agent-seq session)))))
+                (cons "--ring" (and (stringp ring) (list "--log" ring)))
               (and (not (eq (romacs-agent-harness session) 'agy))
                    (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))
             (and input (list "--input" input))
