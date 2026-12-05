@@ -3452,7 +3452,6 @@ dependencies = [
 name = "romacs-core"
 version = "0.0.22"
 dependencies = [
- "romacs-store",
  "unicode-bidi",
 ]
 

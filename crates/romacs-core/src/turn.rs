@@ -1,11 +1,8 @@
-//! The seam between the core and a swappable Lisp client (`CORE-SEAM.md` §2).
+//! Turn and wait types the VM's command loop parks and resumes turns with.
 //!
-//! The core runs turns through [`Lisp`]; a turn asks the core for write
-//! claims and echo messages through [`Core`]. Until buffers move into the
-//! core, the client keeps each buffer's `romacs-store` text and edits it
-//! directly: a claim is the whole write path. A turn's edits land as it
-//! makes them; it commits when it ends, and its claims pass to the turns
-//! queued behind it.
+//! A turn is a command, and later hooks, timers and process callbacks. It
+//! claims the buffers it writes (`claims`), and may park at a [`Wait`]
+//! holding them until it is woken.
 
 use std::os::fd::RawFd;
 use std::time::Instant;
@@ -19,13 +16,6 @@ pub struct TurnId(pub u64);
 /// named by its base's, since the family shares one text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u64);
-
-/// Work the core asks a client to run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Turn {
-    /// The next command: the client reads its keys and runs it.
-    Command,
-}
 
 /// What a turn waits on when it gives the core back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,24 +54,4 @@ pub enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Busy {
     pub holder: TurnId,
-}
-
-/// What the core asks of a Lisp client.
-pub trait Lisp {
-    /// Run turn ID until it ends or reaches a wait. Never blocks the core.
-    fn run(&mut self, id: TurnId, turn: Turn, core: &mut dyn Core) -> Step;
-    /// Continue parked turn ID with what its wait returned.
-    fn resume(&mut self, id: TurnId, woke: Woke, core: &mut dyn Core) -> Step;
-}
-
-/// What a client asks of the core during a turn: synchronous and cheap.
-pub trait Core {
-    /// Claim BUFFER for the running turn until it ends.
-    ///
-    /// # Errors
-    /// [`Busy`] when another turn holds it; the running turn is queued for
-    /// it, in order, and parks on [`Wait::Buffer`].
-    fn claim(&mut self, buffer: BufferId) -> Result<(), Busy>;
-    /// Replace the echo line with TEXT.
-    fn message(&mut self, text: &str);
 }
