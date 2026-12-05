@@ -3,7 +3,7 @@
 use crate::mime::normalize_address;
 use crate::db::schema::{SECONDARY_INDEXES, expand_tilde};
 use crate::db::authors::{drop_authors, drop_stored_authors};
-use crate::db::threads::{rebuild_all_threads, refresh_one_thread, resolve_incremental_thread};
+use crate::db::threads::{rebuild_all_threads_in, refresh_one_thread, resolve_incremental_thread};
 use crate::maildir::{
     IgnoreSet, MaildirSubdir, discover_maildir_dirs, list_maildir_files, tags_from_maildir_flags,
 };
@@ -118,8 +118,10 @@ where
 
     save_dir_mtimes(conn, &subdirs)?;
     conn.execute_batch(SECONDARY_INDEXES)?;
-    drop_stored_authors(conn)?;
-    rebuild_all_threads(conn)?;
+    let tx = conn.transaction()?;
+    drop_stored_authors(&tx)?;
+    rebuild_all_threads_in(&tx)?;
+    tx.commit()?;
     on_progress(total, total);
     Ok(stats)
 }

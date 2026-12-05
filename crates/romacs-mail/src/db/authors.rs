@@ -36,7 +36,8 @@ fn keep_links(conn: &Connection, ids: Vec<String>) -> Result<Vec<String>, MailEr
 
 /// Whether `token` is the address of some indexed message's sender.  The
 /// `fts` from column finds candidates by the address's words; the stored
-/// `from_addr` decides.
+/// `from_addr` decides, in SQL before the limit, so look-alikes (the same
+/// words in another address) cannot crowd the sender out.
 ///
 /// # Errors
 /// Returns `MailError::Db` on `SQLite` failure.
@@ -47,10 +48,13 @@ pub fn is_sender(conn: &Connection, token: &str) -> Result<bool, MailError> {
     }
     let query = format!("from_addr:\"{}\"", words.join(" "));
     let mut stmt = conn.prepare_cached(
-        "SELECT m.from_addr FROM fts JOIN messages m ON m.id = fts.rowid WHERE fts MATCH ?1 LIMIT 64",
+        "SELECT m.from_addr FROM fts JOIN messages m ON m.id = fts.rowid
+         WHERE fts MATCH ?1
+           AND (lower(m.from_addr) = ?2 OR instr(lower(m.from_addr), '<' || ?2 || '>') > 0)
+         LIMIT 64",
     )?;
     let token = token.to_ascii_lowercase();
-    let mut rows = stmt.query([query])?;
+    let mut rows = stmt.query(params![query, token])?;
     while let Some(row) = rows.next()? {
         if address_of(&row.get::<_, String>(0)?).is_some_and(|a| a == token) {
             return Ok(true);
@@ -160,6 +164,18 @@ mod tests {
         assert!(!is_sender(&conn, "a@x.example.org").unwrap());
         assert!(!is_sender(&conn, "no-at-sign").unwrap());
         assert!(!is_sender(&conn, "\"@").unwrap());
+    }
+
+    #[test]
+    fn sender_found_behind_many_look_alikes() {
+        let look_alikes: Vec<(i64, String, String)> = (1..=80)
+            .map(|i| (i, format!("m{i}@x.example.org"), format!("Ann <ann@example.org.alias{i}>")))
+            .collect();
+        let mut rows: Vec<(i64, &str, &str, &str)> =
+            look_alikes.iter().map(|(i, mid, from)| (*i, mid.as_str(), from.as_str(), "")).collect();
+        rows.push((81, "a@x.example.org", "Ann Example <ann@example.org>", ""));
+        let (_d, conn) = index_with(&rows);
+        assert!(is_sender(&conn, "ann@example.org").unwrap());
     }
 
     #[test]

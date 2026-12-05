@@ -1074,13 +1074,15 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
 
 (defun romacs-mail-tree-search (query)
   "Search mail for QUERY in place of this tree and its pane.
-The query is read first: \[keyboard-quit] leaves the tree and pane as they were."
+The query is read first: \\[keyboard-quit] leaves the tree and pane
+as they were."
   (interactive (list (romacs-mail-read-query "Mail search: ")) romacs-mail-tree-mode)
   (romacs-mail-tree--search-here query))
 
 (defun romacs-mail-tree-jump (query)
   "Open the saved search QUERY in place of this tree and its pane.
-The search is read first: \[keyboard-quit] leaves the tree and pane as they were."
+The search is read first: \\[keyboard-quit] leaves the tree and pane
+as they were."
   (interactive (list (romacs-mail-read-saved-search)) romacs-mail-tree-mode)
   (romacs-mail-tree--search-here query))
 
