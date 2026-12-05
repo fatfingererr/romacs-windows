@@ -285,11 +285,10 @@ possible; say so where you do.
 
 Run commands directly from the repository root in the prepared project
 environment. Keep your HOME and Cargo environment. Never enter `nix develop`
-for a toolchain: the flake's dev shell builds WPE WebKit from source, which
-takes every core for hours and starves running sessions. If `cargo` is not on
-PATH, ask the maintainer for the prepared environment. The acceptance gate
-owns its isolated test homes and runs one gate per lane group. Use worktrees when parallel
-writers need isolation; ordinary development does not need a lane registry.
+for a toolchain. If `cargo` is not on PATH, ask the maintainer for the
+prepared environment. The acceptance gate owns its isolated test homes and
+runs one gate per lane group. Use worktrees when parallel writers need
+isolation; ordinary development does not need a lane registry.
 
 Use the configured pinned GNU oracle and mirror. Retain an explicit
 `ROMACS_GNU_SOURCE` when tests isolate HOME, and never substitute PATH's Emacs for
