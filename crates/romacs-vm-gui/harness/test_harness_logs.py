@@ -210,22 +210,21 @@ class Ensure(unittest.TestCase):
             harness_logs.generate(home, [.05], {'claude': 1})
             (home / '.local/state/romacs/agents/x').mkdir(parents=True)
             (home / '.local/state/romacs/agents/x/journal.jsonl').write_text('{}\n')
-        with mock.patch.object(agent_fixture, 'run', side_effect=run) as ran, \
-             mock.patch.object(agent_fixture, 'migrate', return_value='migrated 1\n') as migrated:
-            home = agent_fixture.ensure(self.cache, 'host', 'staged', lambda h: {}, [.05], 2, {'claude': 1})
-        return home, ran.call_count, migrated.call_count
+        with mock.patch.object(agent_fixture, 'run', side_effect=run) as ran:
+            home = agent_fixture.ensure(self.cache, 'host', [.05], 2, {'claude': 1})
+        return home, ran.call_count
 
-    def test_a_stopped_migration_goes_on_and_a_stopped_run_starts_anew(self):
-        home, ran, migrated = self.ensure()
-        self.assertEqual((ran, migrated), (1, 1))
+    def test_a_stopped_run_starts_anew(self):
+        home, ran = self.ensure()
+        self.assertEqual(ran, 1)
         done = json.loads((home / '.done').read_text())
         self.assertEqual((done['sessions'], done['with_records'], done['by_harness']), (2, 1, {'claude': 1}))
         (home / '.done').unlink()
-        self.assertEqual(self.ensure()[1:], (0, 1), 'a run marked .ran is migrated on, not run again')
+        self.assertEqual(self.ensure()[1], 0, 'a run marked .ran is not run again')
         (home / '.done').unlink()
         (home / '.ran').unlink()
-        self.assertEqual(self.ensure()[1:], (1, 1), 'an unmarked one is made anew')
-        self.assertEqual(self.ensure()[1:], (0, 0), 'a done one is taken as it is')
+        self.assertEqual(self.ensure()[1], 1, 'an unmarked one is made anew')
+        self.assertEqual(self.ensure()[1], 0, 'a done one is taken as it is')
 
 
 if __name__ == '__main__':

@@ -164,6 +164,13 @@ for a name Romacs Icons lacks."
     (keyboard "nf-md-keyboard_outline" "⌨" "K") (clock "nf-md-clock_outline" "◷" "T")
     (missing "nf-md-cancel" "⊘" "!") (vc-edited "nf-dev-git_compare" "±" "*")
     (vc-conflict "nf-oct-alert" "⚠" "!")
+    (mail-inbox "nf-md-inbox_outline" "▣" "I") (mail-unread "nf-cod-circle_filled" "●" "*")
+    (mail-flag "nf-md-flag" "⚑" "F") (mail-attach "nf-fa-paperclip" "‡" "@")
+    (mail-replied "nf-md-reply" "↩" "R")
+    (mail-spam "nf-md-alert_octagon_outline" "⊘" "!") (mail-sent "nf-md-send_outline" "→" ">")
+    (mail-draft "nf-md-file_edit_outline" "✎" "D") (mail-today "nf-md-calendar_today" "◷" "T")
+    (mail-all "nf-md-tray_full" "▤" "*") (mail-encrypted "nf-md-lock_outline" "⊘" "E")
+    (mail-signed "nf-md-shield_check_outline" "✔" "S")
     ;; Modes', which show nothing without the font.
     (lisp "nf-custom-emacs" nil nil) (rust "nf-dev-rust" nil nil) (c "nf-custom-c" nil nil)
     (python "nf-dev-python" nil nil) (shell "nf-dev-terminal" nil nil)

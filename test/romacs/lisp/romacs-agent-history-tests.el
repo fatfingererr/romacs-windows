@@ -11,11 +11,11 @@
   (require 'romacs-agent-codex)
   (require 'romacs-agent-kept)
   (require 'romacs-agent-events)
-  (require 'romacs-agent-turns)
   (require 'romacs-agent-renew)
   (require 'romacs-agent-board)
   (require 'romacs-agent-menu)
   (require 'romacs-agent-history))
+(require 'romacs-agent-test-stored)
 
 (defvar romacs-agent-t3-settings)
 
@@ -888,8 +888,7 @@ replacement prompt branching from the first."
           (process-environment (copy-sequence process-environment))
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent-log--chats (make-hash-table :test #'equal))
-          (romacs-agent-events-store nil)
-          (romacs-agent-writer-queued nil)
+
           (romacs-agent-store--db nil)
           (romacs-agent-board-source romacs-agent-log-local)
           (romacs-agent-approval-policy 'ask))
@@ -1194,10 +1193,9 @@ replacement prompt branching from the first."
         (seg-a "aa123456-7704-4111-8111-111111111111"))
     (romacs-agent-history-tests--with-stored sid seg-a
       (let* ((m (romacs-agent--read-json manifest))
-             (romacs-agent-events-store t)
+
              (romacs-agent-events--imported (make-hash-table :test #'equal))
              (romacs-agent-history-page '(1 500 1))
-             (db (romacs-agent-events--db))
              (log (romacs-agent-history-tests--write-log proj seg-a '("long-running turn prompt")))
              (rlog (expand-file-name "romacs.jsonl" dir))
              (sqlite-queries 0))
@@ -1209,19 +1207,20 @@ replacement prompt branching from the first."
                                                           (format "tool-%d" i)
                                                           (if (= i 0) "u1" (format "tool-%d" (1- i))))))
         (romacs-agent-history-tests--json-line rlog (romacs-mcp--object "type" "sent" "request" "req-1" "uuid" "u1"))
-        (sqlite-execute db "insert into imported values (?, 1.0)" (list sid))
-        (sqlite-execute db "insert into events (session,seq,kind,record) values (?,1,'in',?)"
-                        (list sid (json-serialize (romacs-mcp--object "seq" 1 "in" (romacs-agent-history-tests--user-obj "long-running turn prompt" "req-1")))))
-        (sqlite-execute db "begin immediate")
         (dotimes (i 400)
-          (let* ((seq (+ i 2))
-                 (note (romacs-mcp--object "type" "answer" "turnUuid" "u1" "by" "user"
-                                           "request" (format "perm-%d" seq) "decision" "deny"
-                                           "reason" (format "audit answer %d" seq))))
-            (romacs-agent-history-tests--json-line rlog note)
-            (sqlite-execute db "insert into events (session,seq,kind,record) values (?,?,'note',?)"
-                            (list sid seq (json-serialize (romacs-mcp--object "seq" seq "note" note))))))
-        (sqlite-execute db "commit")
+          (romacs-agent-history-tests--json-line
+           rlog (romacs-mcp--object "type" "answer" "turnUuid" "u1" "by" "user" "request" (format "perm-%d" (+ i 2))
+                                    "decision" "deny" "reason" (format "audit answer %d" (+ i 2)))))
+        (romacs-agent-test-old-records
+         (romacs-agent--make :id sid)
+         (cons (json-serialize (romacs-mcp--object "seq" 1 "in" (romacs-agent-history-tests--user-obj "long-running turn prompt" "req-1")))
+               (mapcar (lambda (seq)
+                         (json-serialize
+                          (romacs-mcp--object "seq" seq "note"
+                                              (romacs-mcp--object "type" "answer" "turnUuid" "u1" "by" "user"
+                                                                  "request" (format "perm-%d" seq) "decision" "deny"
+                                                                  "reason" (format "audit answer %d" seq)))))
+                       (number-sequence 2 401))))
         ;; Load the session first so the query count isolates paging (open + page-up).
         (romacs-agent-get sid)
         (let ((orig-select (symbol-function 'sqlite-select)))

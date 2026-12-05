@@ -61,12 +61,10 @@ for line in sys.stdin:
 '''
 
 
-def ensure(cache, megabytes, host, staged):
+def ensure(cache, megabytes, host):
     """{name: fixture HOME}: the largest transcript's and a new chat's (one
     turn), made into CACHE once."""
-    env_for = lambda home: agent_fixture.env_for_home(staged, home)
-    return {name: agent_fixture.ensure(cache / str(size), host, staged, env_for, [size], 1, {'claude': 1},
-                                       mark=MARK)
+    return {name: agent_fixture.ensure(cache / str(size), host, [size], 1, {'claude': 1}, mark=MARK)
             for name, size in (('new chat', 0), (f'{megabytes} MB', megabytes))}
 
 

@@ -59,6 +59,7 @@
 (require 'romacs-ram-files)
 (require 'romacs-search)
 (require 'treesit)
+(declare-function romacs-mail "romacs-mail-home" ())
 
 ;; vc.el stays out of the world: from source it loads dired, which runs tar
 ;; as it loads.  Its option is declared here, with GNU's standard value, for
@@ -175,6 +176,9 @@
     ;; its window shows it again: that rebuild runs every count through the
     ;; notmuch CLI while the keys meant for the hello wait.
     (notmuch-hello-auto-refresh nil)
+    ;; Built-in mail (lisp/mail/romacs-mail*.el).
+    (read-mail-command 'romacs-mail)
+    (mail-user-agent 'romacs-mail-user-agent)
     ;; Each buffer's icon before its name (`romacs-icons-surfaces').
     (ibuffer-formats '((mark modified read-only locked " " (icon 1 1) " " (name 18 18 :left :elide)
                              " " (size 9 -1 :right) " " (mode 16 16 :left :elide) " " filename-and-process)
@@ -295,11 +299,15 @@ on before the user's init, unless started with -Q."
   :group 'romacs-defaults
   (if romacs-defaults-mode
       (progn (romacs-defaults--apply romacs-defaults-settings)
+             (when (eq (lookup-key ctl-x-map "m") 'compose-mail)
+               (define-key ctl-x-map "m" #'romacs-mail))
              (add-hook 'prog-mode-hook #'romacs-defaults--line-numbers)
              (add-hook 'find-file-hook #'romacs-ram-files-keep-off-disk)
              (add-hook 'after-change-major-mode-hook #'romacs-ram-files-keep-off-disk)
              (romacs-defaults--ensure-directories))
     (romacs-defaults--line-numbers-off)
+    (when (eq (lookup-key ctl-x-map "m") #'romacs-mail)
+      (define-key ctl-x-map "m" 'compose-mail))
     (remove-hook 'find-file-hook #'romacs-ram-files-keep-off-disk)
     (remove-hook 'after-change-major-mode-hook #'romacs-ram-files-keep-off-disk)
     (romacs-defaults--restore romacs-defaults-settings)))

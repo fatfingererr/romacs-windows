@@ -5511,8 +5511,9 @@ const GENERAL_ENTRY: usize = usize::MAX;
 // Kept out of line on `resolve_entry`'s cold fill path.
 #[inline(never)]
 fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {
-    let cell = &vm.slots[slot];
-    if direct && cell.function == target && !cell.is_macro && !vm.profiler.next_call {
+    // SLOT, the instruction's `b`, names a slot only at an `Op::Direct`.
+    let current = direct && { let cell = &vm.slots[slot]; cell.function == target && !cell.is_macro };
+    if current && !vm.profiler.next_call {
         vm.world_version
     } else {
         0

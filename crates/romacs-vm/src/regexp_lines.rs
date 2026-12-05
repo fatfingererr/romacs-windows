@@ -37,10 +37,21 @@ pub(crate) struct LineScan {
     skip: bool,
     skipping: bool,
     done: bool,
-    /// Reusable line buffer for the one line straddling a chunk boundary.
+    /// The window the searches under way share, and the copy of a line
+    /// that straddles a chunk boundary.
+    window: Option<Window>,
     scratch: Vec<u8>,
     pub(crate) plan: Planned,
 }
+
+/// Where a shared window serves searches from and stops, and, for a copied
+/// line, where the copy starts and the `begv` it was read with: a search
+/// from elsewhere opens another.
+#[derive(Clone, Copy)]
+struct Window { from: usize, stop: usize, copied: Option<Copied> }
+
+#[derive(Clone, Copy)]
+struct Copied { base: usize, begv: usize }
 
 /// The scan stopped short, its matcher having overflowed.
 pub(crate) struct Declined;
@@ -51,7 +62,7 @@ enum Seek { Found((usize, usize), Registers), Absent, More }
 impl LineScan {
     pub(crate) fn new(kind: LineKind, lines: &Lines<'_>, at: usize, start: usize, end: usize) -> Self {
         Self { kind, at, end, cursor: at, start, begv: lines.low, skip: kind == LineKind::Keep, skipping: false,
-               done: at >= end, scratch: Vec::new(), plan: Planned::default() }
+               done: at >= end, window: None, scratch: Vec::new(), plan: Planned::default() }
     }
 
     /// Run the loop with PATTERN until done or BUDGET is spent: whether it
@@ -71,25 +82,56 @@ impl LineScan {
         Ok(self.done)
     }
 
-    /// Search complete lines inside the current chunk zero-copy; stitch only
-    /// a line that straddles a chunk seam into `self.scratch`.
+    /// The search under way, over the window searches share until one
+    /// passes its stop: a line's end, or a chunk's last, is found once
+    /// however many matches lie before it, and a line read across chunk
+    /// seams is copied once.
     fn seek(&mut self, lines: &Lines<'_>, pattern: &regex::CompiledPattern) -> Result<Seek, Declined> {
-        if let Some((slice, w_start, c_end)) = lines.chunk_slice(self.begv, self.cursor) {
-            let has_left = self.cursor == self.begv || self.cursor > w_start;
-            let stop_at = if c_end >= self.end && (self.end == lines.high || c_end > self.end) {
-                Some(self.end)
-            } else {
-                let hi = c_end.min(self.end);
-                memchr::memrchr(b'\n', &slice[self.cursor - w_start..hi - w_start]).map(|i| self.cursor + i)
-            };
-            if has_left && let Some(stop_at) = stop_at {
-                return self.run_window(pattern, slice, w_start, stop_at);
+        if let Some(window) = self.window.filter(|w| w.from <= self.cursor && self.cursor <= w.stop) {
+            match window.copied {
+                Some(copied) if copied.begv == self.begv => return self.search_copy(pattern, copied.base, window.stop),
+                None => if let Some((slice, low)) = self.chunk_window(lines, window.stop) {
+                    return self.run_window(pattern, slice, low, window.stop);
+                },
+                Some(_) => {}
             }
         }
-        self.seek_stitched_line(lines, pattern)
+        self.open_window(lines, pattern)
     }
 
-    fn seek_stitched_line(&mut self, lines: &Lines<'_>, pattern: &regex::CompiledPattern) -> Result<Seek, Declined> {
+    /// The chunk holding the cursor from `begv`, and where it starts, when
+    /// it holds the byte before the cursor and reaches STOP.
+    fn chunk_window<'a>(&self, lines: &Lines<'a>, stop: usize) -> Option<(&'a [u8], usize)> {
+        let (slice, low, high) = lines.chunk_slice(self.begv, self.cursor)?;
+        let has_left = self.cursor == self.begv || self.cursor > low;
+        (has_left && high >= stop).then_some((slice, low))
+    }
+
+    /// Open a window at the cursor and search it: the complete lines of
+    /// the cursor's chunk zero-copy, else the cursor's line copied whole.
+    fn open_window(&mut self, lines: &Lines<'_>, pattern: &regex::CompiledPattern) -> Result<Seek, Declined> {
+        if let Some((slice, low, high)) = lines.chunk_slice(self.begv, self.cursor) {
+            let has_left = self.cursor == self.begv || self.cursor > low;
+            let stop = if high >= self.end && (self.end == lines.high || high > self.end) {
+                Some(self.end)
+            } else {
+                let hi = high.min(self.end);
+                memchr::memrchr(b'\n', &slice[self.cursor - low..hi - low]).map(|i| self.cursor + i)
+            };
+            if has_left && let Some(stop) = stop {
+                self.window = Some(Window { from: self.cursor, stop, copied: None });
+                return self.run_window(pattern, slice, low, stop);
+            }
+        }
+        let (base, stop) = self.copy_line(lines);
+        self.window = Some(Window { from: self.cursor, stop, copied: Some(Copied { base, begv: self.begv }) });
+        self.search_copy(pattern, base, stop)
+    }
+
+    /// Copy the cursor's line into `scratch`, with the byte either side of
+    /// it for the pattern's context: where the copy starts, and the line's
+    /// end.
+    fn copy_line(&mut self, lines: &Lines<'_>) -> (usize, usize) {
         let line_end = lines.eol(self.cursor).min(self.end);
         self.scratch.clear();
         let prefix = usize::from(self.cursor > self.begv);
@@ -107,9 +149,13 @@ impl LineScan {
             self.scratch.push(b.first().copied().unwrap_or(b'\n'));
         }
         crate::text::count_copied(self.scratch.len());
-        let base = self.cursor - prefix;
+        (self.cursor - prefix, line_end)
+    }
+
+    /// Search the copied line, which starts at BASE, up to STOP.
+    fn search_copy(&mut self, pattern: &regex::CompiledPattern, base: usize, stop: usize) -> Result<Seek, Declined> {
         let text = std::mem::take(&mut self.scratch);
-        let out = self.run_window(pattern, &text, base, line_end);
+        let out = self.run_window(pattern, &text, base, stop);
         self.scratch = text;
         out
     }

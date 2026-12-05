@@ -61,7 +61,11 @@ impl Leaf<'_> {
     }
     /// p->infd >= 0.
     pub(crate) fn process_infd(&self, v: Value) -> bool {
-        self.channel(v).is_some_and(|c| c.infd.is_some())
+        self.process_read_fd(v).is_some()
+    }
+    /// The descriptor V's output is read from, if it has one.
+    pub(crate) fn process_read_fd(&self, v: Value) -> Option<RawFd> {
+        self.channel(v)?.infd.as_ref().map(AsRawFd::as_raw_fd)
     }
     pub(super) fn sym(&mut self, name: &str) -> Value {
         self.intern(name)
@@ -566,7 +570,8 @@ impl Leaf<'_> {
                 owners.push((proc, Wake::Child));
             }
         }
-        (fds, owners)
+        // A parked turn's own process is its wait's alone (`WaitRecord::held`).
+        fds.into_iter().zip(owners).filter(|((fd, _), _)| !self.vm.held_by_parked_turn(*fd)).unzip()
     }
     /// Whether LIST holds ITEM (`memq').
     fn list_has(&self, mut list: Value, item: Value) -> bool {

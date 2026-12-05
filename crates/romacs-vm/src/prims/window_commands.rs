@@ -25,7 +25,7 @@ fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value
             return Ok(Step::Call { f: function, args: vec![count, all_frames], then: answered, saved: vec![] });
         }
     }
-    let mut count = count.integer_value().ok_or(Fault::Wrong("fixnump", count))?;
+    let mut count = count.integer_value().ok_or_else(|| Fault::Wrong("fixnump", count))?;
     let no_other = cx.known_symbol(Known::NoOtherWindow);
     let mut window = original;
     // A window met again with COUNT unchanged since: every window left is

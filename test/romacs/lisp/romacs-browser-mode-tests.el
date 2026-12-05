@@ -599,6 +599,92 @@ shows it and focused while the selected one does."
                        2))
         (kill-buffer buffer)))))
 
+(defun romacs-browser-tests--in-real-prompt (body)
+  "Enter a real `read-from-minibuffer' from the selected window, run BODY
+inside its `minibuffer-setup-hook', and exit without waiting on stdin."
+  (let ((executing-kbd-macro t)
+        (minibuffer-setup-hook
+         (cons (lambda ()
+                 (throw 'romacs-browser-tests--prompt (funcall body)))
+               minibuffer-setup-hook)))
+    (catch 'romacs-browser-tests--prompt
+      (read-from-minibuffer "Prompt: "))))
+
+(defun romacs-browser-tests--count (log prefix)
+  "How many lines of the stand-in's LOG start with PREFIX."
+  (cl-count-if (lambda (line) (string-prefix-p prefix line))
+               (with-temp-buffer (insert-file-contents log) (split-string (buffer-string) "\n" t))))
+
+(defun romacs-browser-tests--counted (log prefix count)
+  "Whether the stand-in's LOG gets COUNT lines starting with PREFIX within
+10 seconds."
+  (romacs-browser-tests--until (lambda () (= (romacs-browser-tests--count log prefix) count))))
+
+(ert-deftest romacs-browser-view-keeps-its-split-through-a-prompt ()
+  "After `C-x 1' then an uneven split, entering a real prompt from the
+second split before any sync resizes to that split via
+`minibuffer-selected-window' while dropping focus, and leaving the
+prompt gives focus back with no further resize.  The splits are side by
+side: batch's frame is too short for two heights the view tells apart."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer))
+             (resize (format "resize %d " page)))
+        (switch-to-buffer buffer)
+        (let* ((first (selected-window))
+               (second (split-window-right 34))
+               (size (romacs-browser-tests--body-size second)))
+          (should-not (equal size (romacs-browser-tests--body-size first)))
+          ;; Select SECOND without syncing first so the buffer's owner is
+          ;; still FIRST; only `minibuffer-selected-window' names SECOND.
+          (select-window second)
+          (should (eq (buffer-local-value 'romacs-browser--owner buffer) first))
+          (romacs-browser-tests--in-real-prompt
+           (lambda ()
+             (should (minibuffer-window-active-p (selected-window)))
+             (should (eq (romacs-browser--active-window) second))
+             (romacs-browser--sync-views)
+             (should (equal (car (buffer-local-value 'romacs-browser--view buffer)) size))))
+          (should (romacs-browser-tests--logged log (format "resize %d %d %d 1" page (* 8 (car size)) (* 16 (cdr size)))))
+          (should (romacs-browser-tests--logged log (format "focus %d 0" page)))
+          (let ((resizes (romacs-browser-tests--count log resize)))
+            (romacs-browser--sync-views)
+            (should (romacs-browser-tests--counted log (format "focus %d 1" page) 2))
+            (should (= (romacs-browser-tests--count log resize) resizes))
+            (should (equal (buffer-local-value 'romacs-browser--view buffer) (list size '(8 . 16) 1.0 nil t)))))
+        (kill-buffer buffer)))))
+
+(ert-deftest romacs-browser-view-keeps-the-split-that-had-it ()
+  "With two uneven splits showing the page's buffer, selecting a third
+window showing another buffer leaves the page at the size of the split
+it had, not the first window showing it.  The splits are side by side,
+as batch's frame is too short for heights the view tells apart."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>")))
+             (page (buffer-local-value 'romacs-browser-page buffer)))
+        (switch-to-buffer buffer)
+        (let* ((first (selected-window))
+               (second (split-window-right 34))
+               (third (split-window-right 38 second))
+               (size (romacs-browser-tests--body-size second)))
+          (should-not (equal size (romacs-browser-tests--body-size first)))
+          (set-window-buffer third (get-buffer-create "*scratch*"))
+          (select-window second)
+          (romacs-browser--sync-views)
+          (should (romacs-browser-tests--logged log (format "resize %d %d %d 1" page (* 8 (car size)) (* 16 (cdr size)))))
+          (let ((resizes (romacs-browser-tests--count log (format "resize %d " page))))
+            (select-window third)
+            (should (eq (get-buffer-window buffer t) first))
+            (romacs-browser--sync-views)
+            (should (romacs-browser-tests--logged log (format "focus %d 0" page)))
+            (should (equal (car (buffer-local-value 'romacs-browser--view buffer)) size))
+            (should (= (romacs-browser-tests--count log (format "resize %d " page)) resizes))))
+        (kill-buffer buffer)))))
+
 (defun romacs-browser-tests--surface-id ()
   "The surface id of the current buffer's display object, or nil."
   (plist-get (cdr (get-text-property (point-min) 'display)) :id))
