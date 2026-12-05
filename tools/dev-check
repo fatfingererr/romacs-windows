@@ -8,6 +8,9 @@
               one in twenty makes it a hot file.
   generated   no tracked file a tool of ours makes (tools/lib/generated_files.py).
   agents      every AGENTS.md names only what exists (tools/lib/agents_md.py).
+  gaps        every unguarded call under lisp/ to a GNU DEFUN Romacs lacks is
+              listed in that gap's ledger/defun-gaps fragment
+              (tools/lib/gap_callers.py).
   git-tests   Rust tests that query Git can find the checkout in the gate.
   functions   no function of Romacs's own Lisp over the long-function limit
               is added or grows, beside the merge-base's (tools/lib/smells.py
@@ -58,6 +61,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import agents_md  # noqa: E402
+import gap_callers  # noqa: E402
 import lisp_layout  # noqa: E402
 import generated_files  # noqa: E402
 import impact  # noqa: E402
@@ -199,6 +203,16 @@ def agents(root):
     if found:
         return 'FAIL', f'{len(found)} stale line(s) in the AGENTS.md files', found
     return 'ok', f'{count} AGENTS.md file(s) name nothing missing', []
+
+
+def gaps(root):
+    """(STATUS, SUMMARY, FINDINGS): every unguarded Lisp call to a missing DEFUN is listed in its gap."""
+    known = gap_callers.gaps(root)
+    found, errors = gap_callers.tree_calls(root, set(known))
+    wrong = errors + gap_callers.problems(found, known)
+    if wrong:
+        return 'FAIL', f'{len(wrong)} call(s) to missing DEFUNs disagree with {gap_callers.GAPS}', wrong
+    return 'ok', f'{len(found)} unguarded call(s) to missing DEFUNs, each listed in its gap', []
 
 
 def gate_git_roots(root):
@@ -539,7 +553,7 @@ def main():
     trunk = gate.trunk(ROOT, args.trunk)
     names = gate.changed_names(ROOT, trunk)
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
-              ('git-tests', *gate_git_roots(ROOT)),
+              ('gaps', *gaps(ROOT)), ('git-tests', *gate_git_roots(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
     if not args.no_tests:

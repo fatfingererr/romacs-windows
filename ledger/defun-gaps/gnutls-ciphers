@@ -1,1 +1,3 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/auth-source.el auth-source--deobfuscate
+called: lisp/auth-source.el auth-source--obfuscate

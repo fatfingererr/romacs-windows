@@ -1,1 +1,3 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/erc/erc.el erc-check-text-conversion
+called: lisp/tool-bar.el modifier-bar-button

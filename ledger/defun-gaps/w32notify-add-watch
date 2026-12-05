@@ -1,1 +1,2 @@
 platform: MS-Windows build only
+called: lisp/filenotify.el file-notify--add-watch-w32notify
