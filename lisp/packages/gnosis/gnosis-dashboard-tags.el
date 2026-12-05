@@ -149,7 +149,7 @@ Keep marks on cancellation or mutation failure."
             (cl-remove-if (lambda (entry) (member (car entry) tags))
                           tabulated-list-entries))
       (dolist (tag tags)
-        (gnosis-tl-delete-entry tag)))))
+        (gnosis-dashboard-table-delete tag)))))
 
 (defun gnosis-dashboard-suspend-tag (&optional tag)
   "Suspend themata of TAG or marked tags.
@@ -239,7 +239,7 @@ Ignore deleted tags in retained selections and navigation history."
                    collect (list tag
                                  (vector tag (number-to-string
                                               (gethash tag count-ht 0))))))
-    (tabulated-list-print t)))
+    (gnosis-dashboard-table-print t)))
 
 (defun gnosis-dashboard--pcre-to-emacs (pattern)
   "Convert PCRE-style braces in PATTERN to Emacs regex syntax.

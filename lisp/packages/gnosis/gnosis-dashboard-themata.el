@@ -233,9 +233,9 @@ Settle pending rendering and re-sort when a sort key is active."
                       entry))
                   tabulated-list-entries))
     (if tabulated-list-sort-key
-        (gnosis-tl-print t)
+        (gnosis-dashboard-table-print t)
       (dolist (entry new-entries)
-        (gnosis-tl-replace-entry (car entry) (cadr entry))))))
+        (gnosis-dashboard-table-replace (car entry) (cadr entry))))))
 
 (defun gnosis-dashboard--remove-entries (ids)
   "Remove IDS from the collection and its displayed rows.
@@ -255,7 +255,7 @@ Settle pending rendering before deleting the affected lines."
           gnosis-dashboard-themata-current-ids
           (cl-remove-if (lambda (id) (gethash id id-set))
                         gnosis-dashboard-themata-current-ids))
-    (dolist (id ids) (gnosis-tl-delete-entry id))))
+    (dolist (id ids) (gnosis-dashboard-table-delete id))))
 
 (defun gnosis-dashboard-update-entry (id)
   "Update thema ID in the current themata view after `gnosis-save-hook'.
@@ -316,8 +316,8 @@ KEEP-GENERATION is non-nil for an append callback completing this rendering."
         ;; Sorting must own both spines, not a retained prefix or borrowed suffix.
         (setq tabulated-list-entries (append tabulated-list-entries pending nil))
         (if tabulated-list-sort-key
-            (gnosis-tl-print t)
-          (gnosis-tl-append-entries pending))))))
+            (gnosis-dashboard-table-print t)
+          (gnosis-dashboard-table-append pending))))))
 
 (defun gnosis-dashboard--progressive-render (entries gen &optional restore-id)
   "Render ENTRIES in bounded chunks for generation GEN.
@@ -335,7 +335,7 @@ snapshots that must survive native table commands."
                do (puthash entry rank tabulated-list--original-order))
       (setq tabulated-list-entries first-chunk
             gnosis-dashboard--pending-entries (nthcdr size entries))
-      (gnosis-tl-print)
+      (gnosis-dashboard-table-print)
       (when (and restore-id (assoc restore-id first-chunk))
         (gnosis-dashboard--goto-id restore-id)
         (setq restore-id nil))
@@ -363,7 +363,7 @@ Restore RESTORE-ID only if point still equals EXPECTED-POINT."
             (gnosis-dashboard--finish-render t)
           (let* ((size (max 1 gnosis-dashboard-render-chunk-size))
                  (chunk (seq-take gnosis-dashboard--pending-entries size)))
-            (gnosis-tl-append-entries chunk)
+            (gnosis-dashboard-table-append chunk)
             (setq tabulated-list-entries (append tabulated-list-entries chunk)
                   gnosis-dashboard--pending-entries
                   (nthcdr size gnosis-dashboard--pending-entries))

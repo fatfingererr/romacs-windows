@@ -326,7 +326,7 @@ Moves cursor to the beginning of the buffer after sorting."
   (gnosis-dashboard--check-rendering)
   (setq tabulated-list-sort-key (cons column (not ascending)))
   (tabulated-list-init-header)
-  (tabulated-list-print t)
+  (gnosis-dashboard-table-print t)
   (goto-char (point-min)))
 
 (defun gnosis-dashboard-nodes-sort-by-title ()
@@ -494,7 +494,7 @@ backlink count, and themata links count."
       (setq tabulated-list-entries entries)
       ;; Store current node IDs (now always populated)
       (setq gnosis-dashboard-nodes-current-ids displayed-ids)
-      (tabulated-list-print t))))
+      (gnosis-dashboard-table-print t))))
 
 
 (provide 'gnosis-dashboard-nodes)

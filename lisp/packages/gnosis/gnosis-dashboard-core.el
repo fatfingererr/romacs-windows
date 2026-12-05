@@ -32,7 +32,7 @@
 (require 'gnosis-logical-day)
 (require 'gnosis-tags)
 (require 'gnosis-links)
-(require 'gnosis-tl)
+(require 'gnosis-dashboard-table)
 (require 'gnosis-nodes)
 (require 'gnosis-study)
 (require 'keymap-popup)
@@ -215,7 +215,9 @@ without opening a replacement database or changing the view."
   "<remap> <tabulated-list-sort>" #'gnosis-dashboard--sort
   "<remap> <tabulated-list-col-sort>" #'gnosis-dashboard--col-sort
   "<remap> <tabulated-list-widen-current-column>" #'gnosis-dashboard--widen-column
-  "<remap> <tabulated-list-narrow-current-column>" #'gnosis-dashboard--narrow-column)
+  "<remap> <tabulated-list-narrow-current-column>" #'gnosis-dashboard--narrow-column
+  "<remap> <tabulated-list-next-column>" #'gnosis-dashboard-table-next-column
+  "<remap> <tabulated-list-previous-column>" #'gnosis-dashboard-table-previous-column)
 
 (keymap-popup-define gnosis-dashboard-common-map
   :parent gnosis-dashboard-table-map
@@ -275,14 +277,18 @@ keep the ordinary ungrouped table.  A row-printer check would be too late."
   "Sort by native COLUMN, after checking the collection lifetime."
   (interactive "P")
   (gnosis-dashboard--check-rendering)
-  (tabulated-list-sort column))
+  (gnosis-dashboard-table-sort column))
 
 (defun gnosis-dashboard--col-sort (event)
   "Sort the native header at EVENT in its owned window."
   (interactive "e")
-  (with-current-buffer (window-buffer (posn-window (event-start event)))
-    (gnosis-dashboard--check-rendering)
-    (tabulated-list-col-sort event)))
+  (let* ((pos (event-start event))
+         (object (posn-object pos)))
+    (with-current-buffer (window-buffer (posn-window pos))
+      (gnosis-dashboard--check-rendering)
+      (gnosis-dashboard-table-sort-by
+       (get-text-property (if object (cdr object) (posn-point pos))
+                          'tabulated-list-column-name (car object))))))
 
 (defun gnosis-dashboard--widen-column (count)
   "Widen the native column by COUNT after checking the view."
@@ -355,6 +361,7 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
                     gnosis-dashboard--history))
   (add-hook 'change-major-mode-hook #'gnosis-dashboard--cancel-load nil t)
   (add-hook 'kill-buffer-hook #'gnosis-dashboard--cancel-load nil t)
+  (gnosis-dashboard-table-setup)
   ;; File association keeps the major mode but retires its former work.
   (gnosis-dashboard--protect-rendering 'dashboard)
   (add-hook 'tabulated-list-revert-hook
@@ -362,8 +369,7 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
   (when (fboundp 'keymap-popup-dismiss)
     (keymap-popup-dismiss))
   (setq-local header-line-format nil)
-  (setq-local tabulated-list-printer #'gnosis-dashboard--print-entry)
-  (add-hook 'gnosis-tl-after-insert-functions
+  (add-hook 'gnosis-dashboard-table-after-insert-functions
             #'gnosis-dashboard--project-marks nil t)
   (setq-local gnosis-center-content t)
   (setq tabulated-list-padding 2
@@ -377,16 +383,6 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
   (let ((overlay (make-overlay (line-beginning-position) (line-end-position))))
     (overlay-put overlay 'face 'highlight)
     (overlay-put overlay 'gnosis-mark t)))
-
-(defun gnosis-dashboard--print-entry (id columns)
-  "Print native table entry ID with COLUMNS and project its mark."
-  (let ((beg (point)))
-    (tabulated-list-print-entry id columns)
-    (remove-overlays beg (point) 'gnosis-mark t)
-    (when (member id gnosis-dashboard--selected-ids)
-      (save-excursion
-        (goto-char beg)
-        (gnosis-dashboard--mark-row)))))
 
 (defun gnosis-dashboard--project-marks (beg end)
   "Project selected IDs onto newly rendered rows between BEG and END."

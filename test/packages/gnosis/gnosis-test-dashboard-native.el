@@ -11,6 +11,7 @@
 (require 'gnosis-dashboard)
 (require 'gnosis-test-dashboard-file-owner)
 (require 'gnosis-test-popup)
+(require 'gnosis-dashboard-table)
 
 (defmacro gnosis-test-dashboard-native--with-view (&rest body)
   "Run BODY with disposable data, windows and a fresh dashboard."
@@ -178,7 +179,7 @@
     (move-to-column 3)
     (should (equal "Keimenon" (get-text-property (point) 'tabulated-list-column-name)))
     (execute-kbd-macro (kbd "M-<right>"))
-    (should (equal "Hypothesis" (get-text-property (point) 'tabulated-list-column-name)))
+    (should (equal "Hypothesis" (gnosis-dashboard-table-column-at-point)))
     (execute-kbd-macro (kbd "M-<left> S"))
     (gnosis-test-dashboard-native--drain)
     (gnosis-dashboard--goto-id 5)

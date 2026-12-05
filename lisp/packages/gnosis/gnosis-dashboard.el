@@ -141,6 +141,7 @@ DATES: Dates in the activity log, a list of YYYYMMDD integers."
          ("Type" 17 t)
          ("Summary" 0 t)])
   (setq tabulated-list-sort-key '("Date" . t))
+  (gnosis-dashboard-table-setup)
   (gnosis-dashboard--protect-rendering 'history)
   (add-hook 'tabulated-list-revert-hook #'gnosis-dashboard-history-refresh nil t)
   (tabulated-list-init-header))
@@ -192,7 +193,7 @@ and sort order; read effective counts again rather than replaying a snapshot."
     (setq tabulated-list-entries entries
           tabulated-list--original-order nil
           gnosis-dashboard--database database)
-    (tabulated-list-print t)))
+    (gnosis-dashboard-table-print t)))
 
 (defun gnosis-dashboard-history-details ()
   "Show recorded evidence for the practice session at point.

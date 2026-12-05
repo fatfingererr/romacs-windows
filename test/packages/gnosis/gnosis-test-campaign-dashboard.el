@@ -8,6 +8,7 @@
 
 ;;; Code:
 (require 'gnosis-test-dashboard-native)
+(require 'gnosis-dashboard-table)
 
 (ert-deftest gnosis-campaign-dashboard-retired-marks ()
   "Every mark command refuses associated, detached and mode successors."
@@ -61,7 +62,7 @@
       (let ((before (buffer-string)))
         (drain)
         (should (equal-including-properties before (buffer-string))))
-      (gnosis-tl-sort -1)
+      (gnosis-dashboard-table-sort -1)
       (should (equal '(1 3 4) (gnosis-test-dashboard--visible-ids)))
       (gnosis-test-dashboard--assert-marks '(1)))))
 
@@ -74,7 +75,7 @@
       (gnosis-dashboard-output-tags '("one" "gone"))
       (gnosis-dashboard--goto-id "one")
       (move-to-column 3)
-      (gnosis-tl-sort 0)
+      (gnosis-dashboard-table-sort 0)
       (with-temp-buffer
         (gnosis--insert-into 'thema-tag '([2 "one"]))
         (gnosis-sqlite-execute gnosis-db "DELETE FROM thema_tag WHERE tag = ?"
@@ -96,7 +97,7 @@
                                  ["b" "b.org" "Other" 0 nil "0" "hash"]))
     (gnosis-test-dashboard--with-view
       (gnosis-dashboard-output-nodes '("a"))
-      (gnosis-tl-sort 0)
+      (gnosis-dashboard-table-sort 0)
       (move-to-column 3)
       (with-temp-buffer
         (gnosis-update 'nodes '(= title "New") '(= id "a"))
@@ -123,16 +124,16 @@
     (execute-kbd-macro (kbd "M"))
     (gnosis-dashboard--goto-id 1)
     (move-to-column 3)
-    (dotimes (_ 2) (gnosis-tl-sort 0))
+    (dotimes (_ 2) (gnosis-dashboard-table-sort 0))
     (gnosis-test-dashboard-native--drain)
-    (gnosis-tl-sort -1)
+    (gnosis-dashboard-table-sort -1)
     (should (equal '(1 2 3 4 5) (gnosis-test-dashboard--visible-ids)))
     (should (= 1 (tabulated-list-get-id)))
     (should (= 3 (current-column)))
     (gnosis-test-dashboard--assert-marks '(1 2))
     (execute-kbd-macro (kbd "u"))
     (gnosis-test-dashboard--assert-marks '(2))
-    (gnosis-tl-print t)
+    (gnosis-dashboard-table-print t)
     (tabulated-list-print t)
     (gnosis-test-dashboard--assert-marks '(2))
     (execute-kbd-macro (kbd "U"))
@@ -149,16 +150,16 @@
                                          (list 3 ["Alpha" "3"])))
       (let ((input tabulated-list-entries)
             (before (copy-tree tabulated-list-entries t)))
-        (gnosis-tl-print)
-        (dotimes (_ count) (gnosis-tl-sort 0))
+        (gnosis-dashboard-table-print)
+        (dotimes (_ count) (gnosis-dashboard-table-sort 0))
         (should (equal (if (= count 1) '(2 3 1) '(1 2 3))
                        (gnosis-test-dashboard--visible-ids)))
-        (gnosis-tl-sort -1)
+        (gnosis-dashboard-table-sort -1)
         (should (equal '(1 2 3) (gnosis-test-dashboard--visible-ids)))
         (should (equal before input))
         (goto-char (point-min))
-        (tabulated-list-next-column)
-        (gnosis-tl-sort)
+        (gnosis-dashboard-table-next-column)
+        (gnosis-dashboard-table-sort)
         (should (equal '("Value") tabulated-list-sort-key))
         (should (equal '(2 1 3) (gnosis-test-dashboard--visible-ids)))))))
 
@@ -199,9 +200,9 @@
     (gnosis-test--add-basic-thema "Q" "A" '("alpha" "zulu"))
     (gnosis-test-dashboard--with-view
       (gnosis-dashboard-output-tags '("zulu" "alpha"))
-      (gnosis-tl-sort 0)
+      (gnosis-dashboard-table-sort 0)
       (revert-buffer nil t)
-      (gnosis-tl-sort -1)
+      (gnosis-dashboard-table-sort -1)
       (should (equal '("zulu" "alpha") (gnosis-test-dashboard--visible-ids))))))
 
 (provide 'gnosis-test-campaign-dashboard)
