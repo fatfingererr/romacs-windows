@@ -317,9 +317,19 @@ and refreshing."
     (unless (plist-get commit :name) (plist-get commit :id))))
 
 (defun vc-status--stash-at-point ()
-  "The name of the stash point is on, or nil."
-  (when-let* ((section (romacs-sections-at)))
-    (plist-get (plist-get (romacs-section-data section) :commit) :name)))
+  "The stash point is on, a plist of its :name :id and :subject, or nil."
+  (when-let* ((section (romacs-sections-at))
+              (commit (plist-get (romacs-section-data section) :commit)))
+    (and (plist-get commit :name) commit)))
+
+(defun vc-status--shows-p (id)
+  "Whether a row of this status shows commit ID."
+  (cl-labels ((in (sections)
+                (seq-some (lambda (section)
+                            (or (equal id (plist-get (plist-get (romacs-section-data section) :commit) :id))
+                                (in (romacs-section-children section))))
+                          sections)))
+    (in (romacs-sections-roots))))
 
 ;;;; Staging
 
@@ -667,7 +677,8 @@ stashes and commits not pushed or pulled.
   (setq-local revert-buffer-function (lambda (&rest _) (vc-status-refresh)))
   (setq header-line-format '(:eval (vc-status--hints))
         vc-ops-revision-function #'vc-status--commit-at-point
-        vc-ops-stash-function #'vc-status--stash-at-point)
+        vc-ops-stash-function #'vc-status--stash-at-point
+        vc-ops-shows-function #'vc-status--shows-p)
   (push (current-buffer) vc-status--buffers)
   (add-hook 'after-save-hook #'vc-status--saved)
   (add-hook 'window-buffer-change-functions #'vc-status--shown nil t)

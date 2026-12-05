@@ -6,7 +6,8 @@
 ;; The stash popup: stash the changes (with the untracked files when the
 ;; popup's switch says so), only the staged ones, or all but the staged
 ;; ones; pop, apply, drop (after asking) or show a stash: the one at
-;; point in a status buffer, else one read.
+;; point in a status buffer, else one read.  A stash is known by its id:
+;; one stashed meanwhile moves the others' names, never what is acted on.
 
 ;;; Code:
 
@@ -52,40 +53,54 @@ left in place too."
   (vc-ops--stash message (append '(:keep-index t) (and vc-ops-stash-untracked '(:untracked t)))))
 
 (defun vc-ops--read-stash (prompt)
-  "The stash at point, else one read with PROMPT, the newest by default."
-  (or (and vc-ops-stash-function (funcall vc-ops-stash-function))
-      (let ((first nil))
-        (vc-ops-read prompt 'ops-stashes
-                     (lambda (stashes)
-                       (setq first (plist-get (car stashes) :name))
-                       (mapcar (lambda (s) (plist-get s :name)) stashes))
-                     (or first "stash@{0}")))))
+  "The stash at point, else one read with PROMPT, the newest by default:
+a plist of its :name and :id."
+  (or (vc-ops-at-point :stash vc-ops-stash-function)
+      (let* ((stashes nil)
+             (name (vc-ops-read prompt 'ops-stashes
+                                (lambda (value) (mapcar (lambda (s) (plist-get s :name)) (setq stashes value)))
+                                "stash@{0}")))
+        (or (seq-find (lambda (s) (equal (plist-get s :name) name)) stashes)
+            (user-error "No stash %s" name)))))
 
-(defun vc-ops--use-stash (action name doing done)
-  "ACTION, `pop', `apply' or `drop', on stash NAME."
-  (vc-ops-act (vc-ops-root) (format "%s %s" doing name) (format "%s %s" done name) 'ops-stash (list action name)))
+(defun vc-ops--use-stash (action stash doing done)
+  "ACTION, `pop', `apply' or `drop', on STASH, a plist of :name and :id:
+on the stash of that id, wherever it is now, refused once it is gone."
+  (let ((root (vc-ops-root)) (name (plist-get stash :name)))
+    (vc-ops-run
+     root (format "%s %s" doing name) (format "%s %s" done name)
+     (lambda (finish)
+       (vc-ops-step
+        finish root 'ops-stashes
+        (vc-ops-then
+         finish
+         (lambda (stashes)
+           (if-let* ((now (seq-find (lambda (s) (equal (plist-get s :id) (plist-get stash :id))) stashes)))
+               (vc-ops-step finish root 'ops-stash action (plist-get now :name) finish)
+             (funcall finish (format "%s is no longer stashed" name))))))))))
 
-(defun vc-ops-stash-pop (name)
-  "Apply stash NAME and drop it once it applied."
+(defun vc-ops-stash-pop (stash)
+  "Apply STASH and drop it once it applied."
   (interactive (list (vc-ops--read-stash "Pop stash: ")))
-  (vc-ops--use-stash 'pop name "Popping" "popped"))
+  (vc-ops--use-stash 'pop stash "Popping" "popped"))
 
-(defun vc-ops-stash-apply (name)
-  "Apply stash NAME, keeping it."
+(defun vc-ops-stash-apply (stash)
+  "Apply STASH, keeping it."
   (interactive (list (vc-ops--read-stash "Apply stash: ")))
-  (vc-ops--use-stash 'apply name "Applying" "applied"))
+  (vc-ops--use-stash 'apply stash "Applying" "applied"))
 
-(defun vc-ops-stash-drop (name)
-  "Drop stash NAME after asking."
-  (interactive (let ((name (vc-ops--read-stash "Drop stash: ")))
-                 (unless (y-or-n-p (format "Drop %s? " name)) (user-error "Left alone"))
-                 (list name)))
-  (vc-ops--use-stash 'drop name "Dropping" "dropped"))
+(defun vc-ops-stash-drop (stash)
+  "Drop STASH after asking."
+  (interactive (let ((stash (vc-ops--read-stash "Drop stash: ")))
+                 (unless (y-or-n-p (format "Drop %s (%s)? " (plist-get stash :name) (plist-get stash :subject)))
+                   (user-error "Left alone"))
+                 (list stash)))
+  (vc-ops--use-stash 'drop stash "Dropping" "dropped"))
 
-(defun vc-ops-stash-show (name)
-  "Show what stash NAME holds: its change from the commit it was made on."
+(defun vc-ops-stash-show (stash)
+  "Show what STASH holds: its change from the commit it was made on."
   (interactive (list (vc-ops--read-stash "Show stash: ")))
-  (vc-change-show-revision name))
+  (vc-change-show-revision (plist-get stash :id)))
 
 (provide 'vc-ops-stash)
 ;;; vc-ops-stash.el ends here

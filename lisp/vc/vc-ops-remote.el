@@ -5,8 +5,10 @@
 ;;; Commentary:
 ;; The fetch, pull and push popups.  A branch with no upstream yet is
 ;; pushed to a remote (the only one, else one read) and made to track it.
-;; A force push only ever replaces the remote branch as last fetched, and
-;; its switch turns itself off once used.  The backend never waits on a
+;; A push names the remote and its branch outright, the upstream's,
+;; whatever the repository's push settings say.  A force push only ever
+;; replaces the remote branch as last fetched, and its switch turns
+;; itself off once used.  The backend never waits on a
 ;; password prompt: a remote asking for one fails and says so, its whole
 ;; output shown.
 
@@ -70,22 +72,21 @@ else one read; nil when there are none."
 
 (defun vc-ops--push-step (root force finish)
   "Push ROOT's branch: to its upstream, else to a remote it then tracks;
-with FORCE, with a lease.  Then FINISH."
-  (vc-ops-call
-   root 'ops-branches
+with FORCE, only over the upstream as last fetched.  Then FINISH."
+  (vc-ops-step
+   finish root 'ops-branches
    (vc-ops-then
     finish
     (lambda (value)
-      (let ((branch (vc-ops-current-branch value)) (keys (and force '(:force-with-lease t))))
+      (let* ((branch (vc-ops-current-branch value)) (name (plist-get branch :name)))
         (cond ((not branch) (funcall finish "Not on a branch"))
-              ((plist-get branch :upstream) (apply #'vc-ops-call root 'ops-push finish keys))
+              ((plist-get branch :upstream) (vc-ops-step finish root 'ops-push name finish :force force))
               ((null (plist-get value :remotes)) (funcall finish "No remote to push to"))
               (t (run-at-time 0 nil
                               (lambda ()
                                 (vc-ops-guard finish
-                                  (apply #'vc-ops-call root 'ops-push finish
-                                         :remote (vc-ops--push-remote (plist-get value :remotes))
-                                         :branch (plist-get branch :name) keys)))))))))))
+                                  (vc-ops-step finish root 'ops-push name finish
+                                               :remote (vc-ops--push-remote (plist-get value :remotes)))))))))))))
 
 (defun vc-ops-push ()
   "Push the current branch to its upstream; a branch with none yet goes

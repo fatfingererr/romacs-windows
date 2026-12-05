@@ -6,10 +6,12 @@
 ;; The branch popup: check out, create, rename, delete a branch and set
 ;; its upstream; add, remove and visit a worktree.  Each runs through
 ;; `vc-ops-run'.  A branch is deleted only after asking when it has
-;; commits HEAD lacks, never while a worktree has it out; a worktree is
-;; removed after asking, saying how many files of it changed.  The review
-;; list drops an agent's work, worktree and branch, with one question
-;; (`vc-ops-drop').
+;; commits HEAD lacks, never while a worktree has it out.  A worktree is
+;; removed after asking, saying how many files of it changed and that its
+;; ignored ones (build outputs) go too; never the main one or the one in
+;; use, and looked at again right before, as agents switch branches in
+;; theirs.  The review list drops an agent's work, worktree and branch,
+;; with one question (`vc-ops-drop').
 
 ;;; Code:
 
@@ -54,8 +56,8 @@ check it out."
 (defun vc-ops--delete-step (root name finish)
   "Delete branch NAME of ROOT's repository: refused while a worktree has
 it out, asked first when it has commits HEAD lacks; then FINISH."
-  (vc-ops-call
-   root 'ops-branches
+  (vc-ops-step
+   finish root 'ops-branches
    (vc-ops-then
     finish
     (lambda (value)
@@ -67,8 +69,8 @@ it out, asked first when it has commits HEAD lacks; then FINISH."
                                        name (abbreviate-file-name (plist-get entry :worktree)))))
               ((> (or (plist-get entry :ahead) 0) 0)
                (vc-ops-ask finish (format "%s has %d commits HEAD lacks; delete it anyway? " name (plist-get entry :ahead))
-                           (lambda () (vc-ops-call root 'ops-branch-delete name finish :force t))))
-              (t (vc-ops-call root 'ops-branch-delete name finish))))))))
+                           (lambda () (vc-ops-step finish root 'ops-branch-delete name finish :force t))))
+              (t (vc-ops-step finish root 'ops-branch-delete name finish))))))))
 
 (defun vc-ops-branch-delete (name)
   "Delete branch NAME; one with commits HEAD lacks only after asking, one a
@@ -111,64 +113,97 @@ branch has, interactively), BRANCH is made there at HEAD."
 ones too."
   (length (seq-uniq (mapcar (lambda (f) (plist-get f :file)) (plist-get status :files)))))
 
-(defun vc-ops--remove-step (root path finish &optional then)
-  "Remove the worktree at PATH of ROOT's repository after asking, saying
-how many of its files changed (removed with them if so); then THEN, or
-FINISH."
-  (vc-ops-call
-   path 'status
+(defun vc-ops--same-path-p (a b)
+  "Whether paths A and B name the same directory."
+  (equal (file-truename (directory-file-name (expand-file-name a)))
+         (file-truename (directory-file-name (expand-file-name b)))))
+
+(defun vc-ops--worktree-entry (root path expect finish then)
+  "Give THEN the worktree at PATH of ROOT's repository as it is now, a
+plist of :path :branch and :head; refuse through FINISH when there is
+none, it is the main one or ROOT, or its :branch or :head is not as
+EXPECT, a plist of both, says (nil: whatever they are)."
+  (vc-ops-step
+   finish root 'ops-worktrees
    (vc-ops-then
     finish
-    (lambda (status)
-      (let ((dirty (vc-ops--dirty-count status)) (name (abbreviate-file-name path)))
-        (vc-ops-ask finish (if (zerop dirty) (format "Remove worktree %s? " name)
-                             (format "Worktree %s has %d changed files; remove it and them? " name dirty))
-                    (lambda ()
-                      (vc-ops-call root 'ops-worktree-remove path
-                                   (lambda (error) (if (or error (not then)) (funcall finish error) (funcall then)))
-                                   :force (> dirty 0)))))))))
+    (lambda (worktrees)
+      (let ((entry (seq-find (lambda (w) (vc-ops--same-path-p (plist-get w :path) path)) worktrees))
+            (name (abbreviate-file-name path)))
+        (cond ((not entry) (funcall finish (format "%s is no worktree here" name)))
+              ((plist-get entry :main) (funcall finish (format "%s is the main worktree" name)))
+              ((vc-ops--same-path-p path root) (funcall finish (format "%s is the worktree this runs in" name)))
+              ((and expect (not (and (equal (plist-get entry :branch) (plist-get expect :branch))
+                                     (equal (plist-get entry :head) (plist-get expect :head)))))
+               (funcall finish (format "%s changed: it now has %s out; left alone"
+                                       name (or (plist-get entry :branch) (vc-change-short (plist-get entry :head))))))
+              (t (funcall then entry))))))))
 
-(defun vc-ops-worktree-remove (path)
-  "Remove the worktree at PATH after asking; one with changed files says
-how many, and they go with it."
+(defun vc-ops--worktree-goes (name dirty)
+  "What removing worktree NAME with DIRTY changed or untracked files takes."
+  (format "worktree %s with %severy ignored file (build outputs)"
+          name (if (zerop dirty) "" (format "%d changed or untracked files and " dirty))))
+
+(defun vc-ops--remove-step (root path expect question finish then)
+  "Remove the worktree at PATH of ROOT's repository, as EXPECT says it is
+\=(`vc-ops--worktree-entry'), after asking QUESTION, a function of its
+count of changed files; looked at anew right before, and refused if it
+changed meanwhile.  Then THEN."
+  (vc-ops--worktree-entry
+   root path expect finish
+   (lambda (entry)
+     (vc-ops-step
+      finish path 'status
+      (vc-ops-then
+       finish
+       (lambda (status)
+         (let ((dirty (vc-ops--dirty-count status)))
+           (vc-ops-ask finish (funcall question dirty)
+                       (lambda ()
+                         (vc-ops--worktree-entry
+                          root path entry finish
+                          (lambda (_entry)
+                            (vc-ops-step finish root 'ops-worktree-remove path (vc-ops-after finish then)
+                                         :force (> dirty 0)))))))))))))
+
+(defun vc-ops-worktree-remove (path &optional expect)
+  "Remove the worktree at PATH after asking, with every file in it: the
+question says how many are changed or untracked, and that the ignored
+ones, build outputs, go too.  Never the main worktree, nor the one this
+runs in; with EXPECT, a plist of :branch and :head, nor one not as it says."
   (interactive (list (directory-file-name (read-directory-name "Remove worktree: " nil nil t))))
-  (let ((root (vc-ops-root)) (path (directory-file-name (expand-file-name path))))
-    (when (equal (vc-ops-repository path) (file-name-as-directory path))
-      (user-error "%s is the main worktree" path))
-    (vc-ops-run root (format "Removing worktree %s" (abbreviate-file-name path))
-                (format "removed worktree %s" (abbreviate-file-name path))
-                (lambda (finish) (vc-ops--remove-step root path finish)))))
+  (let* ((root (vc-ops-root)) (path (directory-file-name (expand-file-name path)))
+         (name (abbreviate-file-name path)))
+    (vc-ops-run root (format "Removing worktree %s" name) (format "removed worktree %s" name)
+                (lambda (finish)
+                  (vc-ops--remove-step root path expect
+                                       (lambda (dirty) (format "Remove %s? " (vc-ops--worktree-goes name dirty)))
+                                       finish (lambda () (funcall finish nil)))))))
 
 (defun vc-ops-worktree-visit (path)
   "Show the status of the worktree at PATH."
   (interactive (list (read-directory-name "Visit worktree: " nil nil t)))
   (vc-status path))
 
-(defun vc-ops-drop (root path branch ahead)
-  "Drop work: the worktree at PATH (nil: none) and BRANCH (nil: none), of
-ROOT's repository, AHEAD commits of it missing elsewhere, with one
-question listing what goes."
-  (let ((name (and path (abbreviate-file-name path))))
+(defun vc-ops-drop (root path branch head ahead)
+  "Drop work, with one question listing what goes: the worktree at PATH
+\=(nil: none), with every file in it, as long as it still has BRANCH
+at HEAD out; and BRANCH (nil: none), AHEAD commits of it missing
+elsewhere.  ROOT is where this runs, of the same repository."
+  (let ((name (and path (abbreviate-file-name path)))
+        (aside (if branch (format "branch %s%s" branch (vc-ops--commits ahead)) "")))
     (vc-ops-run
      root (format "Dropping %s" (or branch name)) (format "dropped %s" (or branch name))
      (lambda (finish)
-       (let ((drop-branch (lambda () (if branch (vc-ops-call root 'ops-branch-delete branch finish :force t)
+       (let ((drop-branch (lambda () (if branch (vc-ops-step finish root 'ops-branch-delete branch finish :force t)
                                        (funcall finish nil)))))
          (if (not path)
-             (vc-ops-ask finish (format "Drop branch %s%s? " branch (vc-ops--commits ahead)) drop-branch)
-           (vc-ops-call
-            path 'status
-            (vc-ops-then
-             finish
-             (lambda (status)
-               (let ((dirty (vc-ops--dirty-count status)))
-                 (vc-ops-ask finish (format "Drop worktree %s%s%s? " name
-                                            (if (zerop dirty) "" (format " (%d changed files)" dirty))
-                                            (if branch (format " and branch %s%s" branch (vc-ops--commits ahead)) ""))
-                             (lambda ()
-                               (vc-ops-call root 'ops-worktree-remove path
-                                            (lambda (error) (if error (funcall finish error) (funcall drop-branch)))
-                                            :force t)))))))))))))
+             (vc-ops-ask finish (format "Drop %s? " aside) drop-branch)
+           (vc-ops--remove-step
+            root path (list :branch branch :head head)
+            (lambda (dirty) (format "Drop %s%s? " (vc-ops--worktree-goes name dirty)
+                                    (if branch (concat ", and " aside) "")))
+            finish drop-branch)))))))
 
 (defun vc-ops--commits (count)
   "COUNT commits as a question's aside, or nothing when none."

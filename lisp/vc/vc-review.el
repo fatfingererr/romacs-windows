@@ -693,21 +693,23 @@ their state as they show, and move up should one have changes."
     path))
 
 (defun vc-review-land ()
-  "Move the trunk up to the row's work, after asking: only a fast-forward,
-refused when the trunk has commits the work lacks."
+  "Move the trunk up to the row's work, after asking: to the commit the
+row shows, whatever its branch did since; only a fast-forward, refused
+when the trunk has commits the work lacks."
   (interactive nil vc-review-mode)
   (let* ((row (vc-review--row))
          (target (plist-get row :target))
          (trunk (or vc-review--trunk (user-error "The trunk is not known yet")))
          (ahead (or (plist-get row :ahead) 0))
          (behind (or (plist-get row :behind) 0))
+         (head (plist-get row :head))
          (root vc-review--root))
     (cond ((> behind 0) (user-error "%s lacks %d commits of %s: rebase it onto %s first" target behind trunk trunk))
           ((zerop ahead) (user-error "%s has no commit %s lacks" target trunk)))
     (vc-ops-run root (format "Landing %s" target) (format "landed %s into %s" target trunk)
                 (lambda (finish)
                   (vc-ops-ask finish (format "Land %d commits of %s into %s? " ahead target trunk)
-                              (lambda () (vc-ops-call root 'ops-land target trunk finish)))))))
+                              (lambda () (vc-ops-step finish root 'ops-land head trunk finish)))))))
 
 (defun vc-review-drop ()
   "Drop the row's work, after one question listing what goes: its
@@ -715,12 +717,15 @@ worktree with any changes there, and its branch with its commits."
   (interactive nil vc-review-mode)
   (let ((row (vc-review--row)))
     (vc-ops-drop vc-review--root (and (eq (plist-get row :kind) 'worktree) (vc-review--linked-worktree row))
-                 (vc-review--branch-of row) (plist-get row :ahead))))
+                 (vc-review--branch-of row) (plist-get row :head) (plist-get row :ahead))))
 
 (defun vc-review-remove-worktree ()
-  "Remove the row's worktree after asking, its branch kept."
+  "Remove the row's worktree after asking, its branch kept; refused once
+it no longer has the row's branch and commit out."
   (interactive nil vc-review-mode)
-  (vc-ops-worktree-remove (vc-review--linked-worktree (vc-review--row))))
+  (let ((row (vc-review--row)))
+    (vc-ops-worktree-remove (vc-review--linked-worktree row)
+                            (list :branch (plist-get row :branch) :head (plist-get row :head)))))
 
 (defun vc-review-delete-branch ()
   "Delete the row's branch, refused while a worktree has it out."

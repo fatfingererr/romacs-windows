@@ -83,13 +83,17 @@ is `root'; buffers made are killed after."
 
 (defun vc-ops-tests--do (answer command &rest args)
   "Call COMMAND with ARGS in `default-directory', answering ANSWER to each
-question, and wait for it to end; return its failure message, else nil.
-Refuses to run anywhere but under the test's scratch directory."
+question (a function: what it returns, given the question), and wait for
+it to end; return its failure message, else nil.  Refuses to run
+anywhere but under the test's scratch directory."
   (should (string-prefix-p vc-ops-tests--scratch (expand-file-name default-directory)))
   (should (string-prefix-p vc-ops-tests--scratch (vc-ops-root)))
   (setq vc-ops-tests--questions nil)
   (let ((failed nil) (root (vc-ops-root)))
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (question) (push question vc-ops-tests--questions) answer))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (push question vc-ops-tests--questions)
+                 (if (functionp answer) (funcall answer question) answer)))
               ((symbol-function 'message)
                (lambda (format &rest args)
                  (when format
@@ -98,6 +102,10 @@ Refuses to run anywhere but under the test's scratch directory."
       (apply command args)
       (vc-ops-tests--wait root))
     failed))
+
+(defun vc-ops-tests--stash (n)
+  "Stash N of `default-directory' as the stash commands take it."
+  (list :name (format "stash@{%d}" n) :id (vc-ops-tests--head default-directory (format "stash@{%d}" n))))
 
 (defun vc-ops-tests--head (directory &optional revision)
   "The commit REVISION (default HEAD) names in DIRECTORY."
@@ -206,21 +214,29 @@ Refuses to run anywhere but under the test's scratch directory."
       (vc-ops-tests--git root "branch" "existing")
       (should-not (vc-ops-tests--do t #'vc-ops-worktree-add old "existing"))
       (should (equal (vc-ops-tests--branch old) "existing"))
-      (let ((status (vc-ops-worktree-visit old)))
+      (let ((status (save-current-buffer (vc-ops-worktree-visit old))))
         (should (eq (buffer-local-value 'major-mode status) 'vc-status-mode))
-        (should (equal (buffer-local-value 'default-directory status) (file-name-as-directory old))))
-      ;; A clean one: asked plainly.  A changed one: asked with its count.
+        (should (equal (buffer-local-value 'default-directory status) (file-name-as-directory old)))
+        ;; Never the worktree the command runs in.
+        (with-current-buffer status
+          (should (string-match-p "is the worktree this runs in" (vc-ops-tests--do t #'vc-ops-worktree-remove old)))
+          (should-not vc-ops-tests--questions)))
+      ;; A clean one: asked saying the ignored files go.  A changed one:
+      ;; asked with its count too.
       (should-not (vc-ops-tests--do t #'vc-ops-worktree-remove fresh))
-      (should (equal vc-ops-tests--questions (list (format "Remove worktree %s? " (abbreviate-file-name fresh)))))
+      (should (equal vc-ops-tests--questions
+                     (list (format "Remove worktree %s with every ignored file (build outputs)? "
+                                   (abbreviate-file-name fresh)))))
       (should-not (file-exists-p fresh))
       (vc-ops-tests--write old "a.txt" "changed\n")
       (vc-ops-tests--write old "new.txt" "new\n")
-      (vc-ops-tests--do nil #'vc-ops-worktree-remove old)
-      (should (string-match-p "has 2 changed files" (car vc-ops-tests--questions)))
+      (should-not (vc-ops-tests--do nil #'vc-ops-worktree-remove old))
+      (should (string-match-p "with 2 changed or untracked files and every ignored file (build outputs)"
+                              (car vc-ops-tests--questions)))
       (should (file-exists-p old))
       (should-not (vc-ops-tests--do t #'vc-ops-worktree-remove old))
       (should-not (file-exists-p old))
-      (should-error (vc-ops-worktree-remove root) :type 'user-error))))
+      (should (string-match-p "is the main worktree" (vc-ops-tests--do t #'vc-ops-worktree-remove root))))))
 
 ;;;; Merge, rebase, pick, revert
 
@@ -356,7 +372,7 @@ Refuses to run anywhere but under the test's scratch directory."
       (vc-ops-tests--git root "commit" "-q" "-m" "b third")
       (vc-ops-tests--write root "a.txt" "dirty\n")
       ;; Hard: asked with the files that lose their changes; no keeps them.
-      (vc-ops-tests--do nil #'vc-ops-reset-hard first)
+      (should-not (vc-ops-tests--do nil #'vc-ops-reset-hard first))
       (should (string-match-p "losing the changes of 1 files" (car vc-ops-tests--questions)))
       (should (equal (vc-ops-tests--read root "a.txt") "dirty\n"))
       (should-not (vc-ops-tests--do t #'vc-ops-reset-hard first))
@@ -405,20 +421,20 @@ Refuses to run anywhere but under the test's scratch directory."
     (vc-ops-tests--git root "stash" "push" "-q" "-m" "first")
     (vc-ops-tests--write root "a.txt" "second\n")
     (vc-ops-tests--git root "stash" "push" "-q" "-m" "second")
-    (should-not (vc-ops-tests--do t #'vc-ops-stash-apply "stash@{1}"))
+    (should-not (vc-ops-tests--do t #'vc-ops-stash-apply (vc-ops-tests--stash 1)))
     (should (equal (vc-ops-tests--read root "a.txt") "first\n"))
     (should (= 2 (length (split-string (vc-ops-tests--git root "stash" "list") "\n" t))))
     (vc-ops-tests--git root "checkout" "--" "a.txt")
-    (should-not (vc-ops-tests--do t #'vc-ops-stash-pop "stash@{0}"))
+    (should-not (vc-ops-tests--do t #'vc-ops-stash-pop (vc-ops-tests--stash 0)))
     (should (equal (vc-ops-tests--read root "a.txt") "second\n"))
     (should (string-match-p "first" (vc-ops-tests--git root "stash" "list")))
-    (should-not (vc-ops-tests--do t #'vc-ops-stash-drop "stash@{0}"))
+    (should-not (vc-ops-tests--do t #'vc-ops-stash-drop (vc-ops-tests--stash 0)))
     (should (equal (vc-ops-tests--git root "stash" "list") ""))
     ;; Show: the change view of the stash from the commit it was made on.
     (vc-ops-tests--git root "stash" "push" "-q" "-m" "shown")
     (let ((shown nil))
       (cl-letf (((symbol-function 'vc-change-show) (lambda (root base target &optional title) (setq shown (list root base target title)))))
-        (vc-ops-stash-show "stash@{0}")
+        (vc-ops-stash-show (vc-ops-tests--stash 0))
         (let ((deadline (+ (float-time) 20)))
           (while (and (not shown) (< (float-time) deadline)) (accept-process-output nil 0.05))))
       (should (equal (nth 2 shown) (vc-ops-tests--head root "stash@{0}")))
@@ -433,7 +449,7 @@ Refuses to run anywhere but under the test's scratch directory."
         (let ((deadline (+ (float-time) 20)))
           (while (and (or (vc-change-busy-p) (not vc-status--data)) (< (float-time) deadline)) (accept-process-output nil 0.05)))
         (goto-char (romacs-section-start (car (romacs-section-children (vc-status--find 'stashes)))))
-        (should (equal (vc-ops--read-stash "Pop: ") "stash@{0}"))
+        (should (equal (vc-ops--read-stash "Pop: ") (append (vc-ops-tests--stash 0) '(:subject "On main: first"))))
         ;; A stash is no commit to merge, reset or rebase onto.
         (should-not (vc-ops-revision-at-point))))))
 
@@ -599,7 +615,9 @@ come from the backend as the prompt shows, hold it."
         (should (romacs-list-goto (list 'worktree tree)))
         (vc-ops-tests--do nil #'vc-review-drop)
         (should (equal (length vc-ops-tests--questions) 1))
-        (should (string-match-p "Drop worktree .*tree (1 changed files) and branch feat" (car vc-ops-tests--questions)))
+        (should (string-match-p (concat "Drop worktree .*tree with 1 changed or untracked files and every ignored file"
+                                        " (build outputs), and branch feat")
+                                (car vc-ops-tests--questions)))
         (should (file-exists-p tree))
         (should (romacs-list-goto (list 'worktree tree)))
         (should-not (vc-ops-tests--do t #'vc-review-drop))
@@ -668,6 +686,196 @@ come from the backend as the prompt shows, hold it."
         (let ((hints (substring-no-properties (romacs-key-hints vc-log-graph--hints))))
           (should (string-match-p "b branch" hints))
           (should (string-match-p "P push" hints)))))))
+
+;;;; What an operation acts on stays what was chosen
+
+(ert-deftest vc-ops-stash-acts-on-its-id-wherever-it-moved ()
+  (vc-ops-tests--with-repo
+    (vc-ops-tests--write root "a.txt" "kept\n")
+    (vc-ops-tests--git root "stash" "push" "-q" "-m" "kept")
+    (vc-ops-tests--write root "a.txt" "chosen\n")
+    (vc-ops-tests--git root "stash" "push" "-q" "-m" "chosen")
+    (let ((chosen (vc-ops-tests--stash 0)))
+      ;; Stashed meanwhile: the chosen one is stash@{1} now.
+      (vc-ops-tests--write root "a.txt" "new\n")
+      (vc-ops-tests--git root "stash" "push" "-q" "-m" "new")
+      (should-not (vc-ops-tests--do t #'vc-ops-stash-drop chosen))
+      (should (equal (vc-ops-tests--git root "stash" "list" "--format=%s") "On main: new\nOn main: kept"))
+      ;; Gone: refused, nothing touched.
+      (should (string-match-p "no longer stashed" (vc-ops-tests--do t #'vc-ops-stash-apply chosen)))
+      (should (equal (vc-ops-tests--git root "status" "--porcelain") "")))))
+
+(ert-deftest vc-ops-reset-hard-names-its-target-once-and-counts-what-it-overwrites ()
+  (vc-ops-tests--with-repo
+    (let ((first (vc-ops-tests--head root)))
+      (vc-ops-tests--git root "checkout" "-q" "-b" "target")
+      (vc-ops-tests--commit root "c.txt" "theirs\n" "c")
+      (make-directory (expand-file-name "d" root))
+      (vc-ops-tests--commit root "d/x.txt" "theirs\n" "d")
+      (let ((target (vc-ops-tests--head root)))
+        (vc-ops-tests--git root "checkout" "-q" "main")
+        ;; In the way: c.txt; d/x.txt is not there, d/ holding another file.
+        (vc-ops-tests--write root "c.txt" "mine, untracked\n")
+        (make-directory (expand-file-name "d" root) t)
+        (vc-ops-tests--write root "d/y.txt" "mine too\n")
+        (should-not (vc-ops-tests--do nil #'vc-ops-reset-hard "target"))
+        (should (equal vc-ops-tests--questions
+                       (list (format "Reset hard to %s, overwriting 1 untracked files it tracks? " (substring target 0 7)))))
+        (should (equal (vc-ops-tests--read root "c.txt") "mine, untracked\n"))
+        ;; The name moves while asked: the reset goes where it was asked to.
+        (should-not (vc-ops-tests--do (lambda (_) (vc-ops-tests--git root "branch" "-f" "target" first) t)
+                                      #'vc-ops-reset-hard "target"))
+        (should (equal (vc-ops-tests--head root) target))
+        (should (equal (vc-ops-tests--read root "c.txt") "theirs\n"))))))
+
+(ert-deftest vc-ops-drop-and-remove-refuse-a-worktree-that-changed ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature")
+      (let ((head (vc-ops-tests--head tree)))
+        ;; An agent switches it to another branch while asked.
+        (should (string-match-p "changed: it now has other out"
+                                (vc-ops-tests--do (lambda (_) (vc-ops-tests--git tree "checkout" "-q" "-b" "other") t)
+                                                  #'vc-ops-drop root tree "feat" head 1)))
+        (should (file-exists-p tree))
+        (should (member "feat" (vc-ops-tests--branches root)))
+        ;; Changed before: refused before any question.
+        (should (string-match-p "changed" (vc-ops-tests--do t #'vc-ops-drop root tree "feat" head 1)))
+        (should (string-match-p "changed" (vc-ops-tests--do t #'vc-ops-worktree-remove tree (list :branch "feat" :head head))))
+        (should-not vc-ops-tests--questions)
+        ;; As it is: gone, ignored files and all, its branch too.
+        (vc-ops-tests--write root ".git/info/exclude" "build/\n")
+        (make-directory (expand-file-name "build" tree))
+        (vc-ops-tests--write tree "build/out.o" "x\n")
+        (should-not (vc-ops-tests--do t #'vc-ops-drop root tree "other" head 0))
+        (should (string-match-p "every ignored file (build outputs), and branch other" (car vc-ops-tests--questions)))
+        (should-not (file-exists-p tree))
+        (should-not (member "other" (vc-ops-tests--branches root)))
+        (should (member "feat" (vc-ops-tests--branches root)))))))
+
+(ert-deftest vc-ops-review-lands-the-commit-it-shows-by-id ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)) (first (vc-ops-tests--head root)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature")
+      ;; A tag named like the branch, on an older commit.
+      (vc-ops-tests--git root "tag" "feat" first)
+      (let ((reviewed (vc-ops-tests--head tree)))
+        (with-current-buffer (vc-ops-tests--review root)
+          (setq-local vc-review-trunk "main")
+          (vc-review-refresh)
+          (let ((deadline (+ (float-time) 20)))
+            (while (and vc-review--loading (< (float-time) deadline)) (accept-process-output nil 0.05)))
+          (should (romacs-list-goto (list 'worktree tree)))
+          ;; The work goes on after it was read: what was shown lands.
+          (vc-ops-tests--commit tree "c.txt" "c\n" "later")
+          (should-not (vc-ops-tests--do t #'vc-review-land))
+          (should (equal (vc-ops-tests--head root "refs/heads/main") reviewed)))))))
+
+(ert-deftest vc-ops-push-names-the-upstream-whatever-push-settings-say ()
+  (vc-ops-tests--with-repo
+    (let ((fork (expand-file-name "fork.git" scratch)) (other (expand-file-name "other" scratch)))
+      (vc-ops-tests--git scratch "init" "-q" "--bare" fork)
+      (vc-ops-tests--git root "remote" "add" "fork" fork)
+      (vc-ops-tests--git root "config" "remote.pushDefault" "fork")
+      (vc-ops-tests--git root "config" "push.default" "current")
+      (vc-ops-tests--git root "config" "remote.origin.push" "+refs/heads/*:refs/heads/*")
+      ;; A branch of another name, tracking origin/main.
+      (vc-ops-tests--git root "checkout" "-q" "-b" "local" "--track" "origin/main")
+      (vc-ops-tests--commit root "b.txt" "b\n" "b")
+      (should-not (vc-ops-tests--do t #'vc-ops-push))
+      (should (equal (vc-ops-tests--git origin "rev-parse" "main") (vc-ops-tests--head root)))
+      (should (equal (vc-ops-tests--git origin "for-each-ref" "--format=%(refname)") "refs/heads/main"))
+      (should (equal (vc-ops-tests--git fork "for-each-ref") ""))
+      ;; Rewritten: the configured `+' forces nothing.
+      (vc-ops-tests--git root "commit" "-q" "--amend" "-m" "b amended")
+      (should (vc-ops-tests--do t #'vc-ops-push))
+      ;; Pushed to since the last fetch: the lease refuses; fetched, it holds.
+      (vc-ops-tests--git scratch "clone" "-q" origin other)
+      (vc-ops-tests--commit other "c.txt" "c\n" "theirs")
+      (vc-ops-tests--git other "push" "-q" "origin" "main")
+      (setq-local vc-ops-push-force t)
+      (should (vc-ops-tests--do t #'vc-ops-push))
+      (should (equal (vc-ops-tests--git origin "rev-parse" "main") (vc-ops-tests--head other)))
+      (vc-ops-tests--git root "fetch" "-q" "origin")
+      (setq-local vc-ops-push-force t)
+      (should-not (vc-ops-tests--do t #'vc-ops-push))
+      (should (equal (vc-ops-tests--git origin "rev-parse" "main") (vc-ops-tests--head root)))
+      (kill-local-variable 'vc-ops-push-force))))
+
+(ert-deftest vc-ops-a-popup-acts-on-what-was-at-point-as-it-opened ()
+  (vc-ops-tests--with-repo
+    (dotimes (i 4) (vc-ops-tests--commit root (format "f%d.txt" i) "x\n" (format "c%d" i)))
+    (let ((log (vc-log-graph-show root nil "head"))
+          (keymap-popup-backend #'keymap-popup-backend-side-window)
+          (chosen (vc-ops-tests--head root "HEAD~1")))
+      (set-window-buffer (selected-window) log)
+      (vc-ops-tests--settle-log log)
+      (with-current-buffer log
+        (should (romacs-list-goto chosen))
+        (vc-ops-revert-map-popup)
+        ;; A refresh moves point while the popup shows.
+        (should (romacs-list-goto (vc-ops-tests--head root "HEAD~2")))
+        (execute-kbd-macro (kbd "V"))
+        (vc-ops-tests--wait root)
+        (should (equal (vc-ops-tests--git root "log" "-1" "--format=%s") "Revert \"c2\""))
+        ;; Not from a popup: point as it is.
+        (vc-ops-tests--settle-log log)
+        (should (romacs-list-goto chosen))
+        (should (equal (vc-ops-revision-at-point) chosen))
+        ;; Its commit gone from the log meanwhile: refused.
+        (let ((gone (vc-ops-tests--head root)))
+          (should (romacs-list-goto gone))
+          (vc-ops-revert-map-popup)
+          (vc-ops-tests--git root "reset" "-q" "--hard" "HEAD~1")
+          (vc-log-graph-refresh t)
+          (vc-ops-tests--settle-log log)
+          (should (string-match-p "no longer shown" (cadr (should-error (execute-kbd-macro (kbd "V")) :type 'user-error))))
+          (should (equal (vc-ops-tests--git root "log" "-1" "--format=%s") "c3")))))))
+
+(ert-deftest vc-ops-a-query-meanwhile-leaves-the-operation-s-stopper ()
+  (vc-ops-tests--with-repo
+    (vc-ops-tests--git root "remote" "add" "slow" "ssh://example.invalid/x.git")
+    (let ((hang (expand-file-name "hang" scratch)))
+      (write-region "#!/bin/sh\nexec sleep 5\n" nil hang nil 'silent)
+      (set-file-modes hang #o755)
+      (vc-ops-tests--git root "config" "core.sshCommand" hang))
+    (let ((failed nil) (key (vc-ops-repository root)))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args)
+                   (when format (let ((text (apply #'format-message format args)))
+                                  (when (string-prefix-p "Not " text) (setq failed text)))))))
+        (vc-ops-act root "Fetching" "fetched" 'ops-fetch '("slow") nil t)
+        (accept-process-output nil 0.3)
+        (let ((stop (gethash key vc-ops--stops)))
+          (should stop)
+          (cl-letf (((symbol-function 'completing-read) (vc-ops-tests--choose "main")))
+            (should (equal (vc-ops-read-branch "Branch: ") "main")))
+          (should (eq (gethash key vc-ops--stops) stop)))
+        (vc-ops-cancel)
+        (vc-ops-tests--wait root))
+      (should failed))))
+
+(ert-deftest vc-ops-a-failing-step-ends-the-operation-and-frees-the-repository ()
+  (vc-ops-tests--with-repo
+    ;; A trunk found missing between steps.
+    (should (string-match-p "No branch gone" (vc-ops-tests--do t #'vc-ops-act root "Landing" "landed" 'ops-land
+                                                                (list (vc-ops-tests--head root) "gone"))))
+    ;; A backend function that signals, and a step's continuation.
+    (should (vc-ops-tests--do t #'vc-ops-act root "Doing" "done" 'ops-no-such-function nil))
+    (should (string-match-p "Boom" (vc-ops-tests--do t #'vc-ops-run root "Doing" "done"
+                                                     (lambda (finish)
+                                                       (vc-ops-step finish root 'ops-branches
+                                                                    (vc-ops-then finish (lambda (_) (error "Boom"))))))))
+    ;; Git's side: what a step's continuation signals in a process's
+    ;; sentinel reaches the callback.
+    (let ((got nil))
+      (vc-git--async root '("rev-parse" "HEAD")
+                     (vc-git--ops-then (lambda (error) (setq got error)) (lambda (_out) (error "Inside"))))
+      (let ((deadline (+ (float-time) 20)))
+        (while (and (not got) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+      (should (equal got "Inside")))))
 
 ;;;; Popups
 

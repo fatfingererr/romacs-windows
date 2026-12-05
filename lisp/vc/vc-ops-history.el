@@ -8,8 +8,9 @@
 ;; status buffer (or the marked range, for picks and reverts), else on
 ;; one read.  Conflicts leave the operation in progress, which the status
 ;; buffer's banner shows with its continue, skip and abort actions.  A
-;; hard reset asks first, saying how many changed files lose their
-;; changes.
+;; hard reset names its target once by id and asks first, saying how
+;; many changed files lose their changes and how many untracked files
+;; the target tracks are overwritten.
 
 ;;; Code:
 
@@ -75,7 +76,7 @@ folded into the commit it names."
 (defun vc-ops--picked (prompt)
   "What a pick or revert takes: (REVISION BASE), the marked range's ends,
 else the commit at point or one read with PROMPT and nil."
-  (if-let* ((range (and vc-ops-range-function (funcall vc-ops-range-function))))
+  (if-let* ((range (vc-ops-range-at-point)))
       (list (cdr range) (car range))
     (list (vc-ops-read-revision prompt) nil)))
 
@@ -139,22 +140,47 @@ of each commit after BASE up to REVISION."
   (length (seq-uniq (mapcar (lambda (f) (plist-get f :file))
                             (seq-remove (lambda (f) (eq (plist-get f :section) 'untracked)) (plist-get status :files))))))
 
+(defun vc-ops--hard-question (id lost overwritten)
+  "The question before a hard reset to ID losing the changes of LOST files
+and overwriting OVERWRITTEN untracked ones."
+  (format "Reset hard to %s%s? " (vc-change-short id)
+          (mapconcat #'identity
+                     (delq nil (list (and (> lost 0) (format ", losing the changes of %d files" lost))
+                                     (and (> overwritten 0)
+                                          (format ", overwriting %d untracked files it tracks" overwritten))))
+                     "")))
+
+(defun vc-ops--reset-hard-step (root revision finish)
+  "Name REVISION once by its id, count what a hard reset of ROOT to it
+loses and overwrites, ask, and reset to that id; then FINISH."
+  (vc-ops-step
+   finish root 'change-resolve (list revision)
+   (vc-ops-then
+    finish
+    (lambda (ids)
+      (if-let* ((id (car ids)))
+          (vc-ops-step
+           finish root 'status
+           (vc-ops-then
+            finish
+            (lambda (status)
+              (vc-ops-step
+               finish root 'ops-overwritten id
+               (vc-ops-then
+                finish
+                (lambda (overwritten)
+                  (vc-ops-ask finish (vc-ops--hard-question id (vc-ops--tracked-changes status) (length overwritten))
+                              (lambda () (vc-ops-step finish root 'ops-reset id 'hard finish)))))))))
+        (funcall finish (format "No revision %s" revision)))))))
+
 (defun vc-ops-reset-hard (revision)
   "Move HEAD, the index and the files to REVISION, after asking; the
-question says how many changed files lose their changes."
+question says how many changed files lose their changes and how many
+untracked files REVISION tracks are overwritten."
   (interactive (list (vc-ops-read-revision "Reset hard to: ")))
   (let ((root (vc-ops-root)))
-    (vc-ops-run
-     root (format "Resetting to %s" revision) (format "reset hard to %s" revision)
-     (lambda (finish)
-       (vc-ops-call root 'status
-                    (vc-ops-then
-                     finish
-                     (lambda (status)
-                       (let ((lost (vc-ops--tracked-changes status)))
-                         (vc-ops-ask finish (format "Reset hard to %s%s? " (vc-change-short revision)
-                                                    (if (zerop lost) "" (format ", losing the changes of %d files" lost)))
-                                     (lambda () (vc-ops-call root 'ops-reset revision 'hard finish)))))))))))
+    (vc-ops-run root (format "Resetting to %s" revision) (format "reset hard to %s" revision)
+                (lambda (finish) (vc-ops--reset-hard-step root revision finish)))))
 
 (keymap-popup-define vc-ops-reset-map
   "Reset"

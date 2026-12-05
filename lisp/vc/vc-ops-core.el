@@ -13,8 +13,11 @@
 ;; the process's callback (`vc-ops-ask').
 ;;
 ;; A view says what is at point through `vc-ops-revision-function',
-;; `vc-ops-range-function' and `vc-ops-stash-function'; the commands
-;; default to it, else they read a name.
+;; `vc-ops-range-function', `vc-ops-name-function' and
+;; `vc-ops-stash-function'; the commands default to it, else they read a
+;; name.  As a popup opens, what is at point is noted: its rows act on
+;; that, whatever a refresh does to point meanwhile, and refuse once the
+;; view no longer shows that commit (`vc-ops-shows-function').
 
 ;;; Code:
 
@@ -34,14 +37,23 @@ operation there ended: the views of that repository refresh.")
 point's, the change from BASE to TARGET, or nil when none are marked.")
 
 (defvar-local vc-ops-stash-function nil
-  "Nil, or a function giving the stash at point's name, or nil.")
+  "Nil, or a function giving the stash at point, a plist with its :name
+and :id, or nil.")
 
 (defvar-local vc-ops-name-function nil
   "Nil, or a function giving a name for the commit at point a prompt
 offers first, as a branch there, or nil.")
 
+(defvar-local vc-ops-shows-function nil
+  "Nil, or a function of a commit's id: whether this view still shows it.")
+
+(defvar-local vc-ops--target nil
+  "What was at point as the last popup opened here: a plist of :revision
+:range :name and :stash, as the functions above gave them.")
+
 (defvar vc-ops--running (make-hash-table :test #'equal)
-  "Repositories' keys to what runs there now.")
+  "Repositories' keys to (DOING . FINISH): what runs there now, and the
+function it ends through.")
 
 (defvar vc-ops--stops (make-hash-table :test #'equal)
   "Repositories' keys to the stopper of the backend call running there.")
@@ -67,17 +79,27 @@ worktrees ROOT is; nil when ROOT is gone."
 
 (defun vc-ops-busy-p (root)
   "What runs in ROOT's repository now, or nil."
-  (gethash (vc-ops-repository root) vc-ops--running))
+  (car (gethash (vc-ops-repository root) vc-ops--running)))
 
 (defun vc-ops-call (root fn &rest args)
-  "Call backend FN on ROOT with ARGS; return what it returns.  While an
-operation runs in ROOT's repository, a stopper returned is what
-`vc-ops-cancel' stops."
-  (let ((value (apply #'vc-call-backend (vc-ops-backend root) fn root args))
-        (key (vc-ops-repository root)))
-    (when (and (functionp value) (gethash key vc-ops--running))
-      (puthash key value vc-ops--stops))
-    value))
+  "Call backend FN on ROOT with ARGS; return what it returns."
+  (apply #'vc-call-backend (vc-ops-backend root) fn root args))
+
+(defmacro vc-ops-guard (finish &rest body)
+  "Run BODY; anything it signals is FINISH's error."
+  (declare (indent 1))
+  `(condition-case err (progn ,@body)
+     (t (funcall ,finish (error-message-string err)))))
+
+(defun vc-ops-step (finish root fn &rest args)
+  "Call backend FN on ROOT with ARGS as a step of the operation that ends
+through FINISH: what it signals is FINISH's error, and the stopper it
+returns is what `vc-ops-cancel' stops, while that operation runs."
+  (vc-ops-guard finish
+    (let ((stop (apply #'vc-ops-call root fn args)))
+      (maphash (lambda (key entry) (when (eq (cdr entry) finish) (puthash key stop vc-ops--stops)))
+               vc-ops--running)
+      stop)))
 
 (defun vc-ops-cancel ()
   "Stop the operation running in this repository: it ends as failed."
@@ -133,30 +155,28 @@ error; anything START signals finishes it as that error.  With LONG, a
 failure's whole output shows in a buffer of its own."
   (let ((key (vc-ops-repository root)))
     (when-let* ((busy (gethash key vc-ops--running)))
-      (user-error "Busy %s; try again when it ends" (downcase busy)))
-    (puthash key doing vc-ops--running)
-    (message "%s…" doing)
+      (user-error "Busy %s; try again when it ends" (downcase (car busy))))
     (let ((finish (vc-ops--finisher root key doing done long)))
-      (condition-case err (funcall start finish)
-        (t (funcall finish (error-message-string err)))))))
+      (puthash key (cons doing finish) vc-ops--running)
+      (message "%s…" doing)
+      (vc-ops-guard finish (funcall start finish)))))
 
 (defun vc-ops-act (root doing done fn args &optional keys long)
   "Run backend FN on ROOT with ARGS, its callback, then KEYS, as one
 operation (`vc-ops-run' with DOING, DONE and LONG)."
   (vc-ops-run root doing done
-              (lambda (finish) (apply #'vc-ops-call root fn (append args (list finish) keys)))
+              (lambda (finish) (apply #'vc-ops-step finish root fn (append args (list finish) keys)))
               long))
-
-(defmacro vc-ops-guard (finish &rest body)
-  "Run BODY; anything it signals is FINISH's error."
-  (declare (indent 1))
-  `(condition-case err (progn ,@body)
-     (t (funcall ,finish (error-message-string err)))))
 
 (defun vc-ops-then (finish then)
   "A backend callback of (VALUE ERROR): ERROR goes to FINISH, VALUE to THEN."
   (lambda (value error)
     (if error (funcall finish error) (vc-ops-guard finish (funcall then value)))))
+
+(defun vc-ops-after (finish then)
+  "A backend action's callback of ERROR: ERROR goes to FINISH, else THEN runs."
+  (lambda (error)
+    (if error (funcall finish error) (vc-ops-guard finish (funcall then)))))
 
 (defun vc-ops-ask (finish question then)
   "Ask QUESTION outside the process's callback; yes runs THEN, no
@@ -167,9 +187,40 @@ cancels through FINISH, and a quit fails it."
 
 ;;;; What is at point, else read
 
+(defun vc-ops--snapshot ()
+  "Note what is at point as a popup opens here (`vc-ops--target')."
+  (setq vc-ops--target
+        (and (or vc-ops-revision-function vc-ops-stash-function)
+             (cl-loop for (key function) on (list :revision vc-ops-revision-function :range vc-ops-range-function
+                                                  :name vc-ops-name-function :stash vc-ops-stash-function)
+                      by #'cddr
+                      append (list key (and function (ignore-errors (funcall function))))))))
+
+(add-hook 'keymap-popup-open-hook #'vc-ops--snapshot)
+
+(defun vc-ops-at-point (key function)
+  "What FUNCTION says is at point; for a popup's row, what it said as the
+popup opened, KEY of `vc-ops--target'."
+  (if (and vc-ops--target (keymap-popup-entry))
+      (plist-get vc-ops--target key)
+    (and function (funcall function))))
+
+(defun vc-ops--shown (revision)
+  "REVISION, refused once this view no longer shows it."
+  (when (and revision vc-ops-shows-function (not (funcall vc-ops-shows-function revision)))
+    (user-error "Commit %s is no longer shown here; open the popup again" (vc-change-short revision)))
+  revision)
+
 (defun vc-ops-revision-at-point ()
-  "The commit at point in this view, or nil."
-  (and vc-ops-revision-function (funcall vc-ops-revision-function)))
+  "The commit at point in this view (`vc-ops-at-point'), or nil."
+  (vc-ops--shown (vc-ops-at-point :revision vc-ops-revision-function)))
+
+(defun vc-ops-range-at-point ()
+  "The marked range around point's commit (`vc-ops-range-function'), or nil."
+  (when-let* ((range (vc-ops-at-point :range vc-ops-range-function)))
+    (vc-ops--shown (car range))
+    (vc-ops--shown (cdr range))
+    range))
 
 (defun vc-ops-read-revision (prompt)
   "The commit at point, else a revision read with PROMPT."
@@ -178,7 +229,8 @@ cancels through FINISH, and a quit fails it."
 (defun vc-ops-ask-revision (prompt)
   "A revision read with PROMPT, completing names; the name at point
 \(`vc-ops-name-function'), else the commit at point, by default."
-  (let ((default (or (and vc-ops-name-function (funcall vc-ops-name-function)) (vc-ops-revision-at-point))))
+  (let* ((revision (vc-ops-revision-at-point))
+         (default (or (vc-ops-at-point :name vc-ops-name-function) revision)))
     (vc-ops-read (format-prompt prompt default) 'change-revisions #'identity default)))
 
 (defun vc-ops-read (prompt fn extract &optional default)
