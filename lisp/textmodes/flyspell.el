@@ -114,10 +114,16 @@ See `flyspell-prog-text-faces' and `flyspell-exclude-faces'.")
   "Unused: checking never waits on a command.")
 
 (defface flyspell-incorrect
-  '((((supports :underline (:style wave)))
-     :underline (:style wave :color "Red1"))
+  '((((class color) (min-colors 88) (background dark)
+      (supports :underline (:style wave)))
+     :underline (:style wave :color "#d2b580"))
+    (((class color) (min-colors 88) (background light)
+      (supports :underline (:style wave)))
+     :underline (:style wave :color "#5f4400"))
     (t :underline t :inherit error))
-  "Face for words flyspell finds misspelled."
+  "Face for words flyspell finds misspelled.
+Amber, as jinx's: a misspelling is no error, and red links and code
+stay apart from it."
   :group 'flyspell)
 
 (defface flyspell-duplicate
@@ -174,8 +180,7 @@ A dictionary not found turns `flyspell-mode' off, saying why."
   (add-hook 'hack-local-variables-hook #'flyspell--set-languages nil t)
   ;; A new major mode starts unchecked; `global-flyspell-mode' may check again.
   (add-hook 'change-major-mode-hook #'flyspell--off nil t)
-  ;; The text an indirect buffer shares stops being checked with it.
-  (add-hook 'kill-buffer-hook #'flyspell--off nil t)
+  (add-hook 'kill-buffer-hook #'flyspell--killed nil t)
   (flyspell--set-languages))
 
 (defun flyspell--sibling-on-p ()
@@ -187,12 +192,17 @@ A dictionary not found turns `flyspell-mode' off, saying why."
                      (buffer-local-value 'flyspell-mode b)))
               (buffer-list))))
 
+(defun flyspell--killed ()
+  "Stop checking the text of an indirect buffer being killed, unless
+another buffer on it checks it.  A base buffer's kill takes its text."
+  (when (buffer-base-buffer) (flyspell--off)))
+
 (defun flyspell--off ()
   "Stop checking the current buffer, and its text unless an indirect
 buffer or its base still checks it."
   (remove-hook 'hack-local-variables-hook #'flyspell--set-languages t)
   (remove-hook 'change-major-mode-hook #'flyspell--off t)
-  (remove-hook 'kill-buffer-hook #'flyspell--off t)
+  (remove-hook 'kill-buffer-hook #'flyspell--killed t)
   (unless (flyspell--sibling-on-p)
     (ignore-errors (romacs-spell-set-languages nil)))
   (kill-local-variable 'romacs-spell-include-faces)

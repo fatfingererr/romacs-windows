@@ -220,14 +220,20 @@ characters such as \"\\\\*\", may be in it too."
         (skip-chars-backward "'’")
         (list (buffer-substring-no-properties start (point)) start (point))))))
 
-(defun ispell--table (candidates)
-  "A completion table of CANDIDATES, kept in their order."
-  (lambda (string predicate action)
-    (if (eq action 'metadata)
-        '(metadata (category . ispell)
-                   (display-sort-function . identity)
-                   (cycle-sort-function . identity))
-      (complete-with-action action candidates string predicate))))
+(defun ispell--table (suggestions actions)
+  "A completion table of SUGGESTIONS, then ACTIONS under a title of their
+own, kept in their order."
+  (let ((candidates (append suggestions actions))
+        (group (lambda (candidate transform)
+                 (cond (transform candidate)
+                       ((member candidate actions) "dictionary")))))
+    (lambda (string predicate action)
+      (if (eq action 'metadata)
+          `(metadata (category . ispell)
+                     (group-function . ,group)
+                     (display-sort-function . identity)
+                     (cycle-sort-function . identity))
+        (complete-with-action action candidates string predicate)))))
 
 (defun ispell--replace (start end replacement)
   "Replace START..END with REPLACEMENT; point after it stays after it."
@@ -263,8 +269,8 @@ session.  Return the replacement, or nil if WORD stays."
     (overlay-put overlay 'face ispell-highlight-face)
     (unwind-protect
         (let ((choice (completing-read
-                       (format "Correct “%s” (%s): " word (mapconcat #'car languages ","))
-                       (ispell--table (append suggestions (list save accept)))
+                       (format "Correct “%s”: " word)
+                       (ispell--table suggestions (list save accept))
                        nil nil nil nil (car suggestions))))
           (cond ((equal choice save) (ispell--save word languages) nil)
                 ((equal choice accept) (romacs-spell-accept word) nil)

@@ -603,6 +603,8 @@ derived by `romacs-theme-rules'."
     (flymake-error :underline (wave error))
     (flymake-warning :underline (wave warning))
     (flymake-note :underline (wave info))
+    ;; A misspelling is no error: amber, as jinx's, apart from red links.
+    (flyspell-incorrect :underline (wave warning))
     (which-key-key-face :foreground (text accent))
     (which-key-command-description-face :foreground (text fg))
     (eshell-prompt :foreground (text accent))
@@ -613,7 +615,8 @@ that `romacs-theme-faces' reads.  The VALUE of a colour attribute
 its colour; (text SLOT ON...) is SLOT's colour floored to 4.5:1 against
 each ON slot's (default `bg'), for text; (dim SLOT [ON]) floored to 3:1
 against ON's (default `bg'), for de-emphasised text; (wave SLOT) a wavy
-underline in SLOT's colour; t is t.  Every other VALUE is itself.  A row
+underline in SLOT's colour floored to 3:1 against `bg'; t is t.
+Every other VALUE is itself.  A row
 sets colours and styles, never a size; where GNU's own spec gives a face
 its font by inheritance (`fixed-pitch', `variable-pitch', the mode
 line's), the row keeps it, since a theme's spec replaces the face's own.")
@@ -629,7 +632,7 @@ line's), the row keeps it, since a theme's spec replaces the face's own.")
              (romacs-color-floor-on colour (if (cdr ons) (mapcar (lambda (each) (cdr (assq each palette))) ons) (list on))
                                     4.5))
             ((eq kind 'dim) (romacs-color-floor colour on 3.0))
-            ((eq kind 'wave) (list :style 'wave :color colour))
+            ((eq kind 'wave) (list :style 'wave :color (romacs-color-floor colour on 3.0)))
             (t (error "Unknown colour %S in `romacs-theme-face-table'" value))))))
 
 (defun romacs-theme--row-face (row palette)
@@ -849,14 +852,15 @@ describes, for a theme of MODE, as (FACES . VARIABLES)."
 
 (defun romacs-theme--romacs-face-p (face)
   "Whether FACE is one Romacs's engine colours over a Modus table: Romacs's
-own faces, the fringes and dividers a pane is separated without, and
+own faces, the fringes and dividers a pane is separated without,
 `font-lock-comment-delimiter-face', which keeps GNU's defface relation
 (it inherits `font-lock-comment-face', as GNU's own tests and every
 change to the comment face expect) where Modus gives it the comment's
-colour directly."
+colour directly, and `flyspell-incorrect', the spell marks it paints, in
+the warning colour where Modus gives the error one."
   (or (string-prefix-p "romacs-" (symbol-name face))
       (memq face '(fringe window-divider window-divider-first-pixel window-divider-last-pixel vertical-border
-                   font-lock-comment-delimiter-face))))
+                   font-lock-comment-delimiter-face flyspell-incorrect))))
 
 (defun romacs-theme--clause-attributes (clause)
   "The attributes of face spec CLAUSE, a property list."
