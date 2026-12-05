@@ -300,5 +300,153 @@ for raw in sys.stdin:
       (when (buffer-live-p chat) (kill-buffer chat))
       (delete-directory root t))))
 
+;;; Imported sessions, oversize records and turn counts (C1 round 3)
+
+(defun romacs-agent-c1-tests--write-agy (path turns &optional seq pad)
+  "Write an agy `journal.jsonl' at PATH of TURNS turns, numbered after SEQ,
+each reply padded by PAD characters; return the last seq."
+  (let ((seq (or seq 0)))
+    (with-temp-file path
+      (dotimes (i turns)
+        (let ((id (format "session/prompt:%d" i)))
+          (dolist (record (list (list "in" (romacs-mcp--object
+                                            "id" id "method" "session/prompt" "romacsRequest" (1+ i)
+                                            "params" (romacs-mcp--object
+                                                      "prompt" (vector (romacs-mcp--object "type" "text" "text" (format "agy prompt %02d" i))))))
+                                (list "out" (romacs-mcp--object
+                                             "method" "session/update"
+                                             "params" (romacs-mcp--object
+                                                       "update" (romacs-mcp--object
+                                                                 "sessionUpdate" "agent_message_chunk"
+                                                                 "content" (romacs-mcp--object
+                                                                            "type" "text"
+                                                                            "text" (concat (format "agy reply %02d " i)
+                                                                                           (make-string (or pad 0) ?x)))))))
+                                (list "out" (romacs-mcp--object "id" id "result" (romacs-mcp--object "stopReason" "end_turn")))))
+            (insert (json-serialize (romacs-mcp--object (car record) (cadr record) "seq" (cl-incf seq) "t" 1.0)) "\n")))))
+    seq))
+
+(ert-deftest romacs-agent-c1-imported-agy-journal-goes-on-from-sqlite ()
+  "An imported agy session's new journal numbers on from its last seq, its
+chat draws the journal, and Earlier goes on into SQLite before it."
+  (let* ((root (make-temp-file "romacs-c1-imported-" t))
+         (dir (expand-file-name "01999999-5555-4555-8555-000000000005" root))
+         (journal (expand-file-name "journal.jsonl" dir))
+         (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (session (romacs-agent--make :id "c1-imported" :harness 'agy :provider "agy" :cwd root :dir dir
+                                      :host-socket (expand-file-name "i.sock" root) :seq 80 :state 'ended))
+         (chat nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-events-p) (lambda (_) t))
+                  ((symbol-function 'romacs-agent-events-end) (lambda (_) 81)))
+          (make-directory dir t)
+          (let ((cmd (romacs-agent--host-command session '("agy") nil nil)))
+            (should (equal (cadr (member "--seq-floor" cmd)) "80"))
+            (should-not (member "--store" cmd)))
+          (romacs-agent-c1-tests--write-agy journal 2 80)
+          (setq chat (romacs-agent-log-show session))
+          (should (string-search "agy reply 01" (romacs-agent-c1-tests--chat-text chat)))
+          (with-current-buffer chat
+            (should (eql romacs-agent-log--from 81)))
+          ;; A journal kept beside its import holds the SQLite records too.
+          (kill-buffer chat)
+          (romacs-agent-c1-tests--write-agy journal 2)
+          (setq chat (romacs-agent-log-show session))
+          (with-current-buffer chat
+            (should-not (integerp romacs-agent-log--from))))
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-c1-journal-pages-into-imported-transcript ()
+  "Paging a journal into the Claude transcript it was imported from keeps
+that transcript's handle open while Earlier is offered, to its first reply."
+  (let* ((root (make-temp-file "romacs-c1-prefix-" t))
+         (dir (expand-file-name "01999999-6666-4666-8666-000000000006" root))
+         (journal (expand-file-name "journal.jsonl" dir))
+         (imported (expand-file-name "imported.jsonl" root))
+         (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (romacs-agent-history-page '(4 65536 4194304))
+         (chat nil))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (with-temp-file imported
+            (dotimes (i 48)
+              (insert (json-serialize (romacs-mcp--object "type" "user" "uuid" (format "u%d" i)
+                                                          "message" (romacs-mcp--object "role" "user" "content" (format "imported prompt %02d" i))))
+                      "\n")
+              (insert (json-serialize (romacs-mcp--object
+                                       "type" "assistant" "uuid" (format "a%d" i)
+                                       "message" (romacs-mcp--object "id" (format "m%d" i) "role" "assistant"
+                                                                     "content" (vector (romacs-mcp--object "type" "text" "text" (format "imported reply %02d" i))))))
+                      "\n")))
+          (romacs-agent-c1-tests--write-agy journal 12)
+          (let ((session (romacs-agent--make :id "c1-prefix" :harness 'agy :provider "agy" :dir dir :cwd root :state 'ended)))
+            (setf (romacs-agent-imported session)
+                  (list :harness 'claude :path imported :size (file-attribute-size (file-attributes imported))))
+            (setq chat (romacs-agent-log-show session))
+            (with-current-buffer chat
+              (let ((pages 0))
+                (while (and romacs-agent-log--from (< (cl-incf pages) 40))
+                  (romacs-agent-log-earlier)
+                  (when (eq romacs-agent-log--from 'transcript)
+                    (should romacs-agent-log--transcript)))))
+            (let ((txt (romacs-agent-c1-tests--chat-text chat)))
+              (should (string-search "agy reply 11" txt))
+              (should (string-search "imported reply 47" txt))
+              (should (string-search "imported reply 00" txt)))))
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-c1-oversize-journal-record-shows-a-notice ()
+  "A journal record longer than the pager reads shows as a notice row."
+  (let* ((root (make-temp-file "romacs-c1-large-" t))
+         (dir (expand-file-name "01999999-7777-4777-8777-000000000007" root))
+         (romacs-agent-log--chats (make-hash-table :test #'equal))
+         (chat nil))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (romacs-agent-c1-tests--write-agy (expand-file-name "journal.jsonl" dir) 1 0 (* 4 1024 1024))
+          (setq chat (romacs-agent-log-show (romacs-agent--make :id "c1-large" :harness 'agy :provider "agy"
+                                                                :dir dir :cwd root :state 'ended)))
+          (with-current-buffer chat
+            (while romacs-agent-log--from (romacs-agent-log-earlier)))
+          (let ((txt (romacs-agent-c1-tests--chat-text chat)))
+            (should (string-search "agy prompt 00" txt))
+            (should (string-match-p "a record of .* bytes), not shown" txt))))
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-c1-ended-journal-loads-its-tail-and-counts-turns ()
+  "A large ended journal loads its last turn only; a task's status counts
+all of its turns."
+  (let* ((root (make-temp-file "romacs-c1-turns-" t))
+         (process-environment (cons (concat "XDG_STATE_HOME=" root "/state") process-environment))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (id "01999999-8888-4888-8888-000000000008")
+         (dir (expand-file-name id (romacs-agent--state-root))))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (romacs-agent--write-json (expand-file-name "manifest.json" dir)
+                                    (romacs-mcp--object "id" id "harness" "agy" "provider" "agy" "cwd" root
+                                                        "title" "turns" "argv" [] "options" (romacs-mcp--object)))
+          (romacs-agent-c1-tests--write-agy (expand-file-name "journal.jsonl" dir) 60 0 8192)
+          (romacs-agent--load dir)
+          (let ((session (romacs-agent-get id)))
+            (should (= 1 (romacs-agent-turns session)))
+            (should (romacs-agent-tools--ask-owner id))
+            (should (= 60 (romacs-agent-turns session)))))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-c1-host-status-turns-apply ()
+  "A host's `status.json' turn count raises a session's, never lowers it."
+  (let ((session (romacs-agent--make :id "c1-status" :harness 'codex :turns 1)))
+    (romacs-agent--apply-status session (romacs-mcp--object "turns" 2 "state" "idle"))
+    (should (= 2 (romacs-agent-turns session)))
+    (romacs-agent--apply-status session (romacs-mcp--object "turns" 1 "state" "idle"))
+    (should (= 2 (romacs-agent-turns session)))))
+
 (provide 'romacs-agent-c1-paged-tests)
 ;;; romacs-agent-c1-paged-tests.el ends here
