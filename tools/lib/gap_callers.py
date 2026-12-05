@@ -150,17 +150,16 @@ def proves(test, guards):
     if h in NEGATIONS and len(kids) == 2:
         true, false = proves(kids[1], guards)
         return false, true
-    kept = guards if not guards or pure(test, guards) else EMPTY
+    kept = guards if not guards or pure(test) else EMPTY
     if h == 'and':
         return and_guards(kids[1:], guards)[1], kept
     return kept, kept
 
 
-def pure(node, guards=EMPTY):
-    """Whether evaluating NODE, where GUARDS are proved bound, can unbind no
-    function: data, a variable, a `let' of such forms, or a call of a PURE
-    function or of one of GUARDS (the function a guard asked about) whose
-    arguments are such forms, or a `lambda', which runs nothing."""
+def pure(node):
+    """Whether evaluating NODE can unbind no function: data, a variable, a
+    `let' of such forms, a call of a PURE function whose arguments are such
+    forms, or a `lambda', which runs nothing."""
     if node.kind != 'list' or lf.literal(node):
         return True
     h, kids = head(node), node.kids
@@ -168,8 +167,8 @@ def pure(node, guards=EMPTY):
         return True
     if h in ('let', 'let*') and len(kids) > 1 and kids[1].kind == 'list':
         values = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]]
-        return all(pure(k, guards) for k in values + kids[2:])
-    return (h in PURE or h in guards) and all(pure(k, guards) for k in kids[1:])
+        return all(pure(k) for k in values + kids[2:])
+    return h in PURE and all(pure(k) for k in kids[1:])
 
 
 def and_guards(tests, guards):
@@ -188,7 +187,7 @@ def threaded(forms, guards):
     out = []
     for form in forms:
         out.append((form, guards))
-        guards = guards if not guards or pure(form, guards) else EMPTY
+        guards = guards if not guards or pure(form) else EMPTY
     return out
 
 

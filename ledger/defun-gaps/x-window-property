@@ -1,4 +1,5 @@
 platform: X11 build only (Romacs frames are Wayland, pgtk-style)
+called: lisp/image/wallpaper.el wallpaper--format-arg
 called: lisp/x-dnd.el x-dnd-do-direct-save
 called: lisp/x-dnd.el x-dnd-handle-direct-save
 called: lisp/x-dnd.el x-dnd-handle-offix
