@@ -47,7 +47,8 @@ fn is_key_event(event: &InputEvent) -> bool {
 }
 
 /// Whether EVENT is a native window close, unwrapping `Tracked`.
-fn is_window_close(event: &InputEvent) -> bool {
+#[must_use]
+pub fn is_window_close(event: &InputEvent) -> bool {
     match event {
         InputEvent::Tracked { event, .. } => is_window_close(event),
         InputEvent::WindowClose { .. } => true,

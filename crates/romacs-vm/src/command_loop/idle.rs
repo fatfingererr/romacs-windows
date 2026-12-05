@@ -117,9 +117,9 @@ fn background_due(vm: &mut Vm, (): ()) -> bool {
         && fboundp_at(vm, Known::RomacsProcessDispatchReady)
 }
 
-/// `read_char`'s requeued events or the host's pending input.
+/// `read_char`'s requeued events or the host's pending input (including a pending quit).
 fn input_waits(vm: &mut Vm) -> bool {
-    super::read_char::unread_p(vm) || vm.host_input_pending()
+    super::read_char::unread_p(vm) || Leaf::new(vm).host_input_pending()
 }
 
 /// The current idle time in seconds, while the command loop idles.

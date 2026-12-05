@@ -118,11 +118,7 @@ fn discard_pending(
 /// Whether EVENT closes the window.
 #[must_use]
 pub fn closes(event: &InputEvent) -> bool {
-    match event {
-        InputEvent::Tracked { event, .. } => closes(event),
-        InputEvent::WindowClose { .. } => true,
-        _ => false,
-    }
+    romacs_vm_gui::presentation::is_window_close(event)
 }
 
 /// What one transport event means to a waiting prompt. By reference: a

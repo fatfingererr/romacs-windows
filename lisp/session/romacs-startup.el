@@ -40,7 +40,7 @@ minibuffer's buffer behind its back is erased by the next idle pass."
   (let ((message-log-max nil)) (message "%s" text)))
 (declare-function romacs-popup-dismiss "romacs-popup" (&optional buffer))
 (defun romacs-gui-confirm (action)
-  "Ask to confirm ACTION (`save', `quit' or `kill') with \`y'/\`n' in the
+  "Ask to confirm ACTION (`save', `quit' or `kill') with `y'/`n' in the
 current buffer's local map, dismissing first a menu taking keys, whose
 map over every key would take the answer."
   (when (fboundp 'romacs-popup-dismiss) (romacs-popup-dismiss))
