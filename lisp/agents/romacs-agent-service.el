@@ -683,8 +683,8 @@ holds too many."
 ;; live events follow from (CUTOFF: a unit at or below it, a replay's, is
 ;; never sent it) and the REVISION its notices are numbered by.  A live
 ;; unit carries its seq alone: it is a record past the open's cursor,
-;; which no compaction or flip touches; the epoch and adapter that history
-;; is read under come with the open and each page.  Sending reads nothing.
+;; of the run the open saw; the epoch and adapter that history is read
+;; under come with the open and each page.  Sending reads nothing.
 
 (defconst romacs-agent-service--string-limit (* 64 1024)
   "The most bytes of one string in an event as sent: the rest is cut, the
@@ -730,9 +730,19 @@ the event schema, so a client holding another's events reads them again
                    (format "%s-unknown" harness)))
                romacs-agent-service--adapters)))
 
+(defun romacs-agent-service--epoch (session)
+  "SESSION's epoch: the run of its host its `status.json' names
+\(`hostRun'), or 0 before any.  A new run's records go on from a ring or
+a journal begun anew, not from what a reader of the last run held."
+  (or (and-let* ((status (romacs-agent--read-status session))
+                 (run (gethash "hostRun" status))
+                 ((stringp run)))
+        run)
+      0))
+
 (defun romacs-agent-service--cursor (session seq)
   "The cursor at SEQ of SESSION's records."
-  (romacs-agent-rpc-object "seq" seq "epoch" (romacs-agent-events-epoch (romacs-agent-id session))
+  (romacs-agent-rpc-object "seq" seq "epoch" (romacs-agent-service--epoch session)
                            "adapter" (romacs-agent-service--adapter (romacs-agent-harness session))))
 
 (defun romacs-agent-service--last-seq (session)
@@ -1681,7 +1691,7 @@ meanwhile, or a read after a place would fold too many."
       (romacs-agent-service--fail -32602 "bad-params" "upto, and after when given, are seqs, after <= upto"))
     (unless (romacs-agent-events-p session)
       (romacs-agent-service--fail -32013 "unsupported" "This session's records are in a journal: it has no history served"))
-    (let* ((epoch (romacs-agent-events-epoch id))
+    (let* ((epoch (romacs-agent-service--epoch session))
            ;; A catch-up folds from its turn's start, however far back (the
            ;; client holds what is before AFTER: a message's text must not
            ;; come twice).  A read from the end begins where a chat of
@@ -1701,7 +1711,7 @@ meanwhile, or a read after a place would fold too many."
              (funcall respond
                       (condition-case err
                           (romacs-agent-service--history-reply
-                           rpc session stopped epoch units (not (eql (romacs-agent-events-epoch id) epoch))
+                           rpc session stopped epoch units (not (equal (romacs-agent-service--epoch session) epoch))
                            (and (not after) (> from 0) from))
                         (error (list 'error -32603 "internal" (error-message-string err))))))
            (lambda (why) (funcall respond (list 'error -32603 "internal" why)))))))))
