@@ -1,0 +1,106 @@
+//! Threading over free-text `In-Reply-To` / `References` headers: words and
+//! addresses in comments must not merge unrelated threads, on bulk index,
+//! incremental arrival, and the upgrade of an index threaded the old way.
+
+use romacs_mail::db::index::index_maildir;
+use romacs_mail::db::schema::open_writer;
+use romacs_mail::model::MailConfig;
+use rusqlite::Connection;
+use std::path::Path;
+use tempfile::TempDir;
+
+fn write_msg(root: &Path, name: &str, content: &str) {
+    let dir = root.join("Inbox/cur");
+    std::fs::create_dir_all(&dir).expect("maildir");
+    std::fs::write(dir.join(name), content).expect("fixture");
+}
+
+/// A reply in its own thread whose headers carry the free text Gnus and
+/// Rmail write: a quoted date, the author's address in a comment.
+fn reply(root: &Path, n: u32, topic: &str) {
+    write_msg(
+        root,
+        &format!("{n}.root:2,S"),
+        &format!(
+            "Message-ID: <root-{topic}@example.org>\r\nFrom: Ann Example <ann@example.org>\r\n\
+             Subject: {topic}\r\nDate: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nStart.\r\n"
+        ),
+    );
+    write_msg(
+        root,
+        &format!("{n}.reply:2,S"),
+        &format!(
+            "Message-ID: <reply-{topic}@example.org>\r\nFrom: Bo Example <bo@example.org>\r\n\
+             In-Reply-To: Ann Example <ann@example.org>'s message of \"Mon, 01 Dec 2026\r\n 10:00:00 +0000\"\r\n\
+             References: <root-{topic}@example.org> (message from Ann Example <ann@example.org> on\r\n Mon, 01 Dec 2026)\r\n\
+             Subject: Re: {topic}\r\nDate: Mon, 01 Dec 2026 11:00:00 +0000\r\n\r\nReply.\r\n"
+        ),
+    );
+}
+
+fn config(root: &Path) -> MailConfig {
+    MailConfig {
+        root: root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: true,
+        accounts: Vec::new(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+fn thread_of(conn: &Connection, mid: &str) -> i64 {
+    conn.query_row("SELECT thread_id FROM messages WHERE message_id = ?1", [mid], |r| r.get(0))
+        .expect("message")
+}
+
+fn assert_two_threads(conn: &Connection) {
+    assert_eq!(thread_of(conn, "root-alpha@example.org"), thread_of(conn, "reply-alpha@example.org"));
+    assert_eq!(thread_of(conn, "root-beta@example.org"), thread_of(conn, "reply-beta@example.org"));
+    assert_ne!(thread_of(conn, "reply-alpha@example.org"), thread_of(conn, "reply-beta@example.org"));
+    let threads: i64 = conn.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0)).expect("count");
+    assert_eq!(threads, 2);
+}
+
+#[test]
+fn free_text_headers_do_not_merge_threads() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    reply(&root, 1, "alpha");
+    let mut conn = open_writer(&tmp.path().join("index.sqlite")).expect("open");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("bulk index");
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    reply(&root, 2, "beta");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("incremental index");
+    assert_two_threads(&conn);
+    let irt: String = conn
+        .query_row("SELECT in_reply_to FROM messages WHERE message_id = 'reply-beta@example.org'", [], |r| r.get(0))
+        .expect("row");
+    assert_eq!(irt, "");
+}
+
+#[test]
+fn upgrade_rethreads_an_index_split_into_words() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    let db = tmp.path().join("index.sqlite");
+    reply(&root, 1, "alpha");
+    reply(&root, 2, "beta");
+    {
+        let mut conn = open_writer(&db).expect("open");
+        index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
+        // What the old parser stored, and the one thread it made of both.
+        conn.execute_batch(
+            "UPDATE messages SET in_reply_to = 'Ann Example''s message of \"Mon, 01 Dec 2026'
+               WHERE message_id LIKE 'reply-%';
+             UPDATE messages SET thread_id = (SELECT MIN(id) FROM messages);
+             DELETE FROM threads;
+             PRAGMA user_version = 0;",
+        )
+        .expect("old shape");
+    }
+    let conn = open_writer(&db).expect("reopen upgrades");
+    assert_two_threads(&conn);
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).expect("version");
+    assert_eq!(version, 1);
+}

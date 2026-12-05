@@ -2,6 +2,7 @@
 
 pub mod fast_index;
 pub mod index;
+pub mod migrate;
 pub mod notmuch;
 pub mod schema;
 pub mod search;

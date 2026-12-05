@@ -1,6 +1,7 @@
 //! RFC 5322 + MIME parsing via `mail-parser`, plus lightweight HTML-to-text conversion.
 
 pub mod html;
+pub mod msgid;
 
 use crate::mime::html::html_to_text;
 use crate::model::{AttachmentMeta, MAX_FTS_BODY_BYTES};
@@ -92,8 +93,7 @@ pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {
         return empty_index();
     };
     let message_id = msg.message_id().map(str::trim).unwrap_or_default().to_owned();
-    let in_reply_to = extract_id_list(msg.in_reply_to());
-    let references = extract_id_list(msg.references());
+    let (in_reply_to, references) = thread_ids(&msg);
     let date = msg.date().map(DateTime::to_timestamp);
     let from_addr = format_address(msg.from());
     let from_name = extract_display_name(msg.from());
@@ -263,24 +263,34 @@ fn attachment_name(part: &MessagePart<'_>, part_no: usize) -> String {
         .map_or_else(|| format!("attachment-{part_no}"), str::to_owned)
 }
 
-fn extract_id_list(val: &HeaderValue<'_>) -> Vec<String> {
-    match val {
-        HeaderValue::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                Vec::new()
-            } else {
-                vec![trimmed.to_owned()]
-            }
-        }
-        HeaderValue::TextList(list) => list
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
+/// `In-Reply-To` and `References` ids of `msg`, read from the raw header
+/// text (`msgid`); a header that is not UTF-8 falls back to the parsed value.
+fn thread_ids(msg: &Message<'_>) -> (Vec<String>, Vec<String>) {
+    let read = |name: HeaderName<'static>, value: &HeaderValue<'_>, parse: fn(&str) -> Vec<String>| {
+        msg.header_raw(name).map_or_else(|| parsed_ids(value), parse)
+    };
+    (
+        read(HeaderName::InReplyTo, msg.in_reply_to(), msgid::in_reply_to),
+        read(HeaderName::References, msg.references(), msgid::references),
+    )
+}
+
+/// Thread ids from the header block at the start of `raw`, for re-reading
+/// stored messages without parsing their bodies.
+#[must_use]
+pub fn parse_thread_ids(raw: &[u8]) -> (Vec<String>, Vec<String>) {
+    MessageParser::default()
+        .parse_headers(raw)
+        .map_or_else(|| (Vec::new(), Vec::new()), |msg| thread_ids(&msg))
+}
+
+fn parsed_ids(val: &HeaderValue<'_>) -> Vec<String> {
+    let list: Vec<&str> = match val {
+        HeaderValue::Text(s) => s.split_whitespace().collect(),
+        HeaderValue::TextList(list) => list.iter().map(|s| s.trim()).collect(),
         _ => Vec::new(),
-    }
+    };
+    list.into_iter().filter(|t| msgid::plausible(t)).map(str::to_owned).collect()
 }
 
 fn format_address(addr: Option<&Address<'_>>) -> String {
