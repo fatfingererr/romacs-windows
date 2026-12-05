@@ -3078,7 +3078,8 @@ CALLBACK gets the output buffer and nil when git exits with a status in
 OKSTATUS (default 0), else nil and git's error; the buffer dies after.
 Output is decoded with CODING.  The returned function stops git."
   (let* ((default-directory (file-name-as-directory root))
-         (process-environment (cons "GIT_OPTIONAL_LOCKS=0" process-environment))
+         ;; Paths are paths, never pathspec patterns: `[id].tsx' is not `i.tsx'.
+         (process-environment (append '("GIT_OPTIONAL_LOCKS=0" "GIT_LITERAL_PATHSPECS=1") process-environment))
          (out (generate-new-buffer " *vc-git-change*" t))
          (err (generate-new-buffer " *vc-git-change-error*" t))
          (process (make-process
@@ -3176,7 +3177,7 @@ CALLBACK gets a list of (:file :old :status :added :deleted :binary
                                     (lambda (lists error) (funcall callback (apply #'append lists) error))))
          (stops (list (vc-git--async
                        root (append vc-git--change-diff '("--raw" "--numstat" "-z" "--no-abbrev")
-                                    (vc-git--change-args base target))
+                                    (vc-git--change-args base target) '("--"))
                        (vc-git--change-output (lambda (v e) (funcall join 0 v e)) #'vc-git--change-records)))))
     (when untracked
       (push (vc-git--async root '("ls-files" "-z" "--others" "--exclude-standard")
@@ -3184,16 +3185,27 @@ CALLBACK gets a list of (:file :old :status :added :deleted :binary
             stops))
     (lambda () (mapc #'funcall stops))))
 
-(defun vc-git-change-patch (root base target entry callback)
+(defun vc-git--change-only (file callback)
+  "A git callback giving CALLBACK its output narrowed to FILE's patch."
+  (lambda (out error)
+    (when out
+      (with-current-buffer out
+        (when-let* ((span (cdr (assoc file (vc-git--patch-spans)))))
+          (narrow-to-region (car span) (cdr span)))))
+    (funcall callback out error)))
+
+(defun vc-git-change-patch (root base target entry callback &optional full)
   "Start the patch of ENTRY, a change-files plist, from BASE to TARGET in ROOT.
 CALLBACK gets the buffer holding the patch, live while it runs, and nil,
-or nil and an error.  Return a function that stops git."
-  (let ((file (plist-get entry :file)))
+or nil and an error.  With FULL, the patch applies whole: binary
+contents too.  Return a function that stops git."
+  (let* ((file (plist-get entry :file))
+         (diff (append vc-git--change-diff (and full '("--binary"))))
+         (callback (vc-git--change-only file callback)))
     (if (eq (plist-get entry :status) 'untracked)
-        (vc-git--async root (append (list (car vc-git--change-diff) "--no-index") (cdr vc-git--change-diff)
-                                    (list "--" null-device file))
+        (vc-git--async root (append (list (car diff) "--no-index") (cdr diff) (list "--" null-device file))
                        callback :okstatus '(0 1))
-      (vc-git--async root (append vc-git--change-diff (vc-git--change-args base target)
+      (vc-git--async root (append diff (vc-git--change-args base target)
                                   (list "--") (delq nil (list (plist-get entry :old) file)))
                      callback))))
 
@@ -3202,7 +3214,7 @@ or nil and an error.  Return a function that stops git."
 CALLBACK gets the buffer holding them, live while it runs, an alist of
 \(FILE START . END) each file's patch in it, and nil; or nil, nil and an
 error.  Untracked files are not in it.  Return a function that stops git."
-  (vc-git--async root (append vc-git--change-diff (vc-git--change-args base target))
+  (vc-git--async root (append vc-git--change-diff (vc-git--change-args base target) '("--"))
                  (lambda (out error)
                    (funcall callback out (and out (with-current-buffer out (vc-git--patch-spans))) error))))
 
