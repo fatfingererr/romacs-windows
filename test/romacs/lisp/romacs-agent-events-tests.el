@@ -222,6 +222,28 @@ turns, and its journal's file; a state root of its own."
            (romacs-agent-tools--count-turns loaded)
            (should (= (romacs-agent-turns loaded) 4))))))))
 
+(ert-deftest romacs-agent-events-past-finds-the-seam-by-halves ()
+  ;; A journal's first record from a seq on, and the one before it, found
+  ;; by halves: each seq's, lines longer than a read among them, a note's
+  ;; seq at its line's start.
+  (let ((journal (make-temp-file "romacs-events-past-")) (offsets nil))
+    (unwind-protect
+        (progn
+          (with-temp-file journal
+            (dolist (seq '(1 2 3 7 8 9 12))
+              (push (cons seq (1- (point))) offsets)
+              (insert (if (= seq 8)
+                          (romacs-agent-events-tests--line seq "note" (romacs-mcp--object "type" "run"))
+                        (concat (json-serialize (romacs-mcp--object "out" (make-string (if (memq seq '(3 9)) 40000 10) ?x)
+                                                                    "seq" seq "t" 1.0))
+                                "\n")))))
+          (dolist (end '(1 2 4 7 8 10 12 13))
+            (let ((at (cl-find-if (lambda (cell) (>= (car cell) end)) (reverse offsets)))
+                  (before (cl-find-if (lambda (cell) (< (car cell) end)) offsets)))
+              (should (equal (list end (romacs-agent-events--past journal end))
+                             (list end (cons (cdr at) (car before))))))))
+      (delete-file journal))))
+
 (ert-deftest romacs-agent-events-a-store-not-read-is-an-error ()
   ;; Its store there but not readable: an old chat's load and its host's
   ;; numbering say so, never an empty session numbered from 1.

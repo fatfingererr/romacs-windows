@@ -144,14 +144,6 @@ over (`romacs-agent--read-journal'): with it they are all held at once."
                       " or (instr(record, '\"id\":\"turn/start:') and instr(record, '\"error\":')))")
            (list (romacs-agent-id session) (or end most-positive-fixnum))))))
 
-(defun romacs-agent-events--line-seq (item)
-  "The seq of a `journal.jsonl' page ITEM that is a line, or nil."
-  (when-let* (((eq (car-safe item) 'line))
-              (record (ignore-errors (json-parse-string (nth 3 item))))
-              (seq (gethash "seq" record))
-              ((integerp seq)))
-    seq))
-
 (defvar romacs-agent-events--seams (make-hash-table :test #'equal)
   "Each seam found (`romacs-agent-events-seam') whose journal goes past
 SQLite's records, by its journal's file and SQLite's end: an appended
@@ -183,22 +175,41 @@ but cannot be read."
             (when (cdr seam) (puthash key seam romacs-agent-events--seams))
             seam)))))
 
+(defun romacs-agent-events--line-at (journal size from)
+  "(START . SEQ): JOURNAL's first line from byte FROM on (SIZE its bytes),
+the byte it starts at and its record's seq (nil when its line says
+none); nil when no whole line starts there.  A record's line starts with
+its seq or ends with its seq and time; only its ends are read."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (let ((base (max 0 (1- from))) (span 16384) (found nil))
+      (while (not found)
+        (erase-buffer)
+        (insert-file-contents-literally journal nil base (min size (+ base span)))
+        (goto-char (point-min))
+        (let* ((start (if (= from 0) (point-min) (and (search-forward "\n" nil t) (point))))
+               (end (and start (progn (goto-char start) (search-forward "\n" nil t)))))
+          (cond
+           (end (setq found (cons (+ base start -1)
+                                  (and (progn (goto-char start)
+                                              (or (looking-at "{\"seq\":\\([0-9]+\\),")
+                                                  (progn (goto-char (max start (- end 80)))
+                                                         (re-search-forward "\"seq\":\\([0-9]+\\),\"t\":[-+.0-9eE]+}$" end t))))
+                                       (string-to-number (match-string 1))))))
+           ((>= (+ base span) size) (setq found 'none))
+           (t (setq span (* 4 span))))))
+      (and (consp found) found))))
+
 (defun romacs-agent-events--past (journal end)
   "(AT . BEFORE): the byte of JOURNAL's first record from seq END on, or
-nil, and the seq of the record before it: read back by pages from its
-end as far as that one."
-  (let ((handle (romacs--harness-log-open (list journal) 'journal)) (at nil))
-    (unwind-protect
-        (let ((before (catch 'done
-                        (while t
-                          (let ((page (romacs--harness-log-fill handle 'up 64 1048576 4194304)))
-                            (dolist (item (reverse (plist-get page :items)))
-                              (let ((seq (romacs-agent-events--line-seq item)))
-                                (when (< (or seq end) end) (throw 'done seq)))
-                              (setq at (nth 2 item)))
-                            (unless (plist-get page :hole) (throw 'done nil)))))))
-          (cons at before))
-      (romacs--harness-log-close handle))))
+nil, and the seq of the record before it.  Its seqs rise through it, so
+that record is found by halves, a few short reads however long it is."
+  (let* ((size (file-attribute-size (file-attributes journal))) (lo 0) (hi size))
+    (while (< lo hi)
+      (let* ((mid (/ (+ lo hi) 2)) (line (romacs-agent-events--line-at journal size mid)))
+        (if (or (null line) (>= (or (cdr line) end) end)) (setq hi mid) (setq lo (1+ mid)))))
+    (let ((at (car (romacs-agent-events--line-at journal size lo))))
+      (cons at (romacs-agent-store--last-seq journal at)))))
 
 (defun romacs-agent-events-journal-page (session items more)
   "SESSION's journal page ITEMS, MORE when the journal goes on above them,

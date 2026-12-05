@@ -58,9 +58,10 @@ Nothing makes or writes it now."
               db)
           (error (signal 'romacs-agent-store-unread (list file (error-message-string err)))))))))
 
-(defun romacs-agent-store--last-seq (journal)
-  "The seq of JOURNAL's last record, read from its last bytes alone, or nil."
-  (let ((size (file-attribute-size (file-attributes journal))))
+(defun romacs-agent-store--last-seq (journal &optional end)
+  "The seq of JOURNAL's last record, or of its last before byte END, read
+from the bytes before alone, or nil."
+  (let ((size (or end (file-attribute-size (file-attributes journal)))))
     (when (and size (> size 0))
       (with-temp-buffer
         (set-buffer-multibyte nil)
