@@ -24,8 +24,9 @@ lists directly from its read-only SQLite index.
   callback, and daemon startup uses detached `make-process` + async retry.
 - Pass `from`, `where`, and `args` from `search` unchanged to `romacs-rows-sql`;
   never construct SQL in Lisp.
-- `lisp/session/romacs-defaults.el` binds `C-x m` to `romacs-mail` and sets
-  `read-mail-command` and `mail-user-agent` to `romacs-mail-user-agent`.
+- `lisp/session/romacs-defaults.el` binds `C-x m` to `romacs-mail`, sets
+  `read-mail-command` to `romacs-mail`, and sets `mail-user-agent` to
+  `romacs-mail-user-agent`.
 - Account configuration in user init uses `romacs-mail-account`:
 
 ```elisp
@@ -46,7 +47,8 @@ lists directly from its read-only SQLite index.
 
 ## Tests
 
-- ERT suite: `test/romacs/lisp/mail/romacs-mail-tests.el` via `tools/test-ert`.
+- Unit/fake-daemon ERT: `test/romacs/lisp/mail/romacs-mail-tests.el` via `tools/test-ert`.
+- Daemon e2e ERT: `test/romacs/lisp/mail/romacs-mail-e2e-tests.el` via `tools/test-ert`.
 - Lint: `tools/romacs-lint` on `lisp/mail/romacs-mail*.el`.
 
 ## Traps
