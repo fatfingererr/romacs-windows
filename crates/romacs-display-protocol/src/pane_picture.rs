@@ -9,8 +9,7 @@
 //! Postcard. The font and image ids a picture names are in its owner's
 //! slot k: its fonts from `owner_slot_base(k)`, its images in
 //! `ImageIdSpace::Owner(k)`. Fonts and images are separate spaces, each
-//! split between the master and the owner slots, and images also with the
-//! renderer.
+//! split between the master and the owner slots.
 use crate::face::FrameFaceMap;
 use crate::font::{
     CharFontTable, FontCatalogGeneration, FontOutlineAsset, ResolvedFontId, ResolvedFontTable,
@@ -56,13 +55,11 @@ fn in_slot(id: u32, slot: u8) -> bool {
 }
 
 /// Who allocates an image id: the `u32` [`ImageId`] split so that no two
-/// allocators share one. The renderer's reserved range is
-/// `[1, 1 << 24)`, the master VM's `[1 << 24, 1 << 31)`, and owner slot
-/// k's `[(1 << 31) + k * 2^23, (1 << 31) + (k + 1) * 2^23)`; slot 255 has
-/// none.
+/// allocators share one. The master VM's range is `[1 << 24, 1 << 31)`,
+/// and owner slot k's `[(1 << 31) + k * 2^23, (1 << 31) + (k + 1) * 2^23)`;
+/// slot 255 has none. No allocator uses `[0, 1 << 24)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageIdSpace {
-    Renderer,
     Master,
     Owner(u8),
 }
@@ -75,7 +72,6 @@ impl ImageIdSpace {
     /// The space's first id and how many it holds; None for slot 255.
     fn bounds(self) -> Option<(u32, u32)> {
         match self {
-            Self::Renderer => Some((1, MASTER_IMAGE_BASE - 1)),
             Self::Master => Some((MASTER_IMAGE_BASE, OWNER_IMAGE_BASE - MASTER_IMAGE_BASE)),
             Self::Owner(slot) => (slot <= LAST_OWNER_SLOT)
                 .then(|| (OWNER_IMAGE_BASE + u32::from(slot) * OWNER_IMAGE_SPAN, OWNER_IMAGE_SPAN)),

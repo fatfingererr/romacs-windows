@@ -3,7 +3,7 @@
 //! receiver must not draw (design O1b.md rev 3, §2.3, §5).
 //!
 //! The interface these tests expect in `crate::pane_picture`:
-//! - `ImageIdSpace` is a copyable enum with `Renderer`, `Master` and `Owner(u8)`.
+//! - `ImageIdSpace` is a copyable enum with `Master` and `Owner(u8)`.
 //!   Its `id(index: u32) -> Option<ImageId>` uses the zero-based index in
 //!   the image ranges of O1b.md §4.4.1 (A2).
 //! - `PanePicture::encode(&self) -> Result<Vec<u8>, PictureError>` writes the
@@ -326,12 +326,7 @@ fn assert_image_space(space: ImageIdSpace, first: u32, last: u32) {
 }
 
 #[test]
-fn renderer_images_stay_below_master_images() {
-    assert_image_space(ImageIdSpace::Renderer, 1, MASTER_IMAGE_BASE - 1);
-}
-
-#[test]
-fn master_images_stay_between_renderer_and_owner_images() {
+fn master_images_stay_below_owner_images() {
     assert_image_space(ImageIdSpace::Master, MASTER_IMAGE_BASE, OWNER_IMAGE_BASE - 1);
 }
 
