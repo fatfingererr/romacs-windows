@@ -117,13 +117,29 @@ impl Leaf<'_> {
         let path = self.string_text(path)?;
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
         let query = self.doc_query(query)?;
-        let answer = crate::document_host::query(&path, password.as_deref(), query);
-        let answer = answer.map_err(|message| {
-            let condition = self.intern("document-error");
-            let data = self.make_string(message.clone().into_bytes(), !message.is_ascii());
-            Fault::Signal(condition, self.cons(data, Value::NIL))
+        let answer = self.quittable(|cx| {
+            let stop = cx.native_stop();
+            match crate::document_host::query(&path, password.as_deref(), query.clone(), &|| stop.due()) {
+                Ok(answer) => Ok(answer),
+                Err(crate::document_host::DocumentHostError::Cancelled) => {
+                    cx.native_poll()?;
+                    crate::document_host::query(&path, password.as_deref(), query, &|| false)
+                        .map_err(|err| cx.document_host_fault(err))
+                }
+                Err(err) => Err(cx.document_host_fault(err)),
+            }
         })?;
         Ok(self.doc_answer(answer))
+    }
+
+    fn document_host_fault(&mut self, err: crate::document_host::DocumentHostError) -> Fault {
+        let message = match err {
+            crate::document_host::DocumentHostError::Cancelled => "Document query cancelled".to_owned(),
+            crate::document_host::DocumentHostError::Failed(msg) => msg,
+        };
+        let condition = self.intern("document-error");
+        let data = self.make_string(message.clone().into_bytes(), !message.is_ascii());
+        Fault::Signal(condition, self.cons(data, Value::NIL))
     }
 
     fn doc_query(&self, query: Value) -> R<DocumentQuery> {

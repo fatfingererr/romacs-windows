@@ -167,7 +167,7 @@ use std::sync::Arc;
 mod sqlite;
 mod foreign;
 mod document_host;
-pub use document_host::{DocumentHost, set_document_host};
+pub use document_host::{DocumentHost, DocumentHostError, set_document_host};
 mod treesit;
 pub use treesit::native::parses_on_this_thread as treesit_parses_on_this_thread;
 pub use treesit::native::comparisons_on_this_thread as treesit_comparisons_on_this_thread;

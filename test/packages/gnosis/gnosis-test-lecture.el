@@ -534,5 +534,36 @@ tall portrait (200x1200)."
                   (should-not (file-exists-p (gnosis-assets-root)))))
              (delete-file bad))))))))
 
+(ert-deftest gnosis-lecture-attach-reuses-open-document-password ()
+  "Attaching a page from an open password-protected PDF passes its password."
+  (gnosis-test-with-db
+   (let* ((pdf (gnosis-test-lecture--pdf "locked.pdf"))
+          (documents-database (expand-file-name "documents.sqlite" gnosis-dir))
+          (doc-buf (find-file-noselect pdf))
+          (real-query (symbol-function 'romacs-document-query))
+          seen-passwords)
+     (unwind-protect
+         (progn
+           (with-current-buffer doc-buf
+             (should (derived-mode-p 'documents-mode))
+             (setq documents--password "secret-pass")
+             (documents-goto-page 2))
+           (gnosis-test-lecture--draft
+            (cl-letf (((symbol-function 'romacs-document-query)
+                       (lambda (path password query)
+                         (push (list (car query) password) seen-passwords)
+                         (unless (equal password "secret-pass")
+                           (signal 'document-error '("document requires a password")))
+                         (funcall real-query path nil query))))
+              (call-interactively #'gnosis-lecture-attach-from-document)
+              (let* ((text (nth 5 (car (gnosis-export-parse-themata))))
+                     (references (gnosis-image-references text)))
+                (should (= 1 (length references)))
+                (should (assoc 'info seen-passwords))
+                (should (assoc 'picture seen-passwords))
+                (should (cl-every (lambda (entry) (equal (cadr entry) "secret-pass"))
+                                  seen-passwords))))))
+       (when (buffer-live-p doc-buf) (kill-buffer doc-buf))))))
+
 (provide 'gnosis-test-lecture)
 ;;; gnosis-test-lecture.el ends here

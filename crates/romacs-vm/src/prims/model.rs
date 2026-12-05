@@ -12,8 +12,8 @@ use romacs_display_protocol::model::scene::{
     validate_mesh_triangles,
 };
 use romacs_display_protocol::model::validate::{
-    CameraRequest, MAX_MANIFEST_BYTES, OrderedJson, ValidatedScene, format_revision_lisp,
-    parse_manifest, validate_scene_geometry,
+    CameraRequest, MAX_MANIFEST_BYTES, OrderedJson, SceneBudget, SceneValidationError,
+    ValidatedScene, format_revision_lisp, parse_manifest, validate_scene_geometry_cancellable,
 };
 use romacs_display_protocol::model::ModelView;
 use sha2::{Digest, Sha256};
@@ -82,17 +82,19 @@ fn romacs_model_validate_scene(
     let license = optional_string(cx, license)?;
     let source = optional_string(cx, source)?;
     let cam = parse_camera_args(cx, target, view, camera)?;
-    let (validated, revision) = validate_scene_file(
-        Path::new(&path_str),
-        license.as_deref(),
-        source.as_deref(),
-        cam.as_ref().map(|(t, v, b)| CameraRequest {
-            target_id: t.as_str(),
-            view: *v,
-            bounds: *b,
-        }),
-    )
-    .map_err(|msg| user_error(cx, &msg))?;
+    let (validated, revision) = run_quittable_model_op(cx, |cancelled| {
+        validate_scene_file(
+            Path::new(&path_str),
+            license.as_deref(),
+            source.as_deref(),
+            cam.as_ref().map(|(t, v, b)| CameraRequest {
+                target_id: t.as_str(),
+                view: *v,
+                bounds: *b,
+            }),
+            cancelled,
+        )
+    })?;
     Ok(validated_to_lisp(cx, &validated, &revision))
 }}
 
@@ -104,7 +106,13 @@ fn romacs_model_obj_triangle(cx, file: Value; optional face: Value) {
     let path = Path::new(&path_str);
     check_parent_not_symlink(path, "Asset file unavailable")
         .map_err(|msg| user_error(cx, &msg))?;
-    let (mesh, _) = read_and_parse_obj(path).map_err(|msg| user_error(cx, &msg))?;
+    let limits = ObjLimits {
+        max_vertices: MAX_MODEL_VERTICES,
+        max_triangles: MAX_MODEL_TRIANGLES,
+    };
+    let (mesh, _) = run_quittable_model_op(cx, |cancelled| {
+        read_and_parse_obj(path, limits, cancelled)
+    })?;
     if face == Value::NIL {
         let count = i64::try_from(mesh.triangles.len())
             .ok()
@@ -268,55 +276,91 @@ fn read_manifest_bytes(path: &Path) -> Result<(Vec<u8>, String), String> {
     Ok((bytes, digest))
 }
 
-fn map_obj_error(err: ObjError) -> String {
-    match err {
-        ObjError::TooLarge => "OBJ exceeds 100 MB".to_owned(),
-        ObjError::NoTriangles | ObjError::TooManyTriangles { .. } => {
-            "OBJ requires 1..2000000 triangles".to_owned()
+enum ModelOpError {
+    Cancelled,
+    Invalid(String),
+}
+
+fn run_quittable_model_op<T>(
+    cx: &mut Leaf<'_>,
+    op: impl Fn(&dyn Fn() -> bool) -> Result<T, ModelOpError>,
+) -> Result<T, Fault> {
+    cx.quittable(|cx| {
+        let stop = cx.native_stop();
+        match op(&|| stop.due()) {
+            Ok(value) => Ok(value),
+            Err(ModelOpError::Invalid(msg)) => Err(user_error(cx, &msg)),
+            Err(ModelOpError::Cancelled) => {
+                cx.native_poll()?;
+                op(&|| false).map_err(|err| match err {
+                    ModelOpError::Cancelled => user_error(cx, "Model validation cancelled"),
+                    ModelOpError::Invalid(msg) => user_error(cx, &msg),
+                })
+            }
         }
-        other => other.to_string(),
+    })
+}
+
+fn map_obj_error(err: ObjError, limits: ObjLimits) -> ModelOpError {
+    match err {
+        ObjError::Cancelled => ModelOpError::Cancelled,
+        ObjError::TooLarge => ModelOpError::Invalid("OBJ exceeds 100 MB".to_owned()),
+        ObjError::TooManyTriangles { .. } if limits.max_triangles < MAX_MODEL_TRIANGLES => {
+            ModelOpError::Invalid("Scene exceeds two million triangles".to_owned())
+        }
+        ObjError::NoTriangles | ObjError::TooManyTriangles { .. } => {
+            ModelOpError::Invalid("OBJ requires 1..2000000 triangles".to_owned())
+        }
+        ObjError::TooManyVertices { .. } if limits.max_vertices < MAX_MODEL_VERTICES => {
+            ModelOpError::Invalid("Scene exceeds two million vertices".to_owned())
+        }
+        other => ModelOpError::Invalid(other.to_string()),
     }
 }
 
-fn read_and_parse_obj(path: &Path) -> Result<(ObjMesh, String), String> {
+fn read_and_parse_obj(
+    path: &Path,
+    limits: ObjLimits,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(ObjMesh, String), ModelOpError> {
+    let unavailable = || ModelOpError::Invalid(format!("Asset file unavailable: {}", path.display()));
     let mut input = crate::host::open_input(path, libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .map_err(|_| format!("Asset file unavailable: {}", path.display()))?;
-    let stat = input
-        .stat()
-        .map_err(|_| format!("Asset file unavailable: {}", path.display()))?;
+        .map_err(|_| unavailable())?;
+    let stat = input.stat().map_err(|_| unavailable())?;
     if !stat.file_type().is_file() {
-        return Err(format!("Asset file unavailable: {}", path.display()));
+        return Err(unavailable());
     }
     if stat.len() > MAX_OBJ_FILE_BYTES {
-        return Err("OBJ exceeds 100 MB".to_owned());
+        return Err(ModelOpError::Invalid("OBJ exceeds 100 MB".to_owned()));
     }
-    let buf_len = usize::try_from(stat.len().min(READ_CHUNK as u64))
-        .unwrap_or(READ_CHUNK)
-        .max(4096);
+    let buf_len = usize::try_from(stat.len().min(READ_CHUNK as u64)).unwrap_or(READ_CHUNK).max(4096);
     let mut chunk = vec![0u8; buf_len];
     let mut hasher = Sha256::new();
-    let mut parser = ObjParser::new(ObjLimits {
-        max_vertices: MAX_MODEL_VERTICES,
-        max_triangles: MAX_MODEL_TRIANGLES,
-    });
+    let mut parser = ObjParser::new(limits);
     let mut total = 0u64;
     loop {
-        let n = input.read(&mut chunk).map_err(|e| e.to_string())?;
+        if cancelled() {
+            return Err(ModelOpError::Cancelled);
+        }
+        let n = input.read(&mut chunk).map_err(|e| ModelOpError::Invalid(e.to_string()))?;
         if n == 0 {
             break;
         }
         total += n as u64;
         if total > MAX_OBJ_FILE_BYTES {
-            return Err("OBJ exceeds 100 MB".to_owned());
+            return Err(ModelOpError::Invalid("OBJ exceeds 100 MB".to_owned()));
         }
         hasher.update(&chunk[..n]);
-        parser.feed(&chunk[..n], &|| false).map_err(map_obj_error)?;
+        parser.feed(&chunk[..n], cancelled).map_err(|e| map_obj_error(e, limits))?;
     }
-    let mesh = parser.finish(&|| false).map_err(map_obj_error)?;
+    let mesh = parser.finish(cancelled).map_err(|e| map_obj_error(e, limits))?;
     let mut work = 0usize;
-    validate_mesh_triangles(&mesh, 0, &mut work, &|| false).map_err(|e| match e {
-        SceneError::DegenerateTriangle { .. } => "Degenerate surface triangle".to_owned(),
-        other => other.to_string(),
+    validate_mesh_triangles(&mesh, 0, &mut work, cancelled).map_err(|e| match e {
+        SceneError::Cancelled => ModelOpError::Cancelled,
+        SceneError::DegenerateTriangle { .. } => {
+            ModelOpError::Invalid("Degenerate surface triangle".to_owned())
+        }
+        other => ModelOpError::Invalid(other.to_string()),
     })?;
     Ok((mesh, hex_encode(hasher.finalize().as_slice())))
 }
@@ -326,16 +370,28 @@ fn validate_scene_file(
     license: Option<&str>,
     source: Option<&str>,
     camera: Option<CameraRequest<'_>>,
-) -> Result<(ValidatedScene, String), String> {
-    let (manifest_bytes, manifest_hash) = read_manifest_bytes(path)?;
-    let parsed = parse_manifest(&manifest_bytes, license, source)?;
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(ValidatedScene, String), ModelOpError> {
+    let (manifest_bytes, manifest_hash) =
+        read_manifest_bytes(path).map_err(ModelOpError::Invalid)?;
+    let parsed = parse_manifest(&manifest_bytes, license, source).map_err(ModelOpError::Invalid)?;
     let dir = path
         .parent()
-        .ok_or_else(|| "Model scene must be a local JSON file below 64 KiB".to_owned())?;
+        .ok_or_else(|| {
+            ModelOpError::Invalid("Model scene must be a local JSON file below 64 KiB".to_owned())
+        })?;
     let mut loaded: HashMap<String, (ObjMesh, String)> = HashMap::new();
+    let mut budget = SceneBudget::default();
     for obj in &parsed.objects {
-        if !loaded.contains_key(&obj.path) {
-            let entry = read_and_parse_obj(&dir.join(&obj.path))?;
+        if let Some((mesh, _)) = loaded.get(&obj.path) {
+            budget
+                .record(mesh.vertices.len(), mesh.triangles.len())
+                .map_err(ModelOpError::Invalid)?;
+        } else {
+            let entry = read_and_parse_obj(&dir.join(&obj.path), budget.remaining(), cancelled)?;
+            budget
+                .record(entry.0.vertices.len(), entry.0.triangles.len())
+                .map_err(ModelOpError::Invalid)?;
             loaded.insert(obj.path.clone(), entry);
         }
     }
@@ -345,11 +401,15 @@ fn validate_scene_file(
     for obj in &parsed.objects {
         let (mesh, hash) = loaded
             .get(&obj.path)
-            .ok_or_else(|| format!("Asset file unavailable: {}", obj.path))?;
+            .ok_or_else(|| ModelOpError::Invalid(format!("Asset file unavailable: {}", obj.path)))?;
         hashes.insert(obj.path.clone(), hash.clone());
         mesh_refs.push(mesh);
     }
-    let validated = validate_scene_geometry(parsed, &mesh_refs, camera)?;
+    let validated = validate_scene_geometry_cancellable(parsed, &mesh_refs, camera, cancelled)
+        .map_err(|e| match e {
+            SceneValidationError::Cancelled => ModelOpError::Cancelled,
+            SceneValidationError::Invalid(msg) => ModelOpError::Invalid(msg),
+        })?;
     let revision = sha256_hex(format_revision_lisp(&hashes).as_bytes());
     Ok((validated, revision))
 }
@@ -507,6 +567,78 @@ mod tests {
             scene = scene_path.to_str().unwrap(),
         );
         assert_eq!(eval(&code), "(user-error user-error)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_scene_and_obj_triangle_abort_cleanly_on_quit() {
+        let dir = temp_dir("quit");
+        std::fs::write(
+            dir.join("surface.obj"),
+            "v 0 0 0\nv 10 0 0\nv 10 10 0\nf 1 2 3\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scene.json"),
+            r#"{"objects":[{"id":"mesh","label":"Surface","path":"surface.obj"}],"initial_view":[0,0,1],"license":"CC0","source":"Quit test"}"#,
+        )
+        .unwrap();
+        let scene_path = dir.join("scene.json");
+        let obj_path = dir.join("surface.obj");
+
+        // Direct unit check: cancelled predicate aborts OBJ parsing cleanly mid-parse.
+        let limits = super::ObjLimits {
+            max_vertices: super::MAX_MODEL_VERTICES,
+            max_triangles: super::MAX_MODEL_TRIANGLES,
+        };
+        assert!(matches!(
+            super::read_and_parse_obj(&obj_path, limits, &|| true),
+            Err(super::ModelOpError::Cancelled)
+        ));
+
+        // End-to-end VM check: both primitives poll NativeStop and signal `quit' on C-g.
+        let mut vm = crate::Vm::new();
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+
+        // Confirm `romacs-model-validate-scene' and `romacs-model-obj-triangle' actually poll NativeStop.
+        let scene_code = format!(
+            r"(romacs-model-validate-scene {scene:?})",
+            scene = scene_path.to_str().unwrap(),
+        );
+        let ((), scene_polls) = crate::quit::query_polls::count(None, || {
+            vm.eval_source_raw(&scene_code).unwrap();
+        });
+        assert!(scene_polls > 0, "validate-scene must poll NativeStop");
+
+        let obj_plain = format!(
+            r"(romacs-model-obj-triangle {obj:?})",
+            obj = obj_path.to_str().unwrap(),
+        );
+        let ((), obj_polls) = crate::quit::query_polls::count(None, || {
+            vm.eval_source_raw(&obj_plain).unwrap();
+        });
+        assert!(obj_polls > 0, "obj-triangle must poll NativeStop");
+
+        // Trigger a real quit inside `condition-case' (inhibit-quit guards handler setup).
+        vm.eval_source_raw("(setq inhibit-quit t)").unwrap();
+        assert!(signal.interrupt());
+        let code = format!(
+            r"(condition-case e (let ((inhibit-quit nil)) (romacs-model-validate-scene {scene:?})) (quit (car e)))",
+            scene = scene_path.to_str().unwrap(),
+        );
+        let value = vm.eval_source_raw(&code).unwrap();
+        assert_eq!(vm.display(value).unwrap(), "quit");
+
+        vm.eval_source_raw("(setq inhibit-quit t)").unwrap();
+        assert!(signal.interrupt());
+        let obj_code = format!(
+            r"(condition-case e (let ((inhibit-quit nil)) (romacs-model-obj-triangle {obj:?})) (quit (car e)))",
+            obj = obj_path.to_str().unwrap(),
+        );
+        let obj_val = vm.eval_source_raw(&obj_code).unwrap();
+        assert_eq!(vm.display(obj_val).unwrap(), "quit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

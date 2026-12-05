@@ -179,4 +179,21 @@
       (should (= 2 (gethash "page" (aref (gethash "hits" (romacs-agent-documents--search arguments)) 0))))
       (kill-buffer (find-buffer-visiting file)))))
 
+(ert-deftest documents-query-file-reuses-open-buffer-password ()
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file))
+          (real-query (symbol-function 'romacs-document-query))
+          seen)
+      (unwind-protect
+          (progn
+            (with-current-buffer buffer
+              (setq documents--password "top-secret"))
+            (cl-letf (((symbol-function 'romacs-document-query)
+                       (lambda (path password query)
+                         (setq seen (list path password query))
+                         (funcall real-query path nil query))))
+              (should (= 3 (plist-get (documents-query-file file '(info)) :pages)))
+              (should (equal (nth 1 seen) "top-secret"))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 ;;; documents-tests.el ends here

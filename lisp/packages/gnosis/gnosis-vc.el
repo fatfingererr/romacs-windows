@@ -144,7 +144,7 @@ Return nil if ownership changed.  Never publish an unvalidated candidate."
     ;; Unpublish before closing: failure must not leave a trusted old handle.
     (setq gnosis-db nil)
     (when (car owner) (gnosis-sqlite-close (car owner)))
-    (let ((candidate (gnosis-db--open (caddr owner))) published)
+    (let ((candidate (gnosis-db--open (caddr owner) t)) published)
       (unwind-protect
           (when (gnosis-vc--pull-current-p owner nil)
             (setq gnosis-db candidate published t)

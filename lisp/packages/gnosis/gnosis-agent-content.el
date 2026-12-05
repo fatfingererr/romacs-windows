@@ -630,7 +630,8 @@ A card repeating an earlier card's identity is an error."
   "Regexp matching line starts that Org parses as structural elements.")
 
 (defconst gnosis-agent-content--org-inline-trigger-re
-  (rx (or (any "\r\t\f\v[]<>\\") "{{{" "@@" "src_" "call_"))
+  (rx (or (any "\r\t\f\v[]<>\\") "{{{" "@@" "src_" "call_"
+          "//" (seq bow alpha (* (any alnum "+.-")) ":")))
   "Regexp matching characters or tokens that Org may rewrite on export.")
 
 (defun gnosis-agent-content--single-line-p (text &optional forbid-prefix-re)

@@ -239,6 +239,17 @@ the SHA1 hash of the buffer content."
            (links (gnosis-org-collect-id-links parsed-data)))
       (append data (list links hash)))))
 
+(defconst gnosis-org--buffer-options-re
+  "^[ \t]*#\\+\\(?:TODO\\|SEQ_TODO\\|TYP_TODO\\|TAGS\\|SETUPFILE\\):"
+  "Regexp matching Org buffer-local option keywords affecting parsing.")
+
+(defun gnosis-org--has-buffer-options-p ()
+  "Return non-nil when the current buffer declares Org parsing options."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((case-fold-search t))
+      (re-search-forward gnosis-org--buffer-options-re nil t))))
+
 (defun gnosis-org-get-file-info (filename)
   "Get data for FILENAME.
 Returns file data with FILENAME.  The last two elements are
@@ -249,7 +260,17 @@ the link list and the SHA1 hash of the file content."
         (let ((inhibit-modification-hooks t))
           (erase-buffer)
           (insert-file-contents filename))
-        (gnosis-org-get-buffer-info))
+        (let ((has-options (gnosis-org--has-buffer-options-p)))
+          (unwind-protect
+              (progn
+                (when has-options
+                  (let ((default-directory (file-name-directory (expand-file-name filename))))
+                    (org-set-regexps-and-options)))
+                (gnosis-org-get-buffer-info))
+            (when has-options
+              (let ((inhibit-modification-hooks t))
+                (erase-buffer))
+              (org-set-regexps-and-options)))))
     (with-temp-buffer
       (insert-file-contents filename)
       (gnosis-org-get-buffer-info))))
