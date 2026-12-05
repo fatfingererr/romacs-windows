@@ -187,12 +187,14 @@ impl CefArgs {
     fn get(&self) -> &MainArgs { &self.args }
 }
 
-/// Disable a Chromium feature without discarding any already listed in
-/// `--disable-features`.
-fn disable_feature(command_line: &CommandLine, feature: &str) {
-    let switch = CefString::from("disable-features");
+/// Append a Chromium feature to a comma-separated feature list switch
+/// (`enable-features` or `disable-features`) without discarding entries
+/// already present.
+fn append_feature(command_line: &CommandLine, switch: &str, feature: &str) {
+    let switch = CefString::from(switch);
     let current = CefString::from(&command_line.switch_value(Some(&switch))).to_string();
-    if current.split(',').any(|entry| entry.trim() == feature) {
+    let name = feature.split([':', '<']).next().unwrap_or(feature);
+    if current.split(',').any(|entry| entry.trim().split([':', '<']).next() == Some(name)) {
         return;
     }
     let next = if current.is_empty() { feature.to_owned() } else { format!("{current},{feature}") };
@@ -209,13 +211,16 @@ wrap_app! {
         /// prompt takes them, which a windowless page cannot show. FedCM's
         /// native account-picker bubble assumes a Chrome browser window and
         /// dereferences NULL in windowless mode, crashing the helper.
+        /// Overlay scrollbars stay hidden at rest and appear only while
+        /// scrolling, without reserving a permanent layout gutter.
         fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
             let browser = process_type.is_none_or(|kind| kind.to_string().is_empty());
             if let (true, Some(command_line)) = (browser, command_line) {
                 for switch in ["disable-smooth-scrolling", "disable-chrome-login-prompt"] {
                     command_line.append_switch(Some(&CefString::from(switch)));
                 }
-                disable_feature(command_line, "FedCm");
+                append_feature(command_line, "enable-features", "OverlayScrollbar:mode/overlay");
+                append_feature(command_line, "disable-features", "FedCm");
             }
         }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }
