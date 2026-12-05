@@ -566,6 +566,21 @@ impl FrameGlyph {
         }
     }
 
+    /// Mutable counterpart to [`Self::clip_rect`], for a producer that
+    /// learns a row's clip only once the row is laid out.
+    pub fn clip_rect_mut(&mut self) -> Option<&mut Option<Rect>> {
+        match self {
+            FrameGlyph::Char { clip_rect, .. }
+            | FrameGlyph::Stretch { clip_rect, .. }
+            | FrameGlyph::Image { clip_rect, .. }
+            | FrameGlyph::Surface { clip_rect, .. }
+            | FrameGlyph::FringeBitmap { clip_rect, .. }
+            | FrameGlyph::Border { clip_rect, .. }
+            | FrameGlyph::ScrollBar { clip_rect, .. } => Some(clip_rect),
+            FrameGlyph::Background { .. } => None,
+        }
+    }
+
     /// Frame-absolute visual rect of this glyph. Unlike [`FrameGlyph::cell_rect`]
     /// (which is only the cursor-cell kinds) this covers every drawn kind,
     /// including borders, scroll bars, and the frame background (whose `bounds`
