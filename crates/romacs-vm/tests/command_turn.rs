@@ -415,3 +415,16 @@ fn a_self_running_macro_ends_in_an_error() {
               (let ((starts 0)) (dolist (entry ct-log) (when (equal entry '(start command [f11])) (setq starts (1+ starts)))) (> starts 10))))");
     assert_eq!(ran, "(excessive-lisp-nesting t)");
 }
+
+/// A throw no catch takes, inside a host command, is GNU's `no-catch`
+/// signal at the throw, which the command's own condition case sees.
+#[test]
+fn a_host_command_sees_an_uncaught_throw_as_no_catch() {
+    let mut vm = session();
+    eval(&mut vm, "(progn (defun ct-uncaught () (interactive)
+                            (setq ct-c (condition-case nil (throw 'ct-nowhere 1) (no-catch 'caught))))
+                          (global-set-key [f4] 'ct-uncaught)
+                          (setq ct-c nil))");
+    vm.command_event(romacs_vm::CommandEvent::Named("f4".into())).unwrap();
+    assert_eq!(eval(&mut vm, "ct-c"), "caught");
+}

@@ -5,60 +5,31 @@
 use crate::{Vm, data::Object};
 
 #[test]
-fn entry_barrier_regexp_warm_search_view_stays_clean() {
+fn entry_barrier_regexp_reads_stay_clean_after_edits_and_narrowing() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(insert \"aéza\") (goto-char 1) (re-search-forward \"z\") (narrow-to-region 2 4)")
-        .unwrap();
-    vm.check_buffer_entry_store(false, |vm, index| {
-        assert_eq!(vm.text_at(index).unwrap().all_internal_bytes().as_ref(), "aéza".as_bytes());
-        let window = vm.regexp_buffer_window(index, 1..3);
-        assert_eq!(window, 1..4);
-        assert_eq!(vm.regexp_buffer_input(index, window).bytes, "éz".as_bytes());
+    vm.eval_source_raw("(insert \"aéza\") (goto-char 3) (insert \"b\") (narrow-to-region 2 5) (goto-char 2)").unwrap();
+    vm.check_buffer_entry_store(false, |vm, _index| {
+        let before = crate::text::copied_bytes();
+        let v1 = vm.eval_source_raw("(looking-at \"ébz\")").unwrap();
+        let v2 = vm.eval_source_raw("(re-search-forward \"missing\" nil t)").unwrap();
+        let v3 = vm.eval_source_raw("(re-search-backward \"missing\" nil t)").unwrap();
+        assert_eq!(vm.display(v1).unwrap(), "t");
+        assert_eq!(vm.display(v2).unwrap(), "nil");
+        assert_eq!(vm.display(v3).unwrap(), "nil");
+        assert!(crate::text::copied_bytes() - before <= 32);
     });
 }
 
 #[test]
-fn entry_barrier_regexp_narrowed_unibyte_window_stays_clean() {
+fn entry_barrier_regexp_unibyte_reads_stay_clean() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(set-buffer-multibyte nil) (insert \"abcdef\") (narrow-to-region 2 5)")
-        .unwrap();
+    vm.eval_source_raw("(set-buffer-multibyte nil) (insert \"abcdef\") (narrow-to-region 2 5) (goto-char 2)").unwrap();
     vm.check_buffer_entry_store(false, |vm, index| {
         assert!(matches!(vm.objects[index], Object::ByteBuffer(_)));
-        let window = vm.regexp_buffer_window(index, 2..3);
-        assert_eq!(window, 1..4);
-        assert_eq!(vm.regexp_buffer_input(index, window).bytes, b"bcd");
-    });
-}
-
-#[test]
-fn entry_barrier_regexp_moving_the_search_view_gap_dirties_the_buffer() {
-    let mut vm = Vm::new();
-    // The search builds the view, its gap at the end; the insertion
-    // leaves the gap after "b", inside the narrowed "ébz".
-    vm.eval_source_raw("(insert \"aéza\") (goto-char 1) (re-search-forward \"z\")
-        (goto-char 3) (insert \"b\") (narrow-to-region 2 5)")
-        .unwrap();
-    vm.check_buffer_entry_store(true, |vm, index| {
         let before = crate::text::copied_bytes();
-        let window = vm.regexp_buffer_window(index, 1..5);
-        assert_eq!(window, 1..5);
-        // The kept view's gap moved one byte, past "b": no rebuild.
-        assert_eq!(crate::text::copied_bytes() - before, 1);
-        assert_eq!(vm.regexp_buffer_input(index, window).bytes, "\u{e9}bz".as_bytes());
-    });
-}
-
-#[test]
-fn entry_barrier_regexp_building_a_search_view_dirties_the_buffer() {
-    let mut vm = Vm::new();
-    vm.eval_source_raw("(insert \"aéza\") (narrow-to-region 2 4)")
-        .unwrap();
-    vm.check_buffer_entry_store(true, |vm, index| {
-        let before = crate::text::copied_bytes();
-        let window = vm.regexp_buffer_window(index, 1..3);
-        assert_eq!(window, 1..4);
-        assert_eq!(crate::text::copied_bytes() - before, "aéza".len());
-        assert_eq!(vm.regexp_buffer_input(index, window).bytes, "éz".as_bytes());
+        let v = vm.eval_source_raw("(looking-at \"bcd\")").unwrap();
+        assert_eq!(vm.display(v).unwrap(), "t");
+        assert_eq!(crate::text::copied_bytes() - before, 0);
     });
 }
 

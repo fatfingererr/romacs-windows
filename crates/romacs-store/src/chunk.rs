@@ -460,6 +460,13 @@ impl Chunk {
         self.slice_gnu(0..self.gnu_len())
     }
 
+    /// Borrow GNU internal bytes directly when no multibyte raw-byte expansion
+    /// is needed, without re-validating UTF-8.
+    #[inline]
+    pub(crate) fn internal_bytes(&self) -> Option<&[u8]> {
+        (!self.is_expanded_raw()).then(|| &self.buf[self.start..self.end])
+    }
+
     /// Borrow a checked character-boundary GNU-byte subrange as a [`Slice`].
     pub(crate) fn slice_gnu(&self, local: Range<usize>) -> Slice<'_> {
         let (lo, hi) = self.raw_range_of_gnu(local);

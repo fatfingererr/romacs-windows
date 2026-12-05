@@ -114,7 +114,6 @@ fn remap_step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, which: us
         Ok(doit && crate::prim::prims::vars::function_p(&mut cx, next).unwrap_or(false))
     })?;
     if function {
-        if m.leaf(depth, keyseq::hold_preview) { return Ok(None); }
         // Called with `current-key-remap-sequence` the events it translates.
         let names: &'static [&'static str] = &["current-key-remap-sequence"];
         let bind = |vm: &mut Vm, (depth, which): (usize, usize)| {

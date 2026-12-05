@@ -20,9 +20,7 @@ mod reclamation_tests {
         assert_eq!(vm.eval_source_raw("(let ((redirect-global 19)) redirect-global)").unwrap(), Value::integer(19).unwrap());
         assert_eq!(vm.eval_source_raw("redirect-global").unwrap(), Value::integer(17).unwrap());
         vm.eval_source_raw("(set-buffer (get-buffer-create \"redirect-A\")) (make-local-variable 'redirect-local) (setq redirect-local 5) (make-variable-buffer-local 'redirect-auto) (setq redirect-auto 6)").unwrap();
-        let direct = vm.source_cache_stats().direct;
-        assert_eq!(vm.eval_source_raw("(+ redirect-local 0)").unwrap(), Value::integer(5).unwrap(), "direct localized read");
-        assert_eq!(vm.source_cache_stats().direct, direct + 1);
+        assert_eq!(vm.eval_source_raw("(+ redirect-local 0)").unwrap(), Value::integer(5).unwrap(), "localized read");
         assert_eq!(vm.eval_source_raw("(let ((redirect-local 9)) redirect-local)").unwrap(), Value::integer(9).unwrap());
         assert_eq!(vm.eval_source_raw("redirect-local").unwrap(), Value::integer(5).unwrap());
         vm.eval_source_raw("(set-buffer (get-buffer-create \"redirect-B\"))").unwrap();
@@ -62,11 +60,11 @@ mod reclamation_tests {
         let mut probes = Vec::new();
         for count in [0, 100, 2_000, 20_000] {
             for i in vm.names.len()..count { vm.slot(&format!("redirect-padding-{i}")); }
-            vm.variable_read_probes.set(0);
+            vm.test_stats.variable_read_probes.set(0);
             for _ in 0..32 {
                 assert_eq!(vm.variable_value(global).unwrap(), Value::integer(17).unwrap());
             }
-            probes.push((count, vm.variable_read_probes.get()));
+            probes.push((count, vm.test_stats.variable_read_probes.get()));
         }
         eprintln!("global read symbol visits: {probes:?}");
         assert_eq!(probes.iter().map(|(_, probes)| probes).sum::<usize>(), 0, "unrelated global reads must not inspect symbols at any symbol count: {probes:?}");
@@ -228,10 +226,17 @@ impl Vm {
             || (base != slot && (matches!(self.symbol_names[base].as_str(), "nil" | "t") || self.interned_keyword_slot(base)))
     }
     fn native_constant_slot(&self, slot: usize) -> bool {
-        slot == self.multibyte_slot || self.fixnum_slots.contains(&slot)
+        use crate::known::Known as K;
+        // Read directly: called from `new_slot` during `Vm::new()` before
+        // `capture_symbol_slots` populates these entries (`usize::MAX` until then).
+        slot == self.known_slots[K::EnableMultibyteCharacters as usize]
+            || slot == self.known_slots[K::MostPositiveFixnum as usize]
+            || slot == self.known_slots[K::MostNegativeFixnum as usize]
     }
     fn lazy_automatic_slot(&self, slot: usize) -> bool {
-        slot == self.truncate_lines_slot || slot == self.case_symbols_slot
+        use crate::known::Known as K;
+        slot == self.known_slots[K::TruncateLines as usize]
+            || slot == self.known_slots[K::CaseSymbolsAsWords as usize]
     }
     /// Whether SLOT is a keyword GNU makes constant: only a `:' name interned
     /// in the obarray is SYMBOL_NOWRITE (lread.c intern_sym); an uninterned
@@ -258,8 +263,7 @@ impl Vm {
     pub(super) fn make_variable_alias(&mut self, new: usize, base: usize) {
         for slot in [new, base] {
             self.slots.mark_written_since_restore(slot);
-            let name = self.symbol_names[slot].clone();
-            self.specials.insert(name);
+            self.declare_special_slot(slot, true);
         }
         self.variable_redirects.resize(self.variable_redirects.len().max(new.max(base) + 1), None);
         self.variable_redirects[new] = Some(VariableRedirect::Alias(base));
@@ -440,7 +444,7 @@ impl Vm {
     /// buffer-local value there, else its default.  UNBOUND when void.
     pub(crate) fn value_in_buffer(&mut self, slot: usize, buffer: Value) -> Result<Value> {
         // Always local (PER_BUFFER_IDX -1): BUFFER's representation.
-        if slot == self.multibyte_slot {
+        if slot == self.known_captured(crate::known::Known::EnableMultibyteCharacters) {
             return Ok(if matches!(self.object(buffer)?, data::Object::ByteBuffer(_)) { Value::NIL } else { Value::TRUE });
         }
         // A tracked variable's tracking is checked here, for BUFFER: its
@@ -478,7 +482,7 @@ impl Vm {
             return Value::UNBOUND;
         };
         if matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)))
-            && slot != self.multibyte_slot
+            && slot != self.known_captured(crate::known::Known::EnableMultibyteCharacters)
             && !self.lazy_automatic_slot(slot)
         {
             self.var(slot)
@@ -505,7 +509,7 @@ impl Vm {
         // and no tracking (whose redirect is its own), so its slot holds
         // its value, a `let''s included.
         if let Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)) = self.variable_redirects.get(slot)
-            && slot != self.multibyte_slot
+            && slot != self.known_captured(crate::known::Known::EnableMultibyteCharacters)
             && !self.lazy_automatic_slot(slot)
         {
             return Ok(self.var(slot));
@@ -520,7 +524,7 @@ impl Vm {
     /// way.
     #[inline(never)]
     fn variable_value_placed(&mut self, slot: usize) -> Result<Value> {
-        if slot != self.multibyte_slot && !self.lazy_automatic_slot(slot) {
+        if slot != self.known_captured(crate::known::Known::EnableMultibyteCharacters) && !self.lazy_automatic_slot(slot) {
             match self.variable_redirects.get(slot).copied().flatten() {
                 Some(VariableRedirect::Forwarded(fwd)) if !matches!(fwd, forwarded::Fwd::Tracked(_)) => return self.forwarded_value(fwd),
                 Some(VariableRedirect::Localized) => {
@@ -541,7 +545,7 @@ impl Vm {
     }
     fn variable_value_general(&mut self, slot: usize) -> Result<Value> {
         let base = self.indirect_variable(slot);
-        if base == self.multibyte_slot {
+        if base == self.known_captured(crate::known::Known::EnableMultibyteCharacters) {
             return Ok(if self.buffer_text_p() { Value::TRUE } else { Value::NIL });
         }
         let binding = self.binding(base, false)?;
@@ -604,7 +608,7 @@ impl Vm {
     /// Where `variable_value` reads SLOT's value in the current buffer.
     fn variable_place(&mut self, slot: usize) -> Result<Place> {
         use forwarded::Fwd;
-        if slot == self.multibyte_slot || self.indirect_variable(slot) != slot {
+        if slot == self.known_captured(crate::known::Known::EnableMultibyteCharacters) || self.indirect_variable(slot) != slot {
             return Ok(Place::Each);
         }
         let local = matches!(self.binding(slot, false)?, Binding::Local(_)).then(|| Place::Local(Value::reference(slot + 1, 7)));
@@ -718,7 +722,7 @@ impl Vm {
             (None, Binding::Local(at)) => (base, self.local_value(at), self.buffer_cell(), Let::Local),
             (None, Binding::Default) => self.default_binding(base),
         };
-        if base != self.buffer_slot {
+        if base != self.known_captured(crate::known::Known::CurrentBuffer) {
             self.mutator.backtrace.bind(self.mutator.dynamic.len(), Value::reference(base + 1, 7));
         }
         // HOST(dynamic:saved): specbind: pushes a new binding, saving the value it shadows
@@ -775,27 +779,32 @@ impl Vm {
         Ok(())
     }
     /// `special-variable-p' of SLOT's symbol: declared special now.
+    #[inline(always)]
     pub(crate) fn slot_is_special(&self, slot: usize) -> bool {
         self.slots[slot].declared_special
-            || (self.in_initial_obarray(slot) && self.specials.contains(&self.symbol_names[slot]))
     }
-    /// What `special_cache' answers hold under: a specials change since
-    /// moves it (an insertion that matters grows `specials').
-    pub(crate) fn special_key(&self) -> u64 {
-        ((self.specials.len() as u64) << 24 ^ self.special_changes) + 1
-    }
-    /// `slot_is_special', remembered per slot until specials change: the
-    /// check each late binding makes as it binds.
-    #[inline]
-    pub(crate) fn slot_is_special_now(&mut self, slot: usize) -> bool {
-        let key = self.special_key();
-        if let Some(&cached) = self.special_cache.get(slot) && cached >> 1 == key {
-            return cached & 1 == 1;
+    /// Declare SLOT's symbol special, or not, as the VM's own startup does.
+    pub(crate) fn declare_special_slot(&mut self, slot: usize, special: bool) {
+        if self.slots[slot].declared_special != special {
+            self.slots.set_special(slot, special);
+            self.special_changes += 1;
         }
-        let special = self.slot_is_special(slot);
-        if self.special_cache.len() <= slot { self.special_cache.resize(slot + 1, 0); }
-        self.special_cache[slot] = key << 1 | u64::from(special);
-        special
+    }
+    /// Declare NAME's symbol in the initial obarray special, made or not yet
+    /// (`unmade_specials`).
+    pub(crate) fn declare_special_name(&mut self, name: &str) {
+        match self.names.get(name) {
+            Some(&slot) => self.declare_special_slot(slot, true),
+            None => { self.unmade_specials.insert(name.to_owned()); }
+        }
+    }
+    /// Whether NAME's symbol in the initial obarray is special, made or not
+    /// yet: what the compiler asks of a name it binds.
+    pub(crate) fn special_name(&self, name: &str) -> bool {
+        match self.names.get(name) {
+            Some(&slot) => self.slots[slot].declared_special,
+            None => self.unmade_specials.contains(name),
+        }
     }
     pub(super) fn variable_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;

@@ -92,8 +92,6 @@ pub(crate) struct DisplayStats {
 }
 
 impl DisplayStats {
-    pub(crate) fn cycle_open(&self) -> bool { self.open.is_some() }
-
     fn begin(&mut self, conses: u64) {
         self.open = Some((crate::host::instruction_count(), conses));
     }
@@ -172,11 +170,9 @@ impl Vm {
             self.display_state.stats.base.copy_from_slice(&now[..HOST]);
             HOST_BASE.set(std::array::from_fn(|i| now[HOST + i]));
         }
-        // What Lisp gets of the counter is a host result, as
-        // `romacs-instructions' is: a replay hands back the recorded one.
         let spent = now[INSTRUCTIONS].saturating_sub(own[INSTRUCTIONS]);
-        let spent = crate::flight::value("display-instructions", || crate::host::instruction_count().map(|_| spent));
-        let trigger = crate::flight::value("display-trigger-instructions", || TRIGGER_INSTRUCTIONS.map(|i| now[i].saturating_sub(own[i])));
+        let spent = crate::host_calls::counted("display-instructions", || crate::host::instruction_count().map(|_| spent));
+        let trigger = crate::host_calls::counted("display-trigger-instructions", || TRIGGER_INSTRUCTIONS.map(|i| now[i].saturating_sub(own[i])));
         let mut list = Value::NIL;
         for i in (0..COUNTS).rev() {
             let base = if i < HOST { own[i] } else { host[i - HOST] };

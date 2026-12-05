@@ -48,7 +48,7 @@
     "source": "(prin1-to-string (condition-case e (list 'ok (call-interactively (lambda () 1))) (error (list 'sig e))))"
   },
   "call-interactively/0440": {
-    "accepted": "(sig (void-function ignore))",
+    "accepted": "(ok (1 2))",
     "class": "MISSING",
     "expected": "(ok (1 2))",
     "source": "(prin1-to-string (condition-case e (list 'ok (call-interactively '(lambda (&rest a) \"doc\" (ignore) (interactive (list 1 2)) a))) (error (list 'sig e))))"

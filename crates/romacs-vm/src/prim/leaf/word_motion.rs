@@ -182,7 +182,7 @@ impl Leaf<'_> {
             (moved, ByteOffset(at))
         };
         drop(syntax);
-        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(point);
+        self.vm.put_point(index, point)?;
         Value::integer(moved).map_err(Fault::Error)
     }
 }

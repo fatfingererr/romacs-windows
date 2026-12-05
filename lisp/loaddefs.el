@@ -7914,9 +7914,6 @@ text/enriched format.
 
 Turning the mode on or off runs `enriched-mode-hook'.
 
-More information about Enriched mode is available in the file
-\"enriched.txt\" in `data-directory'.
-
 Commands:
 
 \\{enriched-mode-map}
@@ -10119,7 +10116,7 @@ Otherwise, signal a `file-notify-error'.
 
 (fn OBJECT)" t)
 (function-put 'file-notify-handle-event 'completion-predicate #'ignore)
-(register-definition-prefixes "filenotify" '("file-notify-"))
+(register-definition-prefixes "filenotify" '("file-notify-" "romacs--file-watch-event"))
 
 
 ;;; Generated autoloads from files-x.el

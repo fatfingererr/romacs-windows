@@ -16,6 +16,7 @@ mod browser_link;
 mod browser_log;
 mod browser_mirror;
 mod browser_mouse;
+mod browser_prompts;
 pub mod browser_service;
 mod browser_start;
 pub mod presentation;
@@ -29,6 +30,7 @@ mod terminal_publication;
 mod terminal_rows;
 pub mod terminal_service;
 pub mod terminal_wait;
+pub mod turn_waits;
 pub mod live_image;
 pub mod watchdog;
 #[cfg(test)]

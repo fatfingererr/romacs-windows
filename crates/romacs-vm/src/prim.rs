@@ -80,6 +80,11 @@ pub(crate) enum Fault {
     /// `propagated_escape': the engine resumes it rather than signalling
     /// again, so handlers run once.
     Escape,
+    /// Another turn holds this buffer (`turn_claims.rs`): the running turn,
+    /// queued for it, parks at its primitive's entry and calls it again
+    /// once the claim is its own (`Vm::call_generated`): the claim, then
+    /// the id of the very buffer it writes, which may be an indirect one.
+    Claim(u64, u64),
 }
 pub(crate) type Out = std::result::Result<Value, Fault>;
 
@@ -144,6 +149,16 @@ pub(crate) enum Step {
     /// copied: a walk calling each member with the same arguments (a hook)
     /// changes one register a member.
     Again { f: Value, register: usize, value: Value },
+    /// Wait for WAIT, then run `then` with what it woke with (`park::woke`)
+    /// and `saved`. At an entry that may park (`Vm::may_park`), the engine
+    /// leaves without unwinding and its turn waits off the native stack
+    /// (`park.rs`); anywhere else it blocks in place.
+    Park {
+        /// Boxed: every step moves by value (`a_step_is_no_larger_than_a_call`).
+        wait: Box<crate::quit::WaitRecord>,
+        then: Then,
+        saved: Vec<Value>,
+    },
 }
 /// A protected call's continuations and its guard, a primitive's const
 /// (`&CONST` is `'static`): `Step::Protected` stays the size of `Call`,
@@ -153,6 +168,16 @@ pub(crate) struct Protect {
     pub(crate) then: Then,
     pub(crate) caught: Then,
     pub(crate) thrown: Then,
+    /// The call's `unwind-protect`, outside its guard: an escape the guard
+    /// leaves runs this cleanup on its outcome, `(throw TAG VALUE)`,
+    /// `(quit)` or `(error (CONDITION . DATA))` as `romacs-turn-end` takes
+    /// it, and the saved registers. Its steps run as any continuation's;
+    /// when the last is `Done` the escape goes on, unless one the cleanup
+    /// made replaced it.
+    pub(crate) unwound: Option<Then>,
+    /// Whether the call's activation is one GNU counts no eval level for:
+    /// Lisp's `eval''s request (`threaded::count_level`).
+    pub(crate) free_level: bool,
 }
 /// What a protected call establishes around its call, outermost first, as
 /// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
@@ -166,6 +191,11 @@ pub(crate) struct Guard {
     /// A `handler-bind` handler for every condition, innermost: called with
     /// the error object before anything unwinds.
     pub(crate) bind: Option<crate::known::Known>,
+}
+impl Guard {
+    /// Nothing caught, bound or handled: a protected call for its
+    /// `unwound` cleanup alone.
+    pub(crate) const NONE: Guard = Guard { catches: Catches::Nothing, tag: None, bind: None };
 }
 /// The conditions a guard's condition case catches.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,7 +319,6 @@ mod leaf {
         Sqlite,
         Process,
         Finalizer,
-        Thread,
         Backing,
         TreesitParser,
         TreesitNode,
@@ -323,7 +352,6 @@ mod leaf {
                 Kind::Sqlite => T::Sqlite,
                 Kind::Process => T::Process,
                 Kind::Finalizer => T::Finalizer,
-                Kind::Thread => T::Thread,
                 Kind::Backing => T::Backing,
                 Kind::TreesitParser => T::TreesitParser,
                 Kind::TreesitNode => T::TreesitNode,
@@ -469,7 +497,6 @@ mod leaf {
             self.vm.doc_file = Some((path.to_path_buf(), modified, file.clone()));
             Some(file)
         }
-        pub(crate) fn mktime_offset(&self) -> i64 { self.vm.mktime_offset }
         pub(crate) fn idle_since(&self) -> Option<std::time::Instant> { self.vm.idle_since }
         pub(crate) fn redisplay_since_mark(&self) -> Option<Option<u64>> { self.vm.redisplay_since_mark }
         pub(crate) fn set_redisplay_since_mark(&mut self, mark: Option<Option<u64>>) { self.vm.redisplay_since_mark = mark; }
@@ -477,16 +504,24 @@ mod leaf {
             self.vm.idle_since = since;
             crate::compiled_lisp::note_idle(since);
         }
-        pub(crate) fn set_mktime_offset(&mut self, offset: i64) { self.vm.mktime_offset = offset; }
-        pub(crate) fn tz_rule_dstoff(&self) -> i64 { self.vm.tz_rule_dstoff }
-        pub(crate) fn set_tz_rule_dstoff(&mut self, offset: i64) { self.vm.tz_rule_dstoff = offset; }
         pub(crate) fn local_zone(&self) -> crate::LocalZone { self.vm.local_zone.clone() }
         pub(crate) fn recent_keys(&mut self, include_commands: bool) -> Value { self.vm.recent_keys_value(include_commands) }
         pub(crate) fn record_recent_key(&mut self, value: Value, command: bool) { self.vm.record_recent_value(value, command) }
         pub(crate) fn clear_recent_keys(&mut self) { self.vm.recent_keys.clear() }
         pub(crate) fn lossage_limit(&self) -> usize { self.vm.lossage_limit() }
         pub(crate) fn set_lossage_limit(&mut self, limit: usize) { self.vm.set_lossage_limit(limit) }
-        pub(crate) fn set_local_zone(&mut self, zone: crate::LocalZone) { self.vm.local_zone = zone; }
+        pub(crate) fn set_local_zone(&mut self, zone: crate::LocalZone) {
+            self.vm.local_zone = zone;
+            self.vm.zone_cache = None;
+        }
+        /// The zone rule last read for RULE from a file of identity FILE
+        /// (`Vm::zone_cache`).
+        pub(crate) fn cached_zone(&self, rule: Option<&str>, file: Option<(i64, i64, u64)>) -> Option<std::sync::Arc<crate::prim::prims::time::ZoneRule>> {
+            self.vm.zone_cache.as_ref().filter(|(cached, at, _)| cached.as_deref() == rule && *at == file).map(|(_, _, zone)| zone.clone())
+        }
+        pub(crate) fn cache_zone(&mut self, rule: Option<String>, file: Option<(i64, i64, u64)>, zone: std::sync::Arc<crate::prim::prims::time::ZoneRule>) {
+            self.vm.zone_cache = Some((rule, file, zone));
+        }
         /// WRITE from this leaf (`Vm::write_from_native'). A failure comes back
         /// only from a write made at once: with no engine to complete the
         /// leaf, a watcher's signal stays pending as itself and a `throw',
@@ -842,11 +877,9 @@ mod leaf {
         /// syntax properties as GNU's string case conversion does.
         pub(crate) fn casing_word_flags(&mut self, codes: &[u32], defaults: &[u8]) -> std::result::Result<Vec<bool>, Fault> {
             use romacs_regex::SyntaxClass;
-            let slot = self.vm.case_symbols_slot;
-            let symbols = if slot != usize::MAX {
-                let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
-                value != Value::NIL && value != Value::UNBOUND
-            } else { false };
+            let slot = self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords);
+            let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
+            let symbols = value != Value::NIL && value != Value::UNBOUND;
             let i = self.vm.buffer_index().map_err(Fault::Error)?;
             let table = match &self.vm.objects[i] {
                 data::Object::Buffer(b) => b.syntax_table,
@@ -1586,34 +1619,20 @@ mod leaf {
         /// their value cells. Compiled lexical bindings, unlike interpreter
         /// environments, are not visible to GNU's lexbound_p.
         pub fn declare_variable_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
-            let name = self.symbol_name(symbol)?;
-            // `make-symbol` preserves its spelling, not obarray identity.
-            if symbol == Value::NIL || symbol == Value::TRUE {
-                self.vm.specials.insert(name);
-            } else {
-                let slot = self.symbol_slot(symbol)?;
-                if !self.vm.slots[slot].declared_special {
-                    self.vm.slots[slot].declared_special = true;
-                    self.vm.special_changes += 1;
-                }
-                if self.vm.names.get(&name) == Some(&slot) {
-                    self.vm.specials.insert(name);
-                }
-            }
-            Ok(())
+            self.set_declared_special(symbol, true)
         }
         /// Clear the symbol's declaration without following a variable alias.
         pub fn make_variable_non_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
-            let name = self.symbol_name(symbol)?;
-            self.vm.special_changes += 1;
-            if symbol == Value::NIL || symbol == Value::TRUE {
-                self.vm.specials.remove(&name);
-            } else {
-                let slot = self.symbol_slot(symbol)?;
-                self.vm.slots[slot].declared_special = false;
-                if self.vm.names.get(&name) == Some(&slot) {
-                    self.vm.specials.remove(&name);
-                }
+            self.set_declared_special(symbol, false)
+        }
+        /// SYMBOL's own declaration, a Lisp write of it: nil and t are
+        /// special whatever is declared (`special-variable-p`).
+        fn set_declared_special(&mut self, symbol: Value, special: bool) -> std::result::Result<(), Fault> {
+            if symbol == Value::NIL || symbol == Value::TRUE { return Ok(()); }
+            let slot = self.symbol_slot(symbol)?;
+            if self.vm.slots[slot].declared_special != special {
+                self.vm.slots[slot].declared_special = special;
+                self.vm.special_changes += 1;
             }
             Ok(())
         }
@@ -1704,7 +1723,7 @@ mod leaf {
         /// Leaf allocation cannot compact, so RAW stays valid until returned.
         pub fn symbol_definition(&mut self, v: Value) -> std::result::Result<Value, Fault> {
             let raw = self.symbol_function(v)?;
-            if self.cell_slot(v)?.is_some_and(|slot| self.vm.macros.contains(&slot)) {
+            if self.cell_slot(v)?.is_some_and(|slot| self.vm.is_macro(slot)) {
                 let tag = self.intern("macro");
                 Ok(self.cons(tag, raw))
             } else {
@@ -1841,6 +1860,9 @@ mod leaf {
         }
         /// The symbol K names, interned once per VM.
         pub(crate) fn known_symbol(&mut self, k: crate::known::Known) -> Value { self.vm.known_symbol(k) }
+        /// The VM, for a T2 chain outside `prim` whose steps work on it
+        /// directly (`command_loop`).
+        pub(crate) fn vm_mut(&mut self) -> &mut Vm { self.vm }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -1973,7 +1995,6 @@ mod leaf {
                 Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
                 Some(data::Object::CharTable(_)) => Kind::CharTable,
                 Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
-                Some(data::Object::MapKeymapCursor(_)) => Kind::Invalid,
                 Some(data::Object::Window(_)) => Kind::Window,
                 Some(data::Object::Frame(_)) => Kind::Frame,
                 Some(data::Object::Terminal(_)) => Kind::Terminal,
@@ -1981,7 +2002,6 @@ mod leaf {
                 Some(data::Object::Sqlite(_)) => Kind::Sqlite,
                 Some(data::Object::Process(_)) => Kind::Process,
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
-                Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
                 Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
@@ -2221,12 +2241,10 @@ mod leaf {
             let result = self.vm.copied(copied);
             Ok(self.vm.allocate_object(result))
         }
-        /// The current buffer's text from character position START to END as
-        /// one run of bytes in GNU's internal form, and whether the buffer is
-        /// multibyte, for a scan (prims/scanner.rs). None when the positions
-        /// are not in order within the accessible text.
-        pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&[u8], bool) -> R) -> std::result::Result<Option<R>, Fault> {
-            self.vm.with_region_bytes(start, end, scan).map_err(Fault::Error)
+        /// Stream the current buffer's text from character position START to
+        /// END as store chunks, without materializing a contiguous copy.
+        pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, std::ops::Range<usize>, bool) -> R) -> std::result::Result<Option<R>, Fault> {
+            self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
         }
     }
     // Buffer text for prims/fileio.rs (src/prim/leaf/fileio.rs). A child
@@ -2275,7 +2293,6 @@ mod leaf {
     mod isolate;
     mod owner_window;
     mod keeper;
-    mod flight;
     mod host_calls;
     mod display_stats;
     mod fontify_stops;
@@ -2326,7 +2343,7 @@ mod leaf {
     pub(crate) use process::{CallOutput, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
     #[cfg(test)]
-    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, call_process_wait};
+    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
     mod random;
     mod labeled_restrictions;
     mod hash_walk;
@@ -2815,6 +2832,7 @@ impl Vm {
             heap = self.mutator.stack[start..start + argc].to_vec();
             &heap
         };
+        self.turn_claims.enter();
         let step = crate::gap_probe::within(self, move || d.name, |vm| no_collection(vm, |vm| {
             let mut cx = Leaf::new(vm);
             match d.body {
@@ -2823,7 +2841,16 @@ impl Vm {
                 Body::Reader(_) => unreachable!("a reading primitive is lent from its engine (`read_body`)"),
             }
         }));
-        step.map_err(|fault| self.step_fault(fault))
+        self.turn_claims.parks = false;
+        self.entry_step(step, target, args)
+    }
+    /// A primitive TARGET's outcome at its entry with ARGS: a refused claim
+    /// parks to call it again (`turn_claims::park_for_claim`).
+    fn entry_step(&mut self, step: std::result::Result<Step, Fault>, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
+        match step {
+            Err(Fault::Claim(buffer, written)) => Ok(crate::turn_claims::park_for_claim(buffer, written, target, args)),
+            step => step.map_err(|fault| self.step_fault(fault)),
+        }
     }
     /// The arity error D, the generated primitive TARGET, raises for ARGC
     /// arguments, if it does.
@@ -2848,7 +2875,10 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn leaf_value(&mut self, f: LeafBody, args: &[Value], fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), args)) {
+        self.turn_claims.enter();
+        let value = no_collection(self, |vm| f(&mut Leaf::new(vm), args));
+        self.turn_claims.parks = false;
+        match value {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
@@ -2856,9 +2886,9 @@ impl Vm {
             }
         }
     }
-    /// A leaf's fault, as `call_generated' reports one.
-    pub(crate) fn leaf_step(&mut self, fault: Fault) -> std::result::Result<Step, Option<(Value, Value)>> {
-        Err(self.step_fault(fault))
+    /// A leaf TARGET's fault with ARGS, as `call_generated' reports one.
+    pub(crate) fn leaf_step(&mut self, fault: Fault, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
+        self.entry_step(Err(fault), target, args)
     }
     /// Run a T2 continuation with the callback's value and the saved registers.
     pub(crate) fn resume_generated(
@@ -2887,6 +2917,12 @@ impl Vm {
                     self.condition("error", &[text])
                 }
             },
+            // Raised only where it parks (`claim_write`'s `parks`).
+            Fault::Claim(..) => {
+                debug_assert!(false, "a refused claim reached no primitive's entry");
+                let text = self.make_lisp_string(b"Buffer is busy".to_vec(), false);
+                self.condition("error", &[text])
+            }
             Fault::Wrong(pred, v) => {
                 let p = self.intern(pred);
                 self.condition("wrong-type-argument", &[p, v])
@@ -3089,7 +3125,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }

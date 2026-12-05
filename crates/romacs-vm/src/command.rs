@@ -93,11 +93,14 @@ fn quote(f: Form) -> Form {
 }
 /// A signal as text: its condition and its data.
 type SignalText = (String, String);
+/// What `romacs--host-command` came to: the command it ran and the signal
+/// it ended in, or None for a park at a wait, its turn waiting (`park.rs`).
+pub(crate) type HostRan = Option<(Option<String>, Option<SignalText>)>;
 /// keyboard.c `command_loop_2` for one command through ENTRY,
 /// `romacs--run-host-command` or `romacs--run-transport-command`: the
 /// command it ran and the signal it ended in. It holds the permission and
 /// no Value (`crate::brand`): the value goes straight to a leaf.
-fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static str) -> Result<(Option<String>, Option<SignalText>)> {
+fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static str) -> Result<HostRan> {
     let frame = m.leaf(entry, |vm, entry| {
         let f = vm.intern(entry);
         vm.root_frame(&[f])
@@ -106,24 +109,20 @@ fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static s
     m.leaf(frame, Vm::drop_frame);
     ran
 }
-/// The keyboard boundary runs a normal host command, or resolves an
-/// already rooted lookahead without entering Lisp or taking input.
-fn keyboard_request<'b>(m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: Option<&'static str>)
-    -> Result<Option<(Option<String>, Option<SignalText>)>> {
-    if let Some(entry) = entry { return run_host_command(m, gc, entry).map(Some); }
-    crate::command_loop::keyseq::run_preview(m, gc).then_some(None).ok_or_else(|| "invalid keyboard lookahead".into())
-}
 
 /// `romacs--host-command`'s (COMMAND . ERROR) as text: COMMAND nil for a
-/// key that ran no command, ERROR nil or (CONDITION . DATA).
-fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<(Option<String>, Option<SignalText>)> {
-    let (command, error) = vm.cons_pair(ran?)?;
+/// key that ran no command, ERROR nil or (CONDITION . DATA). A run whose
+/// engine parked (`MutatorRest::parked_engine`) has no value yet.
+pub(crate) fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<HostRan> {
+    let ran = ran?;
+    if vm.mutator_rest.parked_engine.is_some() { return Ok(None); }
+    let (command, error) = vm.cons_pair(ran)?;
     let command = if command == Value::NIL { None } else { Some(vm.display(command)?) };
     let signal = if error == Value::NIL { None } else {
         let (condition, data) = vm.cons_pair(error)?;
         Some((vm.display(condition)?, vm.display(data)?))
     };
-    Ok((command, signal))
+    Ok(Some((command, signal)))
 }
 impl Vm {
     pub(super) fn form_is_string(&self, form: &Form) -> bool {
@@ -353,17 +352,15 @@ impl Vm {
         // REENTRY(run_command_step, boundary): the host request holds no Lisp value
         self.run_command_step("romacs--run-host-command")
     }
-    fn keyboard_request(&mut self, entry: Option<&'static str>) -> Result<Option<(Option<String>, Option<SignalText>)>> {
-        threaded::toplevel(self, entry, keyboard_request)
-    }
-
-    pub(crate) fn resolve_keyboard_preview(&mut self) -> bool {
-        self.keyboard_request(None).is_ok()
-    }
-
     pub(super) fn run_command_step(&mut self, entry: &'static str) -> Result<CommandOutcome> {
         let owns_owner = self.owner_turns.owner.is_none();
-        let ran = self.keyboard_request(Some(entry)).and_then(|command| command.ok_or_else(|| "host command did not run".into()));
+        let ran = threaded::toplevel(self, entry, run_host_command);
+        self.end_command(ran, owns_owner)
+    }
+    /// A host command's end, RAN what it came to: the owner it set cleared
+    /// when OWNS_OWNER, and its outcome. Only a parkable run parks.
+    pub(super) fn end_command(&mut self, ran: Result<HostRan>, owns_owner: bool) -> Result<CommandOutcome> {
+        let ran = ran.map(|ran| ran.expect("only a parkable host command parks"));
         // An embedder's request ends as `eval_source`'s does: a pending escape
         // retired, a collection due served, then what collections left.
         // REENTRY(finish_request, collector): the outcome is owned text, no Value is held

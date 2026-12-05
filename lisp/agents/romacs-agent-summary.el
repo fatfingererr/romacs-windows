@@ -367,5 +367,20 @@ was made from holds."
         (and entries (romacs-agent-summary--kept source (car entries)))
       (mapcar (lambda (entry) (romacs-agent-summary--kept source entry)) entries))))
 
+(defun romacs-agent-summaries-under (parent)
+  "This editor's summaries of session PARENT's direct children, in the
+order `romacs-agent-summary' lists them: the loaded ones, then those
+known by their rows, newest first.  The rows of other sessions' children
+are passed over on disk (`romacs-agent-index-unloaded'), never read."
+  (romacs-agent-summary--still)
+  (let ((known (romacs-agent-summary--parent-known parent)))
+    (mapcar (lambda (entry) (romacs-agent-summary--kept nil entry))
+            ;; The loaded in the order `romacs-agent-summary--own' takes them.
+            (nconc (cl-loop for session in (hash-table-values romacs-agent--sessions)
+                            when (equal (plist-get (romacs-agent-options session) :parent) parent)
+                            collect (romacs-agent-summary--loaded-entry session known))
+                   (mapcar (lambda (row) (romacs-agent-summary--row-entry row known))
+                           (romacs-agent-index-unloaded parent))))))
+
 (provide 'romacs-agent-summary)
 ;;; romacs-agent-summary.el ends here

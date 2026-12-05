@@ -195,7 +195,7 @@ impl Vm {
                     && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
                     && self.symbol_names[slot] == "quote"
                     && !self.generated_slots.contains_key(&slot)
-                    && !self.own_symbol_names.contains_key(&slot)
+                    && !self.reclaimable(slot)
                     && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
                     && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new())
                 {
@@ -328,14 +328,10 @@ impl Vm {
         // REENTRY(read_source_raw, rooted): the last value is a frame; the source is plain text
         while let Some((value, used)) = self.read_source_raw(source)? {
             let form = self.source_form(value, 0)?;
-            let result = if let Some(result) = self.direct_form(&form) {
-                result?
-            } else {
-                // REENTRY(cached_source_form, held): an open compiler builder holds collection
-                let function = self.cached_source_form(&source[..used], &form)?;
-                // REENTRY(execute_raw, rooted): the last value is a frame; the form's objects are rooted
-                self.execute_raw(function)?
-            };
+            // REENTRY(cached_source_form, held): an open compiler builder holds collection
+            let function = self.cached_source_form(&source[..used], &form)?;
+            // REENTRY(execute_raw, rooted): the last value is a frame; the form's objects are rooted
+            let result = self.execute_raw(function)?;
             self.set_rooted(last, 0, result);
             source = &source[used..];
         }

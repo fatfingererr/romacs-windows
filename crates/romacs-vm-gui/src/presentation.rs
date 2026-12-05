@@ -91,6 +91,38 @@ impl Presentation {
         self.around(vm, false, first, |_| Ok(()), |vm| vm.host_command().map(Some))
     }
 
+    /// `host_command` as a turn that may park at its wait (`Vm::run_command_turn`):
+    /// None then, the turn in WAITS until the host resumes it.
+    pub fn host_command_turn(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>,
+                             waits: &mut crate::turn_waits::TurnWaits) -> Result<Option<romacs_vm::CommandOutcome>, String> {
+        self.around(vm, false, first, |_| Ok(()), |vm| {
+            let id = waits.next_id();
+            Ok(match vm.run_command_turn(id)? {
+                romacs_vm::CommandStep::Ended(outcome) => Some(outcome),
+                romacs_vm::CommandStep::Waiting(wait) => { waits.park(id, wait); None }
+            })
+        })
+    }
+
+    /// Command turn ID, parked at its wait, resumed with WOKE: its outcome
+    /// once it ends, None when it parks again. No key starts it, so the
+    /// echo area and a pending confirmation stay as they are.
+    pub fn resume_command_turn(&mut self, vm: &mut romacs_vm::Vm, id: romacs_core::TurnId, woke: romacs_core::Woke,
+                               waits: &mut crate::turn_waits::TurnWaits) -> Result<Option<romacs_vm::CommandOutcome>, String> {
+        self.changed();
+        if waits.take_lisp(id) {
+            if let romacs_core::Step::Waiting(wait) = vm.resume_turn(id, woke)? { waits.park_lisp(id, wait); }
+            crate::echo::show_current_message(vm)?;
+            return Ok(None);
+        }
+        let outcome = match vm.resume_command_turn(id, woke)? {
+            romacs_vm::CommandStep::Ended(outcome) => Some(outcome),
+            romacs_vm::CommandStep::Waiting(wait) => { waits.park(id, wait); None }
+        };
+        crate::echo::show_current_message(vm)?;
+        Ok(outcome)
+    }
+
     fn around(
         &mut self,
         vm: &mut romacs_vm::Vm,

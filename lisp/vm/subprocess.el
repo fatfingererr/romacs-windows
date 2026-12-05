@@ -901,9 +901,6 @@ Finternal_default_process_sentinel."
 (defun romacs--process-error (err context)
   "read_process_output_error_handler: cmd_error_internal on ERR with
 CONTEXT through `command-error-function', then the pause."
-  (when (and (eq (car-safe err) 'no-catch)
-             (fboundp 'romacs--note-owner-callback-no-catch))
-    (romacs--note-owner-callback-no-catch))
   (let ((inhibit-quit t))
     (if command-error-function
         (funcall command-error-function err context nil)))
@@ -934,6 +931,11 @@ error handling."
   (if from-wait
       (romacs--proc-read-done proc nread (if (< nread 0) text 0)))
   nread)
+
+(defvar romacs--filtering nil
+  "Non-nil while a process filter or sentinel runs: its writes claim no
+buffer for the turn it runs in, and go through (`romacs--read-process-output',
+`romacs--exec-sentinel').  Not in GNU.")
 
 (defvar romacs--process-dispatches nil
   "How many filter and sentinel calls the waits may still make, or nil
@@ -969,7 +971,8 @@ reports it."
           (unwind-protect
               (let ((inhibit-quit t)
                     (last-nonmenu-event t)
-                    (romacs--process-dispatches nil))
+                    (romacs--process-dispatches nil)
+                    (romacs--filtering t))
                 (if debug-on-error
                     (funcall (process-filter proc) proc text)
                   (condition-case err
@@ -984,7 +987,8 @@ reports it."
         (match-data (match-data)))
     (save-current-buffer
       (let ((inhibit-quit t)
-            (last-nonmenu-event t))
+            (last-nonmenu-event t)
+            (romacs--filtering t))
         (unwind-protect
             (romacs--process-dispatch (process-sentinel proc) (list proc reason)
                                       "error in process sentinel: ")

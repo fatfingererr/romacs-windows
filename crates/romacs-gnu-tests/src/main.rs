@@ -276,6 +276,8 @@ fn native_output_to_stdout() -> std::io::Result<()> {
 /// accessors. A reporter observes GNU's runner and returns its 0/1 exit status;
 /// it must not call kill-emacs, which is not an embedder process-exit API.
 fn run_real(vm: &mut Vm, args: &Args, file: &str) -> ! {
+    // A failed load reports its failed forms.
+    vm.record_load_steps(true);
     match catch_unwind(AssertUnwindSafe(|| {
         vm.load_file(std::path::Path::new(file)).map(|_| ())
     })) {

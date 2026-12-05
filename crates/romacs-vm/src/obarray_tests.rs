@@ -11,18 +11,16 @@ fn obarray_compiled_call_retains_symbol_slot() {
         vm.set_var(slot, Value::integer(42).unwrap());
         let op = match kind {
             0 => Op::Define(slot, 0), 1 => Op::DefineMacro(slot, 0),
-            2 => Op::Direct(0, slot, 0, 0, 0), _ => Op::Sealed(0, slot, 0, 0),
+            2 => Op::Direct(0, slot, 0, 0), _ => Op::Sealed(0, slot, 0, 0),
         };
-        // Direct also carries a cache index, independently traced.
         let id = vm.compile(&Form::Int(0)).unwrap();
         let function = Arc::get_mut(vm.functions.change(id)).unwrap();
         function.code = vec![op];
-        if kind == 2 { vm.caches.push(Cache { version: 0, target: Value::NIL }); }
         let index = vm.closures.len();
         vm.closures.push(Closure { function: id, captures: vec![], metadata: vec![], document: Value::NIL });
         let mut roots = [Value::reference(index, 4)];
         vm.collect(&mut roots);
-        assert!(vm.own_symbol_names.contains_key(&slot), "compiled custom-symbol operand retains its original slot: {kind}");
+        assert!(vm.reclaimable(slot), "compiled custom-symbol operand retains its original slot: {kind}");
         assert_eq!(vm.var(slot), Value::integer(42).unwrap());
     }
 }
@@ -33,7 +31,7 @@ fn obarray_condition_properties_do_not_root_dead_symbols() {
     run(&mut vm, source); vm.collect(&mut []);
     let slots = vm.slots.len();
     for _ in 0..32 { run(&mut vm, source); vm.collect(&mut []); }
-    assert!(vm.own_symbol_names.is_empty(), "a custom condition property cannot keep its dead owner alive");
+    assert!(vm.own_symbols().is_empty(), "a custom condition property cannot keep its dead owner alive");
     assert_eq!(vm.slots.len(), slots, "condition slots must be reused");
 }
 #[test]
@@ -45,7 +43,7 @@ fn obarray_dead_symbol_reclaimed_with_fully_live_heap() {
     assert!(vm.obarray_unintern(table, symbol));
     let mut roots = [table, name];
     vm.collect(&mut roots);
-    assert!(vm.own_symbol_names.is_empty(), "fully live object arena still sweeps dead symbols");
+    assert!(vm.own_symbols().is_empty(), "fully live object arena still sweeps dead symbols");
 }
 
 #[test]
@@ -117,7 +115,7 @@ fn a_text_property_key_keeps_its_obarray_symbol() {
                   nil");
     vm.collect(&mut []);
     vm.collect(&mut []);
-    let names: std::collections::BTreeSet<&str> = vm.own_symbol_names.keys().map(|&slot| vm.symbol_names[slot].as_str()).collect();
+    let names: std::collections::BTreeSet<&str> = vm.own_symbols().into_iter().map(|slot| vm.symbol_names[slot].as_str()).collect();
     assert!(!names.contains("dropped"), "the dead obarray's unnamed symbol is reclaimed: {names:?}");
     run(&mut vm, "(let ((reuse (obarray-make))) (dotimes (i 100) (intern (format \"reused-%d\" i) reuse)))");
     let keys = run(&mut vm, "(list (symbol-name (car (with-current-buffer tpk-unibyte (text-properties-at 1)))) \

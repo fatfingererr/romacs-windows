@@ -15,5 +15,5 @@ The editor core: the `Lisp` and `Core` seam a swappable Lisp client runs behind,
 
 ## Tests
 
-- `cargo test --offline -p romacs-core` runs `claims` and `tests/stub_client.rs`: typing, a waiting command, a queued second writer and the commit, through the seam with a stub client.
+- `cargo test --offline -p romacs-core` runs `claims` and `crates/romacs-core/tests/stub_client.rs`: typing, a waiting command, a queued second writer and the commit, through the seam with a stub client.
 - `cargo test --offline -p romacs-vm --test bidi_paragraph` checks `current-bidi-paragraph-direction` against pinned GNU.

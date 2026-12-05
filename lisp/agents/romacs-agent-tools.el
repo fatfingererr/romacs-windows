@@ -768,6 +768,12 @@ one; once every task of the parent's delegated with \"all\" has ended; never
 (defun romacs-agent-tools--wake-rule (child)
   (or (plist-get (romacs-agent-options child) :wake) "end"))
 
+(defun romacs-agent-tools--wake-arg (wake)
+  "WAKE, a wake rule asked for (`romacs-agent-tools--wake-rules') or nil;
+else a `user-error'."
+  (if (or (null wake) (member wake romacs-agent-tools--wake-rules)) wake
+    (user-error "wake must be one of %s" (string-join romacs-agent-tools--wake-rules ", "))))
+
 (defvar romacs-agent-tools--pending (make-hash-table :test #'equal)
   "A parent's id to the ends of its children waiting to wake it, oldest
 first, each (CHILD . END): the ends that come while it works, or close
@@ -1007,7 +1013,12 @@ its parent again."
   (remhash (romacs-agent-id child) romacs-agent-tools--answered)
   (remhash child romacs-agent-tools--handed)
   (remhash child romacs-agent-tools--pruned)
-  (when-let* ((parent (plist-get (romacs-agent-options child) :parent)))
+  (romacs-agent-tools--drop-pending child (plist-get (romacs-agent-options child) :parent)))
+
+(defun romacs-agent-tools--drop-pending (child parent)
+  "Take CHILD's ends waiting to wake PARENT, a session id (nil: none), off
+its queue (`romacs-agent-tools--pending')."
+  (when parent
     (puthash parent (cl-remove child (gethash parent romacs-agent-tools--pending) :key #'car)
              romacs-agent-tools--pending)))
 
@@ -1401,10 +1412,7 @@ with resume it goes on with that conversation of the instance's
                      (and delegating (romacs-agent-summary-harness delegating))))
          (pinned (or (gethash "provider" target) (and delegating (romacs-agent-summary-provider delegating))))
          ;; Refused before anything starts, or any worktree is made.
-         (wake (let ((wake (gethash "wake" arguments)))
-                 (if (member wake romacs-agent-tools--wake-rules) wake
-                   (and wake (user-error "wake must be one of %s"
-                                         (string-join romacs-agent-tools--wake-rules ", "))))))
+         (wake (romacs-agent-tools--wake-arg (gethash "wake" arguments)))
          (cwd (or (gethash "cwd" arguments)
                   (and delegating (romacs-agent-summary-cwd delegating))
                   default-directory))
@@ -1808,8 +1816,9 @@ unloaded as their rows have them."
          (all (eq (gethash "all" arguments) t))
          (limit (max 1 (min 200 (or (gethash "limit" arguments) romacs-agent-tools--list-page))))
          (offset (max 0 (or (gethash "offset" arguments) 0)))
+         ;; An agent's own tasks alone: others' rows are passed over on disk.
          (tasks (cl-remove-if-not (lambda (summary) (romacs-agent-tools--listed-p summary caller all))
-                                  (romacs-agent-tools--listing)))
+                                  (romacs-agent-tools--listing (and (not all) caller))))
          ;; Stable: those as recent stay in the listing's order.
          (sorted (sort tasks (lambda (a b) (> (or (romacs-agent-summary-last-time a) 0)
                                               (or (romacs-agent-summary-last-time b) 0)))))
@@ -1824,13 +1833,14 @@ unloaded as their rows have them."
 (defconst romacs-agent-tools--list-page 50
   "The rows romacs_task_list answers by default: a page, not every task.")
 
-(defun romacs-agent-tools--listing ()
-  "Every session's summary in the order the task list takes them before
-it sorts by recency: the loaded ones by their directories, newest first,
-as `romacs-agent-sessions' orders them, then those known by their rows,
-as the store lists them."
+(defun romacs-agent-tools--listing (&optional parent)
+  "Every session's summary, or with PARENT its direct children's
+\(`romacs-agent-summaries-under'), in the order the task list takes them
+before it sorts by recency: the loaded ones by their directories, newest
+first, as `romacs-agent-sessions' orders them, then those known by their
+rows, as the store lists them."
   (let ((loaded nil) (rows nil))
-    (dolist (summary (romacs-agent-summary nil))
+    (dolist (summary (if parent (romacs-agent-summaries-under parent) (romacs-agent-summary nil)))
       (if (gethash (romacs-agent-summary-id summary) romacs-agent--sessions) (push summary loaded) (push summary rows)))
     (nconc (sort (nreverse loaded) (lambda (a b) (string> (or (romacs-agent-summary-dir a) "")
                                                           (or (romacs-agent-summary-dir b) ""))))
@@ -2351,6 +2361,140 @@ first, so none's end wakes a parent being cancelled, then each stopped."
       (romacs-agent-stop task))
     (romacs-agent-tools--ack child)))
 
+;;; Adopting a session
+;;
+;; A session goes under another, its parent from then on as if it had
+;; delegated it: the one parent its ends wake, the one that may message,
+;; answer or cancel it.  Its own tasks stay under it.  Its ends so far
+;; are no news to its new parent.
+
+(defun romacs-agent-tools--parent-id (id)
+  "The id of session ID's parent, read without loading it, or nil."
+  (when-let* ((session (romacs-agent-get id t)))
+    (plist-get (romacs-agent-options session) :parent)))
+
+(defun romacs-agent-tools--under-p (id ancestor)
+  "Whether session ID is ANCESTOR or runs under it, by the parents above
+ID (a loop among them ends the walk)."
+  (let ((seen nil))
+    (while (and id (not (equal id ancestor)) (not (member id seen)))
+      (push id seen)
+      (setq id (romacs-agent-tools--parent-id id)))
+    (equal id ancestor)))
+
+(defun romacs-agent-tools--check-adoption (child parent steal)
+  "Refuse CHILD going under PARENT, a session id: none is PARENT's, PARENT
+is CHILD or runs under it, or CHILD is another session's and not STEAL."
+  (let ((id (romacs-agent-id child)) (old (plist-get (romacs-agent-options child) :parent)))
+    (unless (romacs-agent-get parent t) (user-error "No session %s" parent))
+    (when (romacs-agent-tools--under-p parent id)
+      (user-error "Cannot adopt self or ancestor: %s is %s or runs under it" parent id))
+    (when (and old (not (equal old parent)) (not steal))
+      (user-error "Session %s belongs to session %s: pass steal true to take it over" id old))))
+
+(defun romacs-agent-tools--quiet-ends (child old)
+  "Let CHILD's ends so far wake no one: those waiting for OLD, the id of
+its parent till now (nil: none), go, and its last turn's end counts as
+delivered, kept so across a restart (`romacs-agent-tools--mark-woken')."
+  (romacs-agent-tools--drop-pending child old)
+  (remhash child romacs-agent-tools--held)
+  (romacs-agent-tools--mark-woken child (romacs-agent-done-seq child)))
+
+(defun romacs-agent-tools--free-parent (old)
+  "OLD, a parent's id, lost a task: its own end held while that task
+worked may go, and ends of its other tasks held for it with it."
+  (when-let* ((parent (romacs-agent-get old t)))
+    (romacs-agent-tools--release-held parent)
+    (when (gethash old romacs-agent-tools--pending) (romacs-agent-tools--wake-soon parent))))
+
+(defun romacs-agent-adopt-session (child-id new-parent-id &optional wake steal)
+  "Make session NEW-PARENT-ID the parent of session CHILD-ID, as if it had
+delegated it: CHILD-ID's turn ends wake it by WAKE, a rule of
+`romacs-agent-tools--wake-rules' (by default its rule so far, else
+\"end\"), and it may message, answer or cancel CHILD-ID.  CHILD-ID's own
+tasks stay under it.  Its ends so far wake no one.  Refused when
+NEW-PARENT-ID is CHILD-ID or runs under it, and when another session owns
+CHILD-ID, unless STEAL: then that one's ends of it waiting go, and its
+own end held while CHILD-ID worked may go.  Adopting it again only sets
+WAKE, when given.  Refused while a worker still folds CHILD-ID's records
+\(`romacs-agent--when-folded' waits for that): its last end is not known
+yet.  Kept in its manifest: a restart keeps it.  The `reparented' event
+says it to the views.  Return CHILD-ID's session."
+  (let* ((child (or (romacs-agent-get child-id) (user-error "No session %s" child-id)))
+         (old (plist-get (romacs-agent-options child) :parent)))
+    (when (romacs-agent--folding-p child) (user-error "Session %s is still loading: adopt it once it is" child-id))
+    (romacs-agent-tools--wake-arg wake)
+    (romacs-agent-tools--check-adoption child new-parent-id steal)
+    (if (equal old new-parent-id)
+        (when wake
+          (romacs-agent--set-options child (plist-put (copy-sequence (romacs-agent-options child)) :wake wake)))
+      (romacs-agent-tools--quiet-ends child old)
+      (romacs-agent--reparent child new-parent-id (or wake (romacs-agent-tools--wake-rule child)))
+      ;; Its parents' rows are made again by it: what frees OLD reads them.
+      (romacs-agent--raise child (list :type 'reparented :from old))
+      (when old (romacs-agent-tools--free-parent old)))
+    child))
+
+(defun romacs-agent-tools--adopt-task (arguments)
+  "Make the caller task taskId's parent (`romacs-agent-adopt-session') by
+ARGUMENTS' wake and steal, once its records are folded
+\(`romacs-agent-tools--told'): answer its short record, its parent before
+too."
+  (romacs-mcp--instance arguments)
+  (let ((caller (or (romacs-agent-tools--caller)
+                    (user-error "romacs_task_adopt makes the calling agent session a parent: you are none"))))
+    (romacs-agent-tools--told
+     (romacs-agent-tools--resolve (gethash "taskId" arguments))
+     (lambda (id)
+       (let* ((before (romacs-agent-tools--parent-id id))
+              (child (romacs-agent-adopt-session id caller (gethash "wake" arguments)
+                                                 (eq (gethash "steal" arguments) t)))
+              (record (romacs-agent-tools--ack child)))
+         (puthash "parent" caller record)
+         (puthash "previousParent" (or before :null) record)
+         (puthash "wake" (romacs-agent-tools--wake-rule child) record)
+         record)))))
+
+(defun romacs-agent-tools--name (id)
+  "Session ID's title, or ID."
+  (or (when-let* ((session (romacs-agent-get id t))) (romacs-agent-title session)) id))
+
+(defun romacs-agent-read-session (prompt &optional exclude)
+  "Read a session's id with PROMPT, by title and id, among every session
+the task list has (`romacs-agent-tools--listing') but EXCLUDE, an id."
+  (let* ((ids (make-hash-table :test #'equal))
+         (names (cl-loop for summary in (romacs-agent-tools--listing)
+                         for id = (romacs-agent-summary-id summary)
+                         unless (equal id exclude)
+                         collect (let ((name (format "%s  %s" (or (romacs-agent-summary-title summary) "") id)))
+                                   (puthash name id ids)
+                                   name))))
+    (gethash (romacs-agent--read-ordered prompt names nil nil t) ids)))
+
+(defun romacs-agent-read-adoption (&optional child)
+  "Read the arguments of `romacs-agent-adopt': CHILD, a session's id (read
+when nil), its new parent's, and, when another session owns CHILD,
+whether to take it over."
+  (let* ((child (or child (romacs-agent-read-session "Adopt session: ")))
+         (parent (romacs-agent-read-session (format "Parent of %s: " (romacs-agent-tools--name child)) child))
+         (old (romacs-agent-tools--parent-id child)))
+    (list child parent
+          (and old (not (equal old parent))
+               (y-or-n-p (format "%s belongs to %s.  Take it over? "
+                                 (romacs-agent-tools--name child) (romacs-agent-tools--name old)))))))
+
+(defun romacs-agent-adopt (child parent &optional steal)
+  "Make session PARENT the parent of session CHILD, both ids
+\(`romacs-agent-adopt-session'), taking CHILD from the session that owns
+it with STEAL, once its records are folded (`romacs-agent--when-folded').
+Interactively, read both, asked before taking it over."
+  (interactive (romacs-agent-read-adoption))
+  (romacs-agent--when-folded
+   (romacs-agent-get child)
+   (lambda ()
+     (romacs-agent-adopt-session child parent nil steal)
+     (message "%s now runs under %s" (romacs-agent-tools--name child) (romacs-agent-tools--name parent)))))
+
 (defun romacs-agent-tools--effort-option (instance)
   "The name INSTANCE's harness's effort goes by in a target's options."
   (or (plist-get (romacs-agent--driver-of (plist-get instance :harness)) :effort-option) "effort"))
@@ -2800,6 +2944,22 @@ far (its first request, the latest turns, its tool calls). Now when it is idle, 
  "Cancel a delegated task: its session stops, with everything its harness started."
  (romacs-mcp--schema '(("instance" . "string") ("taskId" . "string")) '("taskId"))
  #'romacs-agent-tools--cancel)
+
+(romacs-mcp-register-tool
+ "romacs_task_adopt"
+ "Become a session's parent, as if you had delegated it: its turn ends wake you by wake (default its rule so far, \
+else end), and you may send it messages, answer or cancel it; its own tasks stay under it. Ends it had before wake no \
+one. A session another session owns is refused unless steal is true, which takes it over. Answers the task's short \
+record (taskId, status, title, provider, model, next, resultChars) with parent, previousParent and wake."
+ (romacs-mcp--object
+  "type" "object"
+  "properties" (romacs-mcp--object
+                "instance" (romacs-mcp--object "type" "string") "taskId" (romacs-mcp--object "type" "string")
+                "wake" (romacs-mcp--object "type" "string" "enum" (vconcat romacs-agent-tools--wake-rules))
+                "steal" (romacs-mcp--object "type" "boolean"
+                                            "description" "Take it from the session that owns it (default false)."))
+  "required" ["taskId"] "additionalProperties" :false)
+ #'romacs-agent-tools--adopt-task)
 
 (romacs-mcp-register-tool
  "romacs_task_answer"

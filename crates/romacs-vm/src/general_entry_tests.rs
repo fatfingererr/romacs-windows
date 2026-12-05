@@ -19,7 +19,7 @@ fn a_general_closure_at_a_direct_site_skips_the_generic_path() {
          (let ((i 0) (v nil)) (while (< i 1000) (setq v (general-run i)) (setq i (1+ i))) v)",
     );
     assert_eq!(result, "(40 999 1 (2 3))");
-    assert!(vm.general_hits >= 999, "only {} calls skipped the generic path", vm.general_hits);
+    assert!(vm.test_stats.general_hits >= 999, "only {} calls skipped the generic path", vm.test_stats.general_hits);
 }
 
 #[test]
@@ -36,11 +36,11 @@ fn a_general_entry_sees_each_writer_on_the_next_call() {
             "(let ((n 1)) (defalias 'general-g (lambda (&rest xs) (cons n xs))))
              (defun general-run () (general-g 2)) (general-run) (general-run)",
         );
-        assert!(vm.general_hits > 0, "fixture never entered a general entry");
+        assert!(vm.test_stats.general_hits > 0, "fixture never entered a general entry");
         vm.eval_source_raw(writer).unwrap();
         let result = vm.eval_source_raw("(general-run)").and_then(|v| vm.display(v));
         if writer.contains("defmacro") {
-            assert!(result.as_ref().is_err_and(|e| e.contains("invalid function")), "{writer}: {result:?}");
+            assert_eq!(result, Err("(invalid-function general-g)".into()), "{writer}: {result:?}");
         } else {
             assert_eq!(result, Ok(expected.into()), "stale body after {writer}");
         }
@@ -88,5 +88,5 @@ fn a_general_entry_survives_moving_collections() {
     );
     assert_eq!(result, "(kept (20049) 20049)");
     assert!(vm.heap_stats().collections > before, "moving collector was not exercised");
-    assert!(vm.general_hits > 20000);
+    assert!(vm.test_stats.general_hits > 20000);
 }

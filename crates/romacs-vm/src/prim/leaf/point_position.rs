@@ -53,10 +53,13 @@ impl Leaf<'_> {
     pub fn goto_position(&mut self, position: Value) -> Out {
         let c = self.integer_or_marker(position)?.saturating_sub(1).max(0);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-        let c = (c as usize).min(text.read().len_chars());
-        let at = text.read().byte_of_char(CharOffset(c)).map_err(Fault::Error)?;
-        text.set_point_clipped(at);
+        let at = {
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            let c = (c as usize).min(text.len_chars());
+            let r = text.accessible();
+            text.byte_of_char(CharOffset(c)).map_err(Fault::Error)?.clamp(r.start, r.end)
+        };
+        self.vm.put_point(index, at)?;
         Ok(position)
     }
 

@@ -220,6 +220,21 @@ fn timer_check(cx) -> Step {
     pass(cx, false)
 }}
 
+defsubr! { name = "romacs--timer-run-ripe", gnu = "keyboard.c:4851", effect = Global,
+fn timer_run_ripe(cx) -> Step {
+    // One ripe timer of the live lists, run as a host turn of its own
+    // (`Vm::run_timer_turn`): t once it has run, nil when none is ripe.
+    let (timers, idle_timers) = live_lists(cx)?;
+    let Due::Ripe(timer) = choose_live(cx, timers, idle_timers) else { return Ok(Step::Done(Value::NIL)) };
+    let f = cx.known_symbol(Known::RomacsTimerRun);
+    let args = cx.step_vec(&[timer]);
+    Ok(Step::Call { f, args, then: ran_ripe, saved: Vec::new() })
+}}
+
+fn ran_ripe(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(Value::TRUE))
+}
+
 defsubr! { name = "romacs--timer-check-idle", gnu = "keyboard.c:2830", effect = Global,
 fn timer_check_idle(cx) -> Step {
     // What keyboard.c read_char does before it blocks for a command key

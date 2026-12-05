@@ -72,7 +72,7 @@ impl Vm {
         if set.is_empty() {
             return Arc::from([]);
         }
-        let key = self.special_key();
+        let key = self.special_changes;
         if let Some((held, at, kept)) = &self.kept_memo.0
             && held.same(set)
             && *at == key
@@ -90,7 +90,7 @@ impl Vm {
         let kept: Arc<[usize]> = kept.into();
         // Interning above may move no specials state, but read it again so
         // the memo holds the key its answer is valid under.
-        let key = self.special_key();
+        let key = self.special_changes;
         self.kept_memo.0 = Some((set.clone(), key, kept.clone()));
         kept
     }

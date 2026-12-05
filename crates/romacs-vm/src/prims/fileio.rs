@@ -618,13 +618,25 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     // fileio.c:5583 save_restriction_save holds from here through the coding
     // choice and the write, across its Lisp calls and non-local exits. The
     // arguments reach the body live, not quoted: `eval' copies constants.
-    let source = format!("(lambda (romacs--s romacs--e romacs--n romacs--a romacs--v romacs--l romacs--m romacs--f)
-                            (save-restriction {}
-                              (romacs--write-region-body romacs--s romacs--e romacs--n romacs--a
-                                                         romacs--v romacs--l romacs--m romacs--f)))",
-                         if widen { "(widen)" } else { "" });
+    let (wrap_name, source) = if widen {
+        (
+            "romacs--write-region-wrap-widen",
+            "(lambda (romacs--s romacs--e romacs--n romacs--a romacs--v romacs--l romacs--m romacs--f)
+               (save-restriction (widen)
+                 (romacs--write-region-body romacs--s romacs--e romacs--n romacs--a
+                                            romacs--v romacs--l romacs--m romacs--f)))",
+        )
+    } else {
+        (
+            "romacs--write-region-wrap",
+            "(lambda (romacs--s romacs--e romacs--n romacs--a romacs--v romacs--l romacs--m romacs--f)
+               (save-restriction
+                 (romacs--write-region-body romacs--s romacs--e romacs--n romacs--a
+                                            romacs--v romacs--l romacs--m romacs--f)))",
+        )
+    };
     let args = vec![start, end, name, append, visit, lock, mustbenew, visit_file];
-    insert_coding::closure_then(cx, &source, write_closure, args)
+    insert_coding::cached_closure_then(cx, wrap_name, source, write_closure, args)
 }
 
 /// fileio.c:5567-5574: a handler wrote; a visit (SAVED: VISIT VISIT-FILE)

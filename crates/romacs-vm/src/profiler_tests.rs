@@ -258,11 +258,13 @@ fn romacs_instructions_counts_the_threads_work() {
 }
 
 /// `romacs-native-stack-room' is the evaluating thread's remaining native
-/// stack: less inside a nested Lisp recursion than at its top.
+/// stack: less inside a nested Lisp recursion (macro expansions, each a
+/// nested engine; `eval' runs in its caller's) than at its top.
 #[test]
 fn romacs_native_stack_room_shrinks_inside_recursion() {
     let mut vm = Vm::new();
-    let source = "(progn (defun room-at (n) (if (= n 0) (romacs-native-stack-room) (eval (list 'room-at (1- n)))))
+    let source = "(progn (defmacro room-at-m (n) (if (= n 0) (romacs-native-stack-room) (macroexpand (list 'room-at-m (1- n)))))
+                    (defun room-at (n) (macroexpand (list 'room-at-m n)))
                     (let ((top (romacs-native-stack-room)) (deep (room-at 40))) (list (integerp top) (< deep top))))";
     assert_eq!(eval(&mut vm, source), "(t t)");
 }

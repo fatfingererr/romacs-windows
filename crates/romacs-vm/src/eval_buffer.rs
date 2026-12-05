@@ -12,7 +12,6 @@ impl Vm {
         let current = self.buffer_cell();
         if all || self.displayed_windows().into_iter().any(|w| self.window(w).is_ok_and(|w| w.buffer == current)) {
             self.display_state.mode_line_epoch = self.display_state.mode_line_epoch.wrapping_add(1);
-            self.mode_line_forms.clear();
         }
     }
     pub(super) fn eval_buffer_primitive(

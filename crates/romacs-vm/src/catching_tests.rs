@@ -1,4 +1,4 @@
-//! The step path's attention, and panics out of entries.
+//! Step-requested collections and panics out of entries.
 use crate::Vm;
 
 fn eval(vm: &mut Vm, source: &str) -> String {
@@ -12,7 +12,7 @@ fn a_region_collection_asked_for_in_a_step_runs() {
     let collections = vm.gc_stats.collections;
     eval(&mut vm, "(let ((s (make-string 3 ?x))) (romacs--test-request-collection) (dotimes (i 1000) (list i)) s)");
     assert!(vm.gc_stats.collections > collections, "the region collection ran");
-    assert_eq!(vm.attention, 0, "it cleared its bit");
+    assert!(!vm.allocation.collect_full, "it cleared its request");
 }
 
 #[test]

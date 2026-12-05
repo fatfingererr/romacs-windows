@@ -9,6 +9,7 @@ fn main() {
         std::process::exit(2)
     };
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     let paths = if args.len() > 1 {
         args[1..]
             .iter()

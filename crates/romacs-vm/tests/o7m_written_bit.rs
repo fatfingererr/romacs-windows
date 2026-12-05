@@ -82,18 +82,18 @@ write_case!(
     "(o7m-key 42)"
 );
 
-// The condition projection lives outside symbol-plist.
+// The condition properties are ordinary plist entries, as in GNU.
 write_case!(
     put_error_conditions_sets_written,
     "(put 'o7m-bit-probe 'error-conditions '(o7m-bit-probe error))",
     "(list (get 'o7m-bit-probe 'error-conditions) (symbol-plist 'o7m-bit-probe))",
-    "((o7m-bit-probe error) nil)"
+    "((o7m-bit-probe error) (error-conditions (o7m-bit-probe error)))"
 );
 write_case!(
     define_error_sets_written,
     "(define-error 'o7m-bit-probe \"fixture condition\")",
     "(list (get 'o7m-bit-probe 'error-conditions) (symbol-plist 'o7m-bit-probe))",
-    "((o7m-bit-probe error) nil)"
+    "((o7m-bit-probe error) (error-conditions (o7m-bit-probe error) error-message \"fixture condition\"))"
 );
 
 #[test]

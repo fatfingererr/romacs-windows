@@ -468,14 +468,9 @@ folded yet."
 
 (defun romacs-agent--unpublish (session)
   "Forget SESSION, whose load failed: out of the registry and its indexes."
-  (let ((id (romacs-agent-id session)) (options (romacs-agent-options session)))
+  (let ((id (romacs-agent-id session)))
     (when (eq (gethash id romacs-agent--sessions) session) (remhash id romacs-agent--sessions))
-    (when-let* ((parent (plist-get options :parent)))
-      (puthash parent (delq session (gethash parent romacs-agent--children)) romacs-agent--children))
-    (when-let* ((request (plist-get options :request))
-                (key (cons (plist-get options :parent) request))
-                ((equal (gethash key romacs-agent--requests) id)))
-      (remhash key romacs-agent--requests))))
+    (romacs-agent--unindex session)))
 
 (defvar romacs-agent-tools--held)
 

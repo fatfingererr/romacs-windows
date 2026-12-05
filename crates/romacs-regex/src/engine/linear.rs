@@ -578,6 +578,9 @@ pub enum SearchOutcome {
     Defer(usize),
     /// A quit is pending: abandon the search as the backtracker does.
     Quit,
+    /// Under a tentative right horizon, this earliest candidate's fate depends
+    /// on bytes at or past `stop`.
+    Horizon(usize),
 }
 
 /// Steps between quit polls.
@@ -629,10 +632,12 @@ pub fn run_anchored(
         clist.clear();
         let mut matched: Option<(usize, Caps)> = None;
         let mut d = pos;
+        let mut max_d = pos;
         scratch.next_generation(vm.bytecode.len());
         let caps: Caps = smallvec::smallvec![None; 2 * vm.num_regs];
         vm.add_thread(scratch, &mut clist, 0, pos, caps, d);
         while !clist.is_empty() {
+            max_d = max_d.max(d);
             let cur_len = if d < stop {
                 re_text_char(text, d, pattern.target_multibyte).map(|(_, l)| l)
             } else {
@@ -642,15 +647,15 @@ pub fn run_anchored(
             nlist.clear();
             for thread in &clist {
                 if thread.pc == MATCH_PC {
-                    // A thread past `stop` (a multibyte character straddling
-                    // it) fails the backtracker's trailing check.
                     if d <= stop {
                         matched = Some((d, thread.caps.clone()));
                         break;
                     }
                     continue;
                 }
-                advance(&vm, scratch, &mut nlist, thread, d);
+                if let Some(next_d) = advance(&vm, scratch, &mut nlist, thread, d) {
+                    max_d = max_d.max(next_d);
+                }
             }
             std::mem::swap(&mut clist, &mut nlist);
             match cur_len {
@@ -662,44 +667,39 @@ pub fn run_anchored(
         scratch.nlist = nlist;
         AnchoredOutcome {
             found: matched.map(|(end, caps)| (end, registers(vm.num_regs, pos, end, &caps))),
-            reach: d,
+            reach: max_d,
         }
     })
 }
 
-/// Step `thread` over the character at `d`, appending its successors.
+/// Step `thread` over the character at `d`, appending its successors; returns
+/// the position `next_d` reached if the step consumed.
 #[inline]
-fn advance(vm: &Vm<'_>, scratch: &mut Scratch, nlist: &mut Vec<Thread>, thread: &Thread, d: usize) {
-    if let Some((next_pc, lit_off, next_d)) = vm.step(thread, d) {
-        if lit_off != 0 {
-            // Mid-literal: no closure until the literal is done.
-            nlist.push(Thread {
-                pc: next_pc,
-                lit_off,
-                start: thread.start,
-                caps: thread.caps.clone(),
-            });
-        } else {
-            vm.add_thread(
-                scratch,
-                nlist,
-                next_pc,
-                thread.start,
-                thread.caps.clone(),
-                next_d,
-            );
-        }
+fn advance(vm: &Vm<'_>, scratch: &mut Scratch, nlist: &mut Vec<Thread>, thread: &Thread, d: usize) -> Option<usize> {
+    let (next_pc, lit_off, next_d) = vm.step(thread, d)?;
+    if lit_off != 0 {
+        nlist.push(Thread { pc: next_pc, lit_off, start: thread.start, caps: thread.caps.clone() });
+    } else {
+        vm.add_thread(scratch, nlist, next_pc, thread.start, thread.caps.clone(), next_d);
     }
+    Some(next_d)
+}
+
+fn finish_search(
+    num_regs: usize,
+    matched: Option<(usize, usize, Caps)>,
+    horizon_cand: Option<usize>,
+) -> SearchOutcome {
+    if let Some((start, end, caps)) = matched
+        && horizon_cand.is_none_or(|hc| start < hc)
+    {
+        return SearchOutcome::Found(start, registers(num_regs, start, end, &caps));
+    }
+    horizon_cand.map_or(SearchOutcome::NotFound, SearchOutcome::Horizon)
 }
 
 /// The forward search `re_search` would run over candidates `from..=last`
-/// (each stopping by `stop`), in one pass.
-///
-/// `skip`: the fastmap, when it may reject a position whose byte cannot
-/// start a match (an accurate map, no case translation, not nullable); used
-/// only while no thread is alive.  `overflow_span`: hand a candidate back
-/// once some thread has consumed this many bytes since its start (see
-/// [`SearchOutcome::Defer`]); `usize::MAX` never does.
+/// (each stopping by `stop`), in one pass, with optional tentative right horizon.
 #[allow(clippy::too_many_arguments)]
 pub fn run_search(
     pattern: &CompiledPattern,
@@ -711,6 +711,7 @@ pub fn run_search(
     point: usize,
     skip: Option<&[bool; 256]>,
     overflow_span: usize,
+    horizon: bool,
 ) -> SearchOutcome {
     debug_assert!(pattern.linear.eligible());
     let vm = vm(pattern, text, stop, syntax, point);
@@ -722,80 +723,60 @@ pub fn run_search(
         let mut nlist = std::mem::take(&mut scratch.nlist);
         clist.clear();
         let mut matched: Option<(usize, usize, Caps)> = None;
+        let mut horizon_cand: Option<usize> = None;
         let mut d = from;
         let mut steps = 0usize;
         let empty_caps: Caps = smallvec::smallvec![None; 2 * vm.num_regs];
         scratch.next_generation(vm.bytecode.len());
         let outcome = loop {
-            // A new candidate at `d`, below every live thread in priority.
             if matched.is_none() && d <= last {
                 if clist.is_empty() {
-                    // Nothing alive: skip to the next position the fastmap
-                    // and the character boundaries admit.
-                    while d < text_len
-                        && d <= last
+                    while d < text_len && d <= last
                         && ((multibyte && (text[d] & 0xC0) == 0x80)
                             || skip.is_some_and(|map| !map[text[d] as usize]))
                     {
                         d += 1;
                     }
-                    if d > last {
-                        break SearchOutcome::NotFound;
-                    }
+                    if d > last { break finish_search(vm.num_regs, matched.take(), horizon_cand); }
                     scratch.next_generation(vm.bytecode.len());
                 }
                 vm.add_thread(scratch, &mut clist, 0, d, empty_caps.clone(), d);
             }
             if clist.is_empty() {
                 if matched.is_some() || d >= last.min(stop) {
-                    break match matched.take() {
-                        Some((start, end, caps)) => {
-                            SearchOutcome::Found(start, registers(vm.num_regs, start, end, &caps))
-                        }
-                        None => SearchOutcome::NotFound,
-                    };
+                    break finish_search(vm.num_regs, matched.take(), horizon_cand);
                 }
             } else if d - clist[0].start >= overflow_span {
-                // The oldest live candidate: every earlier one has failed.
                 break SearchOutcome::Defer(clist[0].start);
             }
             steps += 1;
-            if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() {
-                break SearchOutcome::Quit;
+            if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() { break SearchOutcome::Quit; }
+            if horizon && d >= stop && let Some(first) = clist.first() {
+                horizon_cand = Some(horizon_cand.map_or(first.start, |hc| hc.min(first.start)));
             }
-            let cur_len = if d < stop.min(text_len) {
-                re_text_char(text, d, multibyte).map(|(_, l)| l)
-            } else {
-                None
-            };
+            let cur_len = (d < stop.min(text_len))
+                .then(|| re_text_char(text, d, multibyte).map(|(_, l)| l))
+                .flatten();
             scratch.next_generation(vm.bytecode.len());
             nlist.clear();
             for thread in &clist {
                 if thread.pc == MATCH_PC {
                     if d <= stop {
-                        // The highest-priority match so far; everything
-                        // after it in the list ranks lower.
                         matched = Some((thread.start, d, thread.caps.clone()));
                         break;
                     }
                     continue;
                 }
-                advance(&vm, scratch, &mut nlist, thread, d);
+                if let Some(next_d) = advance(&vm, scratch, &mut nlist, thread, d)
+                    && horizon && next_d >= stop
+                {
+                    horizon_cand = Some(horizon_cand.map_or(thread.start, |hc| hc.min(thread.start)));
+                }
             }
             std::mem::swap(&mut clist, &mut nlist);
             match cur_len {
                 Some(len) => d += len,
-                None => {
-                    // The end of the text (or of the region): live threads
-                    // can consume nothing more, so only matches recorded so
-                    // far count, and no later candidate exists.
-                    break match matched.take() {
-                        Some((start, end, caps)) => {
-                            SearchOutcome::Found(start, registers(vm.num_regs, start, end, &caps))
-                        }
-                        None => SearchOutcome::NotFound,
-                    };
-                }
+                None => break finish_search(vm.num_regs, matched.take(), horizon_cand),
             }
         };
         scratch.clist = clist;

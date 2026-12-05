@@ -70,7 +70,7 @@ fn a_parked_edit_hold_keeps_its_payload_in_the_mutator() {
     let hook = vm.intern("turn-test-edit-hook");
     let hold = vm.hold_reset(hook);
     let parked = vm.park_bindings(0).unwrap();
-    assert_eq!(vm.var(vm.hold_slot), Value::NIL);
+    assert_eq!(vm.var(vm.known_captured(crate::known::Known::ChangeHold)), Value::NIL);
     assert_eq!(vm.mutator.dynamic[hold].1, hook);
     vm.restore_bindings(parked).unwrap();
     vm.unbind_unused().unwrap();

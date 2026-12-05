@@ -33,7 +33,7 @@ fn a_direct_apply_skips_the_generic_path() {
            (while (< i 1000) (setq v (apply-run f (list i 0 0))) (setq i (1+ i))) v)",
     );
     assert_eq!(result, "1002");
-    assert!(vm.apply_hits >= 1000, "only {} applies skipped the generic path", vm.apply_hits);
+    assert!(vm.test_stats.apply_hits >= 1000, "only {} applies skipped the generic path", vm.test_stats.apply_hits);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn an_apply_of_a_symbol_skips_resolving_it_again() {
     text(&mut vm, RUN);
     // A closure, a legacy primitive and a site leaf, each in a loop of its own.
     for (symbol, value) in [("apply-sum", "6"), ("+", "6"), ("cons", "(1 . 2)")] {
-        let before = vm.symbol_entry_hits;
+        let before = vm.test_stats.symbol_entry_hits;
         let result = text(
             &mut vm,
             &format!(
@@ -135,7 +135,7 @@ fn an_apply_of_a_symbol_skips_resolving_it_again() {
             ),
         );
         assert_eq!(result, value, "{symbol}");
-        let hits = vm.symbol_entry_hits - before;
+        let hits = vm.test_stats.symbol_entry_hits - before;
         assert!(hits >= 999, "only {hits} spreads of {symbol} skipped resolving");
     }
 }

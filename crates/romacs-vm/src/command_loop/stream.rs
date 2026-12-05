@@ -83,7 +83,7 @@ pub(crate) enum Store<'a> {
     SingleStart(usize),
     /// The raw keys of the read that ended.
     RawKeys(&'a [Value]),
-    /// Exchange an in-flight command's keys at an owner turn's lend.
+    /// Exchange an in-flight command's keys as its turn parks or resumes.
     ExchangeKeys(&'a mut CommandKeys),
 }
 
@@ -187,7 +187,6 @@ impl Act {
 #[derive(Default)]
 pub(crate) struct Reads {
     acts: Vec<Act>,
-    pub(super) preview: Option<super::keyseq::Preview>,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
@@ -212,12 +211,8 @@ impl Reads {
     pub(crate) fn idle(&self) -> bool {
         self.acts.is_empty()
     }
-    pub(crate) fn waiting_for_first_command_key(&self) -> bool {
-        matches!(&self.acts[..], [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::waiting_for_first_command_key))
-    }
     /// Every Value the live reads hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        if let Some(preview) = &mut self.preview { preview.pending.iter_mut().for_each(&mut *visit); }
         for act in &mut self.acts {
             visit(&mut act.result);
             if let Some((_, value)) = &mut act.write { visit(value); }

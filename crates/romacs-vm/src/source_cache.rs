@@ -4,9 +4,7 @@ use sha2::{Digest, Sha256};
 mod prepared;
 #[cfg(test)]
 mod cache_tests;
-mod tier;
 pub use prepared::PreparedHandle;
-pub use tier::DIRECT_NODE_LIMIT;
 const COMPILER: &str = concat!("vm2-source-ir-3:", env!("VM2_COMPILER_ID"));
 #[derive(Clone, Copy, Default, Debug, romacs_snapshot::Snapshot)]
 pub struct SourceCacheStats {
@@ -14,7 +12,6 @@ pub struct SourceCacheStats {
     pub compilations: u64,
     pub invalidations: u64,
     pub disk_hits: u64,
-    pub direct: u64,
     /// `(lambda ...)' lists called as functions compiled (`lambda_list_closure').
     pub lambda_compiles: u64,
 }
@@ -28,6 +25,7 @@ struct Entry {
 /// A `(lambda ...)' list's compiled closure (`Vm::lambda_list_closure'):
 /// the list as it was compiled (`lambda_snapshot'), and the world epoch it
 /// was compiled in.
+#[derive(romacs_snapshot::Snapshot)]
 pub(super) struct LambdaList {
     snapshot: Vec<LambdaNode>,
     closure: Value,
@@ -38,26 +36,11 @@ pub(super) struct LambdaList {
 /// elements. Children are held by identity, so replacing one, even with an
 /// `equal' copy, is a change, as it is for GNU's interpreter, which
 /// evaluates `(quote X)' to that X.
+#[derive(romacs_snapshot::Snapshot)]
 enum LambdaNode {
     Cons(Value, Value, Value),
     Text(Value, Vec<u8>, bool),
     Vector(Value, Vec<Value>),
-}
-// SAFETY: at rest in a world image (`world_quiescent' requires the map
-// empty); a moving collection rewrites its Values (`LambdaList::visit_values`).
-unsafe impl romacs_snapshot::SnapshotSafe for LambdaList {}
-// An image holds none (`world_quiescent`): nothing to walk.
-impl romacs_snapshot::Schema for LambdaList {
-    fn walk(&self, _: &mut romacs_snapshot::Walk<'_>) {}
-    fn any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-    fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
-    /// Only at rest, never copied (`Vm::lambda_lists`): a compiled closure
-    /// is this process's cache, which a copy starts without.
-    fn copy(&self, _: &mut romacs_snapshot::Copier) -> Self {
-        unreachable!("lambda lists are at rest: a copy holds none")
-    }
 }
 impl LambdaList {
     /// Each Value the entry holds, to VISIT: its closure and every object
@@ -115,7 +98,6 @@ impl Vm {
                     s.compilations,
                     s.invalidations,
                     s.disk_hits,
-                    s.direct,
                     self.source_cache.entries.len() as u64,
                 ];
                 let values = values
@@ -156,7 +138,7 @@ impl Vm {
     }
     fn cache_valid(&self, e: &Entry) -> bool {
         e.macros.iter().all(|(s, v, stamp)| {
-            self.macros.contains(s)
+            self.is_macro(*s)
                 && self.slots[*s].version == *v
                 && self.macro_stamp(*s).as_ref() == Some(stamp)
         }) && e
@@ -229,7 +211,7 @@ impl Vm {
                 .map(|&id| &self.functions[id])
                 .flat_map(|f| &f.code)
                 .filter_map(|op| {
-                    if let Op::Direct(_, s, _, _, _) = *op {
+                    if let Op::Direct(_, s, _, _) = *op {
                         Some((s, self.call_is_macro(s)))
                     } else {
                         None
@@ -587,8 +569,11 @@ impl Vm {
         // `autoload_do_load (def, sym, Qmacro)' loads that symbol's file if
         // its cell is a macro autoload; a function's autoload is left alone
         // and the form compiles as a call.
+        if self.macros_inhibited {
+            return Ok(None);
+        }
         let slot = self.macro_alias_end(head);
-        if !self.macros.contains(&slot) && self.autoload_macro(self.slots[slot].function) {
+        if !self.is_macro(slot) && self.autoload_macro(self.slots[slot].function) {
             let fundef = self.slots[slot].function;
             let symbol = Value::reference(slot + 1, 7);
             let macro_only = self.intern("macro");
@@ -607,7 +592,7 @@ impl Vm {
         // The load may have made the symbol an alias (eval.c:1326-1332 uses
         // the definition autoload_do_load returns, the end of that chain).
         let slot = self.macro_alias_end(head);
-        if !self.macros.contains(&slot) {
+        if !self.is_macro(slot) {
             return Ok(None);
         }
         // An alias head counts as an expansion of its own (VM2's former
@@ -670,7 +655,7 @@ impl Vm {
     /// alias in between, becomes a macro.
     fn call_is_macro(&self, slot: usize) -> bool {
         let end = self.macro_alias_end(slot);
-        self.macros.contains(&end) || self.autoload_macro(self.slots[end].function)
+        self.is_macro(end) || (!self.macros_inhibited && self.autoload_macro(self.slots[end].function))
     }
     /// The last symbol of SLOT's alias chain: GNU Fmacroexpand's `sym' after
     /// its `while (SYMBOLP (def))' walk. A cycle stops where it closes.
@@ -686,7 +671,7 @@ impl Vm {
     /// macro, or a cell that holds no symbol.
     fn alias_step(&self, slot: usize) -> Option<usize> {
         let f = self.slots[slot].function;
-        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.macros.contains(&slot);
+        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.is_macro(slot);
         (!ends).then(|| f.payload() as usize - 1)
     }
     /// Record an expansion through HEAD's cell, just resolved to END: every

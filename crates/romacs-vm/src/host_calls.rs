@@ -1,6 +1,6 @@
 //! The calls the evaluator makes out of the VM, counted by name and by
 //! side (`romacs--host-calls`): each method of the five host traits, each
-//! host.rs result the flight recorder's funnels see, and each call the
+//! host.rs result counted through `counted`, and each call the
 //! evaluator's thread makes on the paint sender (romacs-display-runtime
 //! counts those, in romacs-display-protocol's `call_count`).
 //!
@@ -20,7 +20,7 @@
 //! the wrappers to the traits: a method they do not forward would run the
 //! trait's default instead of the embedder's.
 use crate::{DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, HostEvent, HostFrame, HostInput, ImageFacts, ImageQuery,
-            LayoutHost, ModelCreate, NativeWindow, OpenedFont, PendingInput, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
+            LayoutHost, ModelCreate, NativeWindow, OpenedFont, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
 use romacs_layout_input::{FontsetState, FrameSnapshot, MeasureInput, Measured, OpenedDefFont};
 use std::time::Duration;
 
@@ -88,6 +88,7 @@ const SIDES: &[(&str, Side)] = &[
     ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
     ("browser.close", Cross), ("browser.page_state", Cross),
     ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
+    ("browser.answer", Cross), ("browser.download", Cross),
     ("browser.watch", Cross), ("browser.unwatch", Cross), ("browser.take_events", Cross), ("browser.status", Cross), ("browser.cef_runtime", Cross), ("browser.shutdown", Cross),
     ("browser.pending_flag", Own),
     // paint_host.rs, one-way commands queued for the render thread:
@@ -116,9 +117,9 @@ const SIDES: &[(&str, Side)] = &[
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
-/// identity, entropy and environment.
+/// identity and environment.
 const OWN: &[&str] = &["monotonic", "clock", "boot-clock", "run-time", "instructions", "display-instructions", "display-trigger-instructions", "tid", "pid", "ppid", "processors",
-                       "entropy", "getenv", "environment", "cwd", "umask"];
+                       "getenv", "environment", "cwd", "umask"];
 
 /// NAME's side.
 #[must_use]
@@ -131,6 +132,12 @@ pub fn side(name: &str) -> Side {
 }
 
 pub(crate) use romacs_display_protocol::call_count::count;
+
+/// LIVE's result, counted as NAME.
+pub(crate) fn counted<T>(name: &'static str, live: impl FnOnce() -> T) -> T {
+    count(name);
+    live()
+}
 
 /// This thread's counts so far, by name.
 #[must_use]
@@ -215,13 +222,10 @@ impl HostInput for Counted<Box<dyn HostInput>> {
     counted! { "input";
         fn input_pending(&mut self) -> bool;
         fn key_pending(&mut self) -> bool;
-        fn peek_input(&mut self) -> PendingInput;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
-        fn wait_turn_input(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
-        fn wait_turn_arrival(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
         fn images_behind(&mut self) -> bool;
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
@@ -271,6 +275,8 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn call(&mut self, page: u64, method: &str, params: &str) -> Result<crate::BrowserTicket, String>;
         fn take_reply(&mut self, id: u64) -> Option<Result<String, String>>;
         fn cancel(&mut self, id: u64);
+        fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String>;
+        fn download(&mut self, download: u64, action: crate::BrowserDownloadAction) -> Result<(), String>;
         fn watch(&mut self, page: u64) -> Result<crate::BrowserTicket, String>;
         fn unwatch(&mut self, id: u64);
         fn take_events(&mut self) -> Vec<crate::BrowserEvent>;

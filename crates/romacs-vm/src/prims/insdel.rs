@@ -264,6 +264,9 @@ const SELF_INSERT: i64 = 8;
 defsubr! { name = "self-insert-command", gnu = "cmds.c:263", effect = Global,
 fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
+    // The claim of the text before the undo amalgamation writes anything.
+    let index = cx.vm_mut().buffer_index().map_err(Fault::Error)?;
+    cx.vm_mut().claim_write(index, "text")?;
     let event = cx.known_symbol(Known::LastCommandEvent);
     let c = if c == Value::NIL { cx.variable_value(event)?.unwrap_or(Value::NIL) } else { cx.store_variable(event, c)?; c };
     if count < 0 { return Err(Fault::Error(format!("Negative repetition argument {count}"))); }

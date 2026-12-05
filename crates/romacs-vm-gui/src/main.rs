@@ -206,14 +206,14 @@ mod lent_tests {
         assert_eq!(host.borrow().in_flight, None);
     }
 
-    /// A key a read took from the channel outside any lend (an
-    /// `input-pending-p` in a redisplay, the look at the host a collection
-    /// takes when it ends) stays queued: the next Lisp the loop lends to reads
-    /// it, and the loop then dispatches it. Each lend used to replace the
-    /// host's queue with the loop's own, so keys typed during a collection
-    /// in a redisplay never reached the command loop.
+    /// A key a read took from the channel outside any Lisp the loop runs
+    /// (an `input-pending-p` in a redisplay, the look at the host a
+    /// collection takes when it ends) stays queued: the next Lisp the loop
+    /// runs (`Lent`) reads it, and the loop then dispatches it. Each run
+    /// used to replace the host's queue with the loop's own, so keys typed
+    /// during a collection in a redisplay never reached the command loop.
     #[test]
-    fn a_key_a_read_took_outside_a_lend_stays_queued() {
+    fn a_key_a_read_took_between_lisp_runs_stays_queued() {
         use romacs_display_runtime::host_types::FrontendKey;
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         let key = |c| InputEvent::Key { key: FrontendKey::Character(c), modifiers: 0, pressed: true, emacs_frame_id: 1 };
@@ -627,6 +627,32 @@ fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, for
     if force || shown.presentation != presentation || shown.frame != next { return Ok(Some(next)); }
     vm.display_apply_layout(&shown.ends)?;
     Ok(None)
+}
+
+/// The ripe timers, each a turn of its own that may wait in WAITS
+/// (`Vm::run_timer_turn`), at most `TIMER_TURNS` a pass so that input is
+/// read between them: whether any ran.
+fn timer_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
+    const TIMER_TURNS: usize = 16;
+    let mut ran = false;
+    for _ in 0..TIMER_TURNS {
+        let id = waits.next_id();
+        match vm.run_timer_turn(id)? {
+            None => break,
+            Some(romacs_core::Step::Waiting(wait)) => waits.park_lisp(id, wait),
+            Some(romacs_core::Step::Done) => {}
+        }
+        ran = true;
+    }
+    Ok(ran)
+}
+
+/// A live frame: this redisplay's Lisp first, the window change functions a
+/// turn that may wait in WAITS (`Vm::run_redisplay_turn`).
+fn live_frame(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
+    let id = waits.next_id();
+    if let Some(wait) = vm.run_redisplay_turn(id)? { waits.park_lisp(id, wait); }
+    frame(vm, g1, width, height)
 }
 
 fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
@@ -1155,6 +1181,16 @@ fn loadup_report(exprs: Vec<String>) -> Result<(), String> {
         Ok(())
     })?.join().map_err(|_| "evaluator panicked".to_owned())?
 }
+/// A command's end: its bell, and under diagnostics its reply, a harness
+/// protocol (a daily session's log keeps no record of its commands, signals
+/// or messages).
+fn report_command(outcome: romacs_vm::CommandOutcome, presentation: u64) -> Result<(), String> {
+    if outcome.bell { eprint!("\x07"); }
+    if !diagnostics() { return Ok(()); }
+    if let Some(message) = &outcome.message { eprintln!("{message}"); }
+    reply(json!({"native_command":outcome.command,"signal":outcome.signal.map(|s|json!({"condition":s.condition,"data":s.data})),
+        "bell":outcome.bell,"message":outcome.message,"presentation":presentation}))
+}
 fn reply(value: Json) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
     writeln!(out, "{value}").map_err(|e| e.to_string())?;
@@ -1329,7 +1365,7 @@ fn record_painted(shared: &mut prompt::Shared, shown: Shown) -> Shown {
     shown
 }
 
-/// EVENT as the command loop's input: the event to lend it for the Lisp
+/// EVENT as the command loop's input: the event to queue for the Lisp
 /// reader, if LIVE, and the key or pointer it stands for. A pointer's is
 /// nothing without a host keyboard, or outside the windows of PAINTED, where
 /// the loop's own clicks have run; but a release ends a PRESSED one anywhere.
@@ -1787,6 +1823,10 @@ fn evaluate(
     reply(json!({"ready":true,"presentation":last_presentation()}))?;
     if let Some(after) = after_first_frame { after(); }
     let (input_tx, input_rx) = std::sync::mpsc::sync_channel(1);
+    // A live command's wait parks its turn, which this loop resumes when
+    // the wait ends: other buffers stay live meanwhile.
+    if live { vm.set_host_parking(true); }
+    let mut turn_waits = romacs_vm_gui::turn_waits::TurnWaits::default();
     if !live { std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             if input_tx.send(line).is_err() {
@@ -1805,6 +1845,25 @@ fn evaluate(
             if native.shown || native.ran { trigger.after_lisp(&mut vm, native.shown, &mut live_presentation, &previous, sender, &host)?; }
             if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                 return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
+            }
+            // Parked commands whose waits ended, or a C-g in their buffers quit.
+            let (quits, handed) = (vm.take_turn_quits(), vm.take_handed_turns());
+            for (id, woke) in turn_waits.take_ready(Instant::now(), &quits, &handed) {
+                let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
+                let (outcome, closed) = lent.run(&host, |live| live.resume_command_turn(&mut vm, id, woke, &mut turn_waits));
+                leave_evaluator_busy(&mut vm, sender);
+                match outcome {
+                    Ok(Some(outcome)) => report_command(outcome, last_presentation())?,
+                    Ok(None) => {}
+                    Err(error) => echo::show(&mut vm, &error)?,
+                }
+                trigger.after_lisp(&mut vm, true, &mut live_presentation, &previous, sender, &host)?;
+                if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
+                    return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
+                }
+                if vm.variable_non_nil("romacs-gui-quit-requested") == Some(true) {
+                    return shutdown_editor(&mut vm, sender, exit::Exit::new("gui-quit", "", 0));
+                }
             }
         }
         // This pass handles the input that arrived before it, and any a read
@@ -1905,8 +1964,8 @@ fn evaluate(
                         Err(error) => echo::show(&mut vm, &error)?,
                     }
                 }
-                // The Lisp command loop reads the key itself, from the queue
-                // lent to the host keyboard.
+                // The Lisp command loop reads the key itself, from the host
+                // keyboard's queue.
                 let (raw, key) = command_input(event, live, &previous.frame.snapshot, held);
                 if let (Some(_), Some(raw)) = (&key, raw) { queue(&host).push_front(tracked(raw, delivery)); }
                 key.map(Some)
@@ -1915,7 +1974,7 @@ fn evaluate(
                 trigger.command();
                 let outcome = if live {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    let (outcome, closed) = lent.run(&host, |live| live.host_command(&mut vm, first.as_ref()));
+                    let (outcome, closed) = lent.run(&host, |live| live.host_command_turn(&mut vm, first.as_ref(), &mut turn_waits));
                     leave_evaluator_busy(&mut vm, sender);
                     if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
@@ -1933,7 +1992,7 @@ fn evaluate(
                 let command_ns = command_start.elapsed().as_nanos();
                 let snapshot_ns = if !live {
                     let snapshot_start = Instant::now();
-                    let next = frame(&mut vm, g1, width, height)?;
+                    let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
                     title::consider(&mut vm, sender, &host);
                     let snapshot_ns = snapshot_start.elapsed().as_nanos();
                     let presentation = next_presentation(&host)?;
@@ -1954,17 +2013,9 @@ fn evaluate(
                 let mut reply_ns = 0;
                 match outcome {
                     Ok(Some(outcome)) => {
-                        if outcome.bell { eprint!("\x07"); }
-                        // Each command's reply is a harness protocol: a daily
-                        // session's log keeps no record of its commands,
-                        // signals or messages.
-                        if diagnostics() {
-                            if let Some(message) = &outcome.message { eprintln!("{message}"); }
-                            let reply_start = diagnostic_start.map(|_| Instant::now());
-                            reply(json!({"native_command":outcome.command,"signal":outcome.signal.map(|s|json!({"condition":s.condition,"data":s.data})),
-                                "bell":outcome.bell,"message":outcome.message,"presentation":last_presentation()}))?;
-                            reply_ns = reply_start.map(|start| start.elapsed().as_nanos()).unwrap_or(0);
-                        }
+                        let reply_start = diagnostic_start.map(|_| Instant::now());
+                        report_command(outcome, last_presentation())?;
+                        reply_ns = reply_start.map(|start| start.elapsed().as_nanos()).unwrap_or(0);
                     }
                     Ok(None) => {},
                     Err(error) => {
@@ -2014,7 +2065,7 @@ fn evaluate(
                 let snapshot_start = Instant::now();
                 vm.redisplay_begin();
                 vm.defer_parse()?;
-                let next = frame(&mut vm, g1, width, height)?;
+                let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
                 title::consider(&mut vm, sender, &host);
                 let snapshot_ns = snapshot_start.elapsed().as_nanos();
                 // GNU's redisplay draws nothing when nothing changed: a timer
@@ -2054,7 +2105,10 @@ fn evaluate(
                 // while the same pass is still running force-quits it.
                 let (idle, closed) = lent.run(&host, |_| {
                     vm.enter_non_command_busy();
-                    let idle = timers::idle(&mut vm, auto_save);
+                    let idle = timers::idle(&mut vm, auto_save).and_then(|idle| {
+                        let ran = timer_turns(&mut vm, &mut turn_waits)?;
+                        Ok(timers::Idle { ran: idle.ran || ran, ..idle })
+                    });
                     leave_evaluator_busy(&mut vm, sender);
                     idle
                 });
@@ -2078,9 +2132,13 @@ fn evaluate(
                 // (`input-pending-p', an idle collection giving way to a
                 // key) is queued here now: read it rather than wait.
                 if !queue(&host).is_empty() { continue; }
+                // A C-g typed in a waiting command's buffer, or a claim handed
+                // to one, resumes it at the top.
+                if vm.turn_wakes_pending() { continue; }
                 // read_char's wait_reading_process_output also selects on
                 // the processes: one ready wakes the loop to read it.
-                let processes = vm.process_wait_fds();
+                let mut processes = vm.process_wait_fds();
+                processes.extend(turn_waits.fds());
                 // A termination signal whose wake other work took: back to the top.
                 if romacs_vm::host::termination_signal(true).is_some() { continue; }
                 // A user signal `debug-on-event' names sets `quit-flag': its
@@ -2088,7 +2146,8 @@ fn evaluate(
                 vm.take_debug_event();
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
                 // A live image's pass steps here first, while nothing else is due.
-                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
+                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay),
+                    turn_waits.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()))), &processes) {
                     terminal_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},
@@ -2112,7 +2171,7 @@ fn evaluate(
             });
         // An evaluation may mutate before signalling; its error must not hide that paint.
         vm.land_images()?;
-        let next = frame(&mut vm, g1, width, height)?;
+        let next = if live { live_frame(&mut vm, &mut turn_waits, g1, width, height)? } else { frame(&mut vm, g1, width, height)? };
         title::consider(&mut vm, sender, &host);
         // Asked apart: a borrow in the condition would outlive it into paint's publication.
         let lost = images.borrow().must_repaint(sender.as_ref());
@@ -2194,8 +2253,8 @@ fn terminate(vm: &mut Vm, host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>
 /// (prompt.rs) for every piece of Lisp the loop runs (a command, a timer, a
 /// background callback, a close), since any of them may read input mid-way:
 /// the presentation in flight and the frame's size. The keys queued ahead
-/// need no lending: the loop's one queue is the host's (`prompt::Shared`),
-/// where any read, inside a lend or not, finds and leaves them. What the
+/// are not lent: the loop's one queue is the host's (`prompt::Shared`),
+/// where any read, inside a run or not, finds and leaves them. What the
 /// reads settled or saw (a resize, a close) comes back; a read that presented a prompt leaves the frame to repaint, even
 /// when the Lisp changed nothing else. A read that redisplays without the
 /// in-flight presentation waits for one the renderer has already passed.

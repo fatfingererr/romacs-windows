@@ -126,6 +126,8 @@ systemd reports `state' and `invocation' for each unit."
            (romacs-mcp--listener nil) (romacs-mcp--peers nil) (romacs-mcp--socket nil)
            (romacs-mcp--queue nil) (romacs-mcp--queued (make-hash-table :test #'equal))
            (romacs-mcp--active nil) (romacs-mcp--timer nil) (romacs-mcp--generation 1)
+           ;; Each drain admits, however long the one before took.
+           (romacs-mcp--credit nil) (romacs-mcp--refilled nil) (romacs-mcp-drain-budget 60)
            (args (romacs-mcp--object "taskId" "child" "unit" "check"))
            (romacs-mcp-tools nil)
            (romacs-mcp-call-function #'romacs-agent-tools--call)

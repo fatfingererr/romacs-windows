@@ -31,7 +31,10 @@ pub enum ScriptKind {
 /// Internal CDP call owned by the helper (never forwarded to Lisp's `calls`).
 pub enum InternalCall {
     Ignore(u64),
-    AdblockScript { page: u64, kind: ScriptKind, seq: u64 },
+    Bootstrap(u64),
+    AdblockScript { page: u64, kind: ScriptKind, seq: u64, bootstrap: bool },
+    LiveCssFrameTree { page: u64, seq: u64, css_js: String },
+    LiveCssWorld { page: u64, seq: u64, css_js: String },
 }
 
 impl InternalCall {
@@ -39,7 +42,11 @@ impl InternalCall {
     #[must_use]
     pub const fn page(&self) -> u64 {
         match *self {
-            Self::Ignore(page) | Self::AdblockScript { page, .. } => page,
+            Self::Ignore(page)
+            | Self::Bootstrap(page)
+            | Self::AdblockScript { page, .. }
+            | Self::LiveCssFrameTree { page, .. }
+            | Self::LiveCssWorld { page, .. } => page,
         }
     }
 }
@@ -119,10 +126,24 @@ wrap_task! {
             })
             .flatten();
             if current.as_deref() == Some(self.host.as_str()) {
-                prepare_cosmetics(self.page, &self.host, &self.url);
+                prepare_cosmetics(self.page, &self.host, &self.url, false);
             }
         }
     }
+}
+
+wrap_task! {
+    struct ReprepareAll;
+    impl Task {
+        fn execute(&self) {
+            reprepare_all_pages();
+        }
+    }
+}
+
+/// Schedule [`reprepare_all_pages`] on CEF's UI thread (safe from any thread).
+pub fn post_reprepare_all() {
+    cef::post_task(ThreadId::UI, Some(&mut ReprepareAll::new()));
 }
 
 wrap_task! {
@@ -239,10 +260,11 @@ fn resolve_source(
 }
 
 /// Send METHOD with PARAMS to HOST's page as the helper's own call: its
-/// result goes to CALL, never to the session.
-pub fn send_internal(host: &BrowserHost, method: &str, params: &Value, call: InternalCall) {
-    let Some(id) = state::with(state::Helper::call_id) else { return };
-    let Ok(message) = romacs_browser::cdp::message(id, method, &params.to_string()) else { return };
+/// result goes to CALL, never to the session. Returns `true` when CEF
+/// accepted the message.
+pub fn send_internal(host: &BrowserHost, method: &str, params: &Value, call: InternalCall) -> bool {
+    let Some(id) = state::with(state::Helper::call_id) else { return false };
+    let Ok(message) = romacs_browser::cdp::message(id, method, &params.to_string()) else { return false };
     state::with(|helper| {
         helper.internal_calls.insert(id, call);
     });
@@ -250,6 +272,35 @@ pub fn send_internal(host: &BrowserHost, method: &str, params: &Value, call: Int
         state::with(|helper| {
             helper.internal_calls.remove(&id);
         });
+        return false;
+    }
+    true
+}
+
+fn adjust_bootstrap_pending(page: u64, delta: i32) {
+    state::with(|helper| {
+        if let Some(entry) = helper.pages.get_mut(&page) {
+            if delta > 0 {
+                entry.bootstrap_pending = entry.bootstrap_pending.saturating_add(delta.unsigned_abs());
+            } else {
+                entry.bootstrap_pending = entry.bootstrap_pending.saturating_sub(delta.unsigned_abs());
+            }
+        }
+    });
+}
+
+/// Register a document-start script during two-step `"about:blank"` bootstrap
+/// and track its ack so the target URL loads only after registration completes.
+pub fn send_bootstrap_script(page: u64, host: &BrowserHost, source: &str) {
+    adjust_bootstrap_pending(page, 1);
+    let sent = send_internal(
+        host,
+        "Page.addScriptToEvaluateOnNewDocument",
+        &json!({ "source": source }),
+        InternalCall::Bootstrap(page),
+    );
+    if !sent {
+        adjust_bootstrap_pending(page, -1);
     }
 }
 
@@ -265,47 +316,100 @@ pub fn enable_page(page: u64) {
     })
     .flatten();
     if let Some(host) = browser.and_then(|b| b.host()) {
-        send_internal(&host, "Page.enable", &json!({}), InternalCall::Ignore(page));
+        let _ = send_internal(&host, "Page.enable", &json!({}), InternalCall::Ignore(page));
     }
 }
 
 /// Update `Page.addScriptToEvaluateOnNewDocument` registrations for `page`
-/// whenever its host or the blocker's generation changed.
-pub fn prepare_cosmetics(page: u64, host: &str, page_url: &str) {
+/// whenever its host or the blocker's generation changed. When `inject_live`
+/// is true and `page` is not bootstrapping, also injects cosmetic CSS into
+/// the currently loaded document in [`ISOLATED_WORLD`].
+pub fn prepare_cosmetics(page: u64, host: &str, page_url: &str, inject_live: bool) {
     let normalized = normalize_host(host);
     let plan = state::with(|helper| plan_cosmetics(helper, page, &normalized, page_url)).flatten();
-    let Some((browser, need_enable, old_ids, seq, scripts)) = plan else { return };
-    let Some(host_handle) = browser.host() else { return };
-    if need_enable {
-        send_internal(&host_handle, "Page.enable", &json!({}), InternalCall::Ignore(page));
+    let Some(plan) = plan else { return };
+    let Some(host_handle) = plan.browser.host() else { return };
+    if plan.need_enable {
+        let _ = send_internal(&host_handle, "Page.enable", &json!({}), InternalCall::Ignore(page));
     }
-    for old_id in old_ids {
-        send_internal(
+    for old_id in plan.old_ids {
+        let _ = send_internal(
             &host_handle,
             "Page.removeScriptToEvaluateOnNewDocument",
             &json!({ "identifier": old_id }),
             InternalCall::Ignore(page),
         );
     }
-    if let Some(css_js) = scripts.css_js {
-        send_internal(
+    if let Some(css_js) = plan.scripts.css_js {
+        let live_css = (inject_live && !plan.bootstrap && !plan.bootstrap_blank).then(|| css_js.clone());
+        send_adblock_script(
             &host_handle,
-            "Page.addScriptToEvaluateOnNewDocument",
+            page,
+            ScriptKind::Css,
+            plan.seq,
+            plan.bootstrap,
             &json!({ "worldName": ISOLATED_WORLD, "source": css_js }),
-            InternalCall::AdblockScript { page, kind: ScriptKind::Css, seq },
         );
+        if let Some(js) = live_css {
+            inject_live_css(page, &host_handle, plan.seq, js);
+        }
+    } else if inject_live && !plan.bootstrap && !plan.bootstrap_blank
+        && let Some(clear_js) = cosmetic::build_clear_css_js(&normalized)
+    {
+        inject_live_css(page, &host_handle, plan.seq, clear_js);
     }
-    if let Some(scriptlet_js) = scripts.scriptlet_js {
-        send_internal(
+    if let Some(scriptlet_js) = plan.scripts.scriptlet_js {
+        send_adblock_script(
             &host_handle,
-            "Page.addScriptToEvaluateOnNewDocument",
+            page,
+            ScriptKind::Scriptlet,
+            plan.seq,
+            plan.bootstrap,
             &json!({ "source": scriptlet_js }),
-            InternalCall::AdblockScript { page, kind: ScriptKind::Scriptlet, seq },
         );
     }
 }
 
-type CosmeticPlan = (Browser, bool, Vec<String>, u64, cosmetic::PageScripts);
+fn send_adblock_script(
+    host: &BrowserHost,
+    page: u64,
+    kind: ScriptKind,
+    seq: u64,
+    bootstrap: bool,
+    params: &Value,
+) {
+    if bootstrap {
+        adjust_bootstrap_pending(page, 1);
+    }
+    let sent = send_internal(
+        host,
+        "Page.addScriptToEvaluateOnNewDocument",
+        params,
+        InternalCall::AdblockScript { page, kind, seq, bootstrap },
+    );
+    if bootstrap && !sent {
+        adjust_bootstrap_pending(page, -1);
+    }
+}
+
+fn inject_live_css(page: u64, host: &BrowserHost, seq: u64, css_js: String) {
+    let _ = send_internal(
+        host,
+        "Page.getFrameTree",
+        &json!({}),
+        InternalCall::LiveCssFrameTree { page, seq, css_js },
+    );
+}
+
+struct CosmeticPlan {
+    browser: Browser,
+    need_enable: bool,
+    bootstrap: bool,
+    bootstrap_blank: bool,
+    old_ids: Vec<String>,
+    seq: u64,
+    scripts: cosmetic::PageScripts,
+}
 
 fn plan_cosmetics(
     helper: &mut state::Helper,
@@ -334,12 +438,96 @@ fn plan_cosmetics(
     entry.cosmetics.prepared_generation = blocker_state.generation;
     entry.cosmetics.seq = entry.cosmetics.seq.saturating_add(1);
     let seq = entry.cosmetics.seq;
+    let bootstrap = entry.bootstrap_url.is_some();
+    let bootstrap_blank = entry.bootstrap_blank;
     let scripts = if host.is_empty() || blocker_state.is_site_disabled(host) {
         cosmetic::PageScripts::default()
     } else {
         cosmetic::build_scripts(&blocker_state.engine, page_url, host)
     };
-    Some((browser, need_enable, old_ids, seq, scripts))
+    Some(CosmeticPlan { browser, need_enable, bootstrap, bootstrap_blank, old_ids, seq, scripts })
+}
+
+fn bootstrap_acked(page: u64) {
+    let ready = state::with(|helper| {
+        let entry = helper.pages.get_mut(&page)?;
+        entry.bootstrap_pending = entry.bootstrap_pending.saturating_sub(1);
+        Some(entry.bootstrap_pending == 0 && entry.bootstrap_url.is_some())
+    })
+    .flatten();
+    if ready == Some(true) {
+        crate::requests::launch_bootstrap(page);
+    }
+}
+
+fn handle_adblock_script(page: u64, kind: ScriptKind, seq: u64, bootstrap: bool, ok: bool, result: &str) {
+    if ok {
+        let identifier = serde_json::from_str::<Value>(result)
+            .ok()
+            .and_then(|val| val.get("identifier").and_then(Value::as_str).map(str::to_owned));
+        if let Some(identifier) = identifier {
+            let stale_browser = state::with(|helper| {
+                let entry = helper.pages.get_mut(&page)?;
+                if entry.cosmetics.seq == seq {
+                    match kind {
+                        ScriptKind::Css => entry.cosmetics.css_script_id = Some(identifier.clone()),
+                        ScriptKind::Scriptlet => entry.cosmetics.scriptlet_script_id = Some(identifier.clone()),
+                    }
+                    None
+                } else {
+                    entry.browser.clone()
+                }
+            })
+            .flatten();
+            if let Some(host) = stale_browser.and_then(|b| b.host()) {
+                let _ = send_internal(
+                    &host,
+                    "Page.removeScriptToEvaluateOnNewDocument",
+                    &json!({ "identifier": identifier }),
+                    InternalCall::Ignore(page),
+                );
+            }
+        }
+    }
+    if bootstrap {
+        bootstrap_acked(page);
+    }
+}
+
+fn browser_if_seq(page: u64, seq: u64) -> Option<Browser> {
+    state::with(|helper| {
+        let entry = helper.pages.get(&page)?;
+        (entry.cosmetics.seq == seq).then(|| entry.browser.clone()).flatten()
+    })
+    .flatten()
+}
+
+fn handle_live_css_tree(page: u64, seq: u64, css_js: String, result: &str) {
+    let frame_id = serde_json::from_str::<Value>(result)
+        .ok()
+        .and_then(|v| v.pointer("/frameTree/frame/id").and_then(Value::as_str).map(str::to_owned));
+    let Some(frame_id) = frame_id else { return };
+    let Some(host) = browser_if_seq(page, seq).and_then(|b| b.host()) else { return };
+    let _ = send_internal(
+        &host,
+        "Page.createIsolatedWorld",
+        &json!({ "frameId": frame_id, "worldName": ISOLATED_WORLD }),
+        InternalCall::LiveCssWorld { page, seq, css_js },
+    );
+}
+
+fn handle_live_css_world(page: u64, seq: u64, css_js: &str, result: &str) {
+    let context_id = serde_json::from_str::<Value>(result)
+        .ok()
+        .and_then(|v| v.get("executionContextId").and_then(Value::as_i64));
+    let Some(context_id) = context_id else { return };
+    let Some(host) = browser_if_seq(page, seq).and_then(|b| b.host()) else { return };
+    let _ = send_internal(
+        &host,
+        "Runtime.evaluate",
+        &json!({ "contextId": context_id, "expression": css_js }),
+        InternalCall::Ignore(page),
+    );
 }
 
 /// Handle a `DevTools` method result if `message_id` belongs to `internal_calls`.
@@ -347,39 +535,24 @@ pub fn on_internal_result(message_id: i32, ok: bool, result: &str) -> bool {
     let Some(call) = state::with(|helper| helper.internal_calls.remove(&message_id)).flatten() else {
         return false;
     };
-    let InternalCall::AdblockScript { page, kind, seq } = call else { return true };
-    if !ok {
-        return true;
-    }
-    let identifier = serde_json::from_str::<Value>(result)
-        .ok()
-        .and_then(|val| val.get("identifier").and_then(Value::as_str).map(str::to_owned));
-    let Some(identifier) = identifier else { return true };
-    let stale_browser = state::with(|helper| {
-        let entry = helper.pages.get_mut(&page)?;
-        if entry.cosmetics.seq == seq {
-            match kind {
-                ScriptKind::Css => entry.cosmetics.css_script_id = Some(identifier.clone()),
-                ScriptKind::Scriptlet => entry.cosmetics.scriptlet_script_id = Some(identifier.clone()),
-            }
-            None
-        } else {
-            entry.browser.clone()
+    match call {
+        InternalCall::Bootstrap(page) => bootstrap_acked(page),
+        InternalCall::AdblockScript { page, kind, seq, bootstrap } => {
+            handle_adblock_script(page, kind, seq, bootstrap, ok, result);
         }
-    })
-    .flatten();
-    if let Some(host) = stale_browser.and_then(|b| b.host()) {
-        send_internal(
-            &host,
-            "Page.removeScriptToEvaluateOnNewDocument",
-            &json!({ "identifier": identifier }),
-            InternalCall::Ignore(page),
-        );
+        InternalCall::LiveCssFrameTree { page, seq, css_js } if ok => {
+            handle_live_css_tree(page, seq, css_js, result);
+        }
+        InternalCall::LiveCssWorld { page, seq, css_js } if ok => {
+            handle_live_css_world(page, seq, &css_js, result);
+        }
+        InternalCall::Ignore(_) | InternalCall::LiveCssFrameTree { .. } | InternalCall::LiveCssWorld { .. } => {}
     }
     true
 }
 
-/// Re-prepare cosmetics for every open page whose host is known.
+/// Re-prepare cosmetics for every open page whose host is known, and
+/// immediately inject updated cosmetic CSS into already-loaded documents.
 pub fn reprepare_all_pages() {
     let targets: Vec<(u64, String, String)> = state::with(|helper| {
         helper
@@ -398,7 +571,7 @@ pub fn reprepare_all_pages() {
     })
     .unwrap_or_default();
     for (id, host, url) in targets {
-        prepare_cosmetics(id, &host, &url);
+        prepare_cosmetics(id, &host, &url, true);
     }
 }
 

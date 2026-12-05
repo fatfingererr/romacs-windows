@@ -25,7 +25,7 @@ fn trivial_calls_eliminate_frames() {
         ),
         "3"
     );
-    assert!(vm.inline_hits > 0, "qualifying body did not run inline");
+    assert!(vm.test_stats.inline_hits > 0, "qualifying body did not run inline");
 }
 
 #[test]
@@ -43,8 +43,8 @@ fn inline_mid_loop_redefinition() {
         "33",
         "next iteration must enter new body"
     );
-    assert!(vm.inline_hits > 0, "fixture did not inline");
-    assert!(vm.speculative_misses > 0);
+    assert!(vm.test_stats.inline_hits > 0, "fixture did not inline");
+    assert!(vm.test_stats.speculative_misses > 0);
 }
 
 #[test]
@@ -61,8 +61,8 @@ fn inline_intervening_call_redefinition() {
         "42",
         "g must redispatch after f"
     );
-    assert!(vm.inline_hits > 0, "fixture did not inline");
-    assert!(vm.speculative_misses > 0);
+    assert!(vm.test_stats.inline_hits > 0, "fixture did not inline");
+    assert!(vm.test_stats.speculative_misses > 0);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn captures_are_not_inlined() {
         "42"
     );
     rejects_definition(&vm);
-    assert_eq!(vm.inline_hits, 0, "captured callee was inlined");
+    assert_eq!(vm.test_stats.inline_hits, 0, "captured callee was inlined");
 }
 
 #[test]
@@ -87,8 +87,8 @@ fn inline_arity_mismatch_falls_back() {
         &mut vm,
         "(defun in-g (x) (1+ x)) (defun in-run () (in-g 1)) (in-run) (in-run)",
     );
-    assert!(vm.inline_hits > 0, "fixture did not inline");
-    let before = vm.inline_hits;
+    assert!(vm.test_stats.inline_hits > 0, "fixture did not inline");
+    let before = vm.test_stats.inline_hits;
     assert_eq!(
         text(
             &mut vm,
@@ -103,7 +103,7 @@ fn inline_arity_mismatch_falls_back() {
         ),
         "caught"
     );
-    assert_eq!(vm.inline_hits, before, "wrong arity entered inline body");
+    assert_eq!(vm.test_stats.inline_hits, before, "wrong arity entered inline body");
     text(&mut vm, "(defun in-g (x y) x)");
     // Same warmed call site: first miss refreshes the descriptor, second call
     // exercises cached arity admission (not just the cold arity check).
@@ -117,7 +117,7 @@ fn inline_arity_mismatch_falls_back() {
             "cached arity mismatch must fall back"
         );
     }
-    assert_eq!(vm.inline_hits, before);
+    assert_eq!(vm.test_stats.inline_hits, before);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn control_regions_are_not_inlined() {
             "7"
         );
         rejects_definition(&vm);
-        assert_eq!(vm.inline_hits, 0, "control body was inlined: {body}");
+        assert_eq!(vm.test_stats.inline_hits, 0, "control body was inlined: {body}");
         if body.contains("unwind-protect") {
             assert_eq!(text(&mut vm, "in-clean"), "t");
         }
@@ -154,7 +154,7 @@ fn dynamic_binding_is_not_inlined() {
         "7"
     );
     rejects_definition(&vm);
-    assert_eq!(vm.inline_hits, 0, "dynamic binding was inlined");
+    assert_eq!(vm.test_stats.inline_hits, 0, "dynamic binding was inlined");
     assert_eq!(text(&mut vm, "in-special"), "1");
 }
 
@@ -177,14 +177,14 @@ fn inline_and_generic_agree() {
         );
         let mut inline = Vm::new();
         let mut generic = Vm::new();
-        generic.disable_inline = true;
+        generic.test_stats.disable_inline = true;
         assert_eq!(
             text(&mut inline, &source),
             text(&mut generic, &source),
             "{source}"
         );
-        assert!(inline.inline_hits > 0, "fixture did not inline: {source}");
-        assert_eq!(generic.inline_hits, 0);
+        assert!(inline.test_stats.inline_hits > 0, "fixture did not inline: {source}");
+        assert_eq!(generic.test_stats.inline_hits, 0);
     }
 }
 
@@ -197,7 +197,7 @@ fn inline_survives_forced_moving_collection() {
         &mut vm,
         "(defun in-g (x) x) (defun in-run (x) (in-g x)) (in-run '(7)) (in-run '(8))",
     );
-    assert!(vm.inline_hits > 0, "fixture did not inline");
+    assert!(vm.test_stats.inline_hits > 0, "fixture did not inline");
     // Force a dead prefix and prove the surviving argument moved, rather than
     // merely assuming a low collection threshold entails compaction.
     for _ in 0..100 {
@@ -223,7 +223,7 @@ fn inline_survives_forced_moving_collection() {
     );
     assert_ne!(vm.var(slot), old, "live argument did not move");
     assert!(
-        vm.inline_hits > 10000,
+        vm.test_stats.inline_hits > 10000,
         "inlining was not active across collection"
     );
     assert!(vm.mutator_rest.execution.at_rest());
@@ -240,13 +240,13 @@ fn inline_sealed_primitive_ignores_redefinition() {
         &mut vm,
         "(defun in-g (x) (1+ x)) (defun in-run () (in-g 2)) (in-run) (in-run)",
     );
-    assert!(vm.inline_hits > 0);
-    let hits = vm.inline_hits;
+    assert!(vm.test_stats.inline_hits > 0);
+    let hits = vm.test_stats.inline_hits;
     assert_eq!(
         text(&mut vm, "(fset '1+ (lambda (x) 99)) (in-run) (in-run)"),
         "3"
     );
-    assert!(vm.inline_hits > hits, "the sealed body must still be inlined");
+    assert!(vm.test_stats.inline_hits > hits, "the sealed body must still be inlined");
 }
 
 #[test]
@@ -258,13 +258,13 @@ fn inline_type_and_overflow_bailouts_preserve_generic_results() {
         );
         let mut inline = Vm::new();
         let mut generic = Vm::new();
-        generic.disable_inline = true;
+        generic.test_stats.disable_inline = true;
         assert_eq!(
             text(&mut inline, &source),
             text(&mut generic, &source),
             "{call}"
         );
-        assert!(inline.inline_hits > 0);
+        assert!(inline.test_stats.inline_hits > 0);
     }
 }
 

@@ -17,11 +17,15 @@
 
 mod adblock_cef;
 mod client;
+mod dialogs;
+mod downloads;
 mod ffi;
 mod gui;
 mod keys;
 mod paint;
 mod pointer;
+mod popups;
+mod prompts;
 mod render;
 mod requests;
 mod state;
@@ -29,13 +33,13 @@ mod state;
 use std::ffi::{CString, OsString, c_char};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 // cef-rs's wrap macros name its traits and types unqualified.
 use cef::*;
 use romacs_browser::args::Mode;
-use romacs_browser::{abi, args, control};
+use romacs_browser::{abi, args, control, widevine};
 use romacs_browser_proto::{Push, Request, exit};
 
 fn main() {
@@ -89,6 +93,7 @@ fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
         None => cef_argv.extend(args::HEADLESS.map(OsString::from)),
     }
     let (frames, endpoint) = gui.map(|gui| (gui.frames, gui.endpoint)).unzip();
+    widevine(&ours.profile);
     let main_args = CefArgs::new(cef_argv);
     if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile)), Some(&mut HelperApp::new()), null_mut()) != 1 {
         eprintln!("{}", init_failure(cef::get_exit_code(), &ours.profile));
@@ -126,6 +131,15 @@ fn read(mut receiver: control::Receiver) {
         }
     }
     requests::post(Request::Shutdown);
+}
+
+/// Point Chromium at a Widevine CDM on the machine, if the profile names
+/// none it can load ([`romacs_browser::widevine`]); a failure only loses DRM.
+fn widevine(profile: &Path) {
+    let dirs = widevine::default_dirs(std::env::var_os("XDG_DATA_HOME").map(PathBuf::from), std::env::var_os("HOME").map(PathBuf::from));
+    if let Err(error) = widevine::setup(profile, &dirs) {
+        eprintln!("romacs-browser: no Widevine hint in {}: {error}", profile.display());
+    }
 }
 
 fn settings(profile: &Path) -> Settings {
@@ -173,16 +187,35 @@ impl CefArgs {
     fn get(&self) -> &MainArgs { &self.args }
 }
 
+/// Disable a Chromium feature without discarding any already listed in
+/// `--disable-features`.
+fn disable_feature(command_line: &CommandLine, feature: &str) {
+    let switch = CefString::from("disable-features");
+    let current = CefString::from(&command_line.switch_value(Some(&switch))).to_string();
+    if current.split(',').any(|entry| entry.trim() == feature) {
+        return;
+    }
+    let next = if current.is_empty() { feature.to_owned() } else { format!("{current},{feature}") };
+    command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(next.as_str())));
+}
+
 wrap_app! {
     struct HelperApp;
     impl App {
         /// Pages scroll without animation: Chromium drops a keyboard scroll
         /// that arrives as the last one's smooth-scroll animation ends, so
-        /// End then Home lost the Home.
+        /// End then Home lost the Home. HTTP credentials are the session's
+        /// to ask (`dialogs.rs`): without its switch Chrome's own login
+        /// prompt takes them, which a windowless page cannot show. FedCM's
+        /// native account-picker bubble assumes a Chrome browser window and
+        /// dereferences NULL in windowless mode, crashing the helper.
         fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
             let browser = process_type.is_none_or(|kind| kind.to_string().is_empty());
             if let (true, Some(command_line)) = (browser, command_line) {
-                command_line.append_switch(Some(&CefString::from("disable-smooth-scrolling")));
+                for switch in ["disable-smooth-scrolling", "disable-chrome-login-prompt"] {
+                    command_line.append_switch(Some(&CefString::from(switch)));
+                }
+                disable_feature(command_line, "FedCm");
             }
         }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }

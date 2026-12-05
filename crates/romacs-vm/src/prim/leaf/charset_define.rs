@@ -18,7 +18,7 @@ impl Leaf<'_> {
     #[inline(always)]
     fn charset_map_path(&mut self) -> Value {
         let slot = self.vm.slot("charset-map-path");
-        self.vm.specials.insert("charset-map-path".into());
+        self.vm.declare_special_name("charset-map-path");
         if self.vm.var(slot) == Value::UNBOUND {
             let directory = crate::host::runtime_root().join("etc/charsets");
             let path = self.string(&directory.to_string_lossy());

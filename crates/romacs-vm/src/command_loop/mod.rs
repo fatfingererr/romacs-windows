@@ -37,9 +37,8 @@ pub(crate) use idle::idle_round;
 pub(crate) use dispatch::native as native_command;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
-pub(crate) use idle::special as special_host_key;
-pub(crate) use step::{command_loop_step, finish, reset};
-pub(crate) use turn::command_loop_prologue;
+pub(crate) use step::{command_loop_read, command_loop_step, command_turn, finish, reset};
+pub(crate) use turn::{command_loop_prologue, command_loop_recover};
 pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
 
@@ -146,12 +145,6 @@ impl Vm {
         let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
         self.streams_idle()?;
         Ok(std::mem::replace(&mut self.mutator.current_stream, id).number())
-    }
-}
-
-impl Vm {
-    pub(crate) fn unread_before_owner_input(&mut self) -> bool {
-        self.deferred_event.is_some() || read_char::unread_p(self)
     }
 }
 
@@ -396,9 +389,6 @@ impl Args {
     pub(super) fn one(a: Value) -> Self {
         Self { values: [a, Value::NIL], count: 1 }
     }
-    pub(super) fn two(a: Value, b: Value) -> Self {
-        Self { values: [a, b], count: 2 }
-    }
 }
 
 /// Run BODY in a fresh non-command busy scope (first `C-g` queues as key 7;
@@ -415,16 +405,6 @@ pub(crate) fn non_command_scope<'b, T>(
     outcome
 }
 
-/// The function NAME called on the arguments ARGS gives, its value dropped.
-fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Known, a: A,
-    args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
-    let frame = m.leaf(a, move |vm, a| {
-        let Args { values: [first, second], count } = args(vm, a);
-        let call = [vm.known_symbol(name), first, second];
-        vm.root_frame(&call[..=count])
-    });
-    call_to(m, gc, frame, None)
-}
 /// `call` with the variables NAMES bound to the values BIND gives, as `let`
 /// binds them, around the call.
 fn call_bound<'b, A: crate::brand::Plain + Copy>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize, names: &'static [&'static str], a: A,

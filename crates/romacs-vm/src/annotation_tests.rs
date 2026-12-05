@@ -708,10 +708,10 @@ fn single_property_scans_cost_the_deciding_runs() {
            (put-text-property 15000 15003 'mark t))",
     ).unwrap();
     let probes = |vm: &mut Vm, source: &str, expected: &str| {
-        vm.variable_read_probes.set(0);
+        vm.test_stats.variable_read_probes.set(0);
         let value = vm.eval_source_raw(source).unwrap();
         assert_eq!(vm.display(value).unwrap(), expected, "{source}");
-        vm.variable_read_probes.get()
+        vm.test_stats.variable_read_probes.get()
     };
     for (source, expected) in [
         ("(text-property-any 1 20001 'mark 'absent)", "nil"),

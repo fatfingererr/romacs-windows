@@ -73,7 +73,7 @@ errors occupy their own reply element and do not cancel subsequent elements.
 This is a trusted local interface, not a sandbox. `process-lines` launches local
 programs synchronously without a shell or resource limits.
 
-## Source IR cache and direct tier
+## Source IR cache
 
 The source key binds exact source text, cache ABI and the compiler fingerprint
 (all crate Rust sources, build inputs, toolchain, target and features). Entries
@@ -87,17 +87,13 @@ reuse: rereading source must not reuse a previously mutated literal. Prepared
 functions instead retain their literal identity across invocations.
 
 Lisp inspection: `(eval-cache-stats)` returns
-`[hits compilations invalidations disk-hits direct-calls entries]`;
+`[hits compilations invalidations disk-hits entries]`;
 `(eval-cache-entries)` returns sorted source keys. `(eval-cache-clear)` clears
 in-memory lookups, not compiled functions that may still be referenced by
 closures.
 
-At most eight syntax nodes, atomic arguments, and an installed supported
-primitive qualify for direct apply without compilation. This is a bounded
-eligibility rule, not a claimed universal measured crossover. The calibration
-compares tiny direct calls, cold compilation, warm source reuse and handles
-against GNU and SBCL. Warm resubmission is an agent-only pattern; GNU/SBCL cold
-eval do not retain matching compiled state.
+Warm resubmission is an agent-only pattern; GNU/SBCL cold eval do not retain
+matching compiled state.
 
 ## Source loading and bootstrap
 
@@ -135,7 +131,7 @@ untraced and read-only (`src/frozen.rs`), and GUI startup restores a world image
 (`src/world/`).
 
 Release uses threaded sibling-call handlers; debug drives the same handlers one
-at a time. Named call caches guard mutable function cells. Activations consult
+at a time. World-epoch entry caches and slot versions guard mutable function cells. Activations consult
 the dynamically bound `max-lisp-eval-depth`; register storage and native
 reentry stacks grow at guarded boundaries, and activations and the compiler
 refuse recoverably on low remaining native stack. There are signed 62-bit

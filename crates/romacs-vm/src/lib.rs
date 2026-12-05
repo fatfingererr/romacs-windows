@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod callint_tests;
 #[cfg(test)]
+mod park_tests;
+#[cfg(test)]
 mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;
@@ -39,6 +41,9 @@ mod command_set;
 mod command;
 mod command_loop;
 mod owner_turn;
+mod park;
+mod turn_claims;
+mod turn_selection;
 mod interpreted_closure;
 use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
@@ -75,7 +80,6 @@ mod html_entities;
 mod xml_read;
 pub mod host;
 pub mod world;
-pub mod flight;
 pub mod host_calls;
 mod twin;
 pub mod compiled_lisp;
@@ -84,9 +88,10 @@ mod watchers;
 mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
+pub use park::CommandStep;
 pub use command_loop::IdleRound;
-pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PendingInput, QUIT_CHAR};
-pub use subprocess::{ProcessWatch, ready_now};
+pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
+pub use subprocess::{ProcessWatch, poll_now, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
@@ -95,7 +100,7 @@ pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
 pub use browser_host::{
-    BrowserButton, BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
+    BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserEventKind, BrowserField, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
     BrowserStatus, BrowserTicket,
 };
 pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
@@ -260,7 +265,7 @@ mod eval_data;
 mod eval_buffer;
 mod source_cache;
 mod macroexpand;
-pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
+pub use source_cache::{PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
@@ -285,9 +290,7 @@ mod tails;
 mod prim;
 mod point_reads;
 
-/// Where escapes deferred to a reach wait (`Vm::defer_escape`), and the
-/// primitive a reach takes its own with.
-const DEFERRED_ESCAPES: &str = "romacs--deferred-escapes";
+/// The primitive a reach takes its deferred escape with (`Vm::defer_escape`).
 const TAKE_DEFERRED_ESCAPE: &str = "romacs--take-deferred-escape";
 fn take_deferred_escape_form(id: i64) -> Form {
     Form::List(vec![Form::Sym(TAKE_DEFERRED_ESCAPE.into()), Form::Int(id)])
@@ -401,7 +404,7 @@ impl Imm {
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,
-            7 => value.payload() == 0 || !vm.own_symbol_names.contains_key(&(value.payload() as usize - 1)),
+            7 => value.payload() == 0 || !vm.reclaimable(value.payload() as usize - 1),
             _ => value == Value::NIL || value == Value::TRUE,
         };
         fixed.then_some(Imm(value))
@@ -817,7 +820,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("eval-cache-entries", Primitive::CacheEntries),
     ("load", Primitive::Load),
     ("require", Primitive::Require),
-    ("eval", Primitive::Eval),
+    ("#:vm2-eval", Primitive::Eval), // T2 defsubr now (prims/eval.rs); the ordinal stays.
     // `provide' is a T2 defsubr (prims/provide.rs) so it can run load hooks;
     // the row stays because legacy primitive references are table ordinals.
     ("#:vm2-provide", Primitive::Provide),
@@ -1046,7 +1049,7 @@ enum Op {
     Define(usize, usize),
     DefineMacro(usize, usize),
     Call(usize, usize, usize, usize),
-    Direct(usize, usize, usize, usize, usize),
+    Direct(usize, usize, usize, usize),
     /// A call GNU compiles to a byte code (sealed.rs): the primitive itself,
     /// never the function cell. (destination, symbol slot, first argument, count)
     Sealed(usize, usize, usize, usize),
@@ -1091,7 +1094,7 @@ impl Op {
     /// A call's argument window: its first register and its count.
     fn window(&self) -> Option<(usize, usize)> {
         match *self {
-            Self::Call(_, _, start, count) | Self::Direct(_, _, _, start, count) | Self::Sealed(_, _, start, count) => {
+            Self::Call(_, _, start, count) | Self::Direct(_, _, start, count) | Self::Sealed(_, _, start, count) => {
                 Some((start, count))
             }
             // The argument, the tail and the count.
@@ -1126,7 +1129,7 @@ impl Op {
                 *start = map(*start);
             }
             Self::MapNext(start, _) => *start = map(*start),
-            Self::Direct(d, _, _, start, _) | Self::Sealed(d, _, start, _) => {
+            Self::Direct(d, _, start, _) | Self::Sealed(d, _, start, _) => {
                 *d = map(*d);
                 *start = map(*start);
             }
@@ -1187,15 +1190,14 @@ struct Function {
 }
 /// A function body a compiled load left in its artifact's bytes
 /// (`Vm::decode_pending`), with what the body names: a collection keeps
-/// its VALUES (moving them with the heap) and CHILDREN alive, and its
-/// inline CACHES claimed, as it would through decoded code.
+/// its VALUES (moving them with the heap) and CHILDREN alive, as it would
+/// through decoded code.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct PendingBody {
     bytes: Arc<Vec<u8>>,
     body: std::ops::Range<usize>,
     values: Vec<Value>,
     children: Vec<usize>,
-    caches: Vec<usize>,
     /// The artifact's names, as slots.
     names: Arc<Vec<usize>>,
 }
@@ -1332,11 +1334,6 @@ fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
     }
     Ok((positional - usize::from(rest), required, rest))
 }
-#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
-struct Cache {
-    version: u64,
-    target: Value,
-}
 use slots::Slot;
 /// A variable's declaration as one with buffer-local values: written at
 /// its first localization (GNU's `SYMBOL_LOCALIZED` and `local_if_set`).
@@ -1413,10 +1410,6 @@ pub(crate) const RECENT_KEYS: usize = 300;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 
-/// `Vm::attention`'s bit: a region attached under id pressure asks for a
-/// collection soon.
-pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
-
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -1433,6 +1426,30 @@ pub(crate) const CALL_PROFILER: u8 = 1 << 0;
 /// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
 pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
 
+/// Test-only hit counters and toggles folded into one `Vm` field.
+#[cfg(test)]
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct TestStats {
+    // CELL(Plain)
+    variable_read_probes: std::cell::Cell<usize>,
+    speculative_hits: usize,
+    inline_hits: usize,
+    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
+    general_hits: usize,
+    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
+    generated_hits: usize,
+    /// Member calls a continuation made of the closure it remembered (`KEntry`).
+    k_entry_hits: usize,
+    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
+    symbol_entry_hits: usize,
+    /// Applies a direct site made without the generic path.
+    apply_hits: usize,
+    disable_inline: bool,
+    speculative_misses: usize,
+    /// Times `buffer_index` resolved the current buffer afresh.
+    buffer_resolutions: usize,
+}
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Vm {
@@ -1442,10 +1459,6 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// The original `:null` and `:false` symbols, even after `unintern`.
-    // Their initial-obarray slots are never reclaimed.
-    // GC_CLASS(Free)
-    json_defaults: [Value; 2],
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
@@ -1453,8 +1466,6 @@ pub struct Vm {
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
     known_slots: [usize; known::KNOWN_COUNT],
-    // GC_CLASS(Free)
-    case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
@@ -1470,46 +1481,9 @@ pub struct Vm {
     /// `CALL_OBSERVING`), tested once with `Engine::call_flags` on frame entry.
     // GC_CLASS(Free)
     call_flags: u8,
-    // CELL(Plain)
     #[cfg(test)]
     // GC_CLASS(Free)
-    variable_read_probes: std::cell::Cell<usize>,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    speculative_hits: usize,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    inline_hits: usize,
-    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    general_hits: usize,
-    /// Calls a site made of a generated primitive it remembered (`GENERATED_ENTRY`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    generated_hits: usize,
-    /// Member calls a continuation made of the closure it remembered (`KEntry`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    k_entry_hits: usize,
-    /// Calls that found their symbol's resolution remembered (`SymbolEntry`).
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    symbol_entry_hits: usize,
-    /// Applies a direct site made without the generic path.
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    apply_hits: usize,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    disable_inline: bool,
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    speculative_misses: usize,
-    /// Times `buffer_index` resolved the current buffer afresh.
-    #[cfg(test)]
-    // GC_CLASS(Free)
-    buffer_resolutions: usize,
+    test_stats: TestStats,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
     /// The rest of that context, which no world image holds: the engines'
@@ -1519,6 +1493,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     owner_turns: owner_turn::Turns,
+    /// The host turns' buffer write claims (`turn_claims.rs`).
+    #[snapshot(at_rest)]
+    // Turn and buffer serials: no Value.
+    // GC_CLASS(Free)
+    turn_claims: turn_claims::TurnClaims,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
@@ -1542,20 +1521,6 @@ pub struct Vm {
     // A dead string's box, holding no Value; emptied before a capture.
     // GC_CLASS(Free)
     string_pool: data::KeptStrings,
-    /// The call caches filled since the last collection, up to
-    /// `gc::CACHES_FILLED` (`Vm::empty_dead_caches`): only these may name
-    /// what a minor frees.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    caches_filled: Vec<u32>,
-    /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
-    /// the expander's forms, by variable slot, while the value is the same
-    /// object: dropped when that value dies, rewritten when it moves.
-    #[snapshot(at_rest)]
-    // An entry goes when the value it was converted from dies (gc.rs), and
-    // a moving collection rewrites that value.
-    // GC_CLASS(Cache)
-    mode_line_forms: std::collections::HashMap<usize, (Value, Form)>,
     /// GNU's image caches (graphics.rs): facts of the images frames have
     /// loaded, their pixels the display host's.
     #[snapshot(at_rest)]
@@ -1565,8 +1530,7 @@ pub struct Vm {
     /// by the list object (`Vm::lambda_list_closure`): an ephemeron, each
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
-    // An ephemeron table: unlike `mode_line_forms`, whose entries keep
-    // nothing alive, an entry here is traced while its list, the key, lives
+    // An ephemeron table: each entry is traced while its list, the key, lives
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
@@ -1584,8 +1548,11 @@ pub struct Vm {
     loader: loader::Loader,
     // GC_CLASS(Free)
     source_cache: source_cache::SourceCache,
+    /// True while compiling built-in annotation definitions (`annotations.rs`),
+    /// so reader interning never expands user macros.
+    #[snapshot(fresh)]
     // GC_CLASS(Free)
-    macros: HashSet<usize>,
+    macros_inhibited: bool,
     /// profiler.c's CPU and memory profilers (`profiler.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
@@ -1641,7 +1608,6 @@ pub struct Vm {
     deferred_escapes: i64,
     /// Blocking waits reached where no other turn could run (`Vm::block`).
     // GC_CLASS(Free)
-    unswitchable_waits: u64,
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
@@ -1695,21 +1661,6 @@ pub struct Vm {
     // (frozen.rs), so no store.
     // GC_CLASS(Rescanned)
     regions: frozen::Regions,
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    region_free: Vec<usize>,
-    /// The regions attached since the last collection, which a minor frees
-    /// when it does not reach them (`Vm::sweep_young_regions`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    region_young: Vec<usize>,
-    /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
-    /// test a generated call's return makes, whatever the reason, as GNU's
-    /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
-    /// region ids are live, collect at the next entry (`frozen.rs`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    attention: u8,
     /// Worker isolates and, in a worker, the parent peer (`isolate.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
@@ -1738,28 +1689,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
-    // GC_CLASS(Free)
-    buffer_slot: usize,
-    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
-    // GC_CLASS(Free)
-    pub(crate) hold_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) multibyte_slot: usize,
-    // GC_CLASS(Free)
-    truncate_lines_slot: usize,
-    /// The slots of `permanent-local' and `permanent-local-hook', the
-    /// properties `kill-all-local-variables' asks each Lisp local about, and
-    /// of the hook it runs first.
-    // GC_CLASS(Free)
-    pub(crate) permanent_local_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) permanent_local_hook_slot: usize,
-    // GC_CLASS(Free)
-    pub(crate) change_major_mode_hook_slot: usize,
-    /// The slot of `obarray`, the variable, kept from its making
-    /// (`Vm::slot`); `usize::MAX` until then (`Vm::initial_obarray`).
-    // GC_CLASS(Free)
-    obarray_slot: usize,
     /// Owner of syntax.c's defun-start cache (`BufferState::defun_start`).
     // GC_CLASS(Free)
     defun_start_epoch: u64,
@@ -1785,22 +1714,10 @@ pub struct Vm {
     // GC_CLASS(Root)
     reads: command_loop::Reads,
     // GC_CLASS(Free)
-    fixnum_slots: [usize; 2],
-    /// `char-property-alias-alist' and `default-text-properties', which
-    /// textget reads for every property a character does not have.
-    // GC_CLASS(Free)
-    textget_slots: [usize; 2],
-    // GC_CLASS(Free)
     gc_stats: HeapStats,
-    /// The flight recorder's text digests for this VM's steps (flight.rs).
-    // GC_CLASS(Free)
-    flight_texts: flight::TextDigests,
     /// Where the last collection's time went (`romacs--gc-phases').
     // GC_CLASS(Free)
     gc_times: gc::GcTimes,
-    /// What the last mark counted (`garbage-collect's statistics).
-    // GC_CLASS(Free)
-    gc_census: gc::Census,
     /// The restored world image, as `make_image_permanent` found it.
     // The restored image's symbols of obarrays of their own, by slot: roots of
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
@@ -1821,11 +1738,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     payload_settled: usize,
-    /// Vector and record slots the last collection kept, which it traced:
+    /// The payload (`data::payload_bytes`) the last full's mark traced:
     /// with `gc_retained', the live heap the proportional rule paces by, so
-    /// a big kept vector spaces out the collections that trace it.
+    /// a big kept vector or string spaces out the collections that trace it.
     // GC_CLASS(Free)
-    gc_retained_slots: usize,
+    gc_marked_payload: usize,
     /// Compiled code units (IR ops, lowered instructions) the last
     /// collection traced: with `gc_retained', what a collection traverses.
     // GC_CLASS(Free)
@@ -1852,31 +1769,12 @@ pub struct Vm {
     /// The initial obarray's names, by their bytes (names.rs).
     // GC_CLASS(Free)
     names: names::Names,
-    /// By slot, whether `names' maps the slot's name to it: membership of
-    /// the initial obarray, answered without hashing the name.
-    // GC_CLASS(Free)
-    initial_obarray: Vec<bool>,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
-    // The symbols the collector reclaims once unreached, by slot, with the
-    // names they were made with: those of obarrays of their own and the
-    // uninterned. Read for the symbols marked, which these are only if reached.
-    // GC_CLASS(Rescanned)
-    own_symbol_names: HashMap<usize, Value>,
-    // Which of those are uninterned (`make-symbol'), in no obarray.
-    // GC_CLASS(Free)
-    uninterned_slots: HashSet<usize>,
-    // The names interned symbols were made with: kept as long as they are.
+    /// The names `symbol-name` kept for nil and t, which have no slot
+    /// (`Slots::name` holds the rest); UNBOUND for none yet.
     // GC_CLASS(Root)
-    permanent_symbol_names: HashMap<u64, Value>,
-    /// The symbol names made since the last collection, the only ones a
-    /// minor can find young: those `keep_symbol_name` took, and those
-    /// of symbols of obarrays of their own (`own_symbol_names`).
-    #[snapshot(at_rest)]
-    // What that map took since the last collection: a minor's roots for it,
-    // a full reading the map; emptied at every collection.
-    // GC_CLASS(Root)
-    names_added: Vec<Value>,
+    constant_names: [Value; 2],
     /// Counted-handle pool for Lisp values stored inside `romacs-store`.
     // GC_CLASS(Root)
     pub(crate) store_pool: store_val::StorePool,
@@ -1891,17 +1789,16 @@ pub struct Vm {
     generated_slots: HashMap<usize, GeneratedName>,
     // GC_CLASS(Root)
     slots: slots::Slots,
+    /// The names declared special before their symbols are made (the C
+    /// variables, special from the start): `new_slot` takes a name's
+    /// declaration onto its slot, so a symbol made again after `unintern`
+    /// is not special.
     // GC_CLASS(Free)
-    specials: NameSet<String>,
-    /// Bumped whenever a symbol stops being special or an uninterned one's
-    /// declaration changes: with the size of `specials', which an insertion
-    /// that matters grows, it keys `special_cache'.
+    unmade_specials: NameSet<String>,
+    /// Bumped whenever a declaration changes or a name stops naming its
+    /// symbol: it keys `kept_memo` and the display's variable slots.
     // GC_CLASS(Free)
     special_changes: u64,
-    /// Per slot, `slot_is_special''s last answer and the key it held under
-    /// (`Vm::special_key'), for the late bindings' check at each `let'.
-    // GC_CLASS(Free)
-    special_cache: Vec<u64>,
     /// `Vm::kept_specials`'s last answer (local_specials.rs).
     // GC_CLASS(Free)
     kept_memo: local_specials::KeptMemo,
@@ -1928,16 +1825,18 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     tracking: Option<Box<world::Tracking>>,
-    /// glibc's localtime_offset: the last mktime result's difference from
-    /// its local time, where the next encode-time starts its search.
-    // GC_CLASS(Free)
-    mktime_offset: i64,
-    /// glibc's rule_dstoff, which __tzfile_default lends a rule-less TZ.
-    // GC_CLASS(Free)
-    tz_rule_dstoff: i64,
+    /// The keymap and char-table traversals under way (`map_keymap::Cursors`).
+    // GC_CLASS(Root)
+    map_cursors: map_keymap::Cursors,
     /// The local time zone set-time-zone-rule installed.
     // GC_CLASS(Free)
     local_zone: LocalZone,
+    /// The zone rule last read, by the TZ rule it was read for (None:
+    /// /etc/localtime, with that file's mtime and inode): another TZ or a
+    /// changed file misses it, set-time-zone-rule drops it.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    zone_cache: Option<(Option<String>, Option<(i64, i64, u64)>, std::sync::Arc<prim::prims::time::ZoneRule>)>,
     /// keyboard.c recent_keys: the last input events and the commands they
     /// ran, as names (the heap may compact under the command loop).
     // GC_CLASS(Free)
@@ -1976,8 +1875,6 @@ pub struct Vm {
     command_set: command_set::CommandSet,
     // GC_CLASS(Free)
     completion_case_memo: Option<(u64, usize, std::sync::Arc<Vec<(u32, u32, i64)>>)>,
-    // GC_CLASS(Cache)
-    caches: Vec<Cache>,
     /// alloc.c's `finalizers': every finalizer not yet found unreachable.
     /// Not roots; the collector dooms those it does not reach.
     // Not roots: the collector dooms those it does not reach.
@@ -1994,9 +1891,6 @@ pub struct Vm {
     /// aftermath has not looked (`Vm::take_undo_offer`).
     // GC_CLASS(Free)
     undo_offers_due: bool,
-    // Custom symbols' entries are read with their symbol, and will shade at their store.
-    // GC_CLASS(Owed)
-    conditions: conditions::Registry,
     /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no
     /// embedder holds.
     #[snapshot(fresh)]
@@ -2035,9 +1929,8 @@ impl Vm {
     fn declare_text_property_specials(&mut self) {
         self.declare_special_raw("default-text-properties", Value::NIL);
         self.declare_special_raw("char-property-alias-alist", Value::NIL);
-        self.textget_slots = [self.slot("char-property-alias-alist"), self.slot("default-text-properties")];
         for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
-            self.specials.insert(name.into());
+            self.declare_special_name(name);
         }
     }
 
@@ -2049,56 +1942,33 @@ impl Vm {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
-            json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             known_slots: [usize::MAX; known::KNOWN_COUNT],
-            case_symbols_slot: usize::MAX,
             print_number_index: 0,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
             call_flags: 0,
             #[cfg(test)]
-            variable_read_probes: std::cell::Cell::new(0),
-            #[cfg(test)]
-            speculative_hits: 0,
-            #[cfg(test)]
-            inline_hits: 0,
-            #[cfg(test)]
-            general_hits: 0,
-            #[cfg(test)]
-            generated_hits: 0,
-            #[cfg(test)]
-            k_entry_hits: 0,
-            #[cfg(test)]
-            symbol_entry_hits: 0,
-            #[cfg(test)]
-            apply_hits: 0,
-            #[cfg(test)]
-            disable_inline: false,
-            #[cfg(test)]
-            speculative_misses: 0,
-            #[cfg(test)]
-            buffer_resolutions: 0,
+            test_stats: TestStats::default(),
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
+            turn_claims: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
             string_pool: Default::default(),
-            caches_filled: Vec::new(),
-            names_added: Vec::new(),
+            constant_names: [Value::UNBOUND; 2],
             store_pool: store_val::StorePool::default(),
             next_anchor_serial: 1,
             payload_settled: 0,
-            mode_line_forms: Default::default(),
             images: Default::default(),
             lambda_lists: Default::default(),
             status_bar_parts: None,
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
-            macros: HashSet::default(),
+            macros_inhibited: false,
             profiler: profiler::Profiler::default(),
             deferred_event: None,
             typing: typing::Typing::default(),
@@ -2111,7 +1981,6 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
-            unswitchable_waits: 0,
             face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
@@ -2124,39 +1993,24 @@ impl Vm {
             window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),
             regions: frozen::Regions::default(),
-            region_free: Vec::new(),
-            region_young: Vec::new(),
-            attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
             live_image: world::save::Saver::default(),
             inotify: None,
             file_watch: file_watch::FileWatch::default(),
             agent_logs: prim::AgentLogs::default(),
-            buffer_slot: 0,
-            hold_slot: 0,
-            multibyte_slot: 0,
-            truncate_lines_slot: usize::MAX,
-            permanent_local_slot: usize::MAX,
-            permanent_local_hook_slot: usize::MAX,
-            change_major_mode_hook_slot: usize::MAX,
-            obarray_slot: usize::MAX,
             defun_start_epoch: 0, suspension_ids: 0,
             variable_redirects: Vec::new(),
             forwarded: forwarded::Forwarded::default(),
             streams: command_loop::Streams::default(),
             reads: command_loop::Reads::default(),
-            fixnum_slots: [usize::MAX; 2],
-            textget_slots: [usize::MAX; 2],
             gc_stats: HeapStats::default(),
-            flight_texts: Default::default(),
             gc_times: Default::default(),
-            gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),
             collection_log: gc::CollectionLog::default(),
             gc_retained: 0,
             gc_payload_bytes: 0,
-            gc_retained_slots: 0,
+            gc_marked_payload: 0,
             gc_code: 0,
             gc_floor: None,
             job_budget: None,
@@ -2164,20 +2018,15 @@ impl Vm {
             gc_stress: gc::Stress::from_env(),
             allocation: Default::default(),
             names: names::Names::default(),
-            initial_obarray: Vec::new(),
             symbol_names: vec![],
-            own_symbol_names: HashMap::default(),
-            permanent_symbol_names: HashMap::default(),
-            uninterned_slots: HashSet::default(),
             native_case_serials: [0; 4],
             char_table_writes: 0,
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
             generated_slots: HashMap::default(),
             slots: slots::Slots::default(),
-            specials: NameSet::default(),
+            unmade_specials: NameSet::default(),
             special_changes: 0,
-            special_cache: Vec::new(),
             kept_memo: Default::default(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
@@ -2187,9 +2036,9 @@ impl Vm {
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
-            mktime_offset: 0,
-            tz_rule_dstoff: 0,
+            map_cursors: Default::default(),
             local_zone: LocalZone::Process,
+            zone_cache: None,
             recent_keys: std::collections::VecDeque::new(),
             lossage_limit: RECENT_KEYS,
             conses: Default::default(),
@@ -2198,12 +2047,10 @@ impl Vm {
             completion_walks: 0,
             command_set: command_set::CommandSet::default(),
             completion_case_memo: None,
-            caches: vec![],
             finalizers: vec![],
             doomed_finalizers: Default::default(),
             post_gc_due: false,
             undo_offers_due: false,
-            conditions: conditions::Registry::default(),
             rooted: handle::RootSet::default(),
             settle: gc_mark::ArenaSettle,
         };
@@ -2221,11 +2068,8 @@ impl Vm {
         let not = vm.slot("not");
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
-        vm.buffer_slot = vm.slot("#:vm2-current-buffer");
         vm.declare_special_raw(change_hold::HOLD, Value::NIL);
-        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
-        vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
             "most-positive-fixnum",
             Value::integer(Value::MAX_FIXNUM).unwrap(),
@@ -2234,20 +2078,17 @@ impl Vm {
             "most-negative-fixnum",
             Value::integer(Value::MIN_FIXNUM).unwrap(),
         );
-        vm.fixnum_slots = [
-            vm.slot("most-positive-fixnum"),
-            vm.slot("most-negative-fixnum"),
-        ];
         vm.initialize_loader();
         vm.initialize_autoload();
         vm.declare_fileio_specials();
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): declares the
         // environment specials by name; reads no slot
-        vm.specials.extend(["process-environment".into(), "initial-environment".into(), "exec-path".into()]);
+        for name in ["process-environment", "initial-environment", "exec-path"] { vm.declare_special_name(name); }
         // C specials are special before their symbols are first interned, so
         // already-read forms compile their bindings dynamically.
-        vm.specials.extend(forwarded::C_SPECIALS.iter().map(|v| v.name)
-            .filter(|name| !forwarded::NOT_SPECIAL.contains(name)).map(str::to_owned));
+        for name in forwarded::C_SPECIALS.iter().map(|v| v.name).filter(|name| !forwarded::NOT_SPECIAL.contains(name)) {
+            vm.declare_special_name(name);
+        }
         vm.capture_symbol_slots();
         vm.declare_special_raw("inhibit-eol-conversion", Value::NIL);
         vm.declare_special_raw("text-quoting-style", Value::NIL);
@@ -2284,7 +2125,6 @@ impl Vm {
         vm.declare_special_raw("completion-ignore-case", Value::NIL);
         vm.declare_special_raw("completion-regexp-list", Value::NIL);
         vm.declare_special_raw("case-symbols-as-words", Value::NIL);
-        vm.case_symbols_slot = vm.slot("case-symbols-as-words");
         // Declared automatically local at its first lookup (`Vm::binding`).
         vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
         vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
@@ -2312,22 +2152,16 @@ impl Vm {
         }
         vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
         vm.declare_special_raw("macroexp--dynvars", Value::NIL);
-        vm.truncate_lines_slot = vm.slot("truncate-lines");
-        vm.permanent_local_slot = vm.slot("permanent-local");
-        vm.permanent_local_hook_slot = vm.slot("permanent-local-hook");
-        vm.change_major_mode_hook_slot = vm.slot("change-major-mode-hook");
         vm.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
-        vm.specials.insert("major-mode".into());
+        vm.declare_special_name("major-mode");
         // GNU's DEFVAR macros mark every built-in variable special.
         for name in forwarded::Forwarded::names() {
-            vm.specials.insert(name.into());
+            vm.declare_special_name(name);
         }
-        vm.json_defaults = [":null", ":false"].map(|name| {
-            let slot = vm.slot(name);
-            let symbol = Value::reference(slot + 1, 7);
-            vm.set_var(slot, symbol);
-            symbol
-        });
+        for k in [known::Known::KeyNull, known::Known::KeyFalse] {
+            let slot = vm.known_slot(k);
+            vm.set_var(slot, Value::reference(slot + 1, 7));
+        }
         vm.finish_initialization()
     }
 
@@ -2346,8 +2180,15 @@ impl Vm {
         for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
-        for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,
-                  K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
+        for k in [
+            K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters,
+            K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,
+            K::DefaultTextProperties, K::CaseSymbolsAsWords, K::TruncateLines,
+            K::PermanentLocal, K::PermanentLocalHook, K::ChangeMajorModeHook,
+            K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth,
+            K::TimerList, K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents,
+            K::InternalTimerStartIdle, K::RomacsTimerRun,
+        ] {
             self.known_slot(k);
         }
         for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
@@ -2381,11 +2222,7 @@ impl Vm {
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        if is_macro {
-            self.macros.insert(slot);
-        } else {
-            self.macros.remove(&slot);
-        }
+        self.slots[slot].is_macro = is_macro;
         self.world_version = world;
         self.command_set.changed(slot);
         if self.macro_record.named(slot) {
@@ -2395,8 +2232,7 @@ impl Vm {
     }
     /// Record whether `names' maps SLOT's name to SLOT.
     fn set_initial_obarray(&mut self, slot: usize, interned: bool) {
-        if self.initial_obarray.len() <= slot { self.initial_obarray.resize(slot + 1, false); }
-        self.initial_obarray[slot] = interned;
+        self.slots.set_home(slot, if interned { slots::Home::Initial } else { slots::Home::Kept });
         // A void symbol's interning changes no command.
         if self.slots.get(slot).is_some_and(|s| !matches!(s.function, Value::NIL | Value::UNBOUND)) {
             self.command_set.changed(slot);
@@ -2404,8 +2240,14 @@ impl Vm {
     }
     /// Whether SLOT's symbol is interned in the initial obarray: whether
     /// SLOT's own name names it (`names`), found without hashing the name.
-    fn in_initial_obarray(&self, slot: usize) -> bool {
-        self.initial_obarray.get(slot).copied().unwrap_or(false)
+    pub(crate) fn in_initial_obarray(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|s| s.home == slots::Home::Initial)
+    }
+    /// Whether SLOT's symbol is one the collector reclaims once unreached:
+    /// of an obarray of its own, or uninterned.
+    #[inline(always)]
+    pub(crate) fn reclaimable(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|s| s.home.reclaimable())
     }
     fn slot(&mut self, name: &str) -> usize {
         match self.names.get(name) {
@@ -2418,11 +2260,9 @@ impl Vm {
     fn new_slot(&mut self, name: &str, key: Box<[u8]>) -> usize {
         let i = self.slots.len();
         self.names.insert_key(key, i);
-        // A reused slot names another symbol now (Vm::special_cache).
-        self.special_changes += 1;
-        self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
-        self.slots.push(Slot::new());
+        self.slots.push(Slot::with_home(slots::Home::Initial));
+        if self.unmade_specials.remove(name) { self.slots.set_special(i, true); }
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
@@ -2434,11 +2274,11 @@ impl Vm {
         // The first `obarray' is the variable, its slot kept as GNU's
         // `Vobarray' is its symbol's; one interned after it was uninterned
         // is a plain symbol, as in GNU.
-        if name == "obarray" && self.obarray_slot == usize::MAX {
-            self.obarray_slot = i;
+        if name == "obarray" && self.known_slots[known::Known::Obarray as usize] == usize::MAX {
+            self.known_slots[known::Known::Obarray as usize] = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
-            self.specials.insert(name.to_owned());
+            self.slots.set_special(i, true);
         }
         i
     }
@@ -2460,7 +2300,7 @@ impl Vm {
     /// dynamically, a file-local one only `let`, VM2-VD1), so a cache key must
     /// tell them apart.
     pub(crate) fn special_kind(&self, name: &str) -> SpecialKind {
-        if self.specials.contains(name) {
+        if self.special_name(name) {
             SpecialKind::Global
         } else if self.mutator.file_specials.contains(name) {
             SpecialKind::FileLocal
@@ -2470,8 +2310,8 @@ impl Vm {
     }
     /// Declare before compilation; only these names get dynamic let bindings.
     pub(crate) fn declare_special_raw(&mut self, name: &str, value: Value) {
-        self.specials.insert(name.to_owned());
         let i = self.slot(name);
+        self.declare_special_slot(i, true);
         self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
@@ -3026,7 +2866,7 @@ impl Vm {
     fn deferred_escape_list(&mut self) -> Vec<Value> {
         // Only `defer_escape` makes the symbol: a VM no C-g interrupted in
         // an expansion never has it.
-        let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return vec![] };
+        let Some(slot) = self.deferred_escapes_slot() else { return vec![] };
         match self.var(slot) {
             Value::UNBOUND => vec![],
             list => self.list_values(list).unwrap_or_default(),
@@ -3035,7 +2875,7 @@ impl Vm {
     /// The slot itself, not an assignment: this is no user variable, and no
     /// watcher, alias or buffer-local value may hide or reorder an entry.
     fn set_deferred_escape_list(&mut self, entries: &[Value]) {
-        let slot = self.slot(DEFERRED_ESCAPES);
+        let slot = self.known_slot(Known::DeferredEscapes);
         let cell_value = self.list_value(entries);
         self.set_var(slot, cell_value);
     }
@@ -3054,10 +2894,16 @@ impl Vm {
     /// A request or a worker's job ends: an escape still deferred was left
     /// by an evaluation that ended some other way, and ends with it.
     pub(crate) fn drop_deferred_escapes(&mut self) {
-        let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return };
+        let Some(slot) = self.deferred_escapes_slot() else { return };
         if !matches!(self.var(slot), Value::UNBOUND | Value::NIL) {
             self.set_var(slot, Value::NIL);
         }
+    }
+    /// The slot of `romacs--deferred-escapes`, once an escape was ever
+    /// deferred: none before, with no name looked up.
+    pub(crate) fn deferred_escapes_slot(&self) -> Option<usize> {
+        if self.deferred_escapes == 0 { return None; }
+        self.known_slot_peek(Known::DeferredEscapes)
     }
     /// OBJECT's error has ended: no throw's mark is kept for it.
     pub(crate) fn retire_thrown_no_catch(&mut self, object: Value) {
@@ -3109,8 +2955,7 @@ impl Vm {
         let bound = b.emit(Op::Jump(0));
         b.code[void] = Op::Unless(cell, b.code.len());
         let r = b.reg();
-        let cache = self.install_cache();
-        b.emit(Op::Direct(r, slot, cache, b.next, 0));
+        b.emit(Op::Direct(r, slot, b.next, 0));
         let after = b.emit(Op::Jump(0));
         b.code[bound] = Op::Jump(b.code.len());
         after
@@ -3333,7 +3178,7 @@ impl Vm {
     fn binds_dynamically(&self, b: &Builder, name: &Name, local: bool) -> bool {
         match name {
             Name::Generated(id) => self.mutator.dynamic_scope && self.generated_symbols.contains_key(id),
-            Name::Source(n) => self.mutator.dynamic_scope || self.specials.contains(n.as_str()) || self.mutator.pending_specials.contains(n.as_str())
+            Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n) || self.mutator.pending_specials.contains(n.as_str())
                 || (local && b.local_specials.contains(n.as_str())),
         }
     }
@@ -3461,8 +3306,8 @@ impl Vm {
                     Op::Call(d, t, start, n) => {
                         format!("r{d} = funcall r{t} args r{start} count {n}")
                     }
-                    Op::Direct(d, s, cache, start, n) => {
-                        format!("r{d} = call s{s} cache c{cache} args r{start} count {n}")
+                    Op::Direct(d, s, start, n) => {
+                        format!("r{d} = call s{s} args r{start} count {n}")
                     }
                     Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
                     Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
@@ -3578,7 +3423,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
-        if slot == self.hold_slot { return self.release_hold(value, owner); }
+        if slot == self.known_captured(known::Known::ChangeHold) { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());
@@ -3640,7 +3485,7 @@ impl Vm {
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
         let value = self.unlet_watchers(base, value)?;
-        if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
+        if slot != self.known_captured(known::Known::CurrentBuffer) || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
         }
         Ok(())
@@ -3806,7 +3651,6 @@ impl Vm {
                         data::Object::CharTable(_) => char_table::CharTable::LEN,
                         data::Object::Bytes(v) => v.len(),
                         data::Object::SubCharTable(_)
-                        | data::Object::MapKeymapCursor(_)
                         | data::Object::Float(_)
                         | data::Object::Bignum(_)
                         | data::Object::Buffer(_)
@@ -3823,7 +3667,6 @@ impl Vm {
                         | data::Object::Sqlite(_)
                         | data::Object::Treesit(_)
                         | data::Object::Finalizer(_)
-                        | data::Object::Thread
                         | data::Object::Backing(_)
                         | data::Object::FileChunks(_)
                         | data::Object::Process(_)
@@ -3872,7 +3715,6 @@ impl Vm {
                 data::Object::Treesit(t) => Ok(crate::treesit::describe(self, t)),
                 // print.c PVEC_FINALIZER.
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
-                data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
                 data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
@@ -3882,7 +3724,6 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok("#<syntax-table>".into()),
                 data::Object::CharTable(_) => Ok("#<char-table>".into()),
                 data::Object::SubCharTable(_) => Ok("#<sub-char-table>".into()),
-                data::Object::MapKeymapCursor(_) => Err("private traversal cursor".into()),
                 data::Object::HashTable(t) => self.display_table(t, depth),
                 data::Object::Obarray(t) => Ok(format!("#<obarray n={}>", self.obarray_count(t))),
                 data::Object::Free => Err("invalid object reference".into()),
@@ -4021,7 +3862,7 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     }
                     targets.insert(to);
                 }
-                Op::Direct(d, _, _, start, n) | Op::Sealed(d, _, start, n) => {
+                Op::Direct(d, _, start, n) | Op::Sealed(d, _, start, n) => {
                     for r in start..start + n {
                         read(r);
                     }
@@ -4070,8 +3911,8 @@ fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> Vec<Op> {
                     Some(Op::Closure(out, f, site)) if out == s => Some(Op::Closure(d, f, site)),
                     Some(Op::Call(out, t, a, n)) if out == s => Some(Op::Call(d, t, a, n)),
                     Some(Op::MapCall(out, t, a, done)) if out == s => Some(Op::MapCall(d, t, a, done)),
-                    Some(Op::Direct(out, slot, cache, a, n)) if out == s => {
-                        Some(Op::Direct(d, slot, cache, a, n))
+                    Some(Op::Direct(out, slot, a, n)) if out == s => {
+                        Some(Op::Direct(d, slot, a, n))
                     }
                     Some(Op::Sealed(out, slot, a, n)) if out == s => Some(Op::Sealed(d, slot, a, n)),
                     _ => None,

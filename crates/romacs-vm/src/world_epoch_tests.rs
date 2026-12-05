@@ -22,10 +22,10 @@ fn mid_loop_redefinition_rechecks_at_next_entry() {
     );
     assert_eq!(result, "22", "next iteration must enter the NEW body");
     assert!(
-        vm.speculative_hits > 0,
+        vm.test_stats.speculative_hits > 0,
         "fixture never entered speculative code"
     );
-    assert!(vm.speculative_misses > 0, "fixture never deoptimised");
+    assert!(vm.test_stats.speculative_misses > 0, "fixture never deoptimised");
 }
 
 #[test]
@@ -45,10 +45,10 @@ fn intervening_call_redefinition_rechecks_without_a_backedge() {
     );
     assert_eq!(result, "42", "g must redispatch after f redefines it");
     assert!(
-        vm.speculative_hits > 0,
+        vm.test_stats.speculative_hits > 0,
         "fixture never entered speculative code"
     );
-    assert!(vm.speculative_misses > 0, "fixture never deoptimised");
+    assert!(vm.test_stats.speculative_misses > 0, "fixture never deoptimised");
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn writers_invalidate_live_entries() {
             &mut vm,
             "(defun epoch-g (x) x) (defun epoch-run () (epoch-g 2)) (epoch-run) (epoch-run)",
         );
-        assert!(vm.speculative_hits > 0);
+        assert!(vm.test_stats.speculative_hits > 0);
         let before = vm.world_version;
         vm.eval_source_raw(writer).unwrap();
         assert!(
@@ -73,10 +73,9 @@ fn writers_invalidate_live_entries() {
         );
         let result = vm.eval_source_raw("(epoch-run)").and_then(|v| vm.display(v));
         if writer.contains("defmacro") {
-            assert!(
-                result
-                    .as_ref()
-                    .is_err_and(|e| e.contains("invalid function")),
+            assert_eq!(
+                result,
+                Err("(invalid-function epoch-g)".into()),
                 "stale ordinary body entered after macro definition: {result:?}"
             );
             assert_eq!(text(&mut vm, "(epoch-g 42)"), "42");
@@ -89,7 +88,7 @@ fn writers_invalidate_live_entries() {
         // ordinary call site can enter (or deoptimize). The exact error above
         // proves that no stale body ran; ordinary writers still must deopt.
         if !writer.contains("defmacro") {
-            assert!(vm.speculative_misses > 0, "no deopt after {writer}");
+            assert!(vm.test_stats.speculative_misses > 0, "no deopt after {writer}");
         }
     }
 }
@@ -105,7 +104,7 @@ fn deopt_preserves_heap_arguments_captures_and_arity() {
         (defun epoch-run (x) (epoch-g x))
         (epoch-run '(7 8)) (epoch-run '(7 8))",
     );
-    assert!(vm.speculative_hits > 0);
+    assert!(vm.test_stats.speculative_hits > 0);
     text(
         &mut vm,
         "(let ((captured (list 40)))
@@ -113,7 +112,7 @@ fn deopt_preserves_heap_arguments_captures_and_arity() {
            (list captured x y rest))))",
     );
     assert_eq!(text(&mut vm, "(epoch-run '(7 8))"), "((40) (7 8) nil nil)");
-    assert!(vm.speculative_misses > 0);
+    assert!(vm.test_stats.speculative_misses > 0);
     text(&mut vm, "(defun epoch-g (x y) (+ x y))");
     assert_eq!(
         text(

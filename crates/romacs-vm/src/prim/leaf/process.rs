@@ -13,7 +13,6 @@ type Result<T> = std::result::Result<T, Fault>;
 
 /// Vprocess_alist: ((NAME . PROCESS) ...), newest first.
 const ALIST: &str = crate::subprocess::PROCESS_ALIST;
-const MAIN_THREAD: &str = "#:vm2-main-thread";
 
 fn fixnum(n: i64) -> Value {
     Value::integer(n).expect("process integer is a fixnum")
@@ -134,25 +133,12 @@ impl Leaf<'_> {
         process.set(Slot::Mark, mark);
         process.set(Slot::Filter, self.sym("internal-default-process-filter"));
         process.set(Slot::Sentinel, self.sym("internal-default-process-sentinel"));
-        process.set(Slot::Thread, self.main_thread());
         let value = self.vm.allocate_object(data::Object::Process(Box::new(process)));
         let pair = self.cons(unique, value);
         let alist = self.hidden_value(ALIST);
         let alist = self.cons(pair, alist);
         self.set_hidden_value(ALIST, alist);
         Ok(value)
-    }
-    /// The main thread's object, made on first need: make_process stores
-    /// Fcurrent_thread in every process, also in a threadless build.
-    pub(crate) fn main_thread(&mut self) -> Value {
-        match self.hidden_value(MAIN_THREAD) {
-            Value::NIL => {
-                let thread = self.vm.allocate_object(data::Object::Thread);
-                self.set_hidden_value(MAIN_THREAD, thread);
-                thread
-            }
-            thread => thread,
-        }
     }
     /// remove_process: drop PROC from Vprocess_alist and deactivate it.
     pub(crate) fn remove_process(&mut self, proc: Value) -> Out {
@@ -672,7 +658,6 @@ impl Leaf<'_> {
         let readmax = self.process(proc)?.readmax;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
         let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
-        let observed_fd = fd.as_raw_fd();
         let carried = channel.carryover.len();
         if buf.len() < carried + readmax {
             buf.resize(carried + readmax, 0);
@@ -690,7 +675,6 @@ impl Leaf<'_> {
                 return Ok(self.cons(fixnum(-1), fixnum(errno.into())));
             }
         };
-        self.vm.observe_parked_output(observed_fd);
         if self.channel(proc).is_some_and(|c| c.framer.is_some()) {
             return self.process_read_framed(proc, &buf[carried..carried + nbytes]);
         }

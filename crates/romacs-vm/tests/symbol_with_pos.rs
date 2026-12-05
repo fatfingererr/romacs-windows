@@ -46,13 +46,13 @@ fn assert_heap_kind_inventory(source: &str) {
         .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with("#["))
         .map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap())
         .collect();
-    // Native subtable slots, traversal cursors, process slots, a
+    // Native subtable slots, process slots, a
     // finalizer's function and treesit objects (a parser's buffer,
     // language and notifiers; a node's parser) contain ordinary values;
     // none constructs positioned-symbol objects, and a free entry holds
     // nothing; a frozen backing holds bytes alone. The reader check above
     // exercises the new public subtable representation.
-    assert_eq!(variants, ["SyntaxTable", "Float", "Bignum", "Window", "Frame", "Terminal", "WindowConfiguration", "Sqlite", "Treesit", "Process", "Finalizer", "Thread", "String", "RawString", "Vector", "BoolVector", "Record", "CharTable", "SubCharTable", "MapKeymapCursor", "Buffer", "Marker", "Overlay", "Bytes", "ByteBuffer", "HashTable", "Obarray", "Backing", "Free"], "new heap kinds require re-auditing the no-positioned-symbol premise");
+    assert_eq!(variants, ["SyntaxTable", "Float", "Bignum", "Window", "Frame", "Terminal", "WindowConfiguration", "Sqlite", "Treesit", "Process", "Finalizer", "String", "RawString", "Vector", "BoolVector", "Record", "CharTable", "SubCharTable", "Buffer", "Marker", "Overlay", "Bytes", "ByteBuffer", "HashTable", "Obarray", "Backing", "Free"], "new heap kinds require re-auditing the no-positioned-symbol premise");
 }
 
 #[test]
@@ -103,6 +103,7 @@ fn positioned_symbol_chain_frontier() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source_only = SourceOnlyEmacsLisp::new(&root);
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()]).unwrap();
     for file in ["debug-early.el", "byte-run.el", "backquote.el"] {

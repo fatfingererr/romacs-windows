@@ -180,14 +180,14 @@ impl Vm {
             // These definitions belong to the VM, not the user's macro world.
             // In particular, interning from the reader must never execute a
             // user macro (and thereby collect its partially constructed datum).
-            let macros = std::mem::take(&mut self.macros);
+            let inhibited = std::mem::replace(&mut self.macros_inhibited, true);
             let compiled = self.function(
                 items[0].list().unwrap(),
                 &crate::node::form_nodes(&items[1..]),
                 &NameMap::default(),
                 &crate::LocalSpecials::default(),
             );
-            self.macros = macros;
+            self.macros_inhibited = inhibited;
             let (function, _) = compiled.expect("valid built-in annotation function");
             let value = self.alloc_closure(Closure {
                 function,
@@ -738,6 +738,7 @@ impl Vm {
         let slot = self.plist_owner_mut(symbol)?;
         self.command_set.plist_written(slot);
         self.slots[slot].plist = plist;
+        self.slots[slot].condition_pending = false;
         Ok(plist)
     }
     fn annotation_symbol_plist(&self, symbol: Value) -> Result<Value> {
@@ -957,7 +958,7 @@ impl Vm {
     /// `category`.  An object that is no symbol is the key of no property.
     fn annotation_base(&self, raw: &(impl Plist + ?Sized), key: Value) -> Result<Option<Value>> {
         #[cfg(test)]
-        self.variable_read_probes.set(self.variable_read_probes.get() + 1);
+        self.test_stats.variable_read_probes.set(self.test_stats.variable_read_probes.get() + 1);
         if let Some(v) = Key::of(key).and_then(|key| raw.property(key)) {
             return Ok(Some(v));
         }
@@ -1034,7 +1035,8 @@ impl Vm {
     /// `char-property-alias-alist' and `default-text-properties' in the
     /// current buffer, read by their slots: no name is looked up.
     pub(crate) fn textget_variables(&self) -> (Value, Value) {
-        let [aliases, defaults] = self.textget_slots;
+        let aliases = self.known_captured(crate::known::Known::CharPropertyAliasAlist);
+        let defaults = self.known_captured(crate::known::Known::DefaultTextProperties);
         (self.annotation_slot_value(aliases), self.annotation_slot_value(defaults))
     }
     pub(super) fn text_annotation_primitive(

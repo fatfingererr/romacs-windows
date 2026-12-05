@@ -16,6 +16,8 @@ pub(crate) use plain::FileNamePatterns;
 #[path = "regexp_lines.rs"]
 mod lines;
 pub(crate) use lines::{LineKind, LineScan};
+#[path = "regexp_chunked.rs"]
+pub(crate) mod chunked;
 #[cfg(test)]
 #[path = "regexp_cache_tests.rs"]
 mod cache_tests;
@@ -147,15 +149,7 @@ impl Input<'_> {
 /// that does not end at the accessible text's bound gives the engine no
 /// false bound there. Edit-and-search loops move the gap about twice this
 /// per step.
-const SEARCH_MARGIN: usize = 16;
-
-/// A run of the current buffer's accessible text for one search, read in
-/// place, so a search costs what it reads, not the buffer.
-struct BufferInput<'a> {
-    bytes: &'a [u8],
-    /// Point, as a byte of BYTES.
-    point: usize,
-}
+pub(crate) const SEARCH_MARGIN: usize = 16;
 
 /// The current buffer as a search finds it: its object, which nothing moves
 /// while the search runs (a collection waits for the engine), the bytes
@@ -564,51 +558,34 @@ impl Vm {
 
     /// GNU fast_looking_at over the current buffer's accessible text, for
     /// each of PATTERNS: case-sensitive, current syntax, no match data. BODY
-    /// gets that text, point's byte in it, and a matcher from a pattern's
-    /// index and a byte of the text to the length of its match there.
+    /// gets a `BidiText` view, point's byte in it, and a matcher from a
+    /// pattern's index and a byte of the text to the length of its match there.
     pub(crate) fn with_buffer_looking_at<T>(&mut self, patterns: &[Value],
-        body: impl FnOnce(&str, usize, &mut dyn FnMut(usize, usize) -> Option<usize>) -> T) -> std::result::Result<T, prim::Fault> {
+        body: impl FnOnce(&dyn romacs_core::bidi::BidiText, usize, &mut dyn FnMut(usize, usize) -> Option<usize>) -> T) -> std::result::Result<T, prim::Fault> {
         let run = |vm: &mut Self| -> SearchResult<T> {
             let index = vm.buffer_index()?;
             if !matches!(vm.objects[index], Object::Buffer(_)) { return Err(Fault::Internal("multibyte buffer required".into())) }
             let patterns = patterns.iter().map(|&p| vm.regexp_input(p)).collect::<SearchResult<Vec<_>>>()?;
             let source = vm.regexp_syntax(None)?;
             let ids = vm.regexp_compiled_all(&patterns, &source)?;
-            // Compiling may have collected: find the buffer again.
             let index = vm.buffer_index()?;
-            let Object::Buffer(b) = vm.objects.entry_mut(index) else { return Err(Fault::Internal("multibyte buffer required".into())) };
+            let Object::Buffer(b) = &vm.objects[index] else { return Err(Fault::Internal("multibyte buffer required".into())) };
             let accessible = b.accessible();
-            let range = accessible.start.0..accessible.end.0;
-            // Without raw bytes the text is its internal form: both read
-            // the accessible text in place, as one window.
-            let raw = b.has_non_utf8_in(range.clone());
-            if !raw {
-                b.search_window(range.clone(), range.clone());
-            }
-            let Object::Buffer(b) = &vm.objects[index] else { unreachable!("checked above") };
-            let (text, internal) = if raw {
-                // BODY's text has, at each placeholder, a letter of its width
-                // that GNU's bidi classes count as strong left-to-right, as
-                // they count the raw byte, surrogate or code above U+10FFFF
-                // it stands for, so the placeholder neither reads as the
-                // Unicode character it borrows nor moves an offset; the
-                // matcher reads GNU's internal form.
-                let text = b.slice_standing_in(accessible.clone(), &crate::text::LETTER_STAND_INS)?.into_owned();
-                (std::borrow::Cow::Owned(text), b.internal(accessible.clone())?)
-            } else {
-                let bytes = b.search_bytes(range.clone());
-                let text = std::str::from_utf8(bytes).map_err(|e| Fault::Internal(e.to_string()))?;
-                (std::borrow::Cow::Borrowed(text), std::borrow::Cow::Borrowed(bytes))
-            };
-            let point = b.point.0.clamp(accessible.start.0, accessible.end.0) - accessible.start.0;
+            let (low, high) = (accessible.start.0, accessible.end.0);
+            let point = b.point.0.clamp(low, high) - low;
+            let store_text = b.store_text();
+            let bidi_text = chunked::StoreBidiText::new(store_text, low, high);
             let compiled = ids.iter().map(|&id| vm.regexp_cached(id)).collect::<SearchResult<Vec<_>>>()?;
             let syntax = syntax::VmSyntax::new(vm, source);
+            let mut search = chunked::ChunkSearch::new(store_text, low, high, low + point);
+            let mut cursor = store_text.cursor();
+            let rebase = |base| syntax.set_base(base);
             let mut looks = |pattern: usize, at: usize| {
-                let found = regex::re_match(compiled[pattern], &internal, at, internal.len(), &syntax, point);
-                // An overflow is GNU's error; here it is no match.
-                (!regex::take_matcher_overflow()).then_some(found).flatten().map(|(end, _)| end - at)
+                search.overflow = false;
+                let found = search.match_at(&mut cursor, compiled[pattern], &syntax, &rebase, low + at, high);
+                (!search.overflow).then_some(found).flatten().map(|(end, _)| end - (low + at))
             };
-            Ok(body(&text, point, &mut looks))
+            Ok(body(&bidi_text, point, &mut looks))
         };
         run(self).map_err(|fault| self.regexp_fault(fault))
     }
@@ -833,15 +810,25 @@ impl Vm {
             _ => byte + 1,
         })
     }
-    /// REGISTERS, bytes of WINDOW of the buffer at INDEX, as character
+    /// REGISTERS, buffer byte offsets of the buffer at INDEX, as character
     /// positions: the first by the text's conversion, the others by
     /// counting the characters from it, since a match's registers lie
     /// close together.
-    fn place_buffer_registers(&self, index: usize, window: &Range<usize>, multibyte: bool, registers: &mut MatchRegisters) -> SearchResult<()> {
-        let Some(first) = registers.start.iter().chain(&registers.end).filter_map(|&offset| register(offset)).min() else { return Ok(()) };
-        let base = self.regexp_buffer_char(index, window.start + first)?;
-        let bytes = self.regexp_buffer_input(index, window.clone()).bytes;
-        place_registers(registers, |byte| Ok(base + if multibyte { characters_in(&bytes[first..byte]) } else { byte - first }))
+    fn place_buffer_registers(&self, index: usize, multibyte: bool, registers: &mut MatchRegisters) -> SearchResult<()> {
+        let mut bounds = None::<(usize, usize)>;
+        for offset in registers.start.iter().chain(&registers.end).filter_map(|&offset| register(offset)) {
+            bounds = Some(bounds.map_or((offset, offset), |(lo, hi)| (lo.min(offset), hi.max(offset))));
+        }
+        let Some((first, last)) = bounds else { return Ok(()) };
+        let base = self.regexp_buffer_char(index, first)?;
+        if !multibyte {
+            return place_registers(registers, |byte| Ok(base + (byte - first)));
+        }
+        let bytes = match &self.objects[index] {
+            Object::Buffer(t) => t.store_text().bytes(first..last),
+            _ => unreachable!("multibyte buffer required"),
+        };
+        place_registers(registers, |byte| Ok(base + characters_in(&bytes[..byte - first])))
     }
     /// The byte a search of BUFFER going FORWARD (or back) stops at for
     /// BOUND, a position or a marker: an error when it lies on the wrong
@@ -873,59 +860,33 @@ impl Vm {
         };
         Ok(byte.clamp(buffer.accessible.start, buffer.accessible.end))
     }
-    /// A run of the buffer at object INDEX that holds the bytes NEED and
-    /// lies within its accessible bytes, readable contiguously: for a
-    /// multibyte buffer, the window its text gives (`search_window`), read
-    /// through `&` while the flat text serves it.
     /// Whether `looking-at` at ORIGIN can be rejected by the compiled fastmap
-    /// without materializing the buffer's contiguous `SearchView`.
+    /// without entering the chunked matcher.
     fn looking_at_fastmap_rejects(&self, index: usize, id: PatternId, origin: usize, high: usize) -> SearchResult<bool> {
         let compiled = self.regexp_cached(id)?;
         let first = if origin >= high {
             None
         } else {
             match &self.objects[index] {
-                Object::Buffer(t) => t.store_text().bytes(origin..origin + 1).first().copied(),
+                Object::Buffer(t) => t.store_text().cursor().internal_bytes_at(origin)
+                    .and_then(|(b, s)| b.get(origin - s).copied())
+                    .or_else(|| t.store_text().bytes(origin..origin + 1).first().copied()),
                 Object::ByteBuffer(t) => t.byte_at(origin),
                 _ => unreachable!("buffer_index validates"),
             }
         };
         Ok(compiled.fastmap_rejects_first_byte(first))
     }
-    fn regexp_buffer_window(&mut self, index: usize, need: Range<usize>) -> Range<usize> {
-        let bounds = match &self.objects[index] {
-            Object::Buffer(t) => {
-                let r = t.accessible();
-                let bounds = r.start.0..r.end.0;
-                if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
-                bounds
-            }
-            Object::ByteBuffer(t) => {
-                let bounds = t.restriction.start.0..t.restriction.end.0;
-                if let Some(window) = t.clean_search_window(need.clone(), bounds.clone()) { return window; }
-                bounds
-            }
-            _ => unreachable!("buffer_index validates"),
-        };
-        match self.objects.entry_mut(index) {
-            Object::Buffer(t) => t.search_window(need, bounds),
-            Object::ByteBuffer(t) => t.search_window(need, bounds),
-            _ => unreachable!("buffer_index validates"),
-        }
-    }
-    /// WINDOW of the buffer at object INDEX, for one search.
-    fn regexp_buffer_input(&self, index: usize, window: Range<usize>) -> BufferInput<'_> {
+    fn buffer_store_text(&self, index: usize) -> &romacs_store::Text {
         match &self.objects[index] {
-            Object::Buffer(t) => BufferInput { bytes: t.search_bytes(window.clone()), point: t.point.0 - window.start },
-            Object::ByteBuffer(t) => BufferInput { bytes: t.search_bytes(window.clone()), point: t.point.0 - window.start },
+            Object::Buffer(t) => t.store_text(),
+            Object::ByteBuffer(t) => t.store_text(),
             _ => unreachable!("buffer_index validates"),
         }
     }
-    /// The current buffer's text from character position START to END as
-    /// one run of bytes in GNU's internal form, as a search reads it, and
-    /// whether the buffer is multibyte. None when the positions are not in
-    /// order within the accessible text.
-    pub(crate) fn with_region_bytes<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&[u8], bool) -> R) -> Result<Option<R>> {
+    /// Stream the current buffer's text from character position START to END
+    /// as store chunks, without materializing a contiguous copy.
+    pub(crate) fn with_region_chunks<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, Range<usize>, bool) -> R) -> Result<Option<R>> {
         let unavailable = |_| String::from("buffer text unavailable");
         let buffer = self.regexp_search_buffer().map_err(unavailable)?;
         let index = buffer.index;
@@ -934,23 +895,14 @@ impl Vm {
         let (Ok(first), Ok(last)) = (usize::try_from(start), usize::try_from(end)) else { return Ok(None) };
         if first < begv || last > zv || first > last { return Ok(None); }
         let multibyte = matches!(self.objects[index], Object::Buffer(_));
-        // Positions count from one, and BEGV is at least one.
-        let byte = |vm: &Self, position: usize| -> Result<usize> {
-            Ok(match &vm.objects[index] {
+        let byte = |position: usize| -> Result<usize> {
+            Ok(match &self.objects[index] {
                 Object::Buffer(t) => t.byte_of_char(CharOffset(position - 1))?.0,
                 _ => position - 1,
             })
         };
-        let (from, to) = (byte(self, first)?, byte(self, last)?);
-        let window = self.regexp_buffer_window(index, from..to);
-        // The window's bytes themselves: a search's input also places point
-        // in its window, and a scan's window need not hold point.
-        let bytes = match &self.objects[index] {
-            Object::Buffer(t) => t.search_bytes(window.clone()),
-            Object::ByteBuffer(t) => t.search_bytes(window.clone()),
-            _ => unreachable!("buffer_index validates"),
-        };
-        Ok(Some(scan(&bytes[from - window.start..to - window.start], multibyte)))
+        let (from, to) = (byte(first)?, byte(last)?);
+        Ok(Some(scan(self.buffer_store_text(index), from..to, multibyte)))
     }
     fn regexp_int(&self, v: Value) -> SearchResult<i64> {
         v.as_integer().map_err(|_| Fault::Wrong("fixnump", v))
@@ -1446,44 +1398,22 @@ impl Vm {
         };
         if looking && self.looking_at_fastmap_rejects(index, id, origin, high)? { return Ok(Value::NIL); }
         let save = (!looking || bound == Value::NIL) && !self.regexp_preserve();
-        // What the engine can read: the candidates and the matches, which
-        // end at the bound forward and at point backward (GNU's STOP), and
-        // a margin for the characters assertions look at on either side.
-        let reach = if looking { origin..high } else if count > 0 { origin..limit } else { limit..origin };
-        let need = reach.start.saturating_sub(SEARCH_MARGIN).max(low)..(reach.end + SEARCH_MARGIN).min(high);
-        let window = self.regexp_buffer_window(index, need);
         let armed = self.arm_regexp_quit();
-        // Match data is saved once, from the last success, after the engine.
-        let (mut matched, mut overflow, mut failed) = (None, false, false);
-        let mut point = origin - window.start;
-        let limit = limit - window.start;
-        {
+        let mut point = origin;
+        let (mut matched, failed, overflow) = {
             let compiled = self.regexp_cached(id)?;
-            let text = self.regexp_buffer_input(index, window.clone());
-            let prepared = source.map(|source| syntax::VmSyntax::new(self, source.rebased(window.start)));
+            let store_text = self.buffer_store_text(index);
+            let prepared = source.map(|source| syntax::VmSyntax::new(self, source));
             let syntax: &dyn regex::SyntaxLookup = match &prepared { Some(prepared) => prepared, None => &regex::DefaultSyntaxLookup };
-            for _ in 0..count.unsigned_abs() {
-                let found = if looking {
-                    regex::re_match(compiled, text.bytes, point, text.bytes.len(), syntax, text.point)
-                } else {
-                    regex::re_search(compiled, text.bytes, point, limit.cast_signed() - point.cast_signed(), syntax, text.point)
-                };
-                // An overflow still keeps an earlier iteration's match data.
-                overflow = regex::take_matcher_overflow();
-                let Some((_, registers)) = found.filter(|_| !overflow) else {
-                    failed = true;
-                    break;
-                };
-                point = register(if count > 0 { registers.end[0] } else { registers.start[0] }).expect("a match has its whole span");
-                matched = Some(registers);
-            }
-        }
-        let character = |vm: &Self, byte: usize| vm.regexp_buffer_char(index, window.start + byte);
+            let rebase = |base| { if let Some(p) = &prepared { p.set_base(base); } };
+            let mut search = chunked::ChunkSearch::new(store_text, low, high, origin);
+            let (matched, failed) = search.run_repeat(compiled, syntax, &rebase, looking, count, limit, &mut point);
+            (matched, failed, search.overflow)
+        };
+        let character = |vm: &Self, byte: usize| vm.regexp_buffer_char(index, byte);
         if save && let Some(registers) = &mut matched {
-            self.place_buffer_registers(index, &window, multibyte, registers)?;
+            self.place_buffer_registers(index, multibyte, registers)?;
         }
-        // A search's value is where it left point: the end of its last
-        // match, which the match data has as a character already.
         let value = if failed || looking {
             None
         } else if save && let Some(registers) = &matched {
@@ -1512,7 +1442,8 @@ impl Vm {
                 return Ok(Value::NIL);
             }
         }
-        self.text_at_mut(index)?.set_point(ByteOffset(point + window.start));
+        // A legacy primitive, entered with no park: its claim goes through.
+        self.put_point(index, ByteOffset(point)).map_err(|_| Fault::Internal("point".into()))?;
         match value {
             Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
             None => Ok(Value::NIL),
@@ -1588,11 +1519,6 @@ impl Armed {
 }
 thread_local! {
     static ARMED: std::cell::Cell<Armed> = const { std::cell::Cell::new(Armed::idle(false)) };
-}
-
-pub(super) fn search_armed() -> bool {
-    let armed = ARMED.with(std::cell::Cell::get);
-    !armed.quit.is_null() || armed.debug_events != 0 || armed.frames.is_some()
 }
 
 /// The matcher's quit probe (romacs_regex::host): a C-g the host

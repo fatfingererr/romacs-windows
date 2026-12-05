@@ -32,8 +32,8 @@
 (defvar romacs-agents-map
   (let ((map (make-sparse-keymap)))
     (define-key map "n" #'romacs-agent-start)
-    (define-key map "s" #'romacs-agent-switch)
-    (define-key map "S" #'romacs-agent-switch-all)
+    (define-key map "b" #'romacs-agent-switch)
+    (define-key map "B" #'romacs-agent-switch-all)
     (define-key map "a" #'romacs-agents)
     map)
   "Global prefix map for starting and finding agent sessions.
@@ -571,6 +571,18 @@ views a changed state moves (the chat draws it, and its header, itself:
     (romacs-agent-ui--batch)))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-ui--on-event)
+
+(defun romacs-agent-ui--reparented (session event)
+  "SESSION went under another parent (EVENT, `reparented', :from the one
+it left, nil for none): both parents' rows are made again now, so what
+reads them next sees it moved, and their views follow in this batch."
+  (when (eq (plist-get event :type) 'reparented)
+    (romacs-agent-ui--flush-rows
+     (delq nil (mapcar (lambda (id) (and id (romacs-agent-get id t)))
+                       (list (plist-get event :from) (plist-get (romacs-agent-options session) :parent)))))
+    (romacs-agent-ui--batch)))
+
+(add-hook 'romacs-agent-event-functions #'romacs-agent-ui--reparented)
 
 ;;; A session's state
 ;;

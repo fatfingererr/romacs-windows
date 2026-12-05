@@ -542,7 +542,7 @@ impl Vm {
     /// running VM holds, which a copy cannot leave behind.
     fn copy_at_rest(&self) -> Result<(), String> {
         let checks = [
-            ("stack", self.mutator.stack.is_empty() && self.mutator.stack.depth() == 0 && self.owner_turns.parked.is_empty()),
+            ("stack", self.mutator.stack.is_empty() && self.mutator.stack.depth() == 0 && self.owner_turns.none_parked()),
             ("dynamic", self.mutator.dynamic.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
@@ -556,10 +556,8 @@ impl Vm {
             // A frozen region's values point into a mapping of this process.
             ("regions", self.regions_empty()),
             // What the copy carries as it is, which a restore needs at rest:
-            // no entry running, and no cache a failed build left unclaimed
-            // until the next collection.
+            // no entry running.
             ("entries", self.mutator.entries == 0),
-            ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no live image: {field} is not at rest"));

@@ -1,4 +1,10 @@
-//! A framed page's accelerated paints, on their way to the frame socket.
+//! A framed page's accelerated paints, and its popup widget's, on their
+//! way to the frame socket.
+//!
+//! A popup widget (an open `<select>` list, a date picker) is a second
+//! surface CEF paints apart from the view: the helper keeps where its rect
+//! places it, in device pixels, sends each of its paints there, and says
+//! when it hides, for the display to draw it over the view and drop it.
 //!
 //! CEF lends each paint's DMA-BUF planes for the callback's length: the
 //! helper sends duplicates of their descriptors beside the paint (the
@@ -6,7 +12,6 @@
 //! the bound, and returns, leaving CEF's descriptors open and CEF's.
 
 use std::os::fd::BorrowedFd;
-use std::sync::Once;
 
 use cef::{AcceleratedPaintInfo, sys::cef_color_type_t};
 use romacs_browser::frames::Outcome;
@@ -23,6 +28,40 @@ const AB24: u32 = u32::from_le_bytes(*b"AB24");
 pub fn send(page: u64, info: &AcceleratedPaintInfo) {
     let Some((paint, fds)) = describe(page, info) else { return };
     let outcome = state::with(|helper| helper.frames.as_mut().map(|frames| frames.paint(paint, &fds))).flatten();
+    closed(outcome);
+}
+
+/// Send INFO, a paint of PAGE's popup widget, at the place its rect gave;
+/// none is sent for a popup not placed yet.
+pub fn send_popup(page: u64, info: &AcceleratedPaintInfo) {
+    let Some((paint, fds)) = describe(page, info) else { return };
+    let outcome = state::with(|helper| {
+        let rect = helper.pages.get(&page)?.popup?;
+        let popup = frame::PopupPaint { x: rect.x, y: rect.y, paint };
+        helper.frames.as_mut().map(|frames| frames.popup(popup, &fds))
+    });
+    closed(outcome.flatten());
+}
+
+/// Place PAGE's popup widget at RECT, CSS pixels as CEF gives it.
+pub fn place_popup(page: u64, rect: (i32, i32, i32, i32)) {
+    state::with(|helper| {
+        if let Some(entry) = helper.pages.get_mut(&page) {
+            entry.popup = Some(romacs_browser::view::device_rect(entry.viewport, rect));
+        }
+    });
+}
+
+/// PAGE's popup widget closed: forget its place, and tell the display.
+pub fn hide_popup(page: u64) {
+    let reason = state::with(|helper| {
+        helper.pages.get_mut(&page)?.popup = None;
+        helper.frames.as_mut()?.hide_popup(page)
+    });
+    closed(reason.flatten().map(Outcome::Closed));
+}
+
+fn closed(outcome: Option<Outcome>) {
     if let Some(Outcome::Closed(reason)) = outcome {
         eprintln!("frames-closed: {reason}; later paints are dropped");
     }
@@ -49,11 +88,4 @@ fn describe(page: u64, info: &AcceleratedPaintInfo) -> Option<(frame::Paint, Vec
     let fds = planes.iter().map(|plane| unsafe { BorrowedFd::borrow_raw(plane.fd) }).collect();
     let planes = planes.iter().map(|plane| frame::Plane { stride: plane.stride, offset: plane.offset, size: plane.size }).collect();
     Some((frame::Paint { page, seq: 0, width, height, format, modifier: info.modifier, planes }, fds))
-}
-
-/// Say once that a popup widget, such as a `<select>`'s open list, is not
-/// drawn: it is a second paint the frame socket has no place for yet.
-pub fn popup() {
-    static SAID: Once = Once::new();
-    SAID.call_once(|| eprintln!("romacs-browser: a popup widget (such as an open <select> list) is not drawn: popups are not yet sent"));
 }

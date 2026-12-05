@@ -218,6 +218,7 @@ parsed with trusted scriptlet permissions."
                                      'romacs-browser-adblock-off
                                    'romacs-browser-adblock-badge))))))
 
+;;;###autoload
 (defun romacs-browser-adblock-update (&optional wait)
   "Refresh adblock filter lists from their configured URLs.
 By default queues the refresh in the background without blocking the editor.
@@ -240,6 +241,7 @@ With non-nil WAIT, waits for completion and reports the updated rule counts."
                 'face 'romacs-browser-adblock-badge))
       status)))
 
+;;;###autoload
 (defun romacs-browser-adblock-status (&optional page)
   "Return the adblock status plist for PAGE, reporting a summary interactively."
   (interactive)

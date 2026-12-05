@@ -295,7 +295,13 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
                     (let ((delete-by-moving-to-trash nil))
                       (if (eq kind 'directory) (delete-directory file t) (delete-file file nil)))
                     nil)";
-    super::insert_coding::closure_then(cx, source, across_devices_closure, vec![copy, symlink, file, newname, ok, kind, link])
+    super::insert_coding::cached_closure_then(
+        cx,
+        "romacs--rename-across-devices",
+        source,
+        across_devices_closure,
+        vec![copy, symlink, file, newname, ok, kind, link],
+    )
 }
 
 fn across_devices_closure(_: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
@@ -387,8 +393,8 @@ fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 }
 
 /// gnulib gen_tempname's six random filename characters, from the
-/// kernel's entropy as gnulib draws them (getrandom): read through the host
-/// boundary, so a flight replay names the same files (`crate::flight`).
+/// kernel's entropy as gnulib draws them (getrandom), read through the host
+/// boundary.
 fn temp_name_letters() -> std::io::Result<String> {
     const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut bytes = [0u8; 8];

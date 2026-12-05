@@ -150,7 +150,7 @@ pub struct CompiledPattern {
     pub(crate) has_nongreedy_optional: bool,
 
     /// True if this pattern is eligible for the non-backtracking Pike VM
-    /// fast path (see [`pike_match`](crate::engine::matcher::pike_match)).  Computed once at compile time by
+    /// fast path (see [`linear::run_anchored`](crate::engine::linear::run_anchored)).  Computed once at compile time by
     /// [`compute_pike_eligible`](crate::engine::compile::seal::compute_pike_eligible): the bytecode must contain no
     /// backreference (`Duplicate`), no interval-counter op
     /// (`SucceedN`/`JumpN`/`SetNumberAt` from `\{n,m\}`), and the pattern
@@ -317,6 +317,8 @@ pub struct LiteralPrefilter {
     /// text index `j` means a candidate match may start at `j - offset`.
     /// Currently always `0` (see `build_literal_prefilter`).
     pub(crate) offset: usize,
+    /// Maximum needle byte length in `pf` (bounded by `PREFILTER_MAX_LITERAL_LEN`).
+    pub(crate) max_len: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +328,7 @@ pub struct LiteralPrefilter {
 /// Match result — stores group start/end positions.
 ///
 /// Mirrors GNU's `struct re_registers` from regex-emacs.h.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MatchRegisters {
     /// Start positions for each group (group 0 = full match).
     /// -1 means group did not participate in match.

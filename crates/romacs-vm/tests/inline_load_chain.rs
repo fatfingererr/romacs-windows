@@ -10,6 +10,7 @@ fn inline_dependency_frontier() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source_only = SourceOnlyEmacsLisp::new(&root);
     let mut vm = Vm::new();
+    vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
     vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()]).unwrap();
     for file in ["emacs-lisp/debug-early.el", "emacs-lisp/byte-run.el", "emacs-lisp/backquote.el", "subr.el", "keymap.el", "emacs-lisp/pcase.el", "emacs-lisp/gv.el", "emacs-lisp/inline.el"] {

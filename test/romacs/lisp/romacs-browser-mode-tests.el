@@ -12,6 +12,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'seq)
 (require 'romacs-browser-mode)
 
 (declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
@@ -170,6 +171,48 @@ group and title, and choosing one returns its URL."
                 ((symbol-function 'completing-read) (lambda (&rest _) "gh romacs")))
         (should (equal (romacs-browser-read-url "Open: ") "https://github.com/search?q=romacs"))))))
 
+;; Romacs's completion UI, when loaded, reads this.
+(defvar romacs-complete-preselect)
+(defvar romacs-complete--locals)
+(defvar romacs-complete--metadata)
+(defvar romacs-complete--index)
+(defvar romacs-complete--allow-prompt)
+(declare-function romacs-complete--compute "romacs-complete" (input))
+
+(ert-deftest romacs-browser-prompt-preselects-the-typed-text ()
+  "The URL prompt reads with the prompt itself selected, so RET opens
+the typed text, not the first bookmark or history entry."
+  (romacs-browser-tests--with-history
+    (romacs-browser-history-add "https://h.example/" "Hist")
+    (let ((bookmark-alist '(("Mark" (location . "https://m.example/") (handler . romacs-browser-bookmark-jump))))
+          (romacs-complete-preselect 'directory)
+          (seen nil))
+      (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore)
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (setq seen romacs-complete-preselect) "h.example")))
+        (should (equal (romacs-browser-read-url "Open: ") "https://h.example")))
+      (should (eq seen 'prompt))
+      (should (eq romacs-complete-preselect 'directory))
+      (when (require 'romacs-complete nil t)
+        (let ((table (cl-letf (((symbol-function 'bookmark-maybe-load-default-file) #'ignore))
+                       (romacs-browser--completion-table (romacs-browser--candidates)))))
+          (with-temp-buffer
+            (dolist (var romacs-complete--locals)
+              (set (make-local-variable (car var)) (cdr var)))
+            (let ((minibuffer-completion-table table)
+                  (minibuffer-completion-predicate nil)
+                  (minibuffer-default nil)
+                  (completion-styles '(substring basic))
+                  (completion-category-defaults nil)
+                  (completion-category-overrides nil)
+                  (romacs-complete-preselect 'prompt))
+              (dolist (input '("" "h.example"))
+                (let ((state (let ((romacs-complete--metadata (completion-metadata input table nil)))
+                               (romacs-complete--compute (cons input (length input))))))
+                  (should (alist-get 'romacs-complete--candidates state))
+                  (should (eql (alist-get 'romacs-complete--index state) -1))
+                  (should (eq (alist-get 'romacs-complete--allow-prompt state) t)))))))))))
+
 ;;;; Hint labels and input
 
 (ert-deftest romacs-browser-hint-labels-are-prefix-free ()
@@ -231,7 +274,7 @@ Each state has its map."
       (romacs-browser-passthrough)
       (should (eq (current-local-map) romacs-browser-mode-map))
       (should (equal (string-trim (substring-no-properties (romacs-browser--badge))) "Normal"))
-      (should (equal (buffer-name) "*T*")))))
+      (should (equal (buffer-name) "*web: T*")))))
 
 (ert-deftest romacs-browser-headless-page-shows-why ()
   "A page whose helper runs headless shows the reason, in its face, in
@@ -291,9 +334,26 @@ C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
       (should (eq (key-binding "?") 'romacs-browser-send-key))
       (should (eq (key-binding "f") 'romacs-browser-follow-hint))
       (should (eq (key-binding (kbd "C-q")) 'romacs-browser-send-next-key)))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-y")) 'romacs-browser-yank))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "M-y")) 'romacs-browser-yank-from-kill-ring))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "M-w")) 'romacs-browser-kill-ring-save))
+    (should (eq (lookup-key romacs-browser-mode-map (kbd "C-w")) 'romacs-browser-kill-region))
+    (should (eq (lookup-key romacs-browser-mode-map [remap yank]) 'romacs-browser-yank))
+    (should (eq (lookup-key romacs-browser-mode-map [remap yank-from-kill-ring]) 'romacs-browser-yank-from-kill-ring))
+    (should (eq (lookup-key romacs-browser-mode-map [remap kill-ring-save]) 'romacs-browser-kill-ring-save))
+    (should (eq (lookup-key romacs-browser-mode-map [remap kill-region]) 'romacs-browser-kill-region))
     (should (eq (lookup-key insert "z") 'romacs-browser-send-key))
     (should (eq (lookup-key insert [down]) 'romacs-browser-send-key))
-    (should (eq (lookup-key insert (kbd "C-y")) 'romacs-browser-send-key))
+    (should (eq (lookup-key insert (kbd "C-y")) 'romacs-browser-yank))
+    (should (eq (lookup-key insert (kbd "M-y")) 'romacs-browser-yank-from-kill-ring))
+    (should (eq (lookup-key insert (kbd "M-w")) 'romacs-browser-kill-ring-save))
+    (should (eq (lookup-key insert (kbd "C-w")) 'romacs-browser-kill-region))
+    (should (eq (lookup-key insert (kbd "C-k")) 'romacs-browser-kill-line))
+    (should (eq (lookup-key insert [remap yank]) 'romacs-browser-yank))
+    (should (eq (lookup-key insert [remap yank-from-kill-ring]) 'romacs-browser-yank-from-kill-ring))
+    (should (eq (lookup-key insert [remap kill-ring-save]) 'romacs-browser-kill-ring-save))
+    (should (eq (lookup-key insert [remap kill-region]) 'romacs-browser-kill-region))
+    (should (eq (lookup-key insert [remap kill-line]) 'romacs-browser-kill-line))
     (should (eq (lookup-key insert (kbd "C-/")) 'romacs-browser-send-key))
     (should (eq (lookup-key insert (kbd "C-S-z")) 'romacs-browser-send-key))
     (should-not (lookup-key insert (kbd "C-x")))
@@ -303,6 +363,10 @@ C-h, C-g, C-q and ESC; Passthrough sends ESC and keeps C-c C-j."
     (should (eq (lookup-key insert (kbd "C-q")) 'romacs-browser-send-next-key))
     (should (eq (lookup-key insert [escape]) 'romacs-browser-normal))
     (should (eq (lookup-key pass [escape]) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "C-y")) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "M-w")) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "C-w")) 'romacs-browser-send-key))
+    (should (eq (lookup-key pass (kbd "C-k")) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-/")) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-S-z")) 'romacs-browser-send-key))
     (should (eq (lookup-key pass (kbd "C-c C-j")) 'romacs-browser-passthrough))))
@@ -340,6 +404,127 @@ empty input."
                      '("window.find(\"romacs\", false, false, true)"
                        "window.find(\"romacs\", false, true, true)"
                        "window.find(\"romacs\", false, false, true)"))))))
+
+(ert-deftest romacs-browser-buffer-naming-and-custom-format ()
+  "New browser buffers start as `*web*' and retitle via `romacs-browser-buffer-name-format'."
+  (let (buf)
+    (cl-letf (((symbol-function 'romacs-browser-view-open) #'ignore))
+      (setq buf (romacs-browser-make-buffer "https://example.com")))
+    (unwind-protect
+        (with-current-buffer buf
+          (should (string-prefix-p "*web*" (buffer-name)))
+          (romacs-browser--retitle "Foo")
+          (should (equal (buffer-name) "*web: Foo*"))
+          (let ((renamed nil))
+            (cl-letf (((symbol-function 'rename-buffer)
+                       (lambda (&rest _) (setq renamed t))))
+              (romacs-browser--retitle "Foo"))
+            (should-not renamed))
+          (let ((romacs-browser-buffer-name-format "[%s]"))
+            (romacs-browser--retitle "Bar")
+            (should (equal (buffer-name) "[Bar]"))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest romacs-browser-header-line-default-and-toggle ()
+  "`romacs-browser-show-header-line' defaults to nil and updates live browser buffers when toggled."
+  (should-not romacs-browser-show-header-line)
+  (let ((buf (generate-new-buffer " *browser-hl-test*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (romacs-browser-mode)
+            (should-not header-line-format))
+          (customize-set-variable 'romacs-browser-show-header-line t)
+          (should (equal (buffer-local-value 'header-line-format buf)
+                         romacs-browser--header-line-format))
+          (customize-set-variable 'romacs-browser-show-header-line nil)
+          (should-not (buffer-local-value 'header-line-format buf)))
+      (customize-set-variable 'romacs-browser-show-header-line nil)
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(defconst romacs-browser-tests--dir
+  (file-name-directory (or load-file-name buffer-file-name))
+  "Directory containing this test file.")
+
+(ert-deftest romacs-browser-prefix-map-and-window-prefix ()
+  "`C-x w' binds `romacs-browser-prefix-map' with all 8 commands and `C-x W' binds `window-prefix-map'."
+  (let ((test-ctl-x (copy-keymap ctl-x-map)))
+    (unless (eq (lookup-key test-ctl-x "W") window-prefix-map)
+      (let ((win-el (expand-file-name "../../../lisp/window.el" romacs-browser-tests--dir))
+            (ctl-x-map test-ctl-x))
+        (load win-el nil t)))
+    (should (eq (lookup-key test-ctl-x "W") window-prefix-map)))
+  (should (eq (lookup-key ctl-x-map "w") romacs-browser-prefix-map))
+  (dolist (pair '(("o" . romacs-browser)
+                  ("w" . romacs-browser)
+                  ("O" . romacs-browser-other-window)
+                  ("b" . romacs-browser-switch-buffer)
+                  ("s" . romacs-browser-search-words)
+                  ("l" . romacs-browser-log)
+                  ("u" . romacs-browser-adblock-update)
+                  ("a" . romacs-browser-adblock-status)))
+    (should (eq (lookup-key romacs-browser-prefix-map (car pair)) (cdr pair))))
+  (require 'romacs-popup)
+  (should (equal (alist-get 'romacs-browser-prefix-map romacs-popup-prefix-names) "web")))
+
+(ert-deftest romacs-browser-other-window-and-switch-buffer ()
+  "`romacs-browser-other-window' sizes to the target window; `romacs-browser-switch-buffer' switches or falls back."
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((orig-win (selected-window))
+           (other-win (split-window-right))
+           (opened-win nil)
+           (opened-url nil)
+           (buf nil))
+      (unwind-protect
+          (progn
+            (cl-letf (((symbol-function 'romacs-browser-view-open)
+                       (lambda (u) (setq opened-win (selected-window) opened-url u))))
+              (setq buf (romacs-browser-other-window "https://example.com")))
+            (should (buffer-live-p buf))
+            (should (eq opened-win other-win))
+            (should-not (eq opened-win orig-win))
+            (should (equal opened-url "https://example.com"))
+            (should (eq (window-buffer other-win) buf)))
+        (when (buffer-live-p buf) (kill-buffer buf)))))
+  ;; Empty browser buffer list delegates interactively to `romacs-browser'.
+  (let ((delegated nil))
+    (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) nil))
+              ((symbol-function 'romacs-browser)
+               (lambda (url) (interactive (list "https://fallback.test")) (setq delegated url))))
+      (romacs-browser-switch-buffer)
+      (should (equal delegated "https://fallback.test"))))
+  ;; Non-empty list reads browser buffers as `switch-to-buffer' does, the
+  ;; most recently used first, and honors C-u other-window.
+  (let ((b1 (generate-new-buffer "*web: Alpha*"))
+        (b2 (generate-new-buffer "*web: Beta*"))
+        (other (generate-new-buffer "*not web*"))
+        (switched nil)
+        (switched-other nil)
+        (seen-cands nil)
+        (seen-category nil))
+    (unwind-protect
+        (progn
+          (dolist (b (list b1 b2))
+            (with-current-buffer b (romacs-browser-mode)))
+          (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list b1 other b2)))
+                    ((symbol-function 'completing-read)
+                     (lambda (_p cands &rest _)
+                       (setq seen-cands cands
+                             seen-category (completion-metadata-get (completion-metadata "" cands nil) 'category))
+                       (cadr cands)))
+                    ((symbol-function 'switch-to-buffer) (lambda (b &rest _) (setq switched b)))
+                    ((symbol-function 'switch-to-buffer-other-window)
+                     (lambda (b &rest _) (setq switched-other b))))
+            (romacs-browser-switch-buffer nil)
+            (should (equal seen-cands (list (buffer-name b1) (buffer-name b2))))
+            (should (eq seen-category 'buffer))
+            (should (eq switched b2))
+            (should-not switched-other)
+            (romacs-browser-switch-buffer '(4))
+            (should (eq switched-other b2))))
+      (dolist (b (list b1 b2 other))
+        (when (buffer-live-p b) (kill-buffer b))))))
 
 ;;;; The page in its buffer, on the stand-in helper
 
@@ -659,7 +844,7 @@ the click is the user's, which Chromium's back does not skip."
           (should (romacs-browser-hint 'links 'follow)))
         (should (romacs-browser-tests--until
                  (lambda () (equal (plist-get (romacs-browser-page-state romacs-browser-page) :title) "Second"))))
-        (should (romacs-browser-tests--until (lambda () (equal (buffer-name) "*Second*"))))
+        (should (romacs-browser-tests--until (lambda () (equal (buffer-name) "*web: Second*"))))
         (should (romacs-browser-tests--until (lambda () (assoc second (romacs-browser-history)))))
         (should (equal (romacs-browser-tests--js "document.querySelectorAll('[popover]').length") 0))
         (romacs-browser-back)
@@ -1065,6 +1250,176 @@ hints, and C-q f reaches the listener."
           (funcall (key-binding (kbd "C-q"))))
         (should (romacs-browser-tests--until (lambda () (equal (romacs-browser-tests--js "seen") ["k" "f"])))))
       (kill-buffer buffer))))
+
+;;;; Pages a page opens
+
+(ert-deftest romacs-browser-popup-actions-by-disposition ()
+  "Each place a page wants a page it opens shown has its action by
+default, and one not named switches."
+  (should (eq (romacs-browser-popup--action 'popup) 'other-window))
+  (should (eq (romacs-browser-popup--action 'foreground-tab) 'switch))
+  (should (eq (romacs-browser-popup--action 'background-tab) 'background))
+  (should (eq (romacs-browser-popup--action 'new-window) 'other-window))
+  (let ((romacs-browser-popup-action nil))
+    (should (eq (romacs-browser-popup--action 'popup) 'switch))))
+
+(defun romacs-browser-tests--popup (opener method)
+  "The buffer of the page the stand-in's OPENER opens when called METHOD
+\(`Stub.popup' or `Stub.popup-tab'), once it has one."
+  (let ((id (plist-get (romacs-browser-call opener method nil 30) :page)))
+    (romacs-browser-tests--until (lambda () (gethash id romacs-browser--buffers)))))
+
+(defun romacs-browser-tests--opener (dir)
+  "A browser buffer at a page in DIR, loaded and shown in the one window."
+  (delete-other-windows)
+  (let ((buffer (romacs-browser-make-buffer (romacs-browser-tests--file dir "a.html" "<title>A</title>"))))
+    (switch-to-buffer buffer)
+    (romacs-browser-wait-load romacs-browser-page 30)
+    buffer))
+
+(ert-deftest romacs-browser-popup-gets-a-buffer-and-closes-itself ()
+  "A login popup gets a browser buffer of its own in another window, on
+the helper's page id, a fixnum past the session's; its page takes that
+window's size and is shown.  Once it closes itself, its buffer and the
+window go, and the opener is where it was."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((opener (romacs-browser-tests--opener dir))
+             (page (buffer-local-value 'romacs-browser-page opener))
+             (popup (romacs-browser-tests--popup page "Stub.popup"))
+             (id (buffer-local-value 'romacs-browser-page popup)))
+        (should (and (fixnump id) (> id page)))
+        (should (eq (buffer-local-value 'major-mode popup) 'romacs-browser-mode))
+        (should (string-prefix-p "*web: A*" (buffer-name popup)))
+        (should (= (length (window-list)) 2))
+        (should (eq (window-buffer (selected-window)) popup))
+        (let ((size (romacs-browser-tests--body-size (selected-window))))
+          (should (romacs-browser-tests--logged log (format "resize %d %d %d 1" id (* 8 (car size)) (* 16 (cdr size))))))
+        (should (romacs-browser-tests--logged log (format "hidden %d 0" id)))
+        (let ((size (car (buffer-local-value 'romacs-browser--view popup))))
+          (should (equal (with-current-buffer popup (get-text-property (point-min) 'display))
+                         `(surface :id 0 :width ,(car size) :height ,(cdr size)))))
+        (romacs-browser-call id "Stub.close-self" nil 30)
+        (should (romacs-browser-tests--until (lambda () (not (buffer-live-p popup)))))
+        (should-not (gethash id romacs-browser--buffers))
+        (should (equal (window-list) (list (selected-window))))
+        (should (eq (window-buffer (selected-window)) opener))
+        (kill-buffer opener)))))
+
+(ert-deftest romacs-browser-new-tab-takes-the-window-and-gives-it-back ()
+  "A `target=\"_blank\"' link's page takes the selected window, and once
+it closes itself the window shows the opener again."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((opener (romacs-browser-tests--opener dir))
+             (tab (romacs-browser-tests--popup (buffer-local-value 'romacs-browser-page opener) "Stub.popup-tab")))
+        (should (equal (window-list) (list (selected-window))))
+        (should (eq (window-buffer (selected-window)) tab))
+        (romacs-browser-call (buffer-local-value 'romacs-browser-page tab) "Stub.close-self" nil 30)
+        (should (romacs-browser-tests--until (lambda () (not (buffer-live-p tab)))))
+        (should (eq (window-buffer (selected-window)) opener))
+        (kill-buffer opener)))))
+
+(ert-deftest romacs-browser-background-popup-waits-hidden-and-a-kept-one-says-it-closed ()
+  "A page opened in the background has a buffer no window shows, and its
+page stays hidden; kept once it closes itself, its buffer says so and
+shows no page."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((romacs-browser-popup-action '((popup . background)))
+             (romacs-browser-popup-close-action 'keep)
+             (opener (romacs-browser-tests--opener dir))
+             (popup (romacs-browser-tests--popup (buffer-local-value 'romacs-browser-page opener) "Stub.popup"))
+             (id (buffer-local-value 'romacs-browser-page popup)))
+        (should-not (get-buffer-window popup t))
+        (should (eq (window-buffer (selected-window)) opener))
+        (romacs-browser-call id "Stub.close-self" nil 30)
+        (should (romacs-browser-tests--until (lambda () (null (buffer-local-value 'romacs-browser-page popup)))))
+        (should-not (member (format "hidden %d 0" id)
+                            (with-temp-buffer (insert-file-contents log) (split-string (buffer-string) "\n" t))))
+        (with-current-buffer popup
+          (should (romacs-browser-tests--gone "The page closed itself."))
+          (kill-buffer popup))
+        (kill-buffer opener)))))
+
+(ert-deftest romacs-browser-popup-gone-before-its-event-gets-no-buffer ()
+  "A page that opens and closes itself before Lisp hears of it gets no
+buffer, and the events after it are still delivered."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((opener (romacs-browser-tests--opener dir))
+             (page (buffer-local-value 'romacs-browser-page opener))
+             (buffers (length (buffer-list)))
+             (id (plist-get (romacs-browser-call page "Stub.popup" nil 30) :page)))
+        (romacs-browser-call id "Stub.close-self" nil 30)
+        (romacs-browser-call page "Stub.popup-tab" nil 30)
+        (let ((tab (romacs-browser-tests--until (lambda () (gethash (1+ id) romacs-browser--buffers)))))
+          (should (buffer-live-p tab))
+          (should-not (gethash id romacs-browser--buffers))
+          (should (= (length (buffer-list)) (1+ buffers)))
+          (kill-buffer tab))
+        (kill-buffer opener)))))
+
+(ert-deftest romacs-browser-only-a-popup-closing-itself-takes-its-buffer ()
+  "The close action is for a page a page opened that closed itself: a
+popup the session closed keeps its buffer, and so does a page the
+session opened that closed itself."
+  (romacs-browser-tests--with-stub
+    (save-window-excursion
+      (let* ((opener (romacs-browser-tests--opener dir))
+             (page (buffer-local-value 'romacs-browser-page opener))
+             (popup (romacs-browser-tests--popup page "Stub.popup"))
+             (id (buffer-local-value 'romacs-browser-page popup)))
+        (should (buffer-local-value 'romacs-browser-popup-p popup))
+        (should-not (buffer-local-value 'romacs-browser-popup-p opener))
+        (romacs-browser-close-page id)
+        (romacs-browser-call page "Stub.close-self" nil 30)
+        (should (romacs-browser-tests--until
+                 (lambda () (not (or (gethash id romacs-browser--buffers) (gethash page romacs-browser--buffers))))))
+        (should (buffer-live-p popup))
+        (should-not (buffer-local-value 'romacs-browser-page popup))
+        (should-not (buffer-local-value 'romacs-browser--surface popup))
+        (should (buffer-live-p opener))
+        (should-not (buffer-local-value 'romacs-browser-page opener))
+        (should-not (buffer-local-value 'romacs-browser--surface opener))
+        (kill-buffer popup)
+        (kill-buffer opener)))))
+
+(ert-deftest romacs-browser-dispatch-delivers-past-a-failing-event ()
+  "An event whose handling signals is said, and the events after it in
+the same batch are still delivered."
+  (let* ((seen nil)
+         (romacs-browser-event-handlers (list (cons 'boom (lambda (_page _plist) (error "Boom")))))
+         (romacs-browser-page-functions (list (lambda (page type _plist) (push (cons page type) seen)))))
+    (cl-letf (((symbol-function 'romacs-browser--take-events)
+               (lambda () (list (list 1 'boom) (list 2 'state :title "T")))))
+      (should (romacs--browser-dispatch)))
+    (should (equal seen '((2 . state))))))
+
+(ert-deftest romacs-browser-popup-login-posts-to-its-opener-cef ()
+  "On the real helper a login popup runs linked to its opener: its
+message reaches the opener, and its `window.close()' takes its buffer."
+  (romacs-browser-tests--with-cef
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((auth (romacs-browser-tests--file
+                    dir "auth.html" "<!doctype html><title>Auth</title><script>opener.postMessage('oauth-ok', '*'); setTimeout(() => close(), 300)</script>"))
+             (opener (romacs-browser-tests--open
+                      (romacs-browser-tests--file
+                       dir "a.html" "<!doctype html><title>Opener</title><script>window.got = []; addEventListener('message', e => got.push(e.data))</script>"))))
+        (switch-to-buffer opener)
+        (romacs-browser-call (buffer-local-value 'romacs-browser-page opener) "Runtime.evaluate"
+                             (list :expression (format "open(%s, 'auth', 'width=400,height=300'), 1" (json-serialize auth)) :userGesture t) 10)
+        (let ((popup (romacs-browser-tests--until
+                      (lambda () (seq-find (lambda (b) (and (not (eq b opener)) (buffer-local-value 'romacs-browser-page b)))
+                                           (romacs-mode-buffers 'romacs-browser-mode))))))
+          (should popup)
+          (should (eq (window-buffer (selected-window)) popup))
+          (should (romacs-browser-tests--until
+                   (lambda () (with-current-buffer opener (equal (romacs-browser-tests--js "got.join()") "oauth-ok")))))
+          (should (romacs-browser-tests--until (lambda () (not (buffer-live-p popup))) 20))
+          (should (eq (window-buffer (selected-window)) opener)))
+        (kill-buffer opener)))))
 
 (provide 'romacs-browser-mode-tests)
 ;;; romacs-browser-mode-tests.el ends here

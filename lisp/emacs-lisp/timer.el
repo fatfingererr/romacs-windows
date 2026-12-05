@@ -335,10 +335,7 @@ This function is called, by name, directly by the C code."
             ;; and it can be hellish to track down their source.
             (save-current-buffer
               (apply (timer--function timer) (timer--args timer)))
-          (error (when (and (eq (car-safe err) 'no-catch)
-                            (fboundp 'romacs--note-owner-callback-no-catch))
-                   (romacs--note-owner-callback-no-catch))
-                 (message "Error running timer%s: %S"
+          (error (message "Error running timer%s: %S"
                           (if (symbolp (timer--function timer))
                               (format-message " `%s'" (timer--function timer))
                             "")

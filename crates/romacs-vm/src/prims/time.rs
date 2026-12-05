@@ -409,7 +409,7 @@ fn time_equal_p(cx, a: Value, b: Value) {
 }}
 
 #[derive(Clone)]
-struct Zone { offset: i64, name: String, dst: bool }
+pub(crate) struct Zone { offset: i64, name: String, dst: bool }
 fn zone_fault(cx: &mut Leaf<'_>, v: Value) -> Fault {
     let message = cx.string("Invalid time zone specification");
     let data = cx.cons(v, Value::NIL);
@@ -430,7 +430,7 @@ fn zone(cx: &mut Leaf<'_>, value: Value, seconds: i64) -> std::result::Result<Zo
     zone_rule(cx, value)?.at(seconds)
 }
 /// tzlookup: a zone fixed at one offset, or a TZif file's transitions.
-enum ZoneRule { Fixed(Zone), Posix(crate::posix_tz::PosixTz), Tzif(crate::tzfile::TzFile) }
+pub(crate) enum ZoneRule { Fixed(Zone), Posix(crate::posix_tz::PosixTz), Tzif(crate::tzfile::TzFile) }
 impl ZoneRule {
     fn at(&self, seconds: i64) -> std::result::Result<Zone, Fault> {
         match self {
@@ -440,18 +440,19 @@ impl ZoneRule {
         }
     }
 }
-fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, Fault> {
+fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<std::sync::Arc<ZoneRule>, Fault> {
+    let fixed = |zone| Ok(std::sync::Arc::new(ZoneRule::Fixed(zone)));
     if value == Value::TRUE || (value == Value::NIL && matches!(cx.local_zone(), crate::LocalZone::Utc)) {
-        return Ok(ZoneRule::Fixed(numeric_zone(0)));
+        return fixed(numeric_zone(0));
     }
-    if let Some(n) = value.integer_value() { return Ok(ZoneRule::Fixed(numeric_zone(n))); }
+    if let Some(n) = value.integer_value() { return fixed(numeric_zone(n)); }
     if let Some((offset, tail)) = cx.pair(value) {
         if let (Some(n), Some((name, _))) = (offset.integer_value(), cx.pair(tail)) {
             let name = cx.string_text(name).map_err(|_| Fault::Wrong("sequencep", name))?;
             // tzlookup hands glibc "<NAME>[-]H:MM:SS".
             let a = n.unsigned_abs();
             let rule = format!("<{name}>{}{}:{:02}:{:02}", if n < 0 { "" } else { "-" }, a / 3600, a / 60 % 60, a % 60);
-            return Ok(ZoneRule::Posix(crate::posix_tz::PosixTz::parse(&rule)));
+            return Ok(std::sync::Arc::new(ZoneRule::Posix(crate::posix_tz::PosixTz::parse(&rule))));
         }
         return Err(zone_fault(cx, value));
     }
@@ -464,41 +465,38 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, F
         }
     }
         else if wall { None } else { Some(cx.string_text(value).map_err(|_| zone_fault(cx, value))?) };
-    // tzset_internal: the empty string is UTC; a leading colon is ignored;
-    // a readable zone file wins; with no file, nothing or the default file
-    // is UTC, and any other string is a POSIX rule.
+    // tzset_internal: a leading colon is ignored.
+    let rule = rule.map(|r| r.strip_prefix(':').map(str::to_owned).unwrap_or(r));
+    // With no rule the zone is /etc/localtime's: one stat a call sees the
+    // system's zone change, as a read of it each call did.
+    let file = if rule.is_none() { localtime_identity() } else { None };
+    if let Some(cached) = cx.cached_zone(rule.as_deref(), file) { return Ok(cached); }
+    let zone = std::sync::Arc::new(read_zone(rule.as_deref())?);
+    cx.cache_zone(rule, file, zone.clone());
+    Ok(zone)
+}
+const LOCALTIME: &str = "/etc/localtime";
+/// /etc/localtime's modification time and inode, for `Vm::zone_cache`.
+fn localtime_identity() -> Option<(i64, i64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    crate::host::metadata(LOCALTIME).ok().map(|m| (m.mtime(), m.mtime_nsec(), m.ino()))
+}
+/// tzset_internal: the empty string is UTC; a readable zone file wins;
+/// with no file, nothing or the default file is UTC, and any other string
+/// is a POSIX rule.
+fn read_zone(rule: Option<&str>) -> std::result::Result<ZoneRule, Fault> {
     let utc = || ZoneRule::Fixed(Zone { offset: 0, name: "UTC".into(), dst: false });
-    let rule = rule.as_deref().map(|r| r.strip_prefix(':').unwrap_or(r));
     if rule == Some("") { return Ok(utc()); }
     let path = match rule {
-        None => std::path::PathBuf::from("/etc/localtime"),
+        None => std::path::PathBuf::from(LOCALTIME),
         Some(r) if r.starts_with('/') => std::path::PathBuf::from(r),
         Some(r) => std::path::PathBuf::from(ZONEINFO).join(r),
     };
     // A zone file is read by path, which can name a FIFO: a wait.
     match crate::host::zone_file(&path) {
-        Ok(bytes) if bytes.starts_with(b"TZif") => {
-            let file = crate::tzfile::TzFile::parse(&bytes)
-                .ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into()))?;
-            let retained = cx.tz_rule_dstoff();
-            cx.set_tz_rule_dstoff(file.rule_dstoff(retained));
-            Ok(ZoneRule::Tzif(file))
-        }
-        _ => {
-            let Some(rule) = rule else { return Ok(utc()) };
-            let posix = crate::posix_tz::PosixTz::parse(rule);
-            if posix.ruleless && let Some((std, dst)) = posix.zones()
-                && let Some(rules) = crate::host::zone_file(std::path::Path::new(ZONEINFO).join("posixrules")).ok()
-                    .and_then(|bytes| crate::tzfile::TzFile::parse(&bytes)) {
-                let retained = cx.tz_rule_dstoff();
-                cx.set_tz_rule_dstoff(rules.rule_dstoff(retained));
-                if let Some(file) = rules.with_default(std, dst, retained) {
-                    cx.set_tz_rule_dstoff(dst.offset);
-                    return Ok(ZoneRule::Tzif(file));
-                }
-            }
-            Ok(ZoneRule::Posix(posix))
-        }
+        Ok(bytes) if bytes.starts_with(b"TZif") => crate::tzfile::TzFile::parse(&bytes).map(ZoneRule::Tzif)
+            .ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into())),
+        _ => Ok(rule.map_or_else(utc, |rule| ZoneRule::Posix(crate::posix_tz::PosixTz::parse(rule)))),
     }
 }
 const ZONEINFO: &str = "/usr/share/zoneinfo";
@@ -763,15 +761,14 @@ fn tm_member(value: Value, offset: i64) -> std::result::Result<i64, Fault> {
 }
 
 /// __mktime_internal (gnulib/glibc mktime.c) for a zone: the time whose
-/// local time in RULE is LOCAL (seconds since the epoch as if in UTC).
-/// It starts from OFFSET, the previous result's difference, which it
-/// updates as glibc's per-process localtime_offset; a spring-forward gap
+/// local time in RULE is LOCAL (seconds since the epoch as if in UTC),
+/// its search started from UTC rather than the last call's offset, so an
+/// ambiguous time's answer does not depend on earlier calls; a spring-forward gap
 /// prefers the time whose DST flag differs from ISDST (-1: the DST one), and
 /// a mismatched ISDST borrows the offset of a time within a year that has
 /// it, or else moves the time by an hour.
-fn mktime(rule: &ZoneRule, local: i64, isdst: i64, offset: &mut i64) -> std::result::Result<i64, Fault> {
-    let t0 = local.checked_add(*offset).ok_or_else(time_overflow)?;
-    let (mut t, mut t1, mut t2, mut dst2) = (t0, t0, t0, false);
+fn mktime(rule: &ZoneRule, local: i64, isdst: i64) -> std::result::Result<i64, Fault> {
+    let (mut t, mut t1, mut t2, mut dst2) = (local, local, local, false);
     let mut zone = rule.at(t)?;
     let mut probes = 6;
     loop {
@@ -779,7 +776,6 @@ fn mktime(rule: &ZoneRule, local: i64, isdst: i64, offset: &mut i64) -> std::res
         if dt == 0 { break; }
         let gap = if isdst < 0 { dst2 <= zone.dst } else { (isdst != 0) != zone.dst };
         if t == t1 && t != t2 && gap {
-            *offset = t - local;
             return Ok(t);
         }
         probes -= 1;
@@ -803,7 +799,6 @@ fn mktime(rule: &ZoneRule, local: i64, isdst: i64, offset: &mut i64) -> std::res
         // takes daylight saving as one hour ahead of standard time.
         t = found.unwrap_or_else(|| t + 3600 * (i64::from(zone.dst) - i64::from(isdst != 0)));
     }
-    *offset = t - local;
     Ok(t)
 }
 
@@ -856,10 +851,7 @@ fn encode_time(cx, time: Value; rest args) {
     let utc = zone == Value::TRUE || zone.integer_value() == Some(0)
         || (zone == Value::NIL && matches!(cx.local_zone(), crate::LocalZone::Utc));
     let rule = zone_rule(cx, zone)?;
-    // mktime_z runs timegm for UTC, which keeps its own offset guess.
-    let mut offset = if utc { 0 } else { cx.mktime_offset() };
-    let value = mktime(&rule, local, if utc { -1 } else { isdst }, &mut offset)?;
-    if !utc { cx.set_mktime_offset(offset); }
+    let value = mktime(&rule, local, if utc { -1 } else { isdst })?;
     let value = value.checked_add(second - clamped).ok_or_else(time_overflow)?;
     calendar(value, rule.at(value)?.offset)?;
     if stamp.hz == num_bigint::BigInt::from(1) {

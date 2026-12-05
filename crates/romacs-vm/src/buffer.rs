@@ -320,9 +320,9 @@ mod model_tests {
     /// The current buffer's fresh resolutions and the character
     /// conversions SOURCE costs, run in a multibyte buffer already current.
     fn resolutions_and_conversions(vm: &mut Vm, source: &str) -> (usize, usize) {
-        let (resolved, converted) = (vm.buffer_resolutions, crate::text::char_conversions());
+        let (resolved, converted) = (vm.test_stats.buffer_resolutions, crate::text::char_conversions());
         vm.eval_source_raw(source).unwrap();
-        (vm.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
+        (vm.test_stats.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
     }
 
     /// `eobp` and `bobp` compare point with the accessible bounds, and a
@@ -645,13 +645,27 @@ impl Vm {
         (id != 0).then_some(id)
     }
 
+    /// Whether the buffer with busy id ID (`buffer_id_at`) is live.
+    pub(super) fn buffer_with_id_live(&self, id: u64) -> bool {
+        self.buffer_order().into_iter().any(|buffer| self.buffer_state(buffer).is_ok_and(|state| state.live && state.display_id == id))
+    }
+
     /// Publish an identity on the first parked turn in BUFFER.
     pub(super) fn assign_busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
-        if let Some(id) = self.busy_buffer_id(buffer) { return Some(id); }
+        self.buffer_id_at(buffer.index(0).ok()?.checked_sub(1)?)
+    }
+
+    /// The buffer at INDEX's published identity, assigned on first use:
+    /// stable across moving collections.
+    pub(super) fn buffer_id_at(&mut self, index: usize) -> Option<u64> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let state = self.buffer_state_mut(buffer).ok()?;
-        state.display_id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let state = match self.objects.get_entry_mut(index)? {
+            Object::Buffer(b) => &mut b.state,
+            Object::ByteBuffer(b) => &mut b.state,
+            _ => return None,
+        };
+        if state.display_id == 0 { state.display_id = NEXT.fetch_add(1, Ordering::Relaxed); }
         Some(state.display_id)
     }
 
@@ -861,7 +875,7 @@ impl Vm {
     /// and a sort for each of the K it holds.
     pub(crate) fn held_local_slots(&self, index: usize) -> Vec<usize> {
         let mut slots = Vec::with_capacity(8);
-        slots.push(self.multibyte_slot);
+        slots.push(self.known_captured(Known::EnableMultibyteCharacters));
         if let Some(b) = self.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
             slots.extend(b.set_indices().filter(|&i| !self.per_buffer_always_local(i as u16)).filter_map(|i| self.per_buffer_slot(i)));
@@ -1018,7 +1032,7 @@ impl Vm {
     #[inline(never)]
     fn resolve_buffer(&mut self) -> Result<usize> {
         #[cfg(test)]
-        { self.buffer_resolutions += 1; }
+        { self.test_stats.buffer_resolutions += 1; }
         if self.buffer_cell() == Value::NIL {
             let cell_value = self.create_named_buffer("*scratch*", false)?;
             self.set_buffer_cell(cell_value);
@@ -1877,7 +1891,6 @@ mod tests {
         // This form's literal string is also rooted by compiled code. Retire
         // those legitimate roots before asserting unreachable graph reclamation.
         vm.functions.clear();
-        vm.caches.clear();
         vm.mutator_rest.execution = Default::default();
         vm.collect(&mut []);
         assert_eq!(vm.heap_objects(), 0);

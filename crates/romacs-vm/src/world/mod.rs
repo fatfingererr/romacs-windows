@@ -162,7 +162,6 @@ impl Vm {
         self.treesit_queries = crate::treesit::query_memo::Memo::default();
         self.flat_tables.forget();
         self.string_pool.clear();
-        self.mode_line_forms.clear();
         self.lambda_lists.clear();
         // An escape deferred in the builder is that session's own.
         self.drop_deferred_escapes();
@@ -815,7 +814,6 @@ fn object_kind(object: &Object) -> &'static str {
         Object::Treesit(_) => "treesit",
         Object::Process(_) => "process",
         Object::SubCharTable(_) => "sub-char-table",
-        Object::MapKeymapCursor(_) => "keymap cursor",
         Object::Buffer(_) => "buffer",
         Object::Marker(_) => "marker",
         Object::Overlay(_) => "overlay",

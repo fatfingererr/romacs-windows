@@ -29,9 +29,8 @@ pub(crate) enum Slot {
     Decoder,
     Stderrproc,
     TtyName,
-    Thread,
 }
-pub(crate) const SLOTS: usize = Slot::Thread as usize + 1;
+pub(crate) const SLOTS: usize = Slot::TtyName as usize + 1;
 
 /// The hidden variable that holds GNU's `Vprocess_alist`: (NAME . PROCESS)
 /// for every process `process-list` names.
@@ -152,12 +151,38 @@ pub(crate) struct Table {
     /// What `process_read' reads into, kept from read to read: only its
     /// first is zeroed.  Empty while a read holds it.
     pub read_buffer: Vec<u8>,
+    /// `call-process' children waited for across parks, by wait id.
+    waits: BTreeMap<u64, ChildWait>,
+    next_wait: u64,
+}
+
+/// A `call-process' child between its wait's parks: its descriptors and
+/// the output read so far (`prim/leaf/call_process_wait.rs`).
+pub(crate) struct ChildWait {
+    pub pid: i32,
+    pub pidfd: Option<OwnedFd>,
+    pub reader: Option<OwnedFd>,
+    pub bytes: Vec<u8>,
+    pub budget_expired: bool,
 }
 
 impl Table {
-    /// No channel and no child left to reap.
+    /// No channel, no child waited for and no child left to reap.
     pub(crate) fn is_empty(&self) -> bool {
-        self.channels.is_empty() && self.deleted.is_empty()
+        self.channels.is_empty() && self.waits.is_empty() && self.deleted.is_empty()
+    }
+    pub(crate) fn insert_wait(&mut self, child: ChildWait) -> u64 {
+        self.next_wait += 1;
+        self.waits.insert(self.next_wait, child);
+        self.next_wait
+    }
+    /// The child wait ID, which its continuation's saved id names until
+    /// `take_wait`.
+    pub(crate) fn wait_mut(&mut self, id: u64) -> &mut ChildWait {
+        self.waits.get_mut(&id).expect("a call-process wait outlives its continuation")
+    }
+    pub(crate) fn take_wait(&mut self, id: u64) -> ChildWait {
+        self.waits.remove(&id).expect("a call-process wait outlives its continuation")
     }
     pub(crate) fn insert(&mut self, channel: Channel) -> u64 {
         self.next += 1;
@@ -203,6 +228,7 @@ impl Drop for Table {
     /// host outlives the VM, so these and the deleted children then pass to
     /// the host's reaper where GNU leaves them to init.
     fn drop(&mut self) {
+        let waited = self.hang_up_waits();
         let deleted = std::mem::take(&mut self.deleted).into_iter().map(|(pid, file)| {
             // HOST(thread): the VM's end: its table drops with it, and no turn follows
             Orphan { pid, pidfd: crate::host::pidfd_open(pid), file }
@@ -212,8 +238,26 @@ impl Drop for Table {
             let _ = crate::host::kill(-c.pid, libc::SIGHUP);
             Orphan { pid: c.pid, pidfd: c.pidfd.take(), file: None }
         });
-        let orphans: Vec<Orphan> = deleted.chain(live).collect();
+        let orphans: Vec<Orphan> = deleted.chain(live).chain(waited).collect();
         REAPER.adopt(orphans, spawn_reaper);
+    }
+}
+
+impl Table {
+    /// SIGHUP to the group of each `call-process` child a parked turn waits
+    /// for, as shut_down_emacs's kill_buffer_processes: the session ends
+    /// with them (`Vm::end_session`), or the VM does.
+    fn hang_up_waits(&mut self) -> Vec<Orphan> {
+        std::mem::take(&mut self.waits).into_values().map(|c| {
+            // HOST(thread): the session's or the VM's end: no turn resumes after it
+            let _ = crate::host::kill(-c.pid, libc::SIGHUP);
+            Orphan { pid: c.pid, pidfd: c.pidfd, file: None }
+        }).collect()
+    }
+    /// `hang_up_waits` at the session's end, the children to the reaper.
+    pub(crate) fn end_waits(&mut self) {
+        let orphans = self.hang_up_waits();
+        if !orphans.is_empty() { REAPER.adopt(orphans, spawn_reaper); }
     }
 }
 
@@ -627,7 +671,10 @@ pub fn ready_now(fds: &[(RawFd, i16)]) -> bool {
 }
 
 /// FDS's events now, without waiting: a query, which any caller may make.
-pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
+///
+/// # Errors
+/// The poll's, an interrupted one retried.
+pub fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
     loop {
         match poll_millis(fds, 0, raw_poll) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

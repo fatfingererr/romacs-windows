@@ -61,6 +61,50 @@ fn characters(bytes: &[u8], multibyte: bool) -> usize {
     bytes.len() - trailing - rest.iter().filter(|&&byte| byte & 0xC0 == 0x80).count()
 }
 
+fn scan_segment(
+    table: &Bytes, bytes: &[u8], multibyte: bool, only_count: bool,
+    state: &mut usize, total: &mut i64, position: &mut i64, positions: &mut Vec<i64>,
+) {
+    let mut reached = 0;
+    *state = run(table, *state, bytes, |at| {
+        *total += 1;
+        if !only_count {
+            *position += characters(&bytes[reached..at], multibyte) as i64;
+            reached = at;
+            positions.push(*position);
+        }
+    });
+    if !only_count { *position += characters(&bytes[reached..], multibyte) as i64; }
+}
+
+fn scan_chunks(
+    table: &Bytes, from: usize, first: i64, only_count: bool,
+    text: &romacs_store::Text, range: std::ops::Range<usize>, multibyte: bool,
+) -> (usize, Vec<i64>, i64) {
+    let (mut positions, mut total, mut state, mut position) = (Vec::new(), 0i64, from, first);
+    let mut cur = text.cursor();
+    if let Err(at) = cur.visit_internal_bytes(range.clone(), |b| {
+        scan_segment(table, b, multibyte, only_count, &mut state, &mut total, &mut position, &mut positions);
+        true
+    }) {
+        for (slice, _) in cur.chunks_in(at..range.end) {
+            if let romacs_store::Slice::Raw(raw) = slice && multibyte {
+                let mut st = state << 8;
+                for &byte in raw {
+                    let entry = table[(st | if byte < 0x80 { usize::from(byte) } else { 0xC0 }) & (STATES * 256 - 1)];
+                    st = usize::from(entry & 0x7f00);
+                    if entry & MARK != 0 { total += 1; if !only_count { positions.push(position); } }
+                    position += 1;
+                }
+                state = st >> 8;
+            } else {
+                scan_segment(table, slice.as_bytes(), multibyte, only_count, &mut state, &mut total, &mut position, &mut positions);
+            }
+        }
+    }
+    (state, positions, total)
+}
+
 // Run the scanner TABLE over the current buffer's text from START up to END, from
 // STATE.  TABLE is a vector of 129 entries for each of its 1 to 128 states, numbered from 0
 // in order: entry C of a state, for an ASCII character C, and its entry 128, for any other
@@ -88,20 +132,9 @@ defsubr! { name = "romacs--scanner-run", gnu = "romacs:scanner", effect = Reads,
         let first = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
         let last = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
         let only_count = count != Value::NIL;
-        let scanned = cx.scan_region(first, last, |bytes, multibyte| {
+        let scanned = cx.scan_region(first, last, |text, range, multibyte| {
             let table = by_byte(&packed, multibyte);
-            let (mut positions, mut total) = (Vec::new(), 0i64);
-            // Characters are counted only up to each mark, from the last.
-            let (mut reached, mut position) = (0, first);
-            let state = run(&table, from, bytes, |at| {
-                total += 1;
-                if !only_count {
-                    position += i64::try_from(characters(&bytes[reached..at], multibyte)).expect("a buffer's size");
-                    reached = at;
-                    positions.push(position);
-                }
-            });
-            (state, positions, total)
+            scan_chunks(&table, from, first, only_count, text, range, multibyte)
         })?;
         let Some((state, positions, total)) = scanned else {
             let data = cx.cons(end, Value::NIL);

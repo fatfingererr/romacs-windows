@@ -212,7 +212,7 @@ impl Vm {
         }
         self.charsets.initialized = true;
         let list_slot = self.slot("charset-list");
-        self.specials.insert("charset-list".into());
+        self.declare_special_name("charset-list");
         self.set_var(list_slot, Value::NIL);
         // GNU charset.c:2436, the five pre-Lisp OFFSET definitions. No maps.
         for (id, name, dimension, space, final_char, mule_id, compatible, offset) in [

@@ -458,6 +458,7 @@ pub struct DfaLease<'p> {
     counters_before: Option<DfaCounters>,
     pub(crate) skipped: u64,
     overflow_guarded: u64,
+    horizon_stop: Option<usize>,
 }
 
 impl Drop for DfaLease<'_> {
@@ -574,7 +575,17 @@ impl<'p> DfaLease<'p> {
             counters_before,
             skipped: 0,
             overflow_guarded: 0,
+            horizon_stop: None,
         })
+    }
+
+    /// Cap DFA reads before an artificial right horizon `stop`.
+    pub fn with_horizon(mut self, stop: usize) -> Self {
+        self.horizon_stop = Some(stop);
+        if let DfaSlot::Live(live) = &mut *self.slot {
+            live.dfa.set_horizon(stop);
+        }
+        self
     }
 
     /// A search admitted one or two classic failures without overflow. Record
@@ -809,7 +820,7 @@ impl<'p> DfaLease<'p> {
                         #[cfg(test)]
                         panic!("ROMACS_REGEX_DFA=verify: a rejected candidate matched at {pos}");
                     }
-                    Exists::Yes if found.is_none() && !overflow => {
+                    Exists::Yes if found.is_none() && !overflow && !scratch.hit_horizon => {
                         stat(|s| s.verify_bad_yes += 1);
                         tracing::error!(
                             target: "romacs::regex",
@@ -855,6 +866,9 @@ impl<'p> DfaLease<'p> {
                 };
                 dfa.classes.sync(context);
                 dfa.begin_search(pattern, syntax);
+                if let Some(stop) = self.horizon_stop {
+                    dfa.set_horizon(stop);
+                }
                 stat(|s| s.builds += 1);
                 self.counters_before = Some(DfaCounters::default());
                 *self.slot = DfaSlot::Live(Box::new(LiveDfa::new(dfa)));

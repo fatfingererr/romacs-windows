@@ -18,9 +18,6 @@ pub(crate) struct PosixTz {
     standard: Local,
     /// The DST zone and its start and end changes.
     daylight: Option<(Local, Change, Change)>,
-    /// A DST zone was named without a rule: glibc first tries the
-    /// `posixrules' file's transitions (`__tzfile_default').
-    pub(crate) ruleless: bool,
 }
 
 /// parse_tzname: 3+ letters, or a 3+ character `<...>' of letters, digits,
@@ -126,31 +123,31 @@ fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
     }
 }
 
+/// The rule a TZ that names a DST zone but no rule follows.
+const DEFAULT_RULE: &str = ",M3.2.0,M11.1.0";
+
 impl PosixTz {
     /// __tzset_parse_tz: what glibc makes of TZ. A string it cannot read is
     /// unnamed UTC; a standard name without an offset keeps the name.
     pub(crate) fn parse(tz: &str) -> PosixTz {
-        let utc = |name: String| PosixTz { standard: Local { name, offset: 0, dst: false }, daylight: None, ruleless: false };
+        let utc = |name: String| PosixTz { standard: Local { name, offset: 0, dst: false }, daylight: None };
         let Some((name, rest)) = tzname(tz) else { return utc(String::new()) };
         let Some((std_offset, rest)) = offset(rest, true) else { return utc(name) };
         let standard = Local { name, offset: std_offset, dst: false };
-        if rest.is_empty() { return PosixTz { standard, daylight: None, ruleless: false }; }
-        let Some((dst_name, rest)) = tzname(rest) else { return PosixTz { standard, daylight: None, ruleless: false } };
+        if rest.is_empty() { return PosixTz { standard, daylight: None }; }
+        let Some((dst_name, rest)) = tzname(rest) else { return PosixTz { standard, daylight: None } };
         let (dst_offset, rest) = offset(rest, false).unwrap_or((std_offset + 3600, rest));
         let daylight = Local { name: dst_name, offset: dst_offset, dst: true };
-        let ruleless = rest.is_empty() || rest == ",";
+        // A DST zone named without a rule changes as the United States
+        // has since 2007, POSIX's usual default.
+        let rest = if rest.is_empty() || rest == "," { DEFAULT_RULE } else { rest };
         // A rule that does not parse leaves glibc's zeroed J0 day 0 at 00:00.
         let zero = || Change { date: Date::Julian0(0), secs: 0 };
         let (start, end) = match rule(rest, true) {
             Some((start, rest)) => (start, rule(rest, false).map_or_else(zero, |(end, _)| end)),
             None => (zero(), zero()),
         };
-        PosixTz { standard, daylight: Some((daylight, start, end)), ruleless }
-    }
-
-    /// The standard and DST zones `__tzfile_default' lends a rule file to.
-    pub(crate) fn zones(&self) -> Option<(&Local, &Local)> {
-        self.daylight.as_ref().map(|(dst, _, _)| (&self.standard, dst))
+        PosixTz { standard, daylight: Some((daylight, start, end)) }
     }
 
     /// __tz_compute: the zone in effect at UTC time T.

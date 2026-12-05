@@ -32,9 +32,41 @@ pub(crate) struct Slot {
     /// Whether and how the variable may have buffer-local values, which
     /// each buffer keeps in its own store (`local_vars.rs`).
     pub(crate) localness: crate::Localness,
-    /// Object-owned declaration flag for uninterned symbols.
+    /// GNU `u.s.declared_special`: `special-variable-p`, and a `let` of the
+    /// variable binds it dynamically.
     pub(crate) declared_special: bool,
     pub(crate) written_since_restore: bool,
+    /// Whether `function` holds a macro expander rather than a callable.
+    pub(crate) is_macro: bool,
+    /// A built-in condition whose properties are not on `plist` yet
+    /// (`Vm::observe_condition`).
+    pub(crate) condition_pending: bool,
+    /// Which obarray holds the symbol, and so whether the collector may
+    /// reclaim it.
+    pub(crate) home: Home,
+}
+
+/// A symbol's obarray (GNU `SYMBOL_INTERNED_P`, with the initial obarray
+/// told apart): the first two are never reclaimed, the last two are once
+/// nothing reaches them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum Home {
+    /// Interned in the initial obarray.
+    Initial,
+    /// In no obarray, and kept: uninterned from the initial obarray, or a
+    /// compiler temporary.
+    Kept,
+    /// Made by `intern` into an obarray of its own, even once removed.
+    Custom,
+    /// Made by `make-symbol`.
+    Uninterned,
+}
+impl Home {
+    /// Whether the collector reclaims the symbol once unreached.
+    #[inline(always)]
+    pub(crate) fn reclaimable(self) -> bool {
+        matches!(self, Home::Custom | Home::Uninterned)
+    }
 }
 impl Slot {
     pub(crate) const fn new() -> Self {
@@ -46,7 +78,14 @@ impl Slot {
             localness: crate::Localness::Never,
             declared_special: false,
             written_since_restore: false,
+            is_macro: false,
+            condition_pending: false,
+            home: Home::Kept,
         }
+    }
+    /// A new slot whose symbol HOME holds.
+    pub(crate) const fn with_home(home: Home) -> Self {
+        Self { home, ..Self::new() }
     }
 }
 
@@ -95,25 +134,35 @@ impl crate::Vm {
     /// first one.
     #[inline(always)]
     pub(crate) fn buffer_cell(&self) -> Value {
-        self.slots[self.buffer_slot].value
+        self.slots[self.known_captured(crate::known::Known::CurrentBuffer)].value
     }
     /// Make VALUE the current buffer's cell's value.
     #[inline(always)]
     pub(crate) fn set_buffer_cell(&mut self, value: Value) {
-        let slot = self.buffer_slot;
+        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
         self.slots[slot].value = value;
     }
     /// As `set_buffer_cell`; the value it held.
     #[inline(always)]
     pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
-        let slot = self.buffer_slot;
+        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
         std::mem::replace(&mut self.slots[slot].value, value)
+    }
+    /// Whether SLOT's function cell holds a macro expander, while user macros
+    /// are not temporarily inhibited (`annotations.rs`).
+    #[inline(always)]
+    pub(crate) fn is_macro(&self, slot: usize) -> bool {
+        !self.macros_inhibited && self.slots.get(slot).is_some_and(|cell| cell.is_macro)
     }
 }
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {
     list: Vec<Slot>,
+    /// By slot, the Lisp string its symbol was made with or `symbol-name`
+    /// kept (UNBOUND for none yet): a heap value of the slot, under its
+    /// card, marked and moved with it.
+    names: Vec<Value>,
     /// One byte for each `CARD` slots: nonzero when one of them may have
     /// been written since the last collection.
     cards: Vec<u8>,
@@ -163,6 +212,36 @@ impl Slots {
         slot.written_since_restore = true;
         Some(slot)
     }
+    /// Slot I as the VM's own startup state writes it (a built-in
+    /// condition's, `Vm::observe_condition`): its card set, as for any
+    /// write, but no write since the restore, which only Lisp makes.
+    pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
+        self.cards[i / CARD] = 1;
+        &mut self.list[i]
+    }
+    /// Slot I's symbol declared special or not by the VM itself: no value,
+    /// so no card, and no Lisp write.
+    pub(crate) fn set_special(&mut self, i: usize, special: bool) {
+        self.list[i].declared_special = special;
+    }
+    /// Slot I's obarray: no value, so no card, and no Lisp write.
+    pub(crate) fn set_home(&mut self, i: usize, home: Home) {
+        self.list[i].home = home;
+    }
+    /// The name slot I's symbol keeps, if any.
+    pub(crate) fn name(&self, i: usize) -> Option<Value> {
+        self.names.get(i).copied().filter(|&name| name != Value::UNBOUND)
+    }
+    /// Keep NAME as slot I's symbol's name: its card set, as for any value
+    /// of the slot, but no Lisp write.
+    pub(crate) fn set_name(&mut self, i: usize, name: Value) {
+        self.cards[i / CARD] = 1;
+        self.names[i] = name;
+    }
+    /// Every slot's name, by slot, UNBOUND for none.
+    pub(crate) fn names(&self) -> &[Value] {
+        &self.names
+    }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {
         let i = self.list.len();
@@ -171,9 +250,11 @@ impl Slots {
         }
         self.cards[i / CARD] = 1;
         self.list.push(slot);
+        self.names.push(Value::UNBOUND);
     }
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.list.reserve(additional);
+        self.names.reserve(additional);
         self.cards.reserve(additional / CARD + 1);
     }
     /// The ranges of slots that may have been written since the last
@@ -204,5 +285,64 @@ impl Slots {
     /// nothing.
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
+    }
+    /// Every slot's name, for the collector to rewrite.
+    pub(crate) fn collector_names_mut(&mut self) -> std::slice::IterMut<'_, Value> {
+        self.names.iter_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Slot;
+    use crate::{Value, Vm};
+
+    #[test]
+    fn slot_size_unchanged_with_is_macro() {
+        assert_eq!(std::mem::size_of::<Slot>(), 40);
+    }
+
+    #[test]
+    fn reclaimed_obarray_macro_slot_resets_is_macro() {
+        let mut vm = Vm::new();
+        vm.eval_source("(defvar c5-temp-sym (let ((s (make-symbol \"m\"))) (fset s '(macro . (lambda (x) x))) s))")
+            .unwrap();
+        let temp = vm.slot("c5-temp-sym");
+        let slot = vm.var(temp).index_if(7).unwrap() - 1;
+        assert!(vm.is_macro(slot));
+        vm.eval_source("(setq c5-temp-sym nil)").unwrap();
+        vm.collect_garbage();
+        assert!(!vm.is_macro(slot));
+        vm.eval_source("(setq c5-temp-sym (make-symbol \"fresh\"))").unwrap();
+        let fresh_slot = vm.var(temp).index_if(7).unwrap() - 1;
+        assert_eq!(fresh_slot, slot);
+        assert!(!vm.is_macro(fresh_slot));
+        assert_eq!(vm.slots[fresh_slot].function, Value::UNBOUND);
+        assert_eq!(vm.eval_source("(symbol-function c5-temp-sym)").unwrap().display().unwrap(), "nil");
+    }
+
+    #[test]
+    fn annotation_intern_inhibits_user_macros_and_restores_them() {
+        let mut vm = Vm::new();
+        assert!(!vm.names.contains_key("kill-region"));
+        vm.eval_source(
+            "(progn (defvar c5-expanded 0)
+                    (defmacro kill-new (&rest _args)
+                      (setq c5-expanded (1+ c5-expanded))
+                      (list 'quote 'user-macro-ran)))",
+        )
+        .unwrap();
+        let kill_new = vm.slot("kill-new");
+        assert!(vm.is_macro(kill_new));
+        // Interning `kill-region` compiles its built-in annotation body, which
+        // mentions `kill-new`, without expanding the user macro.
+        let kill_region = vm.slot("kill-region");
+        assert!(!vm.is_macro(kill_region));
+        assert_ne!(vm.slots[kill_region].function, Value::UNBOUND);
+        assert_eq!(vm.eval_source("c5-expanded").unwrap().display().unwrap(), "0");
+        assert!(vm.is_macro(kill_new));
+        let expanded = vm.eval_source("(macroexpand '(kill-new 1))").unwrap().display().unwrap();
+        assert_eq!(expanded, "(quote user-macro-ran)");
+        assert_eq!(vm.eval_source("c5-expanded").unwrap().display().unwrap(), "1");
     }
 }

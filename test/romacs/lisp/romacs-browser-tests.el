@@ -436,6 +436,31 @@ temporary profile: its exit waits for the helper the shutdown let go of."
         (should (re-search-forward "^profiles: (\"romacs-browser-" nil t)))
       (should-not (directory-files profiles nil "\\`romacs-browser-")))))
 
+(ert-deftest romacs-browser-popup-in-a-fresh-session-gets-its-buffer ()
+  "A session that only opened a page, no browser buffer, its popup code
+not loaded, handles the page's `popup' event: the handler loads, and the
+popup gets its buffer."
+  (romacs-browser-tests--with 'stub
+    (let ((form `(progn (require 'romacs-browser)
+                        (setq romacs-browser-helper-program ,romacs-browser-helper-program
+                              romacs-browser-cef-path ',romacs-browser-cef-path)
+                        (let* ((page (romacs-browser-open-page ,(romacs-browser-tests--page dir "a.html" "A")))
+                               (popup (progn (romacs-browser-wait-load page 30)
+                                             (plist-get (romacs-browser-call page "Stub.popup" nil 30) :page)))
+                               (until (+ (float-time) 30)))
+                          (message "loaded before: %S" (featurep 'romacs-browser-popup))
+                          (while (and (not (gethash popup romacs-browser--buffers)) (< (float-time) until))
+                            (romacs--browser-dispatch)
+                            (sleep-for 0.02))
+                          (message "popup buffer: %S" (buffer-live-p (gethash popup romacs-browser--buffers))))
+                        (romacs-browser-shutdown))))
+      (with-temp-buffer
+        (should (eql 0 (call-process (expand-file-name invocation-name invocation-directory) nil t nil
+                                     "--batch" "--eval" (prin1-to-string form))))
+        (goto-char (point-min))
+        (should (search-forward "loaded before: nil" nil t))
+        (should (search-forward "popup buffer: t" nil t))))))
+
 (defun romacs-browser-tests--kill-renderers ()
   "Kill this session's helper's renderers a second from now, as a crash
 does.  Headless CEF ignores `Page.crash' and chrome://crash; a renderer

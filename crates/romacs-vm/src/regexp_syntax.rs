@@ -170,14 +170,6 @@ impl SyntaxSource {
     pub(crate) fn table(&self) -> Value {
         self.table
     }
-    /// This source for an engine whose first byte is byte BASE of the
-    /// subject.
-    pub(crate) fn rebased(mut self, base: usize) -> Self {
-        if let Some(subject) = &mut self.subject {
-            subject.base = base;
-        }
-        self
-    }
 }
 
 /// A string or buffer whose `syntax-table' properties a search reads, and
@@ -204,7 +196,8 @@ pub(crate) struct VmSyntax<'a> {
     categories: std::cell::OnceCell<Option<crate::char_table::TableReader<'a>>>,
     /// The subject's base offset and `syntax-table` reader, for a buffer or string:
     /// a search reads the property and unset bounds from one cached reader.
-    reader: Option<(usize, crate::store_val::StoreKeyReader<'a>)>,
+    // CELL(Plain)
+    reader: Option<(std::cell::Cell<usize>, crate::store_val::StoreKeyReader<'a>)>,
     id: usize,
 }
 /// The current buffer's category table, else the standard one; none before
@@ -235,7 +228,7 @@ impl<'a> VmSyntax<'a> {
                 Object::String(s) | Object::RawString(s) => crate::store_val::StoreKeyReader::new(s.properties.runs(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE),
                 _ => return None,
             };
-            Some((s.base, r))
+            Some((std::cell::Cell::new(s.base), r))
         });
         Self {
             vm,
@@ -246,6 +239,14 @@ impl<'a> VmSyntax<'a> {
             reader,
             categories: std::cell::OnceCell::new(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+    /// Rebase the `syntax-table` property reader to a new slice start without
+    /// rebuilding the table or ASCII caches.
+    #[inline]
+    pub(crate) fn set_base(&self, base: usize) {
+        if let Some((slot, _)) = &self.reader {
+            slot.set(base);
         }
     }
     /// CODE's class in the table: an ASCII character's from the memo after
@@ -268,7 +269,7 @@ impl<'a> VmSyntax<'a> {
     #[inline]
     fn property_class(&self, code: u32, pos: usize) -> Option<SyntaxClass> {
         let (base, reader) = self.reader.as_ref()?;
-        self.subject_property_class(*base, reader, code, pos)
+        self.subject_property_class(base.get(), reader, code, pos)
     }
     #[inline(never)]
     fn subject_property_class(&self, base: usize, reader: &crate::store_val::StoreKeyReader<'_>, code: u32, pos: usize) -> Option<SyntaxClass> {
@@ -321,8 +322,9 @@ impl SyntaxLookup for VmSyntax<'_> {
     }
     fn plain_syntax_until(&self, pos: usize) -> usize {
         let Some((base, reader)) = self.reader.as_ref() else { return usize::MAX };
+        let base = base.get();
         let end = reader.unset_until(base + pos);
-        if end == usize::MAX { usize::MAX } else { end.saturating_sub(*base).max(pos) }
+        if end == usize::MAX { usize::MAX } else { end.saturating_sub(base).max(pos) }
     }
 }
 impl Vm {

@@ -24,7 +24,7 @@ fn a_hook_member_called_again_skips_resolving_its_symbol() {
          k-entry-n",
     );
     assert_eq!(result, "1000");
-    assert!(vm.k_entry_hits >= 999, "only {} member calls skipped resolving", vm.k_entry_hits);
+    assert!(vm.test_stats.k_entry_hits >= 999, "only {} member calls skipped resolving", vm.test_stats.k_entry_hits);
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn two_members_taking_turns_each_run_their_own_function() {
     );
     assert_eq!(result, "((f 0) (g 0) (f 1) (g 1) (f 2) (g 2))");
     // Each keeps its own entry: only their first calls resolve.
-    assert!(vm.k_entry_hits >= 4, "only {} member calls skipped resolving", vm.k_entry_hits);
+    assert!(vm.test_stats.k_entry_hits >= 4, "only {} member calls skipped resolving", vm.test_stats.k_entry_hits);
 }
 
 #[test]

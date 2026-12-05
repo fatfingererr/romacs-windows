@@ -3929,6 +3929,7 @@ dependencies = [
  "libc",
  "png",
  "romacs-browser-proto",
+ "romacs-core",
  "romacs-display-protocol",
  "romacs-display-runtime",
  "romacs-documents",

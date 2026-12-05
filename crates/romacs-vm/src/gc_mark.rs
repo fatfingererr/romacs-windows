@@ -12,7 +12,7 @@
 //! thread it did not start. What a sweep frees that owns memory is a `Grave',
 //! `Send' by construction, dropped after the pause.
 use super::*;
-use crate::gc::{Census, traced};
+use crate::gc::traced;
 use crate::table::{RangeSwept, RawTable};
 use crossbeam_deque::{Injector, Steal};
 use std::ops::Range;
@@ -189,17 +189,17 @@ impl<'a> Seen<'a> {
             String(s) | RawString(s) => Seen::Text { bytes: s.bytes().len(), properties: !s.properties.is_empty() },
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
             HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
-            SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | FileChunks(_) => Seen::Inert,
+            SyntaxTable(_) | Sqlite(_) | Backing(_) | FileChunks(_) => Seen::Inert,
             Finalizer(function) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
             Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)
-            | SubCharTable(_) | MapKeymapCursor(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
+            | SubCharTable(_) | Marker(_) | Overlay(_) | Obarray(_) => Seen::Other,
         }
     }
 }
 
-/// What OBJECT adds to a mark's census, as the mark counts it.
+/// What OBJECT adds to `garbage-collect`'s statistics (`Vm::live_census`).
 pub(super) fn census_of(object: &data::Object) -> crate::gc::Census {
     let mut census = crate::gc::Census::default();
     match Seen::of(object) {
@@ -278,6 +278,8 @@ pub(super) struct MarkView<'a> {
     /// reads in place of every slot.
     written_slots: Option<Vec<Range<usize>>>,
     slots: &'a [Slot],
+    /// By slot, its symbol's name (`Slots::names`).
+    names: &'a [Value],
     variable_redirects: &'a [Option<VariableRedirect>],
     functions: &'a [Arc<Function>],
     generated_symbols: &'a HashMap<GeneratedName, usize>,
@@ -295,7 +297,7 @@ impl Vm {
     pub(super) fn mark_view<'a>(&'a self, in_obarray: &'a [bool], code_marks: &'a [AtomicBool], written_slots: Option<Vec<Range<usize>>>) -> MarkView<'a> {
         MarkView {
             written_slots,
-            slots: &self.slots, variable_redirects: &self.variable_redirects, functions: &self.functions,
+            slots: &self.slots, names: self.slots.names(), variable_redirects: &self.variable_redirects, functions: &self.functions,
             generated_symbols: &self.generated_symbols, cell_pairs: &self.cell_pairs,
             programs: self.programs().collect(),
             stacks: self.register_roots(),
@@ -334,7 +336,6 @@ pub(super) struct Worker {
     code: Vec<usize>,
     /// Claimed entries for the coordinator.
     serial: Vec<Value>,
-    census: Census,
     /// The payload (`data::payload_bytes`) of what this thread marked.
     payload: usize,
     graves: Vec<Grave>,
@@ -404,8 +405,6 @@ pub(super) struct Marking {
     /// separate count of it can be overwritten between take and clear.
     // CELL(Collector)
     serial: Mutex<Vec<Value>>,
-    // CELL(Plain)
-    census: Mutex<Census>,
     /// The payload of what the threads but the coordinator marked.
     payload: AtomicUsize,
     /// Run just after the coordinator takes a hand-over: a worker's moment.
@@ -459,7 +458,7 @@ impl Marking {
             verify: vm.gc_stress.verify, n, graves: threads(vm.gc_stress.threads) > 1, batch: Mutex::default(),
             queue: Injector::new(), outstanding: AtomicUsize::new(0),
             stop: AtomicBool::new(false), parked: AtomicUsize::new(0), park: Mutex::new(()), wake: Condvar::new(),
-            serial: Mutex::new(Vec::new()), census: Mutex::default(), payload: AtomicUsize::new(0),
+            serial: Mutex::new(Vec::new()), payload: AtomicUsize::new(0),
             #[cfg(test)]
             faults: vm.gc_stress.faults,
             #[cfg(test)]
@@ -508,12 +507,6 @@ impl Marking {
     /// alone, hands on to.
     pub(super) fn sweep_on(&mut self, n: usize) {
         self.n = n;
-    }
-    /// What was counted, once the mark is done.
-    pub(super) fn census(&self, own: &Worker) -> Census {
-        let mut census = *self.census.lock().unwrap();
-        census.add(&own.census);
-        census
     }
     /// The payload of everything marked, once the mark is done.
     pub(super) fn marked_payload(&self, own: &Worker) -> usize {
@@ -645,6 +638,7 @@ impl Marking {
                     // plist is a root for every slot, interned or not.
                     if keep(&s.plist) { w.stack.push(s.plist); }
                     if keep(&s.raw_value()) { w.stack.push(s.raw_value()); }
+                    if keep(&view.names[slot]) { w.stack.push(view.names[slot]); }
                 }
                 units
             }
@@ -696,7 +690,6 @@ impl Marking {
             self.drain_until_stopped(view, &mut w);
             self.hand_over(&mut w);
             // Before it ends: the coordinator reads them once none is held.
-            self.census.lock().unwrap().add(&std::mem::take(&mut w.census));
             self.payload.fetch_add(std::mem::take(&mut w.payload), Ordering::AcqRel);
             drop(holding);
             waits = 0;
@@ -889,11 +882,8 @@ impl Marking {
                         continue;
                     }
                     match self.objects.seen(i) {
-                        Seen::Values(values, spare) => {
-                            w.census.vectors += 1;
-                            w.census.vector_slots += values.len();
+                        Seen::Values(values, _) => {
                             w.payload += values.len() * size_of::<Value>();
-                            w.census.vector_free += spare;
                             if values.len() <= RANGE {
                                 limit = limit.saturating_sub(values.len());
                                 w.stack.extend(values.iter().copied().filter(keep));
@@ -912,22 +902,15 @@ impl Marking {
                             }
                         }
                         Seen::Text { bytes, properties } => {
-                            w.census.strings += 1;
-                            w.census.string_bytes += bytes;
                             w.payload += bytes;
                             #[cfg(test)]
                             let properties = properties && !self.faults.skip_properties;
                             if properties { w.serial.push(v); }
                         }
-                        Seen::Float => w.census.floats += 1,
                         Seen::Memory(bytes) => w.payload += bytes,
-                        Seen::Inert | Seen::Free => {}
+                        Seen::Float | Seen::Inert | Seen::Free => {}
                         Seen::Finalizer(function) => w.stack.push(function),
-                        Seen::Buffer => {
-                            w.census.buffers += 1;
-                            w.serial.push(v);
-                        }
-                        Seen::Other => w.serial.push(v),
+                        Seen::Buffer | Seen::Other => w.serial.push(v),
                     }
                     // A hand-over waits for no chunk's end: the coordinator
                     // runs beside this thread.
@@ -1026,7 +1009,7 @@ pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], ge
             | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
             | Op::Define(slot, _) | Op::DefineMacro(slot, _)
             | Op::Sealed(_, slot, _, _)
-            | Op::Direct(_, slot, _, _, _) => stack.extend(symbol(slot)),
+            | Op::Direct(_, slot, _, _) => stack.extend(symbol(slot)),
             Op::Closure(_, child, _) => code.push(child),
             _ => {}
         }
@@ -1259,7 +1242,7 @@ mod tests {
         vm.collect_compacting();
         told.push(vm.eval_source("(prin1-to-string (pk-graph))").unwrap().display().unwrap());
         vm.set_gc_moving(false);
-        told.push(format!("{:?}", vm.gc_census));
+        told.push(format!("{:?}", vm.live_census()));
         told.push(format!("{}", vm.heap_stats().live_objects));
         told
     }
@@ -1447,7 +1430,7 @@ mod tests {
         }
         vm.collect_compacting();
         told.push(vm.eval_source("(prin1-to-string (pk-graph))").unwrap().display().unwrap());
-        told.push(format!("{:?}", vm.gc_census));
+        told.push(format!("{:?}", vm.live_census()));
         told.push(format!("{}", vm.heap_stats().live_objects));
         told
     }

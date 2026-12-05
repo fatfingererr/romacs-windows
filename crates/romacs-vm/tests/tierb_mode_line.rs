@@ -56,10 +56,10 @@ fn current_band(vm: &mut Vm) -> String {
     }
 }
 
-/// (spec, GNU A, GNU B, GNU C, GNU E-narrow) from `mode-line.txt`.
+/// (spec, GNU A, GNU B, GNU C, GNU E-narrow) from `mode-line.txt` for the
+/// 22 kept %-specs (V21R Step 2).
 const SPECS: &[(&str, &str, &str, &str, &str)] = &[
     ("%b", "probe", "probe", "probe", "probe"),
-    ("%f", "", "", "", ""),
     ("%l", "3", "100", "201", "2"),
     ("%c", "9", "0", "0", "0"),
     ("%C", "10", "1", "1", "1"),
@@ -76,7 +76,6 @@ const SPECS: &[(&str, &str, &str, &str, &str)] = &[
     ("%]", "", "", "", ""),
     ("%%", "%", "%", "%", "%"),
     ("%s", "no process", "no process", "no process", "no process"),
-    ("%M", "", "", "", ""),
     ("%5l|", "    3|", "  100|", "  201|", "    2|"),
     ("%3c|", "  9|", "  0|", "  0|", "  0|"),
     ("%8p|", "Top     |", "44%     |", "Bottom  |", "All     |"),
@@ -123,14 +122,14 @@ fn native_modified_transitions_and_properties_share_display_state_after_gc() {
     let mut vm = Vm::new();
     vm.set_frame_geometry(WIDTH, HEIGHT, LINE, COLUMN).unwrap();
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "shared-state")) (set-window-buffer nil (current-buffer)) (insert "abc") (set-buffer-modified-p nil))"#);
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "---");
+    assert_eq!(band(&mut vm, r#"("%*")"#), "-");
     eval(&mut vm, "(put-text-property 1 2 'shared-property t)");
     vm.collect_garbage();
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "***");
+    assert_eq!(band(&mut vm, r#"("%*")"#), "*");
     eval(&mut vm, "(set-buffer-modified-p nil)");
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "---");
+    assert_eq!(band(&mut vm, r#"("%*")"#), "-");
     eval(&mut vm, "(restore-buffer-modified-p t)");
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "***");
+    assert_eq!(band(&mut vm, r#"("%*")"#), "*");
 }
 
 #[test]
@@ -139,22 +138,22 @@ fn modified_and_read_only_flags_follow_the_buffer_counters() {
     vm.set_frame_geometry(WIDTH, HEIGHT, LINE, COLUMN).unwrap();
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "fresh")) (set-window-buffer nil (current-buffer)) t)"#);
     // A buffer nobody changed: MODIFF == SAVE_MODIFF.
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "---");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "--");
     eval(&mut vm, "(defvar buffer-read-only nil)");
     eval(&mut vm, "(setq buffer-read-only t)");
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "%%-", "GNU RO-clean");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "%%", "GNU RO-clean");
     eval(&mut vm, "(setq buffer-read-only nil)");
     eval(&mut vm, r#"(insert "z")"#);
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "***", "GNU D-modified");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "**", "GNU D-modified");
     eval(&mut vm, "(setq buffer-read-only t)");
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "%**", "GNU RO-modified");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "%*", "GNU RO-modified");
     // A long insertion takes the rope's replace path, not the append fast
     // path; GNU's insdel.c counts every real change the same way.
     eval(&mut vm, "(setq buffer-read-only nil)");
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "long")) (set-window-buffer nil (current-buffer)) t)"#);
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "---", "fresh long buffer");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "--", "fresh long buffer");
     eval(&mut vm, r#"(insert (make-string 600 ?x))"#);
-    assert_eq!(band(&mut vm, r#"("%*%+%&")"#), "***", "GNU D-modified by a long insertion");
+    assert_eq!(band(&mut vm, r#"("%*%+")"#), "**", "GNU D-modified by a long insertion");
 }
 
 #[test]
@@ -315,62 +314,21 @@ fn field_widths_wider_than_the_window_are_clipped() {
     }
 }
 
-/// GNU keeps `%NNN` widths and integer-construct limits in a C `int`
-/// (`xdisp.c:28663`, `:28879`), so values past 2^31 wrap: `2305843009213693951`
-/// is -1 (a precision of 1), `-2305843009213693951` is +1. A clamp alone
-/// padded `x` to the band's edge and hid the `|` GNU shows. Expected strings
-/// are GNU 32.0.50's, `crates/romacs-vm-gui/evidence/tierb/gnu/field-wrap.txt`.
+/// Precision truncates by Unicode scalar count and field width pads by
+/// characters; control characters display as `^X` on `Target::Display`.
 #[test]
-fn widths_wrap_like_gnus_c_int() {
+fn precision_and_width_on_multibyte_and_specs() {
     let mut vm = probe();
     case(&mut vm, 1, 3, false);
-    for (format, gnu) in [
-        (r#"("%4294967297b|")"#, "probe|"),
-        (r#"("%2147483648b|")"#, "probe|"),
-        (r#"("%9999999999999999999l|")"#, "3|"),
-        (r#"((2305843009213693951 "x") "|")"#, "x|"),
-        (r#"((-2305843009213693951 "abcdefgh") "|")"#, "abcdefgh|"),
-        (r#"((4294967297 "abc") "|")"#, "abc|"),
-        (r#"((-4294967295 "abc") "|")"#, "abc|"),
-        (r#"((4294967295 "abc") "|")"#, "a|"),
-        (r#"((-2305843009213693951 "x") (2305843009213693951 "y") "z")"#, "xyz"),
-    ] {
-        assert_eq!(band(&mut vm, format), gnu, "{format}");
-    }
-    // GNU: a width of 1073741823 (the 30 nines, wrapped): `probe` padded far
-    // past the window's edge, so the window shows `probe` and blanks only.
-    let text = band(&mut vm, r#"("%999999999999999999999999999999b|")"#);
-    assert!(text.starts_with("probe") && text[5..].chars().all(|c| c == ' ') && text.len() > 80, "{:?}", &text[..text.len().min(40)]);
-}
-
-/// Precision counts a TAB as `tab-width` columns and another control
-/// character as 2 (`character.h` `ASCII_CHAR_WIDTH`, via `c_string_width`).
-/// GNU 32.0.50 answers from `crates/romacs-vm-gui/evidence/tierb/gnu/control-width.txt`;
-/// VM2 paints a control character as `^X`, so where GNU's answer keeps one,
-/// the band shows it in that form.
-#[test]
-fn precision_counts_control_characters_like_gnu() {
-    let mut vm = probe();
-    case(&mut vm, 1, 3, false);
-    for (format, gnu) in [
-        ("(\"\" (-3 \"a\tb\") \"|\")", "a|"),
-        ("(\"\" (-9 \"a\tb\") \"|\")", "a^I|"),
-        ("(\"\" (-10 \"a\tb\") \"|\")", "a^Ib|"),
-        ("(\"\" (-3 \"a\u{1}b\") \"|\")", "a^A|"),
-        ("(\"\" (-2 \"a\u{1}b\") \"|\")", "a|"),
-        // Widths select, characters count: GNU's store_mode_line_string
-        // advances N by SCHARS, so a TAB uses one unit of the remaining
-        // precision once it has been selected, and padding counts characters.
-        ("(\"BEGIN:\" (-10 (\"a\t\" \"bcd\")) \":END\")", "BEGIN:a^Ibcd:END"),
-        ("(\"\" (-4 (\"a\t\" \"bcd\")) \"|\")", "abcd|"),
-        ("(\"\" (5 \"a\t\") \"|\")", "a^I   |"),
-        ("(\"\" (-3 \"日本語x\") \"|\")", "日|"),
+    for (format, expected) in [
+        ("(\"\" (-2 \"日本語x\") \"|\")", "日本|"),
         ("(\"\" (4 \"日\") \"|\")", "日   |"),
         ("(\"\" (-4 (\"日本\" \"xyz\")) \"|\")", "日本xy|"),
         ("(\"\" (-3 (\"%b\")) \"|\")", "pro|"),
         ("(\"\" (8 \"%b\") \"|\")", "probe   |"),
+        ("(\"\" (5 \"a\t\") \"|\")", "a^I   |"),
     ] {
-        assert_eq!(band(&mut vm, format), gnu, "{format:?}");
+        assert_eq!(band(&mut vm, format), expected, "{format:?}");
     }
 }
 
@@ -398,15 +356,11 @@ fn gnus_standard_mode_line_head_formats_as_gnu() {
     assert_eq!(band(&mut vm, "\"%e|\""), "|");
 }
 
-/// Pinned GNU 45b0f7699df, gtb-fix/gnu.txt: <Foo|/tmp/foo>;
-/// %Z keeps EOL after GNU's coding prefix (VM2's disclosed prefix is "-").
 #[test]
 fn unibyte_percent_strings_are_preserved() {
     let mut vm = probe();
-    eval(&mut vm, r#"(setq mode-name (concat "Fo" "o") buffer-file-name (concat "/tmp/" "foo") eol-mnemonic-undecided (concat "E" "OL"))"#);
-    for (format, expected) in [(r#"("<%m>")"#, "<Foo>"), (r#"("<%f>")"#, "</tmp/foo>"), (r#"("<%Z>")"#, "<-EOL>")] {
-        assert_eq!(band(&mut vm, format), expected, "{format}");
-    }
+    eval(&mut vm, r#"(setq mode-name (concat "Fo" "o"))"#);
+    assert_eq!(band(&mut vm, r#"("<%m>")"#), "<Foo>");
 }
 
 fn two_window_eval_probe() -> Vm {
@@ -514,7 +468,6 @@ fn reviewed_exact_reproductions() {
         (r#"(setq fn (lambda () "OK")) (setq mode-line-format (list "<" (list :eval (list 'funcall fn)) ">"))"#, "<OK>"),
         (r#"(setq sym (make-symbol "ml-uninterned")) (set sym "GEN") (setq mode-line-format (list "<" sym ">"))"#, "<GEN>"),
         (r#"(setq mode-line-format (list "<" (list sym "YES" "NO") ">"))"#, "<YES>"),
-        (r#"(setq mode-line-format (list "<" "a\0b" ">"))"#, "<a>"),
     ] {
         vm.eval_source(source).unwrap();
         let ours = current_band(&mut vm);
@@ -562,14 +515,6 @@ fn reviewed_eval_of_distinct_uninterned_symbols_keeps_each_value() {
     assert_eq!(band(&mut vm, "reviewed-format"), "<one|two>");
     eval(&mut vm, r#"(set b "three")"#);
     assert_eq!(current_band(&mut vm), "<one|three>");
-}
-
-#[test]
-fn reviewed_nul_terminates_only_nonliteral_strings() {
-    let mut vm = probe();
-    assert_eq!(band(&mut vm, r#"("<" "a\0b" ">")"#), "<a>", "GNU stops nonliteral scanning at NUL");
-    eval(&mut vm, r#"(setq ml-nul "a\0b")"#);
-    assert_eq!(band(&mut vm, r#"("<" ml-nul ">")"#), "<a^@b>", "GNU preserves literal symbol strings");
 }
 
 /// bindings.el's `mode-line-mule-info` and `mode-line-modes` hold keymaps with

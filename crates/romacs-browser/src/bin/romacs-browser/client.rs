@@ -1,5 +1,6 @@
 //! CEF's callbacks for one page: what the page's state and events are made
-//! of. Each handler knows its page by the session's id and updates the
+//! of. Each handler knows its page by its id (the session's, or for a
+//! page a page opened the helper's, `popups.rs`) and updates the
 //! UI thread's state ([`crate::state`]); a changed page is pushed once per
 //! turn of the loop, by one posted flush.
 
@@ -14,7 +15,7 @@ use romacs_browser_proto::{PageEvent, PageState, Push};
 
 use crate::{adblock_cef, state};
 
-/// The client of the page the session calls PAGE.
+/// The client of the page called PAGE.
 pub fn client(
     page: u64,
     blocker: Arc<ArcSwap<BlockerState>>,
@@ -43,6 +44,31 @@ fn update(page: u64, change: impl FnOnce(&mut PageState)) {
     }
 }
 
+/// Change PAGE's state with CHANGE unless its temporary `"about:blank"`
+/// bootstrap document is still active, and post a flush if that changed it.
+fn update_live(page: u64, change: impl FnOnce(&mut PageState)) {
+    let post = state::with(|helper| {
+        let Some(entry) = helper.pages.get_mut(&page) else { return false };
+        if entry.bootstrap_blank {
+            return false;
+        }
+        let before = entry.state.clone();
+        change(&mut entry.state);
+        entry.dirty |= entry.state != before;
+        let post = entry.dirty && !helper.flush_posted;
+        helper.flush_posted |= post;
+        post
+    });
+    if post == Some(true) {
+        cef::post_task(ThreadId::UI, Some(&mut Flush::new()));
+    }
+}
+
+fn is_bootstrap_blank(page: u64, url: &str) -> bool {
+    state::with(|helper| helper.pages.get(&page).is_some_and(|e| e.is_bootstrap_blank(url)))
+        == Some(true)
+}
+
 fn is_main(frame: Option<&mut Frame>) -> bool { frame.is_some_and(|frame| frame.is_main() != 0) }
 
 fn text(value: Option<&CefString>) -> String { value.map(ToString::to_string).unwrap_or_default() }
@@ -68,6 +94,10 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Lifespan::new(self.page)) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.page)) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.page)) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(crate::dialogs::scripts(self.page)) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(crate::dialogs::files(self.page)) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(crate::dialogs::permissions(self.page)) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(crate::downloads::handler(self.page)) }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(Requests::new(
                 self.page,
@@ -98,12 +128,12 @@ wrap_display_handler! {
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = text(title);
-            update(self.page, |state| state.title = title);
+            update_live(self.page, |state| state.title = title);
         }
         fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
             #[expect(clippy::cast_possible_truncation, reason = "a fraction from 0 to 1")]
             let progress = progress.clamp(0.0, 1.0) as f32;
-            update(self.page, |state| state.progress = progress);
+            update_live(self.page, |state| state.progress = progress);
         }
     }
 }
@@ -113,7 +143,7 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int,
                                    can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
-            update(self.page, |state| {
+            update_live(self.page, |state| {
                 state.loading = is_loading != 0;
                 state.can_go_back = can_go_back != 0;
                 state.can_go_forward = can_go_forward != 0;
@@ -122,6 +152,9 @@ wrap_load_handler! {
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return };
             let url = CefString::from(&frame.url()).to_string();
+            if is_bootstrap_blank(self.page, &url) {
+                return;
+            }
             let host = host_of_url(&url).unwrap_or_default();
             state::with(|helper| {
                 helper.load_started(self.page, &url);
@@ -175,14 +208,28 @@ wrap_render_handler! {
                 crate::requests::painted(self.page);
             }
         }
-        /// Paints come as shared textures, and only to a framed helper.
+        /// Paints come as shared textures, and only to a framed helper. A
+        /// popup widget's paint goes where its rect last placed it.
         fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType,
                                 _dirty_rects: Option<&[Rect]>, info: Option<&AcceleratedPaintInfo>) {
-            if *type_.as_ref() != sys::cef_paint_element_type_t::PET_VIEW {
-                crate::paint::popup();
-            } else if let Some(info) = info {
+            let Some(info) = info else { return };
+            if *type_.as_ref() == sys::cef_paint_element_type_t::PET_VIEW {
                 crate::paint::send(self.page, info);
                 crate::requests::painted(self.page);
+            } else {
+                crate::paint::send_popup(self.page, info);
+            }
+        }
+        /// A popup widget shows once CEF sizes it; when it hides, the
+        /// display drops it at once, before any new paint of the view.
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+            if show == 0 {
+                crate::paint::hide_popup(self.page);
+            }
+        }
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                crate::paint::place_popup(self.page, (rect.x, rect.y, rect.width, rect.height));
             }
         }
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
@@ -210,9 +257,12 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             if is_main(frame) && let Some(request) = request {
                 let url = CefString::from(&request.url()).to_string();
+                if is_bootstrap_blank(self.page, &url) {
+                    return 0;
+                }
                 let host = host_of_url(&url).unwrap_or_default();
                 self.page_host.store(Arc::new(host.clone()));
-                adblock_cef::prepare_cosmetics(self.page, &host, &url);
+                adblock_cef::prepare_cosmetics(self.page, &host, &url, false);
             }
             0
         }
@@ -239,8 +289,21 @@ wrap_request_handler! {
                 initiator,
             ))
         }
+        /// HTTP credentials, asked of the session (`dialogs.rs`).
+        fn auth_credentials(&self, _browser: Option<&mut Browser>, origin_url: Option<&CefString>, is_proxy: ::std::os::raw::c_int,
+                                host: Option<&CefString>, port: ::std::os::raw::c_int, realm: Option<&CefString>,
+                                scheme: Option<&CefString>, callback: Option<&mut AuthCallback>) -> ::std::os::raw::c_int {
+            let Some(callback) = callback else { return 0 };
+            let ask = romacs_browser_proto::Ask::Auth {
+                origin: text(origin_url), host: text(host), port: u16::try_from(port).unwrap_or_default(),
+                realm: text(realm), scheme: text(scheme), proxy: is_proxy != 0,
+            };
+            crate::dialogs::auth(self.page, ask, callback);
+            1
+        }
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
                                         _error_code: ::std::os::raw::c_int, _error_string: Option<&CefString>) {
+            crate::prompts::cancel(self.page, crate::prompts::Which::Page);
             let status = i64::from(*status.as_ref() as i32);
             state::with(|helper| {
                 helper.fail_calls(self.page, &format!("page {} crashed", self.page));
@@ -257,21 +320,39 @@ wrap_request_handler! {
 wrap_life_span_handler! {
     struct Lifespan { page: u64 }
     impl LifeSpanHandler {
-        /// A page opens no window of its own until popups are pages too:
-        /// a windowed popup would land on a display the helper must not use.
-        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: ::std::os::raw::c_int,
-                           _target_url: Option<&CefString>, _target_frame_name: Option<&CefString>,
-                           _target_disposition: WindowOpenDisposition, _user_gesture: ::std::os::raw::c_int,
-                           _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>,
-                           _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
+        /// A page opens another as a page of its own (`popups.rs`), never
+        /// a window: one would land on a display the helper must not use.
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, popup_id: ::std::os::raw::c_int,
+                           target_url: Option<&CefString>, _target_frame_name: Option<&CefString>,
+                           target_disposition: WindowOpenDisposition, _user_gesture: ::std::os::raw::c_int,
+                           _popup_features: Option<&PopupFeatures>, window_info: Option<&mut WindowInfo>,
+                           client: Option<&mut Option<Client>>, settings: Option<&mut BrowserSettings>,
                            _extra_info: Option<&mut Option<DictionaryValue>>,
                            _no_javascript_access: Option<&mut ::std::os::raw::c_int>) -> ::std::os::raw::c_int {
-            1
+            crate::popups::before(crate::popups::Asked {
+                opener: self.page, popup_id, url: text(target_url), disposition: target_disposition,
+                window: window_info, client, settings,
+            })
+        }
+        fn on_before_popup_aborted(&self, _browser: Option<&mut Browser>, popup_id: ::std::os::raw::c_int) {
+            state::with(|helper| helper.popup_aborted(self.page, popup_id));
+        }
+        /// A session's page is made inside the call that opens it
+        /// (`requests.rs`); a page's popup here.
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser.filter(|_| self.page >= romacs_browser_proto::POPUP_BASE) {
+                crate::popups::created(self.page, browser);
+            }
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            let (gone, quit) = state::with(|helper| (helper.closed(self.page), helper.ending && helper.pages.is_empty()))
-                .unwrap_or((None, false));
-            drop(gone);
+            let (gone, downloads, quit) = state::with(|helper| {
+                let downloads = helper.close_downloads(self.page);
+                helper.opener_closed(self.page);
+                (helper.closed(self.page), downloads, helper.ending && helper.pages.is_empty())
+            })
+            .unwrap_or_default();
+            crate::prompts::cancel_all(gone.map(|entry| entry.prompts).unwrap_or_default());
+            crate::downloads::cancel_all(downloads);
             if quit {
                 cef::quit_message_loop();
             }
@@ -285,7 +366,17 @@ wrap_dev_tools_message_observer! {
         /// The page's agent is gone (its renderer died, say): no answer
         /// to a call in flight will come.
         fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
-            state::with(|helper| helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page)));
+            let should_post = state::with(|helper| {
+                helper.fail_calls(self.page, &format!("page {}: its DevTools agent detached", self.page));
+                !helper.ending
+                    && helper
+                        .pages
+                        .get(&self.page)
+                        .is_some_and(|e| !e.closing && e.bootstrap_url.is_some())
+            });
+            if should_post == Some(true) {
+                crate::requests::post_launch_bootstrap(self.page);
+            }
         }
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int,
                                       success: ::std::os::raw::c_int, result: Option<&[u8]>) {

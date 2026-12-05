@@ -2,9 +2,9 @@
 """Reproducible head-order mutants; logs MUST be outside this worktree.
 
 Each mutant breaks one piece of the compiled call order (arguments, then the
-function cell through the site cache: threaded.rs direct/direct_kernel/
-direct_generic) or of the loader order kept for a top-level form with an
-unbound head (lib.rs), and must be killed at the named corpus row."""
+function cell: threaded.rs direct/direct_kernel/direct_generic) or of the
+loader order kept for a top-level form with an unbound head (lib.rs), and must
+be killed at the named corpus row."""
 import argparse
 import json
 import pathlib
@@ -24,13 +24,9 @@ mutants = [
      '                        let loader_guard = if target.is_none() && !sealed && b.loader_order\n',
      '                        let loader_guard = if false\n',
      'void-side-effect'),
-    ('stale-cache', threaded,
-     '        if cache.version != slot.version {\n            if e.vm.macros.contains(&i.b)',
-     '        if cache.version == 0 {\n            if e.vm.macros.contains(&i.b)',
-     'redefined-kernel'),
     ('unguarded-kernel', threaded,
-     '        if cache.version == e.vm.slots.get_unchecked(i.b).version && cache.target == i.value {',
-     '        if cache.version != 0 {',
+     '        if e.vm.slots.get(i.b).is_some_and(|slot| slot.version == i.version) {',
+     '        if i.version != 0 {',
      'redefined-kernel'),
     ('stale-speculation', threaded,
      '            && entry.world_version == e.vm.world_version\n',

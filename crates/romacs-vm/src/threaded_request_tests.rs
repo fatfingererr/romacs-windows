@@ -30,7 +30,7 @@ fn per_iteration(vm: &mut Vm, bindings: &str, body: &str) -> f64 {
 fn vm_with(source: &str) -> Vm {
     let mut vm = Vm::new();
     // A direct call of a body this small would be evaluated in place.
-    vm.disable_inline = true;
+    vm.test_stats.disable_inline = true;
     vm.eval_source_raw(source).unwrap();
     vm
 }
@@ -178,7 +178,7 @@ fn a_call_site_does_not_keep_a_private_symbol_alive() {
     let value = vm.execute_raw(function).unwrap();
     assert_eq!(vm.display(value).unwrap(), "(private private private)");
     vm.collect(&mut []);
-    assert!(vm.own_symbol_names.is_empty(), "a call site keeps a dead private symbol alive");
+    assert!(vm.own_symbols().is_empty(), "a call site keeps a dead private symbol alive");
 }
 
 /// A call from Rust at top level ends its nesting at once and leaves no

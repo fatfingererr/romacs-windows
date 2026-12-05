@@ -1,11 +1,9 @@
 //! TZif zone files as glibc's tzfile.c uses them: the transition table,
-//! the POSIX footer for times after it, and `__tzfile_default', which lends
-//! a `posixrules' file's transitions to a TZ string that names a DST zone
-//! but gives no rule.
+//! and the POSIX footer for times after it.
 use crate::posix_tz::{Local, PosixTz};
 
 #[derive(Clone, Copy, Debug)]
-struct Type { offset: i64, dst: bool, name: usize, standard: bool, universal: bool }
+struct Type { offset: i64, dst: bool, name: usize }
 
 #[derive(Clone, Debug)]
 pub(crate) struct TzFile {
@@ -13,7 +11,7 @@ pub(crate) struct TzFile {
     indices: Vec<usize>,
     types: Vec<Type>,
     names: Vec<u8>,
-    footer: Option<String>,
+    footer: Option<PosixTz>,
 }
 
 fn be(bytes: &[u8], at: usize, width: usize) -> Option<i64> {
@@ -44,7 +42,7 @@ impl TzFile {
         } else {
             (44, 4, first)
         };
-        let [isut, isstd, leaps, times, types, chars] = c;
+        let [_, _, leaps, times, types, chars] = c;
         if leaps != 0 || types == 0 { return None; }
         let end = start.checked_add(size(c, width)?)?;
         bytes.get(..end)?;
@@ -53,16 +51,13 @@ impl TzFile {
         if indices.iter().any(|&i| i >= types) { return None; }
         let info = start + times * (width + 1);
         let names = bytes[info + types * 6..info + types * 6 + chars].to_vec();
-        let flags = info + types * 6 + chars + leaps * (width + 4);
         let types = (0..types).map(|i| Type {
             offset: be(bytes, info + i * 6, 4).unwrap(),
             dst: bytes[info + i * 6 + 4] != 0,
             name: usize::from(bytes[info + i * 6 + 5]),
-            standard: i < isstd && bytes[flags + i] != 0,
-            universal: i < isut && bytes[flags + isstd + i] != 0,
         }).collect();
         let footer = (width == 8).then(|| std::str::from_utf8(&bytes[end..]).ok().map(|s| s.trim_matches('\n').to_string())).flatten()
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty()).map(|s| PosixTz::parse(&s));
         Some(TzFile { transitions, indices, types, names, footer })
     }
 
@@ -80,48 +75,9 @@ impl TzFile {
             return self.local(first);
         }
         if t >= *self.transitions.last().unwrap() && let Some(footer) = &self.footer {
-            return Some(PosixTz::parse(footer).at(t));
+            return Some(footer.at(t));
         }
         let i = self.transitions.partition_point(|&x| x <= t) - 1;
         self.local(&self.types[self.indices[i]])
-    }
-
-    /// The `rule_dstoff' a read of this file leaves: __tzfile_read sets it
-    /// only for a file without transitions, so otherwise it is RETAINED.
-    pub(crate) fn rule_dstoff(&self, retained: i64) -> i64 {
-        if self.transitions.is_empty() { self.types[0].offset } else { retained }
-    }
-
-    /// __tzfile_default: this rule file's transitions, re-offset to STD and
-    /// DST's offsets and named by them; None when it has fewer than two
-    /// types. RULE_DST is glibc's process-wide rule_dstoff, which only a
-    /// file without transitions (or the previous default) set; the rule
-    /// standard offset is that of the latest standard-time transition.
-    pub(crate) fn with_default(&self, std: &Local, dst: &Local, rule_dst: i64) -> Option<TzFile> {
-        if self.types.len() < 2 { return None; }
-        let rule_std = if self.transitions.is_empty() { self.types[0].offset } else {
-            self.indices.iter().rev().map(|&i| self.types[i]).find(|ty| !ty.dst).map_or(0, |ty| ty.offset)
-        };
-        let rule_dst = self.rule_dstoff(rule_dst);
-        let mut was_dst = false;
-        let mut transitions = self.transitions.clone();
-        let mut indices = self.indices.clone();
-        for (time, index) in transitions.iter_mut().zip(indices.iter_mut()) {
-            let ty = self.types[*index];
-            *time += if ty.universal { 0 }
-                else if was_dst && !ty.standard { dst.offset - rule_dst } else { std.offset - rule_std };
-            was_dst = ty.dst;
-            *index = usize::from(ty.dst);
-        }
-        let mut names = std.name.as_bytes().to_vec();
-        names.push(0);
-        let dst_at = names.len();
-        names.extend_from_slice(dst.name.as_bytes());
-        names.push(0);
-        let types = vec![
-            Type { offset: std.offset, dst: false, name: 0, standard: false, universal: false },
-            Type { offset: dst.offset, dst: true, name: dst_at, standard: false, universal: false },
-        ];
-        Some(TzFile { transitions, indices, types, names, footer: self.footer.clone() })
     }
 }

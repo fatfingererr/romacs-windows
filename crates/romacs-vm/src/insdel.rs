@@ -222,6 +222,9 @@ impl Vm {
         let select_regions_slot = self.known_slot(Known::SelectActiveRegions);
         let before_slot = self.known_slot(Known::BeforeChangeFunctions);
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
+        // Before anything of the change runs: a refused claim calls the
+        // primitive again once it is the turn's.
+        self.claim_write(index, "text")?;
         // Fbarf_if_buffer_read_only (START).
         let read_only = self.change_value(read_only_slot)?;
         if read_only != Value::NIL
@@ -511,6 +514,8 @@ impl Vm {
         let (deactivate, combined) = (self.known_slot(Known::DeactivateMark), self.known_slot(Known::RomacsCombinedChanges));
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
+        // Another turn's buffer: the general call parks on it.
+        if !self.claim_free(index) { return None; }
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.has_intervals() || !b.overlay_values.is_empty() { return None; }
         // An edit of shared text moves the other buffers' positions: the

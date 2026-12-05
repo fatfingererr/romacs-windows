@@ -16,8 +16,10 @@ impl Vm {
     pub(crate) fn has_session_host(&self) -> bool { self.ui_ref(|ui| ui.session_host.is_some()).unwrap_or(false) }
     /// End the session with CODE through the host, if one is attached.
     pub(crate) fn end_session(&mut self, code: i32) -> crate::Result<std::convert::Infallible> {
-        // A clean end: the session's live images go with it.
+        // A clean end: the session's live images go with it, and the
+        // children of commands parked at their waits.
         self.live_image_forget();
+        self.subprocesses.end_waits();
         Ok(self.ui(|ui| ui.session_host.as_mut().map(|host| host(code))).flatten().ok_or("no session host")?)
     }
 }

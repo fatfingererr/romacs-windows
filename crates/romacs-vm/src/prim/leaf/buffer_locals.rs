@@ -13,7 +13,7 @@ impl Leaf<'_> {
     pub(crate) fn has_buffer_local(&mut self, symbol: Value, buffer: Value) -> std::result::Result<bool, Fault> {
         let Some(slot) = self.local_symbol(symbol)? else { return Ok(false) };
         // enable-multibyte-characters is always local (buffer.c:5300).
-        if slot == self.vm.multibyte_slot { return Ok(true); }
+        if slot == self.vm.known_captured(crate::known::Known::EnableMultibyteCharacters) { return Ok(true); }
         if let Some(fwd) = self.vm.forwarding(slot) {
             let Fwd::Buffer(i) = fwd else { return Ok(false) };
             return Ok(self.vm.per_buffer_local_p(buffer.object_index().map_err(Fault::Error)?, i));
@@ -26,12 +26,13 @@ impl Leaf<'_> {
     /// `local-variable-p' of BUFFER.
     pub(crate) fn local_if_set(&mut self, symbol: Value, buffer: Value) -> std::result::Result<bool, Fault> {
         let Some(slot) = self.local_symbol(symbol)? else { return Ok(false) };
-        if slot == self.vm.multibyte_slot { return Ok(true); }
+        if slot == self.vm.known_captured(crate::known::Known::EnableMultibyteCharacters) { return Ok(true); }
         if let Some(fwd) = self.vm.forwarding(slot) { return Ok(matches!(fwd, Fwd::Buffer(_))); }
         // truncate-lines and the case symbols are automatic locals declared
         // at their first lookup (`Vm::binding`).
         if !self.vm.localized(slot) {
-            return Ok(slot == self.vm.truncate_lines_slot || slot == self.vm.case_symbols_slot);
+            return Ok(slot == self.vm.known_captured(crate::known::Known::TruncateLines)
+                || slot == self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords));
         }
         if self.vm.slots[slot].localness == crate::Localness::Automatic { return Ok(true); }
         let buffer = self.decode_buffer(buffer)?;
@@ -98,13 +99,13 @@ impl Leaf<'_> {
     /// void or nil. The binding is `run-hooks''s own, found through any
     /// variable alias.
     pub(crate) fn change_major_mode_hook(&mut self) -> std::result::Result<Option<Value>, Fault> {
-        let hook = Value::reference(self.vm.change_major_mode_hook_slot + 1, 7);
+        let hook = Value::reference(self.vm.known_captured(crate::known::Known::ChangeMajorModeHook) + 1, 7);
         Ok(self.variable_value(hook)?.filter(|&value| value != Value::NIL).map(|_| hook))
     }
     pub(crate) fn reset_buffer_locals(&mut self, kill_permanent: Value) -> Out {
         let buffer = self.decode_buffer(Value::NIL)?;
-        let permanent = Value::reference(self.vm.permanent_local_slot + 1, 7);
-        let permanent_hook = Value::reference(self.vm.permanent_local_hook_slot + 1, 7);
+        let permanent = Value::reference(self.vm.known_captured(crate::known::Known::PermanentLocal) + 1, 7);
+        let permanent_hook = Value::reference(self.vm.known_captured(crate::known::Known::PermanentLocalHook) + 1, 7);
         // Only what the buffer holds: a built-in it never set has nothing to
         // reset, and one local in every buffer is reset below or never.
         for slot in self.vm.held_local_slots(buffer.index(0).unwrap() - 1) {
@@ -120,9 +121,9 @@ impl Leaf<'_> {
             // reset_buffer_local_variables (buffer.c:1190) keeping permanent
             // locals reports every localized one, before it looks at any.
             // `truncate-lines' is per-buffer there, though a local here.
-            let reported = kill_permanent == Value::NIL && slot != self.vm.truncate_lines_slot;
+            let reported = kill_permanent == Value::NIL && slot != self.vm.known_captured(crate::known::Known::TruncateLines);
             let property = self.vm.symbol_property(symbol, permanent).map_err(Fault::Error)?;
-            let builtin_permanent = slot == self.vm.truncate_lines_slot || file_coding;
+            let builtin_permanent = slot == self.vm.known_captured(crate::known::Known::TruncateLines) || file_coding;
             if kill_permanent == Value::NIL && (property != Value::NIL || builtin_permanent) {
                 if reported { self.write(NativeWrite { kind: WriteKind::Report, slot, value: Value::NIL })?; }
                 if property == permanent_hook {

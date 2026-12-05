@@ -14,13 +14,12 @@ pub struct QuitHook(pub Arc<QuitSignal>, pub Arc<InputCutoff>);
 
 impl InputInterrupt for QuitHook {
     fn interrupt(&self, event: &InputEvent) -> bool {
-        is_quit_char(event) && self.0.interrupt_from_host()
+        is_quit_char(event) && self.0.interrupt()
     }
-    fn key_queued(&self) { self.0.note_busy_input(); }
     fn input_generation(&self) -> u64 { self.1.current() }
     fn window_closed(&self) { self.0.close_terminal(); }
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
-        self.0.busy_for_at(now)
+        self.0.busy_mark_for_at(now)
     }
     fn busy_owners(&self) -> Vec<u64> { self.0.busy_owners() }
 }
