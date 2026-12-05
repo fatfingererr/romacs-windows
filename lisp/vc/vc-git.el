@@ -3173,12 +3173,14 @@ The raw records come first, then the numstat ones in the same order."
 (defun vc-git--change-join (count callback)
   "A function of (INDEX VALUE ERROR) calling CALLBACK once COUNT values came.
 CALLBACK gets the values in INDEX order and nil, or nil and the first error."
-  (let ((values (make-list count nil)) (left count) (failed nil))
+  ;; Not `values': a session makes it special, and a special variable is
+  ;; never captured, so the function would see the global one.
+  (let ((results (make-list count nil)) (left count) (failed nil))
     (lambda (index value error)
-      (setf (nth index values) value)
+      (setf (nth index results) value)
       (setq failed (or failed error) left (1- left))
       (when (= left 0)
-        (if failed (funcall callback nil failed) (funcall callback values nil))))))
+        (if failed (funcall callback nil failed) (funcall callback results nil))))))
 
 (defun vc-git--change-output (callback parse)
   "A git callback giving CALLBACK its output read by PARSE, or the error."
@@ -3664,10 +3666,10 @@ the status's failing fails it."
   (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
          (operation (vc-git-status-operation (vc-git--status-git-dir root)))
          (join (vc-git--change-join
-                5 (lambda (values error)
+                5 (lambda (results error)
                     (funcall callback
-                             (and values
-                                  (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) values))
+                             (and results
+                                  (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) results))
                                     (append status (list :subject subject :stashes stashes :unpushed unpushed
                                                          :unpulled unpulled :operation operation))))
                              error))))
@@ -3936,8 +3938,8 @@ commits it has that HEAD lacks.  A remote's HEAD is left out."
 CALLBACK gets (:branches BRANCHES :remotes NAMES) and nil, or nil and an
 error; BRANCHES as `vc-git-ops-parse-branches' reads them, none before
 the first commit."
-  (let* ((join (vc-git--change-join 2 (lambda (values error)
-                                        (funcall callback (and values (list :branches (car values) :remotes (cadr values)))
+  (let* ((join (vc-git--change-join 2 (lambda (results error)
+                                        (funcall callback (and results (list :branches (car results) :remotes (cadr results)))
                                                  error))))
          (stops (list (vc-git--async root '("for-each-ref" "--format=%(refname)%00%(upstream:short)%00%(worktreepath)%00%(HEAD)%00%(ahead-behind:HEAD)"
                                             "refs/heads" "refs/remotes")
