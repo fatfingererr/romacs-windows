@@ -50,18 +50,23 @@ fn buffer_line_statistics(cx; optional buffer_or_name: Value) {
     Ok(items.into_iter().rev().fold(Value::NIL, |tail, item| cx.cons(item, tail)))
 }}
 
-/// BUFFER's line statistics; a C-g between chunks quits, and a poll that
-/// does not quit scans again with no probe.
+/// BUFFER's line statistics. Inside the quit scope, a C-g between chunks
+/// stops the scan and the poll quits; a poll that does not quit (what
+/// stopped it is taken) scans again with no probe.
 fn statistics(cx: &mut Leaf<'_>, buffer: Value) -> std::result::Result<(usize, usize, f64), Fault> {
-    let stop = cx.native_stop();
-    let scan = |cx: &Leaf<'_>, probe: &dyn Fn() -> bool| -> std::result::Result<Option<(usize, usize, f64)>, Fault> {
-        let mut stats = LineStats::default();
-        let done = cx.for_each_buffer_chunk(buffer, |chunk| { stats.feed(chunk); !probe() })?;
-        Ok(done.then(|| stats.finish()))
-    };
-    if let Some(found) = cx.quittable(|cx| scan(cx, &|| stop.due()))? { return Ok(found); }
-    cx.native_poll()?;
-    Ok(scan(cx, &|| false)?.unwrap_or_default())
+    cx.quittable(|cx| {
+        let stop = cx.native_stop();
+        if let Some(found) = scan(cx, buffer, &|| stop.due())? { return Ok(found); }
+        cx.native_poll()?;
+        Ok(scan(cx, buffer, &|| false)?.unwrap_or_default())
+    })
+}
+
+/// BUFFER's statistics, or None when PROBE stopped the scan between chunks.
+fn scan(cx: &Leaf<'_>, buffer: Value, probe: &dyn Fn() -> bool) -> std::result::Result<Option<(usize, usize, f64)>, Fault> {
+    let mut stats = LineStats::default();
+    let done = cx.for_each_buffer_chunk(buffer, |chunk| { stats.feed(chunk); !probe() })?;
+    Ok(done.then(|| stats.finish()))
 }
 
 #[cfg(test)]
