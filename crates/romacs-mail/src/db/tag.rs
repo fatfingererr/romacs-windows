@@ -37,7 +37,27 @@ pub fn apply_tags(
     utc_offset: i64,
     readonly: bool,
 ) -> Result<TagResult, MailError> {
-    let (msg_where, args) = compile_message_where(query, now_unix, utc_offset, false)?;
+    apply_tags_shown(conn, query, false, add, remove, now_unix, utc_offset, readonly)
+}
+
+/// [`apply_tags`], but with `shown` the messages a view shows: those
+/// `query` matches less the default spam/deleted/muted exclusions it
+/// does not name, as a search applies them.
+///
+/// # Errors
+/// Returns `MailError::Query`, `MailError::Db`, or `MailError::Io`.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_tags_shown(
+    conn: &mut Connection,
+    query: &str,
+    shown: bool,
+    add: &[String],
+    remove: &[String],
+    now_unix: i64,
+    utc_offset: i64,
+    readonly: bool,
+) -> Result<TagResult, MailError> {
+    let (msg_where, args) = compile_message_where(query, now_unix, utc_offset, shown)?;
     let targets = find_matching_messages(conn, &msg_where, &args)?;
     apply_tags_to(conn, targets, add, remove, readonly)
 }

@@ -4,8 +4,10 @@ use crate::db::fast_index::FastIndex;
 use crate::db::index::{index_maildir, index_sent_file};
 use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
 use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
-use crate::db::show::{extract_message_part, show_thread};
-use crate::db::tag::apply_tags;
+use crate::db::show::{extract_message_part, show_message, show_thread};
+use crate::db::tree::thread_tree;
+use crate::db::tag::apply_tags_shown;
+use crate::db::tags::{folders, tag_counts};
 use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
 use crate::model::{
     AccountStatus, IndexStatus, IndexingProgress, MAX_LINE_BYTES, MailConfig, MailError,
@@ -104,6 +106,8 @@ enum WriteCmd {
 
 struct TagCmd {
     query: String,
+    /// Only what a search shows: less the default exclusions.
+    shown: bool,
     add: Vec<String>,
     remove: Vec<String>,
     now_unix: i64,
@@ -264,11 +268,26 @@ impl SharedState {
     }
 }
 
+/// An exclusive lock on `<index>.lock`, held until the file is dropped.
+fn lock_beside(index: &Path) -> Result<std::fs::File, MailError> {
+    if let Some(parent) = index.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = index.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(name)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Start the daemon in background threads (returns `None` if an existing daemon already answers).
 ///
 /// # Errors
 /// Returns `MailError::Io` or `MailError::Db` if binding or DB setup fails.
 pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailError> {
+    // A second `serve` waits here until the first has migrated and bound,
+    // then finds its socket alive.
+    let startup = lock_beside(&paths.index_path)?;
     if is_socket_alive(&paths.socket_path) {
         return Ok(None);
     }
@@ -283,6 +302,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
     let fast_index = FastIndex::load(&conn)?;
 
     let listener = UnixListener::bind(&paths.socket_path)?;
+    drop(startup);
     let (writer_tx, writer_rx) = unbounded::<WriteCmd>();
     let shutdown = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(SharedState::new(
@@ -455,6 +475,8 @@ fn dispatch_method(
         "search" => handle_search(params, shared),
         "count" => handle_count(params, reader_conn, shared),
         "show" => handle_show(params, reader_conn, shared),
+        "tree" => handle_tree(params, reader_conn, shared),
+        "tags" => handle_tags(params, reader_conn, shared),
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
         "configure" => handle_configure(params, shared),
@@ -565,14 +587,51 @@ fn handle_show(
     reader_conn: Option<&Connection>,
     shared: &SharedState,
 ) -> Result<Value, MailError> {
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let messages = match params.get("message").and_then(Value::as_i64) {
+        Some(msg_id) => show_message(conn, msg_id, &shared.paths.tmp_dir)?,
+        None => show_thread(conn, req_i64(params, "thread")?, &shared.paths.tmp_dir)?,
+    };
+    Ok(json!({ "messages": messages }))
+}
+
+fn handle_tree(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
     let thread_id = req_i64(params, "thread")?;
     let owned;
     let conn = if let Some(c) = reader_conn { c } else {
         owned = open_reader(&shared.paths.index_path)?;
         &owned
     };
-    let messages = show_thread(conn, thread_id, &shared.paths.tmp_dir)?;
-    Ok(json!({ "messages": messages }))
+    let mut rows = thread_tree(conn, thread_id)?;
+    // Room for the reply's envelope under the line limit.
+    let truncated = crate::db::tree::fit_reply(&mut rows, MAX_LINE_BYTES - 4096);
+    Ok(json!({ "rows": rows, "truncated": truncated }))
+}
+
+fn handle_tags(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let tags = match shared.fast_index.read() {
+        Ok(fi) => tag_counts(conn, Some(&fi), now_unix(), utc_offset)?,
+        Err(_) => tag_counts(conn, None, now_unix(), utc_offset)?,
+    };
+    Ok(json!({ "tags": tags, "folders": folders(conn)? }))
 }
 
 fn handle_part(
@@ -597,12 +656,14 @@ fn handle_tag(params: &Value, shared: &SharedState) -> Result<Value, MailError> 
     let query = req_str(params, "query")?.to_owned();
     let add = opt_str_list(params, "add")?;
     let remove = opt_str_list(params, "remove")?;
+    let shown = params.get("shown").and_then(Value::as_bool).unwrap_or(false);
     let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
     let (tx, rx) = bounded(1);
     shared
         .writer_tx
         .send(WriteCmd::Tag(TagCmd {
             query,
+            shown,
             add,
             remove,
             now_unix: now_unix(),
@@ -725,9 +786,10 @@ fn write_configure(
 
 fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
     let readonly = shared.config.lock().is_ok_and(|c| c.readonly);
-    match apply_tags(
+    match apply_tags_shown(
         conn,
         &cmd.query,
+        cmd.shown,
         &cmd.add,
         &cmd.remove,
         cmd.now_unix,

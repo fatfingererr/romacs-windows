@@ -366,16 +366,22 @@ single-line lists keep emoji slack."
     (romacs-list--clear-selection))
   (force-mode-line-update))
 
+(defvar romacs-list-highlight-hook nil
+  "Run by `romacs-list-highlight', after each draw: a list that marks its
+row at point itself marks it again here, as a draw replaced its text.")
+
 (defun romacs-list-highlight ()
   "Highlight the row at point now: hl-line moves it after a command, and a
 draw that no command made is followed by none.  Not from a buffer the
 selected window does not show while the highlight follows that window
-\(`hl-line-sticky-flag' nil): it would take the highlight from it."
+\(`hl-line-sticky-flag' nil): it would take the highlight from it.  Then
+run `romacs-list-highlight-hook'."
   (cond
    (romacs-list-multiline (romacs-list--sync-selection))
    ((and (bound-and-true-p hl-line-mode)
          (or (bound-and-true-p hl-line-sticky-flag) (eq (window-buffer) (current-buffer))))
-    (hl-line-highlight))))
+    (hl-line-highlight)))
+  (run-hooks 'romacs-list-highlight-hook))
 
 (defun romacs-list-render (buffer rows &optional width)
   "Draw ROWS in BUFFER's list, WIDTH columns wide, by default as wide as

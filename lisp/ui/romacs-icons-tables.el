@@ -599,6 +599,7 @@ suffixes."
     (romacs-mail-home-mode "nf-md-inbox_outline" romacs-icons-blue)
     (romacs-mail-search-mode "nf-md-email_outline" romacs-icons-blue)
     (romacs-mail-show-mode "nf-md-email_open_outline" romacs-icons-cyan)
+    (romacs-mail-tree-mode "nf-md-email_outline" romacs-icons-cyan)
     (sieve-mode "nf-oct-mail" nil)
     (gnus-group-mode "nf-oct-mail" nil)
     (gnus-summary-mode "nf-oct-mail" nil)

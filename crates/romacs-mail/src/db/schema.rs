@@ -133,12 +133,13 @@ pub fn open_writer(path: &Path) -> Result<Connection, MailError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     configure_connection(&conn, true)?;
     conn.execute_batch(BASE_SCHEMA)?;
     conn.execute_batch(SECONDARY_INDEXES)?;
     conn.execute_batch(crate::sync::store::SYNC_SCHEMA)?;
     conn.execute_batch(crate::spam::SPAM_SCHEMA)?;
+    crate::db::migrate::upgrade(&mut conn)?;
     Ok(conn)
 }
 
