@@ -108,6 +108,11 @@ pub(crate) fn build_surface_pipeline(
 /// `ImageCache::MAX_TEXTURE_SIZE`).
 pub(crate) const MAX_SURFACE_SIZE: u32 = 4096;
 
+/// SCALE when it is a usable display scale (finite and positive), else 1.
+fn usable_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+}
+
 /// How long after its last composite a surface still counts as visible for
 /// animation demand.
 const ACTIVE_GRACE: Duration = Duration::from_millis(500);
@@ -169,6 +174,11 @@ pub struct CachedShaderSurface {
     /// The texture holds premultiplied colour (a scene placement's root);
     /// every other surface holds straight alpha.
     pub premultiplied: bool,
+    /// The texture's pixels map 1:1 to device pixels from the glyph's
+    /// top-left (a browser page's paint), not stretched over the glyph: a
+    /// texture painted for another size shows cropped or short, never
+    /// squashed.
+    pixel_native: bool,
 }
 
 /// A rendered-texture surface entry built by
@@ -180,6 +190,13 @@ impl PreparedSurface {
     /// composite paths blend it premultiplied.
     pub fn premultiplied(mut self) -> Self {
         self.0.premultiplied = true;
+        self
+    }
+
+    /// The same entry, marked as drawing its pixels 1:1 from the glyph's
+    /// top-left ([`CachedShaderSurface::native_px`]).
+    pub fn pixel_native(mut self) -> Self {
+        self.0.pixel_native = true;
         self
     }
 }
@@ -325,11 +342,7 @@ impl ShaderSurfaceCache {
     }
 
     fn clamp_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
+        let scale = usable_scale(scale);
         let px = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, MAX_SURFACE_SIZE);
         (px(width), px(height))
     }
@@ -478,12 +491,9 @@ impl ShaderSurfaceCache {
                 height,
                 width_px,
                 height_px,
-                scale: if scale.is_finite() && scale > 0.0 {
-                    scale
-                } else {
-                    1.0
-                },
+                scale: usable_scale(scale),
                 premultiplied: false,
+                pixel_native: false,
             },
         );
         tracing::info!(
@@ -566,6 +576,7 @@ impl ShaderSurfaceCache {
                 height_px: height,
                 scale: 1.0,
                 premultiplied: false,
+                pixel_native: false,
             },
         );
         tracing::info!("pixel surface {id} created: {width}x{height}px");
@@ -616,6 +627,7 @@ impl ShaderSurfaceCache {
             height_px,
             scale: 1.0,
             premultiplied: false,
+            pixel_native: false,
         }))
     }
 
@@ -662,11 +674,7 @@ impl ShaderSurfaceCache {
         target_format: wgpu::TextureFormat,
         new_scale: f32,
     ) -> Vec<(u32, u32, u32)> {
-        let new_scale = if new_scale.is_finite() && new_scale > 0.0 {
-            new_scale
-        } else {
-            1.0
-        };
+        let new_scale = usable_scale(new_scale);
         let mut rescaled = Vec::new();
         for (id, surface) in &mut self.surfaces {
             if surface.pipeline.is_none() {
@@ -1082,6 +1090,13 @@ impl ShaderSurfaceCache {
 }
 
 impl CachedShaderSurface {
+    /// The texture's size in device pixels, `(width, height)`, when it
+    /// draws 1:1 from the glyph's top-left; `None` when it stretches over
+    /// the glyph.
+    pub fn native_px(&self) -> Option<(u32, u32)> {
+        self.pixel_native.then(|| (self.texture.width(), self.texture.height()))
+    }
+
     /// Takes a wall-clock `Instant`, matching `active_until`: this is the
     /// lifetime question, not the phase one.
     fn is_active(&self, now: Instant) -> bool {
