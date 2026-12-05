@@ -12,7 +12,8 @@ const THREAD_IDS_VERSION: i64 = 1;
 /// Bring an index written by an older daemon up to date.  Files are read
 /// first; the rows, the threads and the version then change in one
 /// immediate transaction, which a second writer waits for and then finds
-/// done.
+/// done.  A file that could not be read leaves its row as it was and the
+/// version unset, so the next writer tries again.
 ///
 /// # Errors
 /// Returns `MailError::Db` on `SQLite` failure.
@@ -22,13 +23,25 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
     }
     let started = std::time::Instant::now();
     let senders = sender_addresses(conn)?;
-    let reread: Vec<(i64, Vec<String>, Vec<String>)> = load_suspects(conn, &senders)?
+    let shared = shared_dangling(conn)?;
+    let mut failed = 0usize;
+    let reread: Vec<(i64, Vec<String>, Vec<String>)> = load_suspects(conn, &senders, &shared.messages)?
         .into_iter()
-        .map(|s| {
-            let (irt, refs) = std::fs::read(&s.path)
-                .map(|raw| parse_thread_ids(&raw))
-                .unwrap_or_else(|_| (plausible_only(&s.in_reply_to), plausible_only(&s.references)));
-            (s.id, irt, refs)
+        .filter_map(|s| {
+            if s.path.is_empty() {
+                // No file left to read: what can be kept, kept.
+                return Some((s.id, plausible_only(&s.in_reply_to), plausible_only(&s.references)));
+            }
+            match std::fs::read(&s.path) {
+                Ok(raw) => {
+                    let (irt, refs) = parse_thread_ids(&raw);
+                    Some((s.id, irt, refs))
+                }
+                Err(_) => {
+                    failed += 1;
+                    None
+                }
+            }
         })
         .collect();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -53,12 +66,17 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
         }
         rebuild_all_threads_in(&tx)?;
     }
-    tx.pragma_update(None, "user_version", THREAD_IDS_VERSION)?;
+    if failed == 0 {
+        tx.pragma_update(None, "user_version", THREAD_IDS_VERSION)?;
+    }
     tx.commit()?;
     if !empty {
         eprintln!(
-            "romacs-mail: rethreaded index ({} messages re-read) in {} ms",
+            "romacs-mail: rethreaded index ({} messages re-read, {} shared dangling ids, {} files unreadable{}) in {} ms",
             reread.len(),
+            shared.tokens,
+            failed,
+            if failed > 0 { ", tried again next start" } else { "" },
             started.elapsed().as_millis()
         );
     }
@@ -89,15 +107,58 @@ struct Suspect {
     path: String,
 }
 
-/// Messages whose stored ids older parsing got wrong, with a file to re-read.
-fn load_suspects(conn: &Connection, senders: &FxHashSet<String>) -> Result<Vec<Suspect>, MailError> {
+/// Ids no indexed message has that two or more messages refer to, and
+/// those messages.  Older parsing took such tokens from prose (an alias, a
+/// list address); one shared joins replies that have nothing else in
+/// common.  A real parent missing from the index is one too: re-reading
+/// its replies finds the same ids again.
+struct SharedDangling {
+    tokens: usize,
+    messages: FxHashSet<i64>,
+}
+
+fn shared_dangling(conn: &Connection) -> Result<SharedDangling, MailError> {
+    let mut known = FxHashSet::default();
+    {
+        let mut stmt = conn.prepare("SELECT message_id FROM messages")?;
+        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            known.insert(row?);
+        }
+    }
+    let mut by_token: rustc_hash::FxHashMap<String, Vec<i64>> = rustc_hash::FxHashMap::default();
+    let mut stmt = conn.prepare("SELECT id, in_reply_to, references_ids FROM messages")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+    for row in rows {
+        let (id, irt, refs) = row?;
+        let mut seen = FxHashSet::default();
+        for token in irt.split_whitespace().chain(refs.split_whitespace()) {
+            if !known.contains(token) && seen.insert(token) {
+                by_token.entry(token.to_owned()).or_default().push(id);
+            }
+        }
+    }
+    let mut out = SharedDangling { tokens: 0, messages: FxHashSet::default() };
+    for ids in by_token.into_values().filter(|ids| ids.len() >= 2) {
+        out.tokens += 1;
+        out.messages.extend(ids);
+    }
+    Ok(out)
+}
+
+/// Messages whose stored ids older parsing got wrong, or that share a
+/// dangling id, with a file to re-read.
+fn load_suspects(
+    conn: &Connection,
+    senders: &FxHashSet<String>,
+    shared: &FxHashSet<i64>,
+) -> Result<Vec<Suspect>, MailError> {
     let mut found = Vec::new();
     {
         let mut stmt = conn.prepare("SELECT id, in_reply_to, references_ids FROM messages")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
         for row in rows {
             let (id, irt, refs) = row?;
-            if suspect(&irt, &refs, senders) {
+            if suspect(&irt, &refs, senders) || shared.contains(&id) {
                 found.push((id, irt, refs));
             }
         }

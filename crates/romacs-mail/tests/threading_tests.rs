@@ -142,6 +142,59 @@ fn upgrade_rethreads_refs_that_are_sender_addresses() {
 }
 
 #[test]
+fn upgrade_rethreads_a_shared_alias_no_one_sends_from() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    let db = tmp.path().join("index.sqlite");
+    reply(&root, 1, "alpha");
+    reply(&root, 2, "beta");
+    {
+        let mut conn = open_writer(&db).expect("open");
+        index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
+        // A list alias from In-Reply-To prose: plausible, and nobody's From.
+        conn.execute_batch(
+            "UPDATE messages SET in_reply_to = 'devel@lists.example.org'
+               WHERE message_id LIKE 'reply-%';
+             UPDATE messages SET thread_id = (SELECT MIN(id) FROM messages);
+             DELETE FROM threads;
+             PRAGMA user_version = 0;",
+        )
+        .expect("old shape");
+    }
+    let conn = open_writer(&db).expect("reopen upgrades");
+    assert_two_threads(&conn);
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).expect("version");
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn upgrade_tries_again_when_a_file_cannot_be_read() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    let db = tmp.path().join("index.sqlite");
+    reply(&root, 1, "alpha");
+    reply(&root, 2, "beta");
+    {
+        let mut conn = open_writer(&db).expect("open");
+        index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
+        conn.execute_batch(
+            "UPDATE messages SET in_reply_to = 'ann@example.org' WHERE message_id LIKE 'reply-%';
+             UPDATE files SET path = path || '.gone'
+               WHERE message_id = (SELECT id FROM messages WHERE message_id = 'reply-alpha@example.org');
+             PRAGMA user_version = 0;",
+        )
+        .expect("old shape");
+    }
+    let conn = open_writer(&db).expect("reopen upgrades");
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).expect("version");
+    assert_eq!(version, 0, "an unread file leaves the upgrade to the next start");
+    let kept: String = conn
+        .query_row("SELECT in_reply_to FROM messages WHERE message_id = 'reply-alpha@example.org'", [], |r| r.get(0))
+        .expect("row");
+    assert_eq!(kept, "ann@example.org", "its row is left for the retry");
+}
+
+#[test]
 fn tree_rows_depths_snippets_and_single_message_show() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path().join("Mail");
