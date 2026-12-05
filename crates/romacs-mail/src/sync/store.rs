@@ -97,8 +97,10 @@ pub struct FlagPull {
 #[derive(Debug, Clone, Default)]
 pub struct CommitOutcome {
     pub changed_threads: Vec<i64>,
-    /// Threads of `new_files`.
+    /// Threads of `new_files` still tagged `inbox` after spam classification.
     pub new_threads: Vec<i64>,
+    /// Count of `new_files` still tagged `inbox` (for `arrived` toast).
+    pub inbox_arrivals: usize,
 }
 
 /// Apply a folder pass on the writer thread.
@@ -133,7 +135,7 @@ pub fn apply_commit(
             out.changed_threads.dedup();
         }
         let paths: Vec<PathBuf> = files.into_iter().map(|(_, p)| p).collect();
-        out.new_threads = threads_of(conn, &paths)?;
+        (out.inbox_arrivals, out.new_threads) = inbox_arrivals(conn, &paths)?;
     }
     // A file renamed since the pass listed it (the user retagged it) keeps
     // its old agreed flags, so the next pass merges both changes.
@@ -235,22 +237,28 @@ fn match_message_flags(conn: &Connection, path: &Path, message: i64) -> Result<P
     }
 }
 
-fn threads_of(conn: &Connection, paths: &[PathBuf]) -> Result<Vec<i64>, MailError> {
+fn inbox_arrivals(conn: &Connection, paths: &[PathBuf]) -> Result<(usize, Vec<i64>), MailError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT m.thread_id FROM files f JOIN messages m ON m.id = f.message_id WHERE f.path = ?1",
+        "SELECT m.thread_id
+         FROM files f
+         JOIN messages m ON m.id = f.message_id
+         JOIN tags t ON t.message_id = m.id AND t.tag = 'inbox'
+         WHERE f.path = ?1",
     )?;
-    let mut out = Vec::new();
+    let mut count = 0usize;
+    let mut threads = Vec::new();
     for p in paths {
         if let Some(t) = stmt
             .query_row([p.to_string_lossy().as_ref()], |r| r.get::<_, i64>(0))
             .optional()?
         {
-            out.push(t);
+            count += 1;
+            threads.push(t);
         }
     }
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
+    threads.sort_unstable();
+    threads.dedup();
+    Ok((count, threads))
 }
 
 /// Take a server flag change into the index (its tags, and every file of the

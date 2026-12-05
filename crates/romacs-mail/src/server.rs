@@ -98,6 +98,7 @@ enum WriteCmd {
         commit: SyncCommit,
         reply: Sender<Result<CommitOutcome, MailError>>,
     },
+    ApplySpamModel(crate::spam::TrainedModel),
     Shutdown,
 }
 
@@ -124,6 +125,7 @@ struct SharedState {
     pending_changed: Mutex<Vec<i64>>,
     fast_index: RwLock<FastIndex>,
     shutdown: Arc<AtomicBool>,
+    spam_training: AtomicBool,
     sync: OnceLock<SyncManager>,
 }
 
@@ -147,6 +149,33 @@ impl SyncHost for SharedState {
 }
 
 impl SharedState {
+    fn new(
+        paths: ServerPaths,
+        writer_tx: Sender<WriteCmd>,
+        config: MailConfig,
+        counts: (i64, i64),
+        fast_index: FastIndex,
+        shutdown: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            paths,
+            writer_tx,
+            clients: Mutex::new(Vec::new()),
+            next_client_id: AtomicU64::new(1),
+            config: Mutex::new(config),
+            indexing: Mutex::new(None),
+            msg_count: AtomicI64::new(counts.0),
+            thread_count: AtomicI64::new(counts.1),
+            last_status_emit: Mutex::new(None),
+            last_changed_emit: Mutex::new(None),
+            pending_changed: Mutex::new(Vec::new()),
+            fast_index: RwLock::new(fast_index),
+            shutdown,
+            spam_training: AtomicBool::new(false),
+            sync: OnceLock::new(),
+        }
+    }
+
     /// Sync `account` now (the `send` path pulls the server's sent copy this way).
     pub fn request_sync(&self, account: &str) {
         if let Some(sync) = self.sync.get() {
@@ -256,22 +285,14 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
     let listener = UnixListener::bind(&paths.socket_path)?;
     let (writer_tx, writer_rx) = unbounded::<WriteCmd>();
     let shutdown = Arc::new(AtomicBool::new(false));
-    let shared = Arc::new(SharedState {
-        paths: paths.clone(),
-        writer_tx: writer_tx.clone(),
-        clients: Mutex::new(Vec::new()),
-        next_client_id: AtomicU64::new(1),
-        config: Mutex::new(initial_cfg.clone()),
-        indexing: Mutex::new(None),
-        msg_count: AtomicI64::new(msg_count),
-        thread_count: AtomicI64::new(thread_count),
-        last_status_emit: Mutex::new(None),
-        last_changed_emit: Mutex::new(None),
-        pending_changed: Mutex::new(Vec::new()),
-        fast_index: RwLock::new(fast_index),
-        shutdown: Arc::clone(&shutdown),
-        sync: OnceLock::new(),
-    });
+    let shared = Arc::new(SharedState::new(
+        paths.clone(),
+        writer_tx.clone(),
+        initial_cfg.clone(),
+        (msg_count, thread_count),
+        fast_index,
+        Arc::clone(&shutdown),
+    ));
     let host = Arc::clone(&shared) as Arc<dyn SyncHost>;
     let _ = shared.sync.set(SyncManager::new(host, paths.index_path.clone()));
     if let Some(sync) = shared.sync.get() {
@@ -662,6 +683,9 @@ fn handle_write_cmd(
         }
         WriteCmd::Tag(cmd) => write_tag(conn, &cmd, shared),
         WriteCmd::SyncCommit { commit, reply } => write_sync_commit(conn, &commit, &reply, shared),
+        WriteCmd::ApplySpamModel(model) => {
+            let _ = crate::spam::apply_trained_model(conn, &model);
+        }
         WriteCmd::IndexSentFile {
             path,
             folder,
@@ -802,10 +826,25 @@ fn run_index_pass(conn: &mut Connection, cfg: &MailConfig, shared: &SharedState)
         } else if stats.messages_added > 0 {
             shared.broadcast(&format_event_line("changed", &json!({ "threads": [] })));
         }
-        if msgs > 0 && crate::spam::has_meta(conn).is_ok_and(|has| !has) {
-            let _ = crate::spam::train_initial(conn);
+        if msgs > 0
+            && crate::spam::needs_auto_train(conn).is_ok_and(|need| need)
+            && !shared.spam_training.swap(true, Ordering::SeqCst)
+        {
+            spawn_background_train(shared);
         }
     }
+}
+
+fn spawn_background_train(shared: &SharedState) {
+    let index_path = shared.paths.index_path.clone();
+    let writer_tx = shared.writer_tx.clone();
+    std::thread::spawn(move || {
+        if let Ok(reader) = open_reader(&index_path)
+            && let Ok(model) = crate::spam::build_training_model(&reader)
+        {
+            let _ = writer_tx.send(WriteCmd::ApplySpamModel(model));
+        }
+    });
 }
 
 fn read_counts(conn: &Connection) -> (i64, i64) {

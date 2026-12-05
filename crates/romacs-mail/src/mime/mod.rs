@@ -107,7 +107,7 @@ pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {
     let (encrypted, signed) = detect_crypto(&msg, &body_full);
     let has_attach = real_attachments(&msg).next().is_some();
     let body_text = truncate_utf8(body_full, MAX_FTS_BODY_BYTES);
-    let auth_fail = crate::spam::extract_auth_fail(raw);
+    let auth_fail = extract_auth_fail(&msg);
 
     ParsedForIndex {
         message_id,
@@ -169,6 +169,27 @@ pub fn extract_part(raw: &[u8], part_no: usize) -> Option<ExtractedPart> {
         name: attachment_name(part, part_no),
         data: part.contents().to_vec(),
     })
+}
+
+fn extract_auth_fail(msg: &Message<'_>) -> u8 {
+    let mut flags = 0u8;
+    for (name, val) in msg.headers_raw() {
+        if !name.eq_ignore_ascii_case("authentication-results") {
+            continue;
+        }
+        for tok in val
+            .to_ascii_lowercase()
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '(' | ')' | ','))
+        {
+            match tok {
+                "dkim=fail" => flags |= crate::spam::AUTH_FAIL_DKIM,
+                "spf=fail" => flags |= crate::spam::AUTH_FAIL_SPF,
+                "dmarc=fail" => flags |= crate::spam::AUTH_FAIL_DMARC,
+                _ => {}
+            }
+        }
+    }
+    flags
 }
 
 fn extract_body_text(msg: &Message<'_>) -> String {

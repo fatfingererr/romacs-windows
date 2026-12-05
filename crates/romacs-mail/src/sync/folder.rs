@@ -190,14 +190,13 @@ pub fn sync_folder<S: Read + Write>(
     if done.is_ok() && adoption.is_some() {
         commit.highest = adopted_mark(commit.highest, &state.pairs);
     }
-    let downloads = commit.new_files.len();
     let outcome = host.commit(commit).map_err(folder_err)?;
     done?;
-    if job.announce && downloads > 0 {
+    if job.announce && outcome.inbox_arrivals > 0 {
         host.arrived(
             &job.account,
             &job.local_rel,
-            downloads,
+            outcome.inbox_arrivals,
             &outcome.new_threads,
         );
     }

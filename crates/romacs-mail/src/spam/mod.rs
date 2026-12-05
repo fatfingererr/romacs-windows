@@ -4,21 +4,18 @@ pub mod bayes;
 pub mod store;
 pub mod tokenize;
 
-pub use bayes::{BayesParams, CorpusCounts, TokenCounts};
+pub use bayes::{CorpusCounts, TokenCounts};
 pub use store::{
-    SPAM_SCHEMA, SpamClass, TrainStats, classify_parsed, has_meta, is_known_correspondent,
-    load_corpus_counts, record_sent_recipients, retrain_messages, train_initial,
+    SPAM_SCHEMA, SpamClass, TrainStats, TrainedModel, apply_trained_model, build_training_model,
+    classify_parsed, load_corpus_counts, needs_auto_train, record_sent_recipients,
+    retrain_messages, train_initial,
 };
-pub use tokenize::{
-    AUTH_FAIL_DKIM, AUTH_FAIL_DMARC, AUTH_FAIL_SPF, TokenInput, extract_addresses,
-    extract_auth_fail, tokenize,
-};
+pub use tokenize::{AUTH_FAIL_DKIM, AUTH_FAIL_DMARC, AUTH_FAIL_SPF, extract_addresses, tokenize};
 
-/// Scores at or above this threshold classify an incoming message as spam (`+spam -inbox`).
+/// Scores at or above this threshold classify incoming inbox mail as spam (`+spam -inbox`).
 pub const SPAM_THRESHOLD: f64 = 0.9;
 
-/// Classify a freshly parsed arrival against the `SQLite` Bayes tables using default parameters.
-/// Returns `Ok(true)` if the message exceeds [`SPAM_THRESHOLD`].
+/// Classify a freshly parsed arrival against the `SQLite` Bayes tables.
 ///
 /// # Errors
 /// Returns `MailError::Db` on `SQLite` failure.
@@ -26,6 +23,5 @@ pub fn is_arrival_spam(
     conn: &rusqlite::Connection,
     parsed: &crate::mime::ParsedForIndex,
 ) -> Result<bool, crate::model::MailError> {
-    Ok(classify_parsed(conn, parsed, BayesParams::default())?
-        .is_some_and(|score| score >= SPAM_THRESHOLD))
+    Ok(classify_parsed(conn, parsed)?.is_some_and(|score| score >= SPAM_THRESHOLD))
 }

@@ -177,6 +177,7 @@ fn cmd_train(args: &[String]) -> Result<(), MailError> {
         i += 1;
     }
     let mut conn = open_writer(&index_path)?;
+    conn.busy_timeout(std::time::Duration::from_mins(1))?;
     let stats = train_initial(&mut conn)?;
     println!("{}", serde_json::to_string(&stats)?);
     Ok(())

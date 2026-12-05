@@ -1338,3 +1338,55 @@ fn spam_filter_train_classify_on_arrival_and_tag_retrain_maildir() {
     let after_flip = romacs_mail::spam::load_corpus_counts(&conn).unwrap();
     assert_eq!((after_flip.nham, after_flip.nspam), (before.nham, before.nspam + 1));
 }
+
+#[test]
+fn sync_commit_arrived_excludes_caught_spam() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    seed_spam_fixture_maildir(&mail_root);
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        readonly: true,
+        ..MailConfig::default()
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+    romacs_mail::spam::train_initial(&mut conn).expect("train");
+
+    let spam_path = write_msg(
+        &mail_root,
+        "Acct/Inbox/new",
+        "3000.1",
+        "Message-ID: <sync-spam@promo.invalid>\r\n\
+         Authentication-Results: mx.example.org; dkim=fail; spf=fail; dmarc=fail\r\n\
+         From: Promo <deals@casino-jackpot.invalid>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Urgent casino jackpot bonus\r\n\r\n\
+         Claim your free crypto casino jackpot bonus at https://claim.casino-jackpot.invalid/now\r\n",
+    );
+    let ham_path = write_msg(
+        &mail_root,
+        "Acct/Inbox/new",
+        "3001.2",
+        "Message-ID: <sync-ham@example.org>\r\n\
+         From: Alice <alice@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Re: Project roadmap\r\n\r\n\
+         Ready to merge the Rust patch after unit tests.\r\n",
+    );
+    let commit = romacs_mail::sync::store::SyncCommit {
+        account: "Acct".into(),
+        folder: "INBOX".into(),
+        local_folder: "Acct/Inbox".into(),
+        uidvalidity: 1,
+        highest: 2,
+        new_files: vec![spam_path, ham_path],
+        ..romacs_mail::sync::store::SyncCommit::default()
+    };
+    let out = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &commit).expect("commit");
+    assert_eq!(out.inbox_arrivals, 1);
+    assert_eq!(out.new_threads.len(), 1);
+    assert_eq!(message_tags(&conn, "sync-spam@promo.invalid"), vec!["spam", "unread"]);
+    assert_eq!(message_tags(&conn, "sync-ham@example.org"), vec!["inbox", "unread"]);
+}
