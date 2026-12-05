@@ -211,7 +211,7 @@ impl Display {
         use romacs_display_protocol::{EncodedBytes, ImageAnimationPolicy, ImageSequenceId};
         use romacs_imaging::decode::{SemanticImageRequest, SemanticImageSource};
         // The master's image ids are its own space of the renderer's 32-bit
-        // ids, apart from the renderer's toolbar and the owners' slots.
+        // ids, apart from the renderer's reserved range and the owners' slots.
         let id = romacs_display_protocol::pane_picture::ImageIdSpace::Master.id(self.next_image)
             .ok_or("too many images loaded")?;
         self.next_image += 1;

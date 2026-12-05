@@ -277,15 +277,6 @@ pub enum ShaderValidationError {
     Rejected(String),
 }
 
-/// What `iChannel0` samples: another shader surface's texture or a decoded
-/// image. Resolved per pass so late creation and decode completion are
-/// picked up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SurfaceChannelSource {
-    Surface(u32),
-    Image(romacs_display_protocol::types::ImageId),
-}
-
 /// Initial value for one user uniform: Lisp `(name . value)` pairs arrive as
 /// a name, up to four components, and the component count (1..=4) that picks
 /// the accessor's WGSL type (f32/vec2/vec3/vec4).

@@ -688,13 +688,14 @@ and `fake-toasts'."
   (should (equal (substring-no-properties (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6)) " +2 "))
   (should (equal (romacs-mail-format-tags-bounded '("alpha" "beta") nil 3) ""))
   ;; Round 2 #3: narrow thread header drops whole key+label pairs (no bare "r").
-  (let ((hdr (substring-no-properties
-              (romacs-mail-show--header-line
-               "[PATCH] Emacs hermes chat: open the command menu with /" 78))))
-    (should (string-match-p "RET toggle" hdr))
+  (let ((hdr (with-temp-buffer
+               (romacs-mail-show-mode)
+               (substring-no-properties
+                (romacs-mail-show--header-line
+                 "[PATCH] Emacs hermes chat: open the command menu with /" 78)))))
     (should-not (string-match-p "· r\\'" hdr))
     ;; U4: a long subject gives up its end, with `…', so hints still show.
-    (should (string-match-p "…   RET toggle · r reply" hdr)))
+    (should (string-match-p "…   RET open or fold" hdr)))
   ;; L2 + Round 3 #1: state cell starts with space, authors truncated with …, subject anchored via :align-to.
   (let* ((row (romacs-mail-search--format-row
                '(7 1764900300 "🎉 Huge celebration subject line that is quite long"
@@ -1082,6 +1083,27 @@ its strip keeps the address and the tree's compact date."
       (should (equal (list key (keymap-lookup map key)) (list key command)))))
   (should (commandp (keymap-lookup romacs-mail-tree-mode-map "c"))))
 
+(ert-deftest romacs-mail-home-saved-search-keys-sit-under-jump ()
+  (let ((romacs-mail-saved-searches '((:name "Sent" :query "tag:sent" :key "s")))
+        (romacs-mail--status nil))
+    (with-temp-buffer
+      (romacs-mail-home-mode)
+      (romacs-mail-home--build)
+      (should (eq (key-binding "s") #'romacs-mail-search))
+      (should (string-match-p "^s new search · j saved search · m compose"
+                              (substring-no-properties (romacs-key-hints romacs-mail-home--hints))))
+      (should (string-match-p "j s +.*Sent" (buffer-string)))
+      (romacs-mail-home--stop-working)))
+  (let* ((opened nil)
+         (romacs-mail-saved-searches '((:name "Bad" :query "tag:x" :key "ab")
+                                       (:name "Inbox" :query "tag:inbox" :key "i")
+                                       (:name "Under" :query "tag:y" :key "i u")
+                                       (:name "Sent" :query "tag:sent" :key "s")))
+         (menu (romacs-mail--saved-search-menu (lambda (query) (setq opened query)))))
+    (call-interactively (keymap-lookup menu "s"))
+    (should (equal opened "tag:sent"))
+    (should (string-suffix-p "Sent" (keymap-popup-command-description menu (keymap-lookup menu "s"))))))
+
 (ert-deftest romacs-mail-home-tags-section ()
   (let ((text (romacs-mail-home--tags-section '(("alpha" . 3) ("beta" . 12500) ("empty" . 0)) 80)))
     (should (string-match-p "alpha +3" (substring-no-properties text)))
@@ -1212,7 +1234,7 @@ its strip keeps the address and the tree's compact date."
 
 
 (ert-deftest romacs-mail-tree-search-reads-query-before-leaving ()
-  "`s' and `j' in a tree read first: \\[keyboard-quit] keeps the tree and its pane."
+  "`s' in a tree reads and `j' picks first: \\[keyboard-quit] keeps the tree and its pane."
   (let ((rows (romacs-mail-tests--tree-rows)))
     (romacs-mail-tests--with-daemon
         (lambda (method params id)
@@ -1225,15 +1247,15 @@ its strip keeps the address and the tree's compact date."
                (pane (get-buffer "*romacs-mail-message: 7*"))
                (searched nil))
           (should (get-buffer-window pane))
-          (cl-letf (((symbol-function 'romacs-mail-read-query) (lambda (&rest _) (signal 'quit nil)))
-                    ((symbol-function 'read-multiple-choice) (lambda (&rest _) (signal 'quit nil))))
-            (dolist (command '(romacs-mail-tree-search romacs-mail-tree-jump))
-              (should (condition-case nil (progn (call-interactively command) nil) (quit t)))))
-          (should (eq (window-buffer (selected-window)) tree))
-          (should (get-buffer-window pane))
-          (cl-letf (((symbol-function 'romacs-mail-read-query) (lambda (&rest _) "tag:inbox"))
-                    ((symbol-function 'romacs-mail-search) (lambda (q) (push q searched))))
-            (call-interactively #'romacs-mail-tree-search))
+          (cl-letf (((symbol-function 'romacs-mail-read-query) (lambda (&rest _) (signal 'quit nil))))
+            (should (condition-case nil (progn (call-interactively #'romacs-mail-tree-search) nil) (quit t))))
+          (let ((menu nil))
+            (cl-letf (((symbol-function 'keymap-popup) (lambda (map) (setq menu map))))
+              (call-interactively #'romacs-mail-tree-jump))
+            (should (eq (window-buffer (selected-window)) tree))
+            (should (get-buffer-window pane))
+            (cl-letf (((symbol-function 'romacs-mail-search) (lambda (q) (push q searched))))
+              (call-interactively (keymap-lookup menu "i"))))
           (should (equal searched '("tag:inbox")))
           (should-not (get-buffer-window pane)))))))
 

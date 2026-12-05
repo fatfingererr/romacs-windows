@@ -34,6 +34,8 @@
 
 ;;; Code:
 
+(require 'romacs-key-hint)
+
 (defface romacs-term-dim '((t :inherit shadow))
   "What a terminal's mode line says around its state and keys.")
 
@@ -336,7 +338,7 @@ cursor, or scrolled back, becomes a plain Emacs buffer."
 
 (defun romacs-term--away-keys ()
   "How a free window returns to input mode."
-  (substitute-command-keys "type or \\<romacs-term-mode-map>\\[romacs-term-leave] to return to input"))
+  (romacs-key-hint "type or \\[romacs-term-leave] to return to input"))
 
 (defun romacs-term--motion-hint ()
   "The first time a command leaves a terminal's cursor, say once how keys
@@ -486,10 +488,11 @@ delivers SIGINT."
 
 (defun romacs-term--hint (&optional mode)
   "The mode line's keys in MODE, `input' or `free'."
-  (romacs-key-hint (if (eq mode 'free)
-                       "\\<romacs-term-mode-map>\\[romacs-term-leave] input"
-                     "\\<romacs-term-mode-map>\\[romacs-term-interrupt] interrupt  \\[romacs-term-send-next-key] quote  \\[romacs-term-leave] free")
-                   'romacs-term-dim))
+  (romacs-key-hints (if (eq mode 'free)
+                        '((romacs-term-leave . "input"))
+                      '((romacs-term-interrupt . "interrupt") (romacs-term-send-next-key . "quote")
+                        (romacs-term-leave . "free")))
+                    'romacs-term-dim nil "  "))
 
 (defconst romacs-term--mode-line
   (let ((separator (propertize "  |  " 'face 'romacs-term-dim))

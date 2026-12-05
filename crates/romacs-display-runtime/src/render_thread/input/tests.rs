@@ -5,8 +5,9 @@ use romacs_display_protocol::types::Color;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameRenderState};
 use crate::render_thread::pointer_events::PointerOwner;
 use crate::render_thread::state::PointerCursorIntent;
-use romacs_display_protocol::frame_chrome::PresentationId;
-use romacs_display_protocol::{FrameRect, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind};
+use romacs_display_protocol::{
+    FrameRect, PresentationId, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind,
+};
 use winit::keyboard::{Key, NamedKey, NativeKey, SmolStr};
 use winit::window::ResizeDirection;
 
@@ -287,49 +288,35 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
 }
 
 #[test]
-fn focus_cancellation_dirties_toolbar_and_compact_only_state() {
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-    );
+fn focus_cancellation_clears_pointer_presence() {
+    let mut render = GuiFrameRenderState::new_without_device(0x42, false);
     render.pointer_inside = true;
-    render.chrome.interaction.toolbar_hovered = Some(1);
-    render.chrome.interaction.toolbar_pressed = Some(1);
-    render.chrome.interaction.toolbar_press_captured = true;
-    render.chrome.interaction.compact_bar_tool_hovered = Some(2);
-    render.chrome.interaction.compact_bar_tool_pressed = Some(2);
-    render.set_dirty(false);
 
     render.cancel_pointer_interaction();
 
-    assert!(render.compositor.dirty);
     assert!(!render.pointer_inside);
-    assert_eq!(render.chrome.interaction.toolbar_hovered, None);
-    assert_eq!(render.chrome.interaction.toolbar_pressed, None);
-    assert_eq!(render.chrome.interaction.compact_bar_tool_hovered, None);
-    assert_eq!(render.chrome.interaction.compact_bar_tool_pressed, None);
 }
 
 #[test]
-fn non_root_owner_clears_stale_root_chrome_hover() {
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-    );
-    render.chrome.interaction.menu_bar_hovered = Some(1);
-    render.chrome.interaction.compact_bar_menu_hovered = Some(2);
-    render.chrome.interaction.compact_bar_tool_hovered = Some(3);
-    render.chrome.interaction.toolbar_hovered = Some(4);
+fn frame_points_sit_below_a_native_titlebar_inset() {
+    use romacs_display_protocol::{ContentInsets, DeviceScale, SurfaceState};
 
-    assert!(RenderApp::suppress_root_chrome_hover(&mut render));
-    assert_eq!(render.chrome.interaction.menu_bar_hovered, None);
-    assert_eq!(render.chrome.interaction.compact_bar_menu_hovered, None);
-    assert_eq!(render.chrome.interaction.compact_bar_tool_hovered, None);
-    assert_eq!(render.chrome.interaction.toolbar_hovered, None);
+    let mut render = GuiFrameRenderState::new_without_device(42, false);
+    render.set_current_frame(Some(FrameGlyphBuffer::with_size(800.0, 572.0)));
+    let SurfaceState::Drawable(surface) =
+        SurfaceState::from_device_size(1600, 1200, DeviceScale::new(2.0).unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    render.set_surface_state(SurfaceState::Drawable(
+        surface.with_content_insets(ContentInsets::new(0, 56, 0, 0)),
+    ));
+
+    assert_eq!(render.surface_point_from_frame(8.0, 0.0), Some((8.0, 28.0)));
 }
 
 #[test]
-fn topmost_child_blocks_root_chrome_ownership() {
+fn topmost_child_owns_the_pointer_over_the_root() {
     let mut app = make_test_app(800, 600, 1.0);
     let render = ensure_primary_frame(&mut app).expect("primary render");
     render.set_emacs_frame_id(0x42);
@@ -401,162 +388,6 @@ fn ensure_primary_frame(app: &mut RenderApp) -> Option<&mut GuiFrameRenderState>
     app.frame_windows
         .primary_window_mut()
         .map(|ws| &mut ws.render)
-}
-
-#[test]
-fn frame_chrome_toolbar_origin_comes_from_authoritative_band_bounds() {
-    use romacs_display_protocol::frame_chrome::{
-        ChromeBandRequest, FrameChrome, FrameChromeContent, FrameChromeKind, FrameSize,
-        MenuBarContent, ToolBarContent,
-    };
-
-    let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.frame_chrome = FrameChrome::layout(
-        FrameSize::new(800.0, 600.0).expect("frame size"),
-        vec![
-            ChromeBandRequest::new(
-                FrameChromeKind::MenuBar,
-                19.0,
-                FrameChromeContent::MenuBar(MenuBarContent::empty()),
-            ),
-            ChromeBandRequest::new(
-                FrameChromeKind::ToolBar,
-                41.0,
-                FrameChromeContent::ToolBar(ToolBarContent::empty()),
-            ),
-        ],
-    )
-    .expect("frame chrome");
-
-    let bounds = crate::render_thread::render_pass::chrome::frame_chrome_toolbar_bounds(&frame)
-        .expect("toolbar band");
-    assert_eq!(bounds.y(), 19.0);
-    assert_eq!(bounds.height(), 41.0);
-}
-
-#[test]
-fn chrome_hit_uses_absolute_semantic_hit_regions() {
-    use romacs_display_protocol::frame_chrome::{
-        BandRect, ChromeAction, ChromeBandRequest, FrameChrome, FrameChromeContent, FrameChromeKind, FrameSize, MenuBarContent, PositionedChromeItem,
-        ToolBarContent,
-    };
-    use romacs_display_protocol::{MenuBarItem, ToolBarItem, ToolBarItemType};
-
-    let menu = MenuBarContent::new(
-        vec![
-            romacs_display_protocol::frame_chrome::PositionedMenuHeading::measure(
-                MenuBarItem {
-                    index: 0,
-                    label: "File".into(),
-                    key: "file".into(),
-                },
-                8.0,
-                18.0,
-                0.0,
-                |_| romacs_display_protocol::frame_chrome::MenuHeadingText::Cells { width: 48.0 },
-            ),
-        ],
-        Color::WHITE,
-        Color::BLACK,
-    );
-    let tool = ToolBarContent::new(
-        vec![PositionedChromeItem::new(
-            BandRect::new(5.0, 0.0, 24.0, 34.0).expect("tool bounds"),
-            ToolBarItem {
-                index: 0,
-                key: "open".into(),
-                image: None,
-                label: String::new(),
-                help: String::new(),
-                enabled: true,
-                selected: false,
-                item_type: ToolBarItemType::Button,
-                wrap: false,
-            },
-            ChromeAction::InvokeToolBarItem { index: 0 },
-        )],
-        Color::WHITE,
-        Color::BLACK,
-        24,
-        5,
-    );
-    let tab = ChromeBandRequest::new(FrameChromeKind::TabBar, 18.0, FrameChromeContent::TabBar);
-    let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.presentation_id = PresentationId::new(9);
-    frame.frame_chrome = FrameChrome::layout(
-        FrameSize::new(800.0, 600.0).expect("frame size"),
-        vec![
-            ChromeBandRequest::new(
-                FrameChromeKind::MenuBar,
-                18.0,
-                FrameChromeContent::MenuBar(menu),
-            ),
-            ChromeBandRequest::new(
-                FrameChromeKind::ToolBar,
-                34.0,
-                FrameChromeContent::ToolBar(tool),
-            ),
-            tab,
-        ],
-    )
-    .expect("frame chrome");
-
-    assert!(matches!(
-        frame_chrome_hit(&frame, 20.0, 30.0),
-        Some((ChromeAction::InvokeToolBarItem { index: 0 }, bounds))
-            if bounds.y() == 18.0
-    ));
-    assert!(frame_chrome_hit(&frame, 20.0, 56.0).is_none());
-    let mut app = make_test_app(800, 600, 1.0);
-    let Some(primary_frame) = ensure_primary_frame(&mut app) else {
-        return;
-    };
-    primary_frame.compositor.current_frame = Some(std::sync::Arc::new(frame));
-    assert_eq!(app.toolbar_y_origin(), 18.0);
-    assert_eq!(app.toolbar_hit_test(20.0, 30.0), Some(0));
-    let hit = app.menu_bar_hit_test(20.0, 10.0).expect("menu hit");
-    assert_eq!(hit.index, 0);
-    assert_eq!(hit.key, "file");
-    assert_eq!(hit.menu_x, 8.0);
-    assert_eq!(hit.anchor.x, 8.0);
-    assert_eq!(hit.anchor.y, 0.0);
-    assert_eq!(hit.anchor.width, 48.0);
-    assert_eq!(hit.anchor.height, 18.0);
-}
-
-#[test]
-fn empty_and_trailing_frame_chrome_space_owns_pointer_input() {
-    use romacs_display_protocol::frame_chrome::{
-        ChromeBandRequest, CompactBarContent, FrameChrome, FrameChromeContent, FrameChromeKind,
-        FrameSize, MenuBarContent,
-    };
-
-    let mut frame = FrameGlyphBuffer::with_size(200.0, 100.0);
-    frame.frame_chrome = FrameChrome::layout(
-        FrameSize::new(200.0, 100.0).expect("frame size"),
-        vec![ChromeBandRequest::new(
-            FrameChromeKind::CompactBar,
-            20.0,
-            FrameChromeContent::CompactBar(CompactBarContent::empty()),
-        )],
-    )
-    .expect("empty compact band");
-
-    assert!(frame_chrome_owns_pointer(&frame, 190.0, 10.0));
-    assert!(!frame_chrome_owns_pointer(&frame, 190.0, 50.0));
-
-    frame.frame_chrome = FrameChrome::layout(
-        FrameSize::new(200.0, 100.0).expect("frame size"),
-        vec![ChromeBandRequest::new(
-            FrameChromeKind::MenuBar,
-            18.0,
-            FrameChromeContent::MenuBar(MenuBarContent::empty()),
-        )],
-    )
-    .expect("empty menu band");
-
-    assert!(frame_chrome_owns_pointer(&frame, 190.0, 10.0));
-    assert!(!frame_chrome_owns_pointer(&frame, 190.0, 28.0));
 }
 
 // ===================================================================

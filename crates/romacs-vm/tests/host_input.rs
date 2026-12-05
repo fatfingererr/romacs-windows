@@ -315,3 +315,193 @@ fn mouse_position_reads_the_host_pointer() {
     assert_eq!(vm.eval_source("(cdr (mouse-position))").unwrap().display().unwrap(), "(nil)");
 }
 
+/// Host keyboard mock that records each timeout passed to `next_event` and
+/// returns scripted events, sleeping briefly on `HostEvent::Timeout`.
+struct TimedScript {
+    events: VecDeque<HostEvent>,
+    timeouts: Rc<RefCell<Vec<Option<std::time::Duration>>>>,
+}
+
+impl HostInput for TimedScript {
+    fn input_pending(&mut self) -> bool { false }
+    fn redisplay(&mut self, _: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
+    fn next_event(&mut self, timeout: Option<std::time::Duration>) -> Result<HostEvent, String> {
+        self.timeouts.borrow_mut().push(timeout);
+        let event = self.events.pop_front().ok_or_else(|| "host script exhausted".to_string())?;
+        if matches!(event, HostEvent::Timeout) {
+            let sleep = timeout.unwrap_or(std::time::Duration::from_millis(15)).min(std::time::Duration::from_millis(25));
+            std::thread::sleep(sleep + std::time::Duration::from_millis(2));
+        }
+        Ok(event)
+    }
+}
+
+/// With host parking enabled, `Vm::idle_round` still defers ripe timers to
+/// `Vm::run_timer_turn`, while `read_char`'s wait (`host_char`) runs both
+/// ordinary and idle timers directly instead of busy-polling at 0.0s.
+#[test]
+fn ripe_timer_runs_during_host_read_with_host_parking_enabled() {
+    use std::time::Duration;
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    vm.set_host_parking(true);
+    eval(&mut vm, "(progn
+        (defvar timer-list nil)
+        (defvar timer-idle-list nil)
+        (defvar t-ran nil)
+        (defvar t-idle-ran nil)
+        (defun timer-event-handler (timer) (apply (aref timer 5) (aref timer 6)))
+        (defun t-ripe (fn)
+          (let* ((s (1- (float-time))) (whole (floor s)))
+            (vector nil (/ whole 65536) (% whole 65536) 0 nil fn nil nil 0 nil)))
+        (setq timer-list (list (t-ripe (lambda () (setq t-ran 'ran))))))");
+
+    // Outer idle round still defers ripe timers when host parking is enabled.
+    let round = vm.idle_round(false).unwrap().expect("idle round");
+    assert!(!round.ran, "outer idle_round defers timers under host parking");
+    assert_eq!(round.delay, Some(Duration::ZERO));
+    assert_eq!(eval(&mut vm, "t-ran"), "nil");
+
+    // Inside a host read, the ripe ordinary timer runs instead of hot-spinning.
+    let timeouts = Rc::new(RefCell::new(Vec::new()));
+    vm.set_host_input(Some(Box::new(TimedScript {
+        events: VecDeque::from([key('x')]),
+        timeouts: timeouts.clone(),
+    })));
+    assert_eq!(eval(&mut vm, "(read-event nil nil 0.2)"), "120");
+    assert_eq!(eval(&mut vm, "t-ran"), "ran");
+    assert_eq!(timeouts.borrow().len(), 1);
+    assert!(timeouts.borrow()[0].is_some_and(|d| d > Duration::from_millis(50)), "must not hot-poll at 0s: {:?}", *timeouts.borrow());
+
+    // Inside a prefix read (e.g. C-x waiting for the next key), an idle timer
+    // becomes ripe and runs, then the read waits with no zero-delay spin.
+    timeouts.borrow_mut().clear();
+    eval(&mut vm, "(progn
+        (use-local-map (make-sparse-keymap))
+        (define-key (current-local-map) [24 97] 'done)
+        (setq timer-list nil
+              timer-idle-list (list (vector nil 0 0 10000 nil (lambda () (setq t-idle-ran 'idle-ran)) nil t 0 nil))))");
+    vm.set_host_input(Some(Box::new(TimedScript {
+        events: VecDeque::from([HostEvent::Timeout, key('a')]),
+        timeouts: timeouts.clone(),
+    })));
+    assert_eq!(eval(&mut vm, "(let ((unread-command-events (list 24))) (read-key-sequence-vector nil))"), "[24 97]");
+    assert_eq!(eval(&mut vm, "t-idle-ran"), "idle-ran");
+    let seen = timeouts.borrow();
+    assert_eq!(seen.len(), 2, "one wait until idle timer, one blocking wait after it ran: {seen:?}");
+    assert!(seen[0].is_some_and(|d| d <= Duration::from_millis(50)), "first wait bounded by idle timer: {seen:?}");
+    assert_eq!(seen[1], None, "second wait blocks cleanly instead of spinning at 0s: {seen:?}");
+}
+
+/// Non-cons values in `unread-command-events` (or the other unread queues) and
+/// the non-cons tail left after popping a dotted list do not count as pending
+/// unread events and do not spin `read-char`.
+#[test]
+fn malformed_unread_queues_do_not_report_pending_or_spin_read_char() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    let timeouts = Rc::new(RefCell::new(Vec::new()));
+    vm.set_host_input(Some(Box::new(TimedScript {
+        events: VecDeque::from([HostEvent::Timeout, HostEvent::Timeout, HostEvent::Timeout]),
+        timeouts: timeouts.clone(),
+    })));
+
+    // Non-nil atoms in any unread queue are not cons pairs, so not pending.
+    for (var, val) in [
+        ("unread-command-events", "42"),
+        ("unread-command-events", "'foo"),
+        ("unread-post-input-method-events", "42"),
+        ("unread-input-method-events", "'bar"),
+    ] {
+        eval(&mut vm, &format!("(setq unread-command-events nil unread-post-input-method-events nil unread-input-method-events nil {var} {val})"));
+        assert!(!vm.unread_pending(), "{var} = {val} must not be pending");
+    }
+
+    // Timed `read-char` with a non-cons atom times out cleanly instead of spinning.
+    eval(&mut vm, "(setq unread-command-events 42 unread-post-input-method-events nil unread-input-method-events nil)");
+    let start = std::time::Instant::now();
+    assert_eq!(eval(&mut vm, "(read-char nil nil 0.02)"), "nil");
+    assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    assert!(!timeouts.borrow().is_empty(), "must poll host instead of spinning in read_char");
+
+    // Dotted list `(?a . 42)`: pending before popping `?a`, not pending after.
+    timeouts.borrow_mut().clear();
+    eval(&mut vm, "(setq unread-command-events (cons ?a 42))");
+    assert!(vm.unread_pending(), "cons cell head is pending");
+    assert_eq!(eval(&mut vm, "(read-char nil nil 0.05)"), "97");
+    assert!(!vm.unread_pending(), "dotted non-cons tail 42 must not be pending");
+    assert_eq!(eval(&mut vm, "unread-command-events"), "42");
+    assert_eq!(eval(&mut vm, "(read-char nil nil 0.02)"), "nil");
+    assert!(!timeouts.borrow().is_empty(), "must poll host once only dotted tail remains");
+}
+
+/// Host keyboard mock that keeps delivering a rejected non-character event
+/// every `interval` until the requested timeout is shorter (or always, when
+/// `respect_timeout` is false), recording every timeout requested.
+struct RejectedStream {
+    interval: std::time::Duration,
+    respect_timeout: bool,
+    timeouts: Rc<RefCell<Vec<Option<std::time::Duration>>>>,
+}
+
+impl HostInput for RejectedStream {
+    fn input_pending(&mut self) -> bool { false }
+    fn redisplay(&mut self, _: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
+    fn next_event(&mut self, timeout: Option<std::time::Duration>) -> Result<HostEvent, String> {
+        self.timeouts.borrow_mut().push(timeout);
+        if self.respect_timeout
+            && let Some(limit) = timeout
+            && limit <= self.interval
+        {
+            std::thread::sleep(limit);
+            return Ok(HostEvent::Timeout);
+        }
+        std::thread::sleep(self.interval);
+        Ok(HostEvent::Key(CommandEvent::Named("f5".into())))
+    }
+}
+
+/// Repeated non-character events rejected by `read-char-exclusive` must not
+/// reset its timeout deadline.
+#[test]
+fn read_char_exclusive_timeout_is_not_extended_by_rejected_events() {
+    use std::time::{Duration, Instant};
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+
+    // Case 1: rejected events arrive faster than the 60ms timeout; remaining
+    // timeout passed to the host shrinks until it expires.
+    let timeouts = Rc::new(RefCell::new(Vec::new()));
+    vm.set_host_input(Some(Box::new(RejectedStream {
+        interval: Duration::from_millis(15),
+        respect_timeout: true,
+        timeouts: timeouts.clone(),
+    })));
+    let start = Instant::now();
+    assert_eq!(eval(&mut vm, "(read-char-exclusive nil nil 0.06)"), "nil");
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_millis(300), "timeout must not extend indefinitely: {elapsed:?}");
+    let seen = timeouts.borrow();
+    assert!(seen.len() >= 2, "expected multiple polls before deadline: {seen:?}");
+    let first = seen[0].expect("first poll timed");
+    let last = seen.last().copied().flatten().expect("last poll timed");
+    assert!(last < first, "remaining timeout must shrink across retries: {seen:?}");
+    drop(seen);
+
+    // Case 2: even if a rejected event arrives right at/after the deadline,
+    // `filter_events` returns nil immediately without another read.
+    timeouts.borrow_mut().clear();
+    vm.set_host_input(Some(Box::new(RejectedStream {
+        interval: Duration::from_millis(10),
+        respect_timeout: false,
+        timeouts: timeouts.clone(),
+    })));
+    let start = Instant::now();
+    assert_eq!(eval(&mut vm, "(read-char-exclusive nil nil 0.03)"), "nil");
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_millis(200), "expired deadline must return nil immediately: {elapsed:?}");
+}
+

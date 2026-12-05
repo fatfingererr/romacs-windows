@@ -16,10 +16,7 @@ pub(crate) use frame_opacity::FrameOpacityState;
 use romacs_display_protocol::{
     ImageId, ImageLoadToken,
 };
-pub use romacs_display_protocol::{
-    ImageStateEvent, MenuBarItem, PopupMenuItem, TabBarItem, ToolBarImageSource, ToolBarItem,
-    ToolBarItemType, VisualConfig,
-};
+pub use romacs_display_protocol::{ImageStateEvent, PopupMenuItem, VisualConfig};
 
 /// Selection addressed by a clipboard request.
 ///
@@ -189,11 +186,6 @@ pub enum InputEvent {
     FileDrop {
         paths: Vec<String>,
     },
-    /// Toolbar button clicked (index into toolbar items)
-    ToolBarClick {
-        index: i32,
-        emacs_frame_id: u64,
-    },
     /// Renderer installed this presentation as its drawing and hit-test source.
     /// This editor-snapshot lifetime event is neither GPU submission nor native
     /// display confirmation. Ingestion emits it independently of frame pacing.
@@ -209,18 +201,6 @@ pub enum InputEvent {
     /// Renderer no longer displays or generates hits for this presentation.
     PresentationRetired {
         presentation: u64,
-    },
-    /// Menu bar item clicked. `menu_x` is the Emacs menu-bar column used by
-    /// legacy Lisp paths; `key` is the exact rendered top-level menu key; and
-    /// `anchor` is the frame-local logical-pixel rectangle used by the native
-    /// popup renderer.
-    MenuBarClick {
-        request_id: Option<romacs_display_protocol::menu::MenuBarRequestId>,
-        index: i32,
-        key: String,
-        menu_x: f32,
-        anchor: PopupAnchorRect,
-        emacs_frame_id: u64,
     },
 }
 
@@ -279,8 +259,6 @@ pub enum Fact {
     BrowserDisplay(Option<(u64, Vec<(u32, u64)>)>),
 }
 
-pub(crate) type PopupAnchorRect = romacs_display_protocol::Rect;
-
 /// Frame reference in commands flowing from Emacs to the render thread.
 ///
 /// Replaces raw `u64` `emacs_frame_id` — no sentinel values.
@@ -330,8 +308,6 @@ pub fn is_discardable_user_input(event: &InputEvent) -> bool {
         InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
         InputEvent::Key { .. }
         | InputEvent::PositionedPointer(_)
-        | InputEvent::ToolBarClick { .. }
-        | InputEvent::MenuBarClick { .. }
         | InputEvent::MenuSelection { .. }
         | InputEvent::FileDrop { .. } => true,
         InputEvent::WindowResize { .. }
@@ -783,11 +759,9 @@ impl RenderComms {
             InputEvent::FrameShaderFailed { .. } => "frame-shader-failed",
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",
-            InputEvent::ToolBarClick { .. } => "toolbar-click",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
             InputEvent::PresentationDiscarded { .. } => "presentation-discarded",
             InputEvent::PresentationRetired { .. } => "presentation-retired",
-            InputEvent::MenuBarClick { .. } => "menubar-click",
         }
     }
 

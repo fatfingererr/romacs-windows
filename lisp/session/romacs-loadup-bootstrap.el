@@ -15,6 +15,9 @@
 
 ;;; Code:
 
+;; Romacs, as GNU's C provides `emacs' (fns.c:6827): `(featurep 'romacs)'
+;; and `(use-package romacs ...)' name the editor itself.
+(provide 'romacs)
 (load "emacs-lisp/debug-early.el" nil t t)
 (load "emacs-lisp/byte-run.el" nil t t)
 (load "emacs-lisp/backquote.el" nil t t)

@@ -141,5 +141,27 @@ is not in the commit), or (:error MESSAGE)."
                              :cwd (directory-file-name (if (file-directory-p within) within (car place))))))))
    fail))
 
+;;; Who works in a worktree
+
+(declare-function romacs-agent-cwd "romacs-agent" (session))
+(declare-function romacs-agent-connection "romacs-agent" (session))
+(declare-function romacs-agent-title "romacs-agent" (session))
+(defvar romacs-agent--sessions)
+
+(defun romacs-agent-worktree-owner (root)
+  "The title of a live session working inside directory ROOT, or nil: the
+review list's owner of a worktree (`vc-review-owner-functions')."
+  (let ((root (file-name-as-directory (expand-file-name root))))
+    (catch 'found
+      (maphash (lambda (_id session)
+                 (when-let* ((cwd (romacs-agent-cwd session))
+                             ((process-live-p (romacs-agent-connection session)))
+                             ((string-prefix-p root (file-name-as-directory (expand-file-name cwd)))))
+                   (throw 'found (or (romacs-agent-title session) "agent"))))
+               romacs-agent--sessions)
+      nil)))
+
+(add-hook 'vc-review-owner-functions #'romacs-agent-worktree-owner)
+
 (provide 'romacs-agent-worktree)
 ;;; romacs-agent-worktree.el ends here

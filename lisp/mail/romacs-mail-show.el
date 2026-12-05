@@ -397,9 +397,9 @@ CRLF line ends count as LF."
               'romacs-mail-fold key
               'romacs-mail-fold-line t
               'mouse-face 'highlight
-              'help-echo (substitute-command-keys
-                          (if open "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle]: fold the quote"
-                            "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle]: show the quote"))))
+              'help-echo (romacs-key-hint
+                          (if open "\\[romacs-mail-show-open-or-toggle]: fold the quote"
+                            "\\[romacs-mail-show-open-or-toggle]: show the quote"))))
 
 (defun romacs-mail-show--insert-body (text &optional msg-id)
   "Insert message body TEXT of MSG-ID, quotes dimmed, long ones folded."
@@ -460,13 +460,9 @@ CRLF line ends count as LF."
                          (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))))
 
 (defconst romacs-mail-show--header-hints
-  '("\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle] toggle"
-    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply] reply"
-    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply-all] reply-all"
-    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-forward] forward"
-    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-archive-then-next] archive"
-    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-help] help")
-  "Whole key-hint pairs shown in the thread header line as space permits.")
+  '(romacs-mail-show-open-or-toggle romacs-mail-show-help romacs-mail-show-reply
+    romacs-mail-show-reply-all romacs-mail-show-archive-then-next romacs-mail-show-forward)
+  "Commands the thread header line names as space permits, in order.")
 
 (defun romacs-mail-show--header-line (subject max-w &optional from)
   "Build thread header line for SUBJECT with whole key hints fitting MAX-W.
@@ -491,7 +487,7 @@ view however far the message scrolls."
          (subj-str (concat sender (propertize subject 'face 'romacs-mail-header-subject)))
          (room (- avail (ceiling (* 1.1 (string-width subject))) 3))
          (hints (if (> room 6)
-                    (romacs-mail-fit-key-hints romacs-mail-show--header-hints room 'romacs-mail-muted)
+                    (romacs-key-hints romacs-mail-show--header-hints 'romacs-mail-muted room)
                   "")))
     (if (string-empty-p hints)
         (concat " " subj-str)
@@ -856,9 +852,9 @@ way does not yet show."
   "Mail Thread"
   :parent special-mode-map
   :group "Read"
-  "n" ("Next message (N)" romacs-mail-show-next)
-  "p" ("Previous message (P)" romacs-mail-show-previous)
-  "RET" ("Fold / open / toggle" romacs-mail-show-open-or-toggle)
+  "n" ("Next message" romacs-mail-show-next)
+  "p" ("Previous message" romacs-mail-show-previous)
+  "RET" ("Open or fold" romacs-mail-show-open-or-toggle)
   "TAB" ("Next button" romacs-mail-show-next-button)
   :group "View"
   "T" ("Tree / flat view" romacs-mail-show-toggle-view)
@@ -879,7 +875,7 @@ way does not yet show."
   "w" ("Save attachment" romacs-mail-save-attachment)
   "|" ("Pipe message" romacs-mail-pipe-message)
   :group "Compose"
-  "r" ("Reply to sender" romacs-mail-show-reply)
+  "r" ("Reply" romacs-mail-show-reply)
   "R" ("Reply all" romacs-mail-show-reply-all)
   "f" ("Forward" romacs-mail-show-forward)
   "m" ("New message" romacs-mail-compose)
@@ -888,7 +884,7 @@ way does not yet show."
   "t" ("Search by tag" romacs-mail-search-by-tag)
   "j" ("Saved search" romacs-mail-jump)
   "G" ("Sync" romacs-mail-sync)
-  "=" ("Refresh (g)" romacs-mail-show-refresh)
+  "=" ("Refresh" romacs-mail-show-refresh)
   "?" ("Help" romacs-mail-show-help)
   "q" ("Quit" romacs-mail-show-quit))
 ;; Keys that repeat another's command: bound, not listed in the menu.

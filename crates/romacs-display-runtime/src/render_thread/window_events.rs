@@ -309,7 +309,7 @@ impl RenderApp {
         ) {
             return;
         }
-        // Retirement precedes menu-bar and IME interception: a
+        // Retirement precedes IME interception: a
         // release/focus loss cannot leave repeat authority behind there.
         match &event {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
@@ -321,18 +321,6 @@ impl RenderApp {
                 self.key_repeats.retire_window(window_id);
             }
             _ => {}
-        }
-        if self.handle_native_menu_bar_event(window_id, &event)
-            || self.handle_native_menu_bar_key(window_id, &event)
-        {
-            return;
-        }
-        if self.gpu.is_some()
-            && self.renderer.is_some()
-            && self.menu_bar.event(window_id, &event)
-        {
-            self.sync_menu_heading();
-            return;
         }
         // Ignore late events from destroyed native popups or frame windows.
         if self.frame_windows.get_by_winit(window_id).is_none() {
@@ -414,19 +402,8 @@ impl RenderApp {
                     // to GNU's "use the left value" rule.
                     self.modifier_sides.reset();
                 }
-                if !focused {
-                    let menu_owns_focus = self.menu_bar.owns_parent(window_id);
-                    if let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
-                        let active = window.render.chrome.interaction.menu_bar_active;
-                        let compact = window.render.chrome.interaction.compact_bar_menu_active;
-                        window.render.cancel_pointer_interaction();
-                        if menu_owns_focus {
-                            // A native menu's keyboard grab must not erase
-                            // the heading used for hover/click switching.
-                            window.render.chrome.interaction.menu_bar_active = active;
-                            window.render.chrome.interaction.compact_bar_menu_active = compact;
-                        }
-                    }
+                if !focused && let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
+                    window.render.cancel_pointer_interaction();
                 }
                 // GNU whole-frame active/inactive alpha follows native focus,
                 // including a loss with no evaluator content change.

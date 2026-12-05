@@ -482,23 +482,6 @@ cannot show, unless there are none."
                (concat line (if (string-empty-p line) "" " ") tail))
               ((= whole 0) (if (string-empty-p line) "" line)))))))
 
-(defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
-  "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.
-Each element of PAIRS is passed to `romacs-key-hint' with LABEL-FACE."
-  (let ((face (or label-face 'romacs-mail-muted))
-        (kept nil)
-        (used 0))
-    (while pairs
-      (let* ((piece (romacs-key-hint (car pairs) face))
-             (pw (string-width piece))
-             (sep (if kept 3 0)))
-        (if (<= (+ used sep pw) max-cols)
-            (progn (push piece kept)
-                   (setq used (+ used sep pw)
-                         pairs (cdr pairs)))
-          (setq pairs nil))))
-    (mapconcat #'identity (nreverse kept) (propertize " · " 'face face))))
-
 (defun romacs-mail-truncate-width (text max-cols)
   "Truncate TEXT to at most MAX-COLS display columns using `…'.
 The mail fonts draw `…' two cells wide, though `string-width' counts one,

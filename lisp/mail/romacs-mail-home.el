@@ -24,6 +24,11 @@
 (defconst romacs-mail-home-buffer-name "*romacs-mail*"
   "Name of the `romacs-mail' home buffer.")
 
+(defconst romacs-mail-home--hints
+  '(romacs-mail-search romacs-mail-jump romacs-mail-compose romacs-mail-home-refresh
+    romacs-mail-sync romacs-mail-home-help quit-window)
+  "Commands the home view's hint line names, in order.")
+
 (defconst romacs-mail-home--working-cols 6
   "Width in columns of each syncing account's `romacs-working' indicator.")
 
@@ -105,11 +110,19 @@
                    (t "…"))))
     (propertize (format "%8s" txt) 'face 'romacs-mail-count)))
 
+(defun romacs-mail-home--search-key (entry)
+  "The keys that open saved search ENTRY here: the jump's, then its own."
+  (let ((jump (romacs-key-hint-key #'romacs-mail-jump))
+        (key (romacs-mail-saved-search-key entry)))
+    (if (and jump key)
+        (propertize (concat (key-description jump) " " key) 'face 'help-key-binding)
+      "")))
+
 (defun romacs-mail-home--insert-search-row (entry count indexing-p)
   "Insert one saved-search row for ENTRY with integer COUNT or INDEXING-P."
   (let* ((name (plist-get entry :name))
          (query (plist-get entry :query))
-         (key (or (plist-get entry :key) " "))
+         (key (romacs-mail-home--search-key entry))
          (icon-face (or (plist-get entry :face) 'romacs-icons-blue))
          (icon (romacs-mail-icon (or (plist-get entry :icon) 'mail) icon-face))
          (name-face (if (and (not indexing-p) (integerp count) (> count 0))
@@ -117,8 +130,7 @@
                       'romacs-mail-subject))
          (start (point)))
     (insert "  "
-            (propertize (format " %s " key) 'face 'romacs-popup-key)
-            "  "
+            key (make-string (max 1 (- 6 (string-width key))) ?\s)
             (if (string-empty-p icon) " " icon)
             " "
             (propertize (format "%-18s" name)
@@ -293,9 +305,7 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
                                  'face 'romacs-mail-muted)
                 "\n"))
       (insert "\n"
-              (romacs-key-hint
-               "\\<romacs-mail-home-mode-map>\\[romacs-mail-search] search · \\[romacs-mail-jump] saved · \\[romacs-mail-compose] compose · \\[romacs-mail-home-refresh] refresh · \\[romacs-mail-sync] sync · \\[romacs-mail-home-help] help · \\[quit-window] quit"
-               'romacs-mail-muted)
+              (romacs-key-hints romacs-mail-home--hints 'romacs-mail-muted)
               "\n"))
     (if-let* ((span (and keep-query (romacs-mail-home--find-span 'romacs-mail-search-query keep-query))))
         (goto-char (car span))
@@ -513,8 +523,8 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
   "t" ("Search by tag" romacs-mail-search-by-tag)
   :group "Actions"
   "m" ("Compose" romacs-mail-compose)
-  "=" ("Refresh (g)" romacs-mail-home-refresh)
-  "G" ("Sync all accounts (U)" romacs-mail-sync)
+  "=" ("Refresh" romacs-mail-home-refresh)
+  "G" ("Sync" romacs-mail-sync)
   "?" ("Help" romacs-mail-home-help)
   "q" ("Quit" quit-window))
 ;; Keys that repeat another's command: bound, not listed in the menu.
@@ -526,19 +536,6 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
   (interactive nil romacs-mail-home-mode)
   (keymap-popup romacs-mail-home-mode-map))
 
-(defun romacs-mail-home--bind-searches ()
-  "Install a local keymap binding each saved search's `:key'."
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map romacs-mail-home-mode-map)
-    (dolist (entry romacs-mail-saved-searches)
-      (when-let* ((key (plist-get entry :key))
-                  (query (plist-get entry :query)))
-        (define-key map (kbd key)
-                    (lambda ()
-                      (interactive)
-                      (romacs-mail-search query)))))
-    (use-local-map map)))
-
 (define-derived-mode romacs-mail-home-mode special-mode "Mail"
   "Major mode for the `romacs-mail' home dashboard.
 \\{romacs-mail-home-mode-map}"
@@ -549,8 +546,7 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
               revert-buffer-function (lambda (&rest _) (romacs-mail-home-refresh)))
   (hl-line-mode 1)
   (add-hook 'kill-buffer-hook #'romacs-mail-home--stop-working nil t)
-  (add-hook 'change-major-mode-hook #'romacs-mail-home--stop-working nil t)
-  (romacs-mail-home--bind-searches))
+  (add-hook 'change-major-mode-hook #'romacs-mail-home--stop-working nil t))
 
 ;;;###autoload
 (defun romacs-mail ()
@@ -560,7 +556,6 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
     (with-current-buffer buf
       (unless (derived-mode-p 'romacs-mail-home-mode)
         (romacs-mail-home-mode))
-      (romacs-mail-home--bind-searches)
       (romacs-mail-home--build)
       (romacs-mail-home-refresh))
     (pop-to-buffer-same-window buf)))

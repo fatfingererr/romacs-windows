@@ -16,6 +16,10 @@
   :suppress t
   "n" #'romacs-popup-keys-tests--down)
 
+(defun romacs-popup-keys-tests--unrecorded (keys)
+  "KEYS as `romacs-popup--menu-key' requeues them: each event unrecorded."
+  (mapcar (lambda (ev) (cons 'no-record ev)) (listify-key-sequence keys)))
+
 (defmacro romacs-popup-keys-tests--with (&rest body)
   "BODY with `menu', a buffer of lines shown in `window' (a menu's stand-in),
 taking keys, and `home', the window the user was in."
@@ -55,7 +59,8 @@ taking keys, and `home', the window the user was in."
   (romacs-popup-keys-tests--with
     (let ((unread-command-events nil))
       (romacs-popup--menu-key (kbd "C-x"))
-      (should (equal unread-command-events (listify-key-sequence (kbd "C-x"))))
+      ;; A keyboard macro recorded it as typed: replayed, it is not again.
+      (should (equal unread-command-events (romacs-popup-keys-tests--unrecorded (kbd "C-x"))))
       (should (equal hidden (list menu)))
       (should-not romacs-popup--keys-buffer)
       (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map))))))
@@ -151,7 +156,7 @@ taking keys, and `home', the window the user was in."
         (romacs-popup--menu-key click)
         (should (equal hidden (list menu)))
         (should-not romacs-popup--keys-buffer)
-        (should (equal unread-command-events (list (aref click 0))))))))
+        (should (equal unread-command-events (romacs-popup-keys-tests--unrecorded click)))))))
 
 (ert-deftest romacs-popup-keys-dismiss-ends-keys-and-hides ()
   (romacs-popup-keys-tests--with
@@ -183,7 +188,75 @@ taking keys, and `home', the window the user was in."
     (should (memq romacs-popup--keys-map (cdr overriding-terminal-local-map)))
     (let ((unread-command-events nil))
       (romacs-popup--menu-key (kbd "x"))
-      (should (equal unread-command-events (listify-key-sequence (kbd "x"))))
+      (should (equal unread-command-events (romacs-popup-keys-tests--unrecorded (kbd "x"))))
+      (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map))))))
+
+(ert-deftest romacs-popup-keys-a-command-s-transient-map-stays-on-top ()
+  ;; A menu command activates a map of its own (C-u's, a repeat map): it
+  ;; takes keys first, the menu's beneath it, and the menu's is on top again
+  ;; once it ends.
+  (romacs-popup-keys-tests--with
+    (let* ((inner (make-sparse-keymap)) (exit nil))
+      (cl-letf (((symbol-function 'romacs-popup-keys-tests--down)
+                 (lambda () (interactive) (setq exit (set-transient-map inner t)))))
+        (romacs-popup--menu-key (kbd "n")))
+      (should (eq (cadr overriding-terminal-local-map) inner))
+      (should (memq romacs-popup--keys-map (cddr overriding-terminal-local-map)))
+      (should (eq romacs-popup--keys-buffer menu))
+      (funcall exit)
+      (should (eq (cadr overriding-terminal-local-map) romacs-popup--keys-map)))))
+
+(ert-deftest romacs-popup-keys-a-one-shot-map-s-key-keeps-the-menu ()
+  ;; C-u's map, armed for one key: that key's command keeps the menu, whose
+  ;; map is on top again after it.
+  (romacs-popup-keys-tests--with
+    (let ((inner (make-sparse-keymap)) (pre-command-hook pre-command-hook))
+      (define-key inner "2" #'ignore)
+      (cl-letf (((symbol-function 'romacs-popup-keys-tests--down)
+                 (lambda () (interactive) (set-transient-map inner))))
+        (romacs-popup--menu-key (kbd "n")))
+      (let ((this-command #'ignore)) (run-hooks 'pre-command-hook))
+      (should (eq romacs-popup--keys-buffer menu))
+      (should (eq (cadr overriding-terminal-local-map) romacs-popup--keys-map)))))
+
+(ert-deftest romacs-popup-keys-restore-keeps-the-maps-below-the-menu ()
+  ;; A map active before the menu stays beneath it.
+  (let ((overriding-terminal-local-map nil) (outer (make-sparse-keymap)) (inner (make-sparse-keymap)))
+    (internal-push-keymap outer 'overriding-terminal-local-map)
+    (internal-push-keymap inner 'overriding-terminal-local-map)
+    (romacs-popup--keys-restore outer)
+    (should (equal (cdr overriding-terminal-local-map)
+                   (list inner romacs-popup--keys-map outer 'add-keymap-witness)))
+    ;; Never twice.
+    (romacs-popup--keys-restore outer)
+    (should (= (cl-count romacs-popup--keys-map overriding-terminal-local-map) 1))))
+
+(ert-deftest romacs-popup-keys-a-successor-on-exit-opens-keeps-its-map ()
+  (romacs-popup-keys-tests--with
+    (let ((next (generate-new-buffer " *next*")))
+      (unwind-protect
+          (progn
+            (romacs-popup--keys-done)
+            (cl-letf (((symbol-function 'romacs-popup--keys-window) (lambda () window)))
+              (romacs-popup-take-keys menu (lambda () (romacs-popup-take-keys next))))
+            (romacs-popup-dismiss)
+            (should (eq romacs-popup--keys-buffer next))
+            (should (memq romacs-popup--keys-map (cdr overriding-terminal-local-map))))
+        (kill-buffer next)))))
+
+(ert-deftest romacs-popup-keys-a-minibuffer-opened-over-the-menu-ends-it ()
+  ;; A timer's prompt over the idle menu: the key typed there ends the
+  ;; menu, so the minibuffer reads it.  One a menu command reads, its map
+  ;; set aside, keeps it.
+  (romacs-popup-keys-tests--with
+    (cl-letf (((symbol-function 'minibuffer-depth) (lambda () 1)))
+      (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map)
+      (let ((this-command #'self-insert-command)) (run-hooks 'pre-command-hook))
+      (should (eq romacs-popup--keys-buffer menu))
+      (internal-push-keymap romacs-popup--keys-map 'overriding-terminal-local-map)
+      (let ((this-command #'romacs-popup-menu-key)) (run-hooks 'pre-command-hook))
+      (should-not romacs-popup--keys-buffer)
+      (should (equal hidden (list menu)))
       (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map))))))
 
 (provide 'romacs-popup-keys-tests)

@@ -13,6 +13,13 @@
   (require 'romacs-agent-log-queue)
   (require 'romacs-agent-composer))
 
+(defmacro romacs-agent-composer-tests--in-composer (&rest body)
+  "Run BODY in a buffer with the composer's keys, as its header is built."
+  (declare (indent 0) (debug t))
+  `(with-temp-buffer
+     (use-local-map romacs-agent-composer-mode-map)
+     ,@body))
+
 (ert-deftest romacs-agent-composer-pure-geometry-and-header ()
   ;; Geometry uses 16px symmetric margins (32px total) and clamps to [min, max] + 1 header row.
   (should (equal (romacs-agent-composer--geometry 800 10 10 "" 1 10) '(74 . 2)))
@@ -34,7 +41,7 @@
     (should (eq (romacs-agent-composer--rim-face s-ask nil nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-run t nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-plan nil t) 'romacs-agent-glyph-mutate))
-    (let ((h-plan (romacs-agent-composer--header s-plan 90 nil nil nil))
+    (let ((h-plan (romacs-agent-composer-tests--in-composer (romacs-agent-composer--header s-plan 90 nil nil nil)))
           (h-ask (romacs-agent-composer--header s-ask 90 nil nil nil))
           (h-steer (romacs-agent-composer--header s-run 90 t nil nil))
           (h-edit (romacs-agent-composer--header s-plan 90 nil t nil))
@@ -368,8 +375,10 @@
     (let ((s (romacs-agent--make :id "sl-1" :harness 'agy :state 'idle :options '(:mode "default"))))
       (should (eq (romacs-agent-composer--rim-face s nil nil m-compact) 'romacs-agent-mode-plan))
       (should (eq (romacs-agent-composer--rim-face s nil nil m-clear) 'romacs-working-waiting))
-      (let ((h-compact (romacs-agent-composer--header s 96 nil nil nil m-compact))
-            (h-clear (romacs-agent-composer--header s 96 nil nil nil m-clear)))
+      (let ((h-compact (romacs-agent-composer-tests--in-composer
+                        (romacs-agent-composer--header s 96 nil nil nil m-compact)))
+            (h-clear (romacs-agent-composer-tests--in-composer
+                      (romacs-agent-composer--header s 96 nil nil nil m-clear))))
         (should (string-match-p "/compact" h-compact))
         (should (string-match-p "compress context" h-compact))
         (should (string-match-p "RET compact" h-compact))

@@ -279,10 +279,10 @@ Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
          (propertize (concat (romacs-agent-glyph 'steer) " steer")
                      'face 'romacs-agent-glyph-agent))))
 
-(defun romacs-agent-composer--format-key-hint (template)
-  "Format TEMPLATE via `romacs-key-hint' with accent key faces.
+(defun romacs-agent-composer--accent-keys (hint)
+  "HINT, a key hint, with its keys in the accent face.
 Replaces `<escape>' with `key-description''s short Escape label."
-  (let* ((raw (copy-sequence (romacs-key-hint template 'romacs-agent-composer-hint)))
+  (let* ((raw (copy-sequence hint))
          (s (if-let* ((pos (string-search "<escape>" raw)))
                 (concat (substring raw 0 pos)
                         (propertize (key-description [?\e]) 'face (get-text-property pos 'face raw))
@@ -303,19 +303,23 @@ Replaces `<escape>' with `key-description''s short Escape label."
   (let* ((spec (and (not editing) slash (cdddr slash)))
          (verb (or (plist-get spec :verb) "send"))
          (queueable (if spec (plist-get spec :queueable) t))
+         (short `((romacs-agent-composer-send . ,verb) (romacs-agent-composer-dismiss . "hide")))
          (full (cond
-                (editing
-                 "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] save  \\[newline] line  \\[romacs-agent-composer-dismiss] hide")
-                (queueable
-                 (format "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] %s  \\[romacs-agent-composer-queue] queue  \\[romacs-agent-composer-dismiss] hide" verb))
-                (t
-                 (format "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] %s  \\[romacs-agent-composer-dismiss] hide" verb))))
-         (short (format "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] %s  \\[romacs-agent-composer-dismiss] hide" verb))
-         (text (romacs-agent-composer--format-key-hint full)))
+                (editing '((romacs-agent-composer-send . "save") (newline . "line")
+                           (romacs-agent-composer-dismiss . "hide")))
+                (queueable `((romacs-agent-composer-send . ,verb) (romacs-agent-composer-queue . "queue")
+                             (romacs-agent-composer-dismiss . "hide")))
+                (t short)))
+         (text (romacs-agent-composer--keys full)))
     (if (<= (string-width text) width)
         text
-      (let ((compact (romacs-agent-composer--format-key-hint short)))
+      (let ((compact (romacs-agent-composer--keys short)))
         (if (<= (string-width compact) width) compact "")))))
+
+(defun romacs-agent-composer--keys (commands)
+  "The composer's hint line for COMMANDS, (COMMAND . LABEL) pairs."
+  (romacs-agent-composer--accent-keys
+   (romacs-key-hints commands 'romacs-agent-composer-hint nil "  ")))
 
 (defun romacs-agent-composer--mark (face)
   "The Romacs R mark in FACE."
@@ -457,8 +461,9 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
          (romacs-agent-composer--mark 'romacs-agent-composer-pill-mark)
          " "
          lead
-         (romacs-agent-composer--format-key-hint
-          " · type or \\<romacs-agent-log-transcript-map>\\[romacs-agent-log-composer] to resume "))))))
+         (romacs-agent-composer--accent-keys
+          (romacs-key-hint " · type or \\<romacs-agent-log-transcript-map>\\[romacs-agent-log-composer] to resume "
+                           'romacs-agent-composer-hint)))))))
 
 (defun romacs-agent-composer--context-pct (session)
   "Integer context usage percentage for SESSION, or nil when unknown."

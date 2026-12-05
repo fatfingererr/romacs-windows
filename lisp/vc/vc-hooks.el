@@ -1028,6 +1028,9 @@ In the latter case, VC mode is deactivated for this buffer."
   "b l" #'vc-print-fileset-branch-log
   "b L" #'vc-print-root-branch-log
   "b s" #'vc-switch-branch
+  "c r" #'vc-change-show-revision
+  "c R" #'vc-change-show-range
+  "c w" #'vc-change-show-worktree
   "d"   #'vc-dir
   "g"   #'vc-annotate
   "G"   #'vc-ignore
@@ -1069,6 +1072,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "R"   #'vc-rename-file
   "x"   #'vc-delete-file
   "!"   #'vc-edit-next-command
+  "W"   #'vc-review                     ; Romacs: the work in flight, for review.
   "w c" #'vc-add-working-tree
   "w w" #'vc-switch-working-tree
   "w k" #'vc-kill-other-working-tree-buffers

@@ -19,9 +19,6 @@ use crate::types::LayoutUnit;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FrameSpace {}
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum BandSpace {}
-
 /// A child-frame origin measured in its immediate parent's content space.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ParentFrameSpace {}
@@ -439,7 +436,6 @@ where
 }
 
 pub(crate) type LayoutPoint<Space> = GeometryPoint<Space, LayoutUnit>;
-pub(crate) type LayoutRect<Space> = GeometryRect<Space, LayoutUnit>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GeometryError {
@@ -480,15 +476,6 @@ impl<From, To> SpaceTranslation<From, To, LayoutUnit> {
     #[must_use]
     pub fn map_point(self, point: LayoutPoint<From>) -> LayoutPoint<To> {
         LayoutPoint::new(point.x() + self.dx, point.y() + self.dy)
-    }
-
-    #[must_use]
-    pub(crate) fn map_rect(self, rect: LayoutRect<From>) -> LayoutRect<To> {
-        LayoutRect::from_origin_and_size(
-            self.map_point(LayoutPoint::new(rect.x(), rect.y())),
-            GeometrySize::new(rect.width(), rect.height())
-                .expect("a mapped layout rectangle preserves its valid size"),
-        )
     }
 
     #[must_use]

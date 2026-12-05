@@ -37,10 +37,49 @@ pub enum PassInput {
     Yield,
 }
 
+/// Whether EVENT is a keyboard event (press or release), unwrapping `Tracked`.
+fn is_key_event(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Tracked { event, .. } => is_key_event(event),
+        InputEvent::Key { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether EVENT is a native window close, unwrapping `Tracked`.
+#[must_use]
+pub fn is_window_close(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Tracked { event, .. } => is_window_close(event),
+        InputEvent::WindowClose { .. } => true,
+        _ => false,
+    }
+}
+
+/// Remove the preempting event at POS from QUEUE, discarding only keyboard
+/// events queued ahead of it so non-key host state transitions (resizes,
+/// focus changes, pointer releases, surface events) and events after POS
+/// stay in order.
+fn take_preempting(
+    queue: &mut std::collections::VecDeque<InputEvent>,
+    pos: usize,
+) -> Option<InputEvent> {
+    let event = queue.remove(pos)?;
+    let mut index = 0;
+    queue.retain(|queued| {
+        let keep = index >= pos || !is_key_event(queued);
+        index += 1;
+        keep
+    });
+    Some(event)
+}
+
 /// Choose the next input for one pass of the GUI command loop.
 /// A pending out-of-band quit (`C-g`), or a queued `C-g` or window-close ahead
-/// of a spinning unread queue, takes precedence; on `C-g` the unread queues
-/// are cleared as GNU's `command_loop_1` replaces `unread-command-events`.
+/// of a spinning unread queue, takes precedence; both clear the unread queues
+/// (as GNU's `command_loop_1` replaces `unread-command-events` on `C-g`, and
+/// so a close confirmation prompt is not immediately cancelled by unread input)
+/// and discard only keyboard events queued ahead of the preempting event.
 pub fn next_pass_input(
     vm: &mut romacs_vm::Vm,
     live: bool,
@@ -54,11 +93,11 @@ pub fn next_pass_input(
     if live && vm.unread_pending() {
         if let Some(pos) = queue.iter().position(crate::quit::is_quit_char) {
             vm.clear_unread_events();
-            queue.drain(..pos);
-            return queue.pop_front().map_or(PassInput::Yield, PassInput::Host);
+            return take_preempting(queue, pos).map_or(PassInput::Yield, PassInput::Host);
         }
-        if let Some(pos) = queue.iter().position(|e| matches!(e, InputEvent::WindowClose { .. })) {
-            return queue.remove(pos).map_or(PassInput::Yield, PassInput::Host);
+        if let Some(pos) = queue.iter().position(is_window_close) {
+            vm.clear_unread_events();
+            return take_preempting(queue, pos).map_or(PassInput::Yield, PassInput::Host);
         }
         if *unread_budget == 0 {
             return PassInput::Yield;
@@ -212,7 +251,11 @@ impl Presentation {
         if vm.eval_source("(fboundp 'romacs-gui-quit)")?.is_nil() { return Ok(true); }
         self.changed();
         vm.eval_source("(set-buffer (window-buffer (selected-window))) (romacs-gui-quit)")?;
-        Ok(vm.eval_source("romacs-gui-quit-requested")? != romacs_vm::Fixed::NIL)
+        let quit = vm.eval_source("romacs-gui-quit-requested")? != romacs_vm::Fixed::NIL;
+        if !quit && vm.variable_non_nil("romacs-gui-pending") == Some(true) {
+            vm.clear_unread_events();
+        }
+        Ok(quit)
     }
 
     /// The frame matched the last one painted: nothing to present.
@@ -554,5 +597,78 @@ mod tests {
         let mut queue = std::collections::VecDeque::from([InputEvent::WindowClose { emacs_frame_id: 1 }]);
         let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
         assert!(matches!(got, PassInput::Host(InputEvent::WindowClose { emacs_frame_id: 1 })));
+        assert!(!vm.unread_pending());
+    }
+
+    #[test]
+    fn tracked_quit_preempts_unread_spin_and_preserves_non_key_host_events() {
+        use romacs_display_protocol::input_progress::InputDelivery;
+        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
+        let wrap = |event| InputEvent::Tracked { delivery: InputDelivery::new(), event: Box::new(event) };
+        let mut vm = workspace();
+        vm.eval_source("(setq unread-command-events (list ?a) unread-post-input-method-events (list ?b))").unwrap();
+        let resize = InputEvent::WindowResize { width: 900, height: 700, scale_factor: 2.0, emacs_frame_id: 1 };
+        let focus = InputEvent::WindowFocus { focused: true, emacs_frame_id: 1 };
+        let release = InputEvent::PositionedPointer(PositionedPointerInput {
+            position: PointerPosition { x: 10.0, y: 20.0, target_frame_id: 1 },
+            target: PointerTarget::Unpresented,
+            action: PointerAction::Button { button: 1, pressed: false, modifiers: 0 },
+        });
+        let mut queue = std::collections::VecDeque::from([
+            wrap(native_key(i64::from(b'x'))),
+            resize,
+            native_key(i64::from(b'y')),
+            focus,
+            release,
+            wrap(crate::quit::quit_key(1)),
+            wrap(native_key(i64::from(b'z'))),
+        ]);
+        let mut budget = UNREAD_PER_PASS;
+        let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
+        assert!(matches!(got, PassInput::Host(ref ev) if crate::quit::is_quit_char(ev)));
+        assert!(!vm.unread_pending());
+        assert_eq!(queue.len(), 4);
+        assert!(matches!(queue[0], InputEvent::WindowResize { width: 900, height: 700, .. }));
+        assert!(matches!(queue[1], InputEvent::WindowFocus { focused: true, .. }));
+        assert!(matches!(queue[2], InputEvent::PositionedPointer(PositionedPointerInput {
+            action: PointerAction::Button { button: 1, pressed: false, .. }, ..
+        })));
+        assert!(matches!(queue[3], InputEvent::Tracked { ref event, .. }
+            if matches!(&**event, InputEvent::Key { key: romacs_display_runtime::host_types::FrontendKey::Character('z'), .. })));
+    }
+
+    #[test]
+    fn window_close_confirmation_survives_unread_spin_and_accepts_answer() {
+        use romacs_display_protocol::input_progress::InputDelivery;
+        let wrap = |event| InputEvent::Tracked { delivery: InputDelivery::new(), event: Box::new(event) };
+        let mut vm = workspace();
+        vm.set_echo_area_host(true);
+        vm.set_host_input(Some(Box::new(PromptKeys([i64::from(b'y')].into()))));
+        vm.eval_source("(setq buffer-file-name \"/nonexistent/close-spin\") (insert \"unsaved\")
+                        (setq unread-command-events (list ?a))").unwrap();
+        let mut queue = std::collections::VecDeque::from([
+            wrap(native_key(i64::from(b'x'))),
+            InputEvent::WindowResize { width: 800, height: 600, scale_factor: 1.0, emacs_frame_id: 1 },
+            InputEvent::WindowClose { emacs_frame_id: 1 },
+        ]);
+        let mut budget = UNREAD_PER_PASS;
+        let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
+        assert!(matches!(got, PassInput::Host(InputEvent::WindowClose { emacs_frame_id: 1 })));
+        assert!(!vm.unread_pending());
+        assert_eq!(queue.len(), 1);
+        assert!(matches!(queue[0], InputEvent::WindowResize { width: 800, height: 600, .. }));
+
+        // Also cover window_close opening a confirmation when unread events exist directly.
+        vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
+        let mut presentation = Presentation::new();
+        assert!(!presentation.window_close(&mut vm).unwrap(), "modified file asks first");
+        assert_eq!(vm.variable_non_nil("romacs-gui-pending"), Some(true));
+        assert!(!vm.unread_pending(), "confirmation clears unread queues so it is not cancelled");
+
+        let mut empty = std::collections::VecDeque::new();
+        assert!(matches!(next_pass_input(&mut vm, true, &mut empty, &mut budget), PassInput::Yield));
+        presentation.host_command(&mut vm, Some(&key(i64::from(b'y')))).unwrap();
+        assert_eq!(vm.variable_non_nil("romacs-gui-pending"), Some(false));
+        assert_eq!(vm.variable_non_nil("romacs-gui-quit-requested"), Some(true));
     }
 }

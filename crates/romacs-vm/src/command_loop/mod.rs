@@ -78,7 +78,7 @@ impl Vm {
     /// Whether a Lisp unread queue holds an event, for the host's loop:
     /// `read_char`'s first sources (`take_queued`), read with no Lisp.
     pub fn unread_pending(&mut self) -> bool {
-        UNREAD_QUEUES.into_iter().any(|name| get(self, name) != Value::NIL)
+        unread_queues_pending(self)
     }
     /// Clear Lisp's unread input queues (keyboard.c `command_loop_1` on `C-g`).
     pub fn clear_unread_events(&mut self) {
@@ -158,6 +158,18 @@ const UNREAD_QUEUES: [Known; 3] = [
     Known::UnreadCommandEvents,
     Known::UnreadInputMethodEvents,
 ];
+
+/// Whether the unread queue NAME holds a cons cell (`pop` only consumes cons
+/// cells, matching GNU keyboard.c's `CONSP` checks).
+fn unread_queue_pending(vm: &mut Vm, name: Known) -> bool {
+    let value = get(vm, name);
+    crate::prim::Leaf::new(vm).pair(value).is_some()
+}
+
+/// Whether any Lisp unread queue holds a queued event cons cell.
+pub(super) fn unread_queues_pending(vm: &mut Vm) -> bool {
+    UNREAD_QUEUES.into_iter().any(|name| unread_queue_pending(vm, name))
+}
 
 /// A step of the reader: `Err(())` when an escape waits in
 /// `propagated_escape` for the reader's caller.

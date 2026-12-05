@@ -4,10 +4,9 @@
 //! Owns: the sequence, and only the sequence. Two kinds of thing are drawn
 //! here and they differ in what decides they exist:
 //!
-//! - `frame_bands` — the frame's own furniture. The custom titlebar, the menu
-//!   / tool / compact bars and the rounded corner mask are there because the
-//!   frame is configured that way, they occupy reserved geometry, and they do
-//!   not animate.
+//! - `frame_bands` — the frame's own furniture. The custom titlebar and the
+//!   rounded corner mask are there because the frame is configured that way,
+//!   and they do not animate.
 //! - `transient_overlays` — the popup menu, the tooltip, the IME pre-edit box,
 //!   the visual bell and the FPS readout. Each is there because of something
 //!   that just happened, and two of them are still moving while they are
@@ -30,18 +29,12 @@
 mod frame_bands;
 pub(in crate::render_thread) mod transient_overlays;
 
-/// Production code reaches this through `frame_bands` itself; the re-export
-/// exists so `input_test` can assert that the tool bar's origin comes from the
-/// authoritative band bounds rather than from a second layout calculation.
-#[cfg(test)]
-pub(in crate::render_thread) use frame_bands::frame_chrome_toolbar_bounds;
-
 use crate::render_thread::frame_windows::{GuiFrameNativeWindowState, GuiFrameRenderState};
-use crate::render_thread::state::{ChildFrameStyle, ToolbarResources};
+use crate::render_thread::state::ChildFrameStyle;
 use romacs_renderer_wgpu::WgpuRenderer;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_frame_window_overlays_with_toolbar_resources(
+pub(super) fn render_frame_window_overlays(
     renderer: &mut WgpuRenderer,
     native: &GuiFrameNativeWindowState,
     render: &mut GuiFrameRenderState,
@@ -50,7 +43,6 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
     cursor_visible: bool,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &ToolbarResources,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     // Content overlays are the *editor's* picture — child frames, scroll
     // indicators — and belong to `scene`, which is where
@@ -68,7 +60,7 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
         scroll_indicators_enabled,
     )?;
 
-    frame_bands::draw(renderer, native, render, surface_view, frame, toolbar);
+    frame_bands::draw_titlebar(renderer, native, render, surface_view, frame);
     transient_overlays::draw_panels(
         renderer,
         render,

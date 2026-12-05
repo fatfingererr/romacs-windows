@@ -3,10 +3,11 @@
 //! its start's line, rows broken and glyphs emitted in one loop
 //! (`append_window'), and the measurement that shares its geometry
 //! (`measure_inner').
-use super::{fringe, glyphless, advance, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
+use super::{fringe, glyphless, ink, advance, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
 
-/// Paint SNAPSHOT's window at OX, OY, and report its rows (`WindowEnd`).
-pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuffer, resolver: &mut FontResolver, ox: f32, oy: f32, cursor: Option<(bool, Color)>, no_font: &NoFont) -> Result<WindowEnd, String> {
+/// Paint SNAPSHOT's window at OX, OY, its ink reaching into PADDING beside
+/// its box, and report its rows (`WindowEnd`).
+pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuffer, resolver: &mut FontResolver, (ox, oy): (f32, f32), padding: ink::Room, cursor: Option<(bool, Color)>, no_font: &NoFont) -> Result<WindowEnd, String> {
     let text = &snapshot.text.utf8;
     if snapshot.height == 0
         || snapshot.faces.is_empty()
@@ -91,11 +92,8 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
     let body_height = (snapshot.height as f32 - header_height - mode_height).max(0.0);
     // The text area starts below the header line: OY is its origin from here.
     let (window_top, oy) = (oy, oy + header_height);
-    frame.set_draw_context(
-        DisplayWindowId::new(i64::try_from(snapshot.id).map_err(|e| e.to_string())?),
-        GlyphRowRole::Text,
-        Some(Rect::new(ox, oy, snapshot.width as f32, body_height)),
-    );
+    let (area, room) = (Rect::new(ox, oy, snapshot.width as f32, body_height), ink::Room::of(&snapshot.chrome, padding));
+    frame.set_draw_context(DisplayWindowId::new(i64::try_from(snapshot.id).map_err(|e| e.to_string())?), GlyphRowRole::Text, Some(area));
     // GNU: a row ends where its next glyph would pass the text area,
     // less the continuation (`\\') or truncation (`$') glyph it shows there
     // on a window without a right fringe, whose indicators show the break
@@ -216,6 +214,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                 }
                 if visible_end == row_start && fully_visible(y, row_height) { visible_end = byte + 1; }
                 row_height = settle_row(frame, row_glyphs, oy + y, row_height, row_box_top > 0.0 || row_mixed, &row_images, &metrics, face_base, (&mut point_rect, y));
+                ink::clip_row(frame, row_glyphs, area, room, shift > 0.0, hidden);
                 (row_box_top, row_mixed, row_glyphs) = (0.0, false, frame.glyphs.len());
                 row_images.clear();
                 rows.push(Row { start: row_start, y, height: row_height });
@@ -292,6 +291,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             if drawing {
                 if visible_end == row_start && fully_visible(y, row_height) { visible_end = byte; }
                 row_height = settle_row(frame, row_glyphs, oy + y, row_height, row_box_top > 0.0 || row_mixed, &row_images, &metrics, face_base, (&mut point_rect, y));
+                ink::clip_row(frame, row_glyphs, area, room, shift > 0.0, false);
                 (row_box_top, row_mixed, row_glyphs) = (0.0, false, frame.glyphs.len());
                 row_images.clear();
                 rows.push(Row { start: row_start, y, height: row_height });
@@ -511,6 +511,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
     if end_byte == text.len() && y < body_height {
         let scrolled = shift > 0.0 && row_start < text.len();
         row_height = settle_row(frame, row_glyphs, oy + y, row_height, row_box_top > 0.0 || row_mixed, &row_images, &metrics, face_base, (&mut point_rect, y));
+        ink::clip_row(frame, row_glyphs, area, room, shift > 0.0, hidden);
         rows.push(Row { start: row_start, y, height: row_height });
         marks.push(RowMarks { continued: false, continuation, truncated: hidden, truncated_left: scrolled });
         if scrolled && left_mark(shift) > 0.0 && y + metrics[0].1 > 0.0 { glyph(frame, left_glyph, ox + x0, oy + y, metrics[0], default_id)?; }

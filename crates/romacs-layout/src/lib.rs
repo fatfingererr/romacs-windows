@@ -20,6 +20,7 @@ mod faces;
 mod fringe;
 mod px;
 mod glyphless;
+mod ink;
 mod line;
 mod query;
 mod rows;
@@ -154,23 +155,24 @@ impl Store {
     }
 
     /// SNAPSHOT's window laid out, its characters in cells taking COLUMNS,
-    /// and painted into FRAME at OX, OY with CURSOR when given; under
-    /// CHECK, laid out whole beside and compared.
-    fn window(&mut self, snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, (ox, oy): (f32, f32), cursor: Option<(bool, Color)>, no_font: &NoFont, columns: &dyn Columns) -> Result<WindowEnd, String> {
+    /// and painted into FRAME at ORIGIN, its ink reaching into PADDING beside
+    /// its box, with CURSOR when given; under CHECK, laid out whole beside
+    /// and compared.
+    fn window(&mut self, snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, (origin, padding): ((f32, f32), ink::Room), cursor: Option<(bool, Color)>, no_font: &NoFont, columns: &dyn Columns) -> Result<WindowEnd, String> {
         let Some(frame) = frame else {
-            let end = self.kept(columns, |kept| window::append_window(snapshot, None, kept, ox, oy, None, window::Paint::No))?;
+            let end = self.kept(columns, |kept| window::append_window(snapshot, None, kept, origin, padding, None, window::Paint::No))?;
             if self.check {
                 let mut whole = new_frame(snapshot.width.max(1), snapshot.height.max(1), 1)?;
-                let oracle = whole::append_window(snapshot, &mut whole, self.resolver()?, ox, oy, None, no_font)?;
+                let oracle = whole::append_window(snapshot, &mut whole, self.resolver()?, origin, padding, None, no_font)?;
                 if oracle != end { self.mismatch(&format!("window {} ends {end:?}, whole {oracle:?}", snapshot.id)); }
             }
             return Ok(end);
         };
         self.resolver()?;
         let before = self.check.then(|| frame.clone());
-        let end = self.kept(columns, |kept| window::append_window(snapshot, Some(frame), kept, ox, oy, cursor, window::Paint::Whole))?;
+        let end = self.kept(columns, |kept| window::append_window(snapshot, Some(frame), kept, origin, padding, cursor, window::Paint::Whole))?;
         if let Some(mut whole) = before {
-            let oracle = whole::append_window(snapshot, &mut whole, self.resolver()?, ox, oy, cursor, no_font)?;
+            let oracle = whole::append_window(snapshot, &mut whole, self.resolver()?, origin, padding, cursor, no_font)?;
             if oracle != end { self.mismatch(&format!("window {} ends {end:?}, whole {oracle:?}", snapshot.id)); }
             else if whole != *frame { self.mismatch(&format!("window {} paints otherwise than whole: {}", snapshot.id, differ(&whole, frame))); }
         }
@@ -290,7 +292,7 @@ impl LayoutEngine {
             // Only cursors moved: the same layout. Bars painted again: another.
             if bars { last.frame.layout_identity = next_layout_identity(); }
             if self.store.check {
-                let (mut whole, _) = layout_frame_inner(snapshot, last.frame.presentation_id.get(), cursor, &mut self.store)?;
+                let (mut whole, _) = layout_frame_inner(snapshot, last.frame.presentation_id.get(), cursor, 0, &mut self.store)?;
                 whole.0.layout_identity = last.frame.layout_identity;
                 if whole.0 != last.frame { self.store.mismatch(&format!("a frame of moved cursors paints otherwise than a whole one: {}", differ(&whole.0, &last.frame))); }
             }
@@ -298,7 +300,7 @@ impl LayoutEngine {
             for (kept, placed) in last.snapshot.windows.iter_mut().zip(&snapshot.windows) { kept.snapshot.point_byte = placed.snapshot.point_byte; }
             if bars { (last.snapshot.tab_bar, last.snapshot.status_bar) = (snapshot.tab_bar.clone(), snapshot.status_bar.clone()); }
         } else if !reusable {
-            let ((mut frame, bars), ends) = layout_frame_inner(snapshot, presentation, cursor, &mut self.store)?;
+            let ((mut frame, bars), ends) = layout_frame_inner(snapshot, presentation, cursor, 0, &mut self.store)?;
             frame.layout_identity = next_layout_identity();
             self.last = Some(Laid { snapshot: snapshot.clone(), cursor, frame, bars, ends });
         }
@@ -332,7 +334,7 @@ impl LayoutEngine {
         store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
         snapshot.windows.first().ok_or("empty frame")?;
         store.cache.begin();
-        let ends = placed_windows(snapshot).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, (px::of(placed.x), px::of(placed.y)), None, &snapshot.no_font, columns))).collect();
+        let ends = placed_windows(snapshot).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, ((px::of(placed.x), px::of(placed.y)), ink::Room::default()), None, &snapshot.no_font, columns))).collect();
         store.cache.finish();
         ends
     }
@@ -406,7 +408,7 @@ impl LayoutEngine {
         let mut frame = new_frame(snapshot.width, snapshot.height, presentation)?;
         frame.background = color(snapshot.faces.first().ok_or("missing face")?.background);
         self.store.cache.begin();
-        self.store.window(snapshot, Some(&mut frame), (0.0, 0.0), None, &NoFont::default(), &romacs_layout_input::OneColumn)?;
+        self.store.window(snapshot, Some(&mut frame), ((0.0, 0.0), ink::Room::default()), None, &NoFont::default(), &romacs_layout_input::OneColumn)?;
         self.store.cache.finish();
         Ok(frame)
     }
@@ -465,7 +467,7 @@ fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, mut bar
         for placed in &snapshot.windows {
             let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
             let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
-            ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, px::of(placed.x), px::of(placed.y), cursor, window::Paint::Cursor))?);
+            ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(frame), kept, (px::of(placed.x), px::of(placed.y)), ink::Room::default(), cursor, window::Paint::Cursor))?);
         }
         store.cache.finish();
     }
@@ -484,16 +486,18 @@ fn hide_cursors_off(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot) {
     frame.window_cursors.retain(|c| !blinked.contains(&c.window_id.get()));
 }
 
-/// SNAPSHOT laid out with every cursor its windows own, on or off.
-fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Option<(u64, Color)>, store: &mut Store) -> Result<((FrameGlyphBuffer, Bars), Vec<WindowEnd>), String> {
+/// SNAPSHOT laid out with every cursor its windows own, on or off, its
+/// windows' ink reaching into the PADDING round them no window owns.
+fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Option<(u64, Color)>, padding: u32, store: &mut Store) -> Result<((FrameGlyphBuffer, Bars), Vec<WindowEnd>), String> {
     store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
     let first = snapshot.windows.first().ok_or("empty frame")?;
     let mut frame = new_frame(snapshot.width, snapshot.height, presentation)?;
     frame.background = color(first.snapshot.faces.first().ok_or("missing face")?.background);
     frame.busy_caption = snapshot.chrome.busy_caption.map(|ink| (color(ink), FaceId::of_default()));
     let mut ends = Vec::with_capacity(snapshot.windows.len());
+    let paddings = ink::paddings(&snapshot.windows, snapshot.width, padding);
     store.cache.begin();
-    for placed in placed_windows(snapshot) {
+    for (placed, &padding) in placed_windows(snapshot).zip(&paddings) {
         let placed = placed?;
         // Windows with a mode line always own a cursor; the minibuffer (no mode
         // line) only while it is the selected window, i.e. a prompt is active.
@@ -501,7 +505,7 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
         let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
         let echo_face = (placed.snapshot.id == snapshot.chrome.minibuffer)
             .then(|| frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0));
-        ends.push(store.window(&placed.snapshot, Some(&mut frame), (px::of(placed.x), px::of(placed.y)), cursor, &snapshot.no_font, &romacs_layout_input::OneColumn)?);
+        ends.push(store.window(&placed.snapshot, Some(&mut frame), ((px::of(placed.x), px::of(placed.y)), padding), cursor, &snapshot.no_font, &romacs_layout_input::OneColumn)?);
         if let (Some(ink), Some(face)) = (snapshot.chrome.busy_caption, echo_face.map(FaceId::new))
             && frame.faces.contains_key(&face)
         {
@@ -939,7 +943,9 @@ fn layout_child(snapshot: &FrameSnapshot, child: &ChildFrameSnapshot, presentati
         no_font: snapshot.no_font.clone(),
     };
     let cursor = cursor.filter(|(id, _)| child.windows.iter().any(|w| w.snapshot.id == *id));
-    let ((mut frame, _), ends) = layout_frame_inner(&frame_snapshot, presentation, cursor, store)?;
+    // A glass layer's border is unpainted padding its windows' ink may reach into.
+    let padding = if child.radius > 0 { child.border } else { 0 };
+    let ((mut frame, _), ends) = layout_frame_inner(&frame_snapshot, presentation, cursor, padding, store)?;
     frame.background = color(child.background);
     frame.background_alpha = child.background_alpha;
     frame.border_width = child.border as f32;
