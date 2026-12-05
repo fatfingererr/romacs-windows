@@ -475,6 +475,23 @@ that holds the git whose command line has the word `hold' names, until
         (accept-process-output nil 0.05))
       (vc-status-tests--settle))))
 
+(ert-deftest vc-status-commit-gives-back-the-window-layout ()
+  (vc-status-tests--with-repo
+    (vc-status-tests--write root "b.txt" "bee\nhive\n")
+    (vc-status-tests--git root "add" "b.txt")
+    (let ((status (vc-status-tests--open root)))
+      (delete-other-windows)
+      (switch-to-buffer status)
+      (vc-status-commit)
+      (let ((message-buffer (current-buffer)))
+        (should (cdr (window-list)))
+        (insert "two")
+        (log-edit-done)
+        (vc-status-tests--commit-done status)
+        (should-not (buffer-live-p message-buffer)))
+      ;; One window, the status buffer, as the commit started from.
+      (should (equal (mapcar #'window-buffer (window-list)) (list status))))))
+
 (ert-deftest vc-status-commits-and-amends ()
   (vc-status-tests--with-repo
     (vc-status-tests--write root "b.txt" "bee\nhive\n")

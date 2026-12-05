@@ -24,7 +24,7 @@
   "f" ("From the upstream's remote" vc-ops-fetch)
   "a" ("From every remote" vc-ops-fetch-all)
   "p" ("Prune gone branches" :switch vc-ops-fetch-prune)
-  :group "Running"
+  :group ("Running" :if #'vc-ops-running-p)
   "k" ("Stop it" vc-ops-cancel))
 
 (defun vc-ops-fetch ()
@@ -44,7 +44,7 @@ says so."
   "Pull"
   :group "Pull"
   "F" ("From the upstream" vc-ops-pull)
-  :group "Running"
+  :group ("Running" :if #'vc-ops-running-p)
   "k" ("Stop it" vc-ops-cancel))
 
 (defun vc-ops-pull ()
@@ -61,7 +61,7 @@ repository is configured to."
   "P" ("To the upstream, set on first push" vc-ops-push)
   "t" ("Tags" vc-ops-push-tags)
   "f" ("Force with lease" :switch vc-ops-push-force)
-  :group "Running"
+  :group ("Running" :if #'vc-ops-running-p)
   "k" ("Stop it" vc-ops-cancel))
 
 (defun vc-ops--push-remote (remotes)

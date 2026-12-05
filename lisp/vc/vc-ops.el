@@ -39,7 +39,7 @@
   "f" ("Fetch…" :keymap vc-ops-fetch-map)
   "F" ("Pull…" :keymap vc-ops-pull-map)
   "P" ("Push…" :keymap vc-ops-push-map)
-  :group "Running"
+  :group ("Running" :if #'vc-ops-running-p)
   "k" ("Stop it" vc-ops-cancel))
 
 ;;;###autoload

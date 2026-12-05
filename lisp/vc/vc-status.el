@@ -552,6 +552,9 @@ still as the buffer listed it, and a hunk only where its lines are."
 (defvar-local vc-status--commit-status nil "The status buffer a message buffer commits for.")
 (defvar-local vc-status--commit-keys nil "The `commit' keys a message buffer commits with.")
 (defvar-local vc-status--commit-view nil "The staged change shown beside a message buffer.")
+(defvar-local vc-status--commit-windows nil
+  "The window layout of the frame a message buffer was opened from, as
+it was then: committing gives it back.")
 
 (defun vc-status--output (text)
   "Show TEXT, a failed operation's output, in a buffer of its own."
@@ -565,9 +568,14 @@ still as the buffer listed it, and a hunk only where its lines are."
 than MESSAGE, written since."
   (when (and (buffer-live-p message-buffer)
              (equal (with-current-buffer message-buffer (save-restriction (widen) (buffer-string))) message))
-    (let ((view (buffer-local-value 'vc-status--commit-view message-buffer)))
-      (when (buffer-live-p view) (quit-windows-on view t)))
-    (quit-windows-on message-buffer t)))
+    (let ((view (buffer-local-value 'vc-status--commit-view message-buffer))
+          (windows (buffer-local-value 'vc-status--commit-windows message-buffer)))
+      (if (and windows (frame-live-p (window-configuration-frame windows)))
+          (progn (set-window-configuration windows)
+                 (when (buffer-live-p view) (kill-buffer view))
+                 (kill-buffer message-buffer))
+        (when (buffer-live-p view) (quit-windows-on view t))
+        (quit-windows-on message-buffer t)))))
 
 (defun vc-status--committed (status message-buffer message error)
   "A commit for STATUS of MESSAGE ended with ERROR or nil: on success drop
@@ -634,9 +642,9 @@ return its buffer."
 
 (defun vc-status--message-hints ()
   "The message buffer's header line: how to commit or give up."
-  (concat " " (romacs-key-hints '((log-edit-done . "commit") (log-edit-kill-buffer . "cancel")
-                                  (log-edit-show-diff . "staged change"))
-                                'shadow)))
+  (romacs-key-hints-after " " '((log-edit-done . "commit") (log-edit-kill-buffer . "cancel")
+                                (log-edit-show-diff . "staged change"))
+                          'shadow))
 
 (defun vc-status--compose (keys &optional prefill)
   "Write a commit message, the staged change below it, to commit with the
@@ -645,7 +653,8 @@ a revision, gives the message to start from."
   (let* ((status (current-buffer))
          (root (vc-status--root))
          (base (plist-get vc-status--data :oid))
-         (buffer (get-buffer-create (format "*commit message: %s*" (abbreviate-file-name (directory-file-name root))))))
+         (buffer (get-buffer-create (format "*commit message: %s*" (abbreviate-file-name (directory-file-name root)))))
+         (windows (current-window-configuration)))
     (when (and prefill (= (buffer-size buffer) 0)) (vc-status--prefill buffer prefill))
     (log-edit #'vc-status--message-done nil nil buffer 'log-edit-mode)
     (with-current-buffer buffer
@@ -653,6 +662,8 @@ a revision, gives the message to start from."
             header-line-format '(:eval (vc-status--message-hints))
             log-edit-diff-function (lambda () (vc-status--show-staged root base))
             vc-status--commit-status status vc-status--commit-keys keys
+            ;; A draft composed again keeps the layout it started from.
+            vc-status--commit-windows (or vc-status--commit-windows windows)
             vc-status--commit-view (vc-status--show-staged root base)))
     (message "%s" (romacs-key-hint "Commit with \\[log-edit-done]"))))
 
@@ -730,12 +741,11 @@ a revision, gives the message to start from."
 
 (defun vc-status--hints ()
   "The header line: the buffer's commands and the keys running them."
-  (concat " " (romacs-key-hints '((vc-status-stage . "stage") (vc-status-unstage . "unstage")
-                                  (vc-status-discard . "discard")
-                                  (vc-status-mode-map--enter-vc-status-commit-map . "commit")
-                                  (romacs-sections-toggle . "fold") (vc-status-visit . "visit")
-                                  (vc-status-refresh . "refresh"))
-                                'shadow)))
+  (romacs-key-hints-after " " '((vc-status-mode-map--enter-vc-status-commit-map . "commit")
+                                (vc-status-stage . "stage") (vc-status-unstage . "unstage")
+                                (vc-status-visit . "visit") (romacs-sections-toggle . "fold")
+                                (vc-status-discard . "discard") (vc-status-refresh . "refresh"))
+                          'shadow))
 
 (keymap-popup-define vc-status-mode-map
   "Status"

@@ -109,6 +109,11 @@ returns is what `vc-ops-cancel' stops, while that operation runs."
                vc-ops--running)
       stop)))
 
+(defun vc-ops-running-p ()
+  "Whether an operation runs in this buffer's repository now: a popup's
+row stopping it shows only then."
+  (and (ignore-errors (vc-ops-busy-p (vc-ops-root))) t))
+
 (defun vc-ops-cancel ()
   "Stop the operation running in this repository: it ends as failed."
   (interactive)

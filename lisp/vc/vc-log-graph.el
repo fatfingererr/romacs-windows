@@ -428,8 +428,7 @@ A filter matches the cells a view shows and every ref's name besides."
                        (propertize (concat "  " (string-replace "%" "%%" (abbreviate-file-name (or vc-log-graph--root ""))))
                                    'face 'vc-log-graph-hint)
                        (vc-log-graph--status) "   ")))
-    (concat title (romacs-key-hints vc-log-graph--hints 'vc-log-graph-hint
-                                    (max 0 (- (window-width) (string-width title)))))))
+    (romacs-key-hints-after title vc-log-graph--hints 'vc-log-graph-hint)))
 
 (defun vc-log-graph--empty ()
   "What the log shows with no row: why, or that it is still listing."
