@@ -143,7 +143,7 @@ impl Leaf<'_> {
             ("move", 1) => BrowserPointer::Move,
             ("leave", 1) => BrowserPointer::Leave,
             ("down" | "up", 3) => {
-                let (button, clicks) = (button(items[1])?, clicks(items.get(2)).ok_or(Fault::Wrong("natnump", items[2]))?);
+                let (button, clicks) = (button(items[1])?, clicks(items.get(2)).ok_or_else(|| Fault::Wrong("natnump", items[2]))?);
                 if name == "down" { BrowserPointer::Down { button, clicks } } else { BrowserPointer::Up { button, clicks } }
             }
             ("wheel", 3) => match (pixels(items.get(1)), pixels(items.get(2))) {
@@ -184,7 +184,7 @@ impl Leaf<'_> {
     /// dropped and SURFACE freed.
     pub(crate) fn browser_unbind_surface(&mut self, id: Value, surface: Value) -> Out {
         let page = page_id(id)?;
-        let surface = surface.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or(Fault::Wrong("natnump", surface))?;
+        let surface = surface.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", surface))?;
         self.vm.with_display(|display| {
             if display.surfaces.remove(surface) {
                 display.host.unbind_browser_surface(page);

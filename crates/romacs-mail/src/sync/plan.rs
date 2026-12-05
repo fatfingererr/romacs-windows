@@ -15,7 +15,7 @@
 //!   never upload.
 
 use super::flags::Flags;
-use super::local::LocalFile;
+use super::local::{LocalFile, marker_uid};
 use super::mbsync::{MbsyncState, near_uid_of};
 use crate::net::SyncMode;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -222,13 +222,13 @@ fn merge_flags(pair: &Pair, file: &LocalFile, server: Flags) -> Option<FlagSync>
     (sync.pushes() || sync.local.is_some() || merged != base).then_some(sync)
 }
 
-/// The UID in a base carrying this UIDVALIDITY's download marker
-/// (`.R<uidvalidity>U<uid>.`).
-fn marker_uid(base: &str, uidvalidity: u32) -> Option<u32> {
-    let tag = format!(".R{uidvalidity}U");
-    let rest = &base[base.find(&tag)? + tag.len()..];
-    let end = rest.find('.')?;
-    rest[..end].parse().ok()
+/// The mark after a complete first pass: every server UID up to the highest
+/// adopted one is now paired, downloaded or below the old mark, so a file
+/// deleted locally later is not fetched again.  Only adoption may raise the
+/// mark past downloads: an APPENDUID can sit above new mail not yet seen.
+#[must_use]
+pub fn adopted_mark(highest: u32, adopted: &[Pair]) -> u32 {
+    adopted.iter().map(|p| p.uid).fold(highest, u32::max)
 }
 
 /// A folder whose UIDVALIDITY changed stops: its pairs no longer name the
@@ -646,5 +646,13 @@ mod tests {
         let local = [file("x", "S"), file("y", ""), file("z", ""), file("w", "")];
         let p = plan_folder(SyncMode::Pull, &st, &rem, &local);
         assert_eq!(p.new.iter().map(|n| n.uid).collect::<Vec<_>>(), vec![9]);
+        // After that pass the mark covers the adopted UIDs: a matched file
+        // deleted locally later is forgotten, not downloaded again.
+        st.highest = adopted_mark(9, &st.pairs);
+        assert_eq!(st.highest, 9);
+        assert_eq!(adopted_mark(3, &[pair(7, "x", ""), pair(0, "t", "")]), 7);
+        let p = plan_folder(SyncMode::Pull, &st, &rem, &[file("y", ""), file("z", "")]);
+        assert!(p.new.is_empty());
+        assert_eq!(p.drop_rows, vec!["x".to_string()]);
     }
 }

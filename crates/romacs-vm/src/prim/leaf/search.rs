@@ -236,7 +236,7 @@ impl Leaf<'_> {
         let room = pieces.iter().map(|&(value, _, _)| vm.str_view(value).map_or(0, |view| view.bytes.len())).sum();
         let mut assembled = data::StrBytes::with_capacity(room);
         for &(value, a, b) in pieces {
-            let view = vm.str_view(value).ok_or(Fault::Wrong("stringp", value))?;
+            let view = vm.str_view(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
             if a > b || b > view.chars {
                 return Err(Fault::Range(Value::integer(a as i64).map_err(Fault::Error)?, Value::integer(b as i64).map_err(Fault::Error)?));
             }

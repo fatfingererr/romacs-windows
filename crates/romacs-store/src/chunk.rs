@@ -265,7 +265,12 @@ impl Chunk {
 
     /// Build a fresh growable chunk (initial capacity up to 256) from small inline bytes.
     pub(crate) fn from_inline(bytes: &[u8], enc: Encoding, summary: TextSummary) -> Self {
-        let mut buf = Vec::with_capacity(bytes.len().max(256));
+        Self::fresh(bytes, enc, summary, bytes.len().max(256))
+    }
+
+    /// Build a fresh chunk of its own holding BYTES, with room for CAPACITY.
+    pub(crate) fn fresh(bytes: &[u8], enc: Encoding, summary: TextSummary, capacity: usize) -> Self {
+        let mut buf = Vec::with_capacity(capacity);
         buf.extend_from_slice(bytes);
         let high_bytes = match enc {
             Encoding::Raw { .. } => count_raw_metrics(bytes).0,
@@ -283,6 +288,12 @@ impl Chunk {
             block_origin: 0,
             block_base: 0,
         }
+    }
+
+    /// The bytes of a chunk small enough to copy rather than share: at
+    /// most a block, with no block table.
+    pub(crate) fn small_bytes(&self) -> Option<&[u8]> {
+        (self.raw_len() <= BLOCK_BYTES && self.blocks.is_none()).then(|| self.raw_slice())
     }
 
     /// Whether BYTES with ENC and NON_ASCII can be appended in place without

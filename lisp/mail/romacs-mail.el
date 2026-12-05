@@ -46,6 +46,13 @@ When nil, look beside `invocation-directory' and then on `exec-path'."
   :type 'boolean
   :group 'romacs-mail)
 
+(defcustom romacs-mail-autostart t
+  "When non-nil, connect to the `romacs-mail' daemon once idle after startup.
+Only connects when `romacs-mail-accounts' is non-nil; the SQLite index is
+not opened until a mail view needs it."
+  :type 'boolean
+  :group 'romacs-mail)
+
 (defcustom romacs-mail-accounts nil
   "Configured mail accounts, each (NAME . PLIST).
 Use `romacs-mail-account' to add or replace entries.  Sent to the daemon
@@ -351,6 +358,9 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
 (defvar romacs-mail--conn nil
   "Active `romacs-mail--conn' instance, or nil.")
 
+(defvar romacs-mail--autostart-timer nil
+  "Idle timer scheduled to connect to the `romacs-mail' daemon after startup.")
+
 ;;;###autoload
 (defun romacs-mail-account (name &rest plist)
   "Register or replace mail account NAME in `romacs-mail-accounts' with PLIST.
@@ -363,9 +373,12 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
               (mapcar (lambda (old) (if (equal (car old) name) entry old))
                       romacs-mail-accounts)
             (append romacs-mail-accounts (list entry)))))
-  (when (romacs-mail-connected-p)
+  (cond
+   ((romacs-mail-connected-p)
     (romacs-mail--dispatch-request
      romacs-mail--conn "configure" (romacs-mail--configure-params) nil))
+   (after-init-time
+    (romacs-mail--schedule-autostart)))
   romacs-mail-accounts)
 
 (defun romacs-mail-account-from (entry)
@@ -605,6 +618,9 @@ an error icon), prefix TEXT with that icon in ICON-FACE."
 
 (defun romacs-mail-disconnect ()
   "Close the daemon connection explicitly without scheduling auto-reconnect."
+  (when romacs-mail--autostart-timer
+    (cancel-timer romacs-mail--autostart-timer)
+    (setq romacs-mail--autostart-timer nil))
   (when romacs-mail--reconnect-timer
     (cancel-timer romacs-mail--reconnect-timer)
     (setq romacs-mail--reconnect-timer nil))
@@ -783,6 +799,25 @@ Connects and queues the request if the handshake has not finished yet."
   (unless (process-live-p process)
     (when-let* ((conn (process-get process 'romacs-mail-conn)))
       (romacs-mail--drop conn))))
+
+(defun romacs-mail--autostart-run ()
+  "Connect to the `romacs-mail' daemon when autostart still applies."
+  (setq romacs-mail--autostart-timer nil)
+  (when (and romacs-mail-autostart romacs-mail-accounts (not noninteractive)
+             (not (romacs-mail-connected-p)))
+    (romacs-mail-connect)))
+
+;;;###autoload
+(defun romacs-mail--schedule-autostart ()
+  "Schedule an async daemon connect after Emacs has been idle for 2 seconds."
+  (when (and romacs-mail-autostart romacs-mail-accounts (not noninteractive)
+             (not (romacs-mail-connected-p))
+             (not romacs-mail--autostart-timer))
+    (setq romacs-mail--autostart-timer
+          (run-with-idle-timer 2 nil #'romacs-mail--autostart-run))))
+
+(add-hook 'emacs-startup-hook #'romacs-mail--schedule-autostart)
+;;;###autoload (add-hook 'emacs-startup-hook (lambda () (when (and (bound-and-true-p romacs-mail-accounts) (or (not (boundp 'romacs-mail-autostart)) romacs-mail-autostart) (not noninteractive)) (romacs-mail--schedule-autostart))))
 
 (provide 'romacs-mail)
 ;;; romacs-mail.el ends here

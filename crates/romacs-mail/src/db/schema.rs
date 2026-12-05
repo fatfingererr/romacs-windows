@@ -138,6 +138,7 @@ pub fn open_writer(path: &Path) -> Result<Connection, MailError> {
     conn.execute_batch(BASE_SCHEMA)?;
     conn.execute_batch(SECONDARY_INDEXES)?;
     conn.execute_batch(crate::sync::store::SYNC_SCHEMA)?;
+    conn.execute_batch(crate::spam::SPAM_SCHEMA)?;
     Ok(conn)
 }
 

@@ -10,4 +10,5 @@ pub mod net;
 pub mod proto;
 pub mod query;
 pub mod server;
+pub mod spam;
 pub mod sync;
