@@ -366,6 +366,12 @@
                 (should (= (1+ answer-before) (cadr (aref tabulated-list-format 2))))
                 (call-interactively (key-binding (kbd "{")))
                 (should (= keimenon-before (cadr (aref tabulated-list-format 0))))
+                (should (= answer-before (cadr (aref tabulated-list-format 2))))
+                ;; Point in the left padding margin still resizes column 0.
+                (goto-char (pos-bol))
+                (should-not (gnosis-dashboard-table-column-at-point))
+                (call-interactively (key-binding (kbd "}")))
+                (should (= (1+ keimenon-before) (cadr (aref tabulated-list-format 0))))
                 (should (= answer-before (cadr (aref tabulated-list-format 2)))))))
         (when-let* ((buffer (get-buffer gnosis-dashboard-buffer-name)))
           (kill-buffer buffer))))))

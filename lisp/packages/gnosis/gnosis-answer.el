@@ -67,8 +67,16 @@ Require a proper list of nonempty, single-line, non-whitespace strings."
 
 (defconst gnosis-answer--unit-regexp
   (let ((atom "[[:alpha:]%°℃℉‰µμΩω][[:alnum:]°℃℉‰µμΩω^⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉₊₋]*"))
-    (concat atom "\\(?:[/·]" atom "\\)*"))
+    (concat atom "\\(?:[ \t]*[/·][ \t]*" atom "\\)*"))
   "A unit token attached to or immediately following a numeric quantity.")
+
+(defconst gnosis-answer--si-unit-regexp
+  (concat
+   "\\`\\(?:da\\|[QRYZEPTGMkhdcmunpfazyqrμµ]\\)?"
+   "\\(?:mol\\|kat\\|mmHg\\|cmH2O\\|mEq\\|Eq\\|Osm\\|Hz\\|Pa\\|Wb\\|lm\\|lx\\|Bq\\|Gy\\|Sv\\|eV\\|IU\\|bar\\|cal\\|min\\|hr\\|wk\\|mo\\|yr"
+   "\\|[gmMsAKNJWCVFΩSTHLlBbh]\\)"
+   "\\(?:\\^?-?[0-9]+\\|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+\\)?\\'")
+  "An SI or scientific unit atom whose prefix case is significant.")
 
 (defconst gnosis-answer--liter-atom-regexp
   "\\`\\(\\(?:da\\|[QRYZEPTGMkhdcmunpfazyqrμµ]\\)?\\)[Ll]\\'"
@@ -136,18 +144,35 @@ Examples include \"B12\" and \"COVID-19\", where a following word is prose."
            (eq (aref text (1- token-start)) ?-)
            (gnosis-answer--letter-p (aref text (- token-start 2))))))
 
+(defun gnosis-answer--identifier-start (text token-start)
+  "Return the start of an alphanumeric identifier containing TOKEN-START.
+For codes like \"C5\", \"B12\" or \"COVID-19\", return the first letter
+so letters glued to digits are never scanned as standalone Roman numerals."
+  (let ((i token-start))
+    (when (and (> i 1)
+               (eq (aref text (1- i)) ?-)
+               (gnosis-answer--letter-p (aref text (- i 2))))
+      (setq i (1- i)))
+    (while (and (> i 0) (gnosis-answer--letter-p (aref text (1- i))))
+      (setq i (1- i)))
+    i))
+
 (defun gnosis-answer--normalize-unit-atom (atom)
-  "Normalize unit ATOM, preserving case except for liter `L'/`l'."
+  "Normalize unit ATOM: preserve SI prefix case, fold liter and prose."
   (let ((case-fold-search nil))
-    (if (string-match gnosis-answer--liter-atom-regexp atom)
-        (concat (match-string 1 atom) "L")
-      atom)))
+    (cond
+     ((string-match gnosis-answer--liter-atom-regexp atom)
+      (concat (match-string 1 atom) "L"))
+     ((string-match-p gnosis-answer--si-unit-regexp atom)
+      atom)
+     (t (downcase atom)))))
 
 (defun gnosis-answer--normalize-unit (unit)
-  "Normalize compound UNIT, preserving case-sensitive SI prefixes."
-  (let ((case-fold-search nil))
+  "Normalize compound UNIT, collapsing slash spaces and preserving SI prefixes."
+  (let ((case-fold-search nil)
+        (compact (replace-regexp-in-string "[ \t]*\\([/·]\\)[ \t]*" "\\1" unit)))
     (replace-regexp-in-string
-     "[^/·]+" #'gnosis-answer--normalize-unit-atom unit t t)))
+     "[^/·]+" #'gnosis-answer--normalize-unit-atom compact t t)))
 
 (defun gnosis-answer--read-unit (text num-end embedded)
   "Return (UNIT . END) for a unit after NUM-END in TEXT.
@@ -179,9 +204,13 @@ immediately following units, and standalone Roman numerals in prose."
              (signed (gnosis-answer--quantity-sign text num-start))
              (token-start (cdr signed))
              (embedded (gnosis-answer--identifier-prefix-p text token-start))
+             (prose-end (if embedded
+                            (gnosis-answer--identifier-start text token-start)
+                          token-start))
              (unit (gnosis-answer--read-unit text num-end embedded)))
-        (dolist (roman (gnosis-answer--roman-tokens (substring text pos token-start)))
-          (push roman tokens))
+        (when (< pos prose-end)
+          (dolist (roman (gnosis-answer--roman-tokens (substring text pos prose-end)))
+            (push roman tokens)))
         (push (list 'quantity (concat (car signed) num) (car unit)) tokens)
         (setq pos (cdr unit))))
     (dolist (roman (gnosis-answer--roman-tokens (substring text pos)))

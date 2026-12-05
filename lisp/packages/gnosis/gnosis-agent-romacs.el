@@ -268,13 +268,27 @@ Reject malformed, oversized or ambiguous output instead of guessing a grade."
                   default-label)))
     (list provider model effort)))
 
+(defun gnosis-agent-romacs--resolve-selection ()
+  "Return (:provider P :model M :effort E) from defaults or interactive prompt."
+  (let ((configured (or gnosis-agent-romacs-provider
+                        (bound-and-true-p romacs-agent-default-provider))))
+    (cond
+     (configured
+      (list :provider configured
+            :model gnosis-agent-romacs-model
+            :effort gnosis-agent-romacs-effort))
+     ((fboundp 'romacs-agent--read-provider)
+      (list :provider (romacs-agent--read-provider)
+            :model gnosis-agent-romacs-model
+            :effort gnosis-agent-romacs-effort))
+     (t
+      (pcase-let ((`(,provider ,model ,effort)
+                   (gnosis-agent-romacs--read-provider-selection)))
+        (list :provider provider :model model :effort effort))))))
+
 (defun gnosis-agent-romacs--resolve-provider ()
   "Return the configured provider name, or prompt the user to select one."
-  (or gnosis-agent-romacs-provider
-      (bound-and-true-p romacs-agent-default-provider)
-      (if (fboundp 'romacs-agent--read-provider)
-          (romacs-agent--read-provider)
-        (car (gnosis-agent-romacs--read-provider-selection)))))
+  (plist-get (gnosis-agent-romacs--resolve-selection) :provider))
 
 ;;;###autoload
 (defun gnosis-agent-romacs-select-provider (provider &optional model effort)
@@ -302,7 +316,10 @@ restore the corresponding provider or harness default."
 (defun gnosis-agent-romacs--ask (prompt parse resolve reject title)
   "Ask PROMPT once, validating with PARSE before RESOLVE or REJECT."
   (require 'romacs-agent)
-  (let* ((provider (gnosis-agent-romacs--resolve-provider))
+  (let* ((sel (gnosis-agent-romacs--resolve-selection))
+         (provider (plist-get sel :provider))
+         (model (plist-get sel :model))
+         (effort (plist-get sel :effort))
          settled
          (cancel
           (romacs-agent-ask
@@ -315,8 +332,7 @@ restore the corresponding provider or harness default."
                    (funcall reject "Invalid evaluator response; no grade recorded")))))
            (lambda (error-text)
              (unless settled (setq settled t) (funcall reject error-text)))
-           :provider provider :model gnosis-agent-romacs-model
-           :effort gnosis-agent-romacs-effort :title title)))
+           :provider provider :model model :effort effort :title title)))
     (lambda ()
       (unless settled
         (setq settled t)
@@ -348,24 +364,35 @@ Return an idempotent cancellation function.  No grade is recorded."
   "Start and display a Romacs agent session in CWD with PROMPT and TITLE.
 Honors `gnosis-agent-romacs-provider', `-model', and `-effort'."
   (require 'romacs-agent)
-  (let* ((provider (gnosis-agent-romacs--resolve-provider))
-         (options (append (and gnosis-agent-romacs-model
-                               (list :model gnosis-agent-romacs-model))
-                          (and gnosis-agent-romacs-effort
-                               (list :effort gnosis-agent-romacs-effort))))
+  (let* ((sel (gnosis-agent-romacs--resolve-selection))
+         (provider (plist-get sel :provider))
+         (model (plist-get sel :model))
+         (effort (plist-get sel :effort))
+         (options (append (and model (list :model model))
+                          (and effort (list :effort effort))))
          (session (romacs-agent-start (expand-file-name cwd) prompt title provider options)))
     (when (require 'romacs-agent-log nil t)
       (romacs-agent-show session))
     session))
+
+(defun gnosis-agent-romacs--owning-heading-title ()
+  "Return the heading title of the nearest enclosing ID-bearing heading, or nil."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (unless (org-before-first-heading-p)
+        (let ((id (org-id-get)))
+          (while (and (not id) (org-up-heading-safe))
+            (setq id (org-id-get)))
+          (when id
+            (org-get-heading t t t t)))))))
 
 (defun gnosis-agent-romacs--current-node ()
   "Return (:id ID :title TITLE :file FILE) for the current Org node, or nil."
   (when (and (derived-mode-p 'org-mode) buffer-file-name)
     (require 'gnosis-org)
     (when-let* ((id (gnosis-org-get-id)))
-      (let* ((heading (and (not (org-before-first-heading-p))
-                           (org-id-get)
-                           (org-get-heading t t t t)))
+      (let* ((heading (gnosis-agent-romacs--owning-heading-title))
              (title (or heading
                         (ignore-errors (car (gnosis-org-get-data--topic)))
                         (file-name-base buffer-file-name))))

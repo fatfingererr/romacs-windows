@@ -299,7 +299,7 @@ Queue the annotation adding \"More.\" to #101."
       (gnosis-inbox)
       (gnosis-inbox-accept)
       (should (equal rows (gnosis-test-content--evidence)))
-      (should (equal '((duplicate 101 (101)))
+      (should (equal '((applied 101 (101)))
                      (mapcar (lambda (e) (list (plist-get e :state) (plist-get e :target)
                                                (plist-get e :themata)))
                              (gnosis-test-leech--entries)))))))

@@ -144,16 +144,11 @@ Read live from the dashboard's active maps; nil when unbound."
 (defvar gnosis-dashboard-module-pending
   (lambda ()
     (require 'gnosis-weak)
-    (let* ((weak-nodes (gnosis-weak-nodes))
-           (severe-p (cl-some (lambda (node)
-                                (>= (plist-get node :score)
-                                    gnosis-weak-severe-threshold))
-                              weak-nodes)))
+    (let ((weak-nodes (gnosis-weak-nodes)))
       (gnosis-dashboard--lines
        (format "Inbox drafts: %s · Weak notes: %s"
                (gnosis-dashboard--count (gnosis-inbox-count) 'gnosis-dashboard-value)
-               (gnosis-dashboard--count (length weak-nodes)
-                                        (if severe-p 'gnosis-weak-severe 'gnosis-dashboard-due))))))
+               (gnosis-dashboard--count (length weak-nodes) 'gnosis-dashboard-due)))))
   "What waits for attention: agent drafts and weak notes.")
 
 (defconst gnosis-dashboard--hints

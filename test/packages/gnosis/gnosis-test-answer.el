@@ -172,5 +172,13 @@
   (should (equal (gnosis-answer--numbers ".5 mg and ,25 mL") '(".5" ".25")))
   (should-not (gnosis-answer--numbers "no digits")))
 
+(ert-deftest gnosis-answer-spaced-si-units-prose-and-codes ()
+  "Spaced compound SI units stay case-sensitive; prose words and codes stay case-insensitive."
+  (should-not (gnosis-answer-match-p "10 kJ / mmol" "10 kJ / Mmol" nil 0))
+  (should (gnosis-answer-match-p "10 kJ / mmol" "10 kJ/mmol" nil 0))
+  (should (gnosis-answer-match-p "3 cranial nerves" "3 Cranial Nerves" nil 0))
+  (should (gnosis-answer-match-p "C6" "c6" nil 1))
+  (should (gnosis-answer-match-p "C5" "c5" nil 1)))
+
 (provide 'gnosis-test-answer)
 ;;; gnosis-test-answer.el ends here

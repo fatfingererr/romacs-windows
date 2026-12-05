@@ -377,5 +377,35 @@
             (should (string-match-p "rework-replace" (plist-get started :prompt)))))
       (delete-directory dir t))))
 
+(ert-deftest gnosis-test-agent-romacs-subheading-uses-owning-heading-title ()
+  "`gnosis-agent-romacs--current-node' uses the owning ID heading's title, not file title."
+  (let* ((dir (make-temp-file "gnosis-subhead-" t))
+         (file (expand-file-name "course.org" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "#+title: Course\n* Cardiology\n:PROPERTIES:\n:ID: owner-id\n:END:\n** Examples\nBody\n"))
+          (with-current-buffer (find-file-noselect file)
+            (unwind-protect
+                (progn
+                  (goto-char (point-max))
+                  (let ((node (gnosis-agent-romacs--current-node)))
+                    (should (equal (plist-get node :id) "owner-id"))
+                    (should (equal (plist-get node :title) "Cardiology"))))
+              (kill-buffer (current-buffer)))))
+      (delete-directory dir t))))
+
+(ert-deftest gnosis-test-agent-romacs-interactive-selection-keeps-model-and-effort ()
+  "When defaults are unset, interactive selection passes provider, model, and effort."
+  (let ((gnosis-agent-romacs-provider nil)
+        (gnosis-agent-romacs-model nil)
+        (gnosis-agent-romacs-effort nil)
+        (romacs-agent-default-provider nil))
+    (cl-letf (((symbol-function 'romacs-agent--read-provider) nil)
+              ((symbol-function 'gnosis-agent-romacs--read-provider-selection)
+               (lambda () '("claude3" "claude-opus-5-5" "high"))))
+      (should (equal (gnosis-agent-romacs--resolve-selection)
+                     '(:provider "claude3" :model "claude-opus-5-5" :effort "high"))))))
+
 (provide 'gnosis-test-agent-romacs)
 ;;; gnosis-test-agent-romacs.el ends here

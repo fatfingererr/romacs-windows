@@ -61,7 +61,7 @@
 (declare-function gnosis-sqlite-close "gnosis-sqlite" (db))
 (declare-function gnosis-agent--release "gnosis-agent" (record))
 (declare-function gnosis-dashboard-mode "gnosis-dashboard" ())
-(declare-function gnosis-dashboard--cancel-load "gnosis-dashboard" (&optional keep-generation))
+(declare-function gnosis-dashboard--cancel-load "gnosis-dashboard-core" (&optional keep-generation))
 (declare-function gnosis-dashboard--load-stats "gnosis-dashboard" (buffer marker generation))
 (declare-function gnosis-insert-separator "gnosis" ())
 (declare-function gnosis-center-string "gnosis" (str))

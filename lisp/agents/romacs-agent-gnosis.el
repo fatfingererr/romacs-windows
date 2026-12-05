@@ -418,12 +418,30 @@ apply (atomically apply plan-token)."
           :target (plist-get raw :target)
           :target-revision (plist-get raw :target-revision))))
 
+(defun romacs-agent-gnosis--close-rework-requests (drafts results)
+  "Close pending leech requests for rework targets added in DRAFTS/RESULTS."
+  (let (targets)
+    (cl-mapc (lambda (draft result)
+               (let ((target (plist-get draft :target)))
+                 (when (and (integerp target)
+                            (member (plist-get draft :kind)
+                                    '("rework-replace" "rework-split" "rework-annotate"))
+                            (eq (plist-get result :status) 'added)
+                            (not (memq target targets)))
+                   (push target targets))))
+             drafts results)
+    (when (and targets (require 'gnosis-leech nil t))
+      (dolist (target (nreverse targets))
+        (gnosis-leech--close-requests target 'proposed)))))
+
 (defun romacs-agent-gnosis--cards-propose (arguments)
   "Stage draft cards from ARGUMENTS into `gnosis-inbox' without opening the DB."
   (let ((raw (gethash "drafts" arguments)))
     (unless (and (vectorp raw) (> (length raw) 0))
       (user-error "drafts must be a nonempty array of draft objects"))
-    (let ((results (gnosis-inbox-add (mapcar #'romacs-agent-gnosis--draft raw))))
+    (let* ((drafts (mapcar #'romacs-agent-gnosis--draft raw))
+           (results (gnosis-inbox-add drafts)))
+      (romacs-agent-gnosis--close-rework-requests drafts results)
       (list :inbox (gnosis-inbox-file)
             :results (vconcat
                       (mapcar (lambda (r)

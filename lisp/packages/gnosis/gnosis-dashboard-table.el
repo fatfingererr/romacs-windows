@@ -507,7 +507,9 @@ Uses `gnosis-dashboard-table-column-at-point' so truncated cells never
 misattribute the column, clamps width to at least 1, refreshes the
 header line and redraws through `gnosis-dashboard-table-print'."
   (interactive "p")
-  (when-let* ((name (gnosis-dashboard-table-column-at-point))
+  (when-let* ((name (or (gnosis-dashboard-table-column-at-point)
+                        (and (> (length tabulated-list-format) 0)
+                             (car (aref tabulated-list-format 0)))))
               (col-nb (tabulated-list--column-number name)))
     (let* ((delta (or n 1))
            (col-width (cadr (aref tabulated-list-format col-nb))))

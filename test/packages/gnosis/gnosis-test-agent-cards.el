@@ -462,5 +462,38 @@ Return the reply's decoded payload and whether it is an error."
           (should (equal (gnosis-agent-content--revision num)
                          (plist-get item :revision))))))))
 
+(ert-deftest gnosis-test-cards-propose-rework-closes-leech-request ()
+  "Proposing a rework draft via `gnosis_cards' closes pending leech requests."
+  (require 'gnosis-leech)
+  (gnosis-test-with-db
+    (gnosis-add-thema-fields "basic" "Deltoid nerve?" nil '("axillary") "" '("anatomy")
+                             0 nil nil 101)
+    (gnosis-leech-request 101)
+    (should (equal '(101) (mapcar (lambda (r) (plist-get r :target))
+                                  (gnosis-leech-requests))))
+    (let ((rev (gnosis-inbox--revision 101)))
+      (pcase-let ((`(,error ,result)
+                   (gnosis-test-cards--call
+                    (json-serialize
+                     (romacs-mcp--object
+                      "name" "gnosis_cards"
+                      "arguments"
+                      (romacs-mcp--object
+                       "action" "propose"
+                       "drafts" (vector
+                                 (romacs-mcp--object
+                                  "type" "basic"
+                                  "question" "Which nerve innervates the deltoid muscle?"
+                                  "answer" ["axillary"]
+                                  "tags" ["anatomy"]
+                                  "kind" "rework-replace"
+                                  "target" 101
+                                  "target-revision" rev
+                                  "agent" "claude/rework"
+                                  "reason" "clarify prompt"))))))))
+        (should-not error)
+        (should (equal "added" (plist-get (aref (plist-get result :results) 0) :status)))
+        (should-not (gnosis-leech-requests))))))
+
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here
