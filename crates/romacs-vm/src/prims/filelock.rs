@@ -281,20 +281,19 @@ fn default_lock_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for b in sha2::Sha256::digest(bytes) {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
 }
 
-// Atomically replace FILE with TEMP if FILE's raw bytes hash to EXPECTED-SHA256,
-// serializing the read-hash-check and rename under a non-blocking kernel flock(2)
-// on optional LOCK (defaulting to sibling .<basename>.lock).  Return t on success,
-// `mismatch' when FILE changed, or `locked' when another live process holds LOCK.
-defsubr! { name = "romacs-file-replace-if-unchanged", gnu = "romacs:filelock", effect = Global,
-fn romacs_file_replace_if_unchanged(
-    cx, file: Value, temp: Value, expected_sha256: Value; optional lock: Value
-) {
+fn replace_with_lock(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
+    let file = saved[0];
     let file_path = super::fileio::file_name_path(cx, file)?;
-    let temp_path = super::fileio::file_name_path(cx, temp)?;
-    let expected = cx.string_bytes(expected_sha256)?;
+    let temp_path = super::fileio::file_name_path(cx, saved[1])?;
+    let expected = cx.string_bytes(saved[2])?;
     let lock_path = if lock == Value::NIL {
         default_lock_path(&file_path).map_err(|e| io_fault(cx, "Locking file", file, e))?
     } else {
@@ -308,7 +307,7 @@ fn romacs_file_replace_if_unchanged(
     let acquired = host::lock(&lock_file, host::Flock::TryExclusive)
         .map_err(|e| io_fault(cx, "Locking file", file, e))?;
     if !acquired {
-        return Ok(cx.intern("locked"));
+        return Ok(Step::Done(cx.intern("locked")));
     }
     let current = match host::read_file(&file_path) {
         Ok(bytes) => bytes,
@@ -316,9 +315,35 @@ fn romacs_file_replace_if_unchanged(
         Err(e) => return Err(io_fault(cx, "Reading file", file, e)),
     };
     if sha256_hex(&current).as_bytes() != expected.as_slice() {
-        return Ok(cx.intern("mismatch"));
+        return Ok(Step::Done(cx.intern("mismatch")));
     }
     host::rename(&temp_path, &file_path)
         .map_err(|e| io_fault(cx, "Renaming file", file, e))?;
-    Ok(cx.intern("t"))
+    Ok(Step::Done(cx.intern("t")))
+}
+
+fn replace_temp_expanded(cx: &mut Leaf<'_>, temp: Value, saved: &[Value]) -> Next {
+    let lock = saved[2];
+    if lock == Value::NIL {
+        replace_with_lock(cx, Value::NIL, &[saved[0], temp, saved[1]])
+    } else {
+        super::fileio::expanding(cx, lock, replace_with_lock, vec![saved[0], temp, saved[1]])
+    }
+}
+
+fn replace_file_expanded(cx: &mut Leaf<'_>, file: Value, saved: &[Value]) -> Next {
+    super::fileio::expanding(cx, saved[0], replace_temp_expanded, vec![file, saved[1], saved[2]])
+}
+
+// Atomically replace FILE with TEMP if FILE's raw bytes hash to EXPECTED-SHA256,
+// expanding relative paths against `default-directory' and serializing the
+// read-hash-check and rename under a non-blocking kernel flock(2) on optional
+// LOCK (defaulting to sibling .<basename>.lock).  Return t on success,
+// `mismatch' when FILE changed, or `locked' when another live process holds LOCK.
+defsubr! { name = "romacs-file-replace-if-unchanged", gnu = "romacs:filelock", effect = Global,
+fn romacs_file_replace_if_unchanged(
+    cx, file: Value, temp: Value, expected_sha256: Value; optional lock: Value
+) -> Step {
+    cx.string_bytes(expected_sha256)?;
+    super::fileio::expanding(cx, file, replace_file_expanded, vec![temp, expected_sha256, lock])
 }}

@@ -672,7 +672,22 @@ Return the reply's decoded payload and whether it is an error."
               (gnosis-inbox--write file (gnosis-inbox--hash snap) (concat snap "\n"))
               (should (equal (concat snap "\n") (gnosis-inbox--read file))))
           (when (process-live-p proc)
-            (ignore-errors (signal-process proc 9))))))))
+            (ignore-errors (signal-process proc 9)))))
+      ;; Relative paths resolve against Lisp `default-directory', not process CWD.
+      (let* ((sub (make-temp-file "gnosis-rel-" t))
+             (default-directory (file-name-as-directory sub))
+             (target (expand-file-name "rel.org" sub))
+             (tmp (expand-file-name "rel.tmp" sub))
+             (rel-lock (expand-file-name ".rel.lock" sub)))
+        (unwind-protect
+            (progn
+              (write-region "v1\n" nil target nil 'silent)
+              (write-region "v2\n" nil tmp nil 'silent)
+              (should (eq t (romacs-file-replace-if-unchanged
+                             "rel.org" "rel.tmp" (gnosis-inbox--hash "v1\n") ".rel.lock")))
+              (should (equal "v2\n" (gnosis-inbox--read target)))
+              (should (file-exists-p rel-lock)))
+          (delete-directory sub t))))))
 
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here
