@@ -451,6 +451,7 @@ fn remove_file_entry(tx: &Connection, path: &str) -> Result<Option<i64>, MailErr
     if remaining == 0 {
         tx.execute("DELETE FROM message_refs WHERE message_id = ?1", [msg_id])?;
         tx.execute("DELETE FROM tags WHERE message_id = ?1", [msg_id])?;
+        tx.execute("DELETE FROM spam_trained WHERE message_id = ?1", [msg_id])?;
         tx.execute("DELETE FROM fts WHERE rowid = ?1", [msg_id])?;
         tx.execute("DELETE FROM messages WHERE id = ?1", [msg_id])?;
     }
@@ -478,7 +479,11 @@ fn insert_incremental_file(
     }
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
-    insert_new_message_rows(tx, next_id, &mid, item, tagger)?;
+    let tags = arrival_tags(tx, item, tagger)?;
+    insert_message_with_tags(tx, next_id, &mid, item, &tags)?;
+    if tags.contains(&"sent") {
+        crate::spam::record_sent_recipients(tx, &item.parsed.to_addr, &item.parsed.cc_addr)?;
+    }
     stats.messages_added += 1;
 
     let (winner, mut merged) = resolve_incremental_thread(
@@ -543,6 +548,7 @@ fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, M
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
     insert_message_with_tags(tx, next_id, &mid, item, &["sent"])?;
+    crate::spam::record_sent_recipients(tx, &item.parsed.to_addr, &item.parsed.cc_addr)?;
     let (winner, mut merged) = resolve_incremental_thread(
         tx,
         next_id,
@@ -552,6 +558,25 @@ fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, M
     )?;
     merged.push(winner);
     Ok(merged)
+}
+
+/// Compute initial tags for an arriving message, applying the Bayes spam filter
+/// (`+spam -inbox`) to incoming inbox mail when the classifier is trained.
+fn arrival_tags(
+    tx: &Connection,
+    item: &ParsedFile,
+    tagger: &Tagger,
+) -> Result<Vec<&'static str>, MailError> {
+    let mut tags = tagger.tags(item);
+    let classifiable = tags.contains(&"inbox")
+        && !tags.contains(&"sent")
+        && !tags.contains(&"draft")
+        && !tags.contains(&"spam");
+    if classifiable && crate::spam::is_arrival_spam(tx, &item.parsed)? {
+        tags.retain(|&t| t != "inbox");
+        tags.push("spam");
+    }
+    Ok(tags)
 }
 
 fn sync_maildir_flag_tags(

@@ -12,6 +12,7 @@ use romacs_mail::db::search::read_thread_page;
 use romacs_mail::model::{MailConfig, MailError, SearchReply};
 use romacs_mail::query::date::parse_utc_offset_hhmm;
 use romacs_mail::server::{ServerPaths, run_serve};
+use romacs_mail::spam::train_initial;
 use serde_json::json;
 use std::fs::File;
 use std::io::BufReader;
@@ -38,6 +39,7 @@ fn run(args: &[String]) -> Result<(), MailError> {
         "serve" => cmd_serve(rest),
         "index" => cmd_index(rest),
         "import-notmuch" => cmd_import_notmuch(rest),
+        "train" => cmd_train(rest),
         "search" => cmd_search(rest),
         "count" => cmd_count(rest),
         "show" => cmd_show(rest),
@@ -58,7 +60,7 @@ fn run(args: &[String]) -> Result<(), MailError> {
 }
 
 fn usage() -> &'static str {
-    "usage: romacs-mail <serve|index|import-notmuch|search|count|show|part|tag|send|status|sync> [args]\n       romacs-mail sync [--dry-run] [ACCOUNT]"
+    "usage: romacs-mail <serve|index|import-notmuch|train|search|count|show|part|tag|send|status|sync> [args]\n       romacs-mail sync [--dry-run] [ACCOUNT]"
 }
 
 fn cmd_serve(args: &[String]) -> Result<(), MailError> {
@@ -161,6 +163,22 @@ fn cmd_import_notmuch(args: &[String]) -> Result<(), MailError> {
             "tags_written": stats.tags_written,
         })
     );
+    Ok(())
+}
+
+fn cmd_train(args: &[String]) -> Result<(), MailError> {
+    let mut index_path = default_index_path();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--index" => index_path = PathBuf::from(next_arg(args, &mut i, "--index")?),
+            other => return Err(MailError::Invalid(format!("unknown flag: {other}"))),
+        }
+        i += 1;
+    }
+    let mut conn = open_writer(&index_path)?;
+    let stats = train_initial(&mut conn)?;
+    println!("{}", serde_json::to_string(&stats)?);
     Ok(())
 }
 

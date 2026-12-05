@@ -805,6 +805,9 @@ fn run_index_pass(conn: &mut Connection, cfg: &MailConfig, shared: &SharedState)
         } else if stats.messages_added > 0 {
             shared.broadcast(&format_event_line("changed", &json!({ "threads": [] })));
         }
+        if msgs > 0 && crate::spam::has_meta(conn).is_ok_and(|has| !has) {
+            let _ = crate::spam::train_initial(conn);
+        }
     }
 }
 

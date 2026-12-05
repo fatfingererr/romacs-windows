@@ -39,6 +39,8 @@ pub struct ParsedForIndex {
     pub encrypted: bool,
     /// True if signed (`multipart/signed` or PGP clearsigned).
     pub signed: bool,
+    /// Bitmask of `Authentication-Results` failures (`dkim`/`spf`/`dmarc=fail`).
+    pub auth_fail: u8,
 }
 
 /// Full parsed content for `show` and `part`.
@@ -105,6 +107,7 @@ pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {
     let (encrypted, signed) = detect_crypto(&msg, &body_full);
     let has_attach = real_attachments(&msg).next().is_some();
     let body_text = truncate_utf8(body_full, MAX_FTS_BODY_BYTES);
+    let auth_fail = crate::spam::extract_auth_fail(raw);
 
     ParsedForIndex {
         message_id,
@@ -120,6 +123,7 @@ pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {
         has_attach,
         encrypted,
         signed,
+        auth_fail,
     }
 }
 
@@ -302,6 +306,7 @@ fn empty_index() -> ParsedForIndex {
         has_attach: false,
         encrypted: false,
         signed: false,
+        auth_fail: 0,
     }
 }
 
