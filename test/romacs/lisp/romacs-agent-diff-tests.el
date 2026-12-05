@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'vc-change)
 
 ;; Loading romacs-agent installs romacs-agent-tools: the endpoint's
 ;; registrations are left as they were.
@@ -28,6 +29,12 @@
     (while (and (< (length (romacs-agent-diff--checkpoints session)) count) (< (float-time) deadline))
       (accept-process-output nil 0.05))
     (should (= (length (romacs-agent-diff--checkpoints session)) count))))
+
+(defun romacs-agent-diff-tests--settle ()
+  "Wait until this change view has its backend's answers."
+  (let ((deadline (+ (float-time) 10)))
+    (while (and (vc-change-busy-p) (< (float-time) deadline))
+      (accept-process-output nil 0.05))))
 
 (defmacro romacs-agent-diff-tests--with (&rest body)
   "BODY with `repo', a git project of one commit, and `session', live in it."
@@ -171,10 +178,10 @@
     (let ((default-directory temporary-file-directory))
       (save-window-excursion
         (romacs-agent-diff-turn session 2)
-        (let ((deadline (+ (float-time) 10)))
-          (while (and (get-buffer-process (current-buffer)) (< (float-time) deadline))
-            (accept-process-output nil 0.05)))
-        (should (derived-mode-p 'diff-mode))
+        (should (derived-mode-p 'vc-change-mode))
+        (romacs-agent-diff-tests--settle)
+        (romacs-sections-expand-all)
+        (romacs-agent-diff-tests--settle)
         (should (string-match-p "^\\+two$" (buffer-string)))
         (kill-buffer)))))
 
