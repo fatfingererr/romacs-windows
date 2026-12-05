@@ -126,8 +126,8 @@ then MINIBUFFER's completions are shown again."
 ;;; The completion table
 
 (defun romacs-mail-find--match-face ()
-  "The face completion marks typed text in."
-  (if (facep 'romacs-complete-match) 'romacs-complete-match 'completions-common-part))
+  "The face completion marks typed text in: mail's one match face."
+  'romacs-mail-match)
 
 (defun romacs-mail-find--mark (text typed)
   "TEXT with each place TYPED is in it, case folded, in the completion
@@ -291,6 +291,36 @@ cut a third of the way before it, `…' where cut, its faces kept."
           (truncate-string-to-width text width nil nil (propertize "…" 'face face))
         (concat (propertize "…" 'face face)
                 (truncate-string-to-width text (+ start (1- width)) start nil (propertize "…" 'face face)))))))
+
+(defvar-local romacs-mail-find--marks nil "(LINE . GLYPH) overlays marking the row at point.")
+
+(defvar-local romacs-mail-find--lifted nil
+  "Overlays keeping the selected row's matches above its band.")
+
+(defun romacs-mail-find-mark-row (&rest _)
+  "Mark the row at point of a mail list: a stronger line and the
+`selected' glyph in its gutter, dimmer while the focus is in another
+window, its matches kept filled above it.  The one current-row mark of
+the search list and the tree: they turn `hl-line-mode' off."
+  (let ((bol (pos-bol)))
+    (if (not (get-text-property bol 'romacs-list-id))
+        (when romacs-mail-find--marks
+          (delete-overlay (car romacs-mail-find--marks))
+          (delete-overlay (cdr romacs-mail-find--marks)))
+      (unless romacs-mail-find--marks
+        (setq romacs-mail-find--marks (cons (make-overlay 1 1) (make-overlay 1 1)))
+        (overlay-put (car romacs-mail-find--marks) 'priority -40))
+      ;; A read typed for this list (a live search, a filter) moves its row.
+      (let ((focused (or (eq (window-buffer (selected-window)) (current-buffer))
+                         (and (minibufferp (window-buffer (selected-window)))
+                              (eq (window-buffer (minibuffer-selected-window)) (current-buffer))))))
+        (move-overlay (car romacs-mail-find--marks) bol (min (point-max) (1+ (pos-eol))))
+        (overlay-put (car romacs-mail-find--marks) 'face
+                     (if focused 'romacs-mail-selected 'romacs-mail-selected-away))
+        (setq romacs-mail-find--lifted (romacs-mail-find-lift-matches bol (pos-eol) romacs-mail-find--lifted))
+        (move-overlay (cdr romacs-mail-find--marks) bol (min (pos-eol) (1+ bol)))
+        (overlay-put (cdr romacs-mail-find--marks) 'display
+                     (romacs-mail-glyph 'selected (if focused 'romacs-mail-selected-mark 'romacs-mail-context)))))))
 
 (defun romacs-mail-find-lift-matches (start end old)
   "Delete OLD overlays; return new ones over the text from START to END in

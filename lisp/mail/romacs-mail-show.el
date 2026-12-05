@@ -296,9 +296,8 @@ line already, so the strip keeps the address, and the tree's dates."
          (tags (romacs-mail-show--msg-tags msg))
          (atts (gethash "attachments" msg))
          (att-count (if (vectorp atts) (length atts) 0))
-         (disclosure (concat (if (buffer-live-p romacs-mail-show--tree)
-                                 (romacs-mail-glyph 'selected 'romacs-mail-selected-mark)
-                               " ")
+         ;; One bar marks the selected message: the tree's, on its row.
+         (disclosure (concat " "
                              (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count)
                              " "))
          (prefix (if one disclosure (concat disclosure (romacs-mail-sender-chip from) " ")))
@@ -484,7 +483,7 @@ view however far the message scrolls."
          (subject (if (<= (+ whole 3 24) avail)
                       subject
                     (romacs-mail-truncate-width subject (max 8 (floor (* 0.6 avail) 1.1)))))
-         (subj-str (concat sender (propertize subject 'face 'romacs-mail-header-subject)))
+         (subj-str (concat sender (romacs-mail-show--subject-heading subject)))
          (room (- avail (ceiling (* 1.1 (string-width subject))) 3))
          (hints (if (> room 6)
                     (romacs-key-hints romacs-mail-show--header-hints 'romacs-mail-muted room)
@@ -492,6 +491,14 @@ view however far the message scrolls."
     (if (string-empty-p hints)
         (concat " " subj-str)
       (concat " " subj-str "   " hints))))
+
+(defun romacs-mail-show--subject-heading (subject)
+  "SUBJECT for a header line: its text plain, a `Re:' or `Fwd:' before it muted."
+  (let ((case-fold-search t))
+    (if (string-match "\\`\\(?:\\(?:re\\|fwd?\\|aw\\)\\(?:\\[[0-9]+\\]\\)?:\\s-*\\)+" subject)
+        (concat (propertize (substring subject 0 (match-end 0)) 'face 'romacs-mail-muted)
+                (propertize (substring subject (match-end 0)) 'face 'romacs-mail-header-subject))
+      (propertize subject 'face 'romacs-mail-header-subject))))
 
 (defvar-local romacs-mail-show-terms nil
   "Words this buffer's messages were found by (a search's, a filter's),

@@ -233,7 +233,9 @@ A face not defined yet is left to its `defface'."
 (defun romacs-mail--match-colours ()
   "The match face's (BACKGROUND FOREGROUND), from the theme's `isearch'
 background with whichever of its foreground and the text's reads best
-on it, at least 4.5:1; nil without colours."
+on it, pushed toward 7:1 (a margin over 4.5 that antialiased glyphs
+need); where black or white cannot reach 5.5:1, the fill moves the rest,
+its hue kept, away from the text.  Nil without colours."
   (let ((fill (romacs-color-hex (face-background 'isearch nil t)))
         (candidates (delq nil (list (romacs-color-hex (face-foreground 'isearch nil t))
                                     (romacs-color-hex (face-foreground 'default nil t))
@@ -241,7 +243,8 @@ on it, at least 4.5:1; nil without colours."
     (when (and fill candidates)
       (let ((best (car (sort candidates (lambda (a b) (> (romacs-color-contrast a fill)
                                                          (romacs-color-contrast b fill)))))))
-        (list fill (romacs-color-legible best fill 4.5))))))
+        (let ((text (romacs-color-legible best fill 7.0)))
+          (list (or (romacs-color-legible fill text 5.5) fill) text))))))
 
 (defun romacs-mail--derive-faces (&rest _)
   "Give the author, snippet, rail and selection faces the theme's colours."

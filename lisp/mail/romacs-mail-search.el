@@ -37,26 +37,20 @@
   "Thread columns selected from the daemon's SQL relation (doc/mail-protocol.org).")
 
 (defconst romacs-mail-search--columns
-  '(("State" 1 8)
-    ("Date" 2 10 :align right)
-    ("Thread" 4 nil))
-  "Display columns of `romacs-mail-search-mode'.")
-
-(defconst romacs-mail-search--subject-col 40
-  "Fixed display column where every row's subject is anchored via `:align-to'.")
-
-(defconst romacs-mail-search--narrow-columns
   '(("State" 1 2)
     ("Date" 2 6)
     ("Thread" 4 nil))
-  "Display columns of a narrow search list.
-See `romacs-mail-search--narrow-width'.")
+  "Display columns of `romacs-mail-search-mode': one state glyph and a
+compact date lead every row, nothing blank before them.")
+
+(defconst romacs-mail-search--lead 10
+  "Columns the State and Date take, with their gaps.")
+
+(defconst romacs-mail-search--subject-col 29
+  "The column a wide row's subject starts at: after the authors.")
 
 (defconst romacs-mail-search--narrow-width 88
   "Columns under which a search list is narrow.")
-
-(defconst romacs-mail-search--narrow-lead 10
-  "Columns the narrow State and Date take, with their gaps.")
 
 (defconst romacs-mail-search--narrow-subject-col 17
   "The column a narrow row's subject starts at: after a first name.")
@@ -88,6 +82,9 @@ See `romacs-mail-search--narrow-width'.")
 (defvar-local romacs-mail-search--live nil
   "Non-nil while the list is a live search's preview: it asks the newest
 threads only, also when it searches again for changed mail.")
+
+(defvar-local romacs-mail-search--pending nil
+  "The query asked and not yet answered, or nil.")
 
 (defvar-local romacs-mail-search--shown nil
   "The query and the daemon's `from', `where' and `args' the list shows.")
@@ -125,27 +122,10 @@ threads only, also when it searches again for changed mail.")
   "Return tags hidden from search chips for QUERY."
   (append romacs-mail-search--state-tags (romacs-mail-search--query-tags query)))
 
-(defun romacs-mail-search--state-cell (unread-p tags attach)
-  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag.
-Starts with a default-face space so column 0 keeps baseline cursor alignment."
-  (concat
-   " "
-   (if unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
-   " "
-   (cond
-    ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
-    ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
-    (t " "))
-   " "
-   (if (member "replied" tags) (romacs-mail-icon 'mail-replied 'romacs-mail-replied-mark) " ")
-   " "
-   (if (or (and (integerp attach) (> attach 0)) (member "attachment" tags))
-       (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
-     " ")))
-
 (defun romacs-mail-search--state-glyph (unread-p tags attach)
-  "The one state glyph a narrow row has room for: unread, else spam or a
-flag, replied, an attachment; a space for none."
+  "A row's one state glyph: unread, else spam or a flag, replied, an
+attachment; a space for none.  Starts with a default-face space so
+column 0 keeps baseline cursor alignment."
   (concat
    " "
    (cond
@@ -192,6 +172,13 @@ dates and first names, the hit line before tags and counts."
   "The column every row's subject starts at, NARROW or not."
   (if narrow romacs-mail-search--narrow-subject-col romacs-mail-search--subject-col))
 
+(defun romacs-mail-search--sender-name (from)
+  "The name of FROM (`Name <address>'), else its address."
+  (if (string-match "\\`\\s-*\"?\\([^\"<]*?\\)\"?\\s-*<\\([^>]*\\)>" from)
+      (let ((name (match-string 1 from)))
+        (if (string-empty-p name) (match-string 2 from) name))
+    (string-trim from)))
+
 (defun romacs-mail-search--first-name (authors)
   "The first word of the first of AUTHORS (as the daemon joins them)."
   (or (car (split-string (car (split-string authors "," t)) "[ \t]" t)) ""))
@@ -209,14 +196,14 @@ cell width."
     (concat (romacs-mail-search--fit-subject subject count room char-px)
             (if hit (concat "  " (romacs-mail-find-excerpt hit (- budget room 2))) ""))))
 
-(defun romacs-mail-search--format-row (raw sql-key &optional date-ctx hidden width char-px hit)
+(defun romacs-mail-search--format-row (raw sql-key &optional hidden width char-px hit)
   "Convert RAW SQL thread row and SQL-KEY into a formatted display row vector.
-DATE-CTX is from `romacs-mail-date-context', HIDDEN lists omitted tags,
-WIDTH is the target row width in columns, and CHAR-PX is the font cell width.
-HIT, a `hits' hash table, is why the thread matched: its line follows the
-subject, an excerpt around its first word.  It takes at most half the
-room, and only where it can be read; narrow, the tags and the count go
-before it does."
+HIDDEN lists omitted tags, WIDTH is the target row width in columns, and
+CHAR-PX is the font cell width.  HIT, a `hits' hash table, is why the
+thread matched: its line follows the subject, an excerpt around its first
+word, and its author names the row.  It takes at most half the room, and
+only where it can be read; narrow, the tags and the count go before it
+does."
   (let* ((id (nth 0 raw))
          (newest (nth 1 raw))
          (subject (or (nth 2 raw) "(no subject)"))
@@ -239,10 +226,13 @@ before it does."
          (count-str (if (and (integerp total) (> total 1) (not (and narrow hit-text)))
                         (propertize (format " (%d)" total) 'face 'romacs-mail-count)
                       ""))
-         (author-fit (propertize (if narrow
-                                     (romacs-mail-truncate-width (romacs-mail-search--first-name authors)
-                                                                 (- column romacs-mail-search--narrow-lead 1))
-                                   (romacs-mail-truncate-width authors 17))
+         ;; A hit line's own author, not the thread's first.
+         (who (if (and hit-text (stringp (gethash "author" hit)))
+                  (romacs-mail-search--sender-name (gethash "author" hit))
+                authors))
+         (author-fit (propertize (romacs-mail-truncate-width
+                                  (if narrow (romacs-mail-search--first-name who) who)
+                                  (- column romacs-mail-search--lead 2))
                                  'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read)))
          (subj-styled (propertize subject 'face (if unread-p 'romacs-mail-subject-unread 'romacs-mail-subject)))
          (subj-fit (romacs-mail-search--subject-and-hit
@@ -256,13 +246,8 @@ before it does."
          (meta (list :id id :newest newest :subject subject :authors authors
                      :total total :unread unread :tags tags :attach attach)))
     (vector id
-            (if narrow
-                (romacs-mail-search--state-glyph unread-p tags attach)
-              (romacs-mail-search--state-cell unread-p tags attach))
-            (propertize (if narrow
-                            (romacs-mail-compact-date newest)
-                          (romacs-mail-relative-date newest date-ctx))
-                        'face 'romacs-mail-date)
+            (romacs-mail-search--state-glyph unread-p tags attach)
+            (propertize (romacs-mail-compact-date newest) 'face 'romacs-mail-date)
             author-fit
             body-cell
             tags-str
@@ -285,7 +270,6 @@ HITS maps a thread id to why it matched."
          (n (plist-get page :n))
          (slice (if n (seq-subseq raw-rows start (+ start n))
                   (if (> start 0) (seq-subseq raw-rows start) raw-rows)))
-         (date-ctx (romacs-mail-date-context))
          (metrics (romacs-mail-search--buffer-metrics buf))
          (first-key (plist-get page :first))
          (idx 0)
@@ -293,7 +277,7 @@ HITS maps a thread id to why it matched."
                      (mapcar (lambda (raw)
                                (prog1 (romacs-mail-search--format-row
                                        raw (funcall key-fn raw first-key idx)
-                                       date-ctx hidden (car metrics) (cdr metrics)
+                                       hidden (car metrics) (cdr metrics)
                                        (let ((hit (and hits (gethash (nth 0 raw) hits))))
                                          (and (hash-table-p hit) hit)))
                                  (setq idx (1+ idx))))
@@ -368,7 +352,9 @@ those not asked yet; draw them again when it answers."
          (busy (or (null romacs-mail-search--source) (romacs-mail-syncing-p)))
          (indicator (if busy (concat " " (romacs-working-still 4 'running)) ""))
          (lead (concat (if (string-empty-p icon) " " (concat " " icon " "))
-                       (propertize (or romacs-mail-search--query "") 'face 'romacs-mail-header-subject)
+                       (propertize (or romacs-mail-search--pending romacs-mail-search--query "")
+                                   'face 'romacs-mail-header-subject)
+                       (if romacs-mail-search--pending (propertize " …" 'face 'romacs-mail-count) "")
                        indicator))
          (win (get-buffer-window (current-buffer)))
          (room (- (if win (window-body-width win) (frame-width)) (string-width lead) 5))
@@ -430,13 +416,17 @@ quiet about a query not yet whole."
                         (append (and (integerp romacs-mail-search--search-id)
                                      (list "replace" romacs-mail-search--search-id))
                                 (and live (list "limit" romacs-mail-search-live-limit))))))
-    (setq romacs-mail-search--live live)
+    (setq romacs-mail-search--live live
+          romacs-mail-search--pending query)
+    (force-mode-line-update)
     (romacs-mail-request
      "search" params
      (lambda (result err)
        (when (buffer-live-p buf)
          (with-current-buffer buf
            (when (= romacs-mail-search--generation gen)
+             (setq romacs-mail-search--pending nil)
+             (force-mode-line-update)
              (cond
               ((and err live) (when romacs-mail-search--on-reply (funcall romacs-mail-search--on-reply nil)))
               (err (romacs-mail--notify
@@ -680,28 +670,27 @@ It persists in the image, as `romacs-option-save' does."
               romacs-mail-target-function #'romacs-mail-search--target
               header-line-format '(:eval (romacs-mail-search--header-line))
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
-              revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh))
-              ;; The row RET opens shows while a query is typed elsewhere.
-              hl-line-sticky-flag t)
+              revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh)))
   (add-hook 'window-size-change-functions #'romacs-mail-search--resized nil t)
-  (add-hook 'post-command-hook #'romacs-mail-search--lift-matches nil t)
-  (add-hook 'romacs-list-highlight-hook #'romacs-mail-search--lift-matches nil t))
+  (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)
+  (add-hook 'window-selection-change-functions #'romacs-mail-find-mark-row nil t)
+  (add-hook 'romacs-list-highlight-hook #'romacs-mail-find-mark-row nil t))
 
-(defvar-local romacs-mail-search--lifted nil
-  "Overlays keeping the selected row's matches above its band.")
+(defun romacs-mail-search--one-band ()
+  "Leave the row's mark to `romacs-mail-find-mark-row': `romacs-list-mode'
+turns `hl-line-mode' on after the mode's body."
+  (hl-line-mode -1))
 
-(defun romacs-mail-search--lift-matches (&rest _)
-  "Keep the matches of the row at point filled above its band."
-  (setq romacs-mail-search--lifted
-        (romacs-mail-find-lift-matches (pos-bol) (pos-eol) romacs-mail-search--lifted)))
+(add-hook 'romacs-mail-search-mode-hook #'romacs-mail-search--one-band)
+
+(defvar-local romacs-mail-search--narrow nil
+  "Whether the list was last laid out narrow.")
 
 (defun romacs-mail-search--fit-columns ()
-  "Lay the list out narrow or wide for its width; non-nil when that changed."
-  (let ((columns (if (romacs-mail-search--narrow-p (romacs-list-columns (current-buffer)))
-                     romacs-mail-search--narrow-columns
-                   romacs-mail-search--columns)))
-    (unless (eq columns romacs-list-rows-columns)
-      (setq romacs-list-rows-columns columns)
+  "Note whether the list is narrow for its width; non-nil when that changed."
+  (let ((narrow (romacs-mail-search--narrow-p (romacs-list-columns (current-buffer)))))
+    (unless (eq narrow romacs-mail-search--narrow)
+      (setq romacs-mail-search--narrow narrow)
       t)))
 
 (defun romacs-mail-search--resized (window)

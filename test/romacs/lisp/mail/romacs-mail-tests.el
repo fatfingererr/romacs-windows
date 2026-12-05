@@ -700,20 +700,19 @@ and `fake-toasts'."
     (should-not (string-match-p "· r\\'" hdr))
     ;; U4: a long subject gives up its end, with `…', so hints still show.
     (should (string-match-p "…   RET open or fold" hdr)))
-  ;; L2 + Round 3 #1: state cell starts with space, authors truncated with …, subject anchored via :align-to.
+  ;; One state glyph after a space, a compact date, authors truncated with
+  ;; …, subject anchored via :align-to.
   (let* ((row (romacs-mail-search--format-row
                '(7 1764900300 "🎉 Huge celebration subject line that is quite long"
                    "TikTok For Business" 3 1 "inbox unread flagged replied work" 1)
-               7 (romacs-mail-date-context 1764900300) '("inbox" "unread" "flagged" "replied" "attachment") 90 nil))
+               7 '("inbox" "unread" "flagged" "replied" "attachment") 90 nil))
          (state (aref row 1))
          (authors (substring-no-properties (aref row 3)))
          (subj (aref row 4))
          (meta (aref row 6)))
-    (should (= (string-width state) 8))
+    (should (= (string-width state) 2))
     (should (equal (substring state 0 1) " "))
-    (should (equal (substring state 2 3) " "))
-    (should (equal (substring state 4 5) " "))
-    (should (equal (substring state 6 7) " "))
+    (should (<= (string-width (aref row 2)) 6))
     (should (<= (string-width authors) 17))
     (should (string-suffix-p "…" authors))
     (should (eql (plist-get meta :id) 7))
@@ -1474,15 +1473,19 @@ page after page, not only those drawn."
 (ert-deftest romacs-mail-search-row-fits-its-hit-or-gives-room-back ()
   "A wide row shows the subject and the hit line; a narrow one the subject whole."
   (let ((raw (list 1 1764900000 "Which library for lists" "Ann" 12 0 "inbox" 0))
-        (hit (romacs-agent-rpc-object "snippet" "settle the dash question" "spans" [[11 15]])))
-    (let ((wide (aref (romacs-mail-search--format-row raw 1 nil nil 140 nil hit) 4)))
-      (should (string-match-p "Which library for lists (12)  settle the dash question" wide)))
+        (hit (romacs-agent-rpc-object "snippet" "settle the dash question" "spans" [[11 15]]
+                                      "author" "Carl Kamensky <carl@example.org>")))
+    (let ((wide (aref (romacs-mail-search--format-row raw 1 nil 140 nil hit) 4)))
+      (should (string-match-p "Which library for lists (12)  settle the dash question" wide))
+      ;; The row names who wrote the line, not who began the thread.
+      (should (string-prefix-p "Carl Kamensky" wide)))
     ;; Narrow, the hit line stays: the count and tags go first.
-    (let ((narrow (aref (romacs-mail-search--format-row raw 1 nil nil 70 nil hit) 4)))
+    (let ((narrow (aref (romacs-mail-search--format-row raw 1 nil 70 nil hit) 4)))
       (should (string-match-p "dash" narrow))
+      (should (string-prefix-p "Carl" narrow))
       (should-not (string-match-p "(12)" narrow)))
     ;; Narrower still, a line too short to read gives its room back.
-    (let ((tiny (aref (romacs-mail-search--format-row raw 1 nil nil 45 nil hit) 4)))
+    (let ((tiny (aref (romacs-mail-search--format-row raw 1 nil 45 nil hit) 4)))
       (should (string-match-p "Which" tiny))
       (should-not (string-match-p "dash" tiny))))
   ;; An excerpt is cut around its first match, wherever that is.
