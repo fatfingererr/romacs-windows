@@ -118,6 +118,36 @@ def make_os_release(path, content):
     return path
 
 
+def stub(directory, name, body):
+    """Write an executable shell script NAME under DIRECTORY."""
+    directory.mkdir(exist_ok=True)
+    path = directory / name
+    path.write_text(f'#!/bin/sh\n{body}')
+    path.chmod(0o755)
+    return path
+
+
+def path_without(root, *names):
+    """This PATH with the commands NAMES gone: each directory that holds one
+    is mirrored under ROOT by symlinks to everything else."""
+    parts = []
+    for index, entry in enumerate(os.environ['PATH'].split(os.pathsep)):
+        directory = Path(entry)
+        if not any((directory / name).exists() for name in names):
+            parts.append(entry)
+            continue
+        mirror = root / f'path-{"-".join(names)}-{index}'
+        mirror.mkdir()
+        for item in directory.iterdir():
+            if item.name not in names:
+                try:
+                    (mirror / item.name).symlink_to(item)
+                except OSError:
+                    pass
+        parts.append(str(mirror))
+    return os.pathsep.join(parts)
+
+
 class InstallTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -267,7 +297,7 @@ class InstallTests(unittest.TestCase):
             ('arch-like', 'ID=omarchy\nID_LIKE=arch\nPRETTY_NAME="Omarchy"\n',
              'sudo pacman -S --needed fontconfig freetype2', 'vulkan-radeon'),
             ('debian', 'ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 24.04 LTS"\n',
-             'sudo apt-get update && sudo apt-get install -y libfontconfig1', 'mesa-vulkan-drivers'),
+             'sudo apt-get update; sudo apt-get install -y libfontconfig1', 'mesa-vulkan-drivers'),
             ('fedora', 'ID=fedora\nPRETTY_NAME="Fedora Linux 42"\n',
              'sudo dnf install -y fontconfig freetype', 'dnf install mesa-vulkan-drivers'),
             ('rhel-like', 'ID=rocky\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Rocky Linux 9"\n',
@@ -525,7 +555,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run_dec.returncode, 0, run_dec.stderr)
         self.assertIn(b'libnss3.so', run_dec.stderr)
         self.assertIn(b'libatspi.so.0', run_dec.stderr)
-        self.assertIn(b'sudo apt-get update && sudo apt-get install -y libnss3', run_dec.stderr)
+        self.assertIn(b'sudo apt-get update; sudo apt-get install -y libnss3', run_dec.stderr)
         self.assertIn(b'the built-in browser needs those libraries', run_dec.stderr)
 
         # Accepting sudo prompt executes distro CEF library install via sudo.
@@ -554,7 +584,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run_acc.returncode, 0, run_acc.stderr)
         calls = sudo_log.read_text().splitlines()
         self.assertEqual(calls[0], 'apt-get update')
-        self.assertTrue(calls[1].startswith('apt-get install -y libnss3 libnspr4 '))
+        self.assertTrue(calls[1].startswith('env DEBIAN_FRONTEND=noninteractive apt-get install -y libnss3 libnspr4 '))
 
     def test_arch_cef_offers_pacman_when_in_sync_db(self):
         ldconfig = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
@@ -701,14 +731,15 @@ class InstallTests(unittest.TestCase):
             'ROMACS_CEF_URL': 'file:///nonexistent/should-not-download.tar.gz',
         }
         os.write(master, b'n\n')
+        # The script arrives on stdin, as from `curl ... | bash'.
         proc = subprocess.Popen(
-            ['bash', str(SCRIPT)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ['bash', '-s', '--'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=environment, cwd=self.root, start_new_session=True,
             pass_fds=(slave,), preexec_fn=controlling_tty,
         )
         os.close(slave)
-        out, err = proc.communicate(timeout=30)
+        out, err = proc.communicate(SCRIPT.read_bytes(), timeout=30)
         terminal = b''
         while select.select([master], [], [], 0.2)[0]:
             try:
@@ -850,22 +881,6 @@ class InstallTests(unittest.TestCase):
         if not real_bzip2:
             self.skipTest('host has no bzip2')
         bz2_tar, bz2_sha = cef_archive(self.root, layout='split', name='cef-bz2.tar.bz2', mode='w:bz2')
-        # Build a PATH without bzip2 by mirroring every PATH dir that holds bzip2.
-        path_parts = []
-        for idx, entry in enumerate(os.environ['PATH'].split(os.pathsep)):
-            d = Path(entry)
-            if d.is_dir() and (d / 'bzip2').exists():
-                mirror = self.root / f'no-bzip2-{idx}'
-                mirror.mkdir()
-                for item in d.iterdir():
-                    if item.name != 'bzip2':
-                        try:
-                            (mirror / item.name).symlink_to(item)
-                        except OSError:
-                            pass
-                path_parts.append(str(mirror))
-            else:
-                path_parts.append(entry)
         stubs = self.root / 'bz2-stubs'
         stubs.mkdir()
         sudo_log = self.root / 'bz2-sudo-calls'
@@ -875,7 +890,7 @@ class InstallTests(unittest.TestCase):
             f'case "$*" in *bzip2*) ln -sf "{real_bzip2}" "{stubs}/bzip2" ;; esac\n'
         )
         (stubs / 'sudo').chmod(0o755)
-        no_bzip2_path = os.pathsep.join([str(stubs), *path_parts])
+        no_bzip2_path = f'{stubs}{os.pathsep}{path_without(self.root, "bzip2")}'
 
         # Declining bzip2 install warns with the apt command and leaves Romacs installed.
         tty_no = self.root / 'bz2-tty-no'
@@ -887,7 +902,7 @@ class InstallTests(unittest.TestCase):
             env_extra=self.cef_env(xdg_no, bz2_tar, bz2_sha, ROMACS_TTY=str(tty_no)),
         )
         self.assertEqual(run_no.returncode, 0, run_no.stderr)
-        self.assertIn(b'sudo apt-get update && sudo apt-get install -y bzip2', run_no.stderr)
+        self.assertIn(b'sudo apt-get update; sudo apt-get install -y bzip2', run_no.stderr)
         self.assertFalse((xdg_no / 'romacs/cef').exists())
 
         # Accepting installs bzip2 via sudo and unpacks the .tar.bz2 CEF archive.
@@ -902,8 +917,183 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run_yes.returncode, 0, run_yes.stderr)
         self.assertTrue((xdg_yes / 'romacs/cef/Release/libcef.so').is_file())
         calls = sudo_log.read_text().splitlines()
-        self.assertEqual(calls, ['apt-get update', 'apt-get install -y bzip2'])
+        self.assertEqual(calls, ['apt-get update', 'env DEBIAN_FRONTEND=noninteractive apt-get install -y bzip2'])
 
+
+    def missing_libs_run(self, os_release_text, *args, path=None, tty=None, **extra):
+        """Run with no system library present under OS_RELEASE_TEXT."""
+        env = {
+            'ROMACS_OS_RELEASE': str(make_os_release(self.root / 'os-release', os_release_text)),
+            'ROMACS_LDCONFIG': str(make_ldconfig_stub(self.root / 'ldconfig-empty', ())),
+            'ROMACS_CEF_SEARCH_PATH': str(self.root / 'no-cef'),
+            **extra,
+        }
+        if tty is not None:
+            (self.root / 'tty').write_text(tty)
+            env['ROMACS_TTY'] = str(self.root / 'tty')
+        return self.run_script('--no-cef', *args, path=path, env_extra=env)
+
+    def test_derivatives_get_their_parents_package_manager(self):
+        arch = 'sudo pacman -S --needed fontconfig freetype2'
+        apt = 'sudo apt-get update; sudo apt-get install -y libfontconfig1'
+        cases = [
+            ('ID=linuxmint\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=linuxmint\nID_LIKE=debian\n', apt),  # LMDE
+            ('ID=pop\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=elementary\nID_LIKE=ubuntu\n', apt),
+            ('ID=zorin\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=neon\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=kali\nID_LIKE=debian\n', apt),
+            ('ID=debian\nPRETTY_NAME="MX Linux"\n', apt),
+            ('ID="omarchy"\nID_LIKE="arch"\n', arch),
+            ('ID=endeavouros\nID_LIKE=arch\n', arch),
+            ('ID=cachyos\nID_LIKE=arch\n', arch),
+            ('ID=manjaro\nID_LIKE=arch\n', arch),
+            ('ID=garuda\nID_LIKE=arch\n', arch),
+            ('ID=steamos\nID_LIKE=arch\n', arch),
+        ]
+        for text, command in cases:
+            with self.subTest(os_release=text):
+                run = self.missing_libs_run(text)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(command.encode(), run.stderr)
+
+    def test_an_unknown_derivative_falls_back_to_the_package_manager_present(self):
+        stubs = self.root / 'apt-only'
+        stub(stubs, 'apt-get', 'exit 0\n')
+        path = f'{stubs}{os.pathsep}{path_without(self.root, "pacman")}'
+        run = self.missing_libs_run('ID=someos\n', path=path)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b'apt-get install -y libfontconfig1', run.stderr)
+
+    def test_debian_cef_packages_use_their_t64_names(self):
+        # glibc 2.39 admits Ubuntu 24.04+ and Debian 13+, where the plain
+        # names (libasound2 ...) are virtual and fail `apt-get install'.
+        partial = CORE_LIBS + tuple(lib for lib in CEF_LIBS if lib != 'libasound.so.2')
+        os_rel = make_os_release(self.root / 'os-noble', 'ID=ubuntu\nID_LIKE=debian\n')
+        cef = self.root / 'cef'
+        cef.mkdir()
+        (cef / 'libcef.so').write_bytes(b'lib')
+        (cef / 'icudtl.dat').write_bytes(b'icu')
+        run = self.run_script(env_extra={
+            'ROMACS_OS_RELEASE': str(os_rel),
+            'ROMACS_LDCONFIG': str(make_ldconfig_stub(self.root / 'ldconfig', partial)),
+            'ROMACS_CEF_SEARCH_PATH': str(cef),
+        })
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for package in (b'libasound2t64', b'libcups2t64', b'libatk1.0-0t64',
+                        b'libatk-bridge2.0-0t64', b'libatspi2.0-0t64'):
+            self.assertIn(package, run.stderr)
+        self.assertNotIn(b'libasound2 ', run.stderr)
+
+    def test_glibc_older_than_ubuntu_24_04_refuses_before_any_work(self):
+        stubs = self.root / 'glibc'
+        for version, code in (('2.35', 1), ('2.36', 1), ('2.39', 0)):
+            with self.subTest(glibc=version):
+                stub(stubs, 'getconf', f'echo "glibc {version}"\n')
+                ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+                run = self.run_script('--no-cef', path=f'{stubs}{os.pathsep}{os.environ["PATH"]}',
+                                      env_extra={'ROMACS_LDCONFIG': str(ok)})
+                self.assertEqual(run.returncode, code, run.stderr)
+                if code:
+                    self.assertIn(f'this system has {version} (Ubuntu 24.04, Debian 13'.encode(), run.stderr)
+                    self.assertFalse((self.home / '.local').exists())
+
+    def test_other_architectures_refuse_clearly(self):
+        stubs = self.root / 'arm'
+        stub(stubs, 'uname', 'case $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n')
+        run = self.run_script(path=f'{stubs}{os.pathsep}{os.environ["PATH"]}')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b'releases are x86_64 only; this is aarch64', run.stderr)
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_without_sudo_the_root_command_is_shown_not_offered(self):
+        # Stock Debian, installed with a root password, has no sudo.
+        run = self.missing_libs_run('ID=debian\n', path=path_without(self.root, 'sudo'), tty='y\n')
+        self.assertEqual(run.returncode, 1)
+        self.assertNotIn(b'[y/N]', run.stderr)
+        self.assertIn(b"run 'su -c 'apt-get update; apt-get install -y libfontconfig1", run.stderr)
+
+    def test_as_root_packages_install_without_sudo(self):
+        stubs = self.root / 'root'
+        log = self.root / 'root-calls'
+        stub(stubs, 'id', 'echo 0\n')
+        stub(stubs, 'apt-get', f'printf "%s\\n" "apt-get $*" >>"{log}"\n')
+        stub(stubs, 'sudo', f'echo sudo >>"{log}"; exit 1\n')
+        run = self.missing_libs_run('ID=debian\n', path=f'{stubs}{os.pathsep}{os.environ["PATH"]}', tty='y\n')
+        self.assertIn(b"Run 'apt-get update; apt-get install -y libfontconfig1", run.stderr)
+        calls = log.read_text().splitlines()
+        self.assertEqual(calls[0], 'apt-get update')
+        self.assertTrue(calls[1].startswith('apt-get install -y libfontconfig1'), calls)
+        self.assertNotIn('sudo', calls)
+
+    def test_a_failed_apt_update_still_installs(self):
+        # One broken third-party repository fails `apt-get update'.
+        stubs = self.root / 'apt'
+        log = self.root / 'apt-calls'
+        stub(stubs, 'sudo', f'printf "%s\\n" "$*" >>"{log}"\ncase $1 in apt-get) exit 100 ;; esac\n')
+        run = self.missing_libs_run('ID=ubuntu\nID_LIKE=debian\n',
+                                    path=f'{stubs}{os.pathsep}{os.environ["PATH"]}', tty='y\n')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'apt-get update failed', run.stderr)
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+
+    def test_a_failed_pacman_suggests_a_full_upgrade(self):
+        stubs = self.root / 'pacman-fail'
+        stub(stubs, 'sudo', 'exit 1\n')
+        run = self.missing_libs_run('ID=arch\n', path=f'{stubs}{os.pathsep}{os.environ["PATH"]}', tty='y\n')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"run 'sudo pacman -Syu' first", run.stderr)
+        self.assertFalse((self.home / '.local/opt').exists())
+
+    def test_a_missing_curl_is_named_with_its_package(self):
+        run = self.missing_libs_run('ID=debian\n', path=path_without(self.root, 'curl'))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b'the installer needs curl', run.stderr)
+        self.assertIn(b"run 'sudo apt-get update; sudo apt-get install -y curl'", run.stderr)
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_a_failed_download_names_the_url(self):
+        run = self.run_script('--no-compile', releases=self.root / 'nowhere')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"couldn't download file://", run.stderr)
+        self.assertFalse((self.home / '.local/opt').exists() and any((self.home / '.local/opt').iterdir()))
+
+    def test_ctrl_c_between_the_moves_keeps_the_old_installation(self):
+        self.run_script('--no-compile')
+        (self.prefix / 'kept').write_text('still here\n')
+        # Interrupt right after the old tree has moved aside, before the
+        # new one takes its place.
+        stubs = self.root / 'interrupt'
+        stub(stubs, 'mv', '/usr/bin/mv "$@" || exit\n'
+                          'case $* in *.romacs-new*/old) kill -INT $PPID ;; esac\n')
+        run = self.run_script('--no-compile', path=f'{stubs}{os.pathsep}{os.environ["PATH"]}')
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn(b'interrupted', run.stderr)
+        self.assertTrue((self.prefix / 'kept').exists())
+        self.assertEqual(sorted(p.name for p in self.prefix.parent.iterdir()), [NAME])
+        self.assertEqual((self.home / '.local/bin/romacs').resolve(), self.prefix / 'bin/romacs')
+
+    def test_the_launch_line_and_path_advice_follow_path(self):
+        ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+        env = {'ROMACS_LDCONFIG': str(ok), 'SHELL': '/usr/bin/zsh'}
+        off_path = self.run_script('--no-cef', env_extra=env)
+        self.assertEqual(off_path.returncode, 0, off_path.stderr)
+        self.assertIn(b"~/.local/bin isn't on your PATH", off_path.stderr)
+        self.assertIn(b""">> ~/.zshrc""", off_path.stderr)
+        self.assertIn(b'    ~/.local/bin/romacs\n', off_path.stdout)
+
+        on_path = self.run_script('--no-cef', path=f'{self.home}/.local/bin{os.pathsep}{os.environ["PATH"]}',
+                                  env_extra=env)
+        self.assertEqual(on_path.returncode, 0, on_path.stderr)
+        self.assertNotIn(b'PATH', on_path.stderr)
+        self.assertIn(b'    romacs\n', on_path.stdout)
+
+    def test_uninstall_with_nothing_installed_says_so(self):
+        run = self.run_script('--uninstall')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'nothing to remove', run.stdout)
+        self.assertFalse((self.home / '.local').exists())
 
 if __name__ == '__main__':
     unittest.main()
