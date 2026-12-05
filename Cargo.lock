@@ -3734,11 +3734,13 @@ dependencies = [
  "rayon",
  "rusqlite",
  "rustc-hash 2.1.3",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "walkdir",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]

@@ -7,6 +7,7 @@ pub mod db;
 pub mod maildir;
 pub mod mime;
 pub mod model;
+pub mod net;
 pub mod proto;
 pub mod query;
 pub mod server;
