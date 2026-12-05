@@ -222,6 +222,28 @@ turns, and its journal's file; a state root of its own."
            (romacs-agent-tools--count-turns loaded)
            (should (= (romacs-agent-turns loaded) 4))))))))
 
+(ert-deftest romacs-agent-events-a-store-not-read-is-an-error ()
+  ;; Its store there but not readable: an old chat's load and its host's
+  ;; numbering say so, never an empty session numbered from 1.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let ((romacs-agent-store--db nil)
+        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+    (romacs-agent-events-tests--with-session
+     3
+     (lambda (session _journal)
+       (should (romacs-agent-test-import session))
+       (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
+       (setq romacs-agent-store--db nil)
+       (clrhash romacs-agent-events--imported)
+       (clrhash romacs-agent--sessions)
+       (let ((file (romacs-agent-store--file)))
+         (unwind-protect
+             (progn
+               (set-file-modes file 0)
+               (should-error (romacs-agent--load (romacs-agent-dir session)) :type 'romacs-agent-store-unread)
+               (should-error (romacs-agent--seq-floor session) :type 'romacs-agent-store-unread))
+           (set-file-modes file #o600)))))))
+
 (ert-deftest romacs-agent-events-long-session-loads-from-its-last-prompt ()
   ;; An ended session SQLite holds is read from its last prompt on, not
   ;; from its first record; its turns are counted when asked.

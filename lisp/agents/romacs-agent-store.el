@@ -43,18 +43,20 @@ Return non-nil when held by this process."
 
 (defun romacs-agent-store--open ()
   "The store of the current state root, opened to read, or nil when there
-is none or this build has no SQLite.  Nothing makes or writes it now."
+is none or this build has no SQLite; `romacs-agent-store-unread' when it
+is there but cannot be opened: whose records it holds is not known.
+Nothing makes or writes it now."
   (let ((file (romacs-agent-store--file)))
     (if (equal (car romacs-agent-store--db) file) (cdr romacs-agent-store--db)
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
       (setq romacs-agent-store--db nil)
       (when (and (fboundp 'sqlite-available-p) (sqlite-available-p) (file-exists-p file))
         (condition-case err
-            (let ((db (sqlite-open file t)))
+            (let ((db (or (sqlite-open file t) (error "Cannot open it"))))
               (sqlite-pragma db "busy_timeout = 200")
               (setq romacs-agent-store--db (cons file db))
               db)
-          (error (message "romacs-agent-store: %s" (error-message-string err)) nil))))))
+          (error (signal 'romacs-agent-store-unread (list file (error-message-string err)))))))))
 
 (defun romacs-agent-store--last-seq (journal)
   "The seq of JOURNAL's last record, read from its last bytes alone, or nil."
