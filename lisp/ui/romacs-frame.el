@@ -77,6 +77,34 @@ faces.el read this record; the GUI sets it when it starts.")
   "Return the width of DISPLAY's screen in pixels."
   (romacs-display-get :pixel-width))
 
+(defun romacs--x-display-get (display key)
+  "The KEY capability of Romacs's display, for an x-display- query on DISPLAY.
+DISPLAY is nil, a display name, a terminal or a live frame, else signal
+`wrong-type-argument'.  Without a graphic display, signal the error
+pinned GNU signals in batch, where the only terminal is the initial one,
+terminal 0."
+  (cond ((not (or (null display) (stringp display)
+                  (eq (type-of display) 'terminal) (frame-live-p display)))
+         (signal 'wrong-type-argument (list 'frame-live-p display)))
+        ((romacs-display-get :graphic) (romacs-display-get key))
+        ((eq (type-of display) 'terminal) (error "Terminal 0 is not a display"))
+        ((frame-live-p display) (error "Window system frame should be used"))
+        (t (error "Frames are not in use or not initialized"))))
+
+(defun x-display-pixel-width (&optional terminal)
+  "Return the width of TERMINAL's display in pixels.
+TERMINAL is nil, a display name, a terminal or a frame of Romacs's one
+display, whose record holds the width; signal an error without a
+graphic display."
+  (romacs--x-display-get terminal :pixel-width))
+
+(defun x-display-pixel-height (&optional terminal)
+  "Return the height of TERMINAL's display in pixels.
+TERMINAL is nil, a display name, a terminal or a frame of Romacs's one
+display, whose record holds the height; signal an error without a
+graphic display."
+  (romacs--x-display-get terminal :pixel-height))
+
 (defun romacs--display-mm (display select key)
   "DISPLAY's size in millimeters: SELECT of `display-mm-dimensions-alist',
 else the record's KEY, on a graphic display only."
