@@ -1,6 +1,7 @@
 //! Thread tree (`tree`): one row per message, in reply order, with its
-//! parent, depth and a one-line snippet of each body.  The client draws the
-//! graph, as it alone knows which rows show.
+//! parent and depth, from the index alone.  The client draws the graph, as
+//! it alone knows which rows show.  Each body's one-line snippet needs its
+//! file read, so snippets come after the rows (`read_snippets`).
 
 use crate::mime::msgid::plausible;
 use crate::mime::parse_snippet;
@@ -61,8 +62,6 @@ pub struct TreeRow {
     pub date: i64,
     /// Sorted tags.
     pub tags: Vec<String>,
-    /// First own body line.
-    pub snippet: String,
     /// Subject.
     pub subject: String,
     /// Whether the normalised subject differs from the parent's (always for roots).
@@ -156,11 +155,23 @@ struct DbRow {
     path: String,
 }
 
-/// The tree of `thread_id`: rows in display order.
+/// Message ids and file paths (empty when a message has none).
+pub type Files = Vec<(i64, String)>;
+
+/// A thread's tree: its rows, and the file of each, both in display order.
+#[derive(Debug, Clone)]
+pub struct Tree {
+    /// Rows in display order.
+    pub rows: Vec<TreeRow>,
+    /// Each row's message id and file path (empty when it has none).
+    pub files: Files,
+}
+
+/// The tree of `thread_id`, from the index alone: no message file is read.
 ///
 /// # Errors
 /// Returns `MailError::NotFound` or `MailError::Db`.
-pub fn thread_tree(conn: &Connection, thread_id: i64) -> Result<Vec<TreeRow>, MailError> {
+pub fn thread_tree(conn: &Connection, thread_id: i64) -> Result<Tree, MailError> {
     let rows = load_rows(conn, thread_id)?;
     if rows.is_empty() {
         return Err(MailError::NotFound(format!("thread {thread_id} not found")));
@@ -169,8 +180,8 @@ pub fn thread_tree(conn: &Connection, thread_id: i64) -> Result<Vec<TreeRow>, Ma
     let msgs: Vec<TreeMessage> = rows.iter().map(|r| r.msg.clone()).collect();
     let placed = layout(&msgs);
     let subjects: Vec<String> = rows.iter().map(|r| normalize_subject(&r.subject)).collect();
-    let mut snippets = read_snippets(&rows);
-    Ok(placed
+    let files = placed.iter().map(|p| (rows[p.index].msg.id, rows[p.index].path.clone())).collect();
+    let rows = placed
         .into_iter()
         .map(|p| {
             let r = &rows[p.index];
@@ -183,31 +194,51 @@ pub fn thread_tree(conn: &Connection, thread_id: i64) -> Result<Vec<TreeRow>, Ma
                 from: r.from.clone(),
                 date: r.msg.date,
                 tags: tags.remove(&r.msg.id).unwrap_or_default(),
-                snippet: std::mem::take(&mut snippets[p.index]),
                 subject: r.subject.clone(),
                 subject_changed: p.parent.is_none_or(|i| subjects[i] != subjects[p.index]),
             }
         })
-        .collect())
+        .collect();
+    Ok(Tree { rows, files })
 }
 
-/// Snippets of `rows`, in their order, read by `SNIPPET_READERS` threads:
-/// a cold page cache waits on the disk once per file.
-fn read_snippets(rows: &[DbRow]) -> Vec<String> {
-    let per = rows.len().div_ceil(SNIPPET_READERS).max(1);
-    std::thread::scope(|scope| {
-        let chunks: Vec<_> = rows
+/// The snippets of `files`, by message id, in their order, read by
+/// `SNIPPET_READERS` threads (a cold page cache waits on the disk once per
+/// file), until their JSON passes `budget` bytes.  Empty ones are left out.
+#[must_use]
+pub fn read_snippets(files: &[(i64, String)], budget: usize) -> serde_json::Map<String, serde_json::Value> {
+    let per = files.len().div_ceil(SNIPPET_READERS).max(1);
+    let snippets: Vec<String> = std::thread::scope(|scope| {
+        let chunks: Vec<_> = files
             .chunks(per)
-            .map(|chunk| (chunk.len(), scope.spawn(move || chunk.iter().map(|r| read_snippet(&r.path)).collect())))
+            .map(|chunk| (chunk.len(), scope.spawn(move || chunk.iter().map(|(_, path)| read_snippet(path)).collect())))
             .collect();
         chunks
             .into_iter()
             .flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![String::new(); len]))
             .collect()
-    })
+    });
+    let mut out = serde_json::Map::new();
+    let mut used = 0;
+    for ((id, _), snippet) in files.iter().zip(snippets) {
+        if snippet.is_empty() {
+            continue;
+        }
+        let key = id.to_string();
+        // `"key":"text",` with the text's escapes.
+        used += key.len() + serde_json::to_string(&snippet).map_or(0, |t| t.len()) + 4;
+        if used > budget {
+            break;
+        }
+        out.insert(key, serde_json::Value::String(snippet));
+    }
+    out
 }
 
 fn read_snippet(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
     let mut head = Vec::with_capacity(4096);
     let read = std::fs::File::open(path).and_then(|f| f.take(SNIPPET_HEAD_BYTES).read_to_end(&mut head));
     if read.is_ok() { parse_snippet(&head) } else { String::new() }
@@ -251,27 +282,16 @@ fn load_tags(conn: &Connection, thread_id: i64) -> Result<FxHashMap<i64, Vec<Str
     Ok(out)
 }
 
-/// Fit `rows` in `budget` bytes of JSON: past it, rows lose their
-/// snippets; when even that does not fit, the rows that do not are cut.
+/// Fit `rows` in `budget` bytes of JSON: the rows that do not are cut.
 /// Returns whether any row was cut.  A thread this long is rare; its reply
 /// would otherwise pass the protocol's line limit and never arrive.
 #[must_use]
 pub fn fit_reply(rows: &mut Vec<TreeRow>, budget: usize) -> bool {
-    let size = |row: &TreeRow| serde_json::to_vec(row).map_or(0, |v| v.len()) + 1;
     let mut used = 0;
-    let mut cut = None;
-    for (i, row) in rows.iter_mut().enumerate() {
-        let mut bytes = size(row);
-        if used + bytes > budget && !row.snippet.is_empty() {
-            row.snippet.clear();
-            bytes = size(row);
-        }
-        if used + bytes > budget {
-            cut = Some(i);
-            break;
-        }
-        used += bytes;
-    }
+    let cut = rows.iter().position(|row| {
+        used += serde_json::to_vec(row).map_or(0, |v| v.len()) + 1;
+        used > budget
+    });
     if let Some(i) = cut {
         rows.truncate(i);
     }
@@ -282,44 +302,50 @@ pub fn fit_reply(rows: &mut Vec<TreeRow>, budget: usize) -> bool {
 mod tests {
     use super::*;
 
-    fn tree_row(id: i64, snippet: &str) -> TreeRow {
+    fn tree_row(id: i64, name: &str) -> TreeRow {
         TreeRow {
             id,
             message_id: format!("m{id}@example.org"),
             parent: None,
             depth: 0,
-            name: "Ann".into(),
+            name: name.into(),
             from: "Ann <ann@example.org>".into(),
             date: 0,
             tags: vec!["inbox".into()],
-            snippet: snippet.into(),
             subject: "Subject".into(),
             subject_changed: true,
         }
     }
 
     #[test]
-    fn fit_reply_drops_snippets_then_rows() {
-        let snippet = "x".repeat(2000);
-        let rows: Vec<TreeRow> = (0..10).map(|i| tree_row(i, &snippet)).collect();
-        let whole: usize = rows.iter().map(|r| serde_json::to_vec(r).unwrap().len() + 1).sum();
-        let bare = serde_json::to_vec(&tree_row(0, "")).unwrap().len() + 1;
-
+    fn fit_reply_cuts_the_rows_that_pass_the_budget() {
+        let rows: Vec<TreeRow> = (0..10).map(|i| tree_row(i, "Ann")).collect();
+        let one = serde_json::to_vec(&rows[0]).unwrap().len() + 1;
         let mut fits = rows.clone();
-        assert!(!fit_reply(&mut fits, whole));
-        assert!(fits.iter().all(|r| r.snippet == snippet));
-
-        // Room for four whole rows: the rest lose their snippets, none are cut.
-        let mut snipped = rows.clone();
-        assert!(!fit_reply(&mut snipped, whole / 10 * 4 + bare * 6));
-        assert_eq!(snipped.len(), 10);
-        assert!(snipped[..4].iter().all(|r| r.snippet == snippet));
-        assert!(snipped[4..].iter().all(|r| r.snippet.is_empty()));
-
-        // Not even bare rows fit: the tail is cut and the reply says so.
+        assert!(!fit_reply(&mut fits, one * 10));
+        assert_eq!(fits.len(), 10);
         let mut cut = rows;
-        assert!(fit_reply(&mut cut, bare * 3));
+        assert!(fit_reply(&mut cut, one * 3));
         assert_eq!(cut.len(), 3);
+    }
+
+    #[test]
+    fn snippets_come_by_id_in_order_until_the_budget() {
+        let dir = std::env::temp_dir().join(format!("romacs-snip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = Vec::new();
+        for i in 1..=3 {
+            let path = dir.join(format!("{i}.eml"));
+            std::fs::write(&path, format!("Subject: s\r\n\r\nBody number {i}.\r\n")).unwrap();
+            files.push((i, path.to_string_lossy().into_owned()));
+        }
+        files.push((4, String::new()));
+        let all = read_snippets(&files, 1 << 20);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all["2"], "Body number 2.");
+        let first = read_snippets(&files, 30);
+        assert_eq!(first.keys().collect::<Vec<_>>(), ["1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn msg(id: i64, mid: &str, irt: &str, refs: &str) -> TreeMessage {

@@ -211,10 +211,12 @@ fn tree_rows_depths_snippets_and_single_message_show() {
     index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
     let thread = thread_of(&conn, "root-alpha@example.org");
 
-    let rows = romacs_mail::db::tree::thread_tree(&conn, thread).expect("tree");
-    let shape: Vec<(&str, usize, &str, bool)> = rows
+    let tree = romacs_mail::db::tree::thread_tree(&conn, thread).expect("tree");
+    let snippets = romacs_mail::db::tree::read_snippets(&tree.files, 1 << 20);
+    let shape: Vec<(&str, usize, &str, bool)> = tree
+        .rows
         .iter()
-        .map(|r| (r.name.as_str(), r.depth, r.snippet.as_str(), r.subject_changed))
+        .map(|r| (r.name.as_str(), r.depth, snippets[&r.id.to_string()].as_str().unwrap(), r.subject_changed))
         .collect();
     assert_eq!(
         shape,
@@ -224,6 +226,7 @@ fn tree_rows_depths_snippets_and_single_message_show() {
             ("Cy Example", 1, "A side point.", true),
         ]
     );
+    let rows = &tree.rows;
     assert_eq!(rows[1].parent, Some(rows[0].id));
     assert!(rows[2].tags.iter().any(|t| t == "unread"));
 

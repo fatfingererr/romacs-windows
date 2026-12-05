@@ -134,6 +134,11 @@ jumps are `}`/`{`.  Not done: `e` resume, `B`/`F`/`b` browse and flatten,
   that tag causes (`romacs-mail-tree--own-changes`); any other `changed`
   refetches `tree`, redrawn in place when the rows are the same.  The pane
   keeps point and window start when the same message renders again.
+- A `tree` reply reads the index only.  The daemon then reads the message
+  files on another thread and sends that client a `snippets` event
+  (`{thread, snippets: {id: text}}`); the tree fills them into its rows in
+  place and keeps them across refetches, so a cold disk never delays the
+  rows.
 - Never hard-code colours in faces; derive all tag and author colours from
   the theme (`romacs-mail-look.el`), never its dim/comment shade.
 - `h` is `keymap-popup`'s menu key in every map: binding it breaks `?`.

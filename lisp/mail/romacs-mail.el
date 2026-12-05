@@ -629,6 +629,10 @@ mail QUERY does not name."
 (defvar romacs-mail-changed-functions nil
   "Functions called with `changed' event params (a hash table).")
 
+(defvar romacs-mail-snippets-functions nil
+  "Functions called with `snippets' event params (a hash table): a
+thread's snippets by message id, read after its `tree' reply.")
+
 (defvar romacs-mail-reconnect-functions nil
   "Functions called with no arguments after reconnecting to the daemon.")
 
@@ -883,6 +887,8 @@ Connects and queues the request if the handshake has not finished yet."
      (run-hook-with-args 'romacs-mail-status-functions params))
     ("changed"
      (run-hook-with-args 'romacs-mail-changed-functions params))
+    ("snippets"
+     (run-hook-with-args 'romacs-mail-snippets-functions params))
     ("arrived"
      (romacs-mail--notify-arrived params))))
 

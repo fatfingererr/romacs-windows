@@ -442,6 +442,9 @@ fn route_line(
         Ok(r) => r,
         Err(e) => return out_tx.send(format_error_line(&Value::Null, &MailError::Json(e))).is_ok(),
     };
+    if req.method == "tree" {
+        return route_tree(&req, reader_conn, shared, out_tx);
+    }
     if req.method == "send" {
         let state = Arc::clone(shared);
         let tx = out_tx.clone();
@@ -475,7 +478,6 @@ fn dispatch_method(
         "search" => handle_search(params, shared),
         "count" => handle_count(params, reader_conn, shared),
         "show" => handle_show(params, reader_conn, shared),
-        "tree" => handle_tree(params, reader_conn, shared),
         "tags" => handle_tags(params, reader_conn, shared),
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
@@ -599,21 +601,48 @@ fn handle_show(
     Ok(json!({ "messages": messages }))
 }
 
+/// Reply to `tree` from the index at once; its snippets, which need each
+/// message file read, follow on another thread as a `snippets` event to
+/// this client, so a cold disk never holds the rows or the next request.
+fn route_tree(
+    req: &RpcRequest,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+    out_tx: &Sender<String>,
+) -> bool {
+    let (reply, files) = match handle_tree(&req.params, reader_conn, shared) {
+        Ok((thread, val, files)) => (format_result_line(&req.id, &val), Some((thread, files))),
+        Err(err) => (format_error_line(&req.id, &err), None),
+    };
+    if out_tx.send(reply).is_err() {
+        return false;
+    }
+    if let Some((thread, files)) = files {
+        let tx = out_tx.clone();
+        std::thread::spawn(move || {
+            let snippets = crate::db::tree::read_snippets(&files, MAX_LINE_BYTES - 4096);
+            let _ = tx.send(format_event_line("snippets", &json!({ "thread": thread, "snippets": snippets })));
+        });
+    }
+    true
+}
+
 fn handle_tree(
     params: &Value,
     reader_conn: Option<&Connection>,
     shared: &SharedState,
-) -> Result<Value, MailError> {
+) -> Result<(i64, Value, crate::db::tree::Files), MailError> {
     let thread_id = req_i64(params, "thread")?;
     let owned;
     let conn = if let Some(c) = reader_conn { c } else {
         owned = open_reader(&shared.paths.index_path)?;
         &owned
     };
-    let mut rows = thread_tree(conn, thread_id)?;
+    let mut tree = thread_tree(conn, thread_id)?;
     // Room for the reply's envelope under the line limit.
-    let truncated = crate::db::tree::fit_reply(&mut rows, MAX_LINE_BYTES - 4096);
-    Ok(json!({ "rows": rows, "truncated": truncated }))
+    let truncated = crate::db::tree::fit_reply(&mut tree.rows, MAX_LINE_BYTES - 4096);
+    tree.files.truncate(tree.rows.len());
+    Ok((thread_id, json!({ "rows": tree.rows, "truncated": truncated }), tree.files))
 }
 
 fn handle_tags(
