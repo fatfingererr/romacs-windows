@@ -27,12 +27,18 @@
   "Thread columns selected from the daemon's SQL relation (doc/mail-protocol.org).")
 
 (defconst romacs-mail-search--columns
-  '(("State" 1 4)
+  '(("State" 1 7)
     ("Date" 2 10 :align right)
     ("Authors" 3 18)
-    ("Subject" 4 fill)
-    ("Tags" 5 18))
+    ("Subject" 4 nil))
   "Display columns of `romacs-mail-search-mode'.")
+
+(defconst romacs-mail-search--fixed-prefix-width 38
+  "Columns occupied by State, Date, Authors and their separators.")
+
+(defconst romacs-mail-search--state-tags
+  '("unread" "flagged" "replied" "attachment")
+  "Tags already rendered as state glyphs and hidden from tag chips.")
 
 (defvar-local romacs-mail-search--query nil
   "Query string displayed by this search buffer.")
@@ -48,19 +54,67 @@
 
 ;;; Pure row formatting
 
+(defun romacs-mail-search--query-tags (query)
+  "Return positive `tag:NAME' values searched by QUERY."
+  (let ((tags nil)
+        (pos 0)
+        (q (or query "")))
+    (while (string-match "\\(?:\\`\\|[[:space:](\"]\\)tag:\\([^[:space:])\"]+\\)" q pos)
+      (let ((tag (match-string 1 q)))
+        (unless (member tag tags) (push tag tags)))
+      (setq pos (match-end 0)))
+    (nreverse tags)))
+
+(defun romacs-mail-search--hidden-tags (query)
+  "Return tags hidden from search chips for QUERY."
+  (append romacs-mail-search--state-tags (romacs-mail-search--query-tags query)))
+
 (defun romacs-mail-search--state-cell (unread-p tags attach)
-  "Build the state icon string from UNREAD-P, TAGS list and ATTACH flag."
+  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag."
   (concat
    (if unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
-   (if (member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark) "")
+   " "
+   (cond
+    ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
+    ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
+    (t " "))
+   " "
+   (if (member "replied" tags) (romacs-mail-icon 'mail-replied 'romacs-mail-replied-mark) " ")
+   " "
    (if (or (and (integerp attach) (> attach 0)) (member "attachment" tags))
        (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
-     "")
-   (if (member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark) "")))
+     " ")))
 
-(defun romacs-mail-search--format-row (raw sql-key &optional date-ctx)
+(defun romacs-mail-search--truncate-px (text max-px)
+  "Truncate TEXT so its pixel width does not exceed MAX-PX, using `…'."
+  (if (<= (string-pixel-width text) max-px)
+      text
+    (let* ((ell-px (string-pixel-width "…"))
+           (target (max 0 (- max-px ell-px)))
+           (lo 0)
+           (hi (length text)))
+      (while (< lo hi)
+        (let ((mid (/ (+ lo hi 1) 2)))
+          (if (<= (string-pixel-width (substring text 0 mid)) target)
+              (setq lo mid)
+            (setq hi (1- mid)))))
+      (concat (substring text 0 lo) "…"))))
+
+(defun romacs-mail-search--fit-subject (subject count-str budget char-px)
+  "Fit SUBJECT and COUNT-STR within BUDGET columns (using CHAR-PX when graphic)."
+  (let* ((cnt-w (string-width count-str))
+         (subj-budget (max 4 (- budget cnt-w)))
+         (fitted (if (and char-px (> char-px 0) (fboundp 'string-pixel-width))
+                     (let ((max-px (max char-px (- (* budget char-px)
+                                                   (string-pixel-width count-str)))))
+                       (romacs-mail-search--truncate-px subject max-px))
+                   (romacs-mail-truncate-width subject subj-budget))))
+    (concat fitted count-str)))
+
+(defun romacs-mail-search--format-row (raw sql-key &optional date-ctx hidden width char-px)
   "Convert RAW SQL thread row and SQL-KEY into a formatted display row vector.
-DATE-CTX is a plist from `romacs-mail-date-context' (default current context)."
+DATE-CTX is from `romacs-mail-date-context', HIDDEN lists omitted tags,
+WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
   (let* ((id (nth 0 raw))
          (newest (nth 1 raw))
          (subject (or (nth 2 raw) "(no subject)"))
@@ -70,35 +124,57 @@ DATE-CTX is a plist from `romacs-mail-date-context' (default current context)."
          (tags (split-string (or (nth 6 raw) "") " " t))
          (attach (or (nth 7 raw) 0))
          (unread-p (or (and (integerp unread) (> unread 0)) (member "unread" tags)))
-         (subj-str (concat (propertize subject 'face (if unread-p 'romacs-mail-subject-unread 'romacs-mail-subject))
-                           (if (and (integerp total) (> total 1))
-                               (propertize (format " (%d)" total) 'face 'romacs-mail-count)
-                             "")))
+         (avail (max 24 (- (or width 100) romacs-mail-search--fixed-prefix-width)))
+         (tags-str (romacs-mail-format-tags-bounded
+                    tags (or hidden romacs-mail-search--state-tags)
+                    (min 28 (max 10 (/ avail 3)))))
+         (tags-w (string-width tags-str))
+         (subj-budget (max 10 (- avail (if (> tags-w 0) (+ tags-w 3) 1))))
+         (count-str (if (and (integerp total) (> total 1))
+                        (propertize (format " (%d)" total) 'face 'romacs-mail-count)
+                      ""))
+         (subj-styled (propertize subject 'face (if unread-p 'romacs-mail-subject-unread 'romacs-mail-subject)))
+         (subj-fit (romacs-mail-search--fit-subject subj-styled count-str subj-budget char-px))
+         (subj-cell (if (> tags-w 0)
+                        (concat subj-fit
+                                (propertize " " 'display `(space :align-to (- right ,(+ tags-w 1))))
+                                tags-str)
+                      subj-fit))
          (meta (list :id id :newest newest :subject subject :authors authors
                      :total total :unread unread :tags tags :attach attach)))
     (vector id
             (romacs-mail-search--state-cell unread-p tags attach)
             (propertize (romacs-mail-relative-date newest date-ctx) 'face 'romacs-mail-date)
             (propertize authors 'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read))
-            subj-str
-            (romacs-mail-format-tags tags)
+            subj-cell
+            tags-str
             meta
             sql-key)))
 
-(defun romacs-mail-search--format-page (page key-fn)
-  "Return PAGE with its `:rows' formatted using KEY-FN."
+(defun romacs-mail-search--buffer-metrics (buf)
+  "Return (WIDTH . CHAR-PX) for search buffer BUF."
+  (let* ((win (and (buffer-live-p buf) (get-buffer-window buf)))
+         (width (if (buffer-live-p buf) (romacs-list-columns buf) 100))
+         (char-px (and win (display-graphic-p (window-frame win))
+                       (window-font-width win))))
+    (cons width char-px)))
+
+(defun romacs-mail-search--format-page (page key-fn &optional buf hidden)
+  "Return PAGE with its `:rows' formatted using KEY-FN for BUF and HIDDEN tags."
   (let* ((raw-rows (plist-get page :rows))
          (start (or (plist-get page :start) 0))
          (n (plist-get page :n))
          (slice (if n (seq-subseq raw-rows start (+ start n))
                   (if (> start 0) (seq-subseq raw-rows start) raw-rows)))
          (date-ctx (romacs-mail-date-context))
+         (metrics (romacs-mail-search--buffer-metrics buf))
          (first-key (plist-get page :first))
          (idx 0)
          (formatted (vconcat
                      (mapcar (lambda (raw)
                                (prog1 (romacs-mail-search--format-row
-                                       raw (funcall key-fn raw first-key idx) date-ctx)
+                                       raw (funcall key-fn raw first-key idx)
+                                       date-ctx hidden (car metrics) (cdr metrics))
                                  (setq idx (1+ idx))))
                              slice))))
     (list :rows formatted
@@ -108,16 +184,18 @@ DATE-CTX is a plist from `romacs-mail-date-context' (default current context)."
           :more (plist-get page :more)
           :stamp (plist-get page :stamp))))
 
-(defun romacs-mail-search--wrap-source (sql-source)
-  "Wrap `romacs-rows-sql' SQL-SOURCE to yield formatted mail thread rows."
-  (let ((key-fn (romacs-rows-source-key sql-source)))
+(defun romacs-mail-search--wrap-source (sql-source &optional query)
+  "Wrap `romacs-rows-sql' SQL-SOURCE to yield formatted mail thread rows for QUERY."
+  (let ((key-fn (romacs-rows-source-key sql-source))
+        (buf (current-buffer))
+        (hidden (romacs-mail-search--hidden-tags (or query romacs-mail-search--query))))
     (romacs-rows-source
      (lambda (view anchor n land)
        (let ((page (romacs-rows-ask
                     sql-source view anchor n
-                    (lambda (p) (funcall land (romacs-mail-search--format-page p key-fn))))))
+                    (lambda (p) (funcall land (romacs-mail-search--format-page p key-fn buf hidden))))))
          (if (romacs-rows-page-p page)
-             (romacs-mail-search--format-page page key-fn)
+             (romacs-mail-search--format-page page key-fn buf hidden)
            page)))
      :id 0
      :key (lambda (row &rest _) (aref row 7))
@@ -136,7 +214,7 @@ DATE-CTX is a plist from `romacs-mail-date-context' (default current context)."
             "   "
             (romacs-key-hint
              "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open · \\[romacs-mail-search-archive] archive · \\[romacs-mail-search-delete] delete · \\[romacs-list-rows-filter] filter · \\[romacs-mail-search] search · \\[romacs-mail-search-help] help"
-             'shadow))))
+             'romacs-mail-muted))))
 
 (defun romacs-mail-search--apply-reply (result)
   "Show SQL search RESULT (`from', `where', `args') in the current buffer."
@@ -368,8 +446,9 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
 \\{romacs-mail-search-mode-map}"
   :interactive nil
   (setq-local romacs-list-rows-columns romacs-mail-search--columns
+              truncate-string-ellipsis "…"
               header-line-format '(:eval (romacs-mail-search--header-line))
-              romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'shadow))
+              romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh))))
 
 ;;;###autoload
