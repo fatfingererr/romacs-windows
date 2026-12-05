@@ -515,6 +515,7 @@ marked where they show; a trailing `*' marks a prefix.")
               (setq left (1- left))
               (let ((ov (make-overlay (match-beginning 0) (match-end 0))))
                 (overlay-put ov 'romacs-mail-term t)
+                (overlay-put ov 'evaporate t)
                 (overlay-put ov 'face 'romacs-mail-match)))))))))
 
 (defun romacs-mail-show--render (&optional keep-id)

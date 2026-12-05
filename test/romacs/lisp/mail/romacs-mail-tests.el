@@ -1538,7 +1538,63 @@ words go to the daemon and its lines replace the snippets."
         ;; Cleared, the search's view is back.
         (romacs-mail-tree--set-filter nil)
         (should (= (length romacs-mail-tree--visible) 5))
-        (should (gethash 1 romacs-mail-tree--context))))))
+        (should (gethash 1 romacs-mail-tree--context))
+        ;; From the pane, n and p step over the dim rows, as in the tree.
+        (romacs-mail-tree--goto 2)
+        (romacs-mail-tree-pane-step (current-buffer) 1)
+        (should (eql (romacs-mail-tree--id-at-point) 5))
+        (romacs-mail-tree-pane-step (current-buffer) -1)
+        (should (eql (romacs-mail-tree--id-at-point) 2))
+        ;; Filtered, left and opened again from another search: as new.
+        (romacs-mail-tree--set-filter "dee")
+        (should (romacs-mail-tests--wait (lambda () (eql (romacs-mail-tree--id-at-point) 4))))
+        (setq romacs-mail-tree--only "Ann")
+        (let ((tree (current-buffer)))
+          (setq fake-requests nil)
+          (romacs-mail-show 7 "deeper")
+          (should (eq (current-buffer) tree))
+          (should (romacs-mail-tests--wait (lambda () (assoc "tree" fake-requests))))
+          (should (romacs-mail-tests--wait (lambda () romacs-mail-tree--query-matches)))
+          (should-not (or romacs-mail-tree--filter romacs-mail-tree--only romacs-mail-tree--found))
+          (should (equal (romacs-mail-tree--marked-terms) '("reply")))
+          (should (= (length romacs-mail-tree--visible) 5)))))))
+
+(ert-deftest romacs-mail-search-same-rows-again-keep-the-row-at-point ()
+  "A live list whole at its limit is kept on RET as it is; the same
+search again, as for changed mail, keeps the row at point."
+  (let ((romacs-mail-tests--capabilities ["search" "count" "tag" "status" "configure"]))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("search" (romacs-agent-rpc-result
+                       id (apply #'romacs-agent-rpc-object
+                                 "from" "threads" "where" :null "args" [] "search" 4 "terms" []
+                                 (and (gethash "limit" params) (list "total" 3)))))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (romacs-mail-connect)
+      (should (romacs-mail-tests--wait #'romacs-mail-connected-p))
+      (save-window-excursion
+        (delete-other-windows)
+        (cl-letf (((symbol-function 'romacs-mail-read-query)
+                   (lambda (_prompt _initial on-change)
+                     (funcall on-change "subject")
+                     (should (romacs-mail-tests--wait
+                              (lambda () (with-current-buffer (window-buffer (selected-window))
+                                           romacs-mail-search--source))))
+                     "subject")))
+          (romacs-mail-search (romacs-mail-search-read "Mail search: ")))
+        (romacs-mail-tests--wait (lambda () nil) 0.2)
+        ;; All three threads came with the live search: none asked again.
+        (should (= 1 (cl-count "search" fake-requests :key #'car :test #'equal)))
+        (should-not romacs-mail-search--partial)
+        (should (romacs-mail-tests--wait (lambda () (eql (plist-get (romacs-mail-search--current-meta) :id) 1))))
+        (romacs-list-next 1)
+        (should (eql (plist-get (romacs-mail-search--current-meta) :id) 2))
+        (fake-send-event "changed" (romacs-agent-rpc-object "threads" [3]))
+        (should (romacs-mail-tests--wait
+                 (lambda () (= 2 (cl-count "search" fake-requests :key #'car :test #'equal)))))
+        (romacs-mail-tests--wait (lambda () nil) 0.3)
+        (should (eql (plist-get (romacs-mail-search--current-meta) :id) 2))))))
 
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here

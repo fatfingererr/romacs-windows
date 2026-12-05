@@ -643,7 +643,7 @@ view or a search's query, each with how many messages match."
      (if romacs-mail-tree--only
          (concat "  " (propertize (concat "only " romacs-mail-tree--only) 'face 'romacs-mail-match))
        "")
-     (if (and romacs-mail-tree--query-matches (not romacs-mail-tree--filter))
+     (if (and romacs-mail-tree--query-matches (not (or romacs-mail-tree--filter romacs-mail-tree--only)))
          (concat "  " (romacs-mail-icon 'search 'romacs-mail-match) " "
                  (propertize (romacs-mail-truncate-width romacs-mail-tree--query 30) 'face 'romacs-mail-match)
                  (funcall matches (hash-table-count romacs-mail-tree--query-matches)))
@@ -903,11 +903,14 @@ tree when none does; a tree window too small to split shows it elsewhere."
                                  #'romacs-mail-tree--load-pane-if-shown (current-buffer))))))
 
 (defun romacs-mail-tree-pane-step (tree n)
-  "Move TREE's point N rows and show that message in its pane now."
+  "Move TREE's point to the next matching row (the previous when N is
+negative), as `n' and `p' do in the tree, and show its message now."
   (when-let* ((win (get-buffer-window tree)))
     (with-selected-window win
       (let ((before (romacs-mail-tree--id-at-point)))
-        (romacs-list-next n)
+        (romacs-mail-tree--move-to-index
+         (romacs-mail-tree--find romacs-mail-tree--visible (romacs-mail-tree--visible-index)
+                                 (if (< n 0) -1 1) #'romacs-mail-tree--matching-p))
         (unless (eql before (romacs-mail-tree--id-at-point))
           (setq romacs-mail-tree--wanted (romacs-mail-tree--id-at-point))
           (romacs-mail-tree--load-pane tree))))
@@ -1359,7 +1362,13 @@ QUERY, the search it was found by, marks the messages it matches."
       (setq romacs-mail-tree--thread-id thread-id
             romacs-mail-tree--wanted nil
             romacs-mail-tree--query (and query (not (member (string-trim query) '("" "*"))) query)
-            romacs-mail-tree--query-matches nil)
+            romacs-mail-tree--query-matches nil
+            romacs-mail-tree--query-terms nil
+            ;; Opened anew, a buried tree forgets how it was narrowed.
+            romacs-mail-tree--filter nil
+            romacs-mail-tree--found nil
+            romacs-mail-tree--only nil)
+      (cl-incf romacs-mail-tree--filter-generation)
       (romacs-mail-tree--pane-buffer))
     (pop-to-buffer-same-window buf)
     (with-current-buffer buf

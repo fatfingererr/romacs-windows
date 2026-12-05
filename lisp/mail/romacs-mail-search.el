@@ -85,6 +85,13 @@ See `romacs-mail-search--narrow-width'.")
 (defvar-local romacs-mail-search--partial nil
   "Non-nil when the list holds only the newest threads the query matches.")
 
+(defvar-local romacs-mail-search--live nil
+  "Non-nil while the list is a live search's preview: it asks the newest
+threads only, also when it searches again for changed mail.")
+
+(defvar-local romacs-mail-search--shown nil
+  "The query and the daemon's `from', `where' and `args' the list shows.")
+
 (defvar-local romacs-mail-search--terms nil
   "The query's text terms, as the daemon's `search' gave them.")
 
@@ -371,7 +378,10 @@ those not asked yet; draw them again when it answers."
     (if (string-empty-p hints) lead (concat lead "   " hints))))
 
 (defun romacs-mail-search--apply-reply (result)
-  "Show SQL search RESULT (`from', `where', `args') in the current buffer."
+  "Show SQL search RESULT (`from', `where', `args') in the current buffer.
+The same query's rows again, as after changed mail or a whole search
+replacing a live one, are drawn in place: the row at point and the
+list's filter stay."
   (let* ((db (romacs-mail-index-db))
          (from (gethash "from" result))
          (raw-where (gethash "where" result))
@@ -382,22 +392,31 @@ those not asked yet; draw them again when it answers."
       (error "Mail SQLite index is not open"))
     (let ((terms (gethash "terms" result)))
       (setq romacs-mail-search--terms (and (vectorp terms) (append terms nil))))
-    (let* ((sql-source (romacs-rows-sql db
+    (let ((total (gethash "total" result))
+          (shown (list romacs-mail-search--query from where args))
+          (sid (gethash "search" result)))
+      (setq romacs-mail-search--search-id (and (integerp sid) sid)
+            romacs-mail-search--partial (and (integerp total) (> total romacs-mail-search-live-limit)))
+      (if (and romacs-mail-search--source (equal shown romacs-mail-search--shown))
+          (romacs-rows-changed romacs-mail-search--source)
+        (romacs-mail-search--show-source db from where args)
+        (setq romacs-mail-search--shown shown))
+      (when romacs-mail-search--on-reply
+        (funcall romacs-mail-search--on-reply total)))))
+
+(defun romacs-mail-search--show-source (db from where args)
+  "Show the rows of FROM, WHERE and ARGS in DB as a new source."
+  (let* ((sql-source (romacs-rows-sql db
                                         :from from
                                         :columns romacs-mail-search--sql-columns
                                         :id "id"
                                         :order '(("newest" . desc) ("id" . asc))
                                         :where where
                                         :args args))
-           (source (romacs-mail-search--wrap-source sql-source))
-           (sid (gethash "search" result)))
-      (setq romacs-mail-search--source source
-            romacs-mail-search--search-id (and (integerp sid) sid)
-            romacs-mail-search--partial (integerp (gethash "total" result)))
-      (romacs-mail-search--fit-columns)
-      (romacs-list-rows-show source)
-      (when romacs-mail-search--on-reply
-        (funcall romacs-mail-search--on-reply (gethash "total" result))))))
+           (source (romacs-mail-search--wrap-source sql-source)))
+    (setq romacs-mail-search--source source)
+    (romacs-mail-search--fit-columns)
+    (romacs-list-rows-show source)))
 
 (defun romacs-mail-search--run (query &optional live)
   "Run daemon `search' for QUERY in the current search buffer.
@@ -411,11 +430,7 @@ quiet about a query not yet whole."
                         (append (and (integerp romacs-mail-search--search-id)
                                      (list "replace" romacs-mail-search--search-id))
                                 (and live (list "limit" romacs-mail-search-live-limit))))))
-    (unless (and (equal query romacs-mail-search--query) romacs-mail-search--hits)
-      (setq romacs-mail-search--hits (make-hash-table :test #'eql)))
-    (setq romacs-mail-search--query query
-          romacs-mail-search--partial live)
-    (force-mode-line-update)
+    (setq romacs-mail-search--live live)
     (romacs-mail-request
      "search" params
      (lambda (result err)
@@ -427,7 +442,13 @@ quiet about a query not yet whole."
               (err (romacs-mail--notify
                     (format "Search error: %s" (or (gethash "message" err) "unknown"))
                     'error))
-              (t (romacs-mail-search--apply-reply result))))))))))
+              ;; Only a query that searched takes the list's place: one
+              ;; typed half (an open quote) leaves the last one shown.
+              (t (unless (and (equal query romacs-mail-search--query) romacs-mail-search--hits)
+                   (setq romacs-mail-search--hits (make-hash-table :test #'eql)))
+                 (setq romacs-mail-search--query query)
+                 (force-mode-line-update)
+                 (romacs-mail-search--apply-reply result))))))))))
 
 (defun romacs-mail-search--on-changed (params)
   "Notify every live search buffer that thread rows in PARAMS changed.
@@ -442,7 +463,7 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
                      romacs-mail-search--source)
             (if (and (integerp romacs-mail-search--search-id)
                      romacs-mail-search--query)
-                (romacs-mail-search--run romacs-mail-search--query)
+                (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)
               (romacs-rows-changed romacs-mail-search--source ids))))))))
 
 (defun romacs-mail-search--on-status (_params)
@@ -694,7 +715,7 @@ It persists in the image, as `romacs-option-save' does."
 (defun romacs-mail-search-read (prompt &optional initial)
   "Read a query with PROMPT (INITIAL its start), showing its threads as it
 is typed in the window it was asked from.  The list is left for
-`romacs-mail-search' to keep; \[keyboard-quit] puts the window back."
+`romacs-mail-search' to keep; \\[keyboard-quit] puts the window back."
   (let* ((window (selected-window))
          (before (list (window-buffer window) (window-start window) (window-point window)))
          (preview nil)
@@ -742,7 +763,8 @@ QUERY's threads, or nil when there is none to keep."
       (if (get-buffer name)
           (progn (kill-buffer preview) nil)
         (with-current-buffer preview
-          (setq romacs-mail-search--on-reply nil)
+          (setq romacs-mail-search--on-reply nil
+                romacs-mail-search--live nil)
           (rename-buffer name)
           (when (or (not (equal romacs-mail-search--query query)) romacs-mail-search--partial)
             (romacs-mail-search--run query)))
