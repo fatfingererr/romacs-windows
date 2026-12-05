@@ -121,7 +121,8 @@
   "Nil, or the name of the review list's row this view shows the change
 of: its files are recorded under it, for the row to count them.")
 (defvar-local vc-change-extra-hints nil
-  "More commands for the view's header line, as `romacs-key-hints' takes them.")
+  "More commands for the view's header line, as `romacs-key-hints' takes them.
+They lead the line: the view's own hints drop first in a narrow window.")
 (defvar-local vc-change--refined nil "Hunks refined, or `queued' for refining.")
 (defvar-local vc-change--refine-timer nil "The idle timer refining the queued hunks.")
 (defvar-local vc-change--refine-queue nil
@@ -1095,12 +1096,12 @@ display-only indentation (`buffer-substring--filter' with DELETE)."
 
 (defun vc-change--hints ()
   "The header line: the view's commands and the keys running them."
-  (concat " " (romacs-key-hints `((romacs-sections-toggle . "fold") (romacs-sections-toggle-all . "fold all")
-                                  (vc-change-visit . "visit") (vc-change-revert . "revert")
-                                  (vc-change-toggle-reviewed . "reviewed")
-                                  (vc-change-next-unreviewed . "next unreviewed") (vc-change-refresh . "refresh")
-                                  ,@vc-change-extra-hints)
-                                'shadow)))
+  (romacs-key-hints-after " " `(,@vc-change-extra-hints
+                                (vc-change-toggle-reviewed . "reviewed") (vc-change-next-unreviewed . "next unreviewed")
+                                (vc-change-visit . "visit") (romacs-sections-toggle . "fold")
+                                (vc-change-revert . "revert") (romacs-sections-toggle-all . "fold all")
+                                (vc-change-refresh . "refresh"))
+                          'shadow))
 
 (defvar-keymap vc-change-files-mode-map
   :doc "Keys of `vc-change-files-mode': fold, move and visit."

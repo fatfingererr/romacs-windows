@@ -364,7 +364,7 @@ blame: quitting it stops the read, and what comes after is dropped."
                              ((stringp vc-blame--state) (propertize "  failed" 'face 'error))
                              (t ""))
                        "   ")))
-    (concat title (romacs-key-hints vc-blame--hints 'shadow (max 0 (- (window-width) (string-width title)))))))
+    (romacs-key-hints-after title vc-blame--hints 'shadow)))
 
 (defvar-keymap vc-blame-mode-map
   :doc "Keys of a buffer showing its blame."

@@ -7,7 +7,8 @@
 ;; buffer's active keymaps when the text is drawn, so a hint shows what
 ;; the buffer really runs: its own maps (minor modes, local, global), never a
 ;; transient map or a map at point, which come and go while a hint shows.  `romacs-key-hints' makes a hint line from
-;; commands; `romacs-key-hint' resolves the \\=\\[COMMAND] of a sentence.
+;; commands, `romacs-key-hints-after' one that fits its window;
+;; `romacs-key-hint' resolves the \\=\\[COMMAND] of a sentence.
 ;; Both keep their result per buffer until its keymaps change, for mode
 ;; and header lines, which redisplay asks for far more often than a key
 ;; is rebound.
@@ -134,6 +135,14 @@ leading hints that fit whole in that many columns are kept."
     (romacs-key-hint--cached
      (list commands face max-cols separator)
      (lambda () (romacs-key-hint--line commands face max-cols separator)))))
+
+(defun romacs-key-hints-after (prefix commands &optional face)
+  "PREFIX, then the hints of COMMANDS in FACE (`romacs-key-hints') that fit
+whole in the rest of the selected window's width.
+A header or mode line's `:eval' runs with its own window selected, so
+there it fits that window.  Order COMMANDS most important first: the
+last ones drop as the window narrows."
+  (concat prefix (romacs-key-hints commands face (max 0 (- (window-width) (string-width prefix))))))
 
 (defun romacs-key-hint (text &optional face)
   "TEXT, a sentence, through `substitute-command-keys' in the current buffer.

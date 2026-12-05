@@ -126,7 +126,7 @@ MESSAGE names shortened."
                        (propertize (concat "  " (string-replace "%" "%%" (abbreviate-file-name (or vc-reflog--root ""))))
                                    'face 'shadow)
                        "   ")))
-    (concat title (romacs-key-hints vc-reflog--hints 'shadow (max 0 (- (window-width) (string-width title)))))))
+    (romacs-key-hints-after title vc-reflog--hints 'shadow)))
 
 (defvar-keymap vc-reflog-mode-map
   :doc "Keys of a reflog."

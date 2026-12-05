@@ -121,6 +121,20 @@ anywhere but under the test's scratch directory."
 
 ;;;; The machinery
 
+(ert-deftest vc-ops-popups-offer-stop-only-while-an-operation-runs ()
+  (vc-ops-tests--with-repo
+    (let ((keymap-popup-backend #'keymap-popup-backend-side-window)
+          (finish nil))
+      (with-temp-buffer
+        (setq default-directory root)
+        (cl-flet ((rows () (vc-ops-dispatch)
+                    (prog1 (with-current-buffer (keymap-popup--popup-buffer) (buffer-string))
+                      (keymap-popup-dismiss))))
+          (should-not (string-match-p "Stop it" (rows)))
+          (vc-ops-run root "Waiting" "waited" (lambda (f) (setq finish f)))
+          (unwind-protect (should (string-match-p "Stop it" (rows)))
+            (funcall finish nil)))))))
+
 (ert-deftest vc-ops-runs-one-operation-per-repository ()
   (vc-ops-tests--with-repo
     (let ((finish nil))
@@ -704,6 +718,22 @@ come from the backend as the prompt shows, hold it."
           (should-not (vc-ops-tests--do t #'vc-review-change-land))
           (should (string-match-p "2 of its 3 files unreviewed" (car vc-ops-tests--questions)))
           (should (equal (vc-ops-tests--head root) (vc-ops-tests--head tree))))))))
+
+(ert-deftest vc-ops-review-landing-keeps-the-view-s-unfolded-files ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
+      (vc-ops-tests--commit tree "c.txt" "c\n" "feature c")
+      (with-current-buffer (vc-ops-tests--open-row (vc-ops-tests--reviewing root) (list 'worktree tree))
+        (set-window-buffer (selected-window) (current-buffer))
+        (romacs-sections-expand (cadr (romacs-sections-roots)))
+        (let ((deadline (+ (float-time) 20)))
+          (while (and (vc-change-busy-p) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+        (should (equal (vc-change--open-files) '("c.txt")))
+        (should-not (vc-ops-tests--do t #'vc-review-change-land))
+        (should (equal (vc-ops-tests--head root) (vc-ops-tests--head tree)))
+        (should (equal (vc-change--open-files) '("c.txt")))))))
 
 (ert-deftest vc-ops-review-drops-from-the-change-view ()
   (vc-ops-tests--with-repo

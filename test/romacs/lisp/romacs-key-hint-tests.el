@@ -86,6 +86,14 @@
                                       nil 12))
                    "s search"))))
 
+(ert-deftest romacs-key-hints-after-fit-whole-hints-in-the-window ()
+  (romacs-key-hint-tests--in (romacs-key-hint-tests--map)
+    (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 14)))
+      (should (equal (substring-no-properties
+                      (romacs-key-hints-after " " '((romacs-key-hint-tests-search . "search")
+                                                    (romacs-key-hint-tests-open . "open"))))
+                     " s search")))))
+
 (ert-deftest romacs-key-hints-ignore-a-transient-map ()
   (romacs-key-hint-tests--in (romacs-key-hint-tests--map)
     (let ((overriding-terminal-local-map (make-sparse-keymap)))
