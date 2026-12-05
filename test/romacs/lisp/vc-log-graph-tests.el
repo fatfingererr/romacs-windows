@@ -171,6 +171,32 @@
     (should (= (plist-get (car landed) :n) 0))
     (should-not (plist-get (car landed) :more))))
 
+(ert-deftest vc-log-graph-feed-waits-for-a-row-asked-by-id ()
+  ;; A new listing streams in with a commit on top: the row kept at line 3
+  ;; is at line 4 now.  Lines 0..3 come first: its old line is no answer.
+  (let* ((feed (vc-log-graph-tests--feed)) (source (vc-log-graph-source feed)) (landed nil))
+    (should-not (romacs-rows-page-p (romacs-rows-ask source nil '(at "c3" . 3) 2 (lambda (page) (push page landed)))))
+    (vc-log-graph--feed-add feed (mapcar #'vc-log-graph-tests--line '(9 0 1 2)))
+    (vc-log-graph--feed-land feed)
+    (should-not landed)
+    (vc-log-graph--feed-add feed (mapcar #'vc-log-graph-tests--line '(3 4)))
+    (vc-log-graph--feed-land feed)
+    (should (equal (vc-log-graph-tests--ids (car landed)) '("c3" "c4"))))
+  ;; Gone: once a page past where it was came, or the log ended, from its
+  ;; old line.
+  (let* ((feed (vc-log-graph-tests--feed)) (source (vc-log-graph-source feed)) (landed nil))
+    (romacs-rows-ask source nil '(at "gone" . 1) 2 (lambda (page) (push page landed)))
+    (vc-log-graph--feed-add feed (mapcar #'vc-log-graph-tests--line '(0 1)))
+    (vc-log-graph--feed-land feed)
+    (should-not landed)
+    (vc-log-graph--feed-add feed (mapcar #'vc-log-graph-tests--line '(2 3)))
+    (vc-log-graph--feed-land feed)
+    (should (equal (vc-log-graph-tests--ids (car landed)) '("c1" "c2")))
+    (setq landed nil)
+    (romacs-rows-ask source nil '(at "gone" . 3) 5 (lambda (page) (push page landed)))
+    (vc-log-graph--feed-end feed nil)
+    (should (equal (vc-log-graph-tests--ids (car landed)) '("c3")))))
+
 (ert-deftest vc-log-graph-id-width-is-the-first-commits ()
   (let ((feed (vc-log-graph-tests--feed)))
     (vc-log-graph--feed-add feed '("|"))
