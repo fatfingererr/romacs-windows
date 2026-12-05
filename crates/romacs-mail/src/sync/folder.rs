@@ -5,8 +5,8 @@
 use super::SyncHost;
 use super::flags::Flags;
 use super::local::{
-    LocalFile, deliver, download_base, ensure_maildir, file_message_id, file_subject, list_folder,
-    normalize_message_id,
+    LocalFile, crlf_to_lf, deliver, download_base, ensure_maildir, file_message_id, file_subject,
+    lf_to_crlf, list_folder, normalize_message_id,
 };
 use super::mbsync::parse_mbsync_state;
 use super::plan::{
@@ -341,7 +341,8 @@ fn carry_out<S: Read + Write>(
             None => {
                 let body = client.uid_fetch_body(n.uid)?;
                 let base = download_base(commit.uidvalidity, n.uid);
-                let path = deliver(&job.dir, &base, n.flags, &body).map_err(folder_err)?;
+                let path =
+                    deliver(&job.dir, &base, n.flags, &crlf_to_lf(&body)).map_err(folder_err)?;
                 (base, n.flags, path)
             }
         };
@@ -406,7 +407,7 @@ fn upload<S: Read + Write>(
     if let Some(uid) = find_by_message_id(client, mid.as_deref())? {
         return Ok(uid);
     }
-    let bytes = std::fs::read(&f.path).map_err(folder_err)?;
+    let bytes = lf_to_crlf(&std::fs::read(&f.path).map_err(folder_err)?);
     let flags = f.flags.intersect(Flags::PULLED).imap_names();
     let appended = client.append(&job.server, &flags, None, &bytes)?;
     if let Some(au) = appended.filter(|au| au.uid_validity == uidvalidity) {

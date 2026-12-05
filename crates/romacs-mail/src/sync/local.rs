@@ -108,6 +108,37 @@ pub fn deliver(dir: &Path, base: &str, flags: Flags, bytes: &[u8]) -> std::io::R
     Ok(dest)
 }
 
+/// The server's CRLF lines as the Maildir's LF (as mbsync stores them); a
+/// lone CR stays.
+#[must_use]
+pub fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A Maildir file's LF lines as the CRLF IMAP wants; lines already ending
+/// in CRLF stay as they are.
+#[must_use]
+pub fn lf_to_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 40);
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && (i == 0 || bytes[i - 1] != b'\r') {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+    out
+}
+
 /// Headers of a message file: its first 64 KiB is plenty.
 fn read_head(path: &Path) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(16 * 1024);
@@ -167,6 +198,14 @@ mod tests {
         assert_eq!(normalize_message_id(" <a@b.c> "), Some("a@b.c".into()));
         assert_eq!(normalize_message_id("a@b.c"), Some("a@b.c".into()));
         assert_eq!(normalize_message_id("<>"), None);
+    }
+
+    #[test]
+    fn line_endings_convert_both_ways() {
+        assert_eq!(crlf_to_lf(b"a\r\nb\rc\r\n\r\n"), b"a\nb\rc\n\n");
+        assert_eq!(lf_to_crlf(b"\na\nb\r\nc"), b"\r\na\r\nb\r\nc");
+        let wire = b"Subject: x\r\n\r\nbody\r\n".to_vec();
+        assert_eq!(lf_to_crlf(&crlf_to_lf(&wire)), wire);
     }
 
     #[test]
