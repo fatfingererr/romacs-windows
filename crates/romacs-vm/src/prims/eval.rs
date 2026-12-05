@@ -2,12 +2,16 @@
 //! a call of the caller's engine, not a nested one, so a wait under it
 //! parks its turn (`park.rs`). Its entry is released after the call on
 //! every exit. Rust callers evaluate in place (`Vm::eval_primitive`).
+//! Compiling the datum runs Lisp (expanders, a macro's autoload, which
+//! loads): a run nested in the caller's engine, as any leaf's Lisp is
+//! (`Vm::leaf_lisp`), its registers set aside.
 use super::*;
 use crate::eval_form::Evaluation;
 
 defsubr! { name = "eval", gnu = "eval.c:2398", effect = Global,
 fn eval(cx, form: Value; optional lexical: Value) -> Step {
-    let (entry, captures) = match cx.vm_mut().eval_prepare(&[form, lexical]) {
+    let prepared = cx.vm_mut().leaf_lisp(|vm| vm.eval_prepare(&[form, lexical]));
+    let (entry, captures) = match prepared {
         Ok(Evaluation::Value(value)) => return Ok(Step::Done(value)),
         Ok(Evaluation::Request(entry, captures)) => (entry, captures),
         Err(_) if cx.vm_mut().mutator.propagated_escape.is_some() => return Err(Fault::Escape),

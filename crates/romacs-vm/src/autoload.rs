@@ -360,6 +360,40 @@ mod tests {
         assert_eq!(vm.display(cell).unwrap(), "(autoload \"al-gc-nodef\" nil nil nil)");
     }
 
+    /// `eval` called from running Lisp compiles its form in place; a macro
+    /// autoload in it loads its file, a run nested in the calling engine's,
+    /// whose registers must be set aside first.
+    #[test]
+    fn eval_from_lisp_loads_an_autoloaded_macro_in_its_form() {
+        let d = dir("eval-macro");
+        let mut vm = Vm::new();
+        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        // Each way running Lisp can compile a form, its own macro and file.
+        for (name, call) in [
+            ("eval", "(eval '(al-m-eval 7))"),
+            ("eval-lexical", "(eval '(al-m-eval-lexical 7) t)"),
+            ("macroexpand", "(eval (macroexpand '(al-m-macroexpand 7)))"),
+            ("funcall", "(funcall '(lambda () (al-m-funcall 7)))"),
+            ("closure", "(funcall (eval '(lambda () (al-m-closure 7)) t))"),
+        ] {
+            std::fs::write(d.join(format!("al-m-{name}.el")), format!("(defmacro al-m-{name} (x) `(list ,x ,x))\n")).unwrap();
+            vm.eval_source_raw(&format!("(autoload 'al-m-{name} \"al-m-{name}\" nil nil 'macro) \
+                (defun al-m-caller-{name} (n) (let ((kept (list n))) (cons kept {call})))")).unwrap();
+            let shown = vm.eval_source_raw(&format!("(al-m-caller-{name} 1)")).unwrap();
+            assert_eq!(vm.display(shown).unwrap(), "((1) 7 7)", "{name}");
+        }
+        // A loaded file's function, still lazy, first called from running
+        // Lisp, expands its body then.
+        std::fs::write(d.join("al-m-lazy.el"), "(defmacro al-m-lazy (x) `(list ,x ,x))\n").unwrap();
+        std::fs::write(d.join("al-m-lazy-user.el"), "(defun al-m-inner-lazy () (al-m-lazy 7))\n").unwrap();
+        vm.eval_source_raw("(autoload 'al-m-lazy \"al-m-lazy\" nil nil 'macro) (load \"al-m-lazy-user\") \
+            (defun al-m-caller-lazy (n) (let ((kept (list n))) (cons kept (al-m-inner-lazy))))").unwrap();
+        let closure = vm.slots[vm.names["al-m-inner-lazy"]].function;
+        let inner = vm.closures[usize::try_from(closure.payload()).unwrap()].function;
+        assert!(vm.functions[inner].lazy.is_some(), "the inner function is lazy until its first call");
+        let shown = vm.eval_source_raw("(al-m-caller-lazy 1)").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "((1) 7 7)", "lazy");
+    }
     /// A load's bindings are made with what they bind rooted, so a watcher on one
     /// may collect, and the load goes on with what moved. A watcher's signal ends
     /// the load, and every binding it made unwinds.
