@@ -425,16 +425,24 @@ before ANCHOR matches."
       (unless done (setq romacs-list-rows--rests t))))
   (romacs-list-rows--schedule))
 
-(defun romacs-list-rows-show (source &optional view)
-  "Show SOURCE's rows in the current list, VIEW of them, from the first."
-  (romacs-list-rows--leave)
+(defun romacs-list-rows-show (source &optional view keep)
+  "Show SOURCE's rows in the current list, VIEW of them, from the first;
+with KEEP, each window on the row it is on now, found by its id among
+SOURCE's, as `romacs-list-rows-redraw' keeps them."
+  (let ((spots (and keep romacs-list-rows--ends (romacs-list-rows--window-spots))))
+    (romacs-list-rows--leave)
+    (romacs-list-rows--use source view)
+    (if spots (romacs-list-rows--show-spots spots)
+      (romacs-list-rows--show 'first (lambda () (romacs-list-rows--place (point-min)))))))
+
+(defun romacs-list-rows--use (source view)
+  "Make SOURCE, VIEW of it, the list's rows, none of them shown yet."
   (setq mode-line-process (when-let* ((filter (plist-get view :filter))) (list " /" (string-replace "%" "%%" filter))))
   (setq romacs-list-rows--source source romacs-list-rows--view view romacs-list-rows--ends nil
         romacs-list-rows--spots nil romacs-list-rows--jump nil romacs-list-rows--rests nil romacs-list-rows--due nil
         romacs-list-rows--asked nil)
   (let ((buffer (current-buffer)))
-    (romacs-rows-listen source buffer (lambda (_ids) (romacs-list-rows--changed buffer))))
-  (romacs-list-rows--show 'first (lambda () (romacs-list-rows--place (point-min)))))
+    (romacs-rows-listen source buffer (lambda (_ids) (romacs-list-rows--changed buffer)))))
 
 (defun romacs-list-rows--leave ()
   "Show the source no more: its buffer goes, or leaves the mode."

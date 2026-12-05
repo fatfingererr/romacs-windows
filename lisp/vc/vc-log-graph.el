@@ -347,7 +347,12 @@ A filter matches the cells a view shows and every ref's name besides."
 (defconst vc-log-graph--hints
   '((vc-log-graph-show-commit . "change") (vc-log-graph-mark . "mark") (vc-log-graph-show-marked . "marked → here")
     (vc-log-graph-describe . "message") (vc-log-graph-copy-id . "copy id")
-    (romacs-list-rows-filter . "filter") (vc-log-graph-refresh . "refresh"))
+    (romacs-list-rows-filter . "filter") (vc-log-graph-refresh . "refresh")
+    (vc-ops-branch-map-popup . "branch") (vc-ops-cherry-pick-map-popup . "pick")
+    (vc-ops-revert-map-popup . "revert") (vc-ops-reset-map-popup . "reset")
+    (vc-ops-rebase-map-popup . "rebase") (vc-ops-merge-map-popup . "merge")
+    (vc-ops-tag-map-popup . "tag") (vc-ops-stash-map-popup . "stash")
+    (vc-ops-fetch-map-popup . "fetch") (vc-ops-pull-map-popup . "pull") (vc-ops-push-map-popup . "push"))
   "The commands the header hints at.")
 
 (defun vc-log-graph--status ()
@@ -438,8 +443,9 @@ FEED is BUFFER's listing; dropped once it is not."
     (when (and (buffer-live-p buffer) (eq feed (buffer-local-value 'vc-log-graph--feed buffer)))
       (with-current-buffer buffer (apply function feed args)))))
 
-(defun vc-log-graph-refresh ()
-  "List the log's commits anew, from one new backend listing."
+(defun vc-log-graph-refresh (&optional keep)
+  "List the log's commits anew, from one new backend listing; with KEEP,
+each window stays on its commit."
   (interactive nil vc-log-graph-mode)
   (vc-log-graph--stop)
   (vc-log-graph--stay)
@@ -453,7 +459,7 @@ FEED is BUFFER's listing; dropped once it is not."
                            (vc-log-graph--current buffer feed #'vc-log-graph--arrived)
                            (vc-log-graph--current buffer feed #'vc-log-graph--ended))
           vc-log-graph--stops)
-    (romacs-list-rows-show (vc-log-graph-source feed))))
+    (romacs-list-rows-show (vc-log-graph-source feed) nil keep)))
 
 ;;; Commands
 
@@ -534,7 +540,7 @@ or nil with no commit marked."
   (dolist (buffer (buffer-list))
     (when (and (eq (buffer-local-value 'major-mode buffer) 'vc-log-graph-mode)
                (equal (vc-ops-repository (buffer-local-value 'vc-log-graph--root buffer)) key))
-      (with-current-buffer buffer (vc-log-graph-refresh)))))
+      (with-current-buffer buffer (vc-log-graph-refresh t)))))
 
 (add-hook 'vc-ops-changed-functions #'vc-log-graph--repository-changed)
 

@@ -641,6 +641,34 @@ come from the backend as the prompt shows, hold it."
         (should-not (eq feed (buffer-local-value 'vc-log-graph--feed log)))
         (should-not (= generation (buffer-local-value 'vc-change--generation status)))))))
 
+(defun vc-ops-tests--settle-log (buffer)
+  "Wait until BUFFER's log has its rows as text."
+  (let ((deadline (+ (float-time) 20)))
+    (with-current-buffer buffer
+      (while (and (< (float-time) deadline)
+                  (or (not (vc-log-graph--feed-done vc-log-graph--feed)) romacs-list-rows--ticket
+                      romacs-list-rows--due (romacs-list-rows--wants)))
+        (accept-process-output nil 0.02)
+        (romacs-list-rows-grow)))))
+
+(ert-deftest vc-ops-log-keeps-its-commit-at-point-over-an-operation ()
+  (vc-ops-tests--with-repo
+    (dotimes (i 6) (vc-ops-tests--commit root (format "f%d.txt" i) "x\n" (format "c%d" i)))
+    (let ((log (vc-log-graph-show root nil "head"))
+          (picked (vc-ops-tests--head root "HEAD~3")))
+      (set-window-buffer (selected-window) log)
+      (vc-ops-tests--settle-log log)
+      (with-current-buffer log
+        (should (romacs-list-goto picked))
+        ;; A new commit lands on top: point stays on its commit.
+        (should-not (vc-ops-tests--do t #'vc-ops-revert (vc-ops-tests--head root "HEAD~5")))
+        (vc-ops-tests--settle-log log)
+        (should (equal (vc-log-graph--commit-at-point) picked))
+        ;; The header offers the operations from the log's own keys.
+        (let ((hints (substring-no-properties (romacs-key-hints vc-log-graph--hints))))
+          (should (string-match-p "b branch" hints))
+          (should (string-match-p "P push" hints)))))))
+
 ;;;; Popups
 
 (defconst vc-ops-tests--popups
