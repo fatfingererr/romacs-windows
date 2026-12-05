@@ -80,6 +80,17 @@ fn free_text_headers_do_not_merge_threads() {
 }
 
 #[test]
+fn thread_ids_read_every_header_and_survive_bad_bytes() {
+    let raw = b"Message-ID: <c@example.org>\r\nFrom: Cy <cy@example.org>\r\nTo: Ann <ann@example.org>\r\n\
+In-Reply-To: <b@example.org> (Ann \xe9crit <ann@example.org>)\r\n\
+References: <a@example.org>\r\nReferences: <b@example.org>\r\n\
+Subject: x\r\n\r\nBody\r\n";
+    let (irt, refs) = romacs_mail::mime::parse_thread_ids(raw);
+    assert_eq!(irt, ["b@example.org"]);
+    assert_eq!(refs, ["a@example.org", "b@example.org"]);
+}
+
+#[test]
 fn upgrade_rethreads_an_index_split_into_words() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path().join("Mail");

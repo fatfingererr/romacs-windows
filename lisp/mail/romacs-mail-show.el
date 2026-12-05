@@ -484,7 +484,7 @@ render ends."
            (target-id (or keep-id (get-text-property (point) 'romacs-mail-message-id)))
            (ids (mapcar (lambda (m) (gethash "id" m)) romacs-mail-show--messages))
            ;; The same messages again (a tag changed): keep point and each window's start.
-           (same (and ids (equal ids romacs-mail-show--rendered)))
+           (same (and (null keep-id) ids (equal ids romacs-mail-show--rendered)))
            (old-point (point))
            (starts (and same (mapcar (lambda (w) (cons w (window-start w)))
                                      (get-buffer-window-list buf nil t))))

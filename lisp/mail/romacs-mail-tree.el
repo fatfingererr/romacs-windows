@@ -388,6 +388,12 @@ The list rows are kept in `romacs-mail-tree--formatted'."
   "Return non-nil when a tree WIDTH columns wide is narrow."
   (< width romacs-mail-tree--narrow-width))
 
+(defun romacs-mail-tree--fold-count (rows id)
+  "Return how many of ROWS reply under message ID, found by its id: a
+refresh in place gives the rows new objects."
+  (let ((index (cl-position id rows :key (lambda (r) (gethash "id" r)))))
+    (if index (romacs-mail-tree--descendants rows index) 0)))
+
 (defun romacs-mail-tree--formatter (visible width)
   "Return a function making shown row I of VISIBLE a list row, WIDTH wide."
   (let* ((narrow (romacs-mail-tree--narrow-p width))
@@ -396,6 +402,7 @@ The list rows are kept in `romacs-mail-tree--formatted'."
          (levels (if narrow romacs-mail-tree--narrow-levels
                    (max 4 (/ (- width (apply #'+ (delq nil (mapcar #'caddr columns)))) 6))))
          (graphs (romacs-mail-tree--graphs visible levels))
+         (buffer (current-buffer))
          (rows romacs-mail-tree--rows)
          (collapsed romacs-mail-tree--collapsed)
          (context romacs-mail-tree--context)
@@ -409,7 +416,8 @@ The list rows are kept in `romacs-mail-tree--formatted'."
         (romacs-mail-tree--format-row
          row ctx (aref graphs i)
          (and collapsed (gethash id collapsed)
-              (let ((n (romacs-mail-tree--descendants rows (cl-position row rows :test #'eq))))
+              (let ((n (romacs-mail-tree--fold-count
+                        (buffer-local-value 'romacs-mail-tree--rows buffer) id)))
                 (and (> n 0) n)))
          (gethash id context))))))
 
@@ -441,7 +449,8 @@ The list rows are kept in `romacs-mail-tree--formatted'."
     (when (and romacs-mail-tree--source
                (not (eq (romacs-mail-tree--narrow-p (romacs-list-columns (current-buffer)))
                         (eq romacs-list-rows-columns romacs-mail-tree--narrow-columns))))
-      (romacs-mail-tree--redisplay (romacs-mail-tree--id-at-point)))))
+      (romacs-mail-tree--redisplay (romacs-mail-tree--id-at-point))
+      (set-window-point window (point)))))
 
 (defun romacs-mail-tree--refresh-in-place (&optional ids)
   "Draw the shown rows again from their rows' current state, each in its place.
@@ -792,9 +801,7 @@ tree when none does; a tree window too small to split shows it elsewhere."
   (interactive nil romacs-mail-tree-mode)
   (let ((id (gethash "id" (romacs-mail-tree--row-at-point))))
     (when (and (not (and romacs-mail-tree--collapsed (gethash id romacs-mail-tree--collapsed)))
-               (= 0 (romacs-mail-tree--descendants romacs-mail-tree--rows
-                                                   (cl-position id romacs-mail-tree--rows
-                                                                :key (lambda (r) (gethash "id" r))))))
+               (= 0 (romacs-mail-tree--fold-count romacs-mail-tree--rows id)))
       (user-error "No replies to fold"))
     (unless romacs-mail-tree--collapsed
       (setq romacs-mail-tree--collapsed (make-hash-table :test #'eql)))
@@ -964,12 +971,21 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   (romacs-mail-tree--close-pane)
   (quit-window))
 
-(defun romacs-mail-tree-search (query)
-  "Search mail for QUERY in place of this tree and its pane."
-  (interactive (list (romacs-mail-read-query "Search: ")) romacs-mail-tree-mode)
+(defun romacs-mail-tree--leave-for (command)
+  "Remove this tree's pane, then call COMMAND, which shows another view here."
   (romacs-mail-tree--cancel-timer)
   (romacs-mail-tree--close-pane)
-  (romacs-mail-search query))
+  (call-interactively command))
+
+(defun romacs-mail-tree-search ()
+  "Search mail in place of this tree and its pane."
+  (interactive nil romacs-mail-tree-mode)
+  (romacs-mail-tree--leave-for #'romacs-mail-search))
+
+(defun romacs-mail-tree-jump ()
+  "Open a saved search in place of this tree and its pane."
+  (interactive nil romacs-mail-tree-mode)
+  (romacs-mail-tree--leave-for #'romacs-mail-jump))
 
 (keymap-popup-define romacs-mail-tree-mode-map
   "Mail Tree"
@@ -1016,7 +1032,7 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   "m" ("New message" romacs-mail-compose)
   :group "Mail"
   "s" ("Search" romacs-mail-tree-search)
-  "j" ("Saved search" romacs-mail-jump)
+  "j" ("Saved search" romacs-mail-tree-jump)
   "G" ("Sync" romacs-mail-sync)
   "=" ("Refresh" romacs-mail-tree-refresh)
   "g" ("Refresh" romacs-mail-tree-refresh)
