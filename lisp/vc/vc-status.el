@@ -221,6 +221,8 @@ their change is in the index."
   "Read the status again; the buffer keeps showing the last one until the
 new one comes, folds and point kept."
   (interactive nil vc-status-mode)
+  ;; Asked for by hand: whatever write held the buffer ends with it.
+  (when (and vc-change--writing (called-interactively-p 'any)) (setq vc-change--writing 'done))
   (let ((state (vc-status--state)))
     (vc-change-stop)
     (setq vc-status--stale nil vc-change--refine-queue nil
@@ -270,9 +272,10 @@ where point is not on one."
   "Call backend FN on this repository with ARGS and a callback saying VERB
 and refreshing."
   (let ((view (current-buffer)) (change vc-change--change))
-    (vc-change-begin-write)
-    (apply #'vc-call-backend (vc-change-backend change) fn (vc-change-root change)
-           (append args (list (lambda (error) (vc-change-applied view change verb error)))))))
+    (vc-change-write
+     verb (lambda ()
+            (apply #'vc-call-backend (vc-change-backend change) fn (vc-change-root change)
+                   (append args (list (lambda (error) (vc-change-applied view change verb error)))))))))
 
 ;;;; Staging
 
@@ -332,14 +335,16 @@ first; one holding anything is kept."
 `delete-by-moving-to-trash' says so, then DIRECTORY's directories left
 empty; then refresh STATUS while it shows CHANGE."
   (with-current-buffer status
-    (vc-change-begin-write)
-    (let ((root (vc-status--root)))
-      (dolist (file files)
-        (let ((path (expand-file-name file root)))
-          (when (or (file-symlink-p path) (file-regular-p path))
-            (delete-file path delete-by-moving-to-trash))))
-      (when directory (vc-status--remove-empty-directories (expand-file-name directory root))))
-    (vc-change-applied status change "discarded" nil)))
+    (vc-change-write
+     "discarded"
+     (lambda ()
+       (let ((root (vc-status--root)))
+         (dolist (file files)
+           (let ((path (expand-file-name file root)))
+             (when (or (file-symlink-p path) (file-regular-p path))
+               (delete-file path delete-by-moving-to-trash))))
+         (when directory (vc-status--remove-empty-directories (expand-file-name directory root))))
+       (vc-change-applied status change "discarded" nil)))))
 
 (defun vc-status--confirm-delete (status change directory files error)
   "Ask to delete FILES, the untracked files listed in DIRECTORY, then do;
@@ -412,7 +417,7 @@ still as the buffer listed it, and a hunk only where its lines are."
   "Drop MESSAGE-BUFFER and its staged change, unless it holds another draft
 than MESSAGE, written since."
   (when (and (buffer-live-p message-buffer)
-             (equal (with-current-buffer message-buffer (buffer-string)) message))
+             (equal (with-current-buffer message-buffer (save-restriction (widen) (buffer-string))) message))
     (let ((view (buffer-local-value 'vc-status--commit-view message-buffer)))
       (when (buffer-live-p view) (quit-windows-on view t)))
     (quit-windows-on message-buffer t)))
@@ -436,11 +441,13 @@ the message again; then refresh STATUS, its write over."
   "Commit for STATUS, a status buffer, with MESSAGE and the backend's
 `commit' KEYS, without waiting; then `vc-status--committed'."
   (with-current-buffer status
-    (vc-change-begin-write)
-    (message "Committing…")
-    (apply #'vc-call-backend (vc-change-backend vc-change--change) 'commit (vc-status--root) message
-           (lambda (error) (vc-status--committed status message-buffer message error))
-           keys)))
+    (vc-change-write
+     "committed"
+     (lambda ()
+       (message "Committing…")
+       (apply #'vc-call-backend (vc-change-backend vc-change--change) 'commit (vc-status--root) message
+              (lambda (error) (vc-status--committed status message-buffer message error))
+              keys)))))
 
 (defun vc-status--head-keys ()
   "The `commit' keys that hold a commit to HEAD as this buffer shows it."
@@ -546,14 +553,16 @@ a revision, gives the message to start from."
 `:squash': REVISION named by its object name first, HEAD held as shown."
   (let ((status (current-buffer)) (keys (vc-status--head-keys)))
     ;; Held from now: the commit takes the write over once the name comes.
-    (vc-change-begin-write)
-    (vc-call-backend (vc-change-backend vc-change--change) 'change-resolve (vc-status--root) (list revision)
-                     (lambda (ids error)
-                       (when (buffer-live-p status)
-                         (with-current-buffer status (setq vc-change--writing nil))
-                         (cond (error (message "Not committed: %s" error))
-                               ((null (car ids)) (message "No revision %s" revision))
-                               (t (vc-status--run-commit status nil (append (list how (car ids)) keys)))))))))
+    (vc-change-write
+     "committed"
+     (lambda ()
+       (vc-call-backend (vc-change-backend vc-change--change) 'change-resolve (vc-status--root) (list revision)
+                        (lambda (ids error)
+                          (when (buffer-live-p status)
+                            (with-current-buffer status (setq vc-change--writing nil))
+                            (cond (error (message "Not committed: %s" error))
+                                  ((null (car ids)) (message "No revision %s" revision))
+                                  (t (vc-status--run-commit status nil (append (list how (car ids)) keys)))))))))))
 
 (keymap-popup-define vc-status-commit-map
   "Commit"

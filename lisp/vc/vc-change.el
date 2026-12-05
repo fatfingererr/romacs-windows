@@ -637,6 +637,16 @@ else mark one running.  Every write ends in `vc-change-applied'."
   (when vc-change--writing (user-error "Busy with the last change; try again when it shows"))
   (setq vc-change--writing t))
 
+(defun vc-change-write (verb start)
+  "Hold this buffer for a write (`vc-change-begin-write') and call START,
+a function starting it, which ends it through `vc-change-applied'.
+Anything START signals, a quit too, ends the write as a failure VERB
+names, so the buffer is never left busy."
+  (let ((view (current-buffer)) (change vc-change--change))
+    (vc-change-begin-write)
+    (condition-case err (funcall start)
+      (t (vc-change-applied view change verb (error-message-string err))))))
+
 (defun vc-change-end-write ()
   "The refresh a write asked for came: writes may start again."
   (when (eq vc-change--writing 'done) (setq vc-change--writing nil)))
@@ -670,16 +680,19 @@ dropped if the view was made again for another change meanwhile."
   (let ((target (vc-change--entry-change entry))
         (view (current-buffer))
         (change vc-change--change))
-    (vc-change-begin-write)
-    (apply #'vc-call-backend (vc-change-backend target) 'change-patch (vc-change-root target)
-           (append (vc-change--change-ends target)
-                   (list entry
-                         (lambda (out error)
-                           (let ((error (or error (vc-change--moved-on entry out))))
-                             (if (or error (not (vc-change--current-p view change)))
-                                 (vc-change-applied view change verb error)
-                               (vc-change--apply view change entry out verb keys))))
-                         t)))))
+    (vc-change-write
+     verb
+     (lambda ()
+       (apply #'vc-call-backend (vc-change-backend target) 'change-patch (vc-change-root target)
+              (append (vc-change--change-ends target)
+                      (list entry
+                            (lambda (out error)
+                              (let ((error (or error (vc-change--moved-on entry out))))
+                                (if (or error (not (vc-change--current-p view change)))
+                                    (vc-change-applied view change verb error)
+                                  (condition-case err (vc-change--apply view change entry out verb keys)
+                                    (t (vc-change-applied view change verb (error-message-string err)))))))
+                            t)))))))
 
 (defun vc-change--oid-like-p (listed seen)
   "Whether SEEN, an object name maybe shortened, names LISTED; a LISTED
@@ -707,9 +720,8 @@ object names are not ENTRY's."
 with KEYS (`vc-change--apply'), then refresh the view."
   (let ((patch (vc-change--patch-of entry hunk (vc-change--region-lines hunk) (plist-get keys :reverse))))
     (deactivate-mark)
-    (condition-case err (vc-change-begin-write)
-      (user-error (kill-buffer patch) (signal (car err) (cdr err))))
-    (unwind-protect (vc-change--apply (current-buffer) vc-change--change entry patch verb keys)
+    (unwind-protect
+        (vc-change-write verb (lambda () (vc-change--apply (current-buffer) vc-change--change entry patch verb keys)))
       (kill-buffer patch))))
 
 (defun vc-change-revert ()
@@ -831,6 +843,8 @@ the whole refresh sees one state of the repository, however its refs move."
 (defun vc-change-refresh ()
   "List the change's files again, keeping the unfolded ones unfolded."
   (interactive nil vc-change-mode)
+  ;; Asked for by hand: whatever write held the buffer ends with it.
+  (when (and vc-change--writing (called-interactively-p 'any)) (setq vc-change--writing 'done))
   (let* ((change vc-change--change)
          (revisions (seq-filter #'stringp (list (vc-change-base change) (vc-change-target change)))))
     ;; While the files are still coming, what to restore is the last one.

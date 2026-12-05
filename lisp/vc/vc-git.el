@@ -3715,15 +3715,17 @@ nil and an error.  Return a stopper."
 
 (defun vc-git--commit-head-check (root head branch then)
   "Call THEN with nil when ROOT's HEAD is HEAD and on BRANCH (nil for a
-detached HEAD), else with why not.  Return a stopper."
-  (vc-git--async root '("rev-parse" "HEAD" "--abbrev-ref" "HEAD")
+detached HEAD), the branch compared by its full ref, else with why not.
+Return a stopper."
+  (vc-git--async root '("rev-parse" "HEAD" "--symbolic-full-name" "HEAD")
                  (lambda (out error)
                    (funcall then
                             (or error
                                 (pcase (with-current-buffer out (split-string (buffer-string) "\n" t))
                                   (`(,id ,name)
-                                   (unless (and (equal id head) (equal name (or branch "HEAD")))
-                                     (format "HEAD moved since: it is %s on %s now" (substring id 0 7) name)))
+                                   (unless (and (equal id head) (equal name (if branch (concat "refs/heads/" branch) "HEAD")))
+                                     (format "HEAD moved since: it is %s on %s now"
+                                             (substring id 0 7) (string-remove-prefix "refs/heads/" name))))
                                   (_ "HEAD could not be read")))))))
 
 (cl-defun vc-git-commit (root message callback &key amend reword extend fixup squash head branch)

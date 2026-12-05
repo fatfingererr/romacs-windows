@@ -572,5 +572,49 @@ refusal's text, or nil."
         (should-error (call-interactively #'vc-status-discard) :type 'user-error)))
     (should (equal (vc-status-tests--read root "b.txt") "bee\nhive\n"))))
 
+(ert-deftest vc-status-failed-write-never-stays-busy ()
+  (vc-status-tests--with-repo
+    (make-directory (expand-file-name "ro" root))
+    (vc-status-tests--write root "ro/f.txt" "f\n")
+    (vc-status-tests--write root "c.txt" "sea\n")
+    (set-file-modes (expand-file-name "ro" root) #o555)
+    (unwind-protect
+        (progn
+          (vc-status-tests--open root)
+          (goto-char (romacs-section-start (vc-status-tests--file 'untracked "ro/")))
+          (let ((generation vc-change--generation))
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+              (call-interactively #'vc-status-discard)
+              (let ((deadline (+ (float-time) 20)))
+                (while (and (= generation vc-change--generation) (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))))
+          (vc-status-tests--settle)
+          (should (file-exists-p (expand-file-name "ro/f.txt" root)))
+          (should-not vc-change--writing)
+          ;; Writable again.
+          (goto-char (romacs-section-start (vc-status-tests--file 'untracked "c.txt")))
+          (should-not (vc-status-tests--do #'vc-status-stage))
+          (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "c.txt\n"))
+          ;; A write held by hand ends with a refresh asked for by hand.
+          (setq vc-change--writing t)
+          (call-interactively #'vc-status-refresh)
+          (vc-status-tests--settle)
+          (should-not vc-change--writing))
+      (set-file-modes (expand-file-name "ro" root) #o755))))
+
+(ert-deftest vc-status-reword-beside-a-tag-of-the-branch-name ()
+  (vc-status-tests--with-repo
+    (vc-status-tests--git root "tag" "main")
+    (let ((status (vc-status-tests--open root)))
+      (vc-status-reword)
+      (set-buffer (window-buffer (selected-window)))
+      (let ((deadline (+ (float-time) 20)))
+        (while (and (= (buffer-size) 0) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+      (erase-buffer)
+      (insert "one, reworded")
+      (log-edit-done)
+      (vc-status-tests--commit-done status)
+      (should (equal (vc-status-tests--git root "log" "--format=%s" "refs/heads/main") "one, reworded\n")))))
+
 (provide 'vc-status-tests)
 ;;; vc-status-tests.el ends here
