@@ -704,9 +704,24 @@ fn a_resumed_command_s_own_selection_stands() {
 /// `delete-window' never reaches the user's pane, and it unwinds.
 #[test]
 fn a_resumed_command_whose_window_went_signals_and_spares_the_user_s() {
-    let (mut vm, _keys) = two_windows("(unwind-protect (progn (sleep-for 0.05) (delete-window (selected-window))) (setq t-unwound t))");
+    window_went_signals("(sleep-for 0.05)");
+}
+
+/// The same for each kind of wait: process output, a child, and a wait
+/// under `inhibit-quit'.
+#[test]
+fn a_command_whose_window_went_signals_from_any_wait() {
+    window_went_signals("(accept-process-output (start-process \"t-p\" nil \"sh\" \"-c\" \"sleep 0.3\") 0.05)");
+    window_went_signals("(call-process \"sh\" nil nil nil \"-c\" \"sleep 0.05\")");
+    window_went_signals("(let ((inhibit-quit t)) (sleep-for 0.05))");
+}
+
+fn window_went_signals(wait: &str) {
+    let (mut vm, _keys) = two_windows(&format!("(unwind-protect (progn {wait} (delete-window (selected-window))) (setq t-unwound t))"));
     text(&mut vm, "(progn (setq t-c-window (split-window t-b-window)) (delete-window t-a-window))");
-    assert_eq!(polled(&mut vm, 1), Err(Some("error".into())));
+    let step = vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(step_of(polled_until(&mut vm, 1, step, |_| false)), Err(Some("error".into())), "{wait}");
     assert_eq!(text(&mut vm, "(list (window-live-p t-b-window) (window-live-p t-c-window) (eq (selected-window) t-b-window) t-unwound (with-current-buffer \"t-A\" (buffer-string)))"),
         "(t t t t \"xyz\")");
 }
@@ -764,6 +779,27 @@ fn a_kill_whose_query_waited_spares_a_buffer_a_writer_waits_in() {
     assert_eq!(handed(&mut vm, 2), Err(None), "the write ends");
     assert_eq!(text(&mut vm, "(list t-killed (buffer-live-p (get-buffer \"t-A\")) (with-current-buffer \"t-A\" (buffer-string)) (with-current-buffer \"t-B\" (buffer-string)))"),
         "(nil t \"!Wxyz\" \"\")");
+}
+
+/// The same when the kill waits later, in its indirect buffer's query
+/// function: a writer queued on the base meanwhile keeps it alive, and its
+/// write lands there or nowhere, never in the buffer current after.
+#[test]
+fn a_kill_waiting_in_an_indirect_query_spares_a_base_a_writer_waits_in() {
+    let (mut vm, keys, _) = host_in_a("(setq t-killed (kill-buffer (current-buffer)))");
+    text(&mut vm, "(progn (with-current-buffer (make-indirect-buffer \"t-A\" \"t-I\")
+                           (add-hook 'kill-buffer-query-functions (lambda () (sleep-for 0.05) t) nil t))
+                         (setq t-b-window (split-window)) (set-window-buffer t-b-window (get-buffer-create \"t-B\"))
+                         (setq t-killed 'unset)
+                         (global-set-key [f10] (lambda () (interactive) (with-current-buffer \"t-A\" (insert \"W\")))))");
+    wait_in_a(&mut vm, &keys);
+    text(&mut vm, "(select-window t-b-window)");
+    let queued = key_step(&mut vm, &keys, 2, "f10");
+    assert!(matches!(queued, Ok(Wait::Buffer(_))), "the write waits for the kill's turn: {queued:?}");
+    assert_eq!(polled(&mut vm, 1), Err(None), "the kill ends");
+    assert_eq!(handed(&mut vm, 2), Err(None), "the write ends");
+    assert_eq!(text(&mut vm, "(list t-killed (buffer-live-p (get-buffer \"t-A\")) (and (string-search \"W\" (with-current-buffer \"t-A\" (buffer-string))) t) (with-current-buffer \"t-B\" (buffer-string)))"),
+        "(nil t t \"\")");
 }
 
 /// C-g in the buffer quits the command holding it, not the keys queued

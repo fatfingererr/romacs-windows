@@ -272,6 +272,9 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             }
             _ => {
                 if !live { return Ok(Step::Done(Value::TRUE)); }
+                // And again after the later phases' Lisp, which may park too
+                // (an indirect buffer's query functions).
+                if !cx.lifecycle_killable(buffer) { return Ok(Step::Done(Value::NIL)); }
                 let inhibited = cx.buffer_state(buffer).is_some_and(|s| s.inhibit_buffer_hooks);
                 cx.kill_buffer(buffer)?;
                 return if inhibited { Ok(Step::Done(Value::TRUE)) } else { list_updated(cx, Value::TRUE) };
