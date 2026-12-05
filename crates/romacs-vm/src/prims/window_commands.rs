@@ -55,3 +55,50 @@ fn answered(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done
 fn messaged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     super::window::select(cx, saved[0], false, Some(Value::NIL))
 }
+
+// window.c:7052 `other-window-for-scrolling': the window the other-window
+// scroll commands scroll. In the minibuffer, `minibuffer-scroll-window';
+// else a window showing the live `other-window-scroll-buffer', displayed
+// if none does; else what the function `other-window-scroll-default'
+// returns; else the next window on the selected frame, then on the
+// visible frames.
+defsubr! { name = "other-window-for-scrolling", gnu = "window.c:7052", effect = Global,
+fn other_window_for_scrolling(cx) -> Step {
+    let selected = cx.windows().selected_window()?;
+    let scroll_window = known_or_nil(cx, Known::MinibufferScrollWindow)?;
+    if scroll_window != Value::NIL && cx.windows().window_minibuffer_p(selected)? != Value::NIL {
+        return scrolled(cx, scroll_window, &[]);
+    }
+    let buffer = known_or_nil(cx, Known::OtherWindowScrollBuffer)?;
+    if cx.lifecycle_live_p(buffer) {
+        let window = cx.windows().get_buffer_window(buffer, Value::NIL)?;
+        if window != Value::NIL { return scrolled(cx, window, &[]); }
+        let f = cx.known_symbol(Known::DisplayBuffer);
+        return Ok(Step::Call { f, args: vec![buffer, Value::TRUE, Value::NIL], then: scrolled, saved: vec![] });
+    }
+    let default = known_or_nil(cx, Known::OtherWindowScrollDefault)?;
+    if super::vars::function_p(cx, default)? {
+        return Ok(Step::Call { f: default, args: vec![], then: scrolled, saved: vec![] });
+    }
+    let lambda = cx.known_symbol(Known::Lambda);
+    let mut window = cx.windows().next_window(selected, lambda, Value::NIL, true)?;
+    if window == selected {
+        let visible = cx.known_symbol(Known::Visible);
+        window = cx.windows().next_window(window, lambda, visible, true)?;
+    }
+    scrolled(cx, window, &[])
+}}
+
+fn known_or_nil(cx: &mut Leaf<'_>, k: Known) -> std::result::Result<Value, Fault> {
+    Ok(cx.known_value(k)?.unwrap_or(Value::NIL))
+}
+
+/// WINDOW, the one to scroll: a live window other than the selected one.
+fn scrolled(cx: &mut Leaf<'_>, window: Value, _: &[Value]) -> Next {
+    cx.windows().check_live_window(window)?;
+    if window == cx.windows().selected_window()? { return Err(Fault::Error("There is no other window".into())); }
+    Ok(Step::Done(window))
+}
+
+defsubr! { name = "window-bump-use-time", gnu = "window.c:783", effect = Global,
+fn window_bump_use_time(cx; optional window: Value) { cx.windows().window_bump_use_time(window) }}

@@ -505,6 +505,12 @@ known! {
     PreviousWindow = "previous-window",
     WindowParameter = "window-parameter",
     IgnoreWindowParameters = "ignore-window-parameters",
+    // What `other-window-for-scrolling' reads and calls (prims/window_commands.rs).
+    MinibufferScrollWindow = "minibuffer-scroll-window",
+    OtherWindowScrollBuffer = "other-window-scroll-buffer",
+    OtherWindowScrollDefault = "other-window-scroll-default",
+    DisplayBuffer = "display-buffer",
+    Visible = "visible",
     // What `scroll-up', `scroll-down', `recenter' and redisplay read.
     ScrollPreserveScreenPosition = "scroll-preserve-screen-position",
     NextScreenContextLines = "next-screen-context-lines",

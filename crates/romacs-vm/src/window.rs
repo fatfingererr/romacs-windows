@@ -2048,6 +2048,25 @@ impl<'a> Windows<'a> {
         let w = self.live(window)?;
         Self::int(self.get(w)?.use_time as i64)
     }
+    /// GNU `CHECK_LIVE_WINDOW`: WINDOW, a live window (nil is none).
+    pub(crate) fn check_live_window(&mut self, window: Value) -> Out {
+        if window == Value::NIL { return Err(Fault::Wrong("window-live-p", window)); }
+        self.live(window)
+    }
+    /// window.c:783: live WINDOW becomes second most recently used when it
+    /// is not selected and the selected window is the most recent: WINDOW
+    /// takes the selected window's use time, which the selected window
+    /// passes by one. WINDOW's new use time, else nil.
+    pub(crate) fn window_bump_use_time(&mut self, window: Value) -> Out {
+        let w = self.live(window)?;
+        let selected = self.vm.window_root(SELECTED);
+        let count = self.vm.window_state.select_count;
+        if w == selected || self.get(selected)?.use_time != count { return Ok(Value::NIL); }
+        self.get_mut(w)?.use_time = count;
+        self.vm.window_state.select_count = count + 1;
+        self.get_mut(selected)?.use_time = count + 1;
+        Self::int(i64::try_from(count).map_err(|e| internal(e.to_string()))?)
+    }
     pub(crate) fn window_dedicated_p(&mut self, window: Value) -> Out {
         let w = self.live(window)?;
         Ok(self.get(w)?.dedicated)
