@@ -1,7 +1,7 @@
 # lisp/agents
 
 An interface to agent harnesses (Claude Code, Codex, agy): their sessions,
-drivers, a SQLite cache, the MCP bridge, and the chat/board UI.
+drivers, the MCP bridge, and the chat/board UI.
 
 ## Boundary
 
@@ -54,7 +54,6 @@ drivers, a SQLite cache, the MCP bridge, and the chat/board UI.
 - The harness is the source of truth: Romacs rides on its work.  A
   session's history is the harness's own log (Claude's and Codex's `.jsonl`,
   agy's conversation database), read through its driver; no second copy.
-- The SQLite store is a cache kept in sync for quick loads, never a record
-  anything waits on: dropped, it is rebuilt from the harness logs.  Romacs
-  keeps only what is its own (who answered, messages between sessions, the
-  queue, titles) and what speeds a view up.
+- Nothing writes the old SQLite store; old chats are read from it, read
+  only.  Romacs keeps only what is its own (who answered, messages between
+  sessions, the queue, titles) and what speeds a view up.

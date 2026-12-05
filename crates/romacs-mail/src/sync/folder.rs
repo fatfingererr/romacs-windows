@@ -5,15 +5,16 @@
 use super::SyncHost;
 use super::flags::Flags;
 use super::local::{
-    LocalFile, crlf_to_lf, deliver, download_base, ensure_maildir, file_message_id, file_subject,
-    lf_to_crlf, list_folder, normalize_message_id,
+    LocalFile, crlf_to_lf, download_base, file_message_id, file_subject, lf_to_crlf, list_folder,
+    normalize_message_id,
 };
 use super::mbsync::parse_mbsync_state;
 use super::plan::{
     Adoption, FolderState, Pair, Plan, PlanCounts, RemoteMsg, adopt_fresh, adopt_from_mbsync,
-    check_uidvalidity, match_by_message_id, plan_folder,
+    adopted_mark, check_uidvalidity, match_by_message_id, plan_folder,
 };
 use super::store::{FlagPull, SyncCommit, load_folder};
+use crate::maildir::deliver;
 use crate::net::imap::{FlagOp, ImapClient};
 use crate::net::{ErrorKind, NetError, SyncMode};
 use rusqlite::Connection;
@@ -186,6 +187,9 @@ pub fn sync_folder<S: Read + Write>(
     commit.rows.extend(plan.rows.iter().cloned());
     let guard = WriteGuard::from_env(job.mode);
     let done = carry_out(client, job, &plan, &guard, &mut commit);
+    if done.is_ok() && adoption.is_some() {
+        commit.highest = adopted_mark(commit.highest, &state.pairs);
+    }
     let downloads = commit.new_files.len();
     let outcome = host.commit(commit).map_err(folder_err)?;
     done?;
@@ -332,17 +336,14 @@ fn carry_out<S: Read + Write>(
     guard: &WriteGuard,
     commit: &mut SyncCommit,
 ) -> Result<(), FolderError> {
-    if !plan.new.is_empty() || !plan.uploads.is_empty() {
-        ensure_maildir(&job.dir).map_err(folder_err)?;
-    }
     for n in &plan.new {
         let (base, flags, path) = match &n.present {
             Some(f) => (f.base.clone(), f.flags, f.path.clone()),
             None => {
                 let body = client.uid_fetch_body(n.uid)?;
                 let base = download_base(commit.uidvalidity, n.uid);
-                let path =
-                    deliver(&job.dir, &base, n.flags, &crlf_to_lf(&body)).map_err(folder_err)?;
+                let path = deliver(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
+                    .map_err(folder_err)?;
                 (base, n.flags, path)
             }
         };

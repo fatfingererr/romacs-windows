@@ -10,7 +10,7 @@ use crate::mime::{ParsedForIndex, parse_for_index};
 use crate::model::{MailConfig, MailError, excluded_mask_for_tags};
 use crossbeam_channel::bounded;
 use rayon::prelude::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -365,6 +365,25 @@ pub fn index_files(
     let mut stats = IndexStats::default();
     stats.changed_threads = apply_incremental_changes(conn, parsed, &[], &tagger, &mut stats)?;
     Ok(stats)
+}
+
+/// The indexed `(message, thread)` a message file belongs to, by its
+/// Message-ID, if the index has it already.
+///
+/// # Errors
+/// Returns `MailError::Db` on failure.
+pub fn indexed_message_of(conn: &Connection, path: &Path) -> Result<Option<(i64, i64)>, MailError> {
+    let Some(item) = parse_one_file("", path) else {
+        return Ok(None);
+    };
+    let mid = effective_message_id(&item);
+    Ok(conn
+        .query_row(
+            "SELECT id, thread_id FROM messages WHERE message_id = ?1",
+            [&mid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }
 
 struct DirDiff {

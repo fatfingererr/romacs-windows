@@ -3,17 +3,16 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; A chat draws a session from SQLite: its records there and its
-;; finished turns' rows written, as the move to SQLite and the workers
-;; that write turn rows leave it.  Tests that write a session's journal
-;; make it so before its chat is drawn.
+;; An earlier build moved sessions' records to SQLite, where a chat still
+;; reads them.  Nothing writes them now but these: a test makes a
+;; session's records an old chat's (`romacs-agent-test-import') as that
+;; build left them, before its chat is drawn.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'romacs-agent)
 (require 'romacs-agent-events)
-(require 'romacs-agent-turns)
 
 (defmacro romacs-agent-test-with-store (&rest body)
   "BODY with a sessions database of its own, in a state root of its own:
@@ -21,22 +20,87 @@ no session's records or turns seen before it are taken for its own."
   (declare (indent 0))
   `(let* ((store-root (file-name-as-directory (make-temp-file "romacs-store-" t)))
           (process-environment (cons (concat "XDG_STATE_HOME=" store-root) process-environment))
-          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
-          (romacs-agent-events--made nil) (romacs-agent-events--imported (make-hash-table :test #'equal)))
+          (romacs-agent-store--db nil) (romacs-agent-events--imported (make-hash-table :test #'equal)))
      (unwind-protect (progn ,@body)
        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
        (delete-directory store-root t))))
 
+(defconst romacs-agent-test--store-schema
+  '("create table if not exists events (
+       session text not null, seq integer not null, t real, kind text, record text not null)"
+    "create index if not exists events_seq on events (session, seq)"
+    "create index if not exists events_kind on events (session, kind, seq)"
+    "create table if not exists imported (session text primary key, at real) without rowid")
+  "The tables an earlier build kept sessions' records in.")
+
+(defun romacs-agent-test--store-write (function)
+  "Call FUNCTION with the store opened to write, its tables made, as an
+earlier build wrote it; the editor opens it anew to read after."
+  (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+  (setq romacs-agent-store--db nil)
+  (make-directory (file-name-directory (romacs-agent-store--file)) t)
+  (let ((db (sqlite-open (romacs-agent-store--file))))
+    (unwind-protect
+        ;; In WAL, as that build kept it: closed last, its -wal and -shm
+        ;; go, and the editor's read-only open has none to lean on.
+        (progn (sqlite-pragma db "journal_mode = WAL")
+               (dolist (statement romacs-agent-test--store-schema) (sqlite-execute db statement))
+               (funcall function db))
+      (sqlite-close db))))
+
+(defun romacs-agent-test--kind (record)
+  "RECORD's kind: its key other than seq and time."
+  (catch 'kind
+    (maphash (lambda (key _) (unless (member key '("seq" "t")) (throw 'kind key))) record)
+    nil))
+
+(defun romacs-agent-test--insert (db id line record)
+  "Insert RECORD, LINE parsed, as session ID's into DB."
+  (sqlite-execute db "insert into events values (?, ?, ?, ?, ?)"
+                  (list id (gethash "seq" record) (gethash "t" record) (romacs-agent-test--kind record) line)))
+
+(defun romacs-agent-test-append (session record)
+  "Add RECORD (a table with its seq and time) to SESSION's records in the
+store, as an earlier build added one."
+  (romacs-agent-test--store-write
+   (lambda (db) (romacs-agent-test--insert db (romacs-agent-id session) (romacs-agent--json record) record))))
+
+(defun romacs-agent-test-old-records (session lines)
+  "Make LINES (journal lines) SESSION's records in the store, the session
+imported, as an earlier build left an old chat."
+  (let ((id (romacs-agent-id session)))
+    (romacs-agent-test--store-write
+     (lambda (db)
+       (sqlite-transaction db)
+       (dolist (line lines)
+         (when-let* ((line (string-trim-right line))
+                     (record (ignore-errors (json-parse-string line)))
+                     ((hash-table-p record))
+                     ((integerp (gethash "seq" record))))
+           (romacs-agent-test--insert db id line record)))
+       (sqlite-execute db "insert or replace into imported values (?, ?)" (list id (float-time)))
+       (sqlite-commit db)))
+    (remhash id romacs-agent-events--imported)))
+
+(defun romacs-agent-test-import (session &optional keep)
+  "Move SESSION's journal's records to the store, as an earlier build's
+import left them (`romacs-agent-test-old-records'), its journal gone
+unless KEEP.  Non-nil once done."
+  (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
+    (romacs-agent-test-old-records
+     session (and (file-exists-p journal)
+                  (with-temp-buffer
+                    (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal))
+                    (split-string (buffer-string) "\n" t))))
+    (unless keep (delete-file journal))
+    t))
+
 (defun romacs-agent-test-stored (session)
-  "Make SESSION as a chat finds it: its journal's records in SQLite (the
-journal kept) and its finished turns' rows written, as a worker writes
-them.  Non-nil when its records are in SQLite."
-  ;; Its id may have been another test's session's, imported elsewhere.
-  (remhash (romacs-agent-id session) romacs-agent-events--imported)
-  (when (romacs-agent-events-import session t)
+  "Make SESSION an old chat: its journal's records in SQLite (the journal
+kept) and its disk row written.  Non-nil when its records are in SQLite."
+  (when (romacs-agent-test-import session t)
     ;; Its disk row, which a chat restored shows it from.
     (romacs-agent-test-write-row session)
-    (romacs-agent-turns-fill session)
     t))
 
 (defun romacs-agent-test-write-row (session &optional state)

@@ -137,10 +137,7 @@ impl SyncHost for SharedState {
             .map_err(|_| MailError::Internal("writer dropped reply".into()))?
     }
 
-    fn set_status(&self, status: AccountStatus) {
-        if let Some(sync) = self.sync.get() {
-            sync.record(status);
-        }
+    fn status_changed(&self) {
         self.emit_status(true);
     }
 

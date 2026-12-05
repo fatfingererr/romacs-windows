@@ -223,7 +223,7 @@ OTHER-ERROR replaces the structured code while keeping the error wording."
   "Run LAUNCH for SESSION with ARGV and ARGS against a supervisor double."
   (cl-letf (((symbol-function 'romacs-agent--program) #'identity)
             ((symbol-function 'romacs-agent--route-here) #'ignore)
-            ((symbol-function 'romacs-agent-events-own) #'ignore)
+
             ((symbol-function 'call-process)
              (lambda (program &rest _)
                (pcase program
@@ -244,9 +244,7 @@ DRAIN runs the queued supervisor replies and one-shot callbacks in order."
      (cl-flet ((later (function &rest args)
                  (setq callbacks (nconc callbacks (list (cons function args))))
                  nil))
-       (cl-letf (((symbol-function 'romacs-agent-events-then)
-                  (lambda (_session callback) (funcall callback)))
-                 ((symbol-function 'romacs-agent--launch)
+       (cl-letf (((symbol-function 'romacs-agent--launch)
                   (lambda (session argv &rest args)
                     (push (list session (romacs-agent-provider session) argv) launches)
                     (romacs-agent-pool-auth-tests--launch launch session argv args)))

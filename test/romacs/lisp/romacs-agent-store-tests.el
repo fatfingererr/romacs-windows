@@ -27,11 +27,11 @@
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent--summaries (make-hash-table :test #'equal))
           (romacs-agent-store--db nil)
-          (romacs-agent-store--readonly nil)
-          (romacs-agent-store--making nil)
+
+
           (romacs-agent-writer-queued nil)
-          (romacs-agent-events--made nil)
-          (romacs-agent-turns--made nil))
+
+)
      (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
                ((symbol-function 'romacs-agent--runtime-root) (lambda () run)))
        (unwind-protect (progn ,@body)
@@ -39,57 +39,6 @@
            (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
          (delete-directory root t)
          (delete-directory run t)))))
-
-(ert-deftest romacs-agent-store-schema-excludes-retired-tables ()
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (romacs-agent-store-tests--with
-    (let* ((db (romacs-agent-store--open))
-           (tables (mapcar #'car (sqlite-select db "select name from sqlite_master where type = 'table'"))))
-      (should db)
-      (dolist (retired '("sessions" "board_folds" "queued" "commands" "transcripts"))
-        (should-not (member retired tables))))))
-
-(ert-deftest romacs-agent-store-written-to-bounds-its-wal ()
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (romacs-agent-store-tests--with
-    (let ((db (romacs-agent-store--open)))
-      (should db)
-      (should (eql (caar (sqlite-select db "pragma journal_size_limit"))
-                   romacs-agent-store--wal-limit)))))
-
-(ert-deftest romacs-agent-store-the-writer-s-start-leaves-the-editor-s-wait ()
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (romacs-agent-store-tests--with
-    (let ((romacs-agent-store-patience 200))
-      (romacs-agent-store--writer-start)
-      (should (= romacs-agent-store-patience 200))
-      (should (= (caar (sqlite-select (romacs-agent-store--open) "pragma busy_timeout"))
-                 romacs-agent-store-patient))
-      (should (equal (alist-get 'romacs-agent-store-patience (funcall romacs-agent-writer-bindings-function))
-                     romacs-agent-store-patient)))))
-
-(ert-deftest romacs-agent-store-the-writer-makes-its-directory ()
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((home (make-temp-file "romacs-store-" t))
-         (root nil)
-         (romacs-agent-writer-queued nil)
-         (romacs-agent-store--db nil))
-    (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root)))
-      (unwind-protect
-          (progn
-            (setq root (expand-file-name "start/romacs/agents/" home))
-            (should-not (file-directory-p root))
-            (should (romacs-agent-store--writer-start))
-            (should (file-exists-p (romacs-agent-store--file)))
-            (setq root (expand-file-name "asked/romacs/agents/" home))
-            (should-not (file-directory-p root))
-            (should (romacs-agent-store--made))
-            (should (file-exists-p (romacs-agent-store--file)))
-            (should (romacs-agent-events--mark "aaaaaaaa-0000-4000-8000-000000000001"))
-            (should (sqlite-select (romacs-agent-store--open) "select 1 from imported where session = ?"
-                                   '("aaaaaaaa-0000-4000-8000-000000000001"))))
-        (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
-        (delete-directory home t)))))
 
 (ert-deftest romacs-agent-store-running-row-with-dead-supervisor-reads-ended ()
   (romacs-agent-store-tests--with
@@ -161,6 +110,30 @@
            (session (romacs-agent-store--row-of row)))
       (should (eq (romacs-agent-harness session) 'unknown))
       (should (eq (romacs-agent-state session) 'idle)))))
+
+(ert-deftest romacs-agent-store-reads-a-store-a-writer-left-open ()
+  ;; A store an earlier build's writer still held, or left when killed:
+  ;; its -wal not checkpointed, no -shm beside it.  Opened to read, its
+  ;; rows in the -wal are read.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let* ((from (make-temp-file "romacs-store-wal-" t))
+         (to (make-temp-file "romacs-store-left-" t))
+         (writer (sqlite-open (expand-file-name "sessions.sqlite" from))))
+    (unwind-protect
+        (progn
+          (sqlite-pragma writer "journal_mode = WAL")
+          (sqlite-pragma writer "wal_autocheckpoint = 0")
+          (sqlite-execute writer "create table imported (session text primary key, at real) without rowid")
+          (sqlite-execute writer "insert into imported values ('s', 1.0)")
+          (dolist (name '("sessions.sqlite" "sessions.sqlite-wal"))
+            (copy-file (expand-file-name name from) (expand-file-name name to)))
+          (should-not (file-exists-p (expand-file-name "sessions.sqlite-shm" to)))
+          (let ((db (sqlite-open (expand-file-name "sessions.sqlite" to) t)))
+            (unwind-protect (should (equal (sqlite-select db "select session from imported") '(("s"))))
+              (sqlite-close db))))
+      (sqlite-close writer)
+      (delete-directory from t)
+      (delete-directory to t))))
 
 (provide 'romacs-agent-store-tests)
 ;;; romacs-agent-store-tests.el ends here

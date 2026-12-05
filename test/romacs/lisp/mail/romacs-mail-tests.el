@@ -619,5 +619,33 @@ and `fake-toasts'."
         (should (romacs-mail-tests--wait (lambda () (= (length search-calls) 2))))
         (should (equal (car search-calls) '("from:alice" 42)))))))
 
+(ert-deftest romacs-mail-autostart-schedules-on-startup-and-late-account ()
+  (romacs-mail-tests--with-daemon #'romacs-mail-tests--default-handler
+    (let ((romacs-mail-autostart t)
+          (romacs-mail--autostart-timer nil)
+          (noninteractive nil))
+      ;; 1. Disabled when romacs-mail-autostart is nil or accounts are empty.
+      (let ((romacs-mail-autostart nil))
+        (romacs-mail--schedule-autostart)
+        (should-not romacs-mail--autostart-timer))
+      (let ((romacs-mail-accounts nil))
+        (romacs-mail--schedule-autostart)
+        (should-not romacs-mail--autostart-timer))
+      ;; 2. Startup hook schedules idle timer; firing it connects without opening SQLite.
+      (should (memq #'romacs-mail--schedule-autostart emacs-startup-hook))
+      (romacs-mail--schedule-autostart)
+      (should romacs-mail--autostart-timer)
+      (timer-event-handler romacs-mail--autostart-timer)
+      (should (romacs-mail-tests--wait #'romacs-mail-connected-p))
+      (should-not (romacs-mail--conn-db romacs-mail--conn))
+      ;; 3. Calling `romacs-mail-account' after startup schedules autostart when disconnected.
+      (romacs-mail-disconnect)
+      (let ((after-init-time (current-time)))
+        (romacs-mail-account "Extra" :address "extra@example.org" :name "Extra")
+        (should romacs-mail--autostart-timer)
+        (timer-event-handler romacs-mail--autostart-timer)
+        (should (romacs-mail-tests--wait #'romacs-mail-connected-p))
+        (should-not (romacs-mail--conn-db romacs-mail--conn))))))
+
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here
