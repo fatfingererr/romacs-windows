@@ -196,6 +196,53 @@ over (`romacs-agent--read-journal'): with it they are all held at once."
       (1+ last)
     1))
 
+(defun romacs-agent-events-last-prompt (session)
+  "The seq of SESSION's last prompt, or nil: one indexed query."
+  (when-let* ((db (romacs-agent-events--db)))
+    (caar (sqlite-select db (concat "select seq from events where session = ? and kind = 'in'"
+                                    " and json_extract(record, '$.in.romacsRequest') is not null"
+                                    " order by seq desc limit 1")
+                         (list (romacs-agent-id session))))))
+
+(defun romacs-agent-events-turns (session)
+  "The turns SESSION's records saw end, as `romacs--journal-turn-count'
+counts a journal's (crates/romacs-agent-log/src/journal.rs), or nil."
+  (when-let* ((db (romacs-agent-events--db)))
+    (caar (sqlite-select
+           db (concat "select count(*) from events where session = ? and kind = 'out' and ("
+                      "instr(record, '\"id\":\"session/prompt:') or instr(record, '\"method\":\"turn/completed\"')"
+                      " or instr(record, '\"type\":\"result\"') or instr(record, '\"type\":\"turn.completed\"')"
+                      " or instr(record, '\"type\":\"turn.failed\"')"
+                      " or (instr(record, '\"id\":\"turn/start:') and instr(record, '\"error\":')))")
+           (list (romacs-agent-id session))))))
+
+(defun romacs-agent-events--line-seq (item)
+  "The seq of a `journal.jsonl' page ITEM that is a line, or nil."
+  (when-let* (((eq (car-safe item) 'line))
+              (record (ignore-errors (json-parse-string (nth 3 item))))
+              (seq (gethash "seq" record))
+              ((integerp seq)))
+    seq))
+
+(defun romacs-agent-events-behind-p (session items)
+  "Whether imported SESSION's SQLite records go on past its journal, ITEMS
+its last page: a journal kept beside its import and written on in SQLite
+since.  Then SQLite, not the journal, is read."
+  (and (romacs-agent-events-p session)
+       (let ((last (cl-some #'romacs-agent-events--line-seq (reverse items))))
+         (or (null last) (< last (1- (romacs-agent-events-end session)))))))
+
+(defun romacs-agent-events-before (session items)
+  "The seq SESSION's SQLite records are drawn up to above its journal's
+first page ITEMS, or nil when none come before it: an imported session
+whose journal began anew goes on from them (`romacs-agent--host-command'),
+and one whose journal is kept as well holds them twice."
+  (when-let* (((romacs-agent-events-p session))
+              (first (cl-some #'romacs-agent-events--line-seq items))
+              (end (min first (romacs-agent-events-end session)))
+              ((> end 1)))
+    end))
+
 (defun romacs-agent-events-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first.
 Uses the `events_kind' index, bounded by SESSION's note count."
@@ -238,8 +285,8 @@ them, which hold PROMPTS prompts."
                (end (or end most-positive-fixnum)) (begin (or begin 0))
                (prompts (mapcar #'car (sqlite-select
                                        db (concat "select seq from events where session = ? and kind = 'in' and seq >= ? and seq < ?"
-                                                  " and json_extract(record, '$.in.romacsRequest') is not null order by seq desc")
-                                       (list id begin end))))
+                                                  " and json_extract(record, '$.in.romacsRequest') is not null order by seq desc limit ?")
+                                       (list id begin end (+ turns 16)))))
                (seen 0) (found nil))
           (while (and prompts (not found))
             (let ((seq (pop prompts)))

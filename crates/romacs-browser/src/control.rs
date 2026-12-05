@@ -125,7 +125,7 @@ mod tests {
         let (mut sender, mut receiver) = hello(helper).expect("hello");
         assert_eq!(receiver.next_request(), Some(open));
         assert_eq!(receiver.next_request(), Some(Request::Shutdown));
-        sender.send(&Push::Closed { page: 1 }).expect("send");
+        sender.send(&Push::Closed { page: 1, itself: false }).expect("send");
         drop((sender, receiver));
         let mut decoder = Decoder::default();
         let mut bytes = Vec::new();
@@ -134,7 +134,7 @@ mod tests {
         let theirs = decoder.pop().expect("decode").expect("hello");
         assert!(Hello::read(&theirs).is_ok());
         let closed = decoder.pop().expect("decode").expect("closed");
-        assert_eq!((closed.seq, Push::decode(closed.kind, &closed.payload)), (1, Ok(Some(Push::Closed { page: 1 }))));
+        assert_eq!((closed.seq, Push::decode(closed.kind, &closed.payload)), (1, Ok(Some(Push::Closed { page: 1, itself: false }))));
     }
 
     #[test]
@@ -144,7 +144,7 @@ mod tests {
         let (mut sender, receiver) = hello(helper).expect("hello");
         let result = "x".repeat(MAX_PAYLOAD as usize + 1);
         sender.send(&Push::Reply { request: 5, ok: true, result }).expect("sent");
-        assert!(sender.send(&Push::Closed { page: 1 }).is_ok());
+        assert!(sender.send(&Push::Closed { page: 1, itself: false }).is_ok());
         drop((sender, receiver));
         let mut bytes = Vec::new();
         session.read_to_end(&mut bytes).expect("read");

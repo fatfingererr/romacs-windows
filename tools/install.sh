@@ -212,10 +212,9 @@ distro_packages() {
     esac
 }
 
-# Human-readable sudo package command for FAMILY and KIND (core or cef).
-sudo_package_command() {
-    local family=$1 kind=$2 pkgs
-    pkgs=$(distro_packages "$family" "$kind")
+# Human-readable sudo package command for FAMILY and space-separated PKGS.
+sudo_install_command() {
+    local family=$1 pkgs=$2
     [ -n "$pkgs" ] || return 0
     case $family in
         arch)     printf 'sudo pacman -S --needed %s\n' "$pkgs" ;;
@@ -224,6 +223,11 @@ sudo_package_command() {
         opensuse) printf 'sudo zypper --non-interactive install %s\n' "$pkgs" ;;
         void)     printf 'sudo xbps-install -Sy %s\n' "$pkgs" ;;
     esac
+}
+
+# Human-readable sudo package command for FAMILY and KIND (core or cef).
+sudo_package_command() {
+    sudo_install_command "$1" "$(distro_packages "$1" "$2")"
 }
 
 # True when the controlling terminal can be opened, whatever stdout is.
@@ -248,10 +252,9 @@ pacman_install() {
     run_sudo pacman "${flags[@]}" "$@"
 }
 
-run_package_install() {
-    local family=$1 kind=$2 pkgs
+run_install_packages() {
+    local family=$1 pkgs=$2
     local -a pkg_list=()
-    pkgs=$(distro_packages "$family" "$kind")
     [ -n "$pkgs" ] || return 1
     read -r -a pkg_list <<<"$pkgs"
     case $family in
@@ -262,6 +265,10 @@ run_package_install() {
         void)     run_sudo xbps-install -Sy "${pkg_list[@]}" ;;
         *)        return 1 ;;
     esac
+}
+
+run_package_install() {
+    run_install_packages "$1" "$(distro_packages "$1" "$2")"
 }
 
 is_interactive() {
@@ -362,6 +369,23 @@ find_cef_runtime() {
     return 1
 }
 
+cef_target_sha256() {
+    printf '%s\n' "${ROMACS_CEF_SHA256:-$default_cef_sha256}"
+}
+
+# True when DIR is this installer's managed CEF and its recorded SHA-256
+# differs from the target archive's (including empty markers from earlier
+# releases).  System and hand-installed runtimes are never touched.
+cef_needs_update() {
+    local dir=$1 marker current target
+    [ "$dir" = "$cef_dir" ] || return 1
+    marker=$dir/$cef_marker
+    [ -f "$marker" ] || return 1
+    current=$(tr -d '[:space:]' <"$marker" 2>/dev/null || true)
+    target=$(cef_target_sha256)
+    [ "$current" != "$target" ]
+}
+
 curl_download() {
     if [ -t 2 ]; then
         curl -fL --progress-bar -o "$1" "$2"
@@ -445,11 +469,11 @@ check_cef_libraries() {
     fi
 }
 
-# Publish the CEF runtime of archive $1 at $cef_dir.  Every step is
-# checked: the caller's `||' turns off `set -e' here.  A failure leaves
-# any earlier $cef_dir in place.
+# Publish the CEF runtime of archive $1 at $cef_dir, recording SHA-256 $2 in
+# $cef_marker.  Every step is checked: the caller's `||' turns off `set -e'
+# here.  A failure leaves any earlier $cef_dir in place.
 place_cef() {
-    local archive=$1 parent=${cef_dir%/*} unpack root='' candidate
+    local archive=$1 sha256=$2 parent=${cef_dir%/*} unpack root='' candidate
     mkdir -p -- "$parent" || return 1
     # One installer at a time places CEF; the lock goes with the process.
     exec 8<"$parent" && flock -w 600 8 || { warn "couldn't lock $parent for the CEF runtime"; return 1; }
@@ -477,7 +501,7 @@ place_cef() {
     else
         mv -T -- "$root" "$cef_staging/ready" || return 1
     fi
-    : >"$cef_staging/ready/$cef_marker" || return 1
+    printf '%s\n' "$sha256" >"$cef_staging/ready/$cef_marker" || return 1
     if [ -e "$cef_dir" ] || [ -L "$cef_dir" ]; then
         cef_old=$parent/.cef-old.${cef_staging##*.}
         mv -T -- "$cef_dir" "$cef_old" || { cef_old=''; return 1; }
@@ -497,17 +521,35 @@ restore_cef() {
     fi
 }
 
+ensure_bzip2() {
+    local command
+    command -v bzip2 >/dev/null 2>&1 && return 0
+    warn "bzip2 is required to unpack the CEF archive."
+    command=$(sudo_install_command "$distro_family" bzip2)
+    if [ -z "$command" ]; then
+        warn "install bzip2 with your package manager and run again."
+        return 1
+    fi
+    if confirm_no "Run '$command'?"; then
+        if run_install_packages "$distro_family" bzip2 && command -v bzip2 >/dev/null 2>&1; then
+            ok "bzip2 installed"
+            return 0
+        fi
+        warn "could not install bzip2; run '$command' and run again."
+        return 1
+    fi
+    warn "install bzip2 and run again: $command"
+    return 1
+}
+
 # Download, verify and place the pinned (or overridden) CEF runtime.
 install_cef_tarball() {
     local work_dir=$1 url sha256 archive
     url=${ROMACS_CEF_URL:-$default_cef_url}
-    sha256=${ROMACS_CEF_SHA256:-$default_cef_sha256}
+    sha256=$(cef_target_sha256)
     case $url in
         *.bz2)
-            if ! command -v bzip2 >/dev/null 2>&1; then
-                warn "bzip2 is required to unpack the CEF archive; install bzip2 and run again."
-                return 1
-            fi
+            ensure_bzip2 || return 1
             ;;
     esac
     archive=$work_dir/cef-runtime.tar
@@ -519,15 +561,49 @@ install_cef_tarball() {
     curl_download "$archive" "$url" || { warn "couldn't download the CEF runtime"; return 1; }
     printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --quiet - >/dev/null 2>&1 ||
         { warn "the CEF download doesn't match its SHA-256"; return 1; }
-    place_cef "$archive" || return 1
+    place_cef "$archive" "$sha256" || return 1
     ok "CEF runtime installed at $cef_dir"
 }
 
 setup_cef() {
     local work_dir=$1 mode=$2 found='' want_cef=0
     if found=$(find_cef_runtime); then
-        ok "CEF runtime found at $found"
-        [ "$mode" = skip ] || check_cef_libraries
+        if ! cef_needs_update "$found"; then
+            ok "CEF runtime found at $found"
+            [ "$mode" = skip ] || check_cef_libraries
+            return 0
+        fi
+        case $mode in
+            skip)
+                ok "CEF runtime found at $found"
+                return 0
+                ;;
+            install)
+                want_cef=1
+                ;;
+            auto)
+                if [ "$auto_yes" -eq 1 ]; then
+                    want_cef=1
+                elif is_interactive; then
+                    if confirm_yes "Update CEF runtime at $found?"; then
+                        want_cef=1
+                    fi
+                else
+                    ok "CEF runtime found at $found (pass --with-cef to update)"
+                    check_cef_libraries
+                    return 0
+                fi
+                ;;
+        esac
+        if [ "$want_cef" -eq 0 ]; then
+            ok "CEF runtime found at $found"
+            check_cef_libraries
+            return 0
+        fi
+        if ! install_cef_tarball "$work_dir"; then
+            warn "CEF was not updated; keeping existing runtime at $found."
+        fi
+        check_cef_libraries
         return 0
     fi
     case $mode in
@@ -609,7 +685,13 @@ print_summary() {
         printf '    %sGPU:%s      %s!%s no hardware Vulkan ICD found\n' "$c_bold" "$c_reset" "$c_yellow" "$c_reset"
     fi
     if cef_found=$(find_cef_runtime); then
-        printf '    %sBrowser:%s  %s✓%s CEF runtime at %s\n' "$c_bold" "$c_reset" "$c_green" "$c_reset" "$cef_found"
+        if cef_needs_update "$cef_found"; then
+            printf '    %sBrowser:%s  %s•%s CEF runtime at %s (update available)\n' \
+                "$c_bold" "$c_reset" "$c_cyan" "$c_reset" "$cef_found"
+        else
+            printf '    %sBrowser:%s  %s✓%s CEF runtime at %s\n' \
+                "$c_bold" "$c_reset" "$c_green" "$c_reset" "$cef_found"
+        fi
     else
         printf '    %sBrowser:%s  %s•%s CEF runtime not installed yet\n' "$c_bold" "$c_reset" "$c_cyan" "$c_reset"
     fi

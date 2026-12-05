@@ -15,6 +15,14 @@
 ;; round calls `romacs--browser-dispatch' only when events are pending,
 ;; which updates the state of the buffer that owns the page and runs
 ;; `romacs-browser-page-functions'.
+;;
+;; What a page asks the user (a script's dialog, files, a permission,
+;; HTTP credentials, where a download goes) is a `prompt' event, which
+;; the handler in `romacs-browser-event-handlers' answers with
+;; `romacs-browser-answer' (romacs-browser-dialogs.el); a download's
+;; progress is a `download' event (romacs-browser-downloads.el).  A page
+;; a page opens (a popup, a link to a new tab) is its opener's `popup'
+;; event, its id past the session's own (romacs-browser-popup.el).
 
 ;;; Code:
 
@@ -26,6 +34,8 @@
 (declare-function romacs-browser--take-events "prims/browser.rs" ())
 (declare-function romacs-browser--shutdown "prims/browser.rs" ())
 (declare-function romacs-browser--cef-runtime "prims/browser.rs" (dirs))
+(declare-function romacs-browser--answer "prims/browser.rs" (prompt ok values))
+(declare-function romacs-browser--download "prims/browser.rs" (id action))
 
 (defgroup romacs-browser nil
   "Web pages in Romacs, through the CEF the system provides."
@@ -65,9 +75,29 @@ A session that finds it in use by another uses a temporary profile, as
 TYPE is `state' (PLIST is the page's state, as `romacs-browser-page-state'
 gives it), `load-finished', `load-failed', `crashed', `dead' or `closed'
 \(PLIST is (:status N)), or `start-failed' (PLIST is (:status 0 :message
-TEXT), TEXT saying why no browser could start and what to do).  They
-run between commands, with the buffer that owns PAGE current when it
-has one.")
+TEXT), TEXT saying why no browser could start and what to do), or one of
+`romacs-browser-event-handlers' types.  They run between commands, with
+the buffer that owns PAGE current when it has one.")
+
+;; A session that opened pages with no browser buffer has not loaded these.
+(autoload 'romacs-browser-dialogs-handle "romacs-browser-dialogs")
+(autoload 'romacs-browser-dialogs-forget "romacs-browser-dialogs")
+(autoload 'romacs-browser-downloads-update "romacs-browser-downloads")
+(autoload 'romacs-browser-popup-open "romacs-browser-popup")
+
+(defvar romacs-browser-event-handlers
+  '((prompt . romacs-browser-dialogs-handle)
+    (prompt-gone . romacs-browser-dialogs-forget)
+    (download . romacs-browser-downloads-update)
+    (popup . romacs-browser-popup-open))
+  "The function that handles each page event type that needs an answer
+or a record, called with (PAGE PLIST) before
+`romacs-browser-page-functions' run.  A `prompt' (PLIST (:prompt N :type
+TYPE ...)) waits for `romacs-browser-answer'; a `prompt-gone' (PLIST
+(:prompt N)) no longer does; a `download' (PLIST (:download N :status
+STATUS ...)) is a download's latest change; a `popup' (PLIST (:popup-page
+N :url URL :disposition WHERE)) is a page PAGE opened, its id N, which
+wants to be shown as WHERE says (romacs-browser-popup.el).")
 
 (defvar romacs-browser--buffers (make-hash-table)
   "The buffer that owns each page, by page id.")
@@ -100,10 +130,13 @@ starts the browser in the background.  When no browser can start, the
 page is dead and its `start-failed' event says what to do."
   (let ((page (romacs-browser--open url (or width 1280) (or height 800) (or scale 1.0) nil
                                     (romacs-browser--open-plist))))
-    (when buffer
-      (puthash page buffer romacs-browser--buffers)
-      (with-current-buffer buffer (setq romacs-browser-page page)))
+    (when buffer (romacs-browser-own-page page buffer))
     page))
+
+(defun romacs-browser-own-page (page buffer)
+  "Make BUFFER the owner of PAGE: it gets the page's state as it changes."
+  (puthash page buffer romacs-browser--buffers)
+  (with-current-buffer buffer (setq romacs-browser-page page)))
 
 (defun romacs-browser-navigate (page url)
   "Load URL in PAGE."
@@ -118,6 +151,17 @@ A dead page keeps its last state until it is closed."
   "Wait until PAGE's current load ends, and return its state.
 Waits at most TIMEOUT seconds when non-nil; C-g quits the wait."
   (romacs-browser--wait page timeout))
+
+(defun romacs-browser-answer (prompt ok &optional values)
+  "Answer PROMPT, a `prompt' event's :prompt: when OK, with VALUES, a list
+of strings (a script prompt's text, the files chosen, a user and a
+password, a download's path); else cancel or deny it.  Signals an error
+when the page no longer waits on it."
+  (romacs-browser--answer prompt ok values))
+
+(defun romacs-browser-download-action (id action)
+  "Do ACTION, one of `cancel', `pause' or `resume', to download ID."
+  (romacs-browser--download id action))
 
 (defun romacs-browser-call (page method &optional params timeout)
   "Call the DevTools METHOD on PAGE with PARAMS and return its result.
@@ -138,9 +182,12 @@ Each page gets a `dead' event; the next page opened starts a new helper."
 
 (defun romacs-browser--deliver (page type plist)
   "Record PAGE's event TYPE with PLIST in its buffer and run the hook.
-A page with no live buffer only runs `romacs-browser-page-functions'."
-  (let ((buffer (gethash page romacs-browser--buffers)))
+TYPE's handler in `romacs-browser-event-handlers' runs first.  A page
+with no live buffer only runs `romacs-browser-page-functions'."
+  (let ((buffer (gethash page romacs-browser--buffers))
+        (handler (alist-get type romacs-browser-event-handlers)))
     (when (eq type 'closed) (remhash page romacs-browser--buffers))
+    (when handler (funcall handler page plist))
     (if (buffer-live-p buffer)
         (with-current-buffer buffer
           (when (eq type 'state) (setq romacs-browser-state plist))
@@ -153,7 +200,12 @@ The idle round calls it only when events are pending.  Returns non-nil
 when it delivered any."
   (let ((events (romacs-browser--take-events)))
     (dolist (event events)
-      (romacs-browser--deliver (car event) (cadr event) (cddr event)))
+      ;; One event's failure (a page closed meanwhile) is said, and the
+      ;; rest are still delivered.
+      (condition-case err
+          (romacs-browser--deliver (car event) (cadr event) (cddr event))
+        (error (message "Browser event %s of page %s: %s"
+                        (cadr event) (car event) (error-message-string err)))))
     (and events t)))
 
 (provide 'romacs-browser)

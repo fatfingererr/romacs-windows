@@ -363,9 +363,6 @@ a time, `allow' marks it allowed."
       ;; Nothing goes, a hold's own prompt neither.
       (should-not (romacs-agent--open-p session nil))
       (should-not (romacs-agent--open-p session 'token))
-      ;; Its kept state never says it moves: that wait is this process's.
-      (let ((kept (car (read-from-string (romacs-agent--kept-text session)))))
-        (should (equal (alist-get 'limited (plist-get kept :fields)) '(:provider "claude"))))
       ;; Not moved: its limit stays, its messages go.
       (romacs-agent-tools--not-moved session nil)
       (should (equal (romacs-agent-limited session) '(:provider "claude")))

@@ -8,7 +8,15 @@ promise it is told to await, a reload loads the page's URL again, a move
 to a new fragment ends at once with no load, `Stub.crash' says the
 page's renderer crashed, `Stub.exit' ends it at once, as a crash would,
 and `Stub.hang-up' closes its socket and lingers three seconds before it
-exits, as a helper slow to die does.  Its hello is the session's own, echoed, so it
+exits, as a helper slow to die does.  `Stub.confirm' asks a script's
+confirm (Sure?) and, like the real one, answers its call never;
+`Stub.download' asks where to save download 7 (data.bin), answers its
+call, and says the download completed at /tmp/data.bin.  `Stub.popup'
+opens a page of the page's own, as `window.open' does, at its params'
+:url (the page's own when they give none), with the disposition
+`Stub.popup-tab' names instead (a foreground tab), and answers with its
+id, counted past the base `PopupIds' gave; `Stub.close-self' closes the
+page, as its `window.close()' does, saying it closed itself.  Its hello is the session's own, echoed, so it
 needs no copy of the framing hash.  Started with --frames-fd it wants the
 display (`Display') first, as the helper does, and writes on the frame socket
 the line "display NODE FOURCC:MODIFIER ..." it was told, and its CEF version
@@ -24,8 +32,10 @@ With STUB-LOG there, holding a file's name, it appends to that file a
 line for each open, resize, hidden, focus and mouse request: `open PAGE
 WIDTH HEIGHT SCALE', `resize PAGE WIDTH HEIGHT SCALE', `hidden PAGE 0|1',
 `focus PAGE 0|1', `mouse PAGE ACTION X Y' (ACTION move, down, up, wheel
-or leave).
+or leave); and for each prompt's answer and each download action, `answer
+PROMPT 0|1 VALUE...' and `download ID ACTION'.
 """
+import json
 import os
 import re
 import signal
@@ -38,13 +48,21 @@ CLASS = 3
 OPEN, NAVIGATE, GO, RESIZE, HIDDEN, FOCUS, CALL, CLOSE, SHUTDOWN = range(1, 10)
 DISPLAY = 10
 MOUSE = 13
+PROMPT_REPLY, DOWNLOAD, POPUP_IDS = 14, 15, 16
 READY, STATE, EVENT, REPLY, CLOSED = range(20, 25)
+PROMPT, PROMPT_GONE, DOWNLOAD_STATE, POPUP_OPENED = 25, 26, 27, 28
+POPUP_BASE = 1 << 32
+POPUPS = [POPUP_BASE, 0]
+PAGES = {}
+DOWNLOAD_ACTIONS = {0: 'cancel', 1: 'pause', 2: 'resume'}
+PROMPTS = [0]
 LOAD_FINISHED, LOAD_FAILED, CRASHED = 0, 1, 2
 RELOAD = 2
 MOUSE_ACTIONS = {0: 'move', 1: 'down', 2: 'up', 3: 'wheel', 4: 'leave'}
 
 
 def u8(v): return struct.pack('<B', v)
+def u16(v): return struct.pack('<H', v)
 def u32(v): return struct.pack('<I', v)
 def u64(v): return struct.pack('<Q', v)
 def i64(v): return struct.pack('<q', v)
@@ -60,6 +78,7 @@ class Reader:
         self.at += n
         return chunk
     def u8(self): return self.take(1)[0]
+    def u16(self): return struct.unpack('<H', self.take(2))[0]
     def u32(self): return struct.unpack('<I', self.take(4))[0]
     def i32(self): return struct.unpack('<i', self.take(4))[0]
     def u64(self): return struct.unpack('<Q', self.take(8))[0]
@@ -159,12 +178,49 @@ def call(sock, page, request, method, params):
         os.close(sock)
         time.sleep(3)
         os._exit(0)
+    if method in ('Stub.confirm', 'Stub.download'):
+        ask(sock, page, request, method)
+        return
+    if method in ('Stub.popup', 'Stub.popup-tab'):
+        url = json.loads(params or '{}').get('url') or PAGES.get(page, '')
+        popup(sock, page, request, url, method == 'Stub.popup-tab')
+        return
+    if method == 'Stub.close-self':
+        record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+        PAGES.pop(page, None)
+        record(sock, CLASS, CLOSED, u64(page) + u8(1))
+        return
     if method == 'Runtime.evaluate' and 'new Promise' in params:
         return
     if method == 'Runtime.evaluate' and '1+1' in params.replace(' ', ''):
         record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{"result":{"type":"number","value":2,"description":"2"}}'))
         return
     record(sock, CLASS, REPLY, u64(request) + u8(0) + text(f"'{method}' wasn't found"))
+
+
+def ask(sock, page, request, method):
+    """Push the prompt METHOD names; a download's call is answered and its
+    download said complete."""
+    PROMPTS[0] += 1
+    head = u64(page) + u64(PROMPTS[0])
+    if method == 'Stub.confirm':
+        record(sock, CLASS, PROMPT, head + u8(0) + u8(1) + text('file://') + text('Sure?') + text(''))
+        return
+    record(sock, CLASS, PROMPT, head + u8(5) + u32(7) + text('http://h/data.bin') + text('data.bin') + text('application/octet-stream') + i64(7))
+    record(sock, CLASS, REPLY, u64(request) + u8(1) + text('{}'))
+    done = u32(7) + text('http://h/data.bin') + text('/tmp/data.bin') + i64(7) + i64(7) + i64(0) + u8(2)
+    record(sock, CLASS, DOWNLOAD_STATE, u64(page) + done)
+
+
+def popup(sock, opener, request, url, tab):
+    """OPENER opens a page of its own at URL, as a popup or a foreground
+    TAB, which loads; the call's answer is its id."""
+    POPUPS[1] += 1
+    page = POPUPS[0] + POPUPS[1]
+    PAGES[page] = url
+    record(sock, CLASS, POPUP_OPENED, u64(opener) + u64(page) + text(url) + u8(1 if tab else 0))
+    load(sock, page, url, 1)
+    record(sock, CLASS, REPLY, u64(request) + u8(1) + text(f'{{"page":{page}}}'))
 
 
 LOG = []
@@ -178,7 +234,7 @@ def log(line):
 
 
 def serve(sock):
-    pages = {}
+    pages = PAGES
     for cls, kind, payload in records(sock):
         r = Reader(payload)
         if kind == OPEN:
@@ -211,10 +267,18 @@ def serve(sock):
             elif action == 'wheel':
                 r.take(8)
             log(f'mouse {page} {action} {r.i32()} {r.i32()}')
+        elif kind == PROMPT_REPLY:
+            prompt, ok, count = r.u64(), r.u8(), r.u16()
+            log(' '.join([f'answer {prompt} {ok}'] + [r.str() for _ in range(count)]))
+        elif kind == DOWNLOAD:
+            download = r.u32()
+            log(f'download {download} {DOWNLOAD_ACTIONS.get(r.u8(), "?")}')
         elif kind == CLOSE:
             page = r.u64()
             pages.pop(page, None)
-            record(sock, CLASS, CLOSED, u64(page))
+            record(sock, CLASS, CLOSED, u64(page) + u8(0))
+        elif kind == POPUP_IDS:
+            POPUPS[:] = [r.u64(), 0]
         elif kind == SHUTDOWN:
             return
 

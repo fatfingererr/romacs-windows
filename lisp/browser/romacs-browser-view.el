@@ -174,6 +174,18 @@ handled yet).  Returns the page."
     (romacs-browser--tell-view page (list size pixels scale nil t))
     page))
 
+(defun romacs-browser-view-attach (page)
+  "Make PAGE, which the browser opened (a page a page opened, hidden
+until shown), this buffer's page and bind its surface, after freeing
+the surface of the page it showed.  It takes a window's size, and is
+drawn, once a window shows the buffer (`romacs-browser--sync-views').
+Returns PAGE."
+  (romacs-browser--free-surface)
+  (romacs-browser-own-page page (current-buffer))
+  (setq romacs-browser--surface (romacs-browser--bind-surface page)
+        romacs-browser--view (list nil nil nil t nil))
+  page)
+
 (defun romacs-browser-view-gone (line)
   "This buffer's page is gone: free its surface, stop following the
 windows, and make LINE, in `romacs-browser-gone' under its own faces,

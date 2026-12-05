@@ -9,8 +9,8 @@ reads files. Claude Code's project transcript is the one harness so far.
 - It selects which lines a page shows, in the file's order, and the seams
   between them. What a line says stays the harness's Lisp adapter's to
   read (`lisp/agents/romacs-agent-claude-history.el`).
-- It never writes, and never reads a whole log at once: every read is
-  counted where it happens (`lines.rs`) and held to the fill's cap.
+- It never writes. Every read is counted where it happens (`lines.rs`)
+  and held to the fill's cap, but `journal::count_turns`'s one whole pass.
 
 ## Contracts
 

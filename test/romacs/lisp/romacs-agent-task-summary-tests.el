@@ -305,100 +305,6 @@ ANNOTATED)."
                      (append '("a0000000-0000-4000-8000-00000000000a" "b0000000-0000-4000-8000-00000000000b")
                              (mapcar #'car (romacs-agent-index-unloaded))))))))
 
-;;; A task asked for while a worker folds it
-
-(ert-deftest romacs-agent-task-summary-a-task-folding-answers-once-folded ()
-  (romacs-agent-task-summary-tests--with
-    (let* ((id romacs-agent-task-summary-tests--task)
-           (dir (expand-file-name id (romacs-agent--state-root)))
-           (handler (plist-get (alist-get "romacs_task_status" romacs-mcp-tools nil nil #'equal) :handler))
-           (romacs-agent--folding (make-hash-table :test #'equal))
-           (romacs-agent--fold-queue nil)
-           (romacs-agent--fold-waiters (make-hash-table :test #'equal))
-           (romacs-agent-fold-jobs 1)
-           ;; The one worker's slot taken.
-           (romacs-agent--fold-running 1))
-      (make-directory dir t)
-      (romacs-agent--write-json
-       (expand-file-name "manifest.json" dir)
-       (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" "/var/tmp/" "title" "Finished"
-                           "titleAuto" :false "argv" [] "seenSeq" 0
-                           "options" (romacs-mcp--object "parent" romacs-agent-task-summary-tests--lead)))
-      (romacs-agent-task-summary-tests--journal dir)
-      (let ((answer (cl-letf (((symbol-function 'romacs-agent--fold-aside-p) (lambda (&rest _) t)))
-                      (funcall handler (romacs-mcp--object "taskId" id)))))
-        ;; Not its row's facts: an answer once its records are folded.
-        (should (eq (car-safe answer) 'romacs-mcp--deferred))
-        (should-not (funcall (cadr answer)))
-        ;; Its fold hurried, first in line.
-        (should (eq (car (car romacs-agent--fold-queue)) (romacs-agent-loaded id)))
-        (romacs-agent--fold-now (romacs-agent-loaded id))
-        (let ((task (car (funcall (cadr answer)))))
-          (should (equal (gethash "status" task) "completed"))
-          (should (= (gethash "turns" task) 1))
-          (should (equal (gethash "result" task) "Done.")))))))
-
-(ert-deftest romacs-agent-task-summary-a-fold-that-fails-is-an-error ()
-  ;; Its worker keeps no state, and no retry does: the deferred answer is
-  ;; an error, never what its row alone says.
-  (romacs-agent-task-summary-tests--with
-    (let* ((id romacs-agent-task-summary-tests--task)
-           (dir (expand-file-name id (romacs-agent--state-root)))
-           (handler (plist-get (alist-get "romacs_task_status" romacs-mcp-tools nil nil #'equal) :handler))
-           (romacs-agent--folding (make-hash-table :test #'equal))
-           (romacs-agent--fold-queue nil)
-           (romacs-agent--fold-waiters (make-hash-table :test #'equal))
-           (romacs-agent--fold-tries (make-hash-table :test #'equal))
-           (romacs-agent--fold-parked (make-hash-table :test #'equal))
-           (romacs-agent-fold-jobs 1)
-           (romacs-agent--fold-running 1))
-      (make-directory dir t)
-      (romacs-agent--write-json
-       (expand-file-name "manifest.json" dir)
-       (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" "/var/tmp/" "title" "Finished"
-                           "titleAuto" :false "argv" [] "seenSeq" 0
-                           "options" (romacs-mcp--object "parent" romacs-agent-task-summary-tests--lead)))
-      (romacs-agent-task-summary-tests--journal dir)
-      (let ((answer (cl-letf (((symbol-function 'romacs-agent--fold-aside-p) (lambda (&rest _) t)))
-                      (funcall handler (romacs-mcp--object "taskId" id))))
-            (session (romacs-agent-loaded id)))
-        (should (eq (car-safe answer) 'romacs-mcp--deferred))
-        ;; The worker's last try kept no state: said unfolded.
-        (puthash id romacs-agent--fold-retries romacs-agent--fold-tries)
-        (romacs-agent--folded-one session (cdr (gethash id romacs-agent--folding)) "it kept no state")
-        (should-not (romacs-agent--folding-p session))
-        (should-error (funcall (cadr answer)) :type 'user-error)))))
-
-(ert-deftest romacs-agent-task-summary-a-journal-that-cannot-be-read-is-an-error ()
-  ;; No worker could start, and its journal cannot be read here: the
-  ;; deferred answer is an error, never what its row alone says.
-  (romacs-agent-task-summary-tests--with
-    (let* ((id romacs-agent-task-summary-tests--task)
-           (dir (expand-file-name id (romacs-agent--state-root)))
-           (handler (plist-get (alist-get "romacs_task_status" romacs-mcp-tools nil nil #'equal) :handler))
-           (romacs-agent--folding (make-hash-table :test #'equal))
-           (romacs-agent--fold-queue nil)
-           (romacs-agent--fold-waiters (make-hash-table :test #'equal))
-           (romacs-agent--fold-tries (make-hash-table :test #'equal))
-           (romacs-agent--fold-parked (make-hash-table :test #'equal))
-           (romacs-agent-fold-jobs 1)
-           (romacs-agent--fold-running 1))
-      (make-directory dir t)
-      (romacs-agent--write-json
-       (expand-file-name "manifest.json" dir)
-       (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" "/var/tmp/" "title" "Finished"
-                           "titleAuto" :false "argv" [] "seenSeq" 0
-                           "options" (romacs-mcp--object "parent" romacs-agent-task-summary-tests--lead)))
-      ;; Its journal a directory: no read of it goes through.
-      (make-directory (expand-file-name "journal.jsonl" dir))
-      (let ((answer (cl-letf (((symbol-function 'romacs-agent--fold-aside-p) (lambda (&rest _) t)))
-                      (funcall handler (romacs-mcp--object "taskId" id))))
-            (session (romacs-agent-loaded id)))
-        (should (eq (car-safe answer) 'romacs-mcp--deferred))
-        (romacs-agent--folded-one session (cdr (gethash id romacs-agent--folding)) (list 'no-worker "no worker"))
-        (should-not (romacs-agent--folding-p session))
-        (should-error (funcall (cadr answer)) :type 'user-error)))))
-
 ;;; A Claude rollback's conversation anew
 
 (ert-deftest romacs-agent-task-summary-a-rollback-that-cannot-write-changes-nothing ()
@@ -420,6 +326,23 @@ ANNOTATED)."
       (funcall relaunch)
       (should-not (equal (romacs-agent-harness-session task) "native-1"))
       (should (equal (romacs-agent-summary-conversation (romacs-agent-summary id)) (romacs-agent-harness-session task))))))
+
+(ert-deftest romacs-agent-task-summary-a-journal-that-cannot-be-read-is-an-error ()
+  ;; When a task's journal cannot be read, `romacs_task_status' signals an
+  ;; error rather than returning stale row-only state.
+  (romacs-agent-task-summary-tests--with
+    (let* ((id romacs-agent-task-summary-tests--task)
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (handler (plist-get (alist-get "romacs_task_status" romacs-mcp-tools nil nil #'equal) :handler)))
+      (make-directory dir t)
+      (romacs-agent--write-json
+       (expand-file-name "manifest.json" dir)
+       (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" "/var/tmp/" "title" "Finished"
+                           "titleAuto" :false "argv" [] "seenSeq" 0
+                           "options" (romacs-mcp--object "parent" romacs-agent-task-summary-tests--lead)))
+      (make-directory (expand-file-name "journal.jsonl" dir))
+      (should-error (funcall handler (romacs-mcp--object "taskId" id)))
+      (should-not (romacs-agent-loaded id)))))
 
 ;;; A copy of a message to a task since gone
 

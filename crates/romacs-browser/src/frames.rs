@@ -1,7 +1,8 @@
 //! The frame socket: each accelerated paint goes to the display runtime,
 //! its DMA-BUF planes' descriptors beside the record, and the helper waits
 //! for the paint's ack, [`ACK_BOUND`] at most, before it gives CEF its
-//! buffer back.
+//! buffer back. A popup widget's paint goes the same way, at its place in
+//! the view; its close goes unanswered.
 //!
 //! The helper sends its hello when the socket is adopted and reads the
 //! display's whenever it arrives, so a display that attaches late delays
@@ -64,16 +65,47 @@ impl Frames {
     /// Send PAINT, numbered here, with FDS, its planes' descriptors, which
     /// stay the caller's; and wait for its ack.
     pub fn paint(&mut self, mut paint: frame::Paint, fds: &[BorrowedFd<'_>]) -> Outcome {
+        self.exchange(paint.page, fds, |seq| {
+            paint.seq = seq;
+            (frame::PAINT, paint.encode())
+        })
+    }
+
+    /// Send POPUP, a paint of its page's popup widget, as [`Frames::paint`]
+    /// sends a page's.
+    pub fn popup(&mut self, mut popup: frame::PopupPaint, fds: &[BorrowedFd<'_>]) -> Outcome {
+        self.exchange(popup.paint.page, fds, |seq| {
+            popup.paint.seq = seq;
+            (frame::POPUP_PAINT, popup.encode())
+        })
+    }
+
+    /// Say PAGE's popup widget closed. Nothing answers it, and it is no
+    /// paint: the counts stay. The reason when this closed the socket.
+    pub fn hide_popup(&mut self, page: u64) -> Option<String> {
+        if self.closed {
+            return None;
+        }
+        self.seq += 1;
+        let deadline = Instant::now() + ACK_BOUND;
+        let reason = self.send(self.seq, frame::POPUP_HIDE, &frame::hide(page), &[], deadline).err()?;
+        self.close();
+        Some(reason)
+    }
+
+    /// Number a record of PAGE's paint, made by RECORD from its sequence
+    /// number as (kind, payload); send it with FDS and wait for its ack.
+    fn exchange(&mut self, page: u64, fds: &[BorrowedFd<'_>], record: impl FnOnce(u64) -> (u16, Vec<u8>)) -> Outcome {
         if self.closed {
             self.counts.dropped += 1;
             return Outcome::Dropped;
         }
         let deadline = Instant::now() + ACK_BOUND;
         self.seq += 1;
-        paint.seq = self.seq;
-        let result = self.send(&paint, fds, deadline).and_then(|()| {
+        let (seq, (kind, payload)) = (self.seq, record(self.seq));
+        let result = self.send(seq, kind, &payload, fds, deadline).and_then(|()| {
             self.counts.sent += 1;
-            self.wait(paint.page, paint.seq, deadline)
+            self.wait(page, seq, deadline)
         });
         match result {
             Ok(true) => {
@@ -85,20 +117,26 @@ impl Frames {
                 Outcome::Dropped
             }
             Err(reason) => {
-                (self.closed, self.counts.dropped) = (true, self.counts.dropped + 1);
-                // The display sees its end now, not when the helper exits.
-                let _ = self.stream.shutdown(std::net::Shutdown::Both);
+                self.counts.dropped += 1;
+                self.close();
                 Outcome::Closed(reason)
             }
         }
     }
 
-    fn send(&self, paint: &frame::Paint, fds: &[BorrowedFd<'_>], deadline: Instant) -> Result<(), String> {
+    /// Close the socket for good; the display sees its end now, not when
+    /// the helper exits.
+    fn close(&mut self) {
+        self.closed = true;
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn send(&self, seq: u64, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>], deadline: Instant) -> Result<(), String> {
         let mut bytes = Vec::new();
-        romacs_record::record::encode(paint.seq, FRAME_CLASS, frame::PAINT, &paint.encode(), &mut bytes);
-        let left = remaining(deadline).ok_or("no time left to send a paint")?;
+        romacs_record::record::encode(seq, FRAME_CLASS, kind, payload, &mut bytes);
+        let left = remaining(deadline).ok_or("no time left to send a record")?;
         self.stream.set_write_timeout(Some(left)).map_err(|error| error.to_string())?;
-        romacs_record::channel::send_all(&self.stream, &bytes, fds).map_err(|error| format!("sending a paint: {error}"))
+        romacs_record::channel::send_all(&self.stream, &bytes, fds).map_err(|error| format!("sending a record: {error}"))
     }
 
     /// Whether PAGE's paint SEQ was acked before DEADLINE.
@@ -198,6 +236,41 @@ mod tests {
         let (got, fds) = display.join().expect("display");
         assert_eq!((got.page, got.seq, got.modifier, fds), (3, 1, 7, 1));
         assert_eq!(frames.counts, Counts { sent: 1, acked: 1, dropped: 0 });
+    }
+
+    #[test]
+    fn a_popup_paint_is_acked_as_a_paint_and_a_hide_goes_unanswered() {
+        let (helper, theirs) = UnixStream::pair().expect("pair");
+        let mut decoder = display(&theirs);
+        let mut frames = Frames::new(helper).expect("frames");
+        let display = std::thread::spawn(move || {
+            let mut fds = next(&theirs, &mut decoder).1.len();
+            let (record, more) = next(&theirs, &mut decoder);
+            assert_eq!(record.kind, frame::POPUP_PAINT);
+            let got = frame::PopupPaint::decode(&record.payload).expect("popup");
+            ack(&theirs, got.paint.page, got.paint.seq);
+            let (hide, _) = next(&theirs, &mut decoder);
+            assert_eq!((hide.kind, frame::read_hide(&hide.payload)), (frame::POPUP_HIDE, Ok(5)));
+            fds += more.len();
+            (got, fds)
+        });
+        let plane = std::fs::File::open("/dev/null").expect("a descriptor");
+        let popup = frame::PopupPaint { x: -4, y: 30, paint: paint(5) };
+        assert_eq!(frames.popup(popup, &[plane.as_fd()]), Outcome::Acked);
+        assert_eq!(frames.hide_popup(5), None);
+        let (got, fds) = display.join().expect("display");
+        assert_eq!((got.x, got.y, got.paint.page, got.paint.seq, fds), (-4, 30, 5, 1, 1));
+        assert_eq!(frames.counts, Counts { sent: 1, acked: 1, dropped: 0 }, "a hide is no paint");
+    }
+
+    #[test]
+    fn a_hide_on_a_broken_socket_closes_it_once() {
+        let (helper, theirs) = UnixStream::pair().expect("pair");
+        let mut frames = Frames::new(helper).expect("frames");
+        drop(theirs);
+        assert!(frames.hide_popup(1).is_some());
+        assert_eq!(frames.hide_popup(1), None);
+        assert_eq!(frames.paint(paint(1), &[]), Outcome::Dropped);
     }
 
     #[test]

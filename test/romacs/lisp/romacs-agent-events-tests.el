@@ -142,6 +142,29 @@ moment more under load."
            (should (romacs-agent-events-over-p session wide 2500))
            (should-not (romacs-agent-events-over-p session wide 3200))))))))
 
+(ert-deftest romacs-agent-events-long-session-loads-from-its-last-prompt ()
+  ;; An ended session SQLite holds is read from its last prompt on, not
+  ;; from its first record; its turns are counted when asked.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let ((romacs-agent-store--db nil) (romacs-agent-events--made nil)
+        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+    (romacs-agent-events-tests--with-session
+     200
+     (lambda (session _journal)
+       (should (romacs-agent-events-import session))
+       (let ((dir (romacs-agent-dir session)) (id (romacs-agent-id session)) (read 0))
+         (clrhash romacs-agent--sessions)
+         (cl-letf* ((record (symbol-function 'romacs-agent--record))
+                    ((symbol-function 'romacs-agent--record)
+                     (lambda (&rest args) (cl-incf read) (apply record args))))
+           (romacs-agent--load dir))
+         (let ((loaded (romacs-agent-get id)))
+           (should (<= read 3))
+           (should (= (romacs-agent-turns loaded) 1))
+           (should (equal (romacs-agent-reply loaded) "answer 200"))
+           (should (gethash loaded romacs-agent--turns-partial))
+           (should (= (romacs-agent-events-turns loaded) 200))))))))
+
 (ert-deftest romacs-agent-events-replay-in-steps-from-sqlite ()
   ;; A replay between keystrokes reads its pages from one snapshot: a
   ;; record added meanwhile is not waited for.
@@ -200,10 +223,9 @@ moment more under load."
     (romacs-agent-events-tests--with-session
      2
      (lambda (session journal)
-       ;; Non-ring harness (Codex) still imports and launches with `--store'.
-       (setf (romacs-agent-harness session) 'codex
-             (romacs-agent-driver session) nil)
-       (cl-letf (((symbol-function 'call-process)
+       ;; A non-ring harness still imports and launches with `--store'.
+       (cl-letf (((symbol-function 'romacs-agent--ring-launch-p) #'ignore)
+                 ((symbol-function 'call-process)
                   (lambda (_program &rest args) (setq command args) 0))
                  ((symbol-function 'romacs-agent--route-here) #'ignore))
          (romacs-agent--launch session '("harness")))

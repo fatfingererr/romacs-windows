@@ -570,33 +570,6 @@ over a CLIENT, METHOD and PARAMS, that returns its (RESULT ERROR)."
          (should (romacs-agent--uuid-p (romacs-agent-item-id (car queue))))
          (should-not (equal (romacs-agent-item-id (car queue)) (romacs-agent-item-id (cadr queue)))))))))
 
-(ert-deftest romacs-agent-submit-admission-failed-fold-keeps-an-accepted-draft ()
-  ;; A draft accepted while a worker folds its session is kept when the
-  ;; fold fails: accepted, it is not dropped.
-  (romacs-agent-submit-admission-tests--with
-   (lambda (session)
-     (let* ((id (romacs-agent-id session))
-            (romacs-agent--folding (make-hash-table :test #'equal))
-            (romacs-agent--fold-tries (make-hash-table :test #'equal))
-            (romacs-agent--fold-parked (make-hash-table :test #'equal))
-            (romacs-agent--fold-waiters (make-hash-table :test #'equal))
-            (romacs-agent--fold-queue nil)
-            (intent (romacs-agent-submit-admission-tests--intent "while folded" 'queue)))
-       (puthash id (list session) romacs-agent--folding)
-       (puthash id romacs-agent--fold-retries romacs-agent--fold-tries)
-       (let ((answers (romacs-agent-submit-admission-tests--submit session intent)))
-         (romacs-agent-submit-admission-tests--await (lambda () (car answers)))
-         (should (eq (plist-get (car (car answers)) :status) 'accepted)))
-       (let* ((said nil)
-              (romacs-agent-event-functions
-               (list (lambda (_session event)
-                       (when (eq (plist-get event :type) 'error) (setq said (plist-get event :text)))))))
-         (cl-letf (((symbol-function 'romacs-agent--restore-kept) #'ignore))
-           (romacs-agent--folded-one session nil "the worker failed"))
-         ;; Said to wait, not dropped.
-         (should (string-search "1 message(s) of its user wait" said)))
-       (should (= (romacs-agent-submit-admission-tests--queued session (plist-get intent :draft-id)) 1))))))
-
 (ert-deftest romacs-agent-submit-admission-pending-draft-outlives-others ()
   ;; A draft being admitted while 256 others are accepted is known still:
   ;; sent again, it is answered, not sent again.

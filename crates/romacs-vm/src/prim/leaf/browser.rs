@@ -3,7 +3,7 @@
 //! and the host's answers made plain lists. The waits are in
 //! `browser_wait.rs`.
 use super::{Fault, Leaf, Value};
-use crate::browser_host::{BrowserButton, BrowserEvent, BrowserGo, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer, BrowserStatus};
+use crate::browser_host::{BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserField, BrowserGo, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer, BrowserStatus};
 use crate::prim::Out;
 use std::path::PathBuf;
 
@@ -228,24 +228,68 @@ impl Leaf<'_> {
                                 (":editable-focus", flag(state.editable_focus)), (":dead", flag(state.dead))])
     }
 
-    fn browser_event_value(&mut self, event: &BrowserEvent) -> R<Value> {
-        let id = Value::integer(i64::try_from(event.page).map_err(|e| Fault::Error(e.to_string()))?).map_err(Fault::Error)?;
+    /// N as a Lisp integer, a bignum past the fixnums: a server's word
+    /// (a download's size, say) never fails an event, nor so its drained batch.
+    fn browser_int(&mut self, n: i128) -> Value {
+        i64::try_from(n).ok().and_then(|n| Value::integer(n).ok()).unwrap_or_else(|| self.bigint(num_bigint::BigInt::from(n)))
+    }
+
+    /// FIELD as Lisp reads it.
+    fn browser_field(&mut self, field: &BrowserField) -> Value {
+        match field {
+            BrowserField::Int(n) => self.browser_int(i128::from(*n)),
+            BrowserField::Text(text) => self.browser_text(text),
+            BrowserField::Texts(texts) => {
+                let items: Vec<Value> = texts.iter().map(|text| self.browser_text(text)).collect();
+                self.vm.list_value(&items)
+            }
+            BrowserField::Symbol(name) => self.intern(name),
+            BrowserField::Flag(on) => if *on { Value::TRUE } else { Value::NIL },
+        }
+    }
+
+    /// EVENT as Lisp reads it; never fails, its batch being drained.
+    fn browser_event_value(&mut self, event: &BrowserEvent) -> Value {
+        let id = self.browser_int(i128::from(event.page));
         let kind = self.intern(event.kind.name());
-        let plist = if let Some(state) = &event.state { self.browser_state_plist(state) } else {
-            let status = Value::integer(event.status).map_err(Fault::Error)?;
+        let plist = if let Some(state) = &event.state { self.browser_state_plist(state) } else if !event.fields.is_empty() {
+            let fields = event.fields.iter().map(|(key, field)| (*key, self.browser_field(field))).collect();
+            self.browser_plist(fields)
+        } else {
+            let status = self.browser_int(i128::from(event.status));
             let mut fields = vec![(":status", status)];
             if let Some(message) = &event.message { fields.push((":message", self.browser_text(message))); }
             self.browser_plist(fields)
         };
         let tail = self.cons(kind, plist);
-        Ok(self.cons(id, tail))
+        self.cons(id, tail)
     }
 
     /// `romacs-browser--take-events`: each queued event (ID TYPE . PLIST), drained.
-    pub(crate) fn browser_take_events(&mut self) -> Out {
+    pub(crate) fn browser_take_events(&mut self) -> Value {
         let events = self.vm.with_browser_host(crate::BrowserHost::take_events).unwrap_or_default();
-        let values = events.iter().map(|event| self.browser_event_value(event)).collect::<R<Vec<_>>>()?;
-        Ok(self.vm.list_value(&values))
+        let values: Vec<Value> = events.iter().map(|event| self.browser_event_value(event)).collect();
+        self.vm.list_value(&values)
+    }
+
+    /// `romacs-browser--answer` PROMPT OK VALUES: answer the prompt.
+    pub(crate) fn browser_answer(&mut self, prompt: Value, ok: Value, values: Value) -> Out {
+        let prompt = page_id(prompt)?;
+        let items = self.vm.list_values(values).map_err(|_| Fault::Wrong("listp", values))?;
+        let values = items.into_iter().map(|value| self.string_text(value)).collect::<R<Vec<String>>>()?;
+        self.browser_do(|host| host.answer(prompt, ok != Value::NIL, &values))
+    }
+
+    /// `romacs-browser--download` ID ACTION, ACTION one of cancel, pause, resume.
+    pub(crate) fn browser_download(&mut self, id: Value, action: Value) -> Out {
+        let download = page_id(id)?;
+        let action = match self.symbol_name_ref(action)? {
+            "cancel" => BrowserDownloadAction::Cancel,
+            "pause" => BrowserDownloadAction::Pause,
+            "resume" => BrowserDownloadAction::Resume,
+            _ => return Err(Fault::Error("A download's action is cancel, pause or resume".into())),
+        };
+        self.browser_do(|host| host.download(download, action))
     }
 
     /// `romacs-browser-status`: the helper as the session knows it.

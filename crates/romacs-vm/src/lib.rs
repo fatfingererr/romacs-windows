@@ -100,7 +100,7 @@ pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
 pub use browser_host::{
-    BrowserButton, BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
+    BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserEventKind, BrowserField, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
     BrowserStatus, BrowserTicket,
 };
 pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};

@@ -534,8 +534,8 @@ pub(crate) enum AssetCommand {
     /// replaces the last.
     #[cfg(target_os = "linux")]
     BrowserFramesAttach { stream: std::os::unix::net::UnixStream },
-    /// Paints of browser PAGE show as SURFACE.
-    BrowserBind { page: u64, surface: u32 },
+    /// Free SURFACE, which a browser page bound again showed as before.
+    BrowserFree { surface: u32 },
     /// Browser PAGE's paints are dropped and its surface freed.
     BrowserUnbind { page: u64 },
 }
@@ -669,6 +669,8 @@ impl ThreadComms {
         let render = RenderComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
+            #[cfg(target_os = "linux")]
+            browser_bindings: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
             maximize_primary: false,
@@ -722,6 +724,10 @@ pub(crate) struct RenderComms {
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
     pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
+    /// The browser's page→surface bindings, which the session's sender
+    /// sets as it binds (`PaintSender::bind_browser_surface`).
+    #[cfg(target_os = "linux")]
+    pub(crate) browser_bindings: Arc<crate::browser_frames::Shared>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,
     pub cmd_rx: CommandReceiver,

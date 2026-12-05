@@ -617,38 +617,5 @@ record further back than `romacs-agent-turns--lookup-bytes' gives nil."
               :output (or (gethash "output" item)
                           (pick (romacs-agent-turns--record-tools session (aref seqs 1) :output))))))))
 
-;;; A session's folded state
-
-;; What a session's records fold to (`romacs-agent--kept-text'), so a
-;; restore reads it and the records after its seq instead of them all,
-;; is kept on one of its rows: its latest turn's, else a row of its own
-;; with no turn (first seq 0).  One copy a session, moved as it is written.
-
-(defun romacs-agent-turns-fold-put (id text)
-  "Keep TEXT as the session ID's folded state, its only copy; t once kept.
-A failure signals, rolled back: the writer sees it."
-  (let ((db (or (romacs-agent-turns--db) (error "No agents store to keep %s's state in" id))))
-    (condition-case err
-        (progn
-          (sqlite-execute db "begin immediate")
-          (sqlite-execute db "update turns set fold = null where session = ? and fold is not null" (list id))
-          (when (zerop (sqlite-execute db (concat "update turns set fold = ? where session = ? and first_seq ="
-                                                  " (select max(first_seq) from turns where session = ?)")
-                                       (list text id id)))
-            (sqlite-execute db "insert into turns (session, first_seq, fold) values (?, 0, ?)" (list id text)))
-          (sqlite-execute db "commit")
-          t)
-      (error (ignore-errors (sqlite-execute db "rollback"))
-             (signal (car err) (cdr err))))))
-
-(defun romacs-agent-turns-fold (id)
-  "The session ID's folded state as kept, or nil.  Looked for from its
-latest turn back, where it is kept (`romacs-agent-turns-fold-put'): a
-row's fold is its last column, read past its turn's text, so a walk from
-its first turn would read every turn it has."
-  (when-let* ((db (romacs-agent-turns--db)))
-    (caar (sqlite-select db "select fold from turns where session = ? and fold is not null order by first_seq desc limit 1"
-                         (list id)))))
-
 (provide 'romacs-agent-turns)
 ;;; romacs-agent-turns.el ends here

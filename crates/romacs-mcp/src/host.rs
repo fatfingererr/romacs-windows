@@ -59,7 +59,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--store FILE | --ring [--log PATH] [--seq-floor N]] (-- PROGRAM [ARG...] | --notes-only)";
+const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--seq-floor N] [--store FILE | --ring [--log PATH]] (-- PROGRAM [ARG...] | --notes-only)";
 
 struct Config {
     dir: PathBuf,
@@ -766,7 +766,9 @@ fn run(config: Config) -> Result<i32, String> {
     let _lock = lock_session(&config.dir)?;
     let listener = listen(&config.socket)?;
     let (store, host_run) = open_store(&config)?;
-    let seq = store.last_numbered();
+    // A journal begun anew (its records moved to SQLite) numbers on from
+    // the editor's last seq: the session's seqs go on, never start again.
+    let seq = store.last_numbered().max(config.seq_floor);
     if config.notes_only { return run_notes(&config, listener, store, seq); }
     let stderr = OpenOptions::new().create(true).append(true).open(config.dir.join("harness.stderr")).map_err(|e| e.to_string())?;
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
@@ -1189,6 +1191,23 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
         let line: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(line["out"], json!({"text": "before � after"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_journal_numbers_on_from_the_seq_floor() {
+        let dir = test_session("floor");
+        let input = dir.join("feed");
+        std::fs::write(&input, b"{\"text\":\"after the import\"}\n").unwrap();
+        let config = Config {
+            dir: dir.clone(), socket: dir.join("k"), input: None, note: None,
+            input_images: None, input_tag: None, store: None, ring: false, log: None, seq_floor: 80,
+            notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
+        };
+        assert_eq!(run(config).unwrap(), 0);
+        let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+        let line: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["seq"], json!(81));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

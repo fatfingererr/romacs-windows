@@ -412,25 +412,6 @@ due at once."
         (should (equal (alist-get "j" romacs-agent-writer-tests--values nil nil #'equal) 'new))
         (should (zerop (romacs-agent-writer-pending-count)))))))
 
-(ert-deftest romacs-agent-writer-a-last-keep-that-fails-is-not-saved ()
-  ;; The last keep of a session fails as the editor ends: it is kept,
-  ;; tried by the drain and then here, and counted not saved, never "done".
-  (let ((romacs-agent-writer-start-functions nil) (said nil)
-        (session (romacs-agent--make :id "k")))
-    (romacs-agent-writer-tests--with
-      (cl-letf (((symbol-function 'romacs-agent-turns-fold-put) (lambda (&rest _) (error "Disk full")))
-                ((symbol-function 'run-with-timer) (lambda (&rest _) nil))
-                ((symbol-function 'sleep-for) #'ignore)
-                ((symbol-function 'redisplay) #'ignore)
-                ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
-        (should (romacs-agent--kept-put session "(:a 1)"))
-        (serve)
-        (should (= (romacs-agent-writer-pending-count) 1))
-        (cl-letf (((symbol-function 'isolate-await) (lambda (&rest _) (serve-only) t)))
-          (romacs-agent-writer-drain))
-        (should (= (romacs-agent-writer-pending-count) 1))
-        (should (member "Saving 1 agent records...failed: 1 not saved" said))))))
-
 (ert-deftest romacs-agent-writer-a-cancelled-restart-leaves-its-writes-to-the-writer ()
   ;; No writer to be had, a restart drains here, and C-g cancels it in a
   ;; retry's pause: the writes are queued again, and made once a writer

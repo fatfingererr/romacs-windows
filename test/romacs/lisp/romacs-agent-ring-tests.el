@@ -305,7 +305,7 @@ while True:
       (delete-directory run t))))
 
 (ert-deftest romacs-agent-ring-launch-uses-ring-for-claude-and-store-for-codex ()
-  "Claude launches with `--ring', `--log', and `--seq-floor'; Codex keeps `--store'."
+  "Claude and Codex launch with `--ring'; agy writes `journal.jsonl'."
   (let* ((root (make-temp-file "romacs-ring-cmd-" t))
          (process-environment (cons (concat "HOME=" root) process-environment)))
     (unwind-protect
@@ -317,19 +317,31 @@ while True:
                                           :harness 'codex :provider "codex" :cwd "/tmp/proj"
                                           :dir root :seq 5
                                           :host-socket (expand-file-name "x.sock" root)))
+               (agy (romacs-agent--make :id "cccccccc-0000-4000-8000-000000000003"
+                                        :harness 'agy :provider "agy" :cwd "/tmp/proj"
+                                        :dir root :seq 9
+                                        :host-socket (expand-file-name "a.sock" root)))
                (romacs-agent-events-store t)
                (romacs-agent-events--imported (let ((ht (make-hash-table :test #'equal)))
                                                 (puthash (romacs-agent-id claude) t ht)
                                                 (puthash (romacs-agent-id codex) t ht)
+                                                (puthash (romacs-agent-id agy) t ht)
                                                 ht))
                (claude-cmd (romacs-agent--host-command claude '("claude") nil nil))
-               (codex-cmd (romacs-agent--host-command codex '("codex") nil nil)))
+               (codex-cmd (romacs-agent--host-command codex '("codex") nil nil))
+               (agy-cmd (romacs-agent--host-command agy '("agy") nil nil))
+               (non-ring-cmd (cl-letf (((symbol-function 'romacs-agent--ring-launch-p) #'ignore))
+                               (romacs-agent--host-command codex '("codex") nil nil))))
           (should (member "--ring" claude-cmd))
           (should (member "--log" claude-cmd))
           (should (equal (cadr (member "--seq-floor" claude-cmd)) "42"))
           (should-not (member "--store" claude-cmd))
-          (should-not (member "--ring" codex-cmd))
-          (should (member "--store" codex-cmd)))
+          (should (member "--ring" codex-cmd))
+          (should-not (member "--store" codex-cmd))
+          (should-not (member "--ring" agy-cmd))
+          (should-not (member "--store" agy-cmd))
+          (should-not (member "--ring" non-ring-cmd))
+          (should (member "--store" non-ring-cmd)))
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-ring-chat-joins-log-and-live-stream-without-duplicates ()
@@ -556,12 +568,12 @@ while True:
            (romacs-agent-ring-tests--assert-once-in-order
             (romacs-agent-ring-tests--chat-text chat)
             '("earlier Claude log missing: open the journal view"
-              "oldest-run reply" "on Agy: open the journal view"
+              "oldest-run reply" "earlier Agy log missing: open the journal view"
               "middle reply 1" "middle reply 4"
-              "on Codex: open the journal view" "known prior reply"))
+              "earlier Codex log missing: open the journal view" "known prior reply"))
            ;; RET on the journal placeholder opens the journal view cleanly.
            (goto-char (point-min))
-           (should (search-forward "on Codex: open the journal view" nil t))
+           (should (search-forward "earlier Codex log missing: open the journal view" nil t))
            (backward-char 4)
            (let ((jbuf (save-window-excursion (romacs-agent-log-open))))
              (should (buffer-live-p jbuf))
@@ -583,6 +595,8 @@ while True:
            (let ((db (romacs-agent-events--db)))
              (sqlite-execute db "insert into imported values (?, 1.0)" (list id))
              (setf (romacs-agent-state session) 'idle)
+             (romacs-agent-ring-tests--wait
+              (lambda () (integerp (romacs-agent-index-quiet-p dir))) 5 "quiet idle")
              (should (integerp (romacs-agent-index-quiet-p dir)))
              (romacs-agent-ring-tests--drop session)
              (remhash id romacs-agent--sessions)
@@ -838,7 +852,6 @@ while True:
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
-         (romacs-agent--folding (make-hash-table :test #'equal))
          (romacs-agent-events-store nil)
          (romacs-agent-fold-bytes 64)
          (romacs-agent-board-source romacs-agent-log-local)
@@ -862,14 +875,11 @@ while True:
           (romacs-agent-ring-tests--wait (lambda () (file-exists-p sock)) 5 "socket")
           (romacs-agent-ring-tests--wait (lambda () (file-exists-p (expand-file-name "host.json" dir))) 5 "host.json")
           (let ((parse (symbol-function 'romacs-agent--parse-ring-snapshot)))
-            (cl-letf (((symbol-function 'romacs-agent--fold-next) #'ignore)
-                      ((symbol-function 'romacs-agent--parse-ring-snapshot)
+            (cl-letf (((symbol-function 'romacs-agent--parse-ring-snapshot)
                        (lambda (text) (setq probed text) (funcall parse text))))
-              (let ((romacs-agent--fold-queue nil))
-                (setq chat (romacs-agent-ring-tests--board-open id))
-                (should (> (hash-table-count romacs-agent--folding) 0))
-                (should-not probed)
-                (should-not (romacs-agent--fetch-ring (romacs-agent-loaded id)))))))
+              (setq chat (romacs-agent-ring-tests--board-open id))
+              (should-not probed)
+              (should-not (romacs-agent--fetch-ring (romacs-agent-loaded id))))))
       (when (buffer-live-p chat) (kill-buffer chat))
       (when (process-live-p proc) (delete-process proc))
       (delete-directory root t)
@@ -1121,7 +1131,7 @@ large unevidenced, tool/approval, split JSONL, and interrupted-stream turns.")
          (shapes ["simple" "medium" "thinking" "multiblock" "tool-ask" "interrupted"])
          (cmd-seq (list 0))
          (expected (unless missing-active (list "PRIOR-REPLY")))
-         (earlier-expected (when mixed (list "OLDER-SEG-REPLY" "on Codex: open the journal view")))
+         (earlier-expected (when mixed (list "OLDER-SEG-REPLY" "earlier Codex log missing: open the journal view")))
          (unflushed (list nil)) (proc nil) (chat nil))
     (unwind-protect
         (progn

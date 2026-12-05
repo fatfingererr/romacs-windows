@@ -21,7 +21,7 @@ use romacs_browser_proto::{PageEvent, PageState, Push, Request, Viewport};
 
 use crate::adblock_cef::{InternalCall, PageCosmetics};
 
-/// One page the session opened.
+/// One page the session opened, or a page opened (`popups.rs`).
 pub struct Page {
     /// `None` until CEF made it.
     pub browser: Option<Browser>,
@@ -68,9 +68,31 @@ pub struct Page {
     pub bootstrap_pending: u32,
     /// True once `Close` or `Shutdown` asked CEF to close this page.
     pub closing: bool,
+    /// What the page asks and waits on the session for (`prompts.rs`).
+    pub prompts: Vec<crate::prompts::Pending>,
+    /// The page's popup widget (an open `<select>` list), while it shows:
+    /// where in the view, in device pixels.
+    pub popup: Option<romacs_browser::view::DeviceRect>,
+    /// A page a page opened, from CEF's word that it will be made until
+    /// it was: nothing of it is pushed before the session hears of it.
+    pub opening: Option<crate::popups::Opening>,
 }
 
 impl Page {
+    /// A page at URL loading as LOAD, the session's serial (no serial
+    /// names a URL that is empty: whatever loads first is that load), of
+    /// VIEWPORT, HIDDEN or not, whose main frame's host and blocked
+    /// subresources HOST and BLOCKED count for its requests.
+    pub fn new(url: &str, load: u32, viewport: Viewport, hidden: bool, host: Arc<ArcSwap<String>>, blocked_count: Arc<AtomicU64>) -> Self {
+        Page {
+            browser: None, viewport, state: PageState { url: url.to_owned(), loading: true, ..PageState::default() }, dirty: true, observer: None,
+            requested: vec![(load, (!url.is_empty()).then(|| url.to_owned()))], latest: load, started: 0, error_end: None,
+            started_url: None, failed: None, hold: Hold::new(hidden), buttons: 0, host, blocked_count,
+            cosmetics: PageCosmetics::default(), bootstrap_blank: false, bootstrap_url: None, bootstrap_pending: 0,
+            closing: false, prompts: Vec::new(), popup: None, opening: None,
+        }
+    }
+
     /// Whether `url` is the temporary blank bootstrap document.
     #[must_use]
     pub fn is_bootstrap_blank(&self, url: &str) -> bool {
@@ -90,10 +112,19 @@ pub struct Helper {
     /// Shared lock-free ad-blocker and its background refresh worker.
     pub blocker: Arc<Blocker>,
     next_call: i32,
+    /// The last prompt id given: ids are the helper's, never reused.
+    pub next_prompt: u64,
+    /// The downloads under way (`downloads.rs`).
+    pub downloads: crate::downloads::Downloads,
     /// A flush of dirty pages is posted and not yet run.
     pub flush_posted: bool,
     /// The session asked the helper to end; it does once no page is left.
     pub ending: bool,
+    /// The ids of pages pages open count from past it
+    /// (`Request::PopupIds`).
+    pub popup_base: u64,
+    /// The last page id given to a page a page opened, past `popup_base`.
+    pub last_popup: u64,
 }
 
 thread_local! {
@@ -110,8 +141,12 @@ pub fn install(control: Sender, frames: Option<Frames>) {
         internal_calls: HashMap::new(),
         blocker: Arc::new(Blocker::with_on_publish(Arc::new(crate::adblock_cef::post_reprepare_all))),
         next_call: 0,
+        next_prompt: 0,
+        downloads: crate::downloads::Downloads::default(),
         flush_posted: false,
         ending: false,
+        popup_base: romacs_browser_proto::POPUP_BASE,
+        last_popup: 0,
     };
     HELPER.with(|cell| *cell.borrow_mut() = Some(helper));
 }
@@ -128,7 +163,17 @@ pub fn with<R>(f: impl FnOnce(&mut Helper) -> R) -> Option<R> {
 impl Helper {
     /// Push to the session. A session that is gone is noticed by the reader
     /// thread, which ends the helper; a push it misses is no loss.
-    pub fn push(&mut self, push: &Push) { let _ = self.control.send(push); }
+    pub fn push(&mut self, push: &Push) { let _ = self.send(push); }
+
+    /// Push to the session, saying whether it went: what waits on its
+    /// answer must not wait on a push that never left. Nothing of a page
+    /// the session has not heard of yet goes (`Page::opening`).
+    pub fn send(&mut self, push: &Push) -> std::io::Result<()> {
+        if crate::popups::of_page(push).is_some_and(|page| self.pages.get(&page).is_some_and(|entry| entry.opening.is_some())) {
+            return Err(std::io::Error::other("the session has not heard of the page yet"));
+        }
+        self.control.send(push)
+    }
 
     /// A fresh CDP message id.
     pub fn call_id(&mut self) -> i32 {
@@ -345,6 +390,17 @@ impl Helper {
         entry.requested.push((load, url.map(str::to_owned)));
     }
 
+    /// PAGE stays where it is: its leave-page question was refused, so
+    /// the loads the session asked for never start, and CEF says nothing
+    /// of them. The newest ends as aborted, settling all of them.
+    pub fn navigation_refused(&mut self, page: u64) {
+        let Some(entry) = self.pages.get_mut(&page) else { return };
+        let Some(&(load, _)) = entry.requested.last() else { return };
+        entry.requested.clear();
+        entry.dirty |= std::mem::replace(&mut entry.state.loading, false);
+        self.event_of(page, PageEvent::LoadFailed, i64::from(cef::sys::cef_errorcode_t::ERR_ABORTED as i32), load);
+    }
+
     /// Fail PAGE's calls in flight with WHY: their answers will not come.
     pub fn fail_calls(&mut self, page: u64, why: &str) {
         let failed: Vec<i32> = self.calls.iter().filter(|(_, (of, _))| *of == page).map(|(id, _)| *id).collect();
@@ -376,14 +432,18 @@ impl Helper {
         })
     }
 
-    /// Forget PAGE, now gone: fail its calls, and say it closed. The page
-    /// is returned so that the caller drops it, and its CEF references,
-    /// outside the borrow.
+    /// Forget PAGE, now gone: fail its calls, say its prompts are gone and
+    /// that it closed, and whether by itself: made, and closed with neither
+    /// the session nor the helper's end asking. The page is returned so
+    /// that the caller refuses its prompts and drops it, and its CEF
+    /// references, outside the borrow.
     pub fn closed(&mut self, page: u64) -> Option<Page> {
         let entry = self.pages.remove(&page);
         self.fail_calls(page, &format!("page {page} closed"));
-        if entry.is_some() {
-            self.push(&Push::Closed { page });
+        if let Some(entry) = &entry {
+            self.prompts_gone(page, &entry.prompts);
+            let itself = entry.browser.is_some() && !entry.closing && !self.ending;
+            self.push(&Push::Closed { page, itself });
         }
         entry
     }

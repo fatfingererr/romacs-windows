@@ -4,8 +4,8 @@ staged beside the user's CEF, drives its pages over one control socket, and
 Chromium runs it again as each subprocess.
 
 ## Boundary
-- Romacs ships no CEF; the helper loads the user's libcef. Only the binary
-  links it (to the build's stub); library and tests name none of its symbols.
+- Romacs ships no CEF or Widevine CDM: it uses the user's. Only the binary
+  links libcef (to the build's stub); library and tests name none of its symbols.
 - Records and staging (`stage`) are `crates/romacs-browser-proto`'s; the
   bindings `crates/vendor/cef` and `crates/vendor/cef-dll-sys`.
 - No GPU code: the Wayland endpoint (`crates/romacs-browser/src/display.rs`)
@@ -26,14 +26,13 @@ Chromium runs it again as each subprocess.
   that serial. An error page ends as its failed load, or nothing once a
   newer request came; a replaced request's abort ends nothing. With none
   waiting, the state before the end says loading ended.
-- A framed page paints at most 120 a second; each paint waits 50 ms at
-  most for its ack, else is dropped. A frame socket that fails is closed
-  for good. At exit a framed helper prints `frames: sent= acked= dropped=`.
+- A framed page paints at most 120 a second, a popup widget at its last
+  `OnPopupSize` origin; each waits 50 ms at most for its ack, else is dropped.
+  A failed frame socket closes for good; at exit: `frames: sent= acked= dropped=`.
 
 ## Tests
-- `cargo test --offline -p romacs-browser`: units, the staged helper
-  (`crates/romacs-browser/tests/helper.rs`); a test lacking `/usr/lib/cef`, a
-  Vulkan GPU for DMA-BUFs, or an Xvfb (`ROMACS_TEST_XVFB`) prints `skipped:`.
+- `cargo test --offline -p romacs-browser`: units, the staged helper (`crates/romacs-browser/tests/helper.rs`);
+  lacking `/usr/lib/cef`, a Vulkan GPU or an Xvfb (`ROMACS_TEST_XVFB`) prints `skipped:`.
 
 ## Traps
 - libcef must come before libc in the binary's needed list (`ffi.rs`'s
@@ -50,11 +49,12 @@ Chromium runs it again as each subprocess.
   `OnFocusedNodeChanged` in the render process (`render.rs`) reports all.
 - Chromium on Ozone Wayland waits forever without `wl_compositor` and a
   `wl_output` whose `done` came, and paints nothing without DMA-BUF feedback.
+- Without `disable-chrome-login-prompt`, Chrome's own prompt takes HTTP auth.
 
 ## Decisions
 - 2026-12-03: headless is `--ozone-platform=headless --use-angle=swiftshader`;
   without the second the GPU process fails, retried, on a missing X display.
-- 2026-12-03: popups are refused until they can be pages; a popup widget's
-  paint is not sent, and said once on stderr.
+- 2026-12-04: popups are real pages linked to their opener (`popups.rs`), ids
+  past each helper's own `PopupIds` base; widgets: `crates/romacs-display-runtime/src/browser_frames/popup.rs`.
 - 2026-12-03: `WAYLAND_DISPLAY` is set before any thread runs: it alone
   points Chromium at the endpoint. `DISPLAY` and the session bus stay.

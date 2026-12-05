@@ -401,16 +401,12 @@ delegated tasks with ALL."
          (romacs-agent-tools--listed-p summary caller t)))
      (romacs-agent-index-prefixed-ids prefix))))
 
-(defun romacs-agent-tools--ask-owner (id &optional then)
-  "Ask session ID's owner for it by id, loading it: nil when no session is
-ID's, `folding' while a worker VM still folds its records (with THEN,
-that fold goes first, and THEN is called once it is done, never when it
-fails: `romacs-agent--when-folded'), else t, its summary
-\(`romacs-agent-summary') saying all of it, not what its row alone holds."
+(defun romacs-agent-tools--ask-owner (id)
+  "Load session ID if known, its turns counted in full when it loaded from
+its records' tail (`romacs-agent-tools--count-turns'); t when found."
   (when-let* ((session (romacs-agent-get id)))
-    (if (not (romacs-agent--folding-p session)) t
-      (when then (romacs-agent--when-folded session then))
-      'folding)))
+    (romacs-agent-tools--count-turns session)
+    t))
 
 (defun romacs-agent-tools--resolve (id)
   "The id of the task named by ID, exact or a unique prefix the caller
@@ -424,20 +420,28 @@ sees, asked of its owner (`romacs-agent-tools--ask-owner').  A
       (or (and matches (romacs-agent-tools--ask-owner (car matches)) (car matches))
           (user-error "No task %s. Call romacs_task_list for task ids." id)))))
 
+(declare-function romacs--journal-turn-count "crates/romacs-vm/src/prims/agent_log.rs" (path))
+(declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events-turns "romacs-agent-events" (session))
+
+(defun romacs-agent-tools--count-turns (session)
+  "Count SESSION's turns once when it loaded from its records' tail
+\(`romacs-agent--turns-partial'): the turn ends in its journal or in its
+SQLite records, whichever are more."
+  (when (gethash session romacs-agent--turns-partial)
+    (remhash session romacs-agent--turns-partial)
+    (let* ((dir (romacs-agent-dir session))
+           (journal (and dir (expand-file-name "journal.jsonl" dir)))
+           (count (max (or (and journal (file-regular-p journal) (ignore-errors (romacs--journal-turn-count journal))) 0)
+                       (or (and (romacs-agent-events-p session) (romacs-agent-events-turns session)) 0))))
+      (when (> count (romacs-agent-turns session))
+        (setf (romacs-agent-turns session) count)
+        (romacs-agent--summary-stale (romacs-agent-id session))))))
+
 (defun romacs-agent-tools--told (id answer)
-  "ANSWER's value, a function of ID, once session ID's owner has all of
-it: at once, or, while a worker VM folds its records, a deferred answer
-\(`romacs-mcp-defer') given once that fold is done, hurried; a fold that
-fails for good is the answer's error, never what its row alone says."
-  (let ((folded nil))
-    (if (not (eq (romacs-agent-tools--ask-owner id (lambda () (setq folded t))) 'folding))
-        (funcall answer id)
-      (romacs-mcp-defer
-       (lambda ()
-         (cond ((eq (romacs-agent-tools--ask-owner id) 'folding) nil)
-               (folded (list (funcall answer id)))
-               (t (user-error "Task %s's records could not be read by a worker; its status is unknown until a load reads them"
-                              id))))))))
+  "Return ANSWER applied to ID after ensuring session ID is loaded."
+  (romacs-agent-tools--ask-owner id)
+  (funcall answer id))
 
 (defun romacs-agent-tools--known (id)
   "Return the task with exact ID or a unique visible prefix matching ID
@@ -977,19 +981,16 @@ A per-turn harness takes it as its next turn (queued behind a running
 one); another once its supervisor is attached.  VALID, when given, is
 asked first: nil drops the message.  MESSAGES say whose it is
 \(`romacs-agent--input')."
-  (if (romacs-agent--folding-p session)
-      ;; Whether it runs is known once a worker has folded it.
-      (romacs-agent--when-folded session (lambda () (romacs-agent-tools--deliver session text delivered valid messages kind)))
-    ;; A parent whose harness was stopped or ended is resumed to take it.
-    ;; A resume that fails leaves it admitted all the same: it waits in the
-    ;; queue for the parent's next run, never dropped with the resume.
-    (unless (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting))
-      (condition-case err (romacs-agent--continue session)
-        (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
-    ;; No sender keeps it: kept for the resume, should it be refused.
-    (romacs-agent--admit session (romacs-agent-item text :messages messages :delivered delivered :valid valid
-                                                    :kind (or kind 'now))
-                         nil t)))
+  ;; A parent whose harness was stopped or ended is resumed to take it.
+  ;; A resume that fails leaves it admitted all the same: it waits in the
+  ;; queue for the parent's next run, never dropped with the resume.
+  (unless (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting))
+    (condition-case err (romacs-agent--continue session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
+  ;; No sender keeps it: kept for the resume, should it be refused.
+  (romacs-agent--admit session (romacs-agent-item text :messages messages :delivered delivered :valid valid
+                                                  :kind (or kind 'now))
+                       nil t))
 
 (defvar romacs-agent-tools--scheduled (make-hash-table :test #'equal)
   "Children whose wake is scheduled.")
@@ -2409,13 +2410,10 @@ tasks stay under it.  Its ends so far wake no one.  Refused when
 NEW-PARENT-ID is CHILD-ID or runs under it, and when another session owns
 CHILD-ID, unless STEAL: then that one's ends of it waiting go, and its
 own end held while CHILD-ID worked may go.  Adopting it again only sets
-WAKE, when given.  Refused while a worker still folds CHILD-ID's records
-\(`romacs-agent--when-folded' waits for that): its last end is not known
-yet.  Kept in its manifest: a restart keeps it.  The `reparented' event
-says it to the views.  Return CHILD-ID's session."
+WAKE, when given.  Kept in its manifest: a restart keeps it.  The
+`reparented' event says it to the views.  Return CHILD-ID's session."
   (let* ((child (or (romacs-agent-get child-id) (user-error "No session %s" child-id)))
          (old (plist-get (romacs-agent-options child) :parent)))
-    (when (romacs-agent--folding-p child) (user-error "Session %s is still loading: adopt it once it is" child-id))
     (romacs-agent-tools--wake-arg wake)
     (romacs-agent-tools--check-adoption child new-parent-id steal)
     (if (equal old new-parent-id)
@@ -2479,14 +2477,10 @@ whether to take it over."
 (defun romacs-agent-adopt (child parent &optional steal)
   "Make session PARENT the parent of session CHILD, both ids
 \(`romacs-agent-adopt-session'), taking CHILD from the session that owns
-it with STEAL, once its records are folded (`romacs-agent--when-folded').
-Interactively, read both, asked before taking it over."
+it with STEAL.  Interactively, read both, asked before taking it over."
   (interactive (romacs-agent-read-adoption))
-  (romacs-agent--when-folded
-   (romacs-agent-get child)
-   (lambda ()
-     (romacs-agent-adopt-session child parent nil steal)
-     (message "%s now runs under %s" (romacs-agent-tools--name child) (romacs-agent-tools--name parent)))))
+  (romacs-agent-adopt-session child parent nil steal)
+  (message "%s now runs under %s" (romacs-agent-tools--name child) (romacs-agent-tools--name parent)))
 
 (defun romacs-agent-tools--effort-option (instance)
   "The name INSTANCE's harness's effort goes by in a target's options."

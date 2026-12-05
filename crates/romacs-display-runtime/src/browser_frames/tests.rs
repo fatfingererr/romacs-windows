@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use romacs_browser_proto::FRAME_CLASS;
-use romacs_browser_proto::frame::{self, Paint, Plane};
+use romacs_browser_proto::frame::{self, Paint, Plane, PopupPaint};
 use romacs_dmabuf::testing::{Exported, Tiling, export, read_back, verdict};
 use romacs_record::{Decoder, Hello};
 use romacs_renderer_wgpu::gpu_policy::test_gpu;
@@ -45,6 +45,24 @@ impl Helper {
         let fds: Vec<_> = buffer.fds.iter().map(AsFd::as_fd).collect();
         romacs_record::channel::send_all(&self.socket, &bytes, &fds).expect("the paint went");
         self.seq
+    }
+
+    fn popup(&mut self, page: u64, (x, y): (i32, i32), buffer: &Exported) -> u64 {
+        self.seq += 1;
+        let planes = buffer.layouts.iter().map(|&(offset, stride)| Plane { stride, offset, size: 0 }).collect();
+        let paint = Paint { page, seq: self.seq, width: buffer.width, height: buffer.height, format: buffer.fourcc, modifier: buffer.modifier, planes };
+        let mut bytes = Vec::new();
+        romacs_record::record::encode(self.seq, FRAME_CLASS, frame::POPUP_PAINT, &PopupPaint { x, y, paint }.encode(), &mut bytes);
+        let fds: Vec<_> = buffer.fds.iter().map(AsFd::as_fd).collect();
+        romacs_record::channel::send_all(&self.socket, &bytes, &fds).expect("the popup went");
+        self.seq
+    }
+
+    fn hide(&mut self, page: u64) {
+        self.seq += 1;
+        let mut bytes = Vec::new();
+        romacs_record::record::encode(self.seq, FRAME_CLASS, frame::POPUP_HIDE, &frame::hide(page), &mut bytes);
+        romacs_record::channel::send_all(&self.socket, &bytes, &[]).expect("the hide went");
     }
 
     fn ack(&mut self) -> (u64, u64) {
@@ -277,14 +295,14 @@ fn a_copy_ending_after_its_unbind_is_never_delivered() {
     let during = shared.binding(7).expect("bound");
     shared.unbind(7);
     let texture = romacs_renderer_wgpu::renderer::external_surfaces::texture(&gpu.device, (8, 8), wgpu::TextureFormat::Bgra8UnormSrgb);
-    assert!(!shared.deliver(7, super::PageTexture { binding: during, texture: texture.clone(), generation: 1 }, true));
+    assert!(!shared.deliver(7, super::PageTexture { binding: during, texture: texture.clone(), generation: 1, popup: None }, true));
     let mail = shared.take_mail();
     assert!(mail.installs.is_empty() && mail.painted.is_empty(), "nothing for the render thread");
     assert!(shared.kept_pages().is_empty(), "no texture kept");
     shared.bind(7, 40);
     let again = shared.binding(7).expect("bound again");
     assert_ne!(again.epoch, during.epoch, "a new binding, a new epoch");
-    assert!(!shared.deliver(7, super::PageTexture { binding: during, texture, generation: 1 }, true), "the old copy is stale still");
+    assert!(!shared.deliver(7, super::PageTexture { binding: during, texture, generation: 1, popup: None }, true), "the old copy is stale still");
 }
 
 /// B7: a page's texture is kept while it is bound, and goes as soon as it
@@ -304,6 +322,117 @@ fn a_closed_pages_texture_is_freed() {
         assert!(shared.kept_pages().is_empty(), "its texture went at once");
         shared.take_mail();
     }
+    drop(helper);
+    thread.join().expect("ended");
+}
+
+/// Whether TEXTURE shows INSIDE within RECT (x, y, width, height) and
+/// OUTSIDE everywhere else, printed as `PASS` or `FAIL` with the first
+/// pixel that differs.
+fn shows(gpu: &Gpu, what: &str, texture: &wgpu::Texture, rect: (u32, u32, u32, u32), inside: [u8; 4], outside: [u8; 4]) -> bool {
+    let pixels = read_back(&gpu.device, &gpu.queue, texture).expect("read back");
+    let (x0, y0, width, height) = rect;
+    let width_of = texture.width() as usize;
+    let wrong = pixels.chunks(4).enumerate().find_map(|(at, pixel)| {
+        let (x, y) = (u32::try_from(at % width_of).ok()?, u32::try_from(at / width_of).ok()?);
+        let expected = if (x0..x0 + width).contains(&x) && (y0..y0 + height).contains(&y) { inside } else { outside };
+        (pixel != expected).then(|| format!("({x}, {y}) is {pixel:?}, expected {expected:?}"))
+    });
+    println!("{what}: {}", wrong.as_deref().map_or_else(|| "PASS".to_owned(), |wrong| format!("FAIL: {wrong}")));
+    wrong.is_none()
+}
+
+/// Wait, ten seconds at most, for WAKES to pass SEEN: a hide has no ack.
+fn woken(wakes: &AtomicUsize, seen: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while wakes.load(Ordering::Relaxed) <= seen {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+const A: [u8; 4] = [0x30, 0x60, 0x90, 0xff];
+const B: [u8; 4] = [0xf0, 0xe0, 0xd0, 0xff];
+const C: [u8; 4] = [0x10, 0x80, 0x20, 0xff];
+const D: [u8; 4] = [0x70, 0x10, 0x50, 0xff];
+
+/// A popup paint lands over the view without touching the view under it:
+/// a view paint while it shows keeps it on top, a new view size keeps it,
+/// and its hide brings the view back at once, with no view paint.
+#[test]
+fn a_popup_shows_over_its_view_until_hidden() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (mut helper, shared, wakes, thread) = start(gpu.clone());
+    shared.bind(7, 40);
+    let export = |size, colour| export(&producer, &producer_queue, size, AR24, Tiling::Driver, colour).expect("exported");
+    let seq = helper.paint(7, &export((320, 200), A));
+    assert_eq!(helper.ack(), (7, seq));
+    let texture = shared.take_mail().installs.pop().expect("installed").texture;
+
+    let seq = helper.popup(7, (100, 50), &export((80, 60), B));
+    assert_eq!(helper.ack(), (7, seq));
+    assert!(shows(&gpu, "the popup over A", &texture, (100, 50, 80, 60), B, A));
+    let seq = helper.paint(7, &export((320, 200), C));
+    assert_eq!(helper.ack(), (7, seq));
+    assert!(shows(&gpu, "the popup over a new view C", &texture, (100, 50, 80, 60), B, C));
+    let mail = shared.take_mail();
+    assert!(mail.installs.is_empty() && mail.painted.contains(&40), "the page's texture is written in place");
+
+    let seen = wakes.load(Ordering::Relaxed);
+    helper.hide(7);
+    assert!(woken(&wakes, seen), "a hide wakes the render thread");
+    assert!(shows(&gpu, "C back after the hide", &texture, (0, 0, 0, 0), C, C));
+
+    let seq = helper.popup(7, (100, 50), &export((80, 60), B));
+    assert_eq!(helper.ack(), (7, seq));
+    let seq = helper.paint(7, &export((400, 300), D));
+    assert_eq!(helper.ack(), (7, seq));
+    let bigger = shared.take_mail().installs.pop().expect("a new size, a new texture").texture;
+    assert!(shows(&gpu, "the popup over a bigger D", &bigger, (100, 50, 80, 60), B, D));
+    let seen = wakes.load(Ordering::Relaxed);
+    helper.hide(7);
+    assert!(woken(&wakes, seen));
+    assert!(shows(&gpu, "D back after the hide", &bigger, (0, 0, 0, 0), D, D));
+    drop(helper);
+    thread.join().expect("ended");
+}
+
+/// A popup reaching past its view is cut to it, one wholly outside draws
+/// nothing, and neither is refused; a moved popup leaves no trace where it
+/// was. A popup before any view paint, and a hide with no popup, do
+/// nothing.
+#[test]
+fn a_popup_is_clipped_to_its_view() {
+    let Some((gpu, (producer, producer_queue))) = devices() else { return };
+    let (mut helper, shared, wakes, thread) = start(gpu.clone());
+    shared.bind(7, 40);
+    let export = |size, colour| export(&producer, &producer_queue, size, AR24, Tiling::Linear, colour).expect("exported");
+    let popup = export((80, 60), B);
+    let (_, dropped) = super::paint_counts();
+    let seq = helper.popup(7, (0, 0), &popup);
+    assert_eq!(helper.ack(), (7, seq));
+    assert!(super::paint_counts().1 > dropped, "a popup over no view is dropped");
+    helper.hide(7);
+    let seq = helper.paint(7, &export((320, 200), A));
+    assert_eq!(helper.ack(), (7, seq));
+    assert_eq!(wakes.load(Ordering::Relaxed), 1, "the hide before woke nothing");
+    let texture = shared.take_mail().installs.pop().expect("installed").texture;
+
+    let cases = [((-20, 170), (0, 170, 60, 30)), ((300, -50), (300, 0, 20, 10)), ((1000, 1000), (0, 0, 0, 0)), ((i32::MIN, i32::MAX), (0, 0, 0, 0)), ((-80, 0), (0, 0, 0, 0))];
+    for (origin, visible) in cases {
+        let seen = wakes.load(Ordering::Relaxed);
+        let seq = helper.popup(7, origin, &popup);
+        assert_eq!(helper.ack(), (7, seq));
+        assert_eq!(wakes.load(Ordering::Relaxed), seen + 1, "a popup at {origin:?} is drawn, not refused");
+        assert!(shows(&gpu, &format!("a popup at {origin:?}"), &texture, visible, B, A));
+    }
+    let seen = wakes.load(Ordering::Relaxed);
+    helper.hide(7);
+    assert!(woken(&wakes, seen));
+    assert!(shows(&gpu, "A after the hide", &texture, (0, 0, 0, 0), A, A));
     drop(helper);
     thread.join().expect("ended");
 }

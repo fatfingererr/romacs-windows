@@ -14,6 +14,7 @@ fn every_request_reads_back() {
         Request::Call { page: 7, request: 9, method: "Runtime.evaluate".into(), params: r#"{"expression":"1"}"#.into() },
         Request::Close { page: 8 },
         Request::Shutdown,
+        Request::PopupIds { base: 3 << 32 },
         Request::Display { render_node: 0xe280, formats: vec![(0x3432_5241, 0), (0x3432_5258, 0x0200_0000_1876_7b03)] },
         Request::Key { page: 9, key: 0x41, mods: modifier::SHIFT | modifier::CONTROL, text: String::new(), commands: vec![] },
         Request::Key { page: 9, key: 0x41, mods: modifier::CONTROL, text: String::new(), commands: vec!["moveToBeginningOfLine".into()] },
@@ -24,6 +25,10 @@ fn every_request_reads_back() {
         Request::Mouse { page: 11, action: Mouse::Up { button: Button::Right, clicks: 1 }, x: 5, y: 6, mods: 0 },
         Request::Mouse { page: 11, action: Mouse::Wheel { dx: 0, dy: -120 }, x: 1, y: 2, mods: modifier::CONTROL },
         Request::Mouse { page: 11, action: Mouse::Leave, x: 0, y: 0, mods: 0 },
+        Request::PromptReply { prompt: 3, ok: true, values: vec!["ann".into(), "s3cr3t λ".into()] },
+        Request::PromptReply { prompt: 4, ok: false, values: vec![] },
+        Request::Download { download: 7, action: DownloadAction::Cancel },
+        Request::Download { download: 7, action: DownloadAction::Resume },
     ];
     for request in requests {
         let (kind, payload) = request.encode();
@@ -39,12 +44,33 @@ fn every_push_reads_back() {
         Push::State { page: 1, state },
         Push::Event { page: 1, event: PageEvent::LoadFinished, status: 200, load: 4 },
         Push::Reply { request: 4, ok: false, result: "no such node".into() },
-        Push::Closed { page: 1 },
+        Push::Closed { page: 1, itself: false },
+        Push::Closed { page: 2, itself: true },
+        Push::Prompt { page: 1, prompt: 2, ask: Ask::Script { dialog: Dialog::Prompt, origin: "file://".into(), message: "Name?".into(), default: "λ".into() } },
+        Push::Prompt { page: 1, prompt: 3, ask: Ask::Unload { message: String::new(), reload: true } },
+        Push::Prompt { page: 1, prompt: 4, ask: Ask::File { mode: FileMode::OpenMultiple, title: String::new(), default: "/tmp".into(), accept: vec![".png".into(), "image/*".into()] } },
+        Push::Prompt { page: 1, prompt: 5, ask: Ask::Permission { origin: "https://a.example".into(), permissions: vec!["camera".into(), "microphone".into()] } },
+        Push::Prompt { page: 1, prompt: 6, ask: Ask::Auth { origin: "http://h/".into(), host: "h".into(), port: 8080, realm: "r".into(), scheme: "basic".into(), proxy: false } },
+        Push::Prompt { page: 1, prompt: 7, ask: Ask::Download { download: 9, url: "http://h/f.zip".into(), name: "f.zip".into(), mime: "application/zip".into(), total: -1 } },
+        Push::PromptGone { page: 1, prompt: 7 },
+        Push::Download { page: 1, download: Download { id: 9, url: "http://h/f.zip".into(), path: "/tmp/f.zip".into(), received: 10, total: 20, speed: 5, status: DownloadStatus::Progress } },
+        Push::PopupOpened { opener: 1, page: POPUP_BASE + 1, url: "https://id.example/auth?λ".into(), disposition: PopupDisposition::Popup },
+        Push::PopupOpened { opener: POPUP_BASE + 1, page: POPUP_BASE + 2, url: String::new(), disposition: PopupDisposition::ForegroundTab },
+        Push::PopupOpened { opener: 2, page: POPUP_BASE + 3, url: "about:blank".into(), disposition: PopupDisposition::BackgroundTab },
+        Push::PopupOpened { opener: 2, page: POPUP_BASE + 4, url: "x".into(), disposition: PopupDisposition::NewWindow },
     ];
     for push in pushes {
         let (kind, payload) = push.encode();
         assert_eq!(Push::decode(kind, &payload), Ok(Some(push)));
     }
+}
+
+#[test]
+fn a_popup_of_an_unknown_disposition_is_skipped() {
+    let (kind, mut payload) = Push::PopupOpened { opener: 1, page: POPUP_BASE, url: "u".into(), disposition: PopupDisposition::Popup }.encode();
+    if let Some(last) = payload.last_mut() { *last = 9; }
+    assert_eq!(Push::decode(kind, &payload), Ok(None));
+    assert_eq!(Push::decode(kind, &payload[..payload.len() - 1]), Err(Error::Truncated));
 }
 
 #[test]
@@ -71,6 +97,40 @@ fn a_paint_reads_back_and_refuses_too_many_planes() {
     bytes[36] = 5;
     assert_eq!(frame::Paint::decode(&bytes), Err(Error::Truncated));
     assert_eq!(frame::read_ack(&frame::ack(3, 41)), Ok((3, 41)));
+}
+
+fn a_paint() -> frame::Paint {
+    frame::Paint { page: 3, seq: 9, width: 120, height: 80, format: 0x3432_5241, modifier: 0, planes: vec![frame::Plane { stride: 480, offset: 0, size: 38_400 }] }
+}
+
+#[test]
+fn a_popup_paint_and_a_hide_read_back() {
+    for (x, y) in [(10, 20), (-5, -7), (i32::MIN, i32::MAX)] {
+        let popup = frame::PopupPaint { x, y, paint: a_paint() };
+        assert_eq!(frame::PopupPaint::decode(&popup.encode()), Ok(popup));
+    }
+    let bytes = frame::PopupPaint { x: 1, y: 2, paint: a_paint() }.encode();
+    assert_eq!(frame::PopupPaint::decode(&bytes[..bytes.len() - 1]), Err(Error::Truncated));
+    assert_eq!(frame::PopupPaint::decode(&bytes[..6]), Err(Error::Truncated));
+    assert_eq!(frame::read_hide(&frame::hide(77)), Ok(77));
+    assert_eq!(frame::read_hide(&[1, 2]), Err(Error::Truncated));
+    let before = romacs_record::ClassRange::new(crate::FRAME_CLASS, crate::FRAME_NAME, 4..=4);
+    assert!(romacs_record::hello::agree(&crate::frame_class(), &[before]).version().is_err(), "a reader before the popup records refuses this frame socket");
+}
+
+#[test]
+fn a_popup_is_clipped_to_its_view() {
+    let clip = |origin, popup| frame::clip(origin, popup, (800, 600));
+    let whole = frame::Clip { source: (0, 0), target: (100, 50), size: (200, 300) };
+    assert_eq!(clip((100, 50), (200, 300)), Some(whole), "inside: all of it");
+    assert_eq!(clip((-30, -10), (200, 300)), Some(frame::Clip { source: (30, 10), target: (0, 0), size: (170, 290) }), "above and left");
+    assert_eq!(clip((700, 500), (200, 300)), Some(frame::Clip { source: (0, 0), target: (700, 500), size: (100, 100) }), "past right and bottom");
+    assert_eq!(clip((-10, -10), (2000, 2000)), Some(frame::Clip { source: (10, 10), target: (0, 0), size: (800, 600) }), "larger than the view");
+    assert_eq!(clip((800, 0), (10, 10)), None, "just right of the view");
+    assert_eq!(clip((0, -10), (10, 10)), None, "just above the view");
+    assert_eq!(clip((5, 5), (0, 10)), None, "empty");
+    assert_eq!(clip((i32::MAX, i32::MAX), (u32::MAX, u32::MAX)), None, "far off");
+    assert_eq!(clip((i32::MIN, i32::MIN), (u32::MAX, u32::MAX)), Some(frame::Clip { source: (1 << 31, 1 << 31), target: (0, 0), size: (800, 600) }));
 }
 
 mod stage {
@@ -155,4 +215,12 @@ mod stage {
         assert_eq!(std::fs::read_link(staged.join("extra.pak")).unwrap(), split.join("Release/extra.pak"));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn a_prompts_text_is_bounded_at_a_character() {
+    let long = "é".repeat(prompt::MAX_TEXT);
+    let cut = prompt::bounded(&long);
+    assert!(cut.len() <= prompt::MAX_TEXT && cut.chars().all(|c| c == 'é'));
+    assert_eq!(prompt::bounded("short"), "short");
 }
