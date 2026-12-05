@@ -30153,6 +30153,38 @@ show the log of the current fileset (`vc-print-log'), with its prompts.
 (register-definition-prefixes "vc-log-graph" '("vc-log-graph-"))
 
 
+;;; Generated autoloads from vc/vc-ops.el
+
+(autoload 'vc-ops-dispatch "vc-ops"
+"Show the popup of the current repository's operations: branches,
+merges, rebases, picks, resets, tags, stashes and remotes." t)
+
+
+;;; Generated autoloads from vc/vc-ops-branch.el
+
+(register-definition-prefixes "vc-ops-branch" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-core.el
+
+(register-definition-prefixes "vc-ops-core" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-history.el
+
+(register-definition-prefixes "vc-ops-history" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-remote.el
+
+(register-definition-prefixes "vc-ops-remote" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-stash.el
+
+(register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
+
+
 ;;; Generated autoloads from vc/vc-review.el
 
 (autoload 'vc-review "vc-review"

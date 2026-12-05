@@ -39,6 +39,7 @@
 (require 'romacs-key-hint)
 (require 'romacs-icons)
 (require 'vc-change)
+(require 'vc-ops)
 
 (defgroup vc-log-graph nil
   "Logs of commits, a line each under their graph."
@@ -492,20 +493,43 @@ commit shows next."
     (setq vc-log-graph--mark (unless (equal id vc-log-graph--mark) id))
     (vc-log-graph--show-mark)))
 
-(defun vc-log-graph-show-marked ()
-  "Show the change between the marked commit and the one at point, from
-the one further down the log, the older, to the other, whatever a filter
-shows."
-  (interactive nil vc-log-graph-mode)
+(defun vc-log-graph--marked-range ()
+  "(BASE . TARGET): the marked commit and the one at point, BASE the one
+further down the log, the older, whatever a filter shows; or a
+`user-error'."
   (let* ((row (vc-log-graph--commit))
          (mark (or vc-log-graph--mark (user-error "No commit is marked")))
          (line (vc-log-graph--find vc-log-graph--feed mark -1))
          (older-mark (if (< line 0) (user-error "The marked commit is not in this log")
-                       (> line (aref row 5))))
-         (base (if older-mark mark (aref row 0)))
-         (target (if older-mark (aref row 0) mark)))
+                       (> line (aref row 5)))))
+    (if older-mark (cons mark (aref row 0)) (cons (aref row 0) mark))))
+
+(defun vc-log-graph-show-marked ()
+  "Show the change between the marked commit and the one at point, from
+the older to the other (`vc-log-graph--marked-range')."
+  (interactive nil vc-log-graph-mode)
+  (pcase-let ((`(,base . ,target) (vc-log-graph--marked-range)))
     (vc-change-show vc-log-graph--root base target
                     (format "%s..%s" (vc-change-short base) (vc-change-short target)))))
+
+(defun vc-log-graph--commit-at-point ()
+  "The id of the commit at point, or nil."
+  (let ((row (plist-get (romacs-list-row) :cells)))
+    (and (vectorp row) (stringp (aref row 0)) (aref row 0))))
+
+(defun vc-log-graph--range-at-point ()
+  "The marked range around point's commit (`vc-log-graph--marked-range'),
+or nil with no commit marked."
+  (and vc-log-graph--mark (vc-log-graph--commit-at-point) (vc-log-graph--marked-range)))
+
+(defun vc-log-graph--repository-changed (key)
+  "An operation ended in the repository KEY names: list its logs anew."
+  (dolist (buffer (buffer-list))
+    (when (and (eq (buffer-local-value 'major-mode buffer) 'vc-log-graph-mode)
+               (equal (vc-ops-repository (buffer-local-value 'vc-log-graph--root buffer)) key))
+      (with-current-buffer buffer (vc-log-graph-refresh)))))
+
+(add-hook 'vc-ops-changed-functions #'vc-log-graph--repository-changed)
 
 (defun vc-log-graph-copy-id ()
   "Copy the full id of the commit at point to the kill ring."
@@ -550,7 +574,18 @@ without the rows between; any command meanwhile stays where it is."
   "=" #'vc-log-graph-show-marked
   "i" #'vc-log-graph-describe
   "w" #'vc-log-graph-copy-id
-  "g" #'vc-log-graph-refresh)
+  "g" #'vc-log-graph-refresh
+  "b" #'vc-ops-branch-map-popup
+  "m" #'vc-ops-merge-map-popup
+  "r" #'vc-ops-rebase-map-popup
+  "A" #'vc-ops-cherry-pick-map-popup
+  "V" #'vc-ops-revert-map-popup
+  "X" #'vc-ops-reset-map-popup
+  "t" #'vc-ops-tag-map-popup
+  "z" #'vc-ops-stash-map-popup
+  "f" #'vc-ops-fetch-map-popup
+  "F" #'vc-ops-pull-map-popup
+  "P" #'vc-ops-push-map-popup)
 
 (define-derived-mode vc-log-graph-mode romacs-list-rows-mode "Log"
   "A log of commits, a line each under their graph.
@@ -563,7 +598,9 @@ without the rows between; any command meanwhile stays where it is."
               romacs-list-empty-function #'vc-log-graph--empty
               truncate-string-ellipsis (vc-log-graph--ellipsis)
               header-line-format '((:eval (vc-log-graph--header)))
-              revert-buffer-function (lambda (&rest _) (vc-log-graph-refresh)))
+              revert-buffer-function (lambda (&rest _) (vc-log-graph-refresh))
+              vc-ops-revision-function #'vc-log-graph--commit-at-point
+              vc-ops-range-function #'vc-log-graph--range-at-point)
   (add-hook 'romacs-list-highlight-hook #'vc-log-graph--show-mark nil t)
   (add-hook 'kill-buffer-hook #'vc-log-graph--stop nil t)
   (add-hook 'change-major-mode-hook #'vc-log-graph--stop nil t))

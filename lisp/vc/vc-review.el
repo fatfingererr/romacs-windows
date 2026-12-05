@@ -39,6 +39,8 @@
 
 (require 'vc-change)
 (require 'vc-log-graph)
+(require 'vc-ops)
+(declare-function vc-status "vc-status" (&optional directory))
 (declare-function romacs-icon "romacs-icons" (name &optional face))
 (defvar romacs-icons-mode)
 (defvar romacs-icons-surfaces)
@@ -396,7 +398,7 @@ nothing is in flight."
   "The hint line, WIDTH wide, of the list's commands."
   (concat "\n" (romacs-key-hints '((vc-review-show . "changes") (vc-review-show-uncommitted . "uncommitted")
                                    (vc-review-log . "log") (vc-review-dired . "files")
-                                   (vc-review-copy-branch . "copy branch")
+                                   (vc-review-copy-branch . "copy branch") (vc-review-work-map-popup . "land or drop")
                                    (vc-review-toggle-settled . "settled") (vc-review-describe . "where") (vc-review-refresh . "refresh"))
                                  'vc-review-hint width)))
 
@@ -680,6 +682,76 @@ their state as they show, and move up should one have changes."
   (vc-review--draw)
   (vc-review--probe-soon (current-buffer)))
 
+(defun vc-review--branch-of (row)
+  "ROW's branch, or nil for a detached worktree."
+  (if (eq (plist-get row :kind) 'branch) (plist-get row :name) (plist-get row :branch)))
+
+(defun vc-review--linked-worktree (row)
+  "ROW's worktree, refused when it is the main one or there is none."
+  (let ((path (vc-review--worktree-of row)))
+    (when (plist-get row :main) (user-error "%s is the main worktree" (abbreviate-file-name path)))
+    path))
+
+(defun vc-review-land ()
+  "Move the trunk up to the row's work, after asking: only a fast-forward,
+refused when the trunk has commits the work lacks."
+  (interactive nil vc-review-mode)
+  (let* ((row (vc-review--row))
+         (target (plist-get row :target))
+         (trunk (or vc-review--trunk (user-error "The trunk is not known yet")))
+         (ahead (or (plist-get row :ahead) 0))
+         (behind (or (plist-get row :behind) 0))
+         (root vc-review--root))
+    (cond ((> behind 0) (user-error "%s lacks %d commits of %s: rebase it onto %s first" target behind trunk trunk))
+          ((zerop ahead) (user-error "%s has no commit %s lacks" target trunk)))
+    (vc-ops-run root (format "Landing %s" target) (format "landed %s into %s" target trunk)
+                (lambda (finish)
+                  (vc-ops-ask finish (format "Land %d commits of %s into %s? " ahead target trunk)
+                              (lambda () (vc-ops-call root 'ops-land target trunk finish)))))))
+
+(defun vc-review-drop ()
+  "Drop the row's work, after one question listing what goes: its
+worktree with any changes there, and its branch with its commits."
+  (interactive nil vc-review-mode)
+  (let ((row (vc-review--row)))
+    (vc-ops-drop vc-review--root (and (eq (plist-get row :kind) 'worktree) (vc-review--linked-worktree row))
+                 (vc-review--branch-of row) (plist-get row :ahead))))
+
+(defun vc-review-remove-worktree ()
+  "Remove the row's worktree after asking, its branch kept."
+  (interactive nil vc-review-mode)
+  (vc-ops-worktree-remove (vc-review--linked-worktree (vc-review--row))))
+
+(defun vc-review-delete-branch ()
+  "Delete the row's branch, refused while a worktree has it out."
+  (interactive nil vc-review-mode)
+  (vc-ops-branch-delete (or (vc-review--branch-of (vc-review--row)) (user-error "No branch on this line"))))
+
+(defun vc-review-status ()
+  "Show the status of the row's worktree."
+  (interactive nil vc-review-mode)
+  (vc-status (vc-review--worktree-of (vc-review--row))))
+
+(keymap-popup-define vc-review-work-map
+  "This work"
+  :group "Land"
+  "l" ("Land into the trunk" vc-review-land)
+  :group "Drop"
+  "k" ("Drop worktree and branch" vc-review-drop)
+  "w" ("Remove worktree" vc-review-remove-worktree)
+  "x" ("Delete branch" vc-review-delete-branch)
+  :group "Visit"
+  "s" ("Status" vc-review-status))
+
+(defun vc-review--repository-changed (key)
+  "An operation ended in the repository KEY names: read its lists anew."
+  (dolist (buffer (buffer-list))
+    (when (and (eq (buffer-local-value 'major-mode buffer) 'vc-review-mode)
+               (equal (vc-ops-repository (buffer-local-value 'vc-review--root buffer)) key))
+      (with-current-buffer buffer (vc-review-refresh)))))
+
+(add-hook 'vc-ops-changed-functions #'vc-review--repository-changed)
+
 ;;; The mode
 
 (defvar-keymap vc-review-mode-map
@@ -692,6 +764,7 @@ their state as they show, and move up should one have changes."
   "w" #'vc-review-copy-branch
   "m" #'vc-review-toggle-settled
   "i" #'vc-review-describe
+  "b" #'vc-review-work-map-popup
   "g" #'vc-review-refresh)
 
 (define-derived-mode vc-review-mode romacs-list-mode "Review"

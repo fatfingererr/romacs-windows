@@ -1060,6 +1060,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "E =" #'vc-diff-outgoing-and-edited
   "E D" #'vc-root-diff-outgoing-and-edited
   "m"   #'vc-merge
+  "o"   #'vc-ops-dispatch                ; Romacs: branch, merge, rebase, stash, remote popups.
   "r"   #'vc-retrieve-tag
   "s"   #'vc-create-tag
   "u"   #'vc-revert                     ; The traditional binding.
