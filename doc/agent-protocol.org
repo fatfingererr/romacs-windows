@@ -58,8 +58,8 @@ written to no more.
     ={"storage":"failing"}=.
 - *One attachment at a time.*  Another is refused unless it steals, which
   closes the first.
-- *Around it:* notes-only hosts, =--input= per-turn runs,
-  =--stage=/=--hold=/=--supervised=, and the session lock (=host.lock=).
+- *Around it:* notes-only hosts, =--input= per-turn runs, =--seq-floor=
+  past an old chat's records, and the session lock (=host.lock=).
 
 ** The attached editor: where meaning lives
 The host knows no harness format.  The editor attached to a session gives
