@@ -19,7 +19,6 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
-(require 'org)
 
 (declare-function gnosis-add-thema "gnosis")
 (declare-function gnosis-add-thema--assert-common "gnosis")
@@ -29,24 +28,17 @@
 (declare-function gnosis-tags--check-org "gnosis-tags")
 (declare-function gnosis-export--insert-thema "gnosis-export-import")
 (declare-function gnosis-export-parse-themata "gnosis-export-import")
+(declare-function romacs-model-validate-scene "prims/model.rs"
+                  (file &optional license source target view camera))
+(declare-function romacs-model-obj-triangle "prims/model.rs"
+                  (file &optional face))
+(declare-function romacs-model-barycentric "prims/model.rs" (point triangle))
 (require 'gnosis-model-backend)
 (require 'gnosis-model-camera)
 (defvar gnosis-export-separator)
 
-(defconst gnosis-model--directory
-  (file-name-directory (or load-file-name buffer-file-name))
-  "Directory of the installed Gnosis model library.")
-
 (defvar-local gnosis-model--author-context nil
   "Ownership and tentative fields for the active visual authoring session.")
-
-(defcustom gnosis-model-renderer-directory nil
-  "Directory containing canvas-3d.el, render.py and .venv.
-Romacs does not ship canvas-3d for now, so nil leaves the 3D model display
-off; the rest of Gnosis works without it.  A checkout named here must
-implement scene opening and the selection hook protocol."
-  :type '(choice (const nil) directory)
-  :group 'gnosis)
 
 (defalias 'gnosis-model--root #'gnosis-assets-root)
 
@@ -58,50 +50,15 @@ implement scene opening and the selection hook protocol."
     (user-error "Camera requires finite yaw, pitch and zoom 0.25..4"))
   view)
 
-(defun gnosis-model--scene (file &optional license source geometry-p)
+(defun gnosis-model--scene (file &optional license source details-p)
   "Read and validate scene FILE, optionally supplying LICENSE and SOURCE.
 Return the manifest alist; it owns stable targets and provenance.
-With GEOMETRY-P return (MANIFEST GEOMETRY REVISION), verifying that asset
-bytes did not change during topology validation."
-  (when (or (file-remote-p file) (file-symlink-p file)
-            (not (file-regular-p file))
-            (> (file-attribute-size (file-attributes file)) 65536))
+With DETAILS-P return the full validated plist from
+`romacs-model-validate-scene'."
+  (when (file-remote-p file)
     (user-error "Model scene must be a local JSON file below 64 KiB"))
-  (let* ((manifest-hash (and geometry-p (gnosis-assets-hash file)))
-         (scene (json-parse-string
-                 (with-temp-buffer (insert-file-contents file) (buffer-string))
-                 :object-type 'alist :array-type 'list))
-         (objects (alist-get 'objects scene))
-         (directory (file-name-directory file)))
-    (when license (setf (alist-get 'license scene) license))
-    (when source (setf (alist-get 'source scene) source))
-    (unless (and (proper-list-p objects) (<= 1 (length objects) 255)
-                 (seq-every-p
-                  (lambda (object)
-                    (and (stringp (alist-get 'id object))
-                         (string-match-p "\\`[[:alnum:]_-]+\\'" (alist-get 'id object))
-                         (stringp (alist-get 'label object))
-                         (not (string-empty-p (alist-get 'label object)))
-                         (equal (file-name-extension (alist-get 'path object)) "obj")
-                         (gnosis-assets-file directory (alist-get 'path object))))
-                  objects)
-                 (= (length objects)
-                    (length (delete-dups (mapcar (lambda (o) (alist-get 'id o)) objects)))))
-      (user-error "Scene requires 1..255 unique stable targets and OBJ files"))
-    (dolist (field '(license source))
-      (unless (and (stringp (alist-get field scene))
-                   (not (string-empty-p (string-trim (alist-get field scene)))))
-        (user-error "Scene requires %s metadata" field)))
-    (gnosis-model--view (alist-get 'initial_view scene))
-    (when (and geometry-p (not (equal manifest-hash (gnosis-assets-hash file))))
-      (user-error "Model manifest changed during preparation"))
-    (let* ((names (cons "scene.json" (mapcar (lambda (o) (alist-get 'path o)) objects)))
-           (before (and geometry-p (gnosis-assets-revision directory names)))
-           (geometry (gnosis-model--validate-targets scene directory)))
-      (if (not geometry-p) scene
-        (unless (equal before (gnosis-assets-revision directory names))
-          (user-error "Model resource changed during preparation"))
-        (list scene geometry before)))))
+  (let ((validated (romacs-model-validate-scene (expand-file-name file) license source)))
+    (if details-p validated (plist-get validated :manifest))))
 
 (defun gnosis-model--revision (directory)
   "Return validated scene digest for DIRECTORY."
@@ -131,9 +88,6 @@ Failure or quit removes only the unpublished staging directory."
              (list (cons "scene.json" text)))
             "/scene.json")))
 
-(defvar gnosis-model--vertex-sets nil
-  "When a cons, OBJ parsing pushes each file's vertex vector on its car.")
-
 (defun gnosis-model-resolve (hypothesis answer &optional root camera)
   "Validate model HYPOTHESIS and ANSWER; return scene path and camera.
 HYPOTHESIS is (RESOURCE YAW PITCH ZOOM), all strings.  ANSWER contains one
@@ -150,64 +104,32 @@ and under :camera the bounds they were prepared for."
     (user-error "Invalid model resource reference or target"))
   (let* ((root (or root (gnosis-assets-root)))
          (revision (car (split-string (car hypothesis) "/")))
-         (directory (expand-file-name revision root))
-         (file (expand-file-name "scene.json" directory))
-         (view (mapcar
-                (lambda (text)
-                  (unless (string-match-p
-                           "\\`[-+]?[0-9]+\\(?:\\.[0-9]+\\)?\\(?:[eE][-+]?[0-9]+\\)?\\'" text)
-                    (user-error "Invalid model camera number"))
-                  (string-to-number text)) (cdr hypothesis))))
-    (let* ((gnosis-model--vertex-sets (list nil))
-           (validated (gnosis-model--scene file nil nil t))
-           (scene (car validated))
-           (geometry (cadr validated))
-           (names (cons "scene.json" (mapcar (lambda (o) (alist-get 'path o))
-                                            (alist-get 'objects scene))))
-           (radius (gnosis-model--scene-radius (car gnosis-model--vertex-sets))))
+         (file (expand-file-name "scene.json" (expand-file-name revision root)))
+         (view (gnosis-model--view
+                (mapcar
+                 (lambda (text)
+                   (unless (string-match-p
+                            "\\`[-+]?[0-9]+\\(?:\\.[0-9]+\\)?\\(?:[eE][-+]?[0-9]+\\)?\\'" text)
+                     (user-error "Invalid model camera number"))
+                   (string-to-number text))
+                 (cdr hypothesis)))))
+    (when (file-remote-p file)
+      (user-error "Model scene must be a local JSON file below 64 KiB"))
+    (let* ((validated (romacs-model-validate-scene file nil nil (car answer) view camera))
+           (scene (plist-get validated :manifest)))
       (unless (and (not (file-symlink-p root))
-                   (equal revision (nth 2 validated)))
+                   (equal revision (plist-get validated :revision)))
         (user-error "Model unavailable: revision changed"))
       (gnosis-model-target scene (car answer))
-      (list file (gnosis-model--view view)
-            (list :manifest scene :root root :revision revision :names names
-                  :radius radius
-                  :views (and camera
-                              (gnosis-model--camera-views
-                               scene geometry (cons (gnosis-model-camera-centre
-                                                     (car gnosis-model--vertex-sets))
-                                                    radius)
-                               (car answer) (gnosis-model--view view) camera))
+      (list file view
+            (list :manifest scene :root root :revision revision
+                  :names (plist-get validated :names)
+                  :centre (plist-get validated :centre)
+                  :radius (plist-get validated :radius)
+                  :views (plist-get validated :views)
                   :camera camera
-                  :counts (mapcar (lambda (entry) (cons (car entry) (length (cdr entry))))
-                                  geometry)
-                  :points (mapcar
-                           (lambda (target)
-                             (cons (alist-get 'id target)
-                                   (gnosis-model--point
-                                    target (cdr (assoc (alist-get 'mesh target) geometry)))))
-                           (seq-filter (lambda (target) (equal (alist-get 'kind target) "point"))
-                                       (gnosis-model--targets scene))))))))
-
-(defun gnosis-model--target-faces (target)
-  "Return the faces of TARGET's mesh it covers, or nil for the whole mesh."
-  (if (equal (alist-get 'kind target) "point") (list (alist-get 'face target))
-    (alist-get 'faces target)))
-
-(defun gnosis-model--camera-views (scene geometry frame id view bounds)
-  "Return cameras within BOUNDS of VIEW keeping target ID of SCENE visible.
-GEOMETRY is the validated triangle alist and FRAME its (CENTRE . RADIUS).
-A point target is judged at its surface point, others at sampled
-vertices and centroids of their triangles."
-  (let* ((target (gnosis-model-target scene id))
-         (mesh (alist-get 'mesh target))
-         (faces (gnosis-model--target-faces target))
-         (triangles (cdr (assoc mesh geometry))))
-    (gnosis-model-camera-views
-     geometry frame view bounds (cons mesh faces)
-     (if (equal (alist-get 'kind target) "point")
-         (list (gnosis-model-camera-normalize (gnosis-model--point target triangles) frame))
-       (gnosis-model-camera-target-points triangles frame faces)))))
+                  :counts (plist-get validated :counts)
+                  :points (plist-get validated :points))))))
 
 (defun gnosis-model-review-view (fields id)
   "Return the starting camera for reviewing model FIELDS of thema ID.
@@ -219,8 +141,11 @@ practice reviews; otherwise return the authored camera."
                   (plist-get (plist-get fields :verified) :camera))
            (gnosis-model-camera-choose
             (plist-get (plist-get fields :verified) :views) id
-            (+ (length (gnosis-select 'event-id 'review-events `(= thema-id ,id) t))
-               (length (gnosis-select 'event-id 'practice-events `(= thema-id ,id) t)))))
+            (caar (sqlite-select
+                   (gnosis--ensure-db)
+                   (concat "SELECT (SELECT COUNT(*) FROM review_events WHERE thema_id = ?) "
+                           "+ (SELECT COUNT(*) FROM practice_events WHERE thema_id = ?)")
+                   (list id id)))))
       (plist-get fields :view)))
 
 (cl-defun gnosis-model--save (id type keimenon hypothesis answer parathema tags suspend links
@@ -478,15 +403,14 @@ Publish a changed private scene first and continue from its revision."
   "Read target and camera visually from HYPOTHESIS, ANSWER and OWNER context."
   (let* ((resolved (gnosis-model-resolve hypothesis answer))
          (initial (plist-get owner :initial))
-         ;; One validation pass yields both the manifest and its geometry.
-         (validated (gnosis-model--scene (car resolved) nil nil t))
-         (scene (car validated))
+         (verified (nth 2 resolved))
+         (scene (plist-get verified :manifest))
          (directory (file-name-directory (car resolved)))
          (context (append owner
                           (list :reference (car hypothesis) :view (cadr resolved) :depth (recursion-depth)
                                 :objects (gnosis-model--targets scene)
                                 :scene scene :directory directory :serial (or (alist-get 'target_serial scene) 0)
-                                :geometry (cadr validated)
+                                :counts (plist-get verified :counts)
                                 :used-ids (mapcar (lambda (o) (alist-get 'id o)) (gnosis-model--targets scene))
                                 :target (and initial (car answer)) :process nil
                                 :result nil :cancelled nil :retired nil)))
@@ -771,11 +695,6 @@ With a prefix argument, use advanced numeric input instead of the canvas."
              (nth 5 thema) (nth 6 thema) nil (nth 8 thema))
             (goto-char (point-min))))))))
 
-(defun gnosis-model--renderer-directory ()
-  "The configured backend directory, or nil while the 3D display is off."
-  (and gnosis-model-renderer-directory
-       (expand-file-name gnosis-model-renderer-directory)))
-
 (defun gnosis-model-open (path view &optional size inline question-target verified)
   "Open validated scene PATH at VIEW through the selected model backend.
 SIZE defaults to 512 pixels.  INLINE attaches at point in the current buffer.
@@ -784,61 +703,14 @@ VERIFIED retains prepared topology; recheck bytes without reparsing geometry."
   (when verified (gnosis-model--verified-check verified path))
   (let ((target (when question-target
                   (gnosis-model-target (if verified (plist-get verified :manifest)
-                                        (gnosis-model--scene path)) question-target))))
+                                         (gnosis-model--scene path)) question-target))))
     (gnosis-model-backend-open path view size inline target)))
-
-(defun gnosis-model--geometry (file)
-  "Return deterministic original-coordinate triangle vector from OBJ FILE."
-  (when (> (file-attribute-size (file-attributes file)) 100000000)
-    (user-error "OBJ exceeds 100 MB"))
-  (with-temp-buffer
-    (insert-file-contents file)
-    (let (vertices faces (count 0))
-      (dolist (line (split-string (buffer-string) "\n" t))
-        (let ((parts (split-string (car (split-string line "#")) "[ \t\r]+" t)))
-          (pcase (car parts)
-            ("v"
-             (unless (>= (length parts) 4) (user-error "OBJ vertex requires three coordinates"))
-             (push (mapcar #'gnosis-model--number (seq-take (cdr parts) 3)) vertices)
-             (cl-incf count))
-            ("f"
-             (unless (>= (length parts) 4) (user-error "OBJ face requires three vertices"))
-             (let ((indices
-                    (mapcar (lambda (part)
-                              (let ((text (car (split-string part "/"))))
-                                (unless (string-match-p "\\`-?[0-9]+\\'" text)
-                                  (user-error "Invalid OBJ index"))
-                                (let* ((n (string-to-number text))
-                                       (i (if (> n 0) (1- n) (+ count n))))
-                                  (unless (and (/= n 0) (<= 0 i) (< i count))
-                                    (user-error "OBJ index outside vertices"))
-                                  i))) (cdr parts))))
-               (cl-loop for rest on (cdr indices) while (cdr rest)
-                        do (push (list (car indices) (car rest) (cadr rest)) faces)))))))
-      (unless (and faces (<= (length faces) 2000000))
-        (user-error "OBJ requires 1..2000000 triangles"))
-      (let ((points (vconcat (nreverse vertices))))
-        (when (consp gnosis-model--vertex-sets)
-          (push points (car gnosis-model--vertex-sets)))
-        (vconcat (mapcar (lambda (face)
-                           (let ((triangle (mapcar (lambda (i) (aref points i)) face)))
-                             (gnosis-model--triangle-frame triangle)
-                             triangle))
-                         (nreverse faces)))))))
-
-(defun gnosis-model--number (text)
-  "Parse finite numeric TEXT without accepting trailing junk."
-  (unless (and (stringp text)
-               (string-match-p "\\`[-+]?\\(?:[0-9]+\\(?:\\.[0-9]*\\)?\\|\\.[0-9]+\\)\\(?:[eE][-+]?[0-9]+\\)?\\'" text))
-    (user-error "Invalid model number"))
-  (let ((n (string-to-number text)))
-    (unless (<= (abs n) 1000000) (user-error "Model number out of bounds")) n))
 
 (defun gnosis-model--targets (scene)
   "Return targets from SCENE, projecting legacy objects without mutation."
   (if (equal (alist-get 'version scene) 2) (alist-get 'targets scene)
     (mapcar (lambda (o) `((id . ,(alist-get 'id o)) (label . ,(alist-get 'label o))
-                         (mesh . ,(alist-get 'id o)) (kind . "object")))
+                          (mesh . ,(alist-get 'id o)) (kind . "object")))
             (alist-get 'objects scene))))
 
 (defun gnosis-model-target (scene id)
@@ -847,8 +719,39 @@ VERIFIED retains prepared topology; recheck bytes without reparsing geometry."
                 (gnosis-model--targets scene))
       (user-error "Model target is absent from its pinned scene")))
 
-(defun gnosis-model--validate-targets (scene directory)
-  "Validate SCENE topology and target geometry in DIRECTORY."
+(defun gnosis-model--validate-target (target counts)
+  "Validate one TARGET alist against mesh face COUNTS."
+  (let* ((count (cdr (assoc (alist-get 'mesh target) counts)))
+         (kind (alist-get 'kind target))
+         (face (alist-get 'face target))
+         (bary (alist-get 'barycentric target))
+         (radius (alist-get 'tolerance target))
+         (faces (alist-get 'faces target)))
+    (unless (and count (stringp (alist-get 'id target))
+                 (string-match-p "\\`[[:alnum:]_-]+\\'" (alist-get 'id target))
+                 (stringp (alist-get 'label target))
+                 (not (string-empty-p (string-trim (alist-get 'label target)))))
+      (user-error "Invalid model target identity"))
+    (pcase kind
+      ("object" (when (or face bary radius faces) (user-error "Object target has geometry")))
+      ("point"
+       (unless (and (integerp face) (<= 0 face) (< face count)
+                    (proper-list-p bary) (= (length bary) 3)
+                    (seq-every-p (lambda (n) (and (numberp n) (<= 0 n 1))) bary)
+                    (< (abs (- (apply #'+ bary) 1)) 0.000001)
+                    (numberp radius) (< 0 radius) (<= radius 1000000) (not faces))
+         (user-error "Invalid surface point or tolerance")))
+      ("region"
+       (unless (and (proper-list-p faces) faces (not face) (not bary) (not radius)
+                    (= (length faces) (length (delete-dups (copy-sequence faces))))
+                    (seq-every-p (lambda (n) (and (integerp n) (<= 0 n) (< n count))) faces))
+         (user-error "Invalid surface region")))
+      (_ (user-error "Unknown model target kind")))))
+
+(defun gnosis-model--validate-targets (scene directory &optional counts)
+  "Validate SCENE targets in DIRECTORY against mesh face COUNTS.
+When COUNTS is nil, validate each OBJ in DIRECTORY via Rust and return
+the (MESH-ID . FACE-COUNT) alist."
   (unless (or (not (assq 'version scene)) (equal (alist-get 'version scene) 2))
     (user-error "Unknown model scene version"))
   (when (assq 'target_serial scene)
@@ -857,46 +760,21 @@ VERIFIED retains prepared topology; recheck bytes without reparsing geometry."
       (user-error "Invalid target serial")))
   (when (and (not (assq 'version scene)) (assq 'targets scene))
     (user-error "Targets require scene version 2"))
-  (let* ((geometry (mapcar (lambda (o)
-                             (cons (alist-get 'id o)
-                                   (gnosis-model--geometry
-                                    (gnosis-assets-file directory (alist-get 'path o)))))
-                           (alist-get 'objects scene)))
+  (let* ((counts (or counts
+                     (mapcar (lambda (o)
+                               (cons (alist-get 'id o)
+                                     (romacs-model-obj-triangle
+                                      (gnosis-assets-file directory (alist-get 'path o)))))
+                             (alist-get 'objects scene))))
          (targets (gnosis-model--targets scene)))
-    (when (> (apply #'+ (mapcar (lambda (entry) (length (cdr entry))) geometry)) 2000000)
+    (when (> (apply #'+ (mapcar #'cdr counts)) 2000000)
       (user-error "Scene exceeds two million triangles"))
     (unless (and (proper-list-p targets) (<= 1 (length targets) 4096)
                  (= (length targets) (length (delete-dups
                                              (mapcar (lambda (o) (alist-get 'id o)) targets)))))
       (user-error "Scene requires unique targets"))
-    (dolist (target targets)
-      (let* ((mesh (cdr (assoc (alist-get 'mesh target) geometry)))
-             (kind (alist-get 'kind target))
-             (face (alist-get 'face target))
-             (bary (alist-get 'barycentric target))
-             (radius (alist-get 'tolerance target))
-             (faces (alist-get 'faces target)))
-        (unless (and mesh (stringp (alist-get 'id target))
-                     (string-match-p "\\`[[:alnum:]_-]+\\'" (alist-get 'id target))
-                     (stringp (alist-get 'label target))
-                     (not (string-empty-p (string-trim (alist-get 'label target)))))
-          (user-error "Invalid model target identity"))
-        (pcase kind
-          ("object" (when (or face bary radius faces) (user-error "Object target has geometry")))
-          ("point"
-           (unless (and (integerp face) (<= 0 face) (< face (length mesh))
-                        (proper-list-p bary) (= (length bary) 3)
-                        (seq-every-p (lambda (n) (and (numberp n) (<= 0 n 1))) bary)
-                        (< (abs (- (apply #'+ bary) 1)) 0.000001)
-                        (numberp radius) (< 0 radius) (<= radius 1000000) (not faces))
-             (user-error "Invalid surface point or tolerance")))
-          ("region"
-           (unless (and (proper-list-p faces) faces (not face) (not bary) (not radius)
-                        (= (length faces) (length (delete-dups (copy-sequence faces))))
-                        (seq-every-p (lambda (n) (and (integerp n) (<= 0 n) (< n (length mesh)))) faces))
-             (user-error "Invalid surface region")))
-          (_ (user-error "Unknown model target kind")))))
-    geometry))
+    (dolist (target targets) (gnosis-model--validate-target target counts))
+    counts))
 
 (defun gnosis-model--check-relation (scene cues answers)
   "Refuse relational CUES and ANSWERS that SCENE cannot show fairly.
@@ -1019,77 +897,37 @@ validate the encounter that owns these retained values."
   fields)
 
 (defun gnosis-model-cancel-preparation (job)
-  "Retire JOB's child, deferred delivery and private buffers idempotently."
+  "Retire JOB's deferred preparation timer idempotently."
   (when job
     (setf (plist-get job :cancelled) t)
-    (when (timerp (plist-get job :timer)) (cancel-timer (plist-get job :timer)))
-    (when-let* ((process (plist-get job :process)))
-      (set-process-sentinel process #'ignore)
-      (when (process-live-p process) (delete-process process)))
-    (dolist (key '(:output :errors))
-      (when (buffer-live-p (plist-get job key)) (kill-buffer (plist-get job key))))))
+    (when (timerp (plist-get job :timer))
+      (cancel-timer (plist-get job :timer)))))
 
-(defun gnosis-model--deliver-preparation (job callback)
-  "Deliver JOB to CALLBACK outside the process sentinel.
-CALLBACK receives (FIELDS ERROR); exactly one is non-nil.  It runs in timer
-context and must validate its own buffer and encounter before applying data."
+(defun gnosis-model--deliver-preparation (job type hypothesis answer root camera callback)
+  "Validate TYPE, HYPOTHESIS and ANSWER and deliver (FIELDS ERROR) to CALLBACK.
+Runs in timer context and retires JOB before invoking CALLBACK."
   (unless (plist-get job :cancelled)
+    (gnosis-model-cancel-preparation job)
     (let ((result
            (condition-case err
-               (progn
-                 (unless (zerop (process-exit-status (plist-get job :process)))
-                   (error "Model preparation process failed"))
-                 (with-current-buffer (plist-get job :output)
-                   (goto-char (point-min))
-                   (let ((value (read (current-buffer))))
-                     (skip-chars-forward " \t\r\n")
-                     (unless (eobp) (error "Invalid model preparation response"))
-                     value)))
+               (list :fields (gnosis-model-fields type hypothesis answer root camera))
              (error (list :error (error-message-string err))))))
-      (gnosis-model-cancel-preparation job)
       (funcall callback (plist-get result :fields)
                (or (plist-get result :error)
                    (unless (plist-get result :fields) "Empty model preparation response"))))))
 
 (defun gnosis-model-prepare (type hypothesis answer callback)
-  "Prepare TYPE, HYPOTHESIS and ANSWER in an owned child Emacs process.
+  "Prepare TYPE, HYPOTHESIS and ANSWER natively via a cancellable timer.
 Return a cancellable job immediately.  CALLBACK receives (FIELDS ERROR)
-from a deferred timer, never the process sentinel.  No database is opened
-in the child; only the explicitly captured asset root is read.  The child
-also prepares varied review cameras for `gnosis-model-review-view'."
+from a deferred timer; exactly one is non-nil.  Captures the current asset
+root and `gnosis-model-camera-variation' at call time."
   (let* ((root (gnosis-assets-root))
-         (job (list :process nil :timer nil :cancelled nil
-                    :output (generate-new-buffer " *Gnosis model preparation*")
-                    :errors (generate-new-buffer " *Gnosis model preparation errors*")))
-         (expression
-          `(progn
-             (setq load-prefer-newer t)
-             (require 'gnosis-model)
-             (princ (gnosis-sqlite--serialize
-                     (condition-case err
-                         (list :fields (gnosis-model-fields ,type ',hypothesis ',answer ,root
-                                                        ',gnosis-model-camera-variation))
-                       (error (list :error (error-message-string err))))))))
-         started)
-    (unwind-protect
-        (progn
-          (setf (plist-get job :process)
-                (make-process
-                 :name "gnosis-model-prepare" :noquery t :connection-type 'pipe
-                 :buffer (plist-get job :output) :stderr (plist-get job :errors)
-                 :coding 'utf-8-unix
-                 :command (list (expand-file-name invocation-name invocation-directory)
-                                "-Q" "--batch" "-L" gnosis-model--directory
-                                "--eval" (gnosis-sqlite--serialize expression))
-                 :sentinel
-                 (lambda (process _event)
-                   (when (and (memq (process-status process) '(exit signal))
-                              (not (plist-get job :cancelled)))
-                     (setf (plist-get job :timer)
-                           (run-at-time 0 nil #'gnosis-model--deliver-preparation job callback))))))
-          (setq started t)
-          job)
-      (unless started (gnosis-model-cancel-preparation job)))))
+         (camera gnosis-model-camera-variation)
+         (job (list :timer nil :cancelled nil)))
+    (setf (plist-get job :timer)
+          (run-at-time 0 nil #'gnosis-model--deliver-preparation
+                       job type hypothesis answer root camera callback))
+    job))
 
 (defun gnosis-model--point (target geometry)
   "Return original coordinate of point TARGET in GEOMETRY."
@@ -1105,32 +943,6 @@ Scale differences before squaring so tiny model distances do not underflow."
     (if (zerop scale) 0.0
       (* scale (sqrt (apply #'+ (mapcar (lambda (d) (expt (/ d (float scale)) 2))
                                        differences)))))))
-
-(defun gnosis-model--scene-radius (vertex-sets)
-  "Return the framing radius of VERTEX-SETS, a list of (X Y Z) sequences.
-Like the renderers, measure the farthest vertex, referenced or not, from
-the centre of the bounding box."
-  (let ((low (make-vector 3 1.0e+INF)) (high (make-vector 3 -1.0e+INF)))
-    (dolist (vertices vertex-sets)
-      (seq-doseq (vertex vertices)
-        (cl-loop for x in vertex for axis from 0
-                 do (aset low axis (min x (aref low axis)))
-                 (aset high axis (max x (aref high axis))))))
-    (let* ((centre (cl-mapcar (lambda (a b) (/ (+ a b) 2.0)) low high))
-           (cx (nth 0 centre)) (cy (nth 1 centre)) (cz (nth 2 centre))
-           ;; Scale by the half extent so tiny coordinates cannot underflow.
-           (scale (/ (max (- (aref high 0) (aref low 0)) (- (aref high 1) (aref low 1))
-                          (- (aref high 2) (aref low 2)))
-                     2.0))
-           (farthest 0.0))
-      (if (not (< 0 scale 1.0e+INF)) 0.0
-        (dolist (vertices vertex-sets)
-          (seq-doseq (vertex vertices)
-            (let ((x (/ (- (nth 0 vertex) cx) scale))
-                  (y (/ (- (nth 1 vertex) cy) scale))
-                  (z (/ (- (nth 2 vertex) cz) scale)))
-              (setq farthest (max farthest (+ (* x x) (* y y) (* z z)))))))
-        (* scale (sqrt farthest))))))
 
 (defun gnosis-model--hits (scene geometry hit &optional points)
   "Return (DISTANCE . TARGET) for every target of SCENE containing HIT.
@@ -1224,71 +1036,19 @@ Return nil for background; reject stale or in-flight renderer state."
       (user-error "Click a surface and wait for the renderer"))
     (copy-tree hit)))
 
-(defun gnosis-model--product-error (a b product)
-  "Return the rounding residual of finite A times B stored in PRODUCT.
-Split normalized binary64 significands so even large off-plane coordinates
-cannot overflow the splitter.  Underflow still limits representable residuals."
-  (let* ((a-parts (frexp a)) (b-parts (frexp b))
-         (shift (+ (cdr a-parts) (cdr b-parts)))
-         (a (car a-parts)) (b (car b-parts))
-         (as (* 134217729.0 a)) (bs (* 134217729.0 b))
-         (ah (- as (- as a))) (bh (- bs (- bs b)))
-         (al (- a ah)) (bl (- b bh))
-         (scaled (ldexp product (- shift))))
-    ;; Dekker's product residual; keep the subtractions in this order.
-    (ldexp (- (* al bl) (- (- (- scaled (* ah bh)) (* al bh)) (* ah bl)))
-           shift)))
-
-(defun gnosis-model--determinant (a b c d)
-  "Return A times B minus C times D, compensating cancelled products."
-  (let* ((ab (* a b)) (cd (* c d)) (difference (- ab cd)))
-    (if (or (zerop ab) (zerop cd)
-            (not (< (abs difference) 1.0e+INF))
-            (>= (abs difference) (* 0.5 (max (abs ab) (abs cd)))))
-        difference
-      ;; Close same-sign products subtract exactly.  Recover the residuals
-      ;; their individual multiplications rounded away; this is not an area
-      ;; epsilon, and an exactly zero determinant remains zero.
-      (+ difference (- (gnosis-model--product-error a b ab)
-                       (gnosis-model--product-error c d cd))))))
-
-(defun gnosis-model--cross (u v)
-  "Return the compensated cross product of three-coordinate vectors U and V."
-  (list (gnosis-model--determinant (nth 1 u) (nth 2 v) (nth 2 u) (nth 1 v))
-        (gnosis-model--determinant (nth 2 u) (nth 0 v) (nth 0 u) (nth 2 v))
-        (gnosis-model--determinant (nth 0 u) (nth 1 v) (nth 1 u) (nth 0 v))))
-
-(defun gnosis-model--triangle-frame (triangle)
-  "Return scaled edges, nonzero normal and binary scale exponent of TRIANGLE.
-Power-of-two scaling avoids uniform-scale underflow without rounding edges by
-an arbitrary divisor.  This is not an exact orientation predicate."
-  (let* ((u (cl-mapcar #'- (nth 1 triangle) (car triangle)))
-         (v (cl-mapcar #'- (nth 2 triangle) (car triangle)))
-         (shift (- (cdr (frexp (apply #'max (mapcar #'abs (append u v)))))))
-         (u (mapcar (lambda (x) (ldexp x shift)) u))
-         (v (mapcar (lambda (x) (ldexp x shift)) v))
-         (normal (gnosis-model--cross u v)))
-    (when (seq-every-p #'zerop normal) (user-error "Degenerate surface triangle"))
-    (list u v normal shift)))
-
 (defun gnosis-model--barycentric (point triangle)
   "Return clamped barycentric coordinates of POINT projected onto TRIANGLE."
-  (pcase-let* ((`(,u ,v ,normal ,shift) (gnosis-model--triangle-frame triangle))
-               (r (mapcar (lambda (x) (ldexp x shift))
-                          (cl-mapcar #'- point (car triangle))))
-               (m (apply #'max (mapcar #'abs normal)))
-               (q (mapcar (lambda (x) (/ x m)) normal))
-               (dot (lambda (a b) (apply #'+ (cl-mapcar #'* a b))))
-               (den (* m (funcall dot q q)))
-               (beta (/ (funcall dot (gnosis-model--cross r v) q) den))
-               (gamma (/ (funcall dot (gnosis-model--cross u r) q) den))
-               (raw (list (- 1 beta gamma) beta gamma)))
-    ;; Do not let clamping turn nonrepresentable arithmetic into a target.
-    (unless (seq-every-p (lambda (x) (< (abs x) 1.0e+INF)) raw)
-      (user-error "Surface coordinates exceed numeric precision"))
-    (let* ((values (mapcar (lambda (n) (max 0.0 (min 1.0 n))) raw))
-           (sum (apply #'+ values)))
-      (mapcar (lambda (n) (/ n sum)) values))))
+  (romacs-model-barycentric point triangle))
+
+(defun gnosis-model--author-triangle (context mesh face)
+  "Return original-coordinate triangle FACE of MESH in authoring CONTEXT."
+  (let* ((scene (plist-get context :scene))
+         (object (seq-find (lambda (o) (equal mesh (alist-get 'id o)))
+                           (alist-get 'objects scene)))
+         (path (and object (alist-get 'path object))))
+    (unless path (user-error "Unknown model mesh %s" mesh))
+    (romacs-model-obj-triangle
+     (gnosis-assets-file (plist-get context :directory) path) face)))
 
 (defun gnosis-model--author-change (target &optional remove)
   "Replace private TARGET, or REMOVE it, without publishing resources."
@@ -1299,7 +1059,8 @@ an arbitrary divisor.  This is not an exact orientation predicate."
     (setf (alist-get 'version scene) 2
           (alist-get 'target_serial scene) (or (plist-get context :serial) 0)
           (alist-get 'targets scene) (if remove targets (append targets (list target))))
-    (gnosis-model--validate-targets scene (plist-get context :directory))
+    (gnosis-model--validate-targets scene (plist-get context :directory)
+                                    (plist-get context :counts))
     ;; The reader and viewer share this list.  Adding a missing plist key
     ;; with `plist-put' may replace only the local head, losing the flag.
     (unless (plist-member context :changed)
@@ -1317,15 +1078,15 @@ an arbitrary divisor.  This is not an exact orientation predicate."
          (hit (gnosis-model--author-hit))
          (label (read-string "Landmark label: "))
          (tolerance (read-number "Tolerance (original mesh units): "))
-         (geometry (cdr (assoc (plist-get hit :mesh) (plist-get context :geometry))))
+         (triangle (gnosis-model--author-triangle context (plist-get hit :mesh)
+                                                  (plist-get hit :face)))
          (id (gnosis-model--author-id context)))
     (gnosis-model--author-check context)
     (unless (equal hit (gnosis-model--author-hit)) (user-error "Surface selection changed"))
     (gnosis-model--author-change
      `((id . ,id) (label . ,label) (mesh . ,(plist-get hit :mesh)) (kind . "point")
        (face . ,(plist-get hit :face))
-       (barycentric . ,(gnosis-model--barycentric (plist-get hit :point)
-                                                (aref geometry (plist-get hit :face))))
+       (barycentric . ,(gnosis-model--barycentric (plist-get hit :point) triangle))
        (tolerance . ,tolerance)))))
 
 (defun gnosis-model--author-id (context)
@@ -1342,12 +1103,13 @@ an arbitrary divisor.  This is not an exact orientation predicate."
   (let* ((context gnosis-model--author-context)
          (hit (gnosis-model--author-hit))
          (target (copy-tree (gnosis-model-target (plist-get context :scene) (plist-get context :target))))
-         (geometry (cdr (assoc (plist-get hit :mesh) (plist-get context :geometry)))))
+         (triangle (gnosis-model--author-triangle context (plist-get hit :mesh)
+                                                  (plist-get hit :face))))
     (unless (equal (alist-get 'kind target) "point") (user-error "Select a point target first"))
     (setf (alist-get 'mesh target) (plist-get hit :mesh)
           (alist-get 'face target) (plist-get hit :face)
           (alist-get 'barycentric target)
-          (gnosis-model--barycentric (plist-get hit :point) (aref geometry (plist-get hit :face))))
+          (gnosis-model--barycentric (plist-get hit :point) triangle))
     (gnosis-model--author-change target)))
 
 (defun gnosis-model-author-region ()

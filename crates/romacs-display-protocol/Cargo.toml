@@ -18,7 +18,7 @@ num_enum.workspace = true
 serde.workspace = true
 postcard.workspace = true
 nutype.workspace = true
-serde_json = "1"
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 strum.workspace = true
 tracing.workspace = true
 crossbeam-channel.workspace = true

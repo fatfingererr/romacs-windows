@@ -5,8 +5,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; A backend is a plist of five functions plus optional :reveal, not a
-;; class or a registry.
+;; A backend is a plist of five functions plus optional :reveal and :cue,
+;; not a class or a registry.
 ;; :open takes (PATH VIEW SIZE INLINE TARGET) and returns the display buffer;
 ;; :snapshot takes no arguments and returns the current buffer's observation;
 ;; :detach takes (OWNER ATTACHMENT &optional KEEP-PICTURE) and refuses a successor;
@@ -24,14 +24,13 @@
 
 ;;; Code:
 
-(require 'gnosis-model-backend-canvas)
+(require 'gnosis-model-backend-romacs)
 
 (defcustom gnosis-model-backend 'auto
   "Choose the model renderer.
-Auto prefers Romacs's native GPU model view while it is available,
-otherwise the optional canvas-3d renderer when one is configured.
-Forcing a backend refuses unavailable rendering rather than falling back."
-  :type '(choice (const auto) (const romacs) (const canvas-3d))
+Both `auto' and `romacs' use Romacs's native GPU model view while it is
+available, and refuse unavailable rendering cleanly otherwise."
+  :type '(choice (const auto) (const romacs))
   :group 'gnosis)
 
 (defvar-local gnosis-model-backend--implementation nil
@@ -40,23 +39,18 @@ Forcing a backend refuses unavailable rendering rather than falling back."
 (defvar-local gnosis-model-backend-selection-hook nil
   "Hook receiving an owner-qualified surface selection, without submitting.")
 
-(defvar gnosis-model-backend-romacs)
-(declare-function gnosis-model-backend-romacs-unavailable-reason "gnosis-model-backend-romacs" ())
-(declare-function gnosis-model--renderer-directory "gnosis-model" ())
-
 (defun gnosis-model-backend--choose ()
-  "Return the requested available backend's dispatch plist."
-  (require 'gnosis-model-backend-romacs)
-  (let ((native (gnosis-model-backend-romacs-unavailable-reason)))
-    (pcase gnosis-model-backend
-      ('romacs
-       (when native (user-error "Native model renderer unavailable: %s" native))
-       gnosis-model-backend-romacs)
-      ('canvas-3d gnosis-model-backend-canvas)
-      (_ (cond ((not native) gnosis-model-backend-romacs)
-               ((gnosis-model--renderer-directory) gnosis-model-backend-canvas)
-               (t (user-error "The 3D model display is off in Romacs: %s; text cards still work"
-                              native)))))))
+  "Return the available native model backend's dispatch plist."
+  (if-let* ((native (gnosis-model-backend-romacs-unavailable-reason)))
+      (pcase gnosis-model-backend
+        ('romacs (user-error "Native model renderer unavailable: %s" native))
+        (_ (user-error "The 3D model display is off in Romacs: %s; text cards still work"
+                       native)))
+    gnosis-model-backend-romacs))
+
+(defun gnosis-model-backend--active ()
+  "Return the current attachment's backend plist, defaulting to native Romacs."
+  (or gnosis-model-backend--implementation gnosis-model-backend-romacs))
 
 (defun gnosis-model-backend-open (path view size inline target)
   "Open PATH at VIEW with SIZE, INLINE and display TARGET."
@@ -65,8 +59,7 @@ Forcing a backend refuses unavailable rendering rather than falling back."
 
 (defun gnosis-model-backend-snapshot ()
   "Return the current attachment's backend-neutral observation."
-  (funcall (plist-get (or gnosis-model-backend--implementation
-                         gnosis-model-backend-canvas) :snapshot)))
+  (funcall (plist-get (gnosis-model-backend--active) :snapshot)))
 
 (defun gnosis-model-backend-get (key)
   "Return KEY from the current backend observation."
@@ -75,16 +68,14 @@ Forcing a backend refuses unavailable rendering rather than falling back."
 (defun gnosis-model-backend-detach (owner attachment &optional keep-picture)
   "Retire exactly OWNER's ATTACHMENT, never a successor.
 KEEP-PICTURE retains the final displayed picture for feedback."
-  (let ((detach (plist-get (or gnosis-model-backend--implementation
-                               gnosis-model-backend-canvas) :detach)))
+  (let ((detach (plist-get (gnosis-model-backend--active) :detach)))
     (if keep-picture
         (funcall detach owner attachment t)
       (funcall detach owner attachment))))
 
 (defun gnosis-model-backend-highlight (target selected-id)
   "Display TARGET and SELECTED-ID on the current attachment."
-  (funcall (plist-get (or gnosis-model-backend--implementation
-                         gnosis-model-backend-canvas) :highlight) target selected-id))
+  (funcall (plist-get (gnosis-model-backend--active) :highlight) target selected-id))
 
 (defun gnosis-model-backend-cue (targets)
   "Show cue TARGETS in `gnosis-model-cue-color' beneath later picks.
@@ -92,36 +83,56 @@ TARGETS is a list of Gnosis target alists, or nil to remove cues.  Cues
 are display only: unlike a question target they never stop picks from
 painting.  Return non-nil if the backend painted them; a backend without
 the optional :cue operation, or without colored layers, returns nil."
-  (when-let* ((cue (plist-get (or gnosis-model-backend--implementation
-                                  gnosis-model-backend-canvas)
-                              :cue)))
+  (when-let* ((cue (plist-get (gnosis-model-backend--active) :cue)))
     (funcall cue targets)))
 
 (defun gnosis-model-backend-set-view (view)
   "Request camera VIEW on the current attachment."
-  (funcall (plist-get (or gnosis-model-backend--implementation
-                         gnosis-model-backend-canvas) :set-view) view))
+  (funcall (plist-get (gnosis-model-backend--active) :set-view) view))
 
-(defcustom gnosis-model-correct-color "#2fbf4f"
-  "Color of the correct target revealed on a model after answering."
-  :type 'color
+(defcustom gnosis-model-correct-color nil
+  "Color of the correct target revealed on a model after answering.
+When nil, resolve dynamically from the `success' face foreground."
+  :type '(choice (const :tag "Theme success face" nil) color)
   :group 'gnosis)
 
-(defcustom gnosis-model-wrong-color "#e0403a"
-  "Color of a wrongly picked structure revealed on a model after answering."
-  :type 'color
+(defcustom gnosis-model-wrong-color nil
+  "Color of a wrongly picked structure revealed on a model after answering.
+When nil, resolve dynamically from the `error' face foreground."
+  :type '(choice (const :tag "Theme error face" nil) color)
   :group 'gnosis)
 
-(defcustom gnosis-model-cue-color "#4f8fe0"
+(defcustom gnosis-model-cue-color nil
   "Color of cue targets on a relational model question and its feedback.
-Neutral on purpose: distinct from the pick and the correct/wrong colors."
-  :type 'color
+When nil, resolve dynamically from the `link' face foreground."
+  :type '(choice (const :tag "Theme link face" nil) color)
   :group 'gnosis)
 
-(defcustom gnosis-model-pick-color "#f2b630"
-  "Color of the learner's picked spot on a point or region Find."
-  :type 'color
+(defcustom gnosis-model-pick-color nil
+  "Color of the learner's picked spot on a point or region Find.
+When nil, resolve dynamically from the `warning' face foreground."
+  :type '(choice (const :tag "Theme warning face" nil) color)
   :group 'gnosis)
+
+(defun gnosis-model-backend--face-color (override face fallback)
+  "Return OVERRIDE if non-nil, else FACE's foreground color, else FALLBACK."
+  (or override
+      (let ((fg (face-foreground face nil t)))
+        (and (stringp fg)
+             (not (member fg '("unspecified" "unspecified-fg")))
+             fg))
+      fallback))
+
+(defun gnosis-model-backend-color (role)
+  "Resolve highlight color for ROLE (`correct', `wrong', `cue' or `pick').
+Uses the matching customizable override when non-nil, otherwise reads the
+current theme's semantic face (`success', `error', `link', or `warning')."
+  (pcase role
+    ('correct (gnosis-model-backend--face-color gnosis-model-correct-color 'success "#2fbf4f"))
+    ('wrong (gnosis-model-backend--face-color gnosis-model-wrong-color 'error "#e0403a"))
+    ('cue (gnosis-model-backend--face-color gnosis-model-cue-color 'link "#4f8fe0"))
+    ('pick (gnosis-model-backend--face-color gnosis-model-pick-color 'warning "#f2b630"))
+    (_ (error "Unknown model highlight color role %S" role))))
 
 (defvar-local gnosis-model-backend-pick-radius nil
   "Scene framing radius while picks mark a spot, or nil to mark meshes.
@@ -176,14 +187,12 @@ tolerance and no wrong-pick marker shows.  Backends shrink the picture to
 operation receives REVEAL with :correct-color, :wrong-color and
 :cue-color added; a backend without it keeps its picture.  Return non-nil
 if the backend handled it."
-  (when-let* ((reveal-function (plist-get (or gnosis-model-backend--implementation
-                                              gnosis-model-backend-canvas)
-                                          :reveal)))
+  (when-let* ((reveal-function (plist-get (gnosis-model-backend--active) :reveal)))
     (funcall reveal-function owner attachment
-             (append (list :correct-color gnosis-model-correct-color
-                           :wrong-color gnosis-model-wrong-color)
+             (append (list :correct-color (gnosis-model-backend-color 'correct)
+                           :wrong-color (gnosis-model-backend-color 'wrong))
                      (and (plist-get reveal :cues)
-                          (list :cue-color gnosis-model-cue-color))
+                          (list :cue-color (gnosis-model-backend-color 'cue)))
                      reveal))))
 
 (defun gnosis-model-backend-selection-current-p (selection &optional settled)

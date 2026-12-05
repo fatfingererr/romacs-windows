@@ -105,20 +105,17 @@
     (should (string-match-p "Native model renderer unavailable"
                             (condition-case err (gnosis-model-backend--choose)
                               (user-error (error-message-string err))))))
-  (let ((gnosis-model-backend 'auto) (gnosis-model-renderer-directory nil))
+  (let ((gnosis-model-backend 'auto))
     (should (string-match-p "off in Romacs: .*text cards still work"
                             (condition-case err (gnosis-model-backend--choose)
-                              (user-error (error-message-string err))))))
-  (let ((gnosis-model-backend 'auto) (gnosis-model-renderer-directory "/canvas/"))
-    (should (eq (gnosis-model-backend--choose) gnosis-model-backend-canvas))))
+                              (user-error (error-message-string err)))))))
 
 (ert-deftest gnosis-agent-model-hit-targets-name-every-containing-target ()
   (gnosis-test-with-db
     (let* ((file (gnosis-test-model-targets--fixture))
-           (scene (gnosis-model--scene file))
-           (geometry (gnosis-model--validate-targets scene (file-name-directory file)))
-           (points (list (cons "tip" (gnosis-model--point (gnosis-model-target scene "tip")
-                                                          (cdr (assoc "mesh" geometry)))))))
+           (validated (gnosis-model--scene file nil nil t))
+           (scene (plist-get validated :manifest))
+           (points (plist-get validated :points)))
       (should (equal (mapcar (lambda (target) (alist-get 'id target))
                              (gnosis-model-hit-targets scene '(:mesh "mesh" :face 0 :point (8 4 0)) points))
                      '("tip" "whole")))

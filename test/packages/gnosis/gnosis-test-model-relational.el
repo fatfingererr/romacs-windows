@@ -246,16 +246,14 @@ the correct answer rather than the cue after submission."
 the frame; relational cards review from their authored camera."
   (gnosis-test-with-db
     (let* ((reference (gnosis-test-relational--scene))
-           (camera (list reference "0" "-90" "1")))
-      (cl-letf (((symbol-function 'gnosis-model--camera-views)
-                 (lambda (&rest _) '((10 -90 1)))))
-        (let ((plain (gnosis-model-fields "model" camera '("other") nil '(20 10 0.1)))
-              (cued (gnosis-model-fields "model" (append camera '("triangle")) '("other")
-                                         nil '(20 10 0.1))))
-          (should (plist-get (plist-get plain :verified) :views))
-          (should-not (plist-get (plist-get cued :verified) :views))
-          (let ((gnosis-model-camera-variation '(20 10 0.1)))
-            (should (equal (gnosis-model-review-view cued 1) '(0 -90 1)))))))))
+           (camera (list reference "0" "-90" "1"))
+           (plain (gnosis-model-fields "model" camera '("other") nil '(20 10 0.1)))
+           (cued (gnosis-model-fields "model" (append camera '("triangle")) '("other")
+                                      nil '(20 10 0.1))))
+      (should (plist-get (plist-get plain :verified) :views))
+      (should-not (plist-get (plist-get cued :verified) :views))
+      (let ((gnosis-model-camera-variation '(20 10 0.1)))
+        (should (equal (gnosis-model-review-view cued 1) '(0 -90 1)))))))
 
 (defconst gnosis-test-relational--mixed
   '(((id . "cue") (label . "Cue") (mesh . "cue-m") (kind . "object"))

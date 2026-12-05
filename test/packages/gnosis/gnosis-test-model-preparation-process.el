@@ -1,12 +1,10 @@
-;;; gnosis-test-model-preparation-process.el --- Child failure and retry -*- lexical-binding: t; -*-
+;;; gnosis-test-model-preparation-process.el --- Preparation failure and retry -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Free Software Foundation, Inc.
 
 ;;; Commentary:
-;; Exercise the real preparation pipe, sentinel, parser and deferred delivery.
-;; Only the first child's expression is fault-injected; retry uses the normal
-;; child and tiny managed geometry.  The downstream canvas and recursive input
-;; use the existing batch fixture, not a renderer or an interactive UI proof.
+;; Exercise native deferred-timer preparation failure, cancellation, stale
+;; timer delivery, and retry without corrupting session or scheduler state.
 
 ;;; Code:
 
@@ -15,7 +13,7 @@
 (defvar canvas-3d--process)
 
 (defun gnosis-test-preparation--wait (predicate)
-  "Pump process output until PREDICATE succeeds, with a bounded deadline."
+  "Pump timers until PREDICATE succeeds, with a bounded deadline."
   (let ((deadline (+ (float-time) 15)))
     (while (and (not (funcall predicate)) (< (float-time) deadline))
       (accept-process-output nil 0.01))
@@ -31,38 +29,23 @@
          (gnosis-select '* 'practice-events))))
 
 (defun gnosis-test-preparation--retired (job)
-  "Assert that JOB owns no live child, buffers or scheduled delivery."
+  "Assert that JOB owns no scheduled delivery timer."
   (should job)
   (should (plist-get job :cancelled))
-  (should-not (process-live-p (plist-get job :process)))
-  (should-not (buffer-live-p (plist-get job :output)))
-  (should-not (buffer-live-p (plist-get job :errors)))
   (should-not (memq (plist-get job :timer) timer-list)))
 
-(defun gnosis-test-preparation--expression (fault expression)
-  "Return child EXPRESSION with the requested FAULT, or unchanged."
-  (pcase fault
-    ;; Emit valid fields first: a nonzero status must dominate valid output.
-    ('nonzero `(progn ,expression (kill-emacs 23)))
-    ('signal `(progn ,expression (signal-process (emacs-pid) 'SIGKILL)))
-    ('malformed '(princ "("))
-    ('trailing '(princ "(:fields nil) trailing"))
-    ('absent '(kill-emacs 0))
-    ('empty '(princ "nil"))
-    (_ expression)))
-
 (defun gnosis-test-preparation--retry (fault mode)
-  "Fail or cancel one preparation using FAULT, then retry in MODE.
-The queued case holds a real successful delivery timer until cancellation;
-all other cases let the native sentinel and timer deliver the child failure."
+  "Fail or cancel one native preparation using FAULT, then retry in MODE.
+The queued case holds a deferred delivery timer until cancellation;
+other cases inject validation errors on the first preparation attempt."
   (gnosis-test-with-db
     (save-window-excursion
       (let* ((model (gnosis-test-model--add))
              (next (gnosis-test--add-basic-thema "Following card" "Untouched"))
-             (gnosis-review-buffer-name " *Gnosis preparation process test*")
+             (gnosis-review-buffer-name " *Gnosis preparation test*")
              (buffer (gnosis-review--setup-buffer (list model next) mode))
-             (make-child (symbol-function 'make-process))
              (prepare (symbol-function 'gnosis-model-prepare))
+             (fields-fn (symbol-function 'gnosis-model-fields))
              (schedule (symbol-function 'run-at-time))
              (depth 0) (starts 0) (opens 0)
              jobs deliveries context pending)
@@ -78,36 +61,25 @@ all other cases let the native sentinel and timer deliver the child failure."
                     (map (current-local-map))
                     (header header-line-format))
                 (cl-letf
-                    (((symbol-function 'make-process)
-                      (lambda (&rest args)
-                        (when (equal (plist-get args :name) "gnosis-model-prepare")
-                          (cl-incf starts)
-                          (when (= starts 1)
-                            (let* ((command (plist-get args :command))
-                                   (expression (read (car (last command)))))
-                              (setq args
-                                    (plist-put
-                                     args :command
-                                     (append (butlast command)
-                                             (list
-                                              (gnosis-sqlite--serialize
-                                               (gnosis-test-preparation--expression
-                                                fault expression)))))))))
-                        (apply make-child args)))
-                     ((symbol-function 'gnosis-model-prepare)
+                    (((symbol-function 'gnosis-model-prepare)
                       (lambda (type hypothesis answer callback)
+                        (cl-incf starts)
                         (let ((job (funcall prepare type hypothesis answer
                                             (lambda (fields failure)
-                                              ;; Record outside callback assertions:
-                                              ;; owner delivery contains errors.
                                               (push (list fields failure) deliveries)
                                               (funcall callback fields failure)))))
                           (push job jobs)
                           job)))
+                     ((symbol-function 'gnosis-model-fields)
+                      (lambda (&rest args)
+                        (if (and (= starts 1) (not (eq fault 'queued)))
+                            (pcase fault
+                              ('user-error (user-error "Injected validation failure"))
+                              ('error (error "Injected native preparation failure"))
+                              ('empty nil))
+                          (apply fields-fn args))))
                      ((symbol-function 'run-at-time)
                       (lambda (time repeat function &rest args)
-                        ;; Hold only the first transport delivery, not its
-                        ;; sentinel, pipe output or any foreground retry.
                         (apply schedule
                                (if (and (eq fault 'queued) (= starts 1)
                                         (eq function #'gnosis-model--deliver-preparation))
@@ -129,39 +101,26 @@ all other cases let the native sentinel and timer deliver the child failure."
                      ((symbol-function 'recursive-edit)
                       (lambda ()
                         (setq depth 1 context gnosis-review--model-context)
-                        (let* ((job (plist-get context :preparation))
-                               (process (plist-get job :process)))
-                          (should (integerp (process-id process)))
+                        (let ((job (plist-get context :preparation)))
+                          (should (timerp (plist-get job :timer)))
                           (if (= starts 1)
                               (progn
-                                (gnosis-test-preparation--wait
-                                 (lambda ()
-                                   (if (eq fault 'queued)
-                                       (timerp (plist-get job :timer))
-                                     (or (plist-get context :error)
-                                         (plist-get context :fields)))))
-                                (should (timerp (plist-get job :timer)))
-                                (should (eq (process-status process)
-                                            (if (eq fault 'signal) 'signal 'exit)))
                                 (if (eq fault 'queued)
-                                    (progn
-                                      (should (= 0 (process-exit-status process)))
-                                      (with-current-buffer (plist-get job :output)
-                                        (should (plist-get (read (buffer-string)) :fields)))
-                                      (should-not deliveries))
+                                    (should-not deliveries)
+                                  (gnosis-test-preparation--wait
+                                   (lambda ()
+                                     (or (plist-get context :error)
+                                         (plist-get context :fields))))
                                   (should (= 1 (length deliveries)))
                                   (should-not (caar deliveries))
                                   (should (equal (cadar deliveries) (plist-get context :error)))
                                   (should
                                    (string-match-p
                                     (pcase fault
-                                      ((or 'nonzero 'signal) "Model preparation process failed")
-                                      ('trailing "Invalid model preparation response")
-                                      ('empty "Empty model preparation response")
-                                      (_ "End of file"))
+                                      ('user-error "Injected validation failure")
+                                      ('error "Injected native preparation failure")
+                                      ('empty "Empty model preparation response"))
                                     (plist-get context :error)))
-                                  (when (eq fault 'nonzero)
-                                    (should (= 23 (process-exit-status process))))
                                   (gnosis-test-preparation--retired job))
                                 (should (= 0 opens))
                                 (should-not (plist-get context :fields))
@@ -173,8 +132,8 @@ all other cases let the native sentinel and timer deliver the child failure."
                             (let* ((old (cadr jobs))
                                    (timer (plist-get old :timer)))
                               (should-not (eq old job))
-                              ;; Force even an already queued old delivery to
-                              ;; run while the fresh encounter owns the buffer.
+                              ;; Force even a previously queued old delivery timer to run
+                              ;; while the fresh encounter owns the buffer.
                               (apply (timer--function timer) (timer--args timer))
                               (should (eq context gnosis-review--model-context))
                               (should-not (plist-get context :fields))
@@ -208,9 +167,9 @@ all other cases let the native sentinel and timer deliver the child failure."
                   (should (equal (list next) (gnosis-review-state-remaining gnosis-review--state)))
                   (should (= 1 (gnosis-review-state-reviewed gnosis-review--state)))
                   (should (= 1 (length (gnosis-select '* (if (eq mode 'practice)
-                                                           'practice-events 'review-events)))))
+                                                             'practice-events 'review-events)))))
                   (should-not (gnosis-select '* (if (eq mode 'practice)
-                                                   'review-events 'practice-events)))
+                                                    'review-events 'practice-events)))
                   (if (eq mode 'practice)
                       (should (equal scheduler (gnosis-select '* 'scheduler-state)))
                     (should-not (equal scheduler (gnosis-select '* 'scheduler-state))))
@@ -228,19 +187,13 @@ all other cases let the native sentinel and timer deliver the child failure."
 
 (ert-deftest gnosis-model-preparation-process-failure-retry ()
   (dolist (mode '(practice due))
-    (dolist (fault '(nonzero malformed trailing absent empty))
-      (ert-info ((format "Mode %s; child fault %s" mode fault))
+    (dolist (fault '(user-error error empty))
+      (ert-info ((format "Mode %s; fault %s" mode fault))
         (gnosis-test-preparation--retry fault mode)))))
-
-(ert-deftest gnosis-model-preparation-process-signal-retry ()
-  (skip-unless (memq system-type '(gnu/linux darwin berkeley-unix)))
-  (dolist (mode '(practice due))
-    (ert-info ((format "Mode %s; child killed by signal" mode))
-      (gnosis-test-preparation--retry 'signal mode))))
 
 (ert-deftest gnosis-model-preparation-process-cancel-queued-success-retry ()
   (dolist (mode '(practice due))
-    (ert-info ((format "Mode %s; successful child delivery after cancel" mode))
+    (ert-info ((format "Mode %s; cancelled deferred timer delivery" mode))
       (gnosis-test-preparation--retry 'queued mode))))
 
 (provide 'gnosis-test-model-preparation-process)

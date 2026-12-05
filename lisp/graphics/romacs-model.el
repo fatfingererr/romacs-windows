@@ -57,6 +57,12 @@
 (declare-function romacs-model--resize "prims/model.rs" (id req width height))
 (declare-function romacs-model--freeze "prims/model.rs" (id req))
 (declare-function romacs-surface-destroy "prims/model.rs" (id))
+(declare-function romacs-model-validate-scene "prims/model.rs"
+                  (file &optional license source target view camera))
+(declare-function romacs-model-obj-triangle "prims/model.rs"
+                  (file &optional face))
+(declare-function romacs-model-barycentric "prims/model.rs"
+                  (point triangle))
 
 (defgroup romacs-model nil
   "Native 3D model views."

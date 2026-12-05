@@ -13,16 +13,18 @@
 (ert-deftest gnosis-model-targets-topology-and-domain-policy ()
   (gnosis-test-with-db
    (let* ((file (gnosis-test-model-targets--fixture))
-          (scene (gnosis-model--scene file))
-          (geometry (gnosis-model--validate-targets scene (file-name-directory file)))
+          (validated (gnosis-model--scene file nil nil t))
+          (scene (plist-get validated :manifest))
+          (points (plist-get validated :points))
+          (obj (expand-file-name "surface.obj" (file-name-directory file)))
           (hit '(:mesh "mesh" :face 0 :point (8 4 0))))
-     (should (equal (aref (cdar geometry) 1) '((0 0 0) (10 10 0) (0 10 0))))
-     (should (equal (gnosis-model--candidate scene geometry "whole" hit) "whole"))
-     (should (equal (gnosis-model--candidate scene geometry "tip" hit) "tip"))
-     (should-not (gnosis-model--candidate scene geometry "patch" hit))
-     (should (equal (gnosis-model--candidate scene geometry "patch" '(:mesh "mesh" :face 1)) "patch"))
-     (should-not (gnosis-model--candidate scene geometry "tip" '(:mesh "mesh" :face 0 :point (9.01 4 0))))
-     (should-not (gnosis-model--candidate scene geometry "tip" '(:mesh "other" :face 0 :point (8 4 0)))))))
+     (should (equal (romacs-model-obj-triangle obj 1) '((0.0 0.0 0.0) (10.0 10.0 0.0) (0.0 10.0 0.0))))
+     (should (equal (gnosis-model--candidate scene nil "whole" hit points) "whole"))
+     (should (equal (gnosis-model--candidate scene nil "tip" hit points) "tip"))
+     (should-not (gnosis-model--candidate scene nil "patch" hit points))
+     (should (equal (gnosis-model--candidate scene nil "patch" '(:mesh "mesh" :face 1) points) "patch"))
+     (should-not (gnosis-model--candidate scene nil "tip" '(:mesh "mesh" :face 0 :point (9.01 4 0)) points))
+     (should-not (gnosis-model--candidate scene nil "tip" '(:mesh "other" :face 0 :point (8 4 0)) points)))))
 
 (ert-deftest gnosis-model-targets-fields-pinned-and-name ()
   (gnosis-test-with-db
@@ -114,7 +116,7 @@
      (let* ((file (gnosis-test-model-targets--fixture))
             (scene (gnosis-model--scene file))
             (context (list :scene scene :directory (file-name-directory file) :target "patch"
-                           :geometry (gnosis-model--validate-targets scene (file-name-directory file))))
+                           :counts (gnosis-model--validate-targets scene (file-name-directory file))))
             (gnosis-model--author-context context)
             (canvas-3d--question-target nil)
             (canvas-3d-selected-id nil))
@@ -149,7 +151,7 @@
                         "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 4\n"
                         "v NaN 0 0\nf 1 1 1\n"))
           (with-temp-file file (insert text))
-          (should-error (gnosis-model--geometry file)))
+          (should-error (romacs-model-obj-triangle file)))
       (delete-file file))))
 
 (ert-deftest gnosis-model-targets-nearest-point-before-id ()
@@ -157,18 +159,21 @@
    (let* ((file (gnosis-test-model-targets--fixture))
           (scene (gnosis-model--scene file))
           (tip (copy-tree (gnosis-model-target scene "tip")))
-          (near (copy-tree tip)))
+          (near (copy-tree tip))
+          (tri (romacs-model-obj-triangle
+                (expand-file-name "surface.obj" (file-name-directory file)) 0))
+          (geometry (list (cons "mesh" (vector tri)))))
      (setf (alist-get 'id tip) "a-far"
            (alist-get 'tolerance tip) 10
            (alist-get 'id near) "z-near"
            (alist-get 'barycentric near) '(0.1 0.5 0.4)
            (alist-get 'tolerance near) 10
            (alist-get 'targets scene) (list tip near))
-     (let ((geometry (gnosis-model--validate-targets scene (file-name-directory file))))
-       (should (equal "z-near" (gnosis-model--candidate
-                                scene geometry "a-far" '(:mesh "mesh" :face 0 :point (9 4 0)))))
-       (should (equal "a-far" (gnosis-model--candidate
-                               scene geometry "z-near" '(:mesh "mesh" :face 0 :point (8.5 4 0)))))))))
+     (gnosis-model--validate-targets scene (file-name-directory file))
+     (should (equal "z-near" (gnosis-model--candidate
+                              scene geometry "a-far" '(:mesh "mesh" :face 0 :point (9 4 0)))))
+     (should (equal "a-far" (gnosis-model--candidate
+                             scene geometry "z-near" '(:mesh "mesh" :face 0 :point (8.5 4 0))))))))
 
 (ert-deftest gnosis-model-targets-selection-retains-wrong-surface ()
   (gnosis-test-with-db

@@ -5,6 +5,11 @@
 //! the evaluator owns mesh names and callbacks; these types are what crosses
 //! between them, in both directions.
 
+pub mod camera;
+pub mod obj;
+pub mod scene;
+pub mod validate;
+
 /// Orbit camera: yaw and pitch in degrees, zoom 0.25..=4.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelView {
@@ -244,6 +249,9 @@ impl ModelEvent {
         }
     }
 }
+
+#[cfg(test)]
+mod geometry_tests;
 
 #[cfg(test)]
 mod tests {
