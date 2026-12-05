@@ -71,6 +71,16 @@ fn calls(source: &str) -> Vec<(String, String, usize)> {
         // ending it; a field or arm may instead end at its enclosing `}'.
         if punct(i, '#') && punct(i + 1, '[') && ident(i + 2) == Some("cfg") && punct(i + 3, '(') && ident(i + 4) == Some("test") && punct(i + 5, ')') && punct(i + 6, ']') {
             let mut j = i + 7;
+            // Past the item's further attributes, whose commas end nothing.
+            while punct(j, '#') && punct(j + 1, '[') {
+                let mut brackets = 0usize;
+                while j < toks.len() {
+                    if punct(j, '[') { brackets += 1; }
+                    if punct(j, ']') { brackets -= 1; if brackets == 0 { break; } }
+                    j += 1;
+                }
+                j += 1;
+            }
             let mut inner = 0usize;
             while j < toks.len() {
                 if punct(j, '}') && inner == 0 { j -= 1; break; }
@@ -185,6 +195,9 @@ fn the_scanner_finds_calls_a_line_matcher_missed() {
         fn collects(vm: &mut Vm) { let _: Vec<_> = it.collect(); vm.collect(&mut []); }
         #[cfg(test)]
         mod tests { fn t(vm: &mut Vm) { vm.reader_call(f, &[]); } }
+        #[cfg(test)]
+        #[expect(lint, reason = "a comma")]
+        mod more { fn t(vm: &mut Vm) { vm.reader_call(f, &[]); } }
         fn after(vm: &mut Vm) { vm.finish_request(o); }
         fn in_a_leaf(m: &mut Mx) { m.leaf((), |vm, ()| vm.eval_form_raw(&form)); }
         fn in_a_lend(e: &mut Engine) { e.code_suspended(|vm| vm.reader_call(f, &[])); }
