@@ -38,11 +38,21 @@
   :group 'romacs-mail)
 
 (defconst romacs-mail-tree--columns
-  '(("State" 1 8)
+  '(("State" 1 4)
     ("Date" 2 10 :align right)
     ("Author" 3 22)
     ("Thread" 4 nil))
   "Display columns of `romacs-mail-tree-mode'.")
+
+(defconst romacs-mail-tree--narrow-columns
+  '(("State" 1 4)
+    ("Date" 2 10 :align right)
+    ("Author" 3 14)
+    ("Thread" 4 nil))
+  "Display columns of a tree narrower than `romacs-mail-tree--narrow-width'.")
+
+(defconst romacs-mail-tree--narrow-width 110
+  "Columns under which a tree shows `romacs-mail-tree--narrow-columns'.")
 
 (defconst romacs-mail-tree-pane-delay 0.08
   "Idle seconds before the pane follows the row at point.")
@@ -146,18 +156,36 @@ hash table or nil) and, with ONLY, only those whose sender is ONLY."
         name
       (or (gethash "from" row) "?"))))
 
-(defun romacs-mail-tree--format-row (row date-ctx &optional hidden)
+(defun romacs-mail-tree--state-cell (unread tags)
+  "Return the four-column state of a message: UNREAD, then flag or spam in TAGS."
+  (concat " "
+          (if unread (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
+          " "
+          (cond ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
+                ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
+                (t " "))))
+
+(defun romacs-mail-tree--fit-graph (graph max-cols)
+  "Return GRAPH cut to its last levels so it fits MAX-COLS, led by `┄'."
+  (if (or (null max-cols) (<= (length graph) max-cols))
+      graph
+    (let* ((keep (* 2 (/ (1- max-cols) 2)))
+           (tail (substring graph (- (length graph) keep))))
+      (concat "┄" tail))))
+
+(defun romacs-mail-tree--format-row (row date-ctx &optional hidden graph-cols)
   "Return tree ROW as a list row vector, dates per DATE-CTX.
-HIDDEN, when non-nil, counts the replies folded under it."
+HIDDEN, when non-nil, counts the replies folded under it; GRAPH-COLS, when
+non-nil, is the most columns its reply graph takes."
   (let* ((unread (romacs-mail-tree--unread-p row))
          (from (or (gethash "from" row) ""))
          (author-face (romacs-mail-author-face from))
-         (graph (or (gethash "graph" row) ""))
+         (graph (romacs-mail-tree--fit-graph (or (gethash "graph" row) "") graph-cols))
          (subject (or (gethash "subject" row) ""))
          (snippet (or (gethash "snippet" row) "")))
     (vector
      (gethash "id" row)
-     (romacs-mail-state-cell unread (romacs-mail-tree--tags row) nil)
+     (romacs-mail-tree--state-cell unread (romacs-mail-tree--tags row))
      (propertize (romacs-mail-relative-date (gethash "date" row) date-ctx) 'face 'romacs-mail-date)
      (concat (romacs-mail-sender-chip from) " "
              (propertize (romacs-mail-tree--name row)
@@ -240,16 +268,19 @@ The list rows are kept in `romacs-mail-tree--formatted'."
      :id 0
      :key (romacs-rows-source-key inner))))
 
-(defun romacs-mail-tree--formatter ()
-  "Return a function making a shown row a list row, as this buffer shows it."
+(defun romacs-mail-tree--formatter (columns width)
+  "Return a function making a shown row a list row, its COLUMNS in WIDTH."
   (let ((ctx (romacs-mail-date-context))
         (collapsed romacs-mail-tree--collapsed)
-        (rows romacs-mail-tree--rows))
+        (rows romacs-mail-tree--rows)
+        ;; The graph takes at most a third of what the fixed columns leave.
+        (graph-cols (max 8 (/ (- width (apply #'+ (delq nil (mapcar #'caddr columns)))) 3))))
     (lambda (row)
       (romacs-mail-tree--format-row
        row ctx
        (and collapsed (gethash (gethash "id" row) collapsed)
-            (romacs-mail-tree--descendants rows (cl-position row rows :test #'eq)))))))
+            (romacs-mail-tree--descendants rows (cl-position row rows :test #'eq)))
+       graph-cols))))
 
 (defun romacs-mail-tree--index-visible ()
   "Map each shown message id to its index in `romacs-mail-tree--visible'."
@@ -262,8 +293,13 @@ The list rows are kept in `romacs-mail-tree--formatted'."
   (setq romacs-mail-tree--visible
         (romacs-mail-tree--visible-rows romacs-mail-tree--rows romacs-mail-tree--collapsed romacs-mail-tree--only))
   (romacs-mail-tree--index-visible)
-  (setq romacs-mail-tree--source
-        (romacs-mail-tree--lazy-source romacs-mail-tree--visible (romacs-mail-tree--formatter)))
+  (let ((width (romacs-list-columns (current-buffer))))
+    (setq romacs-list-rows-columns (if (< width romacs-mail-tree--narrow-width)
+                                       romacs-mail-tree--narrow-columns
+                                     romacs-mail-tree--columns))
+    (setq romacs-mail-tree--source
+          (romacs-mail-tree--lazy-source romacs-mail-tree--visible
+                                         (romacs-mail-tree--formatter romacs-list-rows-columns width))))
   (romacs-list-rows-show romacs-mail-tree--source)
   (when keep-id (romacs-mail-tree--goto keep-id)))
 

@@ -360,9 +360,10 @@ never wrap."
   (string-prefix-p ">" (string-trim-left line)))
 
 (defun romacs-mail-show--body-blocks (text)
-  "Split TEXT into blocks, in order: (text . LINE) or (quote . LINES)."
+  "Split TEXT into blocks, in order: (text . LINE) or (quote . LINES).
+CRLF line ends count as LF."
   (let ((blocks nil) (quote nil))
-    (dolist (line (split-string text "\n"))
+    (dolist (line (split-string (string-replace "\r\n" "\n" text) "\n"))
       (if (romacs-mail-show--quoted-p line)
           (push line quote)
         (when quote (push (cons 'quote (nreverse quote)) blocks) (setq quote nil))

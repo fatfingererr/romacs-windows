@@ -425,6 +425,7 @@ before ANCHOR matches."
 (defun romacs-list-rows-show (source &optional view)
   "Show SOURCE's rows in the current list, VIEW of them, from the first."
   (romacs-list-rows--leave)
+  (setq mode-line-process (when-let* ((filter (plist-get view :filter))) (list " /" (string-replace "%" "%%" filter))))
   (setq romacs-list-rows--source source romacs-list-rows--view view romacs-list-rows--ends nil
         romacs-list-rows--spots nil romacs-list-rows--jump nil romacs-list-rows--rests nil romacs-list-rows--due nil
         romacs-list-rows--asked nil)

@@ -561,24 +561,6 @@ or nil for a minute-cached current context."
     (propertize (concat " " letter " ")
                 'face (list (romacs-mail-author-face from) 'romacs-mail-avatar))))
 
-(defun romacs-mail-state-cell (unread-p tags attach)
-  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag.
-Starts with a default-face space so column 0 keeps baseline cursor alignment."
-  (concat
-   " "
-   (if unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
-   " "
-   (cond
-    ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
-    ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
-    (t " "))
-   " "
-   (if (member "replied" tags) (romacs-mail-icon 'mail-replied 'romacs-mail-replied-mark) " ")
-   " "
-   (if (or (and (integerp attach) (> attach 0)) (member "attachment" tags))
-       (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
-     " ")))
-
 (defun romacs-mail-icon (role &optional face)
   "Return the icon string for ROLE in FACE, or empty string."
   (or (romacs-icon role face) ""))

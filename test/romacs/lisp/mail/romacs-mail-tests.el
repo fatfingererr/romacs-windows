@@ -887,12 +887,14 @@ and `fake-toasts'."
     (should (eq (get-text-property (- (length (aref reply 4)) 1) 'face (aref reply 4))
                 'romacs-mail-snippet-unread))
     (should (string-match-p "▸ 1 Side topic  Side\\." (aref side 4)))
+    (should (equal (romacs-mail-tree--fit-graph "│ │ │ │ ╰─" 7) "┄│ │ ╰─"))
+    (should (equal (romacs-mail-tree--fit-graph "│ ╰─" 7) "│ ╰─"))
     ;; Same sender, same colour, wherever it shows.
     (should (equal (romacs-mail-author-face "Ann <ann@example.org>")
                    (romacs-mail-author-face "Ann <ann@example.org>")))))
 
 (ert-deftest romacs-mail-show-folds-long-quotes ()
-  (should (equal (romacs-mail-show--body-blocks "Hi\n> a\n> b\nok")
+  (should (equal (romacs-mail-show--body-blocks "Hi\r\n> a\r\n> b\nok")
                  '((text . "Hi") (quote "> a" "> b") (text . "ok"))))
   (with-temp-buffer
     (romacs-mail-show--insert-body "Ann writes:\n> 1\n> 2\n> 3\n> 4\n> 5\nMine.\n> short" 7)
