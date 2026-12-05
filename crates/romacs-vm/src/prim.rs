@@ -2298,6 +2298,7 @@ mod leaf {
     mod fontify_stops;
     mod line_events;
     mod markdown;
+    mod spell;
     mod compiled_lisp;
     mod casetab;
     mod casing;

@@ -8,7 +8,8 @@ use crate::dict::{Dictionary, Language, script_of};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Called on the thread once a check's answer is sent.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -21,14 +22,28 @@ pub struct Job {
 
 /// A check's answer: for each span, its misspelled character ranges, and
 /// the languages that failed to load, with why.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct Checked {
     pub errors: Vec<Vec<Range<usize>>>,
     pub problems: Vec<String>,
 }
 
+/// Where a check's answer is put, once: plain data, so a text holding the
+/// slot of a check out is still data a world image may copy.
+pub type Answer = Arc<Mutex<Option<Checked>>>;
+
+fn put(answer: &Answer, checked: Checked) {
+    if let Ok(mut slot) = answer.lock() { *slot = Some(checked); }
+}
+
+/// The answer in ANSWER, if it arrived.
+#[must_use]
+pub fn take(answer: &Answer) -> Option<Checked> {
+    answer.lock().ok().and_then(|mut slot| slot.take())
+}
+
 enum Request {
-    Check { job: Job, reply: Sender<Checked>, wake: Option<Wake> },
+    Check { job: Job, answer: Answer, wake: Option<Wake> },
     Suggest { languages: Vec<Language>, word: String, reply: Sender<Vec<String>> },
     Accept { word: String },
 }
@@ -69,12 +84,15 @@ impl Worker {
 
     fn serve(&mut self, request: Request) {
         match request {
-            Request::Check { job, reply, wake } => {
-                let (dicts, problems) = self.dictionaries(&job.languages);
-                let errors = job.spans.iter().map(|text| misspelled(&dicts, text)).collect();
-                if reply.send(Checked { errors, problems }).is_ok() && let Some(wake) = wake {
-                    wake();
-                }
+            Request::Check { job, answer, wake } => {
+                // A check always answers, so no text waits for ever: a
+                // panic in a dictionary answers with nothing flagged.
+                let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (dicts, problems) = self.dictionaries(&job.languages);
+                    Checked { errors: job.spans.iter().map(|text| misspelled(&dicts, text)).collect(), problems }
+                })).unwrap_or_default();
+                put(&answer, checked);
+                if let Some(wake) = wake { wake(); }
             }
             Request::Suggest { languages, word, reply } => {
                 let (dicts, _) = self.dictionaries(&languages);
@@ -108,11 +126,13 @@ fn requests() -> &'static Sender<Request> {
 }
 
 /// Check JOB on the thread; WAKE, if any, is called once the answer is in
-/// the receiver. A closed receiver means the thread is gone.
+/// the slot returned. With the thread gone, it answers at once, flagging
+/// nothing.
 #[must_use]
-pub fn check(job: Job, wake: Option<Wake>) -> Receiver<Checked> {
-    let (reply, answer) = mpsc::channel();
-    let _ = requests().send(Request::Check { job, reply, wake });
+pub fn check(job: Job, wake: Option<Wake>) -> Answer {
+    let answer = Answer::default();
+    let request = Request::Check { job, answer: answer.clone(), wake };
+    if requests().send(request).is_err() { put(&answer, Checked::default()); }
     answer
 }
 
@@ -124,10 +144,21 @@ pub fn suggestions(languages: Vec<Language>, word: String) -> Receiver<Vec<Strin
     answer
 }
 
+/// How many words were accepted this session: a text whose marks predate
+/// the latest accept checks again.
+static ACCEPTED: AtomicU64 = AtomicU64::new(0);
+
 /// Accept WORD for the rest of the session, in every dictionary of its
-/// script, loaded or still to load.
+/// script, loaded or still to load. A check sent after this sees it.
 pub fn accept(word: String) {
     let _ = requests().send(Request::Accept { word });
+    ACCEPTED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The count of words accepted so far (`accept`).
+#[must_use]
+pub fn accepted() -> u64 {
+    ACCEPTED.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -142,6 +173,13 @@ mod tests {
         Language { name: "t".into(), aff: dir.join("t.aff"), dic: dir.join("t.dic"), personal: Some(dir.join("personal")) }
     }
 
+    fn wait(answer: &Answer) -> Checked {
+        loop {
+            if let Some(checked) = take(answer) { return checked; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("romacs-spell-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -153,10 +191,10 @@ mod tests {
         let dir = scratch("thread");
         let language = fixture(&dir);
         let job = |text: &str| Job { languages: vec![language.clone()], spans: vec![text.into()] };
-        let answer = check(job("hello Romacs wrld zork"), None).recv().expect("answer");
+        let answer = wait(&check(job("hello Romacs wrld zork"), None));
         assert_eq!(answer.errors, [vec![13..17, 18..22]]);
         accept("zork".into());
-        let answer = check(job("zork worlds"), None).recv().expect("answer");
+        let answer = wait(&check(job("zork worlds"), None));
         assert_eq!(answer.errors, [Vec::<Range<usize>>::new()]);
         let first = suggestions(vec![language], "helo".into()).recv().expect("suggestions");
         assert_eq!(first.first().map(String::as_str), Some("hello"));
@@ -166,7 +204,7 @@ mod tests {
     #[test]
     fn a_missing_language_is_a_problem_not_a_flag() {
         let missing = Language { name: "xx".into(), aff: "/nonexistent/xx.aff".into(), dic: "/nonexistent/xx.dic".into(), personal: None };
-        let answer = check(Job { languages: vec![missing], spans: vec!["anything".into()] }, None).recv().expect("answer");
+        let answer = wait(&check(Job { languages: vec![missing], spans: vec!["anything".into()] }, None));
         assert_eq!(answer.errors, [Vec::<Range<usize>>::new()]);
         assert_eq!(answer.problems.len(), 1);
     }

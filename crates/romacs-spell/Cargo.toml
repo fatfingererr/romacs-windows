@@ -9,6 +9,8 @@ description = "In-process spell checking over hunspell dictionaries: words, mark
 # leave as character ranges, so the VM keeps every Lisp decision.
 
 [dependencies]
+# What a world image may hold of a text's spelling state.
+romacs-snapshot = { path = "../romacs-snapshot" }
 # Pure-Rust hunspell checker; agrees with libhunspell on en_US and on the
 # polytonic el_GR dictionary except hunspell's final-sigma bug.
 spellbook = "=0.4.2"

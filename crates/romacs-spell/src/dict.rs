@@ -1,4 +1,4 @@
-//! Dictionaries: where a language's hunspell files are, and a loaded
+//! Dictionaries: a language's hunspell files, and a loaded
 //! dictionary with the script its words are written in, so a word is only
 //! asked of dictionaries of its own script.
 
@@ -6,26 +6,12 @@ use std::path::{Path, PathBuf};
 use unicode_script::{Script, UnicodeScript};
 
 /// A language's hunspell files, and the personal word list kept for it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct Language {
     pub name: String,
     pub aff: PathBuf,
     pub dic: PathBuf,
     pub personal: Option<PathBuf>,
-}
-
-impl Language {
-    /// NAME's files: the `.aff` KNOWN names for it (as
-    /// `ispell-hunspell-dict-paths-alist`), else `NAME.aff` in the first of
-    /// DIRS holding it with its `.dic`; EXISTS answers for a file.
-    pub fn resolve(name: &str, known: &[(String, PathBuf)], dirs: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<Language> {
-        let pair = |aff: PathBuf| {
-            let dic = aff.with_extension("dic");
-            (exists(&aff) && exists(&dic)).then(|| Language { name: name.to_owned(), aff, dic, personal: None })
-        };
-        known.iter().filter(|(n, _)| n == name).find_map(|(_, aff)| pair(aff.clone()))
-            .or_else(|| dirs.iter().find_map(|dir| pair(dir.join(format!("{name}.aff")))))
-    }
 }
 
 /// The script of WORD: that of its first letter with one.
@@ -137,15 +123,5 @@ pub(crate) mod tests {
         let mut curly = Dictionary::parse("en", "SET UTF-8\nICONV 1\nICONV ’ '\n", "1\nhello\n").expect("parses");
         curly.add("Zavrek’s");
         assert!(curly.check("Zavrek’s") && curly.check("Zavrek's"));
-    }
-
-    #[test]
-    fn resolves_known_paths_before_directories() {
-        let known = vec![("el_GR".to_owned(), PathBuf::from("/d/el/el_GR.aff"))];
-        let dirs = [PathBuf::from("/usr/share/hunspell")];
-        let all = |_: &Path| true;
-        assert_eq!(Language::resolve("el_GR", &known, &dirs, all).map(|l| l.dic), Some(PathBuf::from("/d/el/el_GR.dic")));
-        assert_eq!(Language::resolve("en_US", &known, &dirs, all).map(|l| l.aff), Some(PathBuf::from("/usr/share/hunspell/en_US.aff")));
-        assert_eq!(Language::resolve("en_US", &known, &dirs, |p: &Path| p.extension().is_some_and(|e| e == "aff")), None);
     }
 }

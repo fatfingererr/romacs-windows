@@ -3892,6 +3892,7 @@ name = "romacs-spell"
 version = "0.0.22"
 dependencies = [
  "icu_normalizer",
+ "romacs-snapshot",
  "spellbook",
  "unicode-general-category",
  "unicode-script",
@@ -3950,6 +3951,7 @@ dependencies = [
  "romacs-record",
  "romacs-regex",
  "romacs-snapshot",
+ "romacs-spell",
  "romacs-store",
  "romacs-vm",
  "romacs-vm-test-build",

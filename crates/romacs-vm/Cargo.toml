@@ -17,6 +17,8 @@ romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
 romacs-store = { path = "../romacs-store" }
 romacs-json = { path = "../romacs-json" }
+# Spell checking: dictionaries, words, marks, its thread (src/spell.rs).
+romacs-spell = { path = "../romacs-spell" }
 # Agent harnesses' own logs read a page at a time (src/prims/agent_log.rs).
 romacs-agent-log = { path = "../romacs-agent-log" }
 romacs-core = { path = "../romacs-core" }

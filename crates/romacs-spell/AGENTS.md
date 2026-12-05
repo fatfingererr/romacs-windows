@@ -23,6 +23,12 @@ that loads dictionaries and checks.
   landing paints only spans no edit touched while it ran.
 - The thread (`service`) keeps every dictionary it loaded; a failed load
   is reported in each answer's `problems`, never as flagged words.
+- A check's answer arrives in an `Answer` slot, plain data the VM's text
+  holds (and a world image may copy), never a channel. A word accepted
+  (`accept`) bumps `accepted()`, which every text compares to know its
+  marks are stale.
+- `Marks::edit` costs the errors after the edit, shifted in place, as
+  the VM's other per-text indexes do.
 
 ## Tests
 

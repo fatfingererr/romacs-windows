@@ -106,12 +106,15 @@ fn chunk_words(text: &str, chunk: &[(usize, (usize, char))], chunk_end: usize, o
 
 /// R, offsets into CHARS, widened to whole whitespace-separated chunks:
 /// what an edit inside R may have changed the words of, since a chunk is
-/// skipped or split as a whole.
+/// skipped or split as a whole. An edge of R on whitespace stays: R does
+/// not reach the chunk past it. Empty, R widens to the chunk around it.
 #[must_use]
 pub fn chunk_bounds(chars: &[char], r: Range<usize>) -> Range<usize> {
     let end = r.end.min(chars.len());
-    let start = chars[..r.start.min(end)].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
-    let end = chars[end..].iter().position(|c| c.is_whitespace()).map_or(chars.len(), |i| end + i);
+    let start = r.start.min(end);
+    let (back, ahead) = if start < end { (!chars[start].is_whitespace(), !chars[end - 1].is_whitespace()) } else { (true, true) };
+    let start = if back { chars[..start].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1) } else { start };
+    let end = if ahead { chars[end..].iter().position(|c| c.is_whitespace()).map_or(chars.len(), |i| end + i) } else { end };
     start..end
 }
 
@@ -162,8 +165,11 @@ mod tests {
         let bounds = |text: &str, r| chunk_bounds(&text.chars().collect::<Vec<_>>(), r);
         assert_eq!(bounds("hello world now", 7..8), 6..11);
         assert_eq!(bounds("wrld-hello/", 10..11), 0..11);
-        assert_eq!(bounds("a b", 1..2), 0..3);
-        assert_eq!(bounds("ab  cd", 2..3), 0..3);
+        assert_eq!(bounds("a b", 1..2), 1..2);
+        assert_eq!(bounds("ab  cd", 1..3), 0..3);
+        // A range ending on a line's newline stops short of the next line.
+        assert_eq!(bounds("hello\nqwzx", 0..6), 0..6);
+        assert_eq!(bounds("hello\nqwzx", 5..5), 0..5);
     }
 
     #[test]

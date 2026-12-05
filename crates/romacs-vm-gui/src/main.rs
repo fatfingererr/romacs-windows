@@ -1532,6 +1532,14 @@ fn settle_typing(outcomes: Vec<romacs_vm::KeyOutcome>, trace: &mut Option<latenc
     }
 }
 
+/// What a pass of the loop leaves: the keys it settled as TRACE's records
+/// (`settle_typing`), and what the windows now show unchecked sent to the
+/// spell thread, whose answer wakes the loop (romacs-vm `spell_frames.rs`).
+fn pass_done(vm: &mut Vm, trace: &mut Option<latency::Trace>) {
+    settle_typing(vm.take_typing_outcomes(), trace);
+    vm.dispatch_spell();
+}
+
 fn install_display_host(
     vm: &mut Vm,
     display: &DisplaySelection,
@@ -2049,10 +2057,11 @@ fn evaluate(
                                (window hidden?); editing continues and repaints when it shows", waited.as_secs_f64());
                 }
             }
-            // Pixels landed, a parse a window waits on did, a publication
-            // left images to send, or the renderer lost its images (a
-            // device reset woke this wait): paint again.
-            if vm.land_images()? || vm.land_treesit() || images.borrow().must_repaint(sender.as_ref()) { live_presentation.changed(); }
+            // Pixels landed, a parse a window waits on did, a spell check
+            // changed what a window marks, a publication left images to
+            // send, or the renderer lost its images (a device reset woke
+            // this wait): paint again.
+            if vm.land_images()? || vm.land_treesit() || vm.land_spell() || images.borrow().must_repaint(sender.as_ref()) { live_presentation.changed(); }
             if let Some(result) = live_presentation.after_batch(|| -> Result<_, String> {
                 // A server with no window paints nothing until one shows.
                 if !host.borrow().window_shown() { return Ok(None); }
@@ -2081,7 +2090,7 @@ fn evaluate(
             }) {
                 cycle_ended(result?, &mut live_presentation, &mut vm, &host, &mut paint_timings);
             }
-            settle_typing(vm.take_typing_outcomes(), &mut host.borrow_mut().trace);
+            pass_done(&mut vm, &mut host.borrow_mut().trace);
             // A frame left work for the next: built at once when nothing in
             // flight will wake the loop (a kept frame that matched the last).
             if vm.deferred_parse_done() && live_presentation.owe() { continue; }

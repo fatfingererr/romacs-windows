@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 /// Ascending, disjoint, non-empty ranges, merged where they touch.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct RangeSet(Vec<Range<usize>>);
 
 impl RangeSet {
@@ -71,14 +71,14 @@ impl RangeSet {
 
 /// The job out on the thread: its spans as edits since have moved them,
 /// none for a span an edit touched.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 struct Pending {
     id: u64,
     spans: Vec<Option<Range<usize>>>,
 }
 
 /// One text's marks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct Marks {
     errors: Vec<Range<usize>>,
     checked: RangeSet,
@@ -96,8 +96,11 @@ impl Marks {
     /// START..END of the text was replaced by INSERTED characters.
     pub fn edit(&mut self, start: usize, end: usize, inserted: usize) {
         let shift = |r: &Range<usize>| r.start + inserted - (end - start)..r.end + inserted - (end - start);
-        self.errors.retain(|r| !touches(r, start, end));
-        for r in self.errors.iter_mut().filter(|r| r.start > end) { *r = shift(r); }
+        // Errors are sorted and disjoint: those touching the edit are a run.
+        let first = self.errors.partition_point(|r| r.end < start);
+        let last = first + self.errors[first..].partition_point(|r| r.start <= end);
+        self.errors.drain(first..last);
+        for r in &mut self.errors[first..] { *r = shift(r); }
         self.checked.edit(start, end, inserted);
         // The words either side of the edit are other words now.
         self.checked.remove(start.saturating_sub(1)..start + inserted + 1);
@@ -152,12 +155,6 @@ impl Marks {
         let first = self.errors.partition_point(|x| x.end <= r.start);
         let last = self.errors.partition_point(|x| x.start < r.end);
         &self.errors[first..last.max(first)]
-    }
-
-    /// Forget what is known of R, which is checked again when shown.
-    pub fn forget(&mut self, r: Range<usize>) {
-        self.errors.retain(|x| x.end <= r.start || x.start >= r.end);
-        self.checked.remove(r);
     }
 
     /// Forget everything, and ignore the job out (the dictionaries changed).
@@ -246,7 +243,6 @@ mod tests {
     #[test]
     fn rechecking_a_span_replaces_its_errors() {
         let mut m = landed(&[0..20], &[vec![0..3, 10..13]]);
-        m.forget(0..20);
         let id = m.begin(&[0..20]);
         assert!(m.land(id, &[vec![10..13]]));
         assert_eq!(m.errors_in(0..20), [10..13]);
