@@ -148,7 +148,12 @@ impl Vm {
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
         match shown {
-            Some(s) => self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose(),
+            Some(s) => {
+                // A query over copied text, and its bytes: copies per query.
+                crate::host_calls::count("layout.shown-query");
+                crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
+                self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()
+            }
             None => {
                 let Ok(body) = self.shown_text(buffer) else { return Ok(None) };
                 let view = BufferView::new(body);

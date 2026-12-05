@@ -130,7 +130,7 @@ pub fn side(name: &str) -> Side {
     }
 }
 
-pub(crate) use romacs_display_protocol::call_count::count;
+pub(crate) use romacs_display_protocol::call_count::{add, count};
 
 /// LIVE's result, counted as NAME.
 pub(crate) fn counted<T>(name: &'static str, live: impl FnOnce() -> T) -> T {
