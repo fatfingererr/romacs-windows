@@ -326,7 +326,6 @@ recorded in a private directory; `delivered' collects what wakes it."
         (admitted nil))
     (cl-letf (((symbol-function 'romacs-agent--continue) (lambda (_) (error "Provider not configured")))
               ((symbol-function 'romacs-agent--raise) #'ignore)
-              ((symbol-function 'romacs-agent--folding-p) #'ignore)
               ((symbol-function 'romacs-agent--admit) (lambda (_s item &rest _) (push item admitted))))
       (romacs-agent-tools--deliver parent "Delegated task x completed" #'ignore))
     (should (equal (mapcar #'romacs-agent-item-text admitted) '("Delegated task x completed")))))
@@ -1177,12 +1176,7 @@ message's record for TEXT, `interrupted' each interrupted."
       (should (equal (romacs-agent-tools--wake-rule a) "all"))
       (should (equal (romacs-agent-tools--parent-id id) pid))
       (should (equal (romacs-agent-children parent) (list a)))
-      (should-error (romacs-agent-adopt-session id pid "sometimes") :type 'user-error)
-      ;; Its records still folded by a worker: its last end is not known yet.
-      (let ((romacs-agent--folding (make-hash-table :test #'equal)))
-        (puthash id (cons a nil) romacs-agent--folding)
-        (should-error (romacs-agent-adopt-session id pid "end") :type 'user-error)
-        (should (equal (romacs-agent-tools--wake-rule a) "all"))))))
+      (should-error (romacs-agent-adopt-session id pid "sometimes") :type 'user-error))))
 
 (ert-deftest romacs-agent-delegate-an-adopted-task-keeps-its-own ()
   (romacs-agent-delegate-tests--family ((a nil))

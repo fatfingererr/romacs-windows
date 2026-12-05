@@ -2416,13 +2416,10 @@ tasks stay under it.  Its ends so far wake no one.  Refused when
 NEW-PARENT-ID is CHILD-ID or runs under it, and when another session owns
 CHILD-ID, unless STEAL: then that one's ends of it waiting go, and its
 own end held while CHILD-ID worked may go.  Adopting it again only sets
-WAKE, when given.  Refused while a worker still folds CHILD-ID's records
-\(`romacs-agent--when-folded' waits for that): its last end is not known
-yet.  Kept in its manifest: a restart keeps it.  The `reparented' event
-says it to the views.  Return CHILD-ID's session."
+WAKE, when given.  Kept in its manifest: a restart keeps it.  The
+`reparented' event says it to the views.  Return CHILD-ID's session."
   (let* ((child (or (romacs-agent-get child-id) (user-error "No session %s" child-id)))
          (old (plist-get (romacs-agent-options child) :parent)))
-    (when (romacs-agent--folding-p child) (user-error "Session %s is still loading: adopt it once it is" child-id))
     (romacs-agent-tools--wake-arg wake)
     (romacs-agent-tools--check-adoption child new-parent-id steal)
     (if (equal old new-parent-id)
@@ -2486,14 +2483,10 @@ whether to take it over."
 (defun romacs-agent-adopt (child parent &optional steal)
   "Make session PARENT the parent of session CHILD, both ids
 \(`romacs-agent-adopt-session'), taking CHILD from the session that owns
-it with STEAL, once its records are folded (`romacs-agent--when-folded').
-Interactively, read both, asked before taking it over."
+it with STEAL.  Interactively, read both, asked before taking it over."
   (interactive (romacs-agent-read-adoption))
-  (romacs-agent--when-folded
-   (romacs-agent-get child)
-   (lambda ()
-     (romacs-agent-adopt-session child parent nil steal)
-     (message "%s now runs under %s" (romacs-agent-tools--name child) (romacs-agent-tools--name parent)))))
+  (romacs-agent-adopt-session child parent nil steal)
+  (message "%s now runs under %s" (romacs-agent-tools--name child) (romacs-agent-tools--name parent)))
 
 (defun romacs-agent-tools--effort-option (instance)
   "The name INSTANCE's harness's effort goes by in a target's options."
