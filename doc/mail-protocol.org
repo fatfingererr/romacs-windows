@@ -1,0 +1,183 @@
+#+title: romacs-mail protocol
+
+The built-in mail service: one helper binary, =romacs-mail=
+(=crates/romacs-mail=), that indexes, searches, tags, sends and syncs mail
+for Romacs.  Lisp (=lisp/mail/romacs-mail*.el=) is the UI.  This file is the
+contract between them.  It follows =CONTRACT.md= (an out-of-process
+service, NDJSON).
+
+* Process
+
+- =romacs-mail serve= is the daemon.  It listens on
+  =$XDG_RUNTIME_DIR/romacs/services/mail.sock=, creating the directory with
+  mode 0700.  A second =serve= finds a live socket and exits 0.
+- The daemon is the only writer of the index and of the Maildirs.  It
+  outlives Romacs: Lisp starts it detached when no socket answers, and
+  connects to the running one otherwise.
+- Lisp finds the binary beside the editor (=invocation-directory=), then on
+  =PATH=, or where the option =romacs-mail-program= says.
+- The CLI (=romacs-mail search|show|tag|send|sync|status=) is a client of
+  the same socket and prints JSON.
+
+* Framing
+
+One JSON object a line, JSON-RPC 2.0 shapes, as
+=lisp/agents/romacs-agent-rpc.el= frames them.  The longest line is
+1 MiB; bodies larger than that travel as a file path.
+
+- First line, from the daemon on accept:
+  ={"hello":"romacs-mail","version":[1,1],"capabilities":[...],"max_line":1048576,"index":PATH}=.
+  =capabilities= names the requests it serves.
+  =index= is the SQLite file Lisp reads lists from (below).
+- Request: ={"jsonrpc":"2.0","id":N,"method":M,"params":{...}}=.
+- Reply: ={"jsonrpc":"2.0","id":N,"result":...}= or
+  ={"jsonrpc":"2.0","id":N,"error":{"code":C,"message":S,"data":{"kind":K}}}=.
+  A bad request gets an error reply, never a closed socket.  Every request
+  gets exactly one reply.  Long requests (=send=) reply when done; the
+  connection keeps serving others meanwhile.
+- Event: ={"jsonrpc":"2.0","method":E,"params":{...}}=, no id.
+
+* Lists come from SQLite, not the socket
+
+=search= compiles a query and answers SQL; Lisp pages the rows itself with
+=romacs-rows-sql= (=lisp/ui/romacs-rows.el=) on its own read-only connection
+to =index=.  The index is in WAL mode, so Lisp reads while the daemon
+writes.  Lisp passes =from=, =where= and =args= on unchanged and never
+builds SQL itself.
+
+The daemon guarantees that every page of what it answers is a cheap,
+indexed read: under 2 ms in Romacs's own =sqlite-select=, for any query,
+on the full index.  Whether that is a direct =where= over the threads table
+or a results table the daemon fills off the main loop is the daemon's
+choice per query (the slice 0 spike decides and records the figures here).
+
+The relation Lisp reads, whatever =from= the daemon names, has these
+columns, one row per thread:
+
+| column  | type    | meaning                                                    |
+|---------+---------+------------------------------------------------------------|
+| id      | integer | the thread                                                 |
+| newest  | integer | newest message date, Unix seconds (the list's order)       |
+| subject | text    | subject of the thread's first message                      |
+| authors | text    | senders' display names, oldest first, ", " between         |
+| total   | integer | messages in the thread                                     |
+| unread  | integer | of them, tagged unread                                     |
+| tags    | text    | the union of its messages' tags, sorted, one space between |
+| attach  | integer | 1 when a message has an attachment                         |
+
+Order is =newest= descending, then =id=.  =romacs-rows-sql= notices a
+write only when it reads a page, so Lisp calls =romacs-rows-changed= on
+open lists when the =changed= event comes.  The daemon sends =changed= at
+most once a second, so a long initial index does not keep redrawing lists.
+
+* Requests
+
+** search ={query}=
+→ ={"from":S,"where":S,"args":[...]}=: pass them to =romacs-rows-sql= as
+=:from=, =:where=, =:args=.  Query errors are =kind= =query=.
+
+Query language, the notmuch subset: =tag:T= =from:A= =to:A= =subject:W=
+=date:R= (=today=, =yesterday=, =7d..=, =7d..today=, =2026-11-01..2026-12-01=)
+=folder:F= (Maildir folder relative to the mail root, e.g. =MUSofia/Inbox=)
+=id:MESSAGE-ID= =thread:N=, free words (full text over subject, from, to
+and body), =and= =or= =not= (=and= implied between terms), parentheses,
+"quoted phrases" and =*= (everything).  A thread matches when one of its
+messages does.  As in notmuch, messages tagged =spam=, =deleted= or =muted=
+match nothing unless the query names that tag: a thread shows when one of
+its other messages matches.
+
+** count ={query}=
+→ ={"count":N}=, threads.
+
+** show ={thread}=
+→ ={"messages":[M...]}=, oldest first.  Each M:
+
+#+begin_src json
+{"id": 12, "message_id": "...", "date": 1764900000,
+ "from": "Name <addr>", "to": "...", "cc": "...", "subject": "...",
+ "tags": ["inbox", "unread"], "path": "/home/.../cur/...",
+ "body": "text", "body_file": null,
+ "encrypted": false, "signed": false,
+ "attachments": [{"part": 2, "name": "a.pdf", "type": "application/pdf", "size": 1234}]}
+#+end_src
+
+=body= is the text/plain part, or the HTML part as text.  When it is over
+256 KiB, =body= is null and =body_file= names a temporary file holding it.
+=encrypted= or =signed= messages are decoded by Lisp from =path= (mm-decode
+and EPG, GNU's crypto path); =body= is then whatever plain text the daemon
+found, possibly empty.
+
+** part ={message, part}=
+→ ={"path":S}=, a temporary file holding the decoded part, for Lisp to open.
+
+** tag ={query, add:[...], remove:[...]}=
+→ ={"messages":N}=, how many messages changed.  The query is the language
+above, without the spam/deleted/muted exclusion; Lisp sends
+=thread:N= or =id:X= for one row.  =unread=, =flagged=, =replied= and
+=deleted= are kept in the Maildir flags too (S unset, F, R, T), by renaming
+the files; sync takes them to IMAP.
+
+** send ={path, from}=
+→ ={"message_id":S}= once the server accepted it.  =path= is an RFC 5322
+message Lisp wrote (message.el encodes and signs it).  The daemon picks the
+account whose address is =from=, sends over SMTP, saves the sent copy in the
+account's local Sent folder tagged =sent= (not =inbox=, not =unread=) and,
+for accounts with =append_sent=, APPENDs it to the server's Sent folder.
+It deletes =path= on success and keeps it on failure.  Errors: =kind=
+=refused= (recipient allowlist, below), =auth=, =network=, =smtp=.
+
+** sync ={account}=
+→ ={}= at once; the sync runs in the background.  No =account=: all.
+
+** status ={}=
+→ the =status= event's params, now.
+
+** configure ={root, ignore, readonly, accounts}=
+→ ={}=.  Lisp sends its option =romacs-mail-accounts= on every connect; the
+daemon keeps the last one in the index, so it syncs without Romacs.
+
+#+begin_src json
+{"root": "~/Mail",
+ "ignore": [".notmuch", "bin", "git"],
+ "readonly": false,
+ "accounts": [
+   {"name": "gmail", "address": "ADDRESS", "maildir": "MUSofia",
+    "smtp": {"host": "smtp.gmail.com", "port": 465, "tls": "tls",
+             "user": "ADDRESS", "pass_cmd": "pass some/entry"},
+    "imap": {"host": "imap.gmail.com", "port": 993, "user": "ADDRESS",
+             "pass_cmd": "pass some/entry", "mode": "two-way",
+             "folders": ["*"], "idle": "INBOX"},
+    "sent": "MUSofia/[Gmail]/Sent Mail", "append_sent": false}]}
+#+end_src
+
+=tls= is =tls= (implicit) or =starttls=.  =pass_cmd= runs under =sh -c=;
+its first line is the password.  =mode= is =pull= (new messages down,
+nothing up) or =two-way= (new messages down, flags both ways; never expunge,
+never delete on the server).  Every Maildir under =root= not in =ignore= is
+indexed; only accounts with =imap= sync.
+
+=readonly= true means the daemon never creates, renames or deletes a file
+under =root=: tags change in the index only, sync and the sent copy are
+off (=send= still sends).  Every lane test whose root is the owner's real
+mail sets it.
+
+* Events
+
+- =status= ={"accounts":[{"name","state":"idle"|"syncing"|"failed","error","last"}],"index":{"messages","threads","indexing":{"done","total"}|null}}=,
+  sent when any of it changes, at most every 250 ms.
+- =changed= ={"threads":[N...]}=: threads whose rows changed.
+- =arrived= ={"account","folder","count","threads":[N...]}=: new mail, for
+  the toast.
+
+* Recipient allowlist
+
+When the environment variable =ROMACS_MAIL_ALLOW_RCPT= is set (a comma
+list of addresses), =send= refuses, as =refused=, any message with a To, Cc
+or Bcc address outside it, before connecting.  Test builds and every test
+set it.
+
+* Tags
+
+New mail gets =inbox unread=; mail from the account's own address gets
+=sent= instead.  =romacs-mail import-notmuch= applies a =notmuch dump= once
+(tags beginning =jev-= and the tag =new= are dropped).
