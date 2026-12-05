@@ -330,6 +330,19 @@ impl Piece {
         }
     }
 
+    /// The bytes and encoding of a piece small enough to copy into a chunk
+    /// of its own, or onto the end of the one before it, rather than share:
+    /// a shared chunk is never unique, so nothing could append to it.
+    fn small(&self) -> Option<(&[u8], Encoding)> {
+        match &self.data {
+            PieceData::Inline { buf, len, enc } => Some((&buf[..usize::from(*len)], *enc)),
+            PieceData::Chunks(chunks) => match &**chunks {
+                [chunk] => chunk.small_bytes().map(|bytes| (bytes, chunk.enc)),
+                _ => None,
+            },
+        }
+    }
+
     pub(crate) fn needs_lower(&self, multibyte: bool) -> bool {
         self.multibyte != multibyte && self.summary.non_ascii
     }
@@ -840,18 +853,17 @@ impl Text {
 
     /// Insert PIECE at byte AT (a character boundary) with fresh node priorities,
     /// coalescing small sequential inserts into a unique preceding chunk in place.
+    /// A small piece goes in as a fresh chunk of its own, which stays unique
+    /// for the next to append to.
     pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
         if piece.is_empty() {
             return;
         }
-        if at > 0
-            && !piece.needs_lower(self.multibyte)
-            && let PieceData::Inline { buf, len, enc } = &piece.data
-        {
-            let bytes = &buf[..usize::from(*len)];
+        let small = if piece.needs_lower(self.multibyte) { None } else { piece.small() };
+        if at > 0 && let Some((bytes, enc)) = small {
             let can_append = self.tree.seek(at - 1).is_some_and(|(chunk, start)| {
                 start + chunk.gnu_len() == at
-                    && chunk.can_append_unique(bytes, *enc, piece.summary.non_ascii)
+                    && chunk.can_append_unique(bytes, enc, piece.summary.non_ascii)
             });
             if can_append
                 && self
@@ -863,6 +875,8 @@ impl Text {
         }
         let mid = if piece.needs_lower(self.multibyte) {
             piece.lower(self.multibyte).to_tree()
+        } else if let Some((bytes, enc)) = small {
+            Tree::from_items([Chunk::from_inline(bytes, enc, piece.summary)])
         } else {
             piece.to_tree()
         };
@@ -1123,6 +1137,27 @@ mod tests {
                 u32::from('z')
             ]
         );
+    }
+
+    /// Sequential inserts larger than an inline piece fill a chunk in place
+    /// rather than each adding one, and a copy taken midway keeps its text.
+    #[test]
+    fn small_sequential_inserts_fill_a_chunk() {
+        let line = b"int x = f(a, \"b;\"); /* c; */ y = 2;\n";
+        let mut text = Text::new(&Piece::from_bytes(line.to_vec(), true), true);
+        let mut copy = None;
+        for n in 1..10_000 {
+            text.insert(text.len_bytes(), &Piece::from_bytes(line.to_vec(), true));
+            if n == 5_000 { copy = Some(text.clone()); }
+        }
+        let whole = line.repeat(10_000);
+        assert_eq!(text.bytes(0..text.len_bytes()).as_ref(), whole.as_slice());
+        let one = Text::new(&Piece::from_bytes(whole.clone(), true), true);
+        let metrics = |t: &Text| (t.tree.summary().bytes, t.tree.summary().chars, t.tree.summary().newlines);
+        assert_eq!(metrics(&text), metrics(&one));
+        assert!(text.tree.items().count() <= whole.len() / CHUNK_BYTES + 2, "{} chunks", text.tree.items().count());
+        let copy = copy.expect("taken");
+        assert_eq!(copy.bytes(0..copy.len_bytes()).as_ref(), &whole[..5_001 * line.len()]);
     }
 
     #[test]

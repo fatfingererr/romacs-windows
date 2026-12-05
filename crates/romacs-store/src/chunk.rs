@@ -285,6 +285,12 @@ impl Chunk {
         }
     }
 
+    /// The bytes of a chunk small enough to copy rather than share: at
+    /// most a block, with no block table.
+    pub(crate) fn small_bytes(&self) -> Option<&[u8]> {
+        (self.raw_len() <= BLOCK_BYTES && self.blocks.is_none()).then(|| self.raw_slice())
+    }
+
     /// Whether BYTES with ENC and NON_ASCII can be appended in place without
     /// breaking sharing, crossing `CHUNK_BYTES`, or needing a block table.
     pub(crate) fn can_append_unique(&self, bytes: &[u8], enc: Encoding, non_ascii: bool) -> bool {
