@@ -88,5 +88,19 @@
       (should (equal (buffer-string) "is:unread from:alice tag:inbox"))
       (should (= (point) 21)))))
 
+(ert-deftest romacs-complete-layer-stays-inside-its-frame ()
+  "A window at the frame's top under a 3-line (81 px) minibuffer window
+puts the layer's top above the frame; it is kept inside, as the right
+and bottom edges keep it."
+  (let* ((border 8) (window-top 6) (line 27) (mini 81)
+         (top (- (+ window-top line) mini (* 2 border))))
+    (should (< top 0))
+    (should (equal (romacs-complete--fit (list 6 top 940 (+ mini (* 10 line))) border 1920 1080)
+                   (list 6 0 940 351)))
+    (should (equal (romacs-complete--fit (list 966 700 940 500) border 1920 1080)
+                   (list 964 564 940 500)))
+    (should (equal (romacs-complete--fit (list 10 10 3000 2000) border 1920 1080)
+                   (list 0 0 1904 1064)))))
+
 (provide 'romacs-complete-buffer-tests)
 ;;; romacs-complete-buffer-tests.el ends here

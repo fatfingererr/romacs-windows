@@ -1165,7 +1165,6 @@ as the window; the candidates below it.  Nil without that window."
                    (line (max (window-header-line-height window) (frame-char-height root)))
                    (mini (window-pixel-height (minibuffer-window root))))
         (list left
-              ;; At the frame's top, its top border goes above the frame's edge.
               (- (+ top (window-tab-line-height window) line) mini (* 2 border))
               (max (frame-char-width root) (- (window-pixel-width window) (* 2 border)))
               (+ (* rows (frame-char-height root)) mini))))))
@@ -1206,17 +1205,28 @@ when the setting changed."
       (setq romacs-complete--looks look)
       (modify-frame-parameters frame (romacs-layer-glass-parameters romacs-layer-glass)))))
 
+(defun romacs-complete--fit (placement border frame-width frame-height)
+  "PLACEMENT, (LEFT TOP WIDTH HEIGHT) with BORDER round it, moved and cut
+to lie inside a FRAME-WIDTH by FRAME-HEIGHT parent: a child frame out
+of its parent is not drawn."
+  (pcase-let* ((`(,left ,top ,width ,height) placement)
+               (width (max 1 (min width (- frame-width (* 2 border)))))
+               (height (max 1 (min height (- frame-height (* 2 border))))))
+    (list (max 0 (min left (- frame-width width (* 2 border))))
+          (max 0 (min top (- frame-height height (* 2 border))))
+          width height)))
+
 (defun romacs-complete--place (frame rows)
   "Move and size FRAME for ROWS candidate rows (`romacs-complete--placement')."
   (pcase-let ((`(,left ,top ,width ,height)
-               (or (and (eq romacs-complete-position 'window) (romacs-complete--window-placement frame rows))
-                   (romacs-complete--placement frame rows))))
+               (romacs-complete--fit
+                (or (and (eq romacs-complete-position 'window) (romacs-complete--window-placement frame rows))
+                    (romacs-complete--placement frame rows))
+                (or (frame-parameter frame 'child-frame-border-width) 0)
+                (frame-native-width (frame-parent frame))
+                (frame-native-height (frame-parent frame)))))
     (unless (equal (frame-position frame) (cons left top))
-      (if (< top 0)
-          ;; Above the parent's top edge: a bare negative top counts from
-          ;; its bottom.
-          (modify-frame-parameters frame `((left . ,left) (top . (+ ,top))))
-        (set-frame-position frame left top)))
+      (set-frame-position frame left top))
     (unless (and (= (frame-text-width frame) width) (= (frame-text-height frame) height))
       (set-frame-size frame width height t))))
 
