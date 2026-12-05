@@ -72,13 +72,15 @@ struct ViewFaces<'a> {
 }
 
 type PropSet = romacs_store::PropSet<crate::store_val::StoreVal>;
+/// The property runs after a `PropCursor`'s run, in order.
+type PropRuns<'a> = Box<dyn Iterator<Item = (Range<usize>, &'a PropSet)> + 'a>;
 
 /// Where a `ViewFaces` last read the text's properties: the run there and
 /// the runs after it, so a walk down the rows reads each run once.
 struct PropCursor<'a> {
     run: Range<usize>,
     set: Option<&'a PropSet>,
-    rest: Option<Box<dyn Iterator<Item = (Range<usize>, &'a PropSet)> + 'a>>,
+    rest: Option<PropRuns<'a>>,
 }
 
 impl<'a> ViewFaces<'a> {
