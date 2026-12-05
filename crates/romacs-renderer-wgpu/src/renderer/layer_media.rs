@@ -114,9 +114,9 @@ fn native_span(extent: f32, texture: Option<f32>, tolerance: f32) -> (f32, f32) 
 
 /// The quads of FRAME's surface glyphs that SURFACES holds, `offset` past
 /// their places (a child frame's origin), clipped to each glyph's clip
-/// rect, at `scale` device pixels per logical one. Every glyph's surface
-/// is noted referenced, and every one drawn stamped drawn; the root and
-/// child-frame paths both gather here, so they cannot place a surface
+/// rect, at `scale` device pixels per logical one. Every visible glyph's
+/// surface is noted referenced, and every one drawn stamped drawn; the root
+/// and child-frame paths both gather here, so they cannot place a surface
 /// differently.
 pub(super) fn surface_quads(
     surfaces: &mut ShaderSurfaceCache,
@@ -130,16 +130,18 @@ pub(super) fn surface_quads(
             continue;
         };
         let id = surface_id.get();
-        surfaces.note_referenced(id);
-        let Some(cached) = surfaces.get(id) else {
-            tracing::warn!("shader surface {id} not found in cache");
-            continue;
-        };
+        let cached = surfaces.get(id);
         #[expect(clippy::cast_precision_loss, reason = "a texture edge is at most 16384 pixels")]
-        let native = cached.native_px().map(|(w, h)| (w as f32 / scale, h as f32 / scale));
+        let native = cached.and_then(|c| c.native_px()).map(|(w, h)| (w as f32 / scale, h as f32 / scale));
         let Some(rect) = clipped_surface_rect((*x, *y, *width, *height), clip_rect.as_ref(), native, scale) else {
             continue;
         };
+        let present = cached.is_some();
+        surfaces.note_referenced(id);
+        if !present {
+            tracing::warn!("shader surface {id} not found in cache");
+            continue;
+        }
         surfaces.mark_drawn(id);
         quads.push(MediaQuad {
             id,
