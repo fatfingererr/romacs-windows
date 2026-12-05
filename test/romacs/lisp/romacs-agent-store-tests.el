@@ -111,5 +111,29 @@
       (should (eq (romacs-agent-harness session) 'unknown))
       (should (eq (romacs-agent-state session) 'idle)))))
 
+(ert-deftest romacs-agent-store-reads-a-store-a-writer-left-open ()
+  ;; A store an earlier build's writer still held, or left when killed:
+  ;; its -wal not checkpointed, no -shm beside it.  Opened to read, its
+  ;; rows in the -wal are read.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let* ((from (make-temp-file "romacs-store-wal-" t))
+         (to (make-temp-file "romacs-store-left-" t))
+         (writer (sqlite-open (expand-file-name "sessions.sqlite" from))))
+    (unwind-protect
+        (progn
+          (sqlite-pragma writer "journal_mode = WAL")
+          (sqlite-pragma writer "wal_autocheckpoint = 0")
+          (sqlite-execute writer "create table imported (session text primary key, at real) without rowid")
+          (sqlite-execute writer "insert into imported values ('s', 1.0)")
+          (dolist (name '("sessions.sqlite" "sessions.sqlite-wal"))
+            (copy-file (expand-file-name name from) (expand-file-name name to)))
+          (should-not (file-exists-p (expand-file-name "sessions.sqlite-shm" to)))
+          (let ((db (sqlite-open (expand-file-name "sessions.sqlite" to) t)))
+            (unwind-protect (should (equal (sqlite-select db "select session from imported") '(("s"))))
+              (sqlite-close db))))
+      (sqlite-close writer)
+      (delete-directory from t)
+      (delete-directory to t))))
+
 (provide 'romacs-agent-store-tests)
 ;;; romacs-agent-store-tests.el ends here
