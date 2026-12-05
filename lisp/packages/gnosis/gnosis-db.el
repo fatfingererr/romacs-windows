@@ -60,9 +60,11 @@ asynchronous insertion.  Reservations do not establish stored content.")
 
 ;;; Connection
 
-(defun gnosis-db--open (directory)
+(defun gnosis-db--open (directory &optional verify)
   "Return a validated database connection for DIRECTORY without publishing it.
-Create DIRECTORY if needed.  Close the candidate on any nonlocal exit."
+Create DIRECTORY if needed.  When VERIFY is non-nil, run `gnosis-db-verify'
+(schema, foreign-key, and `PRAGMA quick_check' checks) before returning.
+Close the candidate on any nonlocal exit."
   (let ((gnosis-dir (expand-file-name directory)))
     (unless (file-directory-p gnosis-dir)
       (make-directory gnosis-dir t))
@@ -72,7 +74,12 @@ Create DIRECTORY if needed.  Close the candidate on any nonlocal exit."
       (unwind-protect
           (progn
             ;; Recursive query helpers see the candidate only during init.
-            (let ((gnosis-db candidate)) (gnosis-db-init))
+            (let ((gnosis-db candidate))
+              (when (and verify (gnosis--db-has-tables-p))
+                (gnosis-db--check-integrity candidate))
+              (gnosis-db-init)
+              (when verify
+                (gnosis-db-verify candidate)))
             (setq ready t)
             candidate)
         (unless ready (gnosis-sqlite-close candidate))))))

@@ -12,8 +12,11 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::ModelView;
 use super::camera::{camera_target_points, camera_views, normalize_point};
-use super::obj::ObjMesh;
-use super::scene::{MAX_MODEL_MESHES, MAX_MODEL_TRIANGLES, compute_scene_frame, mesh_point_on};
+use super::obj::{ObjLimits, ObjMesh};
+use super::scene::{
+    MAX_MODEL_MESHES, MAX_MODEL_TRIANGLES, MAX_MODEL_VERTICES, SceneError, compute_scene_frame,
+    mesh_point_on,
+};
 
 /// Maximum `scene.json` size accepted by Gnosis (64 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 65_536;
@@ -577,36 +580,59 @@ fn collect_point_coords(
     points
 }
 
-/// Validate parsed `manifest` against per-object `meshes` (same order as
-/// `manifest.objects`), compute framing, point coordinates and optional camera
-/// visibility views.
-///
-/// # Errors
-/// Returns a user-facing validation error string on triangle limit, target,
-/// framing, or camera target errors.
-pub fn validate_scene_geometry(
+/// Cumulative vertex and triangle budget across a scene's objects, matching
+/// the renderer's `ModelScene` limits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SceneBudget {
+    vertices: usize,
+    triangles: usize,
+}
+
+impl SceneBudget {
+    /// Remaining per-mesh parser limits from this budget.
+    #[must_use]
+    pub fn remaining(&self) -> ObjLimits {
+        ObjLimits {
+            max_vertices: MAX_MODEL_VERTICES.saturating_sub(self.vertices),
+            max_triangles: MAX_MODEL_TRIANGLES.saturating_sub(self.triangles),
+        }
+    }
+
+    /// Charge `vertices` and `triangles` for one object instance.
+    ///
+    /// # Errors
+    /// Returns a user-facing error if either cumulative scene cap is exceeded.
+    pub fn record(&mut self, vertices: usize, triangles: usize) -> Result<(), String> {
+        let next_triangles = self.triangles.saturating_add(triangles);
+        if next_triangles > MAX_MODEL_TRIANGLES {
+            return Err("Scene exceeds two million triangles".to_owned());
+        }
+        let next_vertices = self.vertices.saturating_add(vertices);
+        if next_vertices > MAX_MODEL_VERTICES {
+            return Err("Scene exceeds two million vertices".to_owned());
+        }
+        self.vertices = next_vertices;
+        self.triangles = next_triangles;
+        Ok(())
+    }
+}
+
+/// Failure from [`validate_scene_geometry_cancellable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneValidationError {
+    Cancelled,
+    Invalid(String),
+}
+
+fn build_validated_scene(
     manifest: ParsedManifest,
     meshes: &[&ObjMesh],
-    camera: Option<CameraRequest<'_>>,
-) -> Result<ValidatedScene, String> {
-    if meshes.iter().map(|m| m.triangles.len()).sum::<usize>() > MAX_MODEL_TRIANGLES {
-        return Err("Scene exceeds two million triangles".to_owned());
-    }
-    let mesh_counts: BTreeMap<&str, usize> = manifest
-        .objects
-        .iter()
-        .zip(meshes)
-        .map(|(o, m)| (o.id.as_str(), m.triangles.len()))
-        .collect();
-    let targets = parse_targets(&manifest, &mesh_counts)?;
-    let mut work = 0usize;
-    let (centre, radius) = compute_scene_frame(meshes.iter().copied(), &mut work, &|| false)
-        .map_err(|e| e.to_string())?;
-    let views = match camera {
-        None => Vec::new(),
-        Some(req) => compute_target_views(meshes, &manifest.objects, &targets, centre, radius, req)?,
-    };
-    let points = collect_point_coords(&manifest.objects, meshes, &targets);
+    targets: &[SceneTarget],
+    centre: [f64; 3],
+    radius: f64,
+    views: Vec<[f64; 3]>,
+) -> ValidatedScene {
+    let points = collect_point_coords(&manifest.objects, meshes, targets);
     let mut names = Vec::with_capacity(manifest.objects.len() + 1);
     names.push("scene.json".to_owned());
     names.extend(manifest.objects.iter().map(|o| o.path.clone()));
@@ -616,14 +642,68 @@ pub fn validate_scene_geometry(
         .zip(meshes)
         .map(|(o, m)| (o.id.clone(), m.triangles.len()))
         .collect();
-    Ok(ValidatedScene {
-        manifest: manifest.entries,
-        names,
-        centre,
-        radius,
-        counts,
-        points,
-        views,
+    ValidatedScene { manifest: manifest.entries, names, centre, radius, counts, points, views }
+}
+
+/// Validate parsed `manifest` against per-object `meshes` (same order as
+/// `manifest.objects`), polling `cancelled`, computing framing, point
+/// coordinates and optional camera visibility views.
+///
+/// # Errors
+/// Returns [`SceneValidationError::Cancelled`] on cancellation or
+/// [`SceneValidationError::Invalid`] on vertex/triangle budget, target,
+/// framing, or camera target errors.
+pub fn validate_scene_geometry_cancellable(
+    manifest: ParsedManifest,
+    meshes: &[&ObjMesh],
+    camera: Option<CameraRequest<'_>>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ValidatedScene, SceneValidationError> {
+    let mut budget = SceneBudget::default();
+    for mesh in meshes {
+        budget
+            .record(mesh.vertices.len(), mesh.triangles.len())
+            .map_err(SceneValidationError::Invalid)?;
+    }
+    let mesh_counts: BTreeMap<&str, usize> = manifest
+        .objects
+        .iter()
+        .zip(meshes)
+        .map(|(o, m)| (o.id.as_str(), m.triangles.len()))
+        .collect();
+    let targets = parse_targets(&manifest, &mesh_counts).map_err(SceneValidationError::Invalid)?;
+    let mut work = 0usize;
+    let (centre, radius) = compute_scene_frame(meshes.iter().copied(), &mut work, cancelled)
+        .map_err(|e| match e {
+            SceneError::Cancelled => SceneValidationError::Cancelled,
+            other => SceneValidationError::Invalid(other.to_string()),
+        })?;
+    if cancelled() {
+        return Err(SceneValidationError::Cancelled);
+    }
+    let views = match camera {
+        None => Vec::new(),
+        Some(req) => compute_target_views(meshes, &manifest.objects, &targets, centre, radius, req)
+            .map_err(SceneValidationError::Invalid)?,
+    };
+    Ok(build_validated_scene(manifest, meshes, &targets, centre, radius, views))
+}
+
+/// Validate parsed `manifest` against per-object `meshes` (same order as
+/// `manifest.objects`), compute framing, point coordinates and optional camera
+/// visibility views.
+///
+/// # Errors
+/// Returns a user-facing validation error string on vertex/triangle limit,
+/// target, framing, or camera target errors.
+pub fn validate_scene_geometry(
+    manifest: ParsedManifest,
+    meshes: &[&ObjMesh],
+    camera: Option<CameraRequest<'_>>,
+) -> Result<ValidatedScene, String> {
+    validate_scene_geometry_cancellable(manifest, meshes, camera, &|| false).map_err(|e| match e {
+        SceneValidationError::Cancelled => SceneError::Cancelled.to_string(),
+        SceneValidationError::Invalid(msg) => msg,
     })
 }
 

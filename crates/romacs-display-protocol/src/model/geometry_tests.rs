@@ -6,11 +6,12 @@ use super::camera::{
 };
 use super::obj::{ObjError, ObjLimits, ObjMesh, parse_number, parse_obj};
 use super::scene::{
-    BarycentricError, ModelScene, barycentric, face_normal, ldexp, remaining_limits,
-    triangle_frame,
+    BarycentricError, MAX_MODEL_TRIANGLES, MAX_MODEL_VERTICES, ModelScene, barycentric,
+    face_normal, ldexp, remaining_limits, triangle_frame,
 };
 use super::validate::{
-    CameraRequest, format_revision_lisp, parse_manifest, validate_scene_geometry,
+    CameraRequest, SceneBudget, SceneValidationError, format_revision_lisp, parse_manifest,
+    validate_scene_geometry, validate_scene_geometry_cancellable,
 };
 
 fn mesh(text: &str) -> ObjMesh {
@@ -195,4 +196,63 @@ fn manifest_and_scene_validation_covers_v2_targets_and_revision_lisp() {
     );
     assert_eq!(bad, Err(ObjError::TooManyVertices { max: 2 }));
     assert!(ModelScene::new(vec![quad]).is_ok());
+}
+
+#[test]
+fn scene_budget_and_validate_geometry_enforce_cumulative_vertex_and_triangle_caps() {
+    let two_objects = br#"{
+        "objects": [
+            {"id": "a", "label": "A", "path": "a.obj"},
+            {"id": "b", "label": "B", "path": "b.obj"}
+        ],
+        "initial_view": [0, 0, 1],
+        "license": "CC0",
+        "source": "Budget test"
+    }"#;
+
+    // Two meshes each below MAX_MODEL_VERTICES whose cumulative vertices exceed the cap.
+    let half_plus = MAX_MODEL_VERTICES / 2 + 1;
+    let mut verts = vec![[0.0, 0.0, 0.0]; half_plus];
+    verts[1] = [1.0, 0.0, 0.0];
+    verts[2] = [0.0, 1.0, 0.0];
+    let mesh_verts = ObjMesh {
+        vertices: verts,
+        triangles: vec![[0, 1, 2]],
+    };
+    let parsed = parse_manifest(two_objects, None, None).unwrap();
+    let err = validate_scene_geometry(parsed, &[&mesh_verts, &mesh_verts], None).unwrap_err();
+    assert!(err.contains("vertices"), "expected vertex cap error, got: {err}");
+
+    // SceneBudget tracks remaining limits incrementally across repeated or distinct meshes.
+    let mut budget = SceneBudget::default();
+    assert_eq!(budget.remaining().max_vertices, MAX_MODEL_VERTICES);
+    assert_eq!(budget.remaining().max_triangles, MAX_MODEL_TRIANGLES);
+    budget.record(half_plus, 1).unwrap();
+    assert_eq!(budget.remaining().max_vertices, MAX_MODEL_VERTICES - half_plus);
+    assert_eq!(budget.remaining().max_triangles, MAX_MODEL_TRIANGLES - 1);
+    assert!(budget.record(half_plus, 1).is_err());
+
+    // Two meshes whose cumulative triangles exceed MAX_MODEL_TRIANGLES.
+    let tri_half_plus = MAX_MODEL_TRIANGLES / 2 + 1;
+    let mesh_tris = ObjMesh {
+        vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        triangles: vec![[0, 1, 2]; tri_half_plus],
+    };
+    let parsed_tris = parse_manifest(two_objects, None, None).unwrap();
+    let err_tris = validate_scene_geometry(parsed_tris, &[&mesh_tris, &mesh_tris], None).unwrap_err();
+    assert!(err_tris.contains("triangles"), "expected triangle cap error, got: {err_tris}");
+
+    // Cancellation propagates cleanly from validate_scene_geometry_cancellable.
+    let single = br#"{
+        "objects": [{"id": "a", "label": "A", "path": "a.obj"}],
+        "initial_view": [0, 0, 1],
+        "license": "CC0",
+        "source": "Cancel test"
+    }"#;
+    let parsed_cancel = parse_manifest(single, None, None).unwrap();
+    let simple = mesh("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    assert_eq!(
+        validate_scene_geometry_cancellable(parsed_cancel, &[&simple], None, &|| true).unwrap_err(),
+        SceneValidationError::Cancelled
+    );
 }

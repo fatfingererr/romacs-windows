@@ -97,7 +97,7 @@
   (unless (and (integerp page) (> page 0))
     (user-error "Physical page must be a positive integer"))
   (let ((pages (condition-case nil
-                   (plist-get (romacs-document-query file nil '(info)) :pages)
+                   (plist-get (documents-query-file file '(info)) :pages)
                  (document-error nil))))
     (unless (and (integerp pages) (<= page pages))
       (user-error "Original document page unavailable; verify the physical page and source"))))
@@ -113,7 +113,7 @@ When PAD is non-nil, add half a pixel to HEIGHT for probe rounding."
 (defun gnosis-lecture--picture (file page width output)
   "Render PAGE of FILE at pixel WIDTH into PNG OUTPUT."
   (condition-case err
-      (romacs-document-query file nil (list 'picture page width output))
+      (documents-query-file file (list 'picture page width output))
     (document-error
      (user-error "Document page unavailable: %s" (error-message-string err)))))
 

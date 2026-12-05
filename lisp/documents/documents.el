@@ -126,6 +126,31 @@
   "QUERY of this buffer's document, as `romacs-document-query' takes it."
   (romacs-document-query buffer-file-name documents--password query))
 
+(defun documents-find-buffer (file)
+  "Return a live `documents-mode' buffer visiting local FILE, or nil.
+Prefer a buffer that holds a password when more than one matches."
+  (let ((expanded (expand-file-name file))
+        match)
+    (dolist (buffer (buffer-list) match)
+      (with-current-buffer buffer
+        (when (and (derived-mode-p 'documents-mode)
+                   buffer-file-name
+                   (not (file-remote-p buffer-file-name))
+                   (or (equal expanded (expand-file-name buffer-file-name))
+                       (and (file-exists-p expanded)
+                            (file-exists-p buffer-file-name)
+                            (file-equal-p expanded buffer-file-name))))
+          (when (or (null match) documents--password)
+            (setq match buffer)))))))
+
+(defun documents-query-file (file query)
+  "QUERY of local document FILE, as `romacs-document-query' takes it.
+Reuse the password of a live `documents-mode' buffer visiting FILE when
+one is open."
+  (let* ((buffer (documents-find-buffer file))
+         (password (and buffer (buffer-local-value 'documents--password buffer))))
+    (romacs-document-query file password query)))
+
 (defun documents-labels ()
   "The pages' labels, read once."
   (when (eq documents--labels 'unknown)

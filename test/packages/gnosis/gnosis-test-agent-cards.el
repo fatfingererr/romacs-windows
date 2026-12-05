@@ -223,7 +223,19 @@ and the batch is not written; repeated tags are kept once."
                      (gnosis-test-cards--statuses
                       (gnosis-agent-content-create
                        (vector (list :type "basic" :question "What is 2+2?" :answer ["4"]
-                                     :parathema "note")))))))))
+                                     :parathema "note")))))))
+    ;; Plain Org/URL links (e.g. file:///...) must not bypass the Org round-trip.
+    (let* ((result (gnosis-agent-content-create
+                    (vector (list :type "basic"
+                                  :question "See file:///tmp/note.org"
+                                  :answer ["A"]))))
+           (cards (plist-get result :cards)))
+      (should (eq :false (plist-get result :written)))
+      (should (equal '("invalid") (gnosis-test-cards--statuses result)))
+      (should (string-match-p "reads its question as Org structure"
+                              (plist-get (aref cards 0) :error)))
+      (should (string-search "See file:/tmp/note.org"
+                             (plist-get (aref cards 0) :error))))))
 
 (ert-deftest gnosis-test-cards-mixed-batches ()
   "New cards beside existing ones are written; any invalid card stops all."
