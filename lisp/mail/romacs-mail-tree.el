@@ -31,11 +31,11 @@
 (declare-function romacs-mail-search "romacs-mail-search" (query))
 
 (defconst romacs-mail-tree--columns
-  '(("State" 1 9) ("Date" 2 6 :align right) ("Author" 3 22) ("Thread" 4 nil))
+  '(("State" 1 9) ("Date" 2 6 :align right) ("Author" 3 22) ("Thread" 4 fill))
   "Display columns of `romacs-mail-tree-mode'.")
 
 (defconst romacs-mail-tree--narrow-columns
-  '(("State" 1 5) ("Date" 2 6 :align right) ("Author" 3 9) ("Thread" 4 nil))
+  '(("State" 1 5) ("Date" 2 6 :align right) ("Author" 3 9) ("Thread" 4 fill))
   "Display columns of a tree narrower than `romacs-mail-tree--narrow-width'.")
 
 (defconst romacs-mail-tree--narrow-width 90
@@ -283,11 +283,11 @@ Wide: unread, flag or spam, replied, attachment, each in its own slot."
 
 (defun romacs-mail-tree--format-row (row ctx graph &optional hidden context)
   "Return tree ROW as a list row vector drawn with its reply GRAPH.
-CTX is a plist: :now (for dates), :narrow, :thread-cols (the room of the
-last column), :terms (filter words to highlight), :common (tags not to
-chip) and :root (the id whose subject the header shows).  HIDDEN
-counts replies folded under it; CONTEXT means it shows only as an
-ancestor of a match."
+CTX is a plist: :now (for dates), :narrow, :terms (filter words to
+highlight), :common (tags not to chip) and :root (the id whose subject the
+header shows).  HIDDEN counts replies folded under it; CONTEXT means it
+shows only as an ancestor of a match.  The list cuts the last cell where
+its room ends."
   (let* ((unread (and (not context) (romacs-mail-tree--unread-p row)))
          (tags (romacs-mail-tree--tags row))
          (from (or (gethash "from" row) ""))
@@ -317,26 +317,24 @@ ancestor of a match."
                             (if narrow (romacs-mail-truncate-width (car (split-string name)) 5) name))
                           'face (if unread (list 'bold author) author))
               terms))
-     (romacs-mail-truncate-width
-      (concat (if (string-empty-p graph) "" (propertize graph 'face 'romacs-mail-rail))
-              " "
-              (if hidden
-                  (concat (romacs-mail-glyph 'closed 'romacs-mail-count)
-                          (propertize (format " +%d " hidden) 'face 'romacs-mail-count))
-                "")
-              (if subject
-                  (concat (romacs-mail-tree--highlight
-                           (propertize subject 'face (cond (context '(italic romacs-mail-context))
-                                                           (unread 'romacs-mail-subject-unread)
-                                                           (t 'romacs-mail-subject)))
-                           terms)
-                          (if context (propertize " · " 'face 'romacs-mail-context) "  "))
-                "")
-              (if (or (null chips) (string-empty-p chips)) "" (concat chips "  "))
-              (romacs-mail-tree--highlight
-               (propertize snippet 'face (if context 'romacs-mail-context 'romacs-mail-snippet))
-               terms))
-      (or (plist-get ctx :thread-cols) most-positive-fixnum)))))
+     (concat (if (string-empty-p graph) "" (propertize graph 'face 'romacs-mail-rail))
+             " "
+             (if hidden
+                 (concat (romacs-mail-glyph 'closed 'romacs-mail-count)
+                         (propertize (format " +%d " hidden) 'face 'romacs-mail-count))
+               "")
+             (if subject
+                 (concat (romacs-mail-tree--highlight
+                          (propertize subject 'face (cond (context '(italic romacs-mail-context))
+                                                          (unread 'romacs-mail-subject-unread)
+                                                          (t 'romacs-mail-subject)))
+                          terms)
+                         (if context (propertize " · " 'face 'romacs-mail-context) "  "))
+               "")
+             (if (or (null chips) (string-empty-p chips)) "" (concat chips "  "))
+             (romacs-mail-tree--highlight
+              (propertize snippet 'face (if context 'romacs-mail-context 'romacs-mail-snippet))
+              terms)))))
 
 (defun romacs-mail-tree--summary (rows)
   "Return a plist summarising ROWS: :count, :unread, :first, :last dates,
@@ -424,17 +422,13 @@ refresh in place gives the rows new objects."
          (columns (if narrow romacs-mail-tree--narrow-columns romacs-mail-tree--columns))
          ;; The graph takes at most a third of what the fixed columns leave.
          (levels (if narrow romacs-mail-tree--narrow-levels
-                   (max 4 (/ (- width (apply #'+ (delq nil (mapcar #'caddr columns)))) 6))))
+                   (max 4 (/ (- width (apply #'+ (seq-filter #'numberp (mapcar #'caddr columns)))) 6))))
          (graphs (romacs-mail-tree--graphs visible levels))
          (buffer (current-buffer))
          (rows romacs-mail-tree--rows)
          (collapsed romacs-mail-tree--collapsed)
          (context romacs-mail-tree--context)
          (ctx (list :now (float-time) :narrow narrow
-                    ;; What the fixed columns and their separators leave,
-                    ;; less one so a row never reaches the window's edge.
-                    :thread-cols (- width (apply #'+ (delq nil (mapcar #'caddr columns)))
-                                    (length columns))
                     :terms (romacs-mail-tree--text-terms romacs-mail-tree--filter)
                     :common (romacs-mail-tree--common-tags rows)
                     :root (and (> (length rows) 0) (gethash "id" (aref rows 0))))))

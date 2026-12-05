@@ -948,12 +948,10 @@ and `fake-toasts'."
     ;; Narrow: a badge and the first name; state slots stay their width.
     (should (string-match-p "\\` A  Ann\\'" (substring-no-properties (aref narrow 3))))
     (should (= (string-width (aref narrow 1)) 5))
-    ;; The last column ends in `…' where its room ends, never at the window's edge.
-    (let ((cut (aref (romacs-mail-tree--format-row
-                      (aref rows 2) (plist-put (copy-sequence ctx) :thread-cols 8) "│ ╰─")
-                     4)))
-      (should (= (string-width cut) 8))
-      (should (string-suffix-p "…" cut)))
+    ;; The last column fills what is left, so the list cuts it with `…'
+    ;; where its room ends, never at the window's edge.
+    (should (eq (nth 2 (car (last romacs-mail-tree--columns))) 'fill))
+    (should (eq (nth 2 (car (last romacs-mail-tree--narrow-columns))) 'fill))
     (should (= (string-width (aref reply 1)) 9))
     (should (= (string-width (aref context 1)) 9))
     ;; Same sender, same colour, wherever it shows.
