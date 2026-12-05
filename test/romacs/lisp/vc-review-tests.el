@@ -227,7 +227,16 @@ HOME and global config, signing off."
                 (with-current-buffer log
                   (should (string-match-p "feature work" (buffer-string)))
                   (should-not (string-match-p "trunk work" (buffer-string))))
-                (kill-buffer log)))
+                (kill-buffer log))
+              ;; RET through the real backend reaches the change view.
+              (let (shown)
+                (cl-letf (((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+                  (with-current-buffer buffer
+                    (should (romacs-list-goto (list 'worktree (directory-file-name (file-truename tree)))))
+                    (vc-review-show))
+                  (while (and (not shown) (< (float-time) end)) (accept-process-output nil 0.05)))
+                (should (equal (nth 2 shown) "feat"))
+                (should (stringp (nth 1 shown)))))
           (kill-buffer buffer))))))
 
 ;;; The buffer, over a backend of the tests' own
@@ -334,7 +343,7 @@ dirty, an even one clean."
 (ert-deftest vc-review-show-opens-branch-change-from-merge-base ()
   (let (shown)
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)
-               (lambda (root a b callback) (funcall callback (format "base:%s:%s:%s" root a b))))
+               (lambda (root a b callback) (funcall callback (format "base:%s:%s:%s" root a b) nil)))
               ((symbol-function 'vc-change-show)
                (lambda (&rest args) (setq shown args))))
       (vc-review-tests--with-list
@@ -413,14 +422,14 @@ dirty, an even one clean."
         (romacs-list-goto '(worktree "/w/05"))
         (vc-review-show)
         ;; The first answer comes after the second action: dropped.
-        (funcall (cdr (assoc "lone" answers)) "base")
+        (funcall (cdr (assoc "lone" answers)) "base" nil)
         (should-not shown)
-        (funcall (cdr (assoc "b05" answers)) "base")
+        (funcall (cdr (assoc "b05" answers)) "base" nil)
         (should (equal shown '("/w/05" "base" "b05")))
         (setq shown nil)
         (vc-review-show))
       ;; The list is gone: its answer is dropped.
-      (funcall (cdar answers) "base")
+      (funcall (cdar answers) "base" nil)
       (should-not shown))))
 
 (ert-deftest vc-review-kill-stops-its-processes ()

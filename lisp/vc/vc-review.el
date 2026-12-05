@@ -556,10 +556,12 @@ known only after redisplay."
          (action (cl-incf vc-review--action)))
     (vc-review--track
      (vc-call-backend vc-review--backend 'change-merge-base root vc-review--trunk target
-                      (lambda (base)
+                      (lambda (base error)
                         ;; Dropped once the list is gone or a newer action asked.
                         (when (and (buffer-live-p buffer) (eql action (buffer-local-value 'vc-review--action buffer)))
-                          (vc-change-show root base target)))))))
+                          (if error
+                              (message "No common ancestor of %s and %s: %s" vc-review--trunk target error)
+                            (vc-change-show root base target))))))))
 
 (defun vc-review-show-uncommitted ()
   "Show the uncommitted changes of the row's worktree: HEAD to the files."
