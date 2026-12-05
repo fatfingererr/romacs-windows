@@ -3,7 +3,7 @@
 //! its start's line, rows broken and glyphs emitted in one loop
 //! (`append_window'), and the measurement that shares its geometry
 //! (`measure_inner').
-use super::{fringe, glyphless, ink, add_cursor, advance, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
+use super::{fringe, glyphless, ink, add_cursor, advance, CharCell, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
 
 /// Paint SNAPSHOT's window at OX, OY, its ink reaching into PADDING beside
 /// its box, and report its rows (`WindowEnd`).
@@ -177,9 +177,11 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
     let mut rows: Vec<Row> = vec![];
     let mut marks: Vec<RowMarks> = vec![];
     let mut continuation = line_start != snapshot.start_byte;
-    // The end of the composed sequence being laid out, and its glyph's x
-    // and advance.
-    let (mut inside, mut composed) = (0, (0.0f32, 0.0f32));
+    // The end of the composed sequence being laid out, its glyph's x and
+    // advance and its byte on its row; the row whose first glyph in view
+    // point, scrolled out on the left, shows on.
+    let (mut inside, mut composed) = (0, (0.0f32, 0.0f32, None));
+    let mut first_in_view = None;
     for (byte, ch) in text[line_start..].char_indices().map(|(at, ch)| (line_start + at, ch)) {
         // The window start begins a row: at a line start, or where the row
         // before it breaks, which the character there decides below, so
@@ -247,7 +249,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         let measuring = hidden && drawing && row_start >= point_line && byte < snapshot.point_byte;
         if hidden && !measuring {
             if at_point {
-                point_rect = Some((cut - shift, y, metrics[0].2, row_height, metrics[0].0, Some((cut - shift, metrics[0].2))));
+                point_rect = Some((cut - shift, y, metrics[0].2, row_height, metrics[0].0, Some(CharCell { x: cut - shift, width: metrics[0].2, byte: None })));
                 place = Some(PointPlace { x: cut - shift, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
             }
             continue;
@@ -326,7 +328,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             if visible && glyphs_mark { glyph(frame, special, ox + x - shift, oy + y, metrics[0], default_id)?; }
             (hidden, cut) = (true, x);
             if at_point {
-                point_rect = Some((x - shift, y, metrics[0].2, row_height, ascent, Some((x - shift, metrics[0].2))));
+                point_rect = Some((x - shift, y, metrics[0].2, row_height, ascent, Some(CharCell { x: x - shift, width: metrics[0].2, byte: None })));
                 place = Some(PointPlace { x: x - shift, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
             }
             // The rest of the line still counts toward point's x on it.
@@ -336,12 +338,21 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         // Scrolled out on the left, or under the left truncation glyph; a
         // glyph partly out shows its rest, but none overlaps a line number.
         let left_edge = x0 + shift + left_mark(shift);
-        let visible = visible && x + advance_px > x0 + shift && (x >= left_edge || (snapshot.line_numbers.is_none() && left_mark(shift) == 0.0));
+        let in_from_left = x + advance_px > x0 + shift && (x >= left_edge || (snapshot.line_numbers.is_none() && left_mark(shift) == 0.0));
+        let visible = visible && in_from_left;
+        // Its byte from the row's start, which a row's glyphs keep however
+        // the bytes before it move.
+        let at_row = byte.checked_sub(row_start).and_then(|at| u32::try_from(at).ok());
+        if first_in_view == Some(row_start) && visible && !matches!(shown, Shown::Inside) {
+            first_in_view = None;
+            if let Some(rect) = point_rect.as_mut() { rect.5 = shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: advance_px, byte: at_row }); }
+        }
         let ox = ox - shift;
         use romacs_display_protocol::BoxVerticalEdges as Edges;
         // A stretch in a box run owns the run's edges at its ends; its
         // advance has the sides in it.
         let stretch_edges = |frame: &mut FrameGlyphBuffer| if step.boxed { set_box_edges(frame, edges(opening, step.ends)); };
+        let mark = frame.glyphs.len();
         let cursor = match &shown {
             Shown::Tab => {
                 if visible {
@@ -469,16 +480,23 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                     if step.boxed { set_box_edges(frame, edges(step.side == 0.0 && opening, step.ends)); }
                     row_box_top = row_box_top.max(step.top);
                 }
-                composed = (x, *advance + lead);
+                composed = (x, *advance + lead, at_row);
                 *advance + lead
             }
             Shown::Inside => 0.0,
         };
+        // The glyphs it made show this character.
+        frame.set_char_bytes(mark, at_row);
         if at_point {
             // Point inside a composed sequence shows on its glyph.
-            let (x, cursor) = if matches!(shown, Shown::Inside) { composed } else { (x, cursor) };
+            let inside = matches!(shown, Shown::Inside);
+            let (x, cursor, from) = if inside { composed } else { (x, cursor, at_row) };
             let at = cursor_x(x, x0, shift, false, cut);
-            let cell = matches!(shown, Shown::Glyphs(_) | Shown::Composed { .. } | Shown::Inside).then_some((x - shift, cursor));
+            // Scrolled out on the left, it shows on the row's first glyph:
+            // the left truncation glyph, else the first in view.
+            let cell = if inside || in_from_left { shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: cursor, byte: from }) }
+                else if left_mark(shift) > 0.0 { Some(CharCell { x: x0, width: left_mark(shift), byte: None }) }
+                else { first_in_view = Some(row_start); None };
             point_rect = Some((at, y, if at == x - shift { cursor } else { metrics[0].2 }, row_height, ascent, cell));
             place = Some(PointPlace { x: at, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: false, at_eol: false });
         }

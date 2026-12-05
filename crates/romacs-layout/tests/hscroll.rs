@@ -93,10 +93,28 @@ fn the_cursor_stays_inside_the_text_area_and_reports_where_point_is() {
     let (_, cursor, _, end) = lay_out(window(text, 20, (14, 14), true));
     assert_eq!(cursor.map(|c| c.0), Some(6.0 * c));
     assert!(end.point.unwrap().truncated_left);
-    // Scrolled out on the left: on the row's first glyph.
+    // Scrolled out on the left: on the row's first glyph, which its box
+    // inverts; without fringes, the left truncation glyph.
     let (_, cursor, _, end) = lay_out(window(text, 2, (14, 14), true));
     assert_eq!(cursor.map(|c| c.0), Some(0.0));
     assert_eq!(end.point.unwrap().line_x, 2.0 * c);
+    assert_eq!(inverted(window(text, 2, (14, 14), true)), vec!['o']);
+    assert_eq!(inverted(window(text, 2, (14, 14), false)), vec!['$']);
+}
+
+/// The characters SNAPSHOT's cursor, laid out whole, draws inverse.
+fn inverted(snapshot: WindowSnapshot) -> Vec<char> {
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(snapshot), 1, 1, romacs_display_protocol::Color::WHITE).unwrap();
+    covered(&frame)
+}
+
+/// The characters FRAME's active cursor draws inverse.
+fn covered(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<char> {
+    let cursor = frame.active_cursor().unwrap();
+    frame.glyphs.iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
+        FrameGlyph::Char { char, .. } => Some(*char),
+        _ => None,
+    }).collect()
 }
 
 #[test]
@@ -149,12 +167,8 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
     assert!(b < edge && b + c > edge, "b starts left of the text area ({b}) and shows its rest");
     let cursor = frame.active_cursor().unwrap();
     assert_eq!(cursor.x, edge, "the cursor clamps to the text area");
-    assert_eq!(cursor.char_cell, Some((b, c)), "on b, unclipped");
-    let covered: Vec<char> = frame.glyphs.iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
-        FrameGlyph::Char { char, .. } => Some(*char),
-        _ => None,
-    }).collect();
-    assert_eq!(covered, vec!['b'], "not c, under the box at {}", char_x('c').unwrap());
+    assert_eq!(cursor.char_cell, Some(romacs_display_protocol::CharCell { x: b, width: c, byte: Some(1) }), "on b, unclipped");
+    assert_eq!(covered(&frame), vec!['b'], "not c, under the box at {}", char_x('c').unwrap());
     // From point on e, a move to b places only the cursor anew.
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let on_e = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 4, (0, 0), true)));
@@ -162,4 +176,10 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
     let (moved, _) = engine.layout_frame(&on_b, 2, Some((1, color))).unwrap();
     assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
     assert_eq!(moved.window_cursors, frame.window_cursors, "as a whole layout places it");
+    // On a, wholly scrolled out, the cursor shows on b, the first in view.
+    let on_a = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 0, (0, 0), true)));
+    let (moved, _) = engine.layout_frame(&on_a, 3, Some((1, color))).unwrap();
+    let (whole, _) = romacs_layout::layout_frame_with_cursors(&on_a, 3, 1, color).unwrap();
+    assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
+    assert_eq!((covered(&moved), moved.window_cursors.clone()), (vec!['b'], whole.window_cursors));
 }

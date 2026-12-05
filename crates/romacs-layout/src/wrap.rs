@@ -11,6 +11,7 @@ use crate::faces::{Bound, Faces};
 use crate::line::LineText;
 use crate::{Shown, px, relief_strips, shown};
 use romacs_display_protocol::BoxVerticalEdges as Edges;
+use romacs_display_protocol::CharCell;
 use crate::faces::Fonts;
 use romacs_font::cluster::representative_char_for_cluster;
 use romacs_layout_input::cluster::cluster_end;
@@ -152,6 +153,9 @@ pub(crate) struct Standing {
     inside: usize,
     cluster_rise: (f32, f32),
     composed: (f32, f32),
+    /// The byte of the composed sequence in progress, from its row's
+    /// start, when this walk read it.
+    composed_at: Option<u32>,
     row_height: f32,
     box_top: f32,
     pub(crate) mixed: bool,
@@ -174,9 +178,11 @@ pub(crate) enum Fill { Background(u16), Foreground(u16), Pixel(u32) }
 /// first put it, DY how far settling the row on one baseline then moved it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Op {
-    Char { ch: char, x: f32, y: f32, dy: f32, width: f32, height: f32, ascent: f32, ink: Ink, edges: Edges },
+    /// A character's glyph; BYTE the row's byte of the buffer character
+    /// it shows, if one does.
+    Char { ch: char, x: f32, y: f32, dy: f32, width: f32, height: f32, ascent: f32, ink: Ink, edges: Edges, byte: Option<u32> },
     /// A composed sequence's glyph.
-    Composed { text: Box<str>, ch: char, x: f32, dy: f32, width: f32, height: f32, ascent: f32, slot: u16, edges: Edges },
+    Composed { text: Box<str>, ch: char, x: f32, dy: f32, width: f32, height: f32, ascent: f32, slot: u16, edges: Edges, byte: Option<u32> },
     Stretch { x: f32, y: f32, dy: f32, width: f32, height: f32, fill: Fill, ink: Ink, edges: Edges },
     /// An image in its slot; SLOT is the slot's x, y, width and height.
     Image { image: u32, x: f32, y: f32, dy: f32, width: f32, height: f32, source: [f32; 4], slot: [f32; 4], face: u16 },
@@ -230,7 +236,7 @@ pub(crate) struct Clip {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pointed {
     pub(crate) rect: (f32, f32, f32, f32),
-    pub(crate) cell: Option<(f32, f32)>,
+    pub(crate) cell: Option<CharCell>,
     pub(crate) place: PointPlace,
 }
 
@@ -302,7 +308,7 @@ impl Walk<'_> {
     pub(crate) fn standing(&self, restart: &Restart, mixed: bool) -> Standing {
         let x0 = self.x0_at(restart.at);
         Standing { x0, at: restart.at, x: x0, hpos: 0, continued: restart.continued, hidden: false, cut: 0.0, box_open: restart.box_open,
-            ahead: restart.ahead, inside: restart.inside, cluster_rise: restart.cluster_rise, composed: restart.composed,
+            ahead: restart.ahead, inside: restart.inside, cluster_rise: restart.cluster_rise, composed: restart.composed, composed_at: None,
             row_height: self.line.faces[0].metrics.1, box_top: 0.0, mixed, continuation: restart.continuation }
     }
 
@@ -494,7 +500,9 @@ impl Walk<'_> {
         let mut horizon = from.at;
         let mut point: Option<PointPlace> = None;
         let mut rect: Option<(f32, f32, f32, f32)> = None;
-        let mut on: Option<(f32, f32)> = None;
+        // The character point's cursor shows on, and whether that is the
+        // row's first glyph in view, point being scrolled out on the left.
+        let (mut on, mut first_in_view): (Option<CharCell>, bool) = (None, false);
         // The cursor's x on a row scrolled by SHIFT for a position at
         // unscrolled X: on the truncation glyph past the row's last
         // position, or on its first glyph when scrolled out on the left
@@ -525,7 +533,7 @@ impl Walk<'_> {
             if s.hidden && !measuring {
                 if at_point {
                     rect = Some((s.cut - shift, default.2, s.row_height, default.0));
-                    on = Some((s.cut - shift, default.2));
+                    on = Some(CharCell { x: s.cut - shift, width: default.2, byte: None });
                     point = Some(PointPlace { x: s.cut - shift, line_x: s.x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
                 }
                 // Nothing more of the row is read but point; a walk to a
@@ -615,7 +623,7 @@ impl Walk<'_> {
                 (s.hidden, s.cut) = (true, s.x);
                 if at_point {
                     rect = Some((s.x - shift, default.2, s.row_height, ascent));
-                    on = Some((s.x - shift, default.2));
+                    on = Some(CharCell { x: s.x - shift, width: default.2, byte: None });
                     point = Some(PointPlace { x: s.x - shift, line_x: s.x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: true, at_eol: false });
                 }
                 // The rest of the line still counts toward point's x on it.
@@ -626,8 +634,17 @@ impl Walk<'_> {
             // glyph; a glyph partly out shows its rest, but none overlaps
             // a line number.
             let left_edge = x0 + shift + left_mark;
-            let visible = visible && s.x + advance_px > x0 + shift && (s.x >= left_edge || (!context.numbered && left_mark == 0.0));
+            let in_from_left = s.x + advance_px > x0 + shift && (s.x >= left_edge || (!context.numbered && left_mark == 0.0));
+            let visible = visible && in_from_left;
+            // Its byte from the row's start, which a row's glyphs keep
+            // however the bytes before it move.
+            let at_row = byte.checked_sub(restart.at).and_then(|at| u32::try_from(at).ok());
+            if first_in_view && visible && !matches!(shown, Shown::Inside) {
+                first_in_view = false;
+                on = crate::shows_glyphs(&shown).then_some(CharCell { x: s.x - shift, width: advance_px, byte: at_row });
+            }
             let drawn = Drawn { byte, ch, slot, x: s.x, advance: advance_px, ascent, height, cell, step, opening, visible };
+            let mark = ask.ops.as_deref().map_or(0, Vec::len);
             // Measuring away from point, a character leaves only what the
             // row keeps of it.
             let cursor = if ask.ops.is_some() && visible || at_point {
@@ -644,12 +661,20 @@ impl Walk<'_> {
                 }
                 0.0
             };
+            // The glyphs it made show this character.
+            if let Some(ops) = ask.ops.as_deref_mut() { stamp(&mut ops[mark..], at_row); }
+            if matches!(shown, Shown::Composed { .. }) { s.composed_at = at_row; }
             if at_point {
                 // Point inside a composed sequence shows on its glyph.
-                let (x, cursor) = if matches!(shown, Shown::Inside) { s.composed } else { (s.x, cursor) };
+                let inside = matches!(shown, Shown::Inside);
+                let ((x, cursor), from) = if inside { (s.composed, s.composed_at) } else { ((s.x, cursor), at_row) };
                 let at = cursor_x(x, x0, false, s.cut);
                 rect = Some((at, if at == x - shift { cursor } else { default.2 }, s.row_height, ascent));
-                on = matches!(shown, Shown::Glyphs(_) | Shown::Composed { .. } | Shown::Inside).then_some((x - shift, cursor));
+                // Scrolled out on the left, it shows on the row's first
+                // glyph: the left truncation glyph, else the first in view.
+                on = if inside || in_from_left { crate::shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: cursor, byte: from }) }
+                    else if left_mark > 0.0 { Some(CharCell { x: x0, width: left_mark, byte: None }) }
+                    else { first_in_view = true; None };
                 point = Some(PointPlace { x: at, line_x: x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: false, at_eol: false });
             }
             if !matches!(shown, Shown::Stretch(_)) || advance_px > 0.0 { s.hpos += 1; }
@@ -708,7 +733,7 @@ impl Walk<'_> {
     /// CH in the default face at X: a continuation or truncation glyph.
     fn glyph(&mut self, ch: char, x: f32) -> Op {
         let (ascent, height, ..) = self.line.faces[0].metrics;
-        Op::Char { ch, x, y: 0.0, dy: 0.0, width: self.advance(0, ch), height, ascent, ink: Ink::Face(0), edges: Edges::Both }
+        Op::Char { ch, x, y: 0.0, dy: 0.0, width: self.advance(0, ch), height, ascent, ink: Ink::Face(0), edges: Edges::Both, byte: None }
     }
 
     /// Draw SHOWN as DRAWN places it, into OPS when it is visible and they
@@ -754,7 +779,7 @@ impl Walk<'_> {
                     if visible && at - context.shift < context.width && let Some(ops) = ops.as_deref_mut() {
                         match boxed {
                             Some(glyph) => { self.glyphless(ops, slot, &glyph, at, (ascent, height), 0.0); }
-                            None => ops.push(Op::Char { ch: c, x: at, y: 0.0, dy: 0.0, width, height, ascent, ink: face, edges: Edges::Both }),
+                            None => ops.push(Op::Char { ch: c, x: at, y: 0.0, dy: 0.0, width, height, ascent, ink: face, edges: Edges::Both, byte: None }),
                         }
                     }
                     first.get_or_insert(width);
@@ -778,7 +803,7 @@ impl Walk<'_> {
                     if visible && at - context.shift < context.width && let Some(ops) = ops.as_deref_mut() {
                         // A glyphless character's cell in the run is its background.
                         let at_cell = if let Some(glyph) = boxed { self.glyphless(ops, slot, &glyph, at, (ascent, height), width - px::signed(i64::from(glyph.width))) }
-                            else { ops.push(Op::Char { ch: c, x: at, y: 0.0, dy: 0.0, width, height, ascent, ink: face, edges: Edges::Both }); ops.len() - 1 };
+                            else { ops.push(Op::Char { ch: c, x: at, y: 0.0, dy: 0.0, width, height, ascent, ink: face, edges: Edges::Both, byte: None }); ops.len() - 1 };
                         let owned = edges(step.side == 0.0 && n == 0 && opening, last && step.ends);
                         if let Op::Char { edges, .. } | Op::Stretch { edges, .. } = &mut ops[at_cell] { *edges = owned; }
                     }
@@ -798,7 +823,7 @@ impl Walk<'_> {
                             ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: lead, height, fill: background, ink: face, edges: Edges::Left });
                         }
                         let owned = if step.boxed { edges(step.side == 0.0 && opening, step.ends) } else { Edges::Both };
-                        ops.push(Op::Composed { text: line.text[byte..*end].into(), ch, x: x + lead, dy: 0.0, width: *advance + trail, height, ascent, slot, edges: owned });
+                        ops.push(Op::Composed { text: line.text[byte..*end].into(), ch, x: x + lead, dy: 0.0, width: *advance + trail, height, ascent, slot, edges: owned, byte: None });
                     }
                     s.box_top = s.box_top.max(step.top);
                 }
@@ -886,7 +911,7 @@ impl Walk<'_> {
             let mut at = x + px::signed(i64::from(half.x));
             for c in half.text.chars() {
                 let advance = digits.advance(c, self.faces, &mut self.fonts);
-                ops.push(Op::Char { ch: c, x: at, y: top, dy: 0.0, width: advance, height: inside, ascent: ascent + px::signed(i64::from(half.y)) - top, ink: Ink::Digits(slot), edges: Edges::Both });
+                ops.push(Op::Char { ch: c, x: at, y: top, dy: 0.0, width: advance, height: inside, ascent: ascent + px::signed(i64::from(half.y)) - top, ink: Ink::Digits(slot), edges: Edges::Both, byte: None });
                 at += advance;
             }
         }
@@ -911,6 +936,14 @@ struct Drawn {
 }
 
 /// A box run glyph's edges: the LEFT and the RIGHT, either or neither.
+/// Name BYTE, a buffer character's from its row's start, as what the
+/// character glyphs of OPS, the ones it made, show.
+fn stamp(ops: &mut [Op], byte: Option<u32>) {
+    for op in ops {
+        if let Op::Char { byte: at, .. } | Op::Composed { byte: at, .. } = op { *at = byte; }
+    }
+}
+
 fn edges(left: bool, right: bool) -> Edges {
     match (left, right) { (true, true) => Edges::Both, (true, false) => Edges::Left, (false, true) => Edges::Right, (false, false) => Edges::Neither }
 }

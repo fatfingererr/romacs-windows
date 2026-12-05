@@ -256,7 +256,7 @@ fn an_oversized_current_line_number_is_not_what_the_box_inverts() {
     let id = window.id;
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, id, Color::WHITE).unwrap();
     let cursor = frame.active_cursor().unwrap();
-    let (x, width) = cursor.char_cell.expect("point is on a");
+    let romacs_display_protocol::CharCell { x, width, .. } = cursor.char_cell.expect("point is on a");
     let in_cell = |glyph: &&FrameGlyph| matches!(glyph, FrameGlyph::Char { x: at, y, height, .. }
         if *at >= x - 0.5 && *at < x + width - 0.5 && cursor.y + 0.5 >= *y && cursor.y + 0.5 < *y + *height);
     let there: Vec<(char, GlyphRowRole)> = frame.glyphs.iter().filter(in_cell).filter_map(|g| match g {
@@ -269,4 +269,42 @@ fn an_oversized_current_line_number_is_not_what_the_box_inverts() {
         _ => None,
     }).collect();
     assert_eq!(covered, vec!['a']);
+}
+
+/// A zero-width combining mark not composed with its base (`a` U+0301)
+/// is a glyph of its own at the place of the character after it: with
+/// point on either, the box draws that one inverse alone, laid out whole
+/// or with only the cursor placed anew.
+#[test]
+fn a_zero_width_mark_and_the_character_after_it_invert_alone() {
+    use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
+    let mut vm = Vm::new();
+    let face = vm.display_default_face().unwrap();
+    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
+    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    vm.eval_source("(set-buffer (get-buffer-create \"marks\")) (insert \"xa\u{301}B\\n\") (set-window-buffer nil (current-buffer)) (goto-char 1)").unwrap();
+    let mut snap = vm.frame_snapshot(800, 600).unwrap();
+    let id = snap.windows[0].snapshot.id;
+    let covered = |frame: &FrameGlyphBuffer| -> Vec<char> {
+        let cursor = frame.active_cursor().unwrap();
+        frame.glyphs.iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
+            FrameGlyph::Char { char, .. } => Some(*char),
+            _ => None,
+        }).collect()
+    };
+    let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+    let (first, _) = engine.layout_frame(&snap, 1, Some((id, Color::WHITE))).unwrap();
+    let x_of = |want: char| first.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { char, x, .. } if *char == want => Some(*x),
+        _ => None,
+    });
+    assert_eq!(x_of('\u{301}'), x_of('B'), "the mark and B are two glyphs at one place");
+    for (revision, (point, want)) in (2..).zip([(2, '\u{301}'), (4, 'B')]) {
+        snap.windows[0].snapshot.point_byte = point;
+        let (whole, _) = romacs_layout::layout_frame_with_cursors(&snap, revision, id, Color::WHITE).unwrap();
+        assert_eq!(covered(&whole), vec![want], "laid out whole, point at {point}");
+        let (moved, _) = engine.layout_frame(&snap, revision, Some((id, Color::WHITE))).unwrap();
+        assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
+        assert_eq!((covered(&moved), moved.window_cursors.clone()), (vec![want], whole.window_cursors), "point at {point}");
+    }
 }

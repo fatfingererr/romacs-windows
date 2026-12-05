@@ -34,7 +34,7 @@ use glyphless::Glyphless;
 use fringe::RowMarks;
 use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{
-    Color, DisplayFrameId, DisplayWindowId, FaceId, FrameGlyphBuffer, ParentFrameRect,
+    CharCell, Color, DisplayFrameId, DisplayWindowId, FaceId, FrameGlyphBuffer, ParentFrameRect,
     PresentationId, PresentedFramePlacement, Rect,
 };
 use romacs_font::{FontRequest, FontResolver, publish_face_text};
@@ -1206,8 +1206,8 @@ fn box_step(faces: &[Face], text: &TextSlice, (default, index): (usize, usize), 
 /// One face's font metrics as the row loop collects them.
 type FaceMetrics = (f32, f32, f32, f32);
 /// The point's cursor rectangle as the row loop tracks it: x, y, width,
-/// height, ascent, and the x and width of the character it shows on.
-type CursorRect = (f32, f32, f32, f32, f32, Option<(f32, f32)>);
+/// height, ascent, and the character it shows on, its x the window's.
+type CursorRect = (f32, f32, f32, f32, f32, Option<CharCell>);
 
 /// The window's cursor at RECT, CURSOR saying whether the window is
 /// selected and its colour, in a text area at OX, OY, BODY tall.
@@ -1235,7 +1235,7 @@ fn add_cursor(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, (ox, oy, 
                 frame.add_cursor(window, ox + x, oy + y, width, height, style, color);
                 if let Some(published) = frame.window_cursors.last_mut() {
                     published.active = active;
-                    published.char_cell = cell.map(|(x, width)| (ox + x, width));
+                    published.char_cell = cell.map(|cell| CharCell { x: ox + cell.x, ..cell });
                 }
             }
         }

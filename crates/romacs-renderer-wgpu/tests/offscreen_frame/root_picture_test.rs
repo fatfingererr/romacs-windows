@@ -190,7 +190,7 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
         active: true,
-        char_cell: Some((2.0 + col as f32 * CELL, CELL)),
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + col as f32 * CELL, width: CELL, byte: None }),
     });
     // The other window's cursor, unselected: drawn hollow.
     frame.window_cursors.push(WindowCursor {
@@ -550,7 +550,7 @@ fn typing_frame(lines: [&str; 2], (row, col): (u32, u16)) -> FrameGlyphBuffer {
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::BLACK,
         active: true,
-        char_cell: Some((2.0 + f32::from(col) * CELL, CELL)),
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + f32::from(col) * CELL, width: CELL, byte: None }),
     });
     frame
 }
@@ -605,7 +605,7 @@ fn a_cursor_moving_under_a_tall_header_line_patches_as_drawn_whole() {
     let mut on_a = on_icon.clone();
     let cursor = &mut on_a.window_cursors[0];
     (cursor.x, cursor.y, cursor.width, cursor.height) = (7.0, 16.0, 7.0, 12.0);
-    cursor.char_cell = Some((7.0, 7.0));
+    cursor.char_cell = Some(romacs_display_protocol::CharCell { x: 7.0, width: 7.0, byte: None });
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     let mut painted = Vec::new();
     for (name, frame) in [("first", &on_icon), ("pictured", &on_icon), ("moved", &on_a), ("back", &on_icon)] {
@@ -670,7 +670,7 @@ fn a_cursor_clamped_off_its_character_patches_as_drawn_whole() {
     let on_b = super::cursor_test::scrolled_frame(Color::BLACK);
     let mut on_c = on_b.clone();
     let cursor = &mut on_c.window_cursors[0];
-    (cursor.x, cursor.char_cell) = (15.0, Some((15.0, 10.0)));
+    (cursor.x, cursor.char_cell) = (15.0, Some(romacs_display_protocol::CharCell { x: 15.0, width: 10.0, byte: None }));
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     for (name, frame) in [("first", &on_c), ("pictured", &on_c), ("moved", &on_b), ("back", &on_c)] {
         let mapping = mapping_for(frame, W, H);

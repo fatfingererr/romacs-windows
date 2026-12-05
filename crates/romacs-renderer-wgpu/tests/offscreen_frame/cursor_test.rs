@@ -77,7 +77,7 @@ pub(super) fn tall_header_frame(style: CursorStyle, cursor_fg: Option<Color>) ->
             color: Color::rgb(1.0, 0.5, 0.0),
             cursor_fg,
             active: true,
-            char_cell: Some((0.0, 7.0)),
+            char_cell: Some(romacs_display_protocol::CharCell { x: 0.0, width: 7.0, byte: None }),
         });
     }
     frame
@@ -106,7 +106,7 @@ pub(super) fn scrolled_frame(cursor_fg: Color) -> FrameGlyphBuffer {
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg,
         active: true,
-        char_cell: Some((5.0, 10.0)),
+        char_cell: Some(romacs_display_protocol::CharCell { x: 5.0, width: 10.0, byte: None }),
     });
     frame
 }

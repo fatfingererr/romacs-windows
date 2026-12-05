@@ -22,6 +22,7 @@ use crate::font::{
     ResolvedFontId, ResolvedFontIdentity,
     ResolvedFontTable, ResolvedGlyph, ResolvedGlyphId, ShapedClusterTable,
 };
+use crate::frame_glyphs::CharCell;
 use crate::pane_picture::{
     ImageIdSpace, PaneFrame, PaneHead, PanePicture, PictureError, PANE_BOX_LIMIT, PANE_PICTURE_FORMAT,
 };
@@ -92,7 +93,7 @@ fn cursor(window: DisplayWindowId) -> WindowCursor {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
-        char_cell: Some((0.0, 8.0)),
+        char_cell: Some(CharCell { x: 0.0, width: 8.0, byte: Some(0) }),
     }
 }
 
@@ -121,13 +122,13 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
         FrameGlyph::Char {
             window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 0),
             bidi_level: 0, char: 'a', composed: None, x: 0.0, y: 0.0, baseline: 12.0,
-            width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges,
+            width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges, byte: Some(0),
         },
         FrameGlyph::Char {
             window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 1),
             bidi_level: 1, char: '\u{2764}', composed: Some(HEART.into()), x: 8.0, y: 0.0,
             baseline: 12.0, width: 16.0, height: 16.0, ascent: 12.0, face_id: EMOJI,
-            box_vertical_edges: BoxVerticalEdges::Both,
+            box_vertical_edges: BoxVerticalEdges::Both, byte: Some(1),
         },
         FrameGlyph::Stretch {
             window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 3),

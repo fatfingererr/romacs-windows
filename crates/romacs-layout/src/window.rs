@@ -442,17 +442,17 @@ fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &
     let top = frame.slot_row(ey);
     for op in ops {
         match op {
-            Op::Char { ch, x, y, dy, width, height, ascent, ink, edges } => {
+            Op::Char { ch, x, y, dy, width, height, ascent, ink, edges, byte: shows } => {
                 let row = if *y == 0.0 { top } else { frame.slot_row(ey + y) };
                 frame.add_char_on_row(*ch, (ex + x, ey + y, row), (*width, *height, *ascent), ids.of(*ink, slots), *edges);
-                if *dy != 0.0 && let Some(FrameGlyph::Char { y, baseline, .. }) = frame.glyphs.last_mut() { *y += dy; *baseline += dy; }
+                if let Some(FrameGlyph::Char { y, baseline, byte, .. }) = frame.glyphs.last_mut() { *byte = *shows; if *dy != 0.0 { *y += dy; *baseline += dy; } }
             }
-            Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges } => {
+            Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges, byte: shows } => {
                 let id = ids.of(Ink::Face(*slot), slots);
                 if let Some(resolver) = fonts.resolver() { crate::publish_selected_glyph(frame, resolver, id, text); }
                 frame.add_composed_char(text, *ch, ex + x, ey, *width, *height, *ascent, false);
-                if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, .. }) = frame.glyphs.last_mut() {
-                    (*face_id, *box_vertical_edges) = (id, *edges);
+                if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, byte, .. }) = frame.glyphs.last_mut() {
+                    (*face_id, *box_vertical_edges, *byte) = (id, *edges, *shows);
                     if *dy != 0.0 { *y += dy; *baseline += dy; }
                 }
             }

@@ -217,6 +217,11 @@ pub enum FrameGlyph {
         /// `left_box_line_p` / `right_box_line_p` flags independently control
         /// only the two terminal sides.
         box_vertical_edges: BoxVerticalEdges,
+        /// The byte, from its row's start, of the buffer character it
+        /// shows (GNU's glyph charpos, row-relative so an edit leaves
+        /// other rows' glyphs equal); none for a glyph no buffer
+        /// character makes (bands, line numbers, truncation glyphs).
+        byte: Option<u32>,
     },
 
     /// Stretch (whitespace) glyph
@@ -709,12 +714,22 @@ pub struct WindowCursor {
     pub cursor_fg: Color,
     /// True for the selected window's cursor.
     pub active: bool,
-    /// The x and width, frame-absolute and unclipped, of the buffer
-    /// character the cursor shows on, which its box draws inverse: layout
-    /// names it, as the cursor may be clamped off it (a character partly
-    /// scrolled out on the left). None on no character (a line's end, a
+    /// The character the cursor shows on, which its box draws inverse:
+    /// layout names it, as the cursor may be clamped off it (a character
+    /// partly scrolled out on the left) or share its place with another
+    /// (a zero-width mark). None on no character (a line's end, a
     /// stretch, an image).
-    pub char_cell: Option<(f32, f32)>,
+    pub char_cell: Option<CharCell>,
+}
+
+/// The character glyph a cursor shows on: where its cell starts, x
+/// frame-absolute and unclipped, how wide it is, and the `byte` its glyph
+/// carries (none for a truncation glyph).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CharCell {
+    pub x: f32,
+    pub width: f32,
+    pub byte: Option<u32>,
 }
 
 impl WindowCursor {
@@ -725,25 +740,30 @@ impl WindowCursor {
     }
 
     /// Where the character the box draws inverse may be: its cell's
-    /// columns, half a pixel to the left for float rounding, by the
-    /// cursor's rows. Every glyph [`Self::covers`] takes overlaps it.
+    /// columns, half a pixel to the left for float rounding and at least
+    /// a pixel wide for a zero-width mark, by the cursor's rows. Every
+    /// glyph [`Self::covers`] takes overlaps it.
     #[must_use]
     pub fn inverse_bounds(&self) -> Option<Rect> {
-        self.char_cell.map(|(x, width)| Rect::new(x - 0.5, self.y, width, self.height))
+        self.char_cell.map(|cell| Rect::new(cell.x - 0.5, self.y, cell.width.max(1.0), self.height))
     }
 
     /// Whether GLYPH is the buffer character this cursor's box draws
-    /// inverse: a body character of its window whose x is in the char
-    /// cell's columns and whose cell holds the box's top edge. The slack
-    /// keeps a neighbour sharing an edge (the glyph after, the row above)
-    /// out; a gutter digit or band character never is one.
+    /// inverse: a body character of its window showing the char cell's
+    /// byte, whose x is in the cell's columns (the first of a character's
+    /// glyphs) and whose cell holds the box's top edge. The byte tells
+    /// apart glyphs sharing a place (a zero-width mark and the character
+    /// after it); a gutter digit or band character never is one.
     #[must_use]
     pub fn covers(&self, glyph: &FrameGlyph) -> bool {
-        let (Some(bounds), FrameGlyph::Char { window_id, row_role: GlyphRowRole::Text, x, y, height, .. }) = (self.inverse_bounds(), glyph) else {
+        let (Some(cell), Some(bounds), FrameGlyph::Char { window_id, row_role: GlyphRowRole::Text, x, y, height, byte, .. }) =
+            (self.char_cell, self.inverse_bounds(), glyph)
+        else {
             return false;
         };
         let top = self.y + 0.5;
         *window_id == self.window_id
+            && *byte == cell.byte
             && *x >= bounds.x
             && *x < bounds.x + bounds.width
             && top >= *y
@@ -1712,6 +1732,7 @@ impl FrameGlyphBuffer {
             ascent,
             face_id,
             box_vertical_edges,
+            byte: None,
         });
     }
 
@@ -1745,8 +1766,20 @@ impl FrameGlyphBuffer {
             ascent,
             face_id: self.current_face_id,
             box_vertical_edges: BoxVerticalEdges::Both,
+            byte: None,
         };
         self.glyphs.push(glyph);
+    }
+
+    /// Name BYTE, a buffer character's from its row's start, as what
+    /// the characters from glyph FROM on show: the glyphs layout just
+    /// made of it.
+    pub fn set_char_bytes(&mut self, from: usize, byte: Option<u32>) {
+        for k in from..self.glyphs.len() {
+            if let Some(FrameGlyph::Char { byte: at, .. }) = self.glyphs.get_mut(k) {
+                *at = byte;
+            }
+        }
     }
 
     /// Get current font size

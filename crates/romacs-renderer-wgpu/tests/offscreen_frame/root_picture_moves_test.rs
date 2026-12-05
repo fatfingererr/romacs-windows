@@ -218,7 +218,7 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
         active: true,
-        char_cell: Some((2.0 + col as f32 * CELL, CELL)),
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + col as f32 * CELL, width: CELL, byte: None }),
     });
     frame
 }

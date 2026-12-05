@@ -1029,7 +1029,7 @@ fn box_cursor((x, y, width, height): (f32, f32, f32, f32)) -> WindowCursor {
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
         active: true,
-        char_cell: Some((x, width)),
+        char_cell: Some(CharCell { x, width, byte: None }),
     }
 }
 
@@ -1096,7 +1096,7 @@ fn covers_the_partly_scrolled_out_character_its_clamped_box_shows_on() {
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     buf.add_char('a', 5.0, 0.0, 10.0, 16.0, 12.0, false);
     buf.add_char('b', 15.0, 0.0, 10.0, 16.0, 12.0, false);
-    let cursor = WindowCursor { char_cell: Some((5.0, 10.0)), ..box_cursor((8.0, 0.0, 10.0, 16.0)) };
+    let cursor = WindowCursor { char_cell: Some(CharCell { x: 5.0, width: 10.0, byte: None }), ..box_cursor((8.0, 0.0, 10.0, 16.0)) };
     assert_eq!(covered(&buf, &cursor), vec!['a']);
 }
 
@@ -1116,6 +1116,20 @@ fn covers_no_line_number_band_character_or_cell_less_point() {
     assert_eq!(covered(&buf, &cursor), vec!['a'], "only the body character");
     let at_eol = WindowCursor { char_cell: None, ..cursor };
     assert!(covered(&buf, &at_eol).is_empty(), "a line's end shows on no character");
+}
+
+#[test]
+fn covers_one_of_a_zero_width_mark_and_the_character_at_its_place() {
+    // `a' U+0301 `B': the mark, zero wide, and B both at 20.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    for (at, (ch, x, width)) in [(0_u32, ('a', 10.0, 10.0)), (1, ('\u{301}', 20.0, 0.0)), (3, ('B', 20.0, 10.0))] {
+        buf.add_char(ch, x, 0.0, width, 16.0, 12.0, false);
+        buf.set_char_bytes(buf.glyphs.len() - 1, Some(at));
+    }
+    let on = |x: f32, width: f32, byte: u32| WindowCursor { char_cell: Some(CharCell { x, width, byte: Some(byte) }), ..box_cursor((x, 0.0, width.max(1.0), 16.0)) };
+    assert_eq!(covered(&buf, &on(20.0, 0.0, 1)), vec!['\u{301}']);
+    assert_eq!(covered(&buf, &on(20.0, 10.0, 3)), vec!['B']);
 }
 
 #[test]
