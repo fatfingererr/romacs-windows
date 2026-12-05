@@ -1493,6 +1493,8 @@ words go to the daemon and its lines replace the snippets."
         (should (= (length romacs-mail-tree--visible) 5))
         (should (equal (sort (hash-table-keys romacs-mail-tree--context) #'<) '(1 3 4)))
         (should (eql (romacs-mail-tree--id-at-point) 2))
+        ;; The pane opened on it marks the query's words (its mode came after).
+        (should (equal (buffer-local-value 'romacs-mail-show-terms romacs-mail-tree--pane) '("reply")))
         (romacs-mail-tree-next-matching)
         (should (eql (romacs-mail-tree--id-at-point) 5))
         (should (string-match-p "reply or last 2 of 5" (romacs-mail-tree--header-line)))

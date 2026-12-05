@@ -958,13 +958,14 @@ With KEEP-UNREAD, as when switching views, leave unread messages unread."
       (romacs-mail-show--fetch thread-id (not keep-unread)))
     (pop-to-buffer-same-window buf)))
 
-(defun romacs-mail-show-message-in (buffer thread-id message-id tree)
-  "Show message MESSAGE-ID of THREAD-ID alone in BUFFER, the pane of TREE.
-Marks it read once it shows."
+(defun romacs-mail-show-message-in (buffer thread-id message-id tree &optional terms)
+  "Show message MESSAGE-ID of THREAD-ID alone in BUFFER, the pane of TREE,
+TERMS marked (`romacs-mail-show-terms').  Marks it read once it shows."
   (with-current-buffer buffer
     (unless (derived-mode-p 'romacs-mail-show-mode)
       (romacs-mail-show-mode))
-    (setq romacs-mail-show--tree tree)
+    (setq romacs-mail-show--tree tree
+          romacs-mail-show-terms terms)
     (unless (eql romacs-mail-show--message-id message-id)
       (setq romacs-mail-show--message-id message-id
             romacs-mail-show--expanded nil))

@@ -819,9 +819,8 @@ tree when none does; a tree window too small to split shows it elsewhere."
         (when row
           (setq romacs-mail-tree--wanted id)
           (romacs-mail-tree--pane-window)
-          (let ((terms (romacs-mail-tree--marked-terms)))
-            (with-current-buffer romacs-mail-tree--pane (setq romacs-mail-show-terms terms)))
-          (romacs-mail-show-message-in romacs-mail-tree--pane romacs-mail-tree--thread-id id tree))))))
+          (romacs-mail-show-message-in romacs-mail-tree--pane romacs-mail-tree--thread-id id tree
+                                       (romacs-mail-tree--marked-terms)))))))
 
 (defun romacs-mail-tree--marked-terms ()
   "The words rows and the pane mark: the filter's, else the search's."

@@ -177,30 +177,23 @@ that asks it."
 start.  ON-CHANGE, when given, is called with the query typed so far
 each time typing rests (`romacs-mail-find-live-delay').  RET takes the
 query as typed; a completion is taken with the completion UI's insert."
-  (let ((timer nil) (sent nil))
-    (unwind-protect
-        (minibuffer-with-setup-hook
-            (lambda ()
-              (setq-local romacs-complete-preselect 'prompt)
-              (when on-change
-                (let ((minibuffer (current-buffer)))
-                  (add-hook 'post-command-hook
-                            (lambda ()
-                              (when timer (cancel-timer timer))
-                              (setq timer
-                                    (run-with-idle-timer
-                                     romacs-mail-find-live-delay nil
-                                     (lambda ()
-                                       (when (buffer-live-p minibuffer)
-                                         (let ((query (string-trim (with-current-buffer minibuffer
-                                                                     (minibuffer-contents-no-properties)))))
-                                           (unless (or (string-empty-p query) (equal query sent))
-                                             (setq sent query)
-                                             (funcall on-change query))))))))
-                            nil t))))
-          (string-trim (completing-read prompt (romacs-mail-find--table)
-                                        nil nil initial 'romacs-mail-query-history)))
-      (when timer (cancel-timer timer)))))
+  (let ((sent nil))
+    (minibuffer-with-setup-hook
+        (lambda ()
+          (setq-local romacs-complete-preselect 'prompt)
+          (when on-change
+            ;; As icomplete does: wait out the delay after each command,
+            ;; given up at the next key, so no timer is involved.
+            (add-hook 'post-command-hook
+                      (lambda ()
+                        (let ((query (string-trim (minibuffer-contents-no-properties))))
+                          (unless (or (string-empty-p query) (equal query sent))
+                            (when (sit-for romacs-mail-find-live-delay)
+                              (setq sent query)
+                              (funcall on-change query)))))
+                      90 t)))
+      (string-trim (completing-read prompt (romacs-mail-find--table)
+                                    nil nil initial 'romacs-mail-query-history)))))
 
 ;;; Hit lines
 
