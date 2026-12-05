@@ -8,7 +8,7 @@
 //! no `Drop` or address-taken local across it, so it compiles to a jump
 //! (`tools/check_threading.py` checks).
 #![forbid(unsafe_code)]
-use super::audited::{go, invoke, legacy, poll, Branch, Bytes, Hot, Kernel, Map, Pc, Regs, Wides};
+use super::audited::{go, invoke, legacy, poll, slow, Branch, Bytes, Hot, Kernel, Map, Pc, Regs, Vars, Wides};
 use super::Value;
 
 macro_rules! truth {
@@ -173,5 +173,92 @@ pub(super) fn t_consp<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Ke
 pub(super) fn t_eq<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Kernel>) -> Value {
     let regs = r.window(&mut e);
     regs[pc.a()] = truth!(regs[pc.d()] == regs[pc.d() + 1]);
+    go(e, r, pc.next())
+}
+
+/// A capture cell's index, if V names one.
+#[inline]
+fn cell(v: Value) -> Option<usize> {
+    v.tag_is(5).then(|| v.payload() as usize)
+}
+/// A late binding's value, V its register's: its cell's, or V itself where
+/// the binding was unboxed (no closure shares it).
+#[inline]
+fn late_get(e: &Hot<'_, '_, '_>, v: Value) -> Value {
+    cell(v).map_or(v, |i| e.capture_cell(i))
+}
+/// `late_get` without a call: V itself or an unpaired cell's value; None
+/// for a paired cell, whose read is the general path's.
+#[inline]
+fn late_read(e: &Hot<'_, '_, '_>, v: Value) -> Option<Value> {
+    match cell(v) {
+        Some(i) => e.unpaired_cell(i),
+        None => Some(v),
+    }
+}
+
+// Late bindings (`Op::BindLate`): the common case, a binding made lexically,
+// stays here; a dynamic one, or a paired cell, takes the general path.
+#[inline]
+pub(super) fn t_bind_late<'f>(e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    if e.special(pc.slot()) {
+        return slow(e, r, pc);
+    }
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_unbind_late<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let v = *r.slot(&mut e, pc.wide_a());
+    if !late_read(&e, v).is_some_and(|v| v != Value::UNBOUND) {
+        return slow(e, r, pc);
+    }
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_read_late<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let v = *r.slot(&mut e, pc.wide_b());
+    match late_read(&e, v) {
+        Some(v) if v != Value::UNBOUND => *r.slot(&mut e, pc.wide_a()) = v,
+        _ => return slow(e, r, pc),
+    }
+    go(e, r, pc.next())
+}
+/// Whether a late binding is dynamic now: its register's value unbound.
+#[inline]
+pub(super) fn t_late_forwarded<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let v = *r.slot(&mut e, pc.wide_b());
+    let forwarded = truth!(late_get(&e, v) == Value::UNBOUND);
+    *r.slot(&mut e, pc.wide_a()) = forwarded;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_write_late<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let binding = *r.slot(&mut e, pc.wide_a());
+    if late_get(&e, binding) == Value::UNBOUND {
+        return slow(e, r, pc);
+    }
+    let value = *r.slot(&mut e, pc.wide_b());
+    match cell(binding) {
+        Some(i) => e.set_capture_cell(i, value),
+        None => *r.slot(&mut e, pc.wide_a()) = value,
+    }
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_read_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let Some(i) = cell(*r.slot(&mut e, pc.wide_b())) else {
+        return e.fail("cell required");
+    };
+    let value = e.capture_cell(i);
+    *r.slot(&mut e, pc.wide_a()) = value;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_write_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let Some(i) = cell(*r.slot(&mut e, pc.wide_a())) else {
+        return e.fail("cell required");
+    };
+    let value = *r.slot(&mut e, pc.wide_b());
+    e.set_capture_cell(i, value);
     go(e, r, pc.next())
 }
