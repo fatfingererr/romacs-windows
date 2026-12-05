@@ -64,6 +64,21 @@ class CallsTest(unittest.TestCase):
   (when (fboundp 'gone) (when (eq x 1) (gone)) (if (stringp x) (gone) (gone))))"""
         self.assertEqual(sites(text), [('gone', 'f')] * 3)
 
+    def test_a_form_that_may_change_something_drops_the_proof_for_the_forms_after_it(self):
+        text = """(defun f ()
+  (when (fboundp 'gone) (when (fmakunbound 'gone) nil) (gone))
+  (when (fboundp 'gone) (fmakunbound 'gone) (gone))
+  (when (fboundp 'gone) (let ((x (fmakunbound 'gone))) (gone)))
+  (if (not (fboundp 'gone)) nil (setq x 1) (unknown) (gone))
+  (cond ((fboundp 'gone) (unknown) (gone))))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 5)
+
+    def test_reading_setting_and_the_guarded_call_keep_the_proof(self):
+        text = """(defun f ()
+  (when (fboundp 'gone) (setq x (list (gone) (length l))) (list (lambda (y) (unknown)) (gone))
+    (let ((y (car l))) (gone))))"""
+        self.assertEqual(sites(text), [])
+
     def test_a_guard_s_evaluated_argument_is_code(self):
         self.assertEqual(sites("(defun f () (when (fboundp (gone)) 1))"), [('gone', 'f')])
 

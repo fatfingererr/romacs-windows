@@ -61,8 +61,8 @@ CLAUSES = ('cond', 'pcase', 'pcase-exhaustive', 'cl-case', 'cl-ecase', 'cl-typec
 # What splits a file's text, its escapes dropped, into words that hold every
 # symbol the reader can make of it: a cheap test before a file is read.
 DELIMITERS = re.compile(r"[\s()\[\]\";'`,#]+")
-# Functions a test may call between a guard and the call it guards: each
-# reads and changes nothing, so it cannot unbind what the guard proved.
+# What may run between a guard and the call it guards: each reads, or sets
+# only variables, so it cannot unbind what the guard proved.
 PURE = frozenset(('fboundp', 'functionp', 'boundp', 'featurep', 'not', 'null', 'and', 'or', 'eq', 'eql',
                   'equal', 'memq', 'member', 'stringp', 'symbolp', 'consp', 'listp', 'integerp', 'numberp',
                   'display-graphic-p', 'window-system', 'framep', 'bufferp', 'windowp', 'quote', 'function',
@@ -70,7 +70,11 @@ PURE = frozenset(('fboundp', 'functionp', 'boundp', 'featurep', 'not', 'null', '
                   # event and frame readers, `string-match' (match data only)
                   'car', 'cdr', '<', '>', '<=', '>=', '=', '+', '-', 'abs', 'string-match',
                   'gnutls-available-p', 'event-start', 'event-end', 'posn-window', 'posn-x-y',
-                  'frame-pixel-width', 'frame-pixel-height', 'mouse-absolute-pixel-position'))
+                  'frame-pixel-width', 'frame-pixel-height', 'mouse-absolute-pixel-position',
+                  # assignment and list building, which leave function cells alone
+                  'setq', 'progn', 'list', 'cons', 'append', 'length',
+                  # control forms, pure when every form in them is
+                  'if', 'when', 'unless'))
 MARKS = re.compile(r"#'|,@|,|'|`")
 ESCAPE = re.compile(r'\\(.)', re.S)
 
@@ -146,22 +150,26 @@ def proves(test, guards):
     if h in NEGATIONS and len(kids) == 2:
         true, false = proves(kids[1], guards)
         return false, true
-    kept = guards if pure(test) else EMPTY
+    kept = guards if not guards or pure(test, guards) else EMPTY
     if h == 'and':
         return and_guards(kids[1:], guards)[1], kept
     return kept, kept
 
 
-def pure(node):
-    """Whether evaluating NODE changes nothing: data, a variable, a call of
-    a PURE function whose arguments are pure, or a `let' of pure forms."""
+def pure(node, guards=EMPTY):
+    """Whether evaluating NODE, where GUARDS are proved bound, can unbind no
+    function: data, a variable, a `let' of such forms, or a call of a PURE
+    function or of one of GUARDS (the function a guard asked about) whose
+    arguments are such forms, or a `lambda', which runs nothing."""
     if node.kind != 'list' or lf.literal(node):
         return True
     h, kids = head(node), node.kids
+    if h == 'lambda':
+        return True
     if h in ('let', 'let*') and len(kids) > 1 and kids[1].kind == 'list':
         values = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]]
-        return all(pure(k) for k in values + kids[2:])
-    return h in PURE and all(pure(k) for k in kids[1:])
+        return all(pure(k, guards) for k in values + kids[2:])
+    return (h in PURE or h in guards) and all(pure(k, guards) for k in kids[1:])
 
 
 def and_guards(tests, guards):
@@ -174,6 +182,16 @@ def and_guards(tests, guards):
     return before, guards
 
 
+def threaded(forms, guards):
+    """[(form, names proved bound where it runs)] of FORMS run in turn from
+    GUARDS: a form that may change something loses them for the forms after it."""
+    out = []
+    for form in forms:
+        out.append((form, guards))
+        guards = guards if not guards or pure(form, guards) else EMPTY
+    return out
+
+
 def guarded_kids(node, guards):
     """[(kid, names proved bound where it runs)] of NODE, a list run where
     GUARDS are, by its tests."""
@@ -183,9 +201,9 @@ def guarded_kids(node, guards):
     if h in THEN_ONLY + WHEN_TRUE + ('unless',) and len(kids) > 2:
         true, false = proves(kids[1], guards)
         if h in THEN_ONLY:
-            return [(k, true if i == 2 else false if i > 2 else guards) for i, k in enumerate(kids)]
-        return [(k, (false if h == 'unless' else true) if i >= 2 else guards) for i, k in enumerate(kids)]
-    return [(kid, guards) for kid in kids]
+            return [(kids[0], guards), (kids[1], guards), (kids[2], true)] + threaded(kids[3:], false)
+        return [(kids[0], guards), (kids[1], guards)] + threaded(kids[2:], false if h == 'unless' else true)
+    return threaded(kids, guards)
 
 
 def arglist_at(node):
@@ -212,7 +230,7 @@ def evaluated(node, guards):
     elif h == 'lambda':
         code = kids[2:]
     elif h in BINDERS and len(kids) > 1 and kids[1].kind == 'list':
-        code = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]] + kids[2:]
+        return threaded([v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]] + kids[2:], guards)
     elif h in LOCAL_FUNCTIONS and len(kids) > 1:
         code = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[2:]] + kids[2:]
     elif h == 'condition-case':
@@ -237,7 +255,7 @@ def clause_kids(node, guards):
         if clause.kind != 'list' or not clause.kids:
             continue
         true, false = proves(clause.kids[0], guards)
-        out += [(clause.kids[0], guards)] + [(k, true) for k in clause.kids[1:]]
+        out += [(clause.kids[0], guards)] + threaded(clause.kids[1:], true)
         guards = false
     return out
 

@@ -2,4 +2,5 @@ platform: X11 build only (Romacs frames are Wayland, pgtk-style)
 called: lisp/dnd.el dnd-begin-drag-files
 called: lisp/dnd.el dnd-begin-file-drag
 called: lisp/dnd.el dnd-begin-text-drag
+called: lisp/mouse.el mouse-drag-and-drop-region
 called: lisp/x-dnd.el x-dnd-do-direct-save

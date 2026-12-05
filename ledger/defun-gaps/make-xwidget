@@ -1,2 +1,3 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/net/shr.el shr-tag-video
 called: lisp/xwidget.el xwidget-insert
