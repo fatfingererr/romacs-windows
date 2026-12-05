@@ -250,8 +250,12 @@ CALLBACK runs in this buffer, unless it died or was refreshed since."
 
 (defun vc-change--review-key (entry)
   "The key ENTRY's reviewed mark is kept under: its file and its new content,
-by object name or, for a file on disk, by fingerprint."
-  (cons (plist-get entry :file) (or (plist-get entry :new-oid) (plist-get entry :fingerprint))))
+by object name or, for a file on disk, by fingerprint; a deletion by the
+object name of the content it deletes."
+  (cons (plist-get entry :file)
+        (if (and (eq (plist-get entry :status) 'deleted) (plist-get entry :old-oid))
+            (list 'deleted (plist-get entry :old-oid))
+          (or (plist-get entry :new-oid) (plist-get entry :fingerprint)))))
 
 (defun vc-change--reviewed-p (entry)
   "Whether ENTRY is marked reviewed."

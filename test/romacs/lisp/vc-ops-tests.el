@@ -715,6 +715,48 @@ come from the backend as the prompt shows, hold it."
         (should-not (file-exists-p tree))
         (should-not (member "feat" (vc-ops-tests--branches root)))))))
 
+(ert-deftest vc-ops-review-change-view-acts-only-on-its-branch ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
+      (let ((view (vc-ops-tests--open-row (vc-ops-tests--reviewing root) (list 'worktree tree))))
+        ;; The worktree switched to another branch at the same commit.
+        (vc-ops-tests--git tree "checkout" "-q" "-b" "different")
+        (vc-ops-tests--reviewing root)
+        (with-current-buffer view
+          (should (string-match-p "no longer on branch feat" (cadr (should-error (vc-review-change-drop) :type 'user-error))))
+          (should (string-match-p "no longer on branch feat" (cadr (should-error (vc-review-change-land) :type 'user-error)))))
+        (should (file-exists-p tree))
+        (should (member "different" (vc-ops-tests--branches root)))
+        (should (member "feat" (vc-ops-tests--branches root)))))))
+
+(ert-deftest vc-ops-review-change-view-lands-only-against-its-trunk ()
+  (vc-ops-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-ops-tests--commit root "a.txt" "two\n" "two")
+      (vc-ops-tests--git root "branch" "release" "HEAD~1")
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
+      (let* ((list (vc-ops-tests--reviewing root))
+             (view (vc-ops-tests--open-row list (list 'worktree tree))))
+        ;; The list compares with another trunk now: refused.
+        (with-current-buffer list
+          (setq-local vc-review-trunk "release")
+          (vc-review-refresh)
+          (let ((deadline (+ (float-time) 20)))
+            (while (and vc-review--loading (< (float-time) deadline)) (accept-process-output nil 0.05))))
+        (with-current-buffer view
+          (should (string-match-p "trunk changed" (cadr (should-error (vc-review-change-land) :type 'user-error)))))
+        (should (equal (vc-ops-tests--head root "release") (vc-ops-tests--head root "main~1")))
+        ;; The same trunk, moved back under the view's base: refused too.
+        (vc-ops-tests--reviewing root)
+        (vc-ops-tests--git root "reset" "-q" "--hard" "HEAD~1")
+        (vc-ops-tests--reviewing root)
+        (with-current-buffer view
+          (should (string-match-p "the trunk changed; reopen the view" (vc-ops-tests--do t #'vc-review-change-land))))
+        (should-not (equal (vc-ops-tests--head root) (vc-ops-tests--head tree)))))))
+
 (ert-deftest vc-ops-review-goes-on-to-the-next-work ()
   (vc-ops-tests--with-repo
     (let ((one (expand-file-name "one" scratch))
@@ -738,10 +780,10 @@ come from the backend as the prompt shows, hold it."
         (should-not (eq next view))
         (with-current-buffer next
           (should vc-review-change-mode)
-          (should-not (equal (cdr vc-review--origin) first-id))
+          (should-not (equal (plist-get vc-review--origin :id) first-id))
           (should (equal (vc-change-target vc-change--change) (if (equal first-id (list 'worktree one)) "second" "first"))))
         (with-current-buffer list
-          (should (equal (plist-get (romacs-list-row) :id) (cdr (buffer-local-value 'vc-review--origin next)))))))))
+          (should (equal (plist-get (romacs-list-row) :id) (plist-get (buffer-local-value 'vc-review--origin next) :id))))))))
 
 ;;;; Views refresh after an operation
 

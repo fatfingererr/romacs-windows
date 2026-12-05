@@ -160,6 +160,26 @@ made are killed after."
         (vc-change-marks-tests--settle disk)
         (should-not (vc-change-marks-tests--reviewed disk))))))
 
+(ert-deftest vc-change-marks-a-deletion-is-keyed-by-what-it-deletes ()
+  (vc-change-marks-tests--with-repo
+    (delete-file (expand-file-name "b.txt" root))
+    (let ((disk (vc-change-marks-tests--view root "HEAD" :worktree)))
+      (vc-change-marks-tests--mark disk "b.txt")
+      (with-current-buffer disk (vc-change-refresh))
+      (vc-change-marks-tests--settle disk)
+      (should (equal (vc-change-marks-tests--reviewed disk) '("b.txt")))
+      ;; Other content at the same path, deleted again: not reviewed.
+      (vc-change-marks-tests--commit root "b.txt" "other\n" "other b")
+      (delete-file (expand-file-name "b.txt" root))
+      (with-current-buffer disk (vc-change-refresh))
+      (vc-change-marks-tests--settle disk)
+      (should-not (vc-change-marks-tests--reviewed disk))
+      ;; Committed, the deletion is the same content's: reviewed.
+      (vc-change-marks-tests--git root "rm" "-q" "--cached" "b.txt")
+      (vc-change-marks-tests--git root "commit" "-q" "-m" "drop b")
+      (vc-change-marks-tests--mark disk "b.txt")
+      (should (equal (vc-change-marks-tests--reviewed (vc-change-marks-tests--view root "HEAD~1" "HEAD")) '("b.txt"))))))
+
 (ert-deftest vc-change-marks-two-views-keep-each-other-s-marks ()
   (vc-change-marks-tests--with-repo
     (let ((first (vc-change-marks-tests--view root "HEAD~1" "HEAD"))

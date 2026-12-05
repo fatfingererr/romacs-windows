@@ -358,8 +358,9 @@ probe whose key is missing is not asked yet.")
 (defvar-local vc-review--running 0 "Worktree state queries running.")
 (defvar-local vc-review--owners-p nil "Whether some worktree has an owner.")
 (defvar-local vc-review--origin nil
-  "In a change view opened from a review list: (LIST . ID), the list and
-the id of the row it shows the change of.")
+  "In a change view opened from a review list: (:list :id :branch
+:trunk), the list, the id of the row it shows the change of, the row's
+branch and the trunk then.")
 
 (defvar-local vc-review--timers nil "The pending redraw and probe timers, as (REDRAW . PROBE).")
 
@@ -692,23 +693,24 @@ tip, as a review of ROW (`vc-review--opened')."
   (let* ((root (vc-review--row-root row))
          (target (plist-get row :target))
          (buffer (current-buffer))
+         (trunk vc-review--trunk)
          (action (cl-incf vc-review--action)))
     (vc-review--track
-     (vc-call-backend vc-review--backend 'change-merge-base root vc-review--trunk target
+     (vc-call-backend vc-review--backend 'change-merge-base root trunk target
                       (lambda (base error)
                         ;; Dropped once the list is gone or a newer action asked.
                         (when (and (buffer-live-p buffer) (eql action (buffer-local-value 'vc-review--action buffer)))
                           (if error
-                              (message "No common ancestor of %s and %s: %s" vc-review--trunk target error)
-                            (vc-review--opened (vc-change-show root base target) buffer row))))))))
+                              (message "No common ancestor of %s and %s: %s" trunk target error)
+                            (vc-review--opened (vc-change-show root base target) buffer row trunk))))))))
 
-(defun vc-review--opened (view list row)
-  "VIEW, a change view, shows ROW's change, a row of the review LIST: its
-files are recorded for ROW's progress, and it lands, drops or moves on
-to the next work to review (`vc-review-change-mode')."
+(defun vc-review--opened (view list row trunk)
+  "VIEW, a change view, shows ROW's change against TRUNK, a row of the
+review LIST: its files are recorded for ROW's progress, and it lands,
+drops or moves on to the next work to review (`vc-review-change-mode')."
   (with-current-buffer view
     (setq vc-change-progress-name (plist-get row :target)
-          vc-review--origin (cons list (plist-get row :id)))
+          vc-review--origin (list :list list :id (plist-get row :id) :branch (vc-review--branch-of row) :trunk trunk))
     (vc-review-change-mode)
     (vc-change-record-progress))
   view)
@@ -778,9 +780,10 @@ are not reviewed; else the empty string."
       (format ", %d of its %d files unreviewed" (- (cdr counts) (car counts)) (cdr counts))
     ""))
 
-(defun vc-review--land (row &optional counts)
+(defun vc-review--land (row &optional counts base)
   "Move the trunk up to ROW's commit after asking, the question saying
-how many of COUNTS, (REVIEWED . TOTAL) files, are not reviewed."
+how many of COUNTS, (REVIEWED . TOTAL) files, are not reviewed.  With
+BASE, refused unless ROW's commit still leaves the trunk at BASE."
   (let* ((target (plist-get row :target))
          (trunk (or vc-review--trunk (user-error "The trunk is not known yet")))
          (ahead (or (plist-get row :ahead) 0))
@@ -791,9 +794,15 @@ how many of COUNTS, (REVIEWED . TOTAL) files, are not reviewed."
           ((zerop ahead) (user-error "%s has no commit %s lacks" target trunk)))
     (vc-ops-run root (format "Landing %s" target) (format "landed %s into %s" target trunk)
                 (lambda (finish)
-                  (vc-ops-ask finish (format "Land %d commits of %s into %s%s? " ahead target trunk
-                                             (vc-review--unreviewed-note counts))
-                              (lambda () (vc-ops-step finish root 'ops-land head trunk finish)))))))
+                  (let ((ask (lambda ()
+                               (vc-ops-ask finish (format "Land %d commits of %s into %s%s? " ahead target trunk
+                                                          (vc-review--unreviewed-note counts))
+                                           (lambda () (vc-ops-step finish root 'ops-land head trunk finish))))))
+                    (if (not base) (funcall ask)
+                      (vc-ops-step finish root 'change-merge-base trunk head
+                                   (vc-ops-then finish (lambda (id)
+                                                         (if (equal id base) (funcall ask)
+                                                           (funcall finish "the trunk changed; reopen the view")))))))))))
 
 (defun vc-review-drop ()
   "Drop the row's work, after one question listing what goes: its
@@ -860,34 +869,47 @@ it no longer has the row's branch and commit out."
   "The list's rows as it knows them now, the settled ones too."
   (vc-review-rows vc-review--work vc-review--trunk t vc-review--probes))
 
+(defun vc-review--origin-list ()
+  "The live review list this change view was opened from, or a user error."
+  (let ((list (plist-get (or vc-review--origin (user-error "Not opened from a review list")) :list)))
+    (if (buffer-live-p list) list (user-error "The review list is gone"))))
+
 (defun vc-review--origin-row ()
   "The review list's row this change view shows, as the list has it now;
-refused once the list is gone, no longer lists it, or its commit is not
-the one this view shows."
-  (pcase-let* ((`(,list . ,id) (or vc-review--origin (user-error "Not opened from a review list")))
-               (row (and (buffer-live-p list)
-                         (with-current-buffer list
-                           (seq-find (lambda (r) (equal (plist-get r :id) id)) (vc-review--all-rows))))))
+refused once the list is gone, no longer lists it, the row's branch is
+another, or its commit is not the one this view shows."
+  (let* ((id (plist-get vc-review--origin :id))
+         (row (with-current-buffer (vc-review--origin-list)
+                (seq-find (lambda (r) (equal (plist-get r :id) id)) (vc-review--all-rows)))))
     (cond ((not row) (user-error "The review list no longer has this work"))
           ((vc-change-busy-p) (user-error "Still listing the files; try again when they show"))
+          ((not (equal (vc-review--branch-of row) (plist-get vc-review--origin :branch)))
+           (user-error "This work is no longer on branch %s; reopen the view"
+                       (or (plist-get vc-review--origin :branch) "(detached)")))
           ((not (equal (plist-get row :head) (vc-change-target-id)))
            (user-error "%s moved on since; refresh the list and this view" (plist-get row :target)))
           (t row))))
 
 (defun vc-review-change-land ()
   "Move the trunk up to the commit this view shows, a review list's work,
-after asking; the question says how many files are not marked reviewed."
+after asking; the question says how many files are not marked reviewed.
+Refused once the list's trunk is not the one this view compared with, or
+the work no longer leaves it where the view's change starts."
   (interactive nil vc-change-mode)
   (let ((row (vc-review--origin-row))
-        (counts (vc-change-review-counts)))
-    (with-current-buffer (car vc-review--origin) (vc-review--land row counts))))
+        (counts (vc-change-review-counts))
+        (base (vc-change-base vc-change--change))
+        (trunk (plist-get vc-review--origin :trunk)))
+    (with-current-buffer (vc-review--origin-list)
+      (unless (equal vc-review--trunk trunk) (user-error "The trunk changed; reopen the view"))
+      (vc-review--land row counts base))))
 
 (defun vc-review-change-drop ()
   "Drop the work this view shows, a review list's worktree and branch,
 after one question listing what goes."
   (interactive nil vc-change-mode)
   (let ((row (vc-review--origin-row)))
-    (with-current-buffer (car vc-review--origin) (vc-review--drop row))))
+    (with-current-buffer (vc-review--origin-list) (vc-review--drop row))))
 
 (defun vc-review-next-row (rows id)
   "The row of ROWS to review after the one ID names, wrapping round: not
@@ -904,12 +926,11 @@ the first such."
   "Open the change of the review list's next work to review, after the
 one this view shows; the list's point goes to its row."
   (interactive nil vc-change-mode)
-  (pcase-let ((`(,list . ,id) (or vc-review--origin (user-error "Not opened from a review list"))))
-    (unless (buffer-live-p list) (user-error "The review list is gone"))
-    (with-current-buffer list
+  (let ((id (plist-get vc-review--origin :id)))
+    (with-current-buffer (vc-review--origin-list)
       (let ((next (or (vc-review-next-row (vc-review--all-rows) id) (user-error "Nothing else to review"))))
         (romacs-list-goto (plist-get next :id))
-        (dolist (window (get-buffer-window-list list nil t)) (set-window-point window (point)))
+        (dolist (window (get-buffer-window-list (current-buffer) nil t)) (set-window-point window (point)))
         (vc-review--show next)))))
 
 (keymap-popup-define vc-review-change-map
