@@ -3066,14 +3066,18 @@ has startup steps."
   "Replay copies whose harness is still to be set from their first record
 \(`romacs-agent--harness-at').")
 
-(declare-function romacs-agent-events-run-harness "romacs-agent-events" (session end))
-
 (defun romacs-agent--harness-at (session seq)
   "The harness SESSION's record SEQ ran under: the one its last run note
 up to SEQ names, else the one its records began in; for a session that
 never switched harness (`romacs-agent-switch-harness'), its own."
   (if-let* ((start (romacs-agent--switched-from session)))
-      (or (and (romacs-agent-events-p session) (romacs-agent-events-run-harness session seq)) (intern start))
+      (or (when-let* ((record (romacs-agent--journal-last
+                               session '("\"type\":\"run\"")
+                               (lambda (record)
+                                 (and (<= (gethash "seq" record 0) seq) (romacs-agent--note-p record "run")
+                                      (stringp (gethash "harness" (gethash "note" record))))))))
+            (intern (gethash "harness" (gethash "note" record))))
+          (intern start))
     (romacs-agent-harness session)))
 
 (defun romacs-agent--switched-from (session)
