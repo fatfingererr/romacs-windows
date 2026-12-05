@@ -2623,10 +2623,13 @@ impl<'a> Windows<'a> {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         Ok(self.vm.frame(frame).map_err(internal)?.terminal)
     }
+    /// GNU `decode_terminal`: OBJECT's live terminal, OBJECT a terminal or a
+    /// frame (nil the selected one). A deleted frame has none, as GNU's
+    /// `delete_frame` clears its terminal.
     fn terminal(&mut self, object: Value) -> Option<Value> {
         let object = if object == Value::NIL { self.frame() } else { object };
         let terminal = match self.vm.object_if(object) {
-            Some(Object::Frame(f)) => f.terminal,
+            Some(Object::Frame(f)) if f.live => f.terminal,
             Some(Object::Terminal(_)) => object,
             _ => return None,
         };
