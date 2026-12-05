@@ -37,7 +37,7 @@
 (require 'romacs-list)
 (require 'romacs-key-hint)
 
-(declare-function vc-change-show "vc-change" (root base target &optional title))
+(require 'vc-change)
 (declare-function romacs-icon "romacs-icons" (name &optional face))
 (defvar romacs-icons-mode)
 (defvar romacs-icons-surfaces)
@@ -549,7 +549,6 @@ known only after redisplay."
 (defun vc-review-show ()
   "Show the change of the row's branch: from where it left the trunk to its tip."
   (interactive nil vc-review-mode)
-  (require 'vc-change nil t)
   (let* ((row (vc-review--row))
          (root (vc-review--row-root row))
          (target (plist-get row :target))
@@ -565,7 +564,6 @@ known only after redisplay."
 (defun vc-review-show-uncommitted ()
   "Show the uncommitted changes of the row's worktree: HEAD to the files."
   (interactive nil vc-review-mode)
-  (require 'vc-change nil t)
   (vc-change-show (vc-review--worktree-of (vc-review--row)) "HEAD" :worktree))
 
 (defun vc-review-log-range (backend root base target)
