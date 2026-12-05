@@ -174,6 +174,8 @@ fn command(side: &Side, server: &str, args: &[&str]) -> std::process::Command {
 
 /// The most of a child's stream kept; the rest is read and dropped.
 const OUTPUT_KEPT: usize = 8 << 20;
+/// The most of a child's stream one turn reads: a default pipe's worth.
+const TURN: usize = 64 << 10;
 /// How long a wait for a child sleeps at most without a process descriptor
 /// to wake it at its exit.
 const EXIT_POLL: Duration = Duration::from_millis(20);
@@ -193,21 +195,35 @@ impl Stream {
         Ok(Self { file: fd.into(), kept: Vec::new(), open: true })
     }
 
-    /// One turn's read of what the stream holds now, a pipe's worth at
+    /// One turn's read of what the stream holds now, [`TURN`] bytes at
     /// most, never waiting for more: a writer that never stops cannot keep
     /// the other stream, the child's end or the deadline from their turn.
-    /// Its first [`OUTPUT_KEPT`] bytes are kept.
-    fn take(&mut self) {
-        if !self.open { return; }
-        let mut buffer = vec![0; 64 << 10];
+    /// Its first [`OUTPUT_KEPT`] bytes are kept; how many it read.
+    fn take(&mut self) -> usize {
+        if !self.open { return 0; }
+        let mut buffer = vec![0; TURN];
         match std::io::Read::read(&mut self.file, &mut buffer) {
-            Ok(0) => self.open = false,
+            Ok(0) => { self.open = false; 0 }
             Ok(read) => {
                 let room = OUTPUT_KEPT.saturating_sub(self.kept.len());
                 self.kept.extend_from_slice(&buffer[..read.min(room)]);
+                read
             }
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => {}
-            Err(_) => self.open = false,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => 0,
+            Err(_) => { self.open = false; 0 }
+        }
+    }
+
+    /// Once the child ended: what the stream holds then, all of it (a pipe
+    /// it enlarged holds more than a turn), and none written after by a
+    /// descendant writing on.  Where the count cannot be read, a turn.
+    fn finish(&mut self) {
+        let queued = rustix::io::ioctl_fionread(&self.file).ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(TURN);
+        let mut left = queued;
+        while self.open && left > 0 {
+            let read = self.take();
+            if read == 0 { break; }
+            left = left.saturating_sub(read);
         }
     }
 }
@@ -226,10 +242,10 @@ fn ready(streams: &[Stream], exited: Option<&std::os::fd::OwnedFd>, deadline: In
 }
 
 /// Run COMMAND for at most LIMIT, its output read meanwhile on this thread:
-/// its status and its output, or why not.  Once it ends, one more turn of
-/// what its streams hold is its output: all it wrote, a pipe holding no
-/// more, and a descendant holding them open or writing on is not waited
-/// for.  Past LIMIT it is killed and reaped.
+/// its status and its output, or why not.  Once it ends, what its streams
+/// hold then is its output (`Stream::finish`): a descendant holding them
+/// open or writing on is not waited for.  Past LIMIT it is killed and
+/// reaped.
 fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, String), String> {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
@@ -242,10 +258,10 @@ fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, Stri
         Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(error.to_string()); }
     };
     loop {
-        streams.iter_mut().for_each(Stream::take);
+        for stream in &mut streams { stream.take(); }
         match child.try_wait() {
             Ok(Some(status)) => {
-                streams.iter_mut().for_each(Stream::take);
+                for stream in &mut streams { stream.finish(); }
                 let text: String = streams.iter().map(|stream| String::from_utf8_lossy(&stream.kept).into_owned()).collect();
                 return Ok((status.code().unwrap_or(-1), text));
             }
@@ -678,11 +694,44 @@ mod tests {
         while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
         assert!(written > 64 << 10, "only {written} bytes fit");
         let mut stream = Stream::new(reader).unwrap();
-        stream.take();
-        assert_eq!(stream.kept.len(), 64 << 10, "one turn");
+        assert_eq!(stream.take(), TURN, "one turn");
+        assert_eq!(stream.kept.len(), TURN);
         stream.take();
         assert_eq!(stream.kept.len(), (128 << 10).min(written));
         assert!(stream.open);
+    }
+
+    /// Once the child ended, all its stream holds is read, past a turn,
+    /// and nothing written after: a writer going on is not read to its end.
+    #[test]
+    fn an_ended_childs_stream_is_read_to_what_it_held() {
+        use std::io::Write;
+        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let mut written = 0;
+        while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
+        assert!(written > 2 * TURN, "only {written} bytes fit");
+        let mut stream = Stream::new(reader).unwrap();
+        stream.finish();
+        assert_eq!(stream.kept.len(), written, "all it held, past a turn");
+        writer.write_all(b"after").unwrap();
+        stream.kept.clear();
+        stream.finish();
+        assert_eq!(stream.kept, b"after");
+    }
+
+    /// A client that enlarged its pipe and filled it past a turn before it
+    /// ended is read whole (the turns while it runs may take some of it;
+    /// `an_ended_childs_stream_is_read_to_what_it_held` pins the rest).
+    #[test]
+    fn a_reply_queued_in_an_enlarged_pipe_is_read_whole() {
+        let mut command = std::process::Command::new("python3");
+        command.args(["-I", "-c", "import fcntl, os, sys\n\
+                       fcntl.fcntl(1, 1031, 262144)\n\
+                       os.write(1, b'a' * 196608 + b'END')"]);
+        let (code, out) = run(command, Duration::from_secs(10)).unwrap();
+        assert_eq!((code, out.len()), (0, 196_611));
+        assert!(out.ends_with("aEND"));
     }
 
     /// A client writing without end meets its deadline all the same; a
