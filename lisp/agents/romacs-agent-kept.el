@@ -17,9 +17,10 @@
 (defvar romacs-agent-loaded-functions)
 (declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
 (declare-function romacs-agent-events-last-prompt "romacs-agent-events" (session))
-(declare-function romacs-agent-events-behind-p "romacs-agent-events" (session items))
+(declare-function romacs-agent-events-journal-page "romacs-agent-events" (session items more))
+(declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
+(declare-function romacs-agent-events-journal-start "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
@@ -52,9 +53,12 @@ and nothing nested can stand at a line's start or end."
         (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))))
 
 (defun romacs-agent--journal-end (session)
-  "The place after SESSION's last record (`romacs-agent--read-journal')."
-  (if (romacs-agent-events-p session) (romacs-agent-events-end session)
-    (or (file-attribute-size (file-attributes (expand-file-name "journal.jsonl" (romacs-agent-dir session)))) 0)))
+  "The place after SESSION's last record (`romacs-agent--read-journal'):
+an imported session's, SQLite's or its journal's past them."
+  (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
+    (if (romacs-agent-events-p session)
+        (max (romacs-agent-events-end session) (1+ (or (romacs-agent-store--last-seq journal) 0)))
+      (or (file-attribute-size (file-attributes journal)) 0))))
 
 (defun romacs-agent--journal-after (session seq &optional limit)
   "The place after SESSION's record SEQ, or nil when it has none; for a
@@ -353,27 +357,26 @@ first turn, read from its start in growing spans."
   (if (not (romacs-agent-events-p session)) (romacs-agent--journal-file-notes session type end)
     ;; Its notes past SQLite's are its journal's (`romacs-agent--seq-floor').
     (append (romacs-agent-events-notes session type end)
-            (unless end (romacs-agent--journal-file-notes session type nil (romacs-agent-events-end session))))))
+            (when-let* (((null end)) (from (romacs-agent-events-journal-start session)))
+              (romacs-agent--journal-file-notes session type nil from)))))
 
 (defun romacs-agent--journal-file-notes (session type &optional end from)
-  "SESSION's journal's notes of TYPE (a string) before byte END, from seq
-FROM when given, oldest first, each a hash table: their lines are found
-by the type's text, which no string in a record can hold, and only those
-are parsed."
+  "SESSION's journal's notes of TYPE (a string) from byte FROM, a
+record's start, to byte END, oldest first, each a hash table: their
+lines are found by the type's text, which no string in a record can
+hold, and only those are parsed."
   (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
         (key (format "\"type\":%s" (json-serialize type))) (notes nil))
     (when (file-readable-p journal)
       (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil 0 end))
+        (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil (or from 0) end))
         (goto-char (point-min))
         (while (search-forward key nil t)
           (let* ((line (buffer-substring (line-beginning-position) (line-end-position)))
                  (record (ignore-errors (json-parse-string line :object-type 'hash-table
                                                            :null-object :null :false-object :false)))
                  (note (and (hash-table-p record) (gethash "note" record))))
-            (when (and (hash-table-p note) (equal (gethash "type" note) type)
-                       (or (null from) (>= (gethash "seq" record 0) from)))
-              (push note notes)))
+            (when (and (hash-table-p note) (equal (gethash "type" note) type)) (push note notes)))
           (forward-line 1))))
     (nreverse notes)))
 
@@ -498,9 +501,10 @@ views are told.  What is kept stays its records' state
 (defun romacs-agent--load-journal-tail (session manifest)
   "Restore ended SESSION from `journal.jsonl' via the Rust journal pager.
 Reads the whole file when <= 256 KiB and only the last turn when larger.
-An imported session's journal its SQLite records go past is not read
-\(`romacs-agent-events-behind-p').  Signals on an unreadable journal;
-returns non-nil when handled."
+An imported session's is read from SQLite's end on
+\(`romacs-agent-events-journal-page'), and not here when no prompt is
+there: SQLite's last turn is read first (`romacs-agent--load-events-tail').
+Signals on an unreadable journal; returns non-nil when handled."
   (when-let* ((dir (romacs-agent-dir session))
               (journal (expand-file-name "journal.jsonl" dir))
               ((file-exists-p journal)))
@@ -513,20 +517,21 @@ returns non-nil when handled."
             (let* ((page (if large
                              (romacs--harness-log-fill handle 'up 2 262144 1048576)
                            (romacs--harness-log-fill handle 'up 100000 524288 1048576)))
-                   (items (plist-get page :items)))
-              (unless (romacs-agent-events-behind-p session items)
+                   (journal (romacs-agent-events-journal-page session (plist-get page :items) (plist-get page :hole)))
+                   (records (delq nil (mapcar (lambda (item)
+                                                (when (eq (car-safe item) 'line)
+                                                  (let ((rec (ignore-errors
+                                                               (json-parse-string (nth 3 item) :object-type 'hash-table
+                                                                                  :null-object :null :false-object :false))))
+                                                    (and (hash-table-p rec) rec))))
+                                              (if journal (cdr journal) (plist-get page :items))))))
+              (unless (and journal (not (romacs-agent-events-journal-turn-p (cdr journal))))
                 ;; Its turns before this page, or in SQLite, are counted when asked.
-                (when (or large (romacs-agent-events-p session))
+                (when (or large journal)
                   (puthash session t romacs-agent--turns-partial))
                 (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
                   (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
-                (dolist (item items)
-                  (when (eq (car-safe item) 'line)
-                    (when-let* ((rec (ignore-errors
-                                       (json-parse-string (nth 3 item) :object-type 'hash-table
-                                                          :null-object :null :false-object :false)))
-                                ((hash-table-p rec)))
-                      (romacs-agent--record session rec))))
+                (dolist (rec records) (romacs-agent--record session rec))
                 t))
           (romacs--harness-log-close handle))))))
 
@@ -545,7 +550,8 @@ query finds it.  Non-nil when handled."
     (when (and (hash-table-p manifest) (stringp (gethash "harness" manifest)))
       (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
     (let ((romacs-agent-event-functions nil))
-      (romacs-agent-events-read session (lambda (rec) (romacs-agent--record session rec)) from))
+      ;; Its journal's records past SQLite's after them (`romacs-agent--read-journal').
+      (romacs-agent--read-journal session (lambda (rec) (romacs-agent--record session rec)) from))
     t))
 
 (defun romacs-agent--load-rest (session manifest)

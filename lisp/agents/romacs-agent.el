@@ -52,6 +52,7 @@
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-pager "romacs-agent-events" (session))
 (declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
+(declare-function romacs-agent-events-journal-start "romacs-agent-events" (session))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent--draft-written "romacs-agent-queue" (id))
@@ -3255,29 +3256,29 @@ Only a record holding one of NEEDLES, strings, is parsed: from SQLite
 \(`romacs-agent-events-last') or a journal (`romacs-agent--journal-file-last')."
   (if (romacs-agent-events-p session)
       ;; Records past SQLite's are in its journal (`romacs-agent--seq-floor').
-      (let ((floor (romacs-agent-events-end session)))
-        (or (romacs-agent--journal-file-last
-             session needles (lambda (record) (and (>= (gethash "seq" record 0) floor) (funcall predicate record))))
-            (romacs-agent-events-last session needles predicate)))
+      (or (when-let* ((from (romacs-agent-events-journal-start session)))
+            (romacs-agent--journal-file-last session needles predicate from))
+          (romacs-agent-events-last session needles predicate))
     (romacs-agent--journal-file-last session needles predicate)))
 
-(defun romacs-agent--journal-file-last (session needles predicate)
+(defun romacs-agent--journal-file-last (session needles predicate &optional from)
   "The last record of SESSION's journal that PREDICATE holds for, or nil.
 Only a line holding one of NEEDLES, strings, is parsed: the journal is
 read back from its end in growing spans, so a long one is read only as
-far back as that record."
+far back as that record, nor before byte FROM, a record's start."
   (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
          (end (file-attribute-size (file-attributes journal)))
+         (from (or from 0))
          (pattern (regexp-opt needles)) (span 262144) (found nil))
     (when (and end (file-readable-p journal))
       (with-temp-buffer
         (set-buffer-multibyte nil)
-        (while (and (not found) (> end 0))
-          (let ((start (max 0 (- end span))))
+        (while (and (not found) (> end from))
+          (let ((start (max from (- end span))))
             (erase-buffer)
             (insert-file-contents-literally journal nil start end)
             ;; Begun inside a record: its part is read whole with the next span.
-            (let ((first (if (= start 0) (point-min)
+            (let ((first (if (= start from) (point-min)
                            (goto-char (point-min))
                            (min (point-max) (1+ (line-end-position))))))
               (goto-char (point-max))
@@ -3288,7 +3289,7 @@ far back as that record."
                                  :object-type 'hash-table :null-object :null :false-object :false))))
                   (when (and (hash-table-p record) (funcall predicate record)) (setq found record))
                   (goto-char (line-beginning-position))))
-              (setq end (if (= start 0) 0 (+ start (1- first))) span (* 4 span)))))))
+              (setq end (if (= start from) from (+ start (1- first))) span (* 4 span)))))))
     found))
 
 (defun romacs-agent--live-records (records)
@@ -3316,13 +3317,14 @@ passed over, unparsed."
   (if (not (romacs-agent-events-p session)) (romacs-agent--read-journal-file session function from end skip)
     (romacs-agent-events-read session function from end skip)
     ;; Its records past SQLite's are its journal's, places seqs still.
-    (let ((floor (max (or from 0) (romacs-agent-events-end session))))
-      (when (or (null end) (< floor end))
-        (romacs-agent--read-journal-file
-         session (lambda (record)
-                   (let ((seq (gethash "seq" record)))
-                     (when (and (integerp seq) (>= seq floor) (or (null end) (< seq end))) (funcall function record))))
-         nil nil skip)))))
+    (when-let* ((floor (max (or from 0) (romacs-agent-events-end session)))
+                ((or (null end) (< floor end)))
+                (start (romacs-agent-events-journal-start session)))
+      (romacs-agent--read-journal-file
+       session (lambda (record)
+                 (let ((seq (gethash "seq" record)))
+                   (when (and (integerp seq) (>= seq floor) (or (null end) (< seq end))) (funcall function record))))
+       start nil skip))))
 
 (defun romacs-agent--read-lines (function skip)
   "Call FUNCTION with each record of the current buffer's lines, in order,

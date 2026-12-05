@@ -138,24 +138,73 @@ counts a journal's (crates/romacs-agent-log/src/journal.rs), or nil."
               ((integerp seq)))
     seq))
 
-(defun romacs-agent-events-behind-p (session items)
-  "Whether imported SESSION's SQLite records go on past its journal, ITEMS
-its last page: a journal kept beside its import and written on in SQLite
-since.  Then SQLite, not the journal, is read."
-  (and (romacs-agent-events-p session)
-       (let ((last (cl-some #'romacs-agent-events--line-seq (reverse items))))
-         (or (null last) (< last (1- (romacs-agent-events-end session)))))))
+(defun romacs-agent-events-journal-page (session items more)
+  "Imported SESSION's journal page ITEMS, MORE when the journal goes on
+above them, as (FROM . PAST), or nil when the journal is read alone: a
+session not imported, or a journal its import kept that runs on from
+SQLite's last record.  Else its journal is read from SQLite's end on
+\(`romacs-agent--seq-floor'): what comes before is SQLite's to give, a
+copy its import kept that SQLite went on past, or none.  PAST are ITEMS
+from there on, FROM the place SQLite's records are drawn up to above
+them, or nil while the journal goes on above."
+  (when (romacs-agent-events-p session)
+    ;; Read back from the page's end as far as the record before them.
+    (let ((end (romacs-agent-events-end session)) (back (reverse items)) (past nil) (before nil))
+      (while (and back (not before))
+        (let ((seq (romacs-agent-events--line-seq (car back))))
+          (if (and seq (< seq end)) (setq before seq) (push (car back) past)))
+        (setq back (cdr back)))
+      (cond
+       ((and before (>= before (1- end))) nil)
+       ((or before (not more)) (cons end past))
+       (t (cons nil past))))))
 
-(defun romacs-agent-events-before (session items)
-  "The seq SESSION's SQLite records are drawn up to above its journal's
-first page ITEMS, or nil when none come before it: an imported session
-whose journal began anew goes on from them (`romacs-agent--host-command'),
-and one whose journal is kept as well holds them twice."
-  (when-let* (((romacs-agent-events-p session))
-              (first (cl-some #'romacs-agent-events--line-seq items))
-              (end (min first (romacs-agent-events-end session)))
-              ((> end 1)))
-    end))
+(defun romacs-agent-events--first-seq (journal)
+  "The seq of JOURNAL's first record, read from its first line alone when
+that is short, or nil."
+  (with-temp-buffer
+    (insert-file-contents-literally journal nil 0 65536)
+    (goto-char (point-min))
+    (when-let* (((search-forward "\n" nil t))
+                (record (ignore-errors (json-parse-string (buffer-substring (point-min) (1- (point))))))
+                ((hash-table-p record))
+                (seq (gethash "seq" record))
+                ((integerp seq)))
+      seq)))
+
+(defun romacs-agent-events-journal-start (session)
+  "The byte imported SESSION's journal is read from: its first record
+from SQLite's end on (`romacs-agent-events-journal-page'), or nil when
+none is.  A journal begun anew is read whole; else it is read back by
+pages from its end as far as the record before: a copy its import kept
+is not read.  Signals when the journal is there but cannot be read."
+  (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+        (end (romacs-agent-events-end session)))
+    (cond
+     ((not (file-exists-p journal)) nil)
+     ((>= (or (romacs-agent-events--first-seq journal) 0) end) 0)
+     (t
+      (let ((handle (romacs--harness-log-open (list journal) 'journal)) (at nil))
+        (unwind-protect
+            (catch 'done
+              (while t
+                (let ((page (romacs--harness-log-fill handle 'up 64 1048576 4194304)))
+                  (dolist (item (reverse (plist-get page :items)))
+                    (when (< (or (romacs-agent-events--line-seq item) end) end) (throw 'done nil))
+                    (setq at (nth 2 item)))
+                  (unless (plist-get page :hole) (throw 'done nil)))))
+          (romacs--harness-log-close handle))
+        at)))))
+
+(defun romacs-agent-events-journal-turn-p (items)
+  "Whether journal page ITEMS hold a prompt: an imported session's first
+page read alone shows a turn (`romacs-agent-events-journal-page'), else
+SQLite's last turns are read first, then its journal past them."
+  (cl-some (lambda (item)
+             (and (eq (car-safe item) 'line) (string-search "\"romacsRequest\"" (nth 3 item))
+                  (let ((record (ignore-errors (json-parse-string (nth 3 item)))))
+                    (and (hash-table-p record) (romacs-agent--record-request record)))))
+           items))
 
 (defun romacs-agent-events-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first.

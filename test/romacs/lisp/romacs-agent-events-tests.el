@@ -32,6 +32,12 @@
           (romacs-agent-events-tests--line
            (+ seq 2) "out" (romacs-mcp--object "result" (format "answer %d" n) "type" "result"))))
 
+(defun romacs-agent-events-tests--count (needle text)
+  "How many times NEEDLE is in TEXT."
+  (let ((n 0) (at 0))
+    (while (setq at (string-search needle text at)) (setq n (1+ n) at (1+ at)))
+    n))
+
 (defun romacs-agent-events-tests--with-session (turns body)
   "Call BODY with a session whose journal holds a run note and TURNS
 turns, and its journal's file; a state root of its own."
@@ -123,6 +129,45 @@ turns, and its journal's file; a state root of its own."
          (should (= (length (romacs-agent--journal-notes session "selection")) 1))
          (should (romacs-agent--note-p (romacs-agent--journal-last session '("selection") #'always) "selection"))
          (should (romacs-agent--note-p (car (last (romacs-agent--journal-records session))) "selection")))))))
+
+;; Its journal kept beside its import or gone, an old chat SQLite went on
+;; past: a note since, journaled past SQLite's records, hides none of them
+;; from its state or its chat.
+(ert-deftest romacs-agent-events-a-note-past-an-old-chat-hides-none-of-it ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (require 'romacs-agent-log)
+  (dolist (kept '(nil t))
+    (let ((romacs-agent-store--db nil)
+          (romacs-agent-events--imported (make-hash-table :test #'equal))
+          (romacs-agent-log--chats (make-hash-table :test #'equal)))
+      (romacs-agent-events-tests--with-session
+       3
+       (lambda (session journal)
+         (should (romacs-agent-test-import session kept))
+         (dolist (line (split-string (concat (romacs-agent-events-tests--turn 4 11) (romacs-agent-events-tests--turn 5 14))
+                                     "\n" t))
+           (romacs-agent-test-append session (json-parse-string line)))
+         (setf (romacs-agent-seq session) 16)
+         ;; All its journal holds, if it is kept, SQLite holds: none of it is read.
+         (should-not (romacs-agent-events-journal-start session))
+         (let ((kept-bytes (or (file-attribute-size (file-attributes journal)) 0)))
+           (romacs-agent--note session (romacs-mcp--object "type" "selection"))
+           (should (string-search "\"seq\":17" (with-temp-buffer (insert-file-contents journal) (buffer-string))))
+           ;; Read from the note on: the copy kept before it is not read.
+           (should (= (romacs-agent-events-journal-start session) kept-bytes)))
+         (let ((dir (romacs-agent-dir session)) (id (romacs-agent-id session)))
+           (clrhash romacs-agent--sessions)
+           (romacs-agent--load dir)
+           (let* ((loaded (romacs-agent-get id))
+                  (chat (romacs-agent-log-show loaded)))
+             (unwind-protect
+                 (let ((text (with-current-buffer chat
+                               (buffer-substring-no-properties (point-min) romacs-agent-log--end))))
+                   (should (equal (list kept (romacs-agent-reply loaded)) (list kept "answer 5")))
+                   (dolist (n '(1 2 3 4 5))
+                     (should (equal (list kept n (romacs-agent-events-tests--count (format "question %d" n) text))
+                                    (list kept n 1)))))
+               (kill-buffer chat)))))))))
 
 (ert-deftest romacs-agent-events-long-session-loads-from-its-last-prompt ()
   ;; An ended session SQLite holds is read from its last prompt on, not

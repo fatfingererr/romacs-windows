@@ -142,6 +142,25 @@ state root that has said two things, its writes to its harness in
         (romacs-agent--input session "then")
         (should (equal (romacs-agent--text-of (gethash "content" (gethash "message" (car (car written))))) "then"))))))
 
+(ert-deftest romacs-agent-renew-reads-an-old-chat-on-past-sqlite ()
+  ;; An old chat's records in SQLite, its turn since in its journal past
+  ;; them: a renewal's brief carries both.
+  (romacs-agent-renew-tests--with 'claude
+    (should (romacs-agent-test-import session))
+    (should (romacs-agent-events-p session))
+    (let ((coding-system-for-write 'utf-8-unix) (seq 4))
+      (write-region (mapconcat (lambda (record)
+                                 (puthash "seq" (cl-incf seq) record) (puthash "t" (float seq) record)
+                                 (concat (romacs-agent--json record) "\n"))
+                               (list (romacs-agent-renew-tests--prompt 13 "now its docs")
+                                     (romacs-agent-renew-tests--reply "u3" "its docs are written"))
+                               "")
+                    nil (expand-file-name "journal.jsonl" (romacs-agent-dir session)) nil 'silent)
+      (setf (romacs-agent-seq session) seq))
+    (romacs-agent-renew-tests--run session)
+    (should (string-match-p "the parser is built" (romacs-agent-brief session)))
+    (should (string-match-p "its docs are written" (romacs-agent-brief session)))))
+
 (ert-deftest romacs-agent-renew-folds-from-the-journal ()
   ;; A restart reads it back: the new native id, and the brief until a
   ;; message has gone.
