@@ -1112,8 +1112,22 @@ and `fake-toasts'."
                                                     (equal (gethash "query" (cadr r)) "thread:7")
                                                     (equal (gethash "add" (cadr r)) ["seen-all"])))
                                    fake-requests)))))
+          ;; A killed pane comes back on the next load; a leaf has nothing to fold.
+          (kill-buffer pane)
+          (romacs-mail-tree--goto 5)
+          (romacs-mail-tree--load-pane (current-buffer))
+          (setq pane romacs-mail-tree--pane)
+          (should (buffer-live-p pane))
+          (should (get-buffer-window pane))
+          (should-error (romacs-mail-tree-toggle-subtree) :type 'user-error)
+          ;; A pending pane load dies with the view that asked for it.
+          (romacs-mail-tree--goto 3)
+          (romacs-mail-tree--follow)
+          (should (timerp romacs-mail-tree--timer))
           ;; `T' shows the thread flat, the pane gone.
-          (romacs-mail-tree-toggle-view)
+          (let ((tree-buffer (current-buffer)))
+            (romacs-mail-tree-toggle-view)
+            (should-not (buffer-local-value 'romacs-mail-tree--timer tree-buffer)))
           (should (derived-mode-p 'romacs-mail-show-mode))
           (should-not (get-buffer-window pane)))))))
 

@@ -70,6 +70,9 @@
 (defvar-local romacs-mail-tree--formatted nil
   "Vector of the shown rows as list rows, each nil until a page asks for it.")
 (defvar-local romacs-mail-tree--source nil "The source of the shown rows.")
+(defvar-local romacs-mail-tree--format nil "Function making shown row I a list row.")
+(defvar-local romacs-mail-tree--summary-cache nil
+  "`romacs-mail-tree--summary' of the rows, until they or their tags change.")
 (defvar-local romacs-mail-tree--collapsed nil "Hash table of message ids whose replies are hidden.")
 (defvar-local romacs-mail-tree--only nil "Sender (`from') whose messages alone match, or nil.")
 (defvar-local romacs-mail-tree--filter nil "Filter text the messages match, or nil.")
@@ -147,10 +150,11 @@ shown only as ancestors."
         (when (and skip (<= depth skip)) (setq skip nil))
         (unless skip
           (let ((kind (if keep (gethash id keep) 'match)))
+            ;; A fold hides replies only under a row that shows with its count.
             (when kind
               (push row out)
-              (when (eq kind 'context) (puthash id t context))))
-          (when (and collapsed (gethash id collapsed)) (setq skip depth)))))
+              (when (eq kind 'context) (puthash id t context))
+              (when (and collapsed (gethash id collapsed)) (setq skip depth)))))))
     (cons (vconcat (nreverse out)) context)))
 
 (defun romacs-mail-tree--graphs (rows levels)
@@ -405,7 +409,8 @@ The list rows are kept in `romacs-mail-tree--formatted'."
         (romacs-mail-tree--format-row
          row ctx (aref graphs i)
          (and collapsed (gethash id collapsed)
-              (romacs-mail-tree--descendants rows (cl-position row rows :test #'eq)))
+              (let ((n (romacs-mail-tree--descendants rows (cl-position row rows :test #'eq))))
+                (and (> n 0) n)))
          (gethash id context))))))
 
 (defun romacs-mail-tree--redisplay (&optional keep-id)
@@ -423,22 +428,33 @@ The list rows are kept in `romacs-mail-tree--formatted'."
     (setq romacs-list-rows-columns (if (romacs-mail-tree--narrow-p width)
                                        romacs-mail-tree--narrow-columns
                                      romacs-mail-tree--columns)
-          romacs-mail-tree--source (romacs-mail-tree--lazy-source
-                                    romacs-mail-tree--visible
-                                    (romacs-mail-tree--formatter romacs-mail-tree--visible width))))
-  (romacs-list-rows-show romacs-mail-tree--source)
+          romacs-mail-tree--format (romacs-mail-tree--formatter romacs-mail-tree--visible width)
+          romacs-mail-tree--source (romacs-mail-tree--lazy-source romacs-mail-tree--visible
+                                                                  romacs-mail-tree--format)))
+  (romacs-list-rows-show romacs-mail-tree--source romacs-list-rows--view)
   (when keep-id (romacs-mail-tree--goto keep-id))
   (romacs-mail-tree--mark-selection))
 
+(defun romacs-mail-tree--resized (window)
+  "Lay the tree out again when WINDOW's width crosses into narrow or out."
+  (with-current-buffer (window-buffer window)
+    (when (and romacs-mail-tree--source
+               (not (eq (romacs-mail-tree--narrow-p (romacs-list-columns (current-buffer)))
+                        (eq romacs-list-rows-columns romacs-mail-tree--narrow-columns))))
+      (romacs-mail-tree--redisplay (romacs-mail-tree--id-at-point)))))
+
 (defun romacs-mail-tree--refresh-in-place (&optional ids)
   "Draw the shown rows again from their rows' current state, each in its place.
-With IDS, only the rows of those message ids changed."
-  (let ((visible romacs-mail-tree--visible))
+With IDS, only the rows of those message ids changed.  A row already
+drawn is formatted again at once, so the list finds it by its id."
+  (let ((visible romacs-mail-tree--visible)
+        (formatted romacs-mail-tree--formatted))
     (dotimes (i (length visible))
       (let ((row (aref visible i)))
         (when (or (null ids) (memq (gethash "id" row) ids))
           (aset visible i (gethash (gethash "id" row) romacs-mail-tree--by-id row))
-          (aset romacs-mail-tree--formatted i nil)))))
+          (when (aref formatted i)
+            (aset formatted i (funcall romacs-mail-tree--format i)))))))
   (romacs-rows-changed romacs-mail-tree--source ids))
 
 (defun romacs-mail-tree--goto (id)
@@ -500,7 +516,9 @@ gutter, dimmer while the focus is in another window."
          (narrow (romacs-mail-tree--narrow-p width))
          (subject (or (and (> (length rows) 0) (gethash "subject" (aref rows 0))) "Loading thread…"))
          (parts (and (> (length rows) 0)
-                     (romacs-mail-tree--summary-parts (romacs-mail-tree--summary rows))))
+                     (romacs-mail-tree--summary-parts
+                      (or romacs-mail-tree--summary-cache
+                          (setq romacs-mail-tree--summary-cache (romacs-mail-tree--summary rows))))))
          (filter (concat
                   (if romacs-mail-tree--filter
                       (concat "  " (propertize (concat "/ " romacs-mail-tree--filter) 'face 'romacs-mail-match)
@@ -562,7 +580,8 @@ gutter, dimmer while the focus is in another window."
     (let ((in-place (and (not first) romacs-mail-tree--source
                          (romacs-mail-tree--same-shape-p romacs-mail-tree--rows rows))))
       (setq romacs-mail-tree--rows rows
-            romacs-mail-tree--by-id by-id)
+            romacs-mail-tree--by-id by-id
+            romacs-mail-tree--summary-cache nil)
       (if in-place
           (romacs-mail-tree--refresh-in-place)
         (romacs-mail-tree--redisplay keep)
@@ -600,36 +619,63 @@ gutter, dimmer while the focus is in another window."
 
 ;;; The pane
 
+(defun romacs-mail-tree--pane-buffer ()
+  "Return this tree's pane buffer, made again when it was killed."
+  (unless (buffer-live-p romacs-mail-tree--pane)
+    (setq romacs-mail-tree--pane
+          (get-buffer-create (format "*romacs-mail-message: %s*" romacs-mail-tree--thread-id))))
+  romacs-mail-tree--pane)
+
 (defun romacs-mail-tree--pane-window ()
-  "Return the window showing this tree's pane, splitting one off when none does."
-  (let ((pane romacs-mail-tree--pane))
+  "Return the window showing this tree's pane, splitting one off below the
+tree when none does; a tree window too small to split shows it elsewhere."
+  (let ((pane (romacs-mail-tree--pane-buffer)))
     (or (get-buffer-window pane)
         (when-let* ((tree-win (get-buffer-window (current-buffer))))
-          (let ((win (split-window tree-win
-                                   (max 4 (round (* romacs-mail-tree-pane-share (window-total-height tree-win))))
-                                   'below)))
-            (set-window-buffer win pane)
-            win)))))
+          (let ((win (ignore-errors
+                       (split-window tree-win
+                                     (max 4 (round (* romacs-mail-tree-pane-share (window-total-height tree-win))))
+                                     'below))))
+            (if win
+                (progn (set-window-buffer win pane) win)
+              (display-buffer pane '(nil (inhibit-same-window . t)))))))))
 
 (defun romacs-mail-tree--mark-read-locally (row)
   "Show ROW read now; the daemon's `changed' for it is then not refetched."
   (when (romacs-mail-tree--unread-p row)
     (puthash "tags" (vconcat (remove "unread" (romacs-mail-tree--tags row))) row)
+    (setq romacs-mail-tree--summary-cache nil)
     (cl-incf romacs-mail-tree--own-changes)
     (romacs-mail-tree--refresh-in-place (list (gethash "id" row)))))
+
+(defun romacs-mail-tree--cancel-timer ()
+  "Cancel a pending pane load."
+  (when (timerp romacs-mail-tree--timer) (cancel-timer romacs-mail-tree--timer))
+  (setq romacs-mail-tree--timer nil))
 
 (defun romacs-mail-tree--load-pane (tree)
   "Show TREE's wanted message (else the one at point) in its pane."
   (when (buffer-live-p tree)
     (with-current-buffer tree
-      (setq romacs-mail-tree--timer nil)
+      (romacs-mail-tree--cancel-timer)
       (let* ((id (or (romacs-mail-tree--id-at-point) romacs-mail-tree--wanted))
              (row (and id romacs-mail-tree--by-id (gethash id romacs-mail-tree--by-id))))
         (when row
           (setq romacs-mail-tree--wanted id)
           (romacs-mail-tree--pane-window)
-          (romacs-mail-show-message-in romacs-mail-tree--pane romacs-mail-tree--thread-id id tree)
-          (romacs-mail-tree--mark-read-locally row))))))
+          (romacs-mail-show-message-in romacs-mail-tree--pane romacs-mail-tree--thread-id id tree))))))
+
+(defun romacs-mail-tree--load-pane-if-shown (tree)
+  "Load TREE's pane after motion rests, unless TREE is no longer shown."
+  (when (and (buffer-live-p tree) (get-buffer-window tree t))
+    (romacs-mail-tree--load-pane tree)))
+
+(defun romacs-mail-tree-message-read (tree id)
+  "Show message ID read in TREE: its pane has just asked the daemon to."
+  (when (buffer-live-p tree)
+    (with-current-buffer tree
+      (when-let* ((row (and romacs-mail-tree--by-id (gethash id romacs-mail-tree--by-id))))
+        (romacs-mail-tree--mark-read-locally row)))))
 
 (defun romacs-mail-tree--follow ()
   "After a command, mark the row at point; load it in the pane once motion rests."
@@ -637,18 +683,20 @@ gutter, dimmer while the focus is in another window."
   (let ((id (romacs-mail-tree--id-at-point)))
     (when (and id (not (eql id romacs-mail-tree--wanted)))
       (setq romacs-mail-tree--wanted id)
-      (when (timerp romacs-mail-tree--timer) (cancel-timer romacs-mail-tree--timer))
+      (romacs-mail-tree--cancel-timer)
       (setq romacs-mail-tree--timer
             (run-with-idle-timer romacs-mail-tree-pane-delay nil
-                                 #'romacs-mail-tree--load-pane (current-buffer))))))
+                                 #'romacs-mail-tree--load-pane-if-shown (current-buffer))))))
 
 (defun romacs-mail-tree-pane-step (tree n)
   "Move TREE's point N rows and show that message in its pane now."
   (when-let* ((win (get-buffer-window tree)))
     (with-selected-window win
-      (romacs-list-next n)
-      (setq romacs-mail-tree--wanted (romacs-mail-tree--id-at-point))
-      (romacs-mail-tree--load-pane tree))
+      (let ((before (romacs-mail-tree--id-at-point)))
+        (romacs-list-next n)
+        (unless (eql before (romacs-mail-tree--id-at-point))
+          (setq romacs-mail-tree--wanted (romacs-mail-tree--id-at-point))
+          (romacs-mail-tree--load-pane tree))))
     (with-current-buffer tree (romacs-mail-tree--mark-selection))))
 
 (defun romacs-mail-tree--pane-message (id)
@@ -743,6 +791,11 @@ gutter, dimmer while the focus is in another window."
   "Hide or show the replies under the message at point."
   (interactive nil romacs-mail-tree-mode)
   (let ((id (gethash "id" (romacs-mail-tree--row-at-point))))
+    (when (and (not (and romacs-mail-tree--collapsed (gethash id romacs-mail-tree--collapsed)))
+               (= 0 (romacs-mail-tree--descendants romacs-mail-tree--rows
+                                                   (cl-position id romacs-mail-tree--rows
+                                                                :key (lambda (r) (gethash "id" r))))))
+      (user-error "No replies to fold"))
     (unless romacs-mail-tree--collapsed
       (setq romacs-mail-tree--collapsed (make-hash-table :test #'eql)))
     (if (gethash id romacs-mail-tree--collapsed)
@@ -822,10 +875,11 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
 (defun romacs-mail-tree-scroll-pane-up ()
   "Scroll the pane forward; at its end, show the next matching message."
   (interactive nil romacs-mail-tree-mode)
-  (let ((win (romacs-mail-tree--pane-window)))
-    (if (and win (pos-visible-in-window-p (with-current-buffer romacs-mail-tree--pane (point-max)) win))
-        (romacs-mail-tree-next-matching)
-      (when win (with-selected-window win (scroll-up-command))))))
+  (when-let* ((win (romacs-mail-tree--pane-window)))
+    (when (or (pos-visible-in-window-p (with-current-buffer (window-buffer win) (point-max)) win)
+              (not (with-selected-window win
+                     (condition-case nil (progn (scroll-up-command) t) (end-of-buffer nil)))))
+      (romacs-mail-tree-next-matching))))
 
 (defun romacs-mail-tree-scroll-pane-down ()
   "Scroll the pane back."
@@ -899,14 +953,23 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   "Show this thread flat, every message in one buffer."
   (interactive nil romacs-mail-tree-mode)
   (let ((thread romacs-mail-tree--thread-id))
+    (romacs-mail-tree--cancel-timer)
     (romacs-mail-tree--close-pane)
     (romacs-mail-show-flat thread t)))
 
 (defun romacs-mail-tree-quit ()
   "Close the pane and quit the tree's window."
   (interactive nil romacs-mail-tree-mode)
+  (romacs-mail-tree--cancel-timer)
   (romacs-mail-tree--close-pane)
   (quit-window))
+
+(defun romacs-mail-tree-search (query)
+  "Search mail for QUERY in place of this tree and its pane."
+  (interactive (list (romacs-mail-read-query "Search: ")) romacs-mail-tree-mode)
+  (romacs-mail-tree--cancel-timer)
+  (romacs-mail-tree--close-pane)
+  (romacs-mail-search query))
 
 (keymap-popup-define romacs-mail-tree-mode-map
   "Mail Tree"
@@ -952,7 +1015,7 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   "f" ("Forward" romacs-mail-tree-forward)
   "m" ("New message" romacs-mail-compose)
   :group "Mail"
-  "s" ("Search" romacs-mail-search)
+  "s" ("Search" romacs-mail-tree-search)
   "j" ("Saved search" romacs-mail-jump)
   "G" ("Sync" romacs-mail-sync)
   "=" ("Refresh" romacs-mail-tree-refresh)
@@ -976,6 +1039,8 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
               romacs-list-empty-function (lambda () (propertize "Loading thread…" 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-tree-refresh)))
   (hl-line-mode -1)
+  (add-hook 'kill-buffer-hook #'romacs-mail-tree--cancel-timer nil t)
+  (add-hook 'window-size-change-functions #'romacs-mail-tree--resized nil t)
   (add-hook 'post-command-hook #'romacs-mail-tree--follow nil t)
   (add-hook 'window-selection-change-functions #'romacs-mail-tree--focus-changed nil t))
 
@@ -988,8 +1053,8 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
       (unless (derived-mode-p 'romacs-mail-tree-mode)
         (romacs-mail-tree-mode))
       (setq romacs-mail-tree--thread-id thread-id
-            romacs-mail-tree--wanted nil
-            romacs-mail-tree--pane (get-buffer-create (format "*romacs-mail-message: %s*" thread-id))))
+            romacs-mail-tree--wanted nil)
+      (romacs-mail-tree--pane-buffer))
     (pop-to-buffer-same-window buf)
     (with-current-buffer buf
       (romacs-mail-tree--pane-window)

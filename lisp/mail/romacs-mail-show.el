@@ -29,6 +29,7 @@
 (declare-function romacs-mail-search "romacs-mail-search" (query))
 (declare-function romacs-mail-tree "romacs-mail-tree" (thread-id))
 (declare-function romacs-mail-tree-pane-step "romacs-mail-tree" (tree n))
+(declare-function romacs-mail-tree-message-read "romacs-mail-tree" (tree id))
 
 (defvar mm-verify-option)
 (defvar mm-decrypt-option)
@@ -63,6 +64,8 @@
 (defvar-local romacs-mail-show--generation 0
   "Monotonic generation guarding async `show' replies for this buffer.")
 
+(defvar-local romacs-mail-show--rendered nil
+  "Ids of the messages last rendered, to keep the view when they render again.")
 (defvar-local romacs-mail-show--rendering nil
   "Non-nil while `romacs-mail-show--render' is in progress.")
 
@@ -479,6 +482,12 @@ render ends."
       (setq romacs-mail-show--pending-refresh t)
     (let* ((buf (current-buffer))
            (target-id (or keep-id (get-text-property (point) 'romacs-mail-message-id)))
+           (ids (mapcar (lambda (m) (gethash "id" m)) romacs-mail-show--messages))
+           ;; The same messages again (a tag changed): keep point and each window's start.
+           (same (and ids (equal ids romacs-mail-show--rendered)))
+           (old-point (point))
+           (starts (and same (mapcar (lambda (w) (cons w (window-start w)))
+                                     (get-buffer-window-list buf nil t))))
            (romacs-mail-show--rendering t))
       (unwind-protect
           (progn
@@ -496,11 +505,18 @@ render ends."
                     (insert (propertize "Loading thread…\n" 'face 'romacs-mail-muted))
                   (dolist (msg romacs-mail-show--messages)
                     (romacs-mail-show--insert-message msg max-w))))
+              (setq romacs-mail-show--rendered ids)
               (goto-char (point-min))
-              (when target-id
+              (cond
+               (same
+                (goto-char (min old-point (point-max)))
+                (pcase-dolist (`(,w . ,start) starts)
+                  (set-window-start w (min start (point-max)) t)
+                  (set-window-point w (point))))
+               (target-id
                 (when-let* ((pos (text-property-any (point-min) (point-max)
                                                     'romacs-mail-message-id target-id)))
-                  (goto-char pos)))))
+                  (goto-char pos))))))
         (romacs-mail-show--flush-pending buf)))))
 
 ;;; Loading and live refresh
@@ -536,7 +552,10 @@ When MARK-READ is non-nil, remove `unread' if any message shown is unread."
                    (romacs-mail-show--render)
                    (when (and mark-read (romacs-mail-show--any-unread-p msgs))
                      (if one
-                         (romacs-mail-tag-message (gethash "message_id" (car msgs)) nil '("unread"))
+                         (progn
+                           (romacs-mail-tag-message (gethash "message_id" (car msgs)) nil '("unread"))
+                           (when (buffer-live-p romacs-mail-show--tree)
+                             (romacs-mail-tree-message-read romacs-mail-show--tree one)))
                        (romacs-mail-tag-thread thread-id nil '("unread"))))))))))))))
 
 (defun romacs-mail-show--on-changed (params)
@@ -881,9 +900,9 @@ Marks it read once it shows."
   (with-current-buffer buffer
     (unless (derived-mode-p 'romacs-mail-show-mode)
       (romacs-mail-show-mode))
+    (setq romacs-mail-show--tree tree)
     (unless (eql romacs-mail-show--message-id message-id)
       (setq romacs-mail-show--message-id message-id
-            romacs-mail-show--tree tree
             romacs-mail-show--expanded nil))
     (romacs-mail-show--fetch thread-id t)))
 

@@ -123,9 +123,11 @@ jumps are `}`/`{`.  Not done: `e` resume, `B`/`F`/`b` browse and flatten,
 - `message-send-mail-function` receives a buffer still containing
   `mail-header-separator`; call `mail-sendmail-undelimit-header` and strip
   `Fcc` before writing the spool file so the daemon owns sent copies.
-- The tree applies a mark-read to its row at once and skips the `changed`
+- The tree shows a row read when its pane sends the `unread` tag removal
+  (`romacs-mail-tree-message-read`), not before, and skips the `changed`
   that tag causes (`romacs-mail-tree--own-changes`); any other `changed`
-  refetches `tree`, redrawn in place when the rows are the same.
+  refetches `tree`, redrawn in place when the rows are the same.  The pane
+  keeps point and window start when the same message renders again.
 - Never hard-code colours in faces; derive all tag and author colours from
   the theme (`romacs-mail-look.el`), never its dim/comment shade.
 - `h` is `keymap-popup`'s menu key in every map: binding it breaks `?`.
