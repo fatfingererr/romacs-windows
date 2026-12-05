@@ -1082,7 +1082,8 @@ class InstallTests(unittest.TestCase):
         stubs = self.root / 'sudo-ok'
         stub(stubs, 'sudo', 'exit 0\n')
         for tool, package in (('curl', 'curl'), ('tar', 'tar'), ('gzip', 'gzip'),
-                              ('sha256sum', 'coreutils'), ('flock', 'util-linux')):
+                              ('sha256sum', 'coreutils'), ('mktemp', 'coreutils'),
+                              ('flock', 'util-linux')):
             with self.subTest(tool=tool):
                 path = f'{stubs}{os.pathsep}{path_without(self.root, self.base_path, tool)}'
                 run = self.missing_libs_run('ID=debian\n', path=path)
@@ -1274,7 +1275,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((dotfiles / 'romacs.svg').read_bytes(), b'<svg>mine</svg>')
         for link, target in links.items():
             self.assertEqual(os.readlink(link), str(target))
-        self.assertEqual(sorted(p.name for p in local.rglob('*.romacs-new')), [])
+        self.assertEqual(sorted(p.name for p in local.rglob('.romacs-install.*')), [])
 
     def test_a_pacman_interrupted_installing_cef_ends_the_install(self):
         ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
@@ -1335,6 +1336,33 @@ class InstallTests(unittest.TestCase):
         # expand_application_parameters).
         self.assertEqual(argv[0].replace('%%', '%'), f'{self.home}/.local/bin/romacs')
         self.assertEqual(argv[1:], ['%F'])
+
+    def test_files_beside_the_entry_and_icon_are_not_the_installers(self):
+        share = self.home / '.local/share'
+        mine = {share / 'applications/romacs.desktop.romacs-new': b'# my desktop draft\n',
+                share / 'icons/hicolor/scalable/apps/romacs.svg.romacs-new': b'<svg>my draft</svg>'}
+        for path, data in mine.items():
+            path.parent.mkdir(parents=True)
+            path.write_bytes(data)
+        # A verified archive with no bin/romacs fails inside the placement.
+        empty = self.root / 'empty'
+        (empty / 'tree' / NAME).mkdir(parents=True)
+        out = empty / 'latest/download'
+        out.mkdir(parents=True)
+        with tarfile.open(out / f'{NAME}.tar.gz', 'w:gz') as tar:
+            tar.add(empty / 'tree' / NAME, arcname=NAME)
+        digest = hashlib.sha256((out / f'{NAME}.tar.gz').read_bytes()).hexdigest()
+        (out / 'SHA256SUMS').write_text(f'{digest}  {NAME}.tar.gz\n')
+        failed = self.run_script('--no-compile', releases=empty)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn(b'holds no bin/romacs', failed.stderr)
+        installed = self.run_script('--no-compile')
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        for path, data in mine.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(sorted(p.name for p in share.rglob('.romacs-install.*')), [])
+        self.assertEqual(oct((share / 'applications/romacs.desktop').stat().st_mode & 0o777), '0o644')
+        self.assertEqual(oct((share / 'icons/hicolor/scalable/apps/romacs.svg').stat().st_mode & 0o777), '0o644')
 
 if __name__ == '__main__':
     unittest.main()

@@ -55,6 +55,8 @@ icon_file=$share/icons/hicolor/scalable/apps/romacs.svg
 # The files outside $prefix a release writes; a rollback puts each back.
 integration=("$launcher" "$desktop_file" "$icon_file")
 staging=''
+icon_tmp=''
+desktop_tmp=''
 placing=0
 release_committed=0
 cef_staging=''
@@ -420,11 +422,11 @@ install_libraries() {
 check_tools() {
     local tool command
     local -a missing=() pkgs=()
-    for tool in curl tar gzip sha256sum flock; do
+    for tool in curl tar gzip sha256sum mktemp flock; do
         command -v "$tool" >/dev/null 2>&1 && continue
         missing+=("$tool")
         case $tool in
-            sha256sum) pkgs+=(coreutils) ;;
+            sha256sum | mktemp) pkgs+=(coreutils) ;;
             flock)     pkgs+=(util-linux) ;;
             *)         pkgs+=("$tool") ;;
         esac
@@ -547,14 +549,8 @@ desktop_exec_arg() {
     printf '"%s"' "$arg"
 }
 
-# Put FILE.romacs-new in FILE's place by rename: a FILE that is a symlink is
-# replaced, never written through.
-publish() {
-    mv -T -- "$1.romacs-new" "$1"
-}
-
 # The release's desktop entry, its Exec running the launcher by path (a
-# desktop session's PATH often lacks ~/.local/bin), at DESKTOP_FILE.romacs-new.
+# desktop session's PATH often lacks ~/.local/bin).
 write_desktop_entry() {
     local line exec
     exec=$(desktop_exec_arg "$launcher")
@@ -563,7 +559,7 @@ write_desktop_entry() {
             'Exec=romacs' | 'Exec=romacs '*) line="Exec=$exec${line#Exec=romacs}" ;;
         esac
         printf '%s\n' "$line"
-    done <"$prefix/share/applications/romacs.desktop" >"$desktop_file.romacs-new"
+    done <"$prefix/share/applications/romacs.desktop"
 }
 
 # Hold the install lock until this installer exits, so that two installs,
@@ -595,11 +591,18 @@ place_release() {
     placing=1
     mv -T -- "$staging/$name" "$prefix" || die "couldn't place the new release."
     ln -sfn -- "$prefix/bin/romacs" "$launcher"
-    rm -f -- "$icon_file.romacs-new" "$desktop_file.romacs-new"
-    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_file.romacs-new"
-    publish "$icon_file"
-    write_desktop_entry
-    publish "$desktop_file"
+    # Each is written beside its destination and renamed into place: one
+    # that is a symlink is replaced, never written through.
+    icon_tmp=$(mktemp "${icon_file%/*}/.romacs-install.XXXXXX")
+    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_tmp"
+    chmod 0644 -- "$icon_tmp"
+    mv -T -- "$icon_tmp" "$icon_file"
+    icon_tmp=''
+    desktop_tmp=$(mktemp "${desktop_file%/*}/.romacs-install.XXXXXX")
+    write_desktop_entry >"$desktop_tmp"
+    chmod 0644 -- "$desktop_tmp"
+    mv -T -- "$desktop_tmp" "$desktop_file"
+    desktop_tmp=''
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q "${desktop_file%/*}" || true
     fi
@@ -614,7 +617,8 @@ place_release() {
 rollback_release() {
     local i ok=1 restored=0
     [ -n "$staging" ] && [ "$release_committed" -eq 0 ] || return 0
-    rm -f -- "$icon_file.romacs-new" "$desktop_file.romacs-new" || ok=0
+    if [ -n "$icon_tmp" ]; then rm -f -- "$icon_tmp" || ok=0; fi
+    if [ -n "$desktop_tmp" ]; then rm -f -- "$desktop_tmp" || ok=0; fi
     if [ "$placing" -eq 1 ] && [ -e "$prefix" ]; then
         mv -T -- "$prefix" "$staging/failed" || ok=0
     fi
