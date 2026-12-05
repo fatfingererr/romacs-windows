@@ -499,19 +499,24 @@ fn suspended_activations_name_each_engine_and_its_registers() {
     vm.set_gc_stress(0);
     assert_eq!(vm.eval_source("(romacs--suspended-activations)").unwrap().display().unwrap(), "nil");
     vm.eval_source_raw("(defun sa-inner () (romacs--suspended-activations))").unwrap();
-    vm.eval_source_raw("(defun sa-middle () (eval '(sa-inner) t))").unwrap();
-    vm.eval_source_raw("(defun sa-outer () (eval '(sa-middle) t))").unwrap();
+    // Macro expansions nest engines; `eval' runs in its caller's.
+    vm.eval_source_raw("(defmacro sa-middle () (list 'quote (sa-inner)))").unwrap();
+    vm.eval_source_raw("(defmacro sa-outer-m () (macroexpand '(sa-middle)))").unwrap();
+    vm.eval_source_raw("(defun sa-outer () (car (cdr (macroexpand '(sa-outer-m)))))").unwrap();
     // Two engines wait, each in its own file, oldest first; each row is the
     // activation it was running, a called function's, above its file's start.
-    let out = vm.eval_source("(let ((rows (sa-outer)) (shape nil))
+    // FILE: the first engine's is 0, each later one's above the one before.
+    let out = vm.eval_source("(let ((rows (sa-outer)) (shape nil) (file nil))
                                 (while rows
                                   (let ((row (car rows)))
                                     (setq shape (cons (list (car row) (car (cdr row)) (integerp (nth 2 row))
-                                                            (nth 3 row) (> (nth 4 row) 0))
-                                                      shape)))
+                                                            (if file (> (nth 3 row) file) (nth 3 row))
+                                                            (> (nth 4 row) 0))
+                                                      shape))
+                                    (setq file (nth 3 row)))
                                   (setq rows (cdr rows)))
                                 shape)")
         .unwrap().display().unwrap();
-    assert_eq!(out, "((1 running t 1 t) (0 running t 0 t))");
+    assert_eq!(out, "((1 running t t t) (0 running t 0 t))");
     assert!(vm.mutator_rest.suspended.is_empty());
 }

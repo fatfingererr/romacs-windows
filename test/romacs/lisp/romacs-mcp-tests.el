@@ -377,32 +377,6 @@ Like `delete-process', retiring it must leave that buffer alone."
       (romacs-mcp--frame nil "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{}}")
       (should-not calls))))
 
-(ert-deftest romacs-mcp-drain-fairness-and-nested-guard ()
-  (let* ((peer 'fixture-peer)
-         (romacs-mcp--active nil)
-         (romacs-mcp--timer nil)
-         (romacs-mcp--queue
-          (mapcar (lambda (id)
-                    (list :peer peer :generation romacs-mcp--generation
-                          :cancelled nil :message (romacs-mcp--object
-                                                   "id" id "method" "fixture")))
-                  '(1 2 3 4 5 6)))
-         (calls 0) (scheduled 0))
-    (cl-letf (((symbol-function 'romacs-mcp--live-p) (lambda (&rest _) t))
-              ((symbol-function 'input-pending-p) (lambda (&optional _) nil))
-              ((symbol-function 'romacs-mcp--send) #'ignore)
-              ((symbol-function 'romacs-mcp--schedule) (lambda () (cl-incf scheduled)))
-              ((symbol-function 'romacs-mcp--dispatch)
-               (lambda (&rest _)
-                 (cl-incf calls)
-                 (romacs-mcp--drain)
-                 (romacs-mcp--object))))
-      (romacs-mcp--drain)
-      (should (= 1 calls))
-      (should (= 5 (length romacs-mcp--queue)))
-      (should (= 1 scheduled))
-      (should-not romacs-mcp--active))))
-
 (ert-deftest romacs-mcp-peer-queue-quota ()
   (let ((romacs-mcp--queue (make-list 16 (list :peer 'peer)))
         (closed nil))

@@ -20,7 +20,7 @@
 //! the wrappers to the traits: a method they do not forward would run the
 //! trait's default instead of the embedder's.
 use crate::{DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, HostEvent, HostFrame, HostInput, ImageFacts, ImageQuery,
-            LayoutHost, ModelCreate, NativeWindow, OpenedFont, PendingInput, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
+            LayoutHost, ModelCreate, NativeWindow, OpenedFont, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
 use romacs_layout_input::{FontsetState, FrameSnapshot, MeasureInput, Measured, OpenedDefFont};
 use std::time::Duration;
 
@@ -222,13 +222,10 @@ impl HostInput for Counted<Box<dyn HostInput>> {
     counted! { "input";
         fn input_pending(&mut self) -> bool;
         fn key_pending(&mut self) -> bool;
-        fn peek_input(&mut self) -> PendingInput;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
-        fn wait_turn_input(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
-        fn wait_turn_arrival(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
         fn images_behind(&mut self) -> bool;
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;

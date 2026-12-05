@@ -265,4 +265,32 @@ level, that colour's alone."
           (should (eq (default-value 'hl-line-face) 'hl-line)))
       (set-default 'hl-line-face saved))))
 
+(ert-deftest romacs-list-multiline-rows-move-select-and-preserve-col-zero ()
+  (with-temp-buffer
+    (romacs-list-mode)
+    (setq-local romacs-list-multiline t
+                romacs-list-selection-bar (propertize "▎" 'face 'bold)
+                romacs-list-banner t
+                romacs-list-line-function (lambda (row _w)
+                                            (format "%s\n  sub-%s" (plist-get row :id) (plist-get row :id))))
+    (unwind-protect
+        (progn
+          (romacs-list-render (current-buffer) '((:kind item :id first) (:kind item :id second)) 24)
+          (should (equal (mapcar (lambda (r) (plist-get r :id)) (romacs-list-shown-rows)) '(first second)))
+          (should (eq (plist-get (romacs-list-row) :id) 'first))
+          (should (overlayp romacs-list--selection-ov))
+          (should (= (length romacs-list--bar-ovs) 2))
+          ;; The bar overlays only the list-owned gutter space, never caller text.
+          (dolist (ov romacs-list--bar-ovs)
+            (should (equal (buffer-substring-no-properties (overlay-start ov) (overlay-end ov)) " ")))
+          (romacs-list-next 1)
+          (should (eq (plist-get (romacs-list-row) :id) 'second))
+          (romacs-list-highlight)
+          (should (string-search "sub-second"
+                                 (buffer-substring-no-properties (overlay-start romacs-list--selection-ov)
+                                                                 (overlay-end romacs-list--selection-ov))))
+          (romacs-list-previous 1)
+          (should (eq (plist-get (romacs-list-row) :id) 'first)))
+      (romacs-working-stop (romacs-list--banner-id)))))
+
 ;;; romacs-list-tests.el ends here

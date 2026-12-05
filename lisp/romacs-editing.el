@@ -9,15 +9,6 @@
 
 ;;; Code:
 
-(defvar romacs--busy-buffer-command-defaults)
-
-(when (fboundp 'custom-declare-variable)
-  (defcustom romacs-busy-buffer-commands romacs--busy-buffer-command-defaults
-    "Commands allowed to run in a buffer with a parked owner turn.
-Other keys wait until the owner turn ends."
-    :type '(repeat function)
-    :group 'keyboard))
-
 ;; Under --loadup GNU's Lisp has already defined most of the commands below
 ;; (simple.el, register.el, delsel.el): they are GNU's there, and Romacs's
 ;; versions stand in only where GNU's Lisp did not define the name.

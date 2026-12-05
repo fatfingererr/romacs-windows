@@ -43,15 +43,11 @@ fn prepare(vm: &mut Vm, name: &str, args: &str) -> (&'static PrimDesc, Vec<Value
 }
 
 /// The prepared call: a `Step` body only to its first step into Lisp, past
-/// its loop.
+/// its loop, its parks waited on in place (`run_in_place`).
 fn invoke(vm: &mut Vm, (desc, values): (&'static PrimDesc, Vec<Value>)) -> std::result::Result<Value, Fault> {
-    let mut cx = Leaf::new(vm);
     match desc.body {
-        Body::Leaf(f) => f(&mut cx, &values),
-        Body::Call(f) => f(&mut cx, &values).map(|step| match step {
-            Step::Done(value) => value,
-            _ => Value::TRUE,
-        }),
+        Body::Leaf(f) => f(&mut Leaf::new(vm), &values),
+        Body::Call(f) => run_in_place(vm, |cx| f(cx, &values)),
         // Lent from its engine, it runs through Lisp: the entry poll would
         // quit at once, so its test presses once the call waits.
         Body::Reader(_) => {
@@ -502,8 +498,8 @@ fn tree_sitter_parse_and_query_quit() {
 
 #[test]
 fn call_process_s_wait_quits_and_interrupts_the_child() {
-    // Lent from its engine, the call runs through `eval': the press comes
-    // once its wait blocks, so the entry's poll cannot take it.
+    // The call runs through `eval', its wait made in place: the press comes
+    // once it blocks, so the entry's poll cannot take it.
     let press_after = |signal: &Arc<QuitSignal>, ms| {
         let signal = signal.clone();
         std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(ms)); assert!(signal.interrupt()); })
@@ -565,15 +561,28 @@ fn with_call_process_child(run: impl FnOnce(i32, &mut std::io::BufReader<std::pr
 }
 
 fn assert_child_quits(vm: &mut Vm, pid: i32) {
-    let out = vm.root_frame(&[Value::NIL; 3]);
-    let token = vm.root_frame(&[Value::NIL]);
-    let signalled = crate::threaded::toplevel(vm, (pid, &token, &out), |mut m, gc, (pid, token, out)| {
-        super::leaf::call_process_wait(&mut m, gc, pid, None, token, out)
-    });
-    vm.drop_frame(token);
-    let [_, condition, _] = vm.release_frame(out);
-    assert!(signalled && condition == vm.intern("quit"), "the wait quit");
+    let outcome = run_in_place(vm, |cx| super::leaf::wait_child(cx, pid, None, Value::NIL));
+    assert!(matches!(outcome, Err(crate::prim::Fault::Signal(condition, _)) if condition == vm.intern("quit")), "the wait quit");
     assert!(vm.subprocesses.deleted.is_empty());
+    assert!(vm.subprocesses.is_empty(), "the quit took the child's wait");
+}
+
+/// A `Step` body run from a leaf, each park waited on in place, as a
+/// nested engine's is (`threaded::block_parked`); its first step into Lisp
+/// ends it, t.
+fn run_in_place(vm: &mut Vm, start: impl FnOnce(&mut Leaf<'_>) -> crate::prim::Next) -> crate::prim::Out {
+    let mut next = start(&mut Leaf::new(vm));
+    loop {
+        match next? {
+            Step::Done(value) => return Ok(value),
+            Step::Park { wait, then, saved } => {
+                let woke = vm.block(&wait).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+                let woke = crate::park::woke_value(vm, woke);
+                next = then(&mut Leaf::new(vm), woke, &saved);
+            }
+            _ => return Ok(Value::TRUE),
+        }
+    }
 }
 
 #[test]
@@ -843,7 +852,7 @@ fn a_quit_scope_ends_at_lisp_entry() {
 /// quit waits in `propagated_escape` behind `quit::ESCAPED` for the engine
 /// to raise, so a `throw-on-input` throw would cross it whole. Under
 /// `inhibit-quit` each runs to its end; so does each without the scope, as
-/// the source cache's direct tier, which has no escape channel, calls it.
+/// a native caller with no escape channel calls it.
 #[test]
 fn kernels_the_engine_runs_quit_per_chunk() {
     use crate::Primitive::{Append, DeepEqual, Format, Max, Min};
@@ -979,7 +988,7 @@ fn call_process_s_stop_without_a_pidfd_hears_the_second_press() {
             for _ in 0..presses { std::thread::sleep(std::time::Duration::from_millis(300)); assert!(signal.interrupt()); }
         }) };
         let started = std::time::Instant::now();
-        crate::threaded::toplevel(&mut vm, pid, |mut m, gc, pid| { super::leaf::call_process_stop(&mut m, gc, pid, None, None); });
+        super::leaf::call_process_stop(&mut Leaf::new(&mut vm), pid, None, None);
         presser.join().unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{script}: the stop outlasted the press");
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "{script}: child {pid} still exists after the stop");
@@ -998,9 +1007,8 @@ fn call_process_s_reap_hands_a_live_child_on_at_its_deadline() {
     let (mut vm, _signal) = busy_vm();
     let child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
     let pid = i32::try_from(child.id()).unwrap();
-    let handed_off = crate::threaded::toplevel(&mut vm, pid, |mut m, gc, pid| {
-        super::leaf::call_process_reap(&mut m, gc, pid, &[], std::time::Duration::from_millis(50)) == super::leaf::ChildEnd::HandedOff
-    });
+    let handed_off = super::leaf::call_process_reap(&mut Leaf::new(&mut vm), pid, &[], std::time::Duration::from_millis(50))
+        == super::leaf::ChildEnd::HandedOff;
     assert!(handed_off, "a live child at the deadline is handed on");
     assert!(vm.subprocesses.owns(pid), "the reaper owns the handed-off child");
     assert!(std::path::Path::new(&format!("/proc/{pid}")).exists(), "the child still runs");
@@ -1121,8 +1129,8 @@ fn values_of(vm: &mut Vm, form: &str) -> Vec<Value> {
 }
 
 /// P called on ARGS through the engine's call target for it when ENGINE,
-/// else through `Vm::primitive`, which grants no scope, as the source
-/// cache's direct tier calls it.
+/// else through `Vm::primitive`, which grants no scope, as a native caller
+/// calls it.
 fn call_kernel(vm: &mut Vm, p: crate::Primitive, args: &[Value], engine: bool) -> crate::Result<Value> {
     vm.with_kernel_stack(args, |vm, n| {
         if engine { crate::threaded::primitive_target(p)(vm, p, 0, n) } else { vm.primitive(p, 0, n) }

@@ -9,7 +9,7 @@
 
 (defun romacs-agent-markdown-stream-tests--whole (text)
   "Return TEXT faced from scratch, with its own hidden code buffers.
-A table text follows is drawn as a grid, as a streaming reply draws it,
+A table that has ended is drawn as a grid, as a streaming reply draws it,
 unless TEXT defines a link reference: such a reply is read as Markdown
 only until it ends.  Its text is sealed, as the transcript holds it."
   (with-current-buffer (generate-new-buffer " *markdown scratch*")
@@ -161,6 +161,38 @@ A singleton face list compares equal to its sole face."
    '((rule-after-table "[r]: /u\n\n| h |\n|---|\n| c |\n" "---\n" "\npara\n")
      (row-after-partial-line "[r]: /u\n\n| a | b |\n|---|---|\n| c | d |\n" "#"
       "hashtag | second |\n" "\nText\n"))))
+
+(defconst romacs-agent-markdown-stream-tests--rows
+  "Rows:\n\n| a | b |\n|---|---|\n| c | d |\n"
+  "A table whose next row has yet to come.")
+
+(ert-deftest romacs-agent-markdown-stream-a-table-split-at-a-row-is-one-grid ()
+  "A table streamed up to its next row's start is drawn once, whole."
+  (let ((rest " e | f |\n\nAfter\n"))
+    (romacs-agent-markdown-stream-tests--check-cases
+     (cl-loop for (name . split) in '((pipe . "|") (pipe-space . "| ") (indented . "  |") (unpiped . "e"))
+              collect (list name romacs-agent-markdown-stream-tests--rows split
+                            (if (eq name 'pipe-space) (string-trim-left rest) rest))))
+    (let ((whole (romacs-agent-markdown-stream-tests--whole
+                  (concat romacs-agent-markdown-stream-tests--rows "| e | f |\n\nAfter\n"))))
+      (should (= 1 (cl-loop for at = 0 then next
+                            for next = (next-single-property-change at 'romacs-agent-log-table whole)
+                            while next count (get-text-property next 'romacs-agent-log-table whole))))
+      ;; Every line a pipe starts is the grid's.
+      (should-not (cl-loop for at = (string-match "^ *|" whole) then (string-match "^ *|" whole (1+ at))
+                           while at thereis (not (get-text-property at 'romacs-agent-log-table whole))))
+      (should (string-match-p "| e +| f +|" whole)))))
+
+(ert-deftest romacs-agent-markdown-stream-a-table-ends-at-a-whole-line ()
+  "While a reply streams its table is drawn once a whole line ends it and
+text follows: the line it ends at can still grow into a row."
+  (pcase-dolist (`(,tail . ,drawn) '(("" . nil) ("|" . nil) ("| " . nil) ("- x" . nil)
+                                     ("\n" . nil) ("\n\n" . nil) ("|\n" . t) ("- x\n" . t)
+                                     ("\nAfter" . t) ("\n|" . t) ("  \n|" . t)))
+    (should (equal (cons tail drawn)
+                   (cons tail (and (string-match-p "^\\+-" (romacs-agent-markdown-stream-tests--whole
+                                                             (concat romacs-agent-markdown-stream-tests--rows tail)))
+                                    t))))))
 
 (ert-deftest romacs-agent-markdown-stream-byte-sizes-match-scratch ()
   "The current renderer matches scratch for both bytewise and larger chunks."

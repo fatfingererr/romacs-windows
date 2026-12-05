@@ -742,8 +742,7 @@ impl Leaf<'_> {
             .text_at(index)
             .and_then(|text| text.byte_of_char(CharOffset(charpos as usize - 1)))
             .map_err(Fault::Error)?;
-        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
-        Ok(())
+        self.vm.put_point(index, at)
     }
     /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
     /// current buffer, read through the scan's view: t or nil for
@@ -972,14 +971,10 @@ impl Leaf<'_> {
     }
 
     fn finish_syntax_scan(&mut self, index: usize, result: Result_) -> std::result::Result<Outcome, Fault> {
-        let set_point = |leaf: &mut Self, at: Pos| {
-            if let Ok(mut text) = leaf.vm.text_at_mut(index) {
-                text.set_point(ByteOffset(at.byte));
-            }
-        };
+        let set_point = |leaf: &mut Self, at: Pos| leaf.vm.put_point(index, ByteOffset(at.byte));
         Ok(Outcome::Done(match result {
             Result_::Comment(at, found) => {
-                set_point(self, at);
+                set_point(self, at)?;
                 if found { Value::TRUE } else { Value::NIL }
             }
             Result_::Lists(at) => at.map_or(Value::NIL, |at| Value::integer(at).expect("buffer position")),
@@ -988,7 +983,7 @@ impl Leaf<'_> {
                 self.externalize_parse_state(&state)
             }
             Result_::Prefix(at) => {
-                set_point(self, at);
+                set_point(self, at)?;
                 Value::NIL
             }
         }))

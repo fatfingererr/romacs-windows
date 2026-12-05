@@ -24,17 +24,17 @@ fn garbage_collect_is_callable_and_really_collects() {
 }
 
 #[test]
-fn garbage_collect_rows_and_absent_pool_are_honest() {
+fn garbage_collect_rows_are_gnus_and_honest() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let result = vm.eval_source("(mapcar 'car (garbage-collect))");
     assert!(result.is_ok(), "GC_ROWS: {result:?}");
     assert_eq!(
         result.unwrap().display().unwrap(),
-        "(conses symbols strings string-bytes vectors vector-slots floats buffers)",
-        "GC_NO_FABRICATED_INTERVAL_POOL"
+        "(conses symbols strings string-bytes vectors vector-slots floats intervals buffers)",
+        "GC_GNU_ROWS"
     );
-    assert_eq!(vm.eval_source("(mapcar (lambda (row) (list (car row) (length row) (mapcar 'integerp (cdr row)))) (garbage-collect))").unwrap().display().unwrap(), "((conses 4 (t t t)) (symbols 4 (t t t)) (strings 4 (t t t)) (string-bytes 3 (t t)) (vectors 3 (t t)) (vector-slots 4 (t t t)) (floats 4 (t t t)) (buffers 3 (t t)))", "GC_EXACT_ROW_SHAPE_AND_INTEGER_TYPES");
+    assert_eq!(vm.eval_source("(mapcar (lambda (row) (list (car row) (length row) (mapcar 'integerp (cdr row)))) (garbage-collect))").unwrap().display().unwrap(), "((conses 4 (t t t)) (symbols 4 (t t t)) (strings 4 (t t t)) (string-bytes 3 (t t)) (vectors 3 (t t)) (vector-slots 4 (t t t)) (floats 4 (t t t)) (intervals 4 (t t t)) (buffers 3 (t t)))", "GC_EXACT_ROW_SHAPE_AND_INTEGER_TYPES");
     assert_eq!(
         vm.eval_source("(condition-case e (garbage-collect 1) (error e))")
             .unwrap()

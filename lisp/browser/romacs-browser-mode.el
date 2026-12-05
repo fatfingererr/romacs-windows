@@ -39,6 +39,7 @@
 (require 'romacs-browser-view)
 (require 'romacs-browser-popup)
 (require 'romacs-browser-pointer)
+(require 'romacs-mode-buffers)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
 (declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
@@ -474,29 +475,16 @@ target window first so the page is sized to it, and returns the buffer."
       (romacs-browser-view-open url))
     buffer))
 
-(defun romacs-browser--live-buffers ()
-  "Return live `romacs-browser-mode' buffers in `buffer-list' order."
-  (let (result)
-    (dolist (buf (buffer-list))
-      (when (with-current-buffer buf (derived-mode-p 'romacs-browser-mode))
-        (push buf result)))
-    (nreverse result)))
-
 ;;;###autoload
 (defun romacs-browser-switch-buffer (&optional other-window)
-  "Switch to an open browser buffer chosen with completion.
-With prefix argument OTHER-WINDOW, display it in another window.
-When no browser buffers are open, prompt to open a URL via `romacs-browser'."
+  "Switch to an open browser buffer read as `switch-to-buffer' reads one
+\(`romacs-switch-to-mode-buffer').  With prefix argument OTHER-WINDOW,
+display it in another window.  With none open, open a URL
+\(`romacs-browser')."
   (interactive "P")
-  (let ((buffers (romacs-browser--live-buffers)))
-    (if (null buffers)
-        (call-interactively #'romacs-browser)
-      (let* ((names (mapcar #'buffer-name buffers))
-             (choice (completing-read "Browser buffer: " names nil t))
-             (target (get-buffer choice)))
-        (if other-window
-            (switch-to-buffer-other-window target)
-          (switch-to-buffer target))))))
+  (romacs-switch-to-mode-buffer "Browser buffer" 'romacs-browser-mode
+                                :other-window other-window
+                                :if-none (lambda () (call-interactively #'romacs-browser))))
 
 (defface romacs-browser-fallback '((t :inherit warning))
   "The echo area's word that a URL went to the secondary browser.")

@@ -158,30 +158,27 @@ impl Vm {
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
         values.extend(self.doomed_finalizers.iter().copied());
-        values.extend(self.permanent_symbol_names.values().copied());
+        values.extend(self.constant_names);
         self.reference_buffer_roots(&mut values);
         self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
+        self.map_cursors.collector_visit_values(&mut Default::default(), 0, &mut |v| values.push(*v));
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
-            if self.own_symbol_names.contains_key(&slot) { continue; }
-            values.extend([s.function, s.plist, s.raw_value()]);
+            if s.home.reclaimable() { continue; }
+            values.extend([s.function, s.plist, s.raw_value(), self.slots.names()[slot]]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
         }
-        for (id, entry) in &self.conditions.entries {
-            let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.own_symbol_names.contains_key(&slot));
-            if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
-        }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.parked.is_empty();
+        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
         self.source_code_roots(&mut code);
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| values.push(*v));
         }
         self.visit_turn_roots(&mut |v| values.push(*v));
@@ -235,12 +232,9 @@ impl Vm {
             }
             7 if v.payload() >= 1 => {
                 let slot = v.payload() as usize - 1;
-                if let Some(&name) = self.own_symbol_names.get(&slot) && r.symbols.insert(slot) {
+                if self.reclaimable(slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
-                    values.extend([name, s.raw_value(), s.function, s.plist]);
-                    if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
-                        for &(key, value) in &entry.properties { values.extend([key, value]); }
-                    }
+                    values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist]);
                     if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                         values.push(Value::reference(target + 1, 7));
                     }
@@ -259,7 +253,6 @@ impl Vm {
                     HashTable(_) => {}
                     CharTable(t) => t.collector_visit_values(native, 0, &mut push),
                     SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
-                    MapKeymapCursor(c) => c.collector_visit_values(native, 0, &mut push),
                     Window(w) => w.visit_values(&mut push),
                     Frame(f) => f.visit_values(&mut push),
                     Terminal(t) => t.visit_values(&mut push),
@@ -271,7 +264,7 @@ impl Vm {
                     Marker(m) => m.visit_values(&mut push),
                     Overlay(o) => o.visit_values(&mut push),
                     Obarray(t) => t.visit_values(&mut push),
-                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | FileChunks(_) | SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | Free => {}
+                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | FileChunks(_) | SyntaxTable(_) | Sqlite(_) | Backing(_) | Free => {}
                 }
             }
             _ => {}

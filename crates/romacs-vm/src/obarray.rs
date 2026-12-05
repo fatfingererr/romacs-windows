@@ -2,6 +2,7 @@
 //! The initial name table remains authoritative; its Lisp wrapper is lazy.
 use super::*;
 use crate::data::Object;
+use crate::slots::Home;
 #[cfg(test)]
 #[path = "obarray_tests.rs"]
 mod tests;
@@ -189,31 +190,42 @@ impl Vm {
     /// Keep NAME as the name of SYMBOL, a symbol no collection reclaims,
     /// including across a minor GC.
     pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
-        self.permanent_symbol_names.insert(symbol.0, name);
-        self.names_added.push(name);
+        match symbol {
+            Value::NIL => self.constant_names[0] = name,
+            Value::TRUE => self.constant_names[1] = name,
+            _ => if let Some(slot) = symbol.index_if(7).and_then(|n| n.checked_sub(1)) { self.slots.set_name(slot, name) },
+        }
     }
     /// The name SYMBOL was made with, or `keep_symbol_name' kept.
     pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
-        let own = symbol.index_if(7).and_then(|n| self.own_symbol_names.get(&(n - 1)));
-        own.or_else(|| self.permanent_symbol_names.get(&symbol.0)).copied()
+        match symbol {
+            Value::NIL => Some(self.constant_names[0]).filter(|&name| name != Value::UNBOUND),
+            Value::TRUE => Some(self.constant_names[1]).filter(|&name| name != Value::UNBOUND),
+            _ => self.slots.name(symbol.index_if(7)?.checked_sub(1)?),
+        }
     }
     /// Whether SLOT's symbol is in no obarray of its own (SYMBOL_INTERNED_P
     /// with the initial obarray asked apart).
     pub(crate) fn in_no_obarray(&self, slot: usize) -> bool {
-        !self.own_symbol_names.contains_key(&slot) || self.uninterned_slots.contains(&slot)
+        self.slots.get(slot).is_none_or(|s| s.home != Home::Custom)
     }
     /// A fresh symbol in no obarray (GNU Fmake_symbol), named NAME, TEXT
     /// its key: reclaimed, with its name, once nothing reaches it.
     pub(crate) fn uninterned_named(&mut self, text: String, name: Value) -> Value {
-        let symbol = self.new_own_symbol(text, name);
-        self.uninterned_slots.insert(symbol.payload() as usize - 1);
-        symbol
+        self.new_own_symbol(text, name, Home::Uninterned)
     }
     pub(super) fn obarray_intern(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
-        if let Some(found) = self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte) {
-            return Ok(found);
+        match self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte) {
+            Some(found) => Ok(found),
+            None => self.obarray_add(table, name),
         }
+    }
+    /// A new symbol named NAME, a string TABLE holds none by: out of line,
+    /// so a lookup that finds one keeps a small frame.
+    #[inline(never)]
+    fn obarray_add(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
+        let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
         let text = crate::symkey::from_name(view);
         if matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial) {
             let key = crate::names::key_of(view.bytes, view.multibyte).into_owned().into_boxed_slice();
@@ -224,26 +236,26 @@ impl Vm {
         }
         if Self::image_value(table) { return Err(self.read_only_fault(table)); }
         let (bytes, chars) = (view.bytes.to_vec(), view.chars);
-        let symbol = self.new_own_symbol(text.into_owned(), name);
+        let symbol = self.new_own_symbol(text.into_owned(), name, Home::Custom);
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.insert(bytes, chars, symbol); }
         Ok(symbol)
     }
-    fn new_own_symbol(&mut self, text: String, name: Value) -> Value {
+    fn new_own_symbol(&mut self, text: String, name: Value, home: Home) -> Value {
         let id = expand::generated_id();
         let slot = if let Some(slot) = self.obarray_free_slots.pop() {
             self.allocation.consed.reused_symbols += 1;
+            self.slots.set_home(slot, home);
             slot
         } else {
             let slot = self.slots.len();
-            self.slots.push(Slot::new());
+            self.slots.push(Slot::with_home(home));
             self.symbol_names.push(String::new());
             slot
         };
         self.generated_slots.insert(slot, id);
         self.generated_symbols.insert(id, slot);
         self.symbol_names[slot] = text;
-        self.own_symbol_names.insert(slot, name);
-        self.names_added.push(name);
+        self.slots.set_name(slot, name);
         Value::reference(slot + 1, 7)
     }
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {

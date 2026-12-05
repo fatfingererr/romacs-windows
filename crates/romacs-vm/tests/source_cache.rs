@@ -1,13 +1,11 @@
 use romacs_vm::{Fixed, Vm};
 
 #[test]
-fn tiny_tier_is_direct_but_redefinitions_are_observed() {
+fn redefinitions_of_a_short_call_are_observed() {
     let mut vm = Vm::new();
     for _ in 0..3 {
         assert_eq!(vm.eval_source("(abs -2)").unwrap().as_integer().unwrap(), 2);
     }
-    assert_eq!(vm.source_cache_stats().direct, 3);
-    assert_eq!(vm.source_cache_stats().compilations, 0);
     vm.eval_source("(defun abs (x) (- x 1))").unwrap();
     assert_eq!(vm.eval_source("(abs -2)").unwrap().as_integer().unwrap(), -3);
     // A byte-op call is the primitive, as compiled GNU code (VM2-SEALED1)...

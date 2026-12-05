@@ -79,6 +79,7 @@ pub(super) fn step(natives: &[Activation], frames: &[Frame], mut at: Cursor) -> 
         }
         debug_assert!(at.natives <= natives.len(), "a cursor within the stack");
         at.frames = at.frames.checked_sub(1)?;
+        if !frames[at.frames].listed() { continue; }
         return Some((Entry::Frame(at.frames), at));
     }
 }

@@ -704,14 +704,13 @@ pub trait InputInterrupt: Send + Sync {
     /// Whether the key EVENT was taken as an interrupt instead of being
     /// queued: true only while the evaluator is busy.
     fn interrupt(&self, event: &InputEvent) -> bool;
-    /// A physical key was published to the evaluator's input queue.
-    fn key_queued(&self) {}
     /// Current `discard-input` generation read at ingress (0 when unused).
     fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
-    /// How long the evaluator has been busy, while it is: since it last
-    /// left a wait for input.
+    /// How long the busy mark's work has run, while it does: the
+    /// evaluator's span since it last left a wait for input, or a command
+    /// parked at a wait since it first parked (`busy_owners`).
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
     /// Opaque buffer IDs of running and parked commands.
     fn busy_owners(&self) -> Vec<u64> { Vec::new() }
@@ -854,7 +853,6 @@ impl RenderComms {
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
         let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
         self.queue_input(event, delivery, false);
-        if receipt.is_some() && let Some(hook) = &self.input_interrupt { hook.key_queued(); }
         receipt
     }
 

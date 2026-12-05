@@ -157,7 +157,7 @@ impl Vm {
             let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::None, 8);
             let cell_value = self.allocate_object(data::Object::HashTable(Box::new(table)));
             self.set_var(slot, cell_value);
-            self.specials.insert(name.to_owned());
+            self.declare_special_slot(slot, true);
         }
     }
 }

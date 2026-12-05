@@ -653,6 +653,12 @@ fn a_due_quit_ends_an_entry_before_its_first_instruction() {
     assert!(eval(&mut vm, "(setq quit-async-side 1)").starts_with("ERROR"), "quit before the setq");
     assert_eq!(eval(&mut vm, "(boundp 'quit-async-side)"), "nil");
     assert_eq!(eval(&mut vm, "(list (condition-case nil (progn (setq quit-flag t) (eval '(setq quit-async-side 3) t)) (quit 'quit)) (boundp 'quit-async-side))"), "(quit nil)");
+    // Each quit ended its `eval' before its request ran, its levels as they were.
+    eval(&mut vm, "(defun quit-async-deeper (n) (setq quit-async-n n) (quit-async-deeper (1+ n)))");
+    let levels = "(let ((max-lisp-eval-depth 100)) (condition-case nil (quit-async-deeper 0) (excessive-lisp-nesting quit-async-n)))";
+    let before = eval(&mut vm, levels);
+    eval(&mut vm, "(dotimes (_ 200) (condition-case nil (progn (setq quit-flag t) (eval '(ignore) t)) (quit nil)))");
+    assert_eq!(eval(&mut vm, levels), before);
 }
 
 /// A keyboard read leaves the evaluator busy while it redisplays (its Lisp
@@ -797,9 +803,9 @@ fn non_command_runaway_quits_on_second_press_even_with_inhibit_quit() {
         let signal = signal.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let first = signal.interrupt_from_host();
+            let first = signal.interrupt();
             std::thread::sleep(Duration::from_millis(60));
-            let second = signal.interrupt_from_host();
+            let second = signal.interrupt();
             (first, second)
         })
     };
@@ -827,7 +833,7 @@ fn key_read_hook_is_not_busy_for_cg() {
         let saw_taken = saw_taken.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
-            saw_taken.store(signal.interrupt_from_host(), std::sync::atomic::Ordering::Release);
+            saw_taken.store(signal.interrupt(), std::sync::atomic::Ordering::Release);
         })
     };
     let got = eval(&mut vm, "(let ((romacs--key-read-functions (list (lambda (k) (when (eq k 3) (let ((end (+ (float-time) 0.2))) (while (< (float-time) end))))))) (unread-command-events '(3 7))) (read-key-sequence-vector nil))");
@@ -849,9 +855,9 @@ fn looping_key_read_hook_quits_on_second_press() {
         let signal = signal.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let first = signal.interrupt_from_host();
+            let first = signal.interrupt();
             std::thread::sleep(Duration::from_millis(60));
-            let second = signal.interrupt_from_host();
+            let second = signal.interrupt();
             (first, second)
         })
     };
@@ -901,7 +907,7 @@ fn timer_inside_read_event_during_command_defers_first_cg() {
         let keys = keys.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let taken = signal.interrupt_from_host();
+            let taken = signal.interrupt();
             if !taken { keys.lock().unwrap().push_back(7); }
             taken
         })
@@ -933,9 +939,9 @@ fn non_command_loop_with_nested_read_still_quits_on_second_press() {
         let signal = signal.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            let first = signal.interrupt_from_host();
+            let first = signal.interrupt();
             std::thread::sleep(Duration::from_millis(60));
-            let second = signal.interrupt_from_host();
+            let second = signal.interrupt();
             (first, second)
         })
     };

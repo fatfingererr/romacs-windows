@@ -18,6 +18,10 @@ pub(super) struct RequestCode {
     /// body never counts, being live with its function. A definition
     /// another one replaces counts again (`charge_definition').
     counted: Vec<bool>,
+    /// Request entries released by a continuation of the engine that ran
+    /// them (Lisp's `eval'), freed by that engine at its next step
+    /// (`threaded::release_requests`), which drops its own lowering first.
+    pub(super) released: Vec<usize>,
 }
 
 impl RequestCode {

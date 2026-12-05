@@ -291,7 +291,7 @@ impl CodeRefs for CodeWalk<'_> {
     }
     fn name(&mut self, name: &str) -> usize {
         let vm = self.data.vm;
-        if let Some(&slot) = vm.names.get(name) && vm.initial_obarray.get(slot).copied().unwrap_or(false) {
+        if let Some(&slot) = vm.names.get(name) && vm.in_initial_obarray(slot) {
             return self.descriptor(Value::reference(slot + 1, 7));
         }
         if let Some(&d) = self.names.get(name) { return d; }

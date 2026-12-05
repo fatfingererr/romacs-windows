@@ -30,23 +30,23 @@ impl SignalHandler {
     }
 }
 
-fn member(vm: &Vm, wanted: Value, mut values: Value) -> bool {
-    let mut seen = HashSet::default();
+pub(crate) fn member(vm: &Vm, wanted: Value, mut values: Value) -> bool {
+    let mut walk = crate::annotations::TailWalk::new(values);
     while let Ok((value, tail)) = vm.cons_pair(values) {
         if value == wanted { return true; }
-        if !seen.insert(values.0) { break; }
         values = tail;
+        if walk.cycle(values) { break; }
     }
     false
 }
 
 fn matches(vm: &Vm, conditions: Value, mut choices: Value) -> bool {
     if choices.tag() != 3 { return choices == Value::TRUE || member(vm, choices, conditions); }
-    let mut seen = HashSet::default();
+    let mut walk = crate::annotations::TailWalk::new(choices);
     while let Ok((choice, tail)) = vm.cons_pair(choices) {
         if choice == Value::TRUE || member(vm, choice, conditions) { return true; }
-        if !seen.insert(choices.0) { break; }
         choices = tail;
+        if walk.cycle(choices) { break; }
     }
     false
 }
@@ -255,8 +255,8 @@ fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
         at -= 1;
         let found = m.leaf(at, |e, at| {
             let handler = e.vm.mutator.signal_handlers[at].clone();
-            let Some(Escape::Error { condition, object, conditions, .. }) = e.escape.as_ref() else { return Found::Stop };
-            let (condition, conditions, object) = (*condition, *conditions, *object);
+            let Some(Escape::Error { object, conditions, .. }) = e.escape.as_ref() else { return Found::Stop };
+            let (conditions, object) = (*conditions, *object);
             match handler {
                 SignalHandler::Mask(skip) => Found::Skip(skip),
                 SignalHandler::Boundary => {
@@ -268,7 +268,6 @@ fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
                     Found::Stop
                 }
                 SignalHandler::Bind { conditions: choices, function, group } if matches(e.vm, conditions, choices) => {
-                    e.vm.publish_signal_conditions(condition, conditions);
                     Found::Bind(e.vm.root_frame(&[function, object]), group)
                 }
                 _ => Found::Next,

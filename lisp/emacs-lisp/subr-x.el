@@ -338,6 +338,9 @@ automatically killed, which means that in a such case
           ;; rather than exempting any, and resets the buffer to pristine
           ;; state.
           (kill-all-local-variables 'reset))
+        ;; The next user takes it as new: this turn's claim ends here
+        ;; (Romacs).
+        (romacs--release-claim buffer)
         ;; Make the buffer available again.
         (push buffer work-buffer--list)))
   ;; If the maximum number of reusable work buffers is exceeded, kill

@@ -31,6 +31,7 @@ BODY may set), its events drawn by `draw', a reply by `reply'."
            (cl-flet* ((draw (&rest event) (romacs-agent-log-draw session event))
                     (reply (text) (draw :type 'delta :text text) (draw :type 'message-end))
                     (transcript () (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+             (ignore #'reply #'transcript)
              ,@body))))))
 
 (defconst romacs-agent-log-tables-tests--table
@@ -66,6 +67,21 @@ BODY may set), its events drawn by `draw', a reply by `reply'."
                                            'romacs-agent-log-table))
                    romacs-agent-log-tables-tests--table))
     (should (string-match-p "More to come\\." (transcript)))))
+
+(ert-deftest romacs-agent-log-tables-a-row-streamed-in-pieces-joins-the-grid ()
+  (romacs-agent-log-tables-tests--with 70
+    (draw :type 'delta :text (concat "Here it is:\n\n" romacs-agent-log-tables-tests--table "|"))
+    (romacs-agent-log-faces--batch (current-buffer))
+    (should-not (string-match-p "^\\+-" (transcript)))
+    (draw :type 'delta :text " more | rows |\n\nAfter.")
+    (romacs-agent-log-faces--batch (current-buffer))
+    (draw :type 'message-end)
+    (should (string-match-p "| more +| rows +|\n\\+-+\\+-+\\+\n\nAfter\\." (transcript)))
+    (let ((at (text-property-not-all (point-min) romacs-agent-log--end 'romacs-agent-log-table nil)))
+      (should (equal (car (get-text-property at 'romacs-agent-log-table))
+                     (concat romacs-agent-log-tables-tests--table "| more | rows |\n")))
+      (should-not (text-property-not-all (next-single-property-change at 'romacs-agent-log-table)
+                                         romacs-agent-log--end 'romacs-agent-log-table nil)))))
 
 (ert-deftest romacs-agent-log-tables-a-table-refits-as-the-window-resizes ()
   (romacs-agent-log-tables-tests--with 70

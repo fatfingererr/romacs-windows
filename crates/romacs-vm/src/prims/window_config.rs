@@ -4,6 +4,9 @@ use super::*;
 defsubr! { name = "current-window-configuration", gnu = "window.c:8395", effect = Reads,
 fn current_window_configuration(cx; optional frame: Value) {
     let config = cx.windows().current_window_configuration(frame)?;
+    // Held until restored: the turn's waits block in place till then.
+    let held = &mut cx.vm_mut().mutator.window_configs;
+    *held = held.saturating_add(1);
     // save_window_save: a saved point advances on insertion where its
     // buffer's `window-point-insertion-type' says so.
     let insertion = cx.intern("window-point-insertion-type");
@@ -19,6 +22,8 @@ fn current_window_configuration(cx; optional frame: Value) {
 // A window that will show another buffer first records its current one.
 defsubr! { name = "set-window-configuration", gnu = "window.c:7661", effect = Global,
 fn set_window_configuration(cx, configuration: Value; optional dont_set_frame: Value, dont_set_miniwindow: Value) -> Step {
+    let held = &mut cx.vm_mut().mutator.window_configs;
+    *held = held.saturating_sub(1);
     let windows = cx.windows().window_configuration_records(configuration)?;
     let list = windows.iter().rev().fold(Value::NIL, |tail, &w| cx.cons(w, tail));
     record_next(cx, Value::NIL, &[configuration, dont_set_miniwindow, list, dont_set_frame])

@@ -437,8 +437,7 @@ impl Vm {
     #[inline]
     pub(crate) fn is_uninterned_key(&self, key: crate::properties::Key) -> bool {
         !key.is_builtin()
-            && !self.own_symbol_names.is_empty()
-            && key.symbol().index_if(7).is_some_and(|slot| self.own_symbol_names.contains_key(&(slot - 1)))
+            && key.symbol().index_if(7).is_some_and(|slot| self.reclaimable(slot - 1))
     }
 
     /// Intern a Lisp value into a counted `StoreVal`.

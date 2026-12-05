@@ -254,6 +254,15 @@ impl Vm {
         Ok(false)
     }
 
+    /// The selected window's id, read without interning; None before the
+    /// windows exist.
+    pub(crate) fn selected_window_id_peek(&self) -> Option<u64> {
+        self.window(self.selected_window_peek()).ok().map(|w| w.id)
+    }
+    /// The selected window, read without interning (`window_root_peek`).
+    pub(crate) fn selected_window_peek(&self) -> Value {
+        self.window_root_peek(SELECTED)
+    }
     /// The buffer the minibuffer window shows (every frame shares it).
     pub(crate) fn minibuffer_window_buffer(&self) -> Option<Value> {
         self.window(self.window_root_peek(MINI)).ok().map(|w| w.buffer)
@@ -267,13 +276,8 @@ impl Vm {
         match name { ROOT => f.root, SELECTED => f.selected, MINI => f.minibuffer, _ => unreachable!() }
     }
 
-    pub(crate) fn selected_window_buffer_peek(&self) -> Option<Value> {
-        self.window(self.window_root_peek(SELECTED)).ok().filter(|window| window.live()).map(|window| window.buffer)
-    }
-
     pub(super) fn set_frame_window_selection(&mut self, frame: Value, window: Value) -> Result<()> {
         self.frame_mut(frame)?.selected = window;
-        self.sync_owner_quit_target();
         Ok(())
     }
 
@@ -359,7 +363,6 @@ impl Vm {
     pub(crate) fn show_in_window(&mut self, v: Value, buffer: Value) -> Result<()> {
         self.window_mut(v)?.show(buffer);
         self.note_window_named(buffer);
-        if self.window_root_peek(SELECTED) == v { self.sync_owner_quit_target(); }
         Ok(())
     }
     pub(super) fn allocate_window(&mut self, buffer: Value) -> Result<Value> {

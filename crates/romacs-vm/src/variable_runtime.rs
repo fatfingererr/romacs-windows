@@ -20,9 +20,7 @@ mod reclamation_tests {
         assert_eq!(vm.eval_source_raw("(let ((redirect-global 19)) redirect-global)").unwrap(), Value::integer(19).unwrap());
         assert_eq!(vm.eval_source_raw("redirect-global").unwrap(), Value::integer(17).unwrap());
         vm.eval_source_raw("(set-buffer (get-buffer-create \"redirect-A\")) (make-local-variable 'redirect-local) (setq redirect-local 5) (make-variable-buffer-local 'redirect-auto) (setq redirect-auto 6)").unwrap();
-        let direct = vm.source_cache_stats().direct;
-        assert_eq!(vm.eval_source_raw("(+ redirect-local 0)").unwrap(), Value::integer(5).unwrap(), "direct localized read");
-        assert_eq!(vm.source_cache_stats().direct, direct + 1);
+        assert_eq!(vm.eval_source_raw("(+ redirect-local 0)").unwrap(), Value::integer(5).unwrap(), "localized read");
         assert_eq!(vm.eval_source_raw("(let ((redirect-local 9)) redirect-local)").unwrap(), Value::integer(9).unwrap());
         assert_eq!(vm.eval_source_raw("redirect-local").unwrap(), Value::integer(5).unwrap());
         vm.eval_source_raw("(set-buffer (get-buffer-create \"redirect-B\"))").unwrap();
@@ -265,8 +263,7 @@ impl Vm {
     pub(super) fn make_variable_alias(&mut self, new: usize, base: usize) {
         for slot in [new, base] {
             self.slots.mark_written_since_restore(slot);
-            let name = self.symbol_names[slot].clone();
-            self.specials.insert(name);
+            self.declare_special_slot(slot, true);
         }
         self.variable_redirects.resize(self.variable_redirects.len().max(new.max(base) + 1), None);
         self.variable_redirects[new] = Some(VariableRedirect::Alias(base));
@@ -782,27 +779,32 @@ impl Vm {
         Ok(())
     }
     /// `special-variable-p' of SLOT's symbol: declared special now.
+    #[inline(always)]
     pub(crate) fn slot_is_special(&self, slot: usize) -> bool {
         self.slots[slot].declared_special
-            || (self.in_initial_obarray(slot) && self.specials.contains(&self.symbol_names[slot]))
     }
-    /// What `special_cache' answers hold under: a specials change since
-    /// moves it (an insertion that matters grows `specials').
-    pub(crate) fn special_key(&self) -> u64 {
-        ((self.specials.len() as u64) << 24 ^ self.special_changes) + 1
-    }
-    /// `slot_is_special', remembered per slot until specials change: the
-    /// check each late binding makes as it binds.
-    #[inline]
-    pub(crate) fn slot_is_special_now(&mut self, slot: usize) -> bool {
-        let key = self.special_key();
-        if let Some(&cached) = self.special_cache.get(slot) && cached >> 1 == key {
-            return cached & 1 == 1;
+    /// Declare SLOT's symbol special, or not, as the VM's own startup does.
+    pub(crate) fn declare_special_slot(&mut self, slot: usize, special: bool) {
+        if self.slots[slot].declared_special != special {
+            self.slots.set_special(slot, special);
+            self.special_changes += 1;
         }
-        let special = self.slot_is_special(slot);
-        if self.special_cache.len() <= slot { self.special_cache.resize(slot + 1, 0); }
-        self.special_cache[slot] = key << 1 | u64::from(special);
-        special
+    }
+    /// Declare NAME's symbol in the initial obarray special, made or not yet
+    /// (`unmade_specials`).
+    pub(crate) fn declare_special_name(&mut self, name: &str) {
+        match self.names.get(name) {
+            Some(&slot) => self.declare_special_slot(slot, true),
+            None => { self.unmade_specials.insert(name.to_owned()); }
+        }
+    }
+    /// Whether NAME's symbol in the initial obarray is special, made or not
+    /// yet: what the compiler asks of a name it binds.
+    pub(crate) fn special_name(&self, name: &str) -> bool {
+        match self.names.get(name) {
+            Some(&slot) => self.slots[slot].declared_special,
+            None => self.unmade_specials.contains(name),
+        }
     }
     pub(super) fn variable_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;

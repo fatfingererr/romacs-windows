@@ -443,12 +443,6 @@ pub(super) struct DisplayState {
     check_told: std::collections::BTreeMap<u64, u16>,
 }
 
-impl DisplayState {
-    pub(super) fn turn_switch_blocked(&self) -> bool {
-        self.stats.cycle_open() || self.converting.is_some() || self.building_band
-    }
-}
-
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
@@ -1223,6 +1217,7 @@ impl Vm {
     /// redisplay_internal's order: prepare_menu_bars, then the window
     /// change functions. Each runs only when it has something to do.
     pub(crate) fn prepare_redisplay(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.owner_turns.redisplay_hosted) { return Ok(()); }
         if self.redisplay_inhibited()? { return Ok(()); }
         if self.treesit_deferred.is_none() {
             self.run_pre_redisplay()?;

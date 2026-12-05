@@ -83,7 +83,8 @@ Each top-level entry, and what it holds:
 - `flake.nix` and `flake.lock`: the toolchain and packages.
 - `Makefile`: the gates and Lisp checks; `.github/`: CI.
 - `.gitattributes`, `.gitignore`, `README.md`, `AGENTS.md`,
-  `ARCHITECTURE.md`, `COPYING`, `NOTICE`.
+  `ARCHITECTURE.md`, `CONTRACT.md` (the service boundary contract),
+  `COPYING`, `NOTICE`.
 
 A new top-level entry is named here; `tools/lib/smells.py` fails while one is
 not.
@@ -111,3 +112,9 @@ not.
   a new instance is declared where it occurs. The top level holds only what
   the Top level section names.
 - **GNU:** a source of behaviour, not of architecture.
+- **Other languages:** the machine stays Rust and Emacs Lisp, one build with
+  no foreign runtime. Another ecosystem (Pandoc, Python, the BEAM) comes in
+  as an optional external service over a unix socket, or as a short C call
+  through libffi (`crates/romacs-vm/src/foreign/`); Lisp stays the glue.
+  `CONTRACT.md` is the contract such a service meets; the browser helper,
+  the agent host and the keeper are its working precedents.

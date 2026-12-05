@@ -56,6 +56,14 @@ impl<'x> Pc<'x> {
     pub(super) fn get(self) -> *const Inst {
         self.0
     }
+    /// `K_CODE[1]`, where a parked step's continuation runs on `K_RES`
+    /// (`t2_resume`). Invariant: its operands name only a continuation
+    /// activation's own header and saved registers, so it is good exactly
+    /// when ENGINE's current frame is such an activation, as checked here.
+    pub(super) fn k_resume(engine: &Engine<'_>) -> Pc<'static> {
+        debug_assert_eq!(engine.function, K_FUNCTION, "K_CODE runs only in a continuation activation");
+        Pc(&raw const K_CODE[1], PhantomData)
+    }
     #[inline(always)]
     fn inst(self) -> &'x Inst {
         // SAFETY: `new`'s contract: a live instruction for 'x.
@@ -162,6 +170,24 @@ impl Engine<'_> {
         self.code.resize_with(self.vm.functions.len(), Code::none);
         out
     }
+}
+
+/// Leave ENGINE parked at a `Step::Park` (`execute_args_inner`): its state
+/// and code go to the Vm, its registers stay where they are in its turn's
+/// file, and nothing it bound or caught is unwound.
+pub(super) fn park_engine(engine: &mut Engine<'_>) {
+    engine.suspend_code();
+}
+/// Take a parked ENGINE's state back (`park_engine`), its running
+/// activation and first register read from the record.
+pub(super) fn restore_parked(engine: &mut Engine<'_>) {
+    let record = engine.vm.mutator_rest.suspended.last().expect("a parked engine's suspended state");
+    let (function, regs, file) = (record.function, record.regs, record.file);
+    debug_assert_eq!(file, engine.vm.mutator.stack.depth(), "a parked engine's file is its turn's current one");
+    engine.function = function;
+    engine.regs = engine.vm.mutator.stack.as_mut_ptr().wrapping_add(regs);
+    engine.resume_code();
+    engine.code.resize_with(engine.vm.functions.len(), Code::none);
 }
 
 /// An embedder's request, from no engine: BODY holds the top-level permission
@@ -288,13 +314,11 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
     vm.mutator.rooted_write = rooted;
     out
 }
-/// WAIT at a lend (`Vm::block`): the one way a turn blocks where other turns
-/// may run and the collector with them. Its caller has rooted every Value it
-/// holds and its engine is suspended. The poll's events, one per descriptor,
-/// or its errno.
+/// WAIT blocked on where it is (`Vm::block`), a wait that could not park.
+/// Its caller has rooted every Value it holds and its engine is suspended.
+/// The poll's events, one per descriptor, or its errno.
 pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
-    // REENTRY(block_at_turn_lend, suspended): the wait carries descriptors and the requester's heap roots stay in its suspended pair
-    m.request(&EngineKey, gc, |vm| vm.block_at_turn_lend(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
+    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
 }
 
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
@@ -425,9 +449,12 @@ pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: 
     m.raw(&EngineKey).code_suspended(|vm| vm.collect_until_key(&mut [], until_key))
 }
 
-pub(super) fn nested_input(m: &mut Orch<'_, '_, '_>) -> Result<()> {
-    // REENTRY(run_nested_input, suspended): the lend stores this engine's code and live roots in the parked pair
-    m.raw(&EngineKey).code_suspended(|vm| vm.run_nested_input(None))
+/// A parked step's wait made in place, where its engine may not park
+/// (`Step::Park`): as a reading primitive's wait is, its code suspended.
+pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std::result::Result<Vec<i16>, i32> {
+    let e = m.raw(&EngineKey);
+    let wait = e.park.take().expect("a parked step's wait");
+    e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.

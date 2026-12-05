@@ -489,34 +489,41 @@ empty input."
         (when (buffer-live-p buf) (kill-buffer buf)))))
   ;; Empty browser buffer list delegates interactively to `romacs-browser'.
   (let ((delegated nil))
-    (cl-letf (((symbol-function 'romacs-browser--live-buffers) (lambda () nil))
+    (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) nil))
               ((symbol-function 'romacs-browser)
                (lambda (url) (interactive (list "https://fallback.test")) (setq delegated url))))
       (romacs-browser-switch-buffer)
       (should (equal delegated "https://fallback.test"))))
-  ;; Non-empty list completes over browser buffers and honors C-u other-window.
+  ;; Non-empty list reads browser buffers as `switch-to-buffer' does, the
+  ;; most recently used first, and honors C-u other-window.
   (let ((b1 (generate-new-buffer "*web: Alpha*"))
         (b2 (generate-new-buffer "*web: Beta*"))
+        (other (generate-new-buffer "*not web*"))
         (switched nil)
         (switched-other nil)
-        (seen-cands nil))
+        (seen-cands nil)
+        (seen-category nil))
     (unwind-protect
         (progn
           (dolist (b (list b1 b2))
             (with-current-buffer b (romacs-browser-mode)))
-          (cl-letf (((symbol-function 'romacs-browser--live-buffers) (lambda () (list b1 b2)))
+          (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list b1 other b2)))
                     ((symbol-function 'completing-read)
-                     (lambda (_p cands &rest _) (setq seen-cands cands) (cadr cands)))
+                     (lambda (_p cands &rest _)
+                       (setq seen-cands cands
+                             seen-category (completion-metadata-get (completion-metadata "" cands nil) 'category))
+                       (cadr cands)))
                     ((symbol-function 'switch-to-buffer) (lambda (b &rest _) (setq switched b)))
                     ((symbol-function 'switch-to-buffer-other-window)
                      (lambda (b &rest _) (setq switched-other b))))
             (romacs-browser-switch-buffer nil)
             (should (equal seen-cands (list (buffer-name b1) (buffer-name b2))))
+            (should (eq seen-category 'buffer))
             (should (eq switched b2))
             (should-not switched-other)
             (romacs-browser-switch-buffer '(4))
             (should (eq switched-other b2))))
-      (dolist (b (list b1 b2))
+      (dolist (b (list b1 b2 other))
         (when (buffer-live-p b) (kill-buffer b))))))
 
 ;;;; The page in its buffer, on the stand-in helper

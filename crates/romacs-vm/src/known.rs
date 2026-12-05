@@ -45,7 +45,6 @@ known! {
     Sqlite = "sqlite",
     Process = "process",
     Finalizer = "finalizer",
-    Thread = "thread",
     Backing = "frozen-backing",
     TreesitParser = "treesit-parser",
     TreesitNode = "treesit-node",
@@ -137,6 +136,9 @@ known! {
     Throw = "throw",
     Quit = "quit",
     Error = "error",
+    // A condition's properties, on its plist as GNU keeps them (conditions.rs).
+    ErrorConditions = "error-conditions",
+    ErrorMessage = "error-message",
     TopLevel = "top-level",
     // The reader's shorthand table and the heads its prefixes read as
     // (reader/build.rs, reader/parse.rs).
@@ -196,6 +198,8 @@ known! {
     SpecialEventMap = "special-event-map",
     RomacsCommandLoopLevel = "romacs--command-loop-level",
     RomacsMinibufLevel = "romacs--minibuf-level",
+    RomacsFiltering = "romacs--filtering",
+    BufferLockCycle = "buffer-lock-cycle",
     RomacsLastAutoSave = "romacs--last-auto-save",
     RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
     RomacsGcIdleDelay = "romacs-gc-idle-delay",
@@ -223,6 +227,10 @@ known! {
     // The host's command (prims/keyboard.rs `host_command`).
     RomacsCommandLoopStep = "romacs--command-loop-step",
     RomacsCommandLoopPrologue = "romacs--command-loop-prologue",
+    // The step's own parts, each its own activation (command_loop/step.rs).
+    RomacsCommandLoopRead = "romacs--command-loop-read",
+    RomacsCommandTurn = "romacs--command-turn",
+    RomacsCommandLoopRecover = "romacs--command-loop-recover",
     RomacsNoteSignalingFunction = "romacs--note-signaling-function",
     RomacsSpecialEvent = "romacs--special-event",
     RomacsPointer = "romacs-pointer",
@@ -361,7 +369,6 @@ known! {
     RomacsProcessDispatches = "romacs--process-dispatches",
     RomacsStatusNotify = "romacs--status-notify",
     RomacsDrainProcess = "romacs--drain-process",
-    RomacsProcWait = "romacs--proc-wait",
     RomacsReadProcessOutput = "romacs--read-process-output",
     // What the native read hands on (prims/process_read.rs).
     RomacsHandleProcessOutput = "romacs--handle-process-output",
@@ -527,6 +534,10 @@ known! {
     ChangeMajorModeHook = "change-major-mode-hook",
     // Where escapes deferred to a reach wait (`Vm::defer_escape`).
     DeferredEscapes = "romacs--deferred-escapes",
+    // JSON's default null and false objects (prim/leaf/json.rs), resolved as
+    // the VM starts, so an `unintern' leaves them the original symbols.
+    KeyNull = ":null",
+    KeyFalse = ":false",
 }
 
 impl Known {

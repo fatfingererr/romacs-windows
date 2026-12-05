@@ -86,7 +86,9 @@ impl Leaf<'_> {
             let data = self.cons(buffer, data);
             return Err(Fault::Signal(self.intern("args-out-of-range"), data));
         }
-        // modify_text: prepare_to_modify_buffer's read-only checks.
+        // modify_text: prepare_to_modify_buffer's read-only checks, after
+        // the turn's claim of the text.
+        self.vm.claim_write(index, "text")?;
         let range = {
             let data::Object::Buffer(b) = &self.vm.objects[index] else { unreachable!() };
             b.byte_of_char(CharOffset((lo - 1) as usize)).map_err(Fault::Error)?..b.byte_of_char(CharOffset((hi - 1) as usize)).map_err(Fault::Error)?

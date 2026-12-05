@@ -112,7 +112,7 @@ impl<'a> Encoder<'a> {
         Ok(index)
     }
     fn symbol_index(&mut self, slot: usize) -> usize {
-        if self.vm.generated_slots.contains_key(&slot) || self.vm.own_symbol_names.contains_key(&slot) {
+        if self.vm.generated_slots.contains_key(&slot) || self.vm.reclaimable(slot) {
             let next = self.uninterned_names.len();
             let index = *self.uninterned.entry(slot).or_insert(next);
             if index == next {
@@ -354,9 +354,7 @@ fn object_kind(o: &Object) -> &'static str {
         Object::Treesit(_) => "treesit object",
         Object::Process(_) => "process",
         Object::Finalizer(_) => "finalizer",
-        Object::Thread => "thread",
         Object::CharTable(_) | Object::SubCharTable(_) => "char-table",
-        Object::MapKeymapCursor(_) => "keymap cursor",
         Object::Buffer(_) => "buffer",
         Object::Marker(_) => "marker",
         Object::Overlay(_) => "overlay",

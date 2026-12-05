@@ -28,7 +28,7 @@ impl Vm {
                 let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::Key, 65);
                 let table = self.allocate_object(data::Object::HashTable(Box::new(table)));
                 self.set_var(slot, table);
-                self.specials.insert("advertised-signature-table".into());
+                self.declare_special_name("advertised-signature-table");
             }
             let table = self.var(slot);
             // Hash kernels do not collect; stack arguments are roots at the

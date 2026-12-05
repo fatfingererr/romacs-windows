@@ -16,5 +16,8 @@ fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 defsubr! { name = "map-char-table", gnu = "chartab.c:903", effect = Global,
 fn map_char_table(cx, function: Value, table: Value) -> Step {
     let cursor = cx.char_table_cursor(table)?;
-    resume(cx, Value::NIL, &[function, cursor])
+    let next = resume(cx, Value::NIL, &[function, cursor]);
+    // With nothing visited no activation opens to release the cursor.
+    if let Ok(Step::Done(_)) = next { cx.unbind_unused()?; }
+    next
 }}
