@@ -448,6 +448,21 @@ impl Vm {
             Ok(match reply { Some(Reply::Rows(r)) => Some(r.height.round() as u32), _ => None })
         })
     }
+
+    /// GNU's display--line-is-continued-p: whether the row holding point
+    /// in WINDOW's buffer wraps onto the next row, the next row starting
+    /// before its line's visible end. Never at ZV, under truncation or
+    /// with no layout host.
+    pub(crate) fn rows_line_continued(&mut self, window: Value) -> Result<bool> {
+        if !self.has_layout_host() { return Ok(false); }
+        self.with_window_buffer(window, |vm, buffer| {
+            let Ok((pt, zv)) = vm.shown_text(buffer).map(|b| (b.point.0, b.accessible().end.0)) else { return Ok(false) };
+            if pt >= zv || vm.window_line_wrap(window, buffer)? == LineWrap::Truncate { return Ok(false); }
+            let Some((_, _, Some(next))) = vm.vertical_motion_in(window, buffer, pt, 0, None, false)? else { return Ok(false) };
+            let to = vm.shown_text(buffer)?.newline_after(pt, zv).map_or(zv, |nl| nl + 1);
+            Ok(next < vm.visible_line_end(window, buffer, to, zv)?)
+        })
+    }
 }
 
 /// Map display byte AT in SHOWN back to its buffer row start.

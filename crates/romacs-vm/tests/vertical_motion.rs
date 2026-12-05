@@ -3,7 +3,7 @@
 //! and non-ASCII lines, truncation (in a narrowing, and where invisible
 //! text hides a newline), counts that run past either end or over more
 //! rows than a motion goes between its polls, the argument
-//! checks, and `line-pixel-height`. Batch moves over paint's layout in
+//! checks, `line-pixel-height` and `display--line-is-continued-p`. Batch moves over paint's layout in
 //! the frame's cells (VM2-VMOTION1).
 use romacs_vm::Vm;
 #[path = "support/cells.rs"]
@@ -97,6 +97,28 @@ fn vertical_motion_over_hidden_starts_matches_pinned_gnu() {
         "(insert \"\\n\\nx\\ny\") (put-text-property 1 3 'invisible t)",
     ];
     let cases: Vec<String> = setups.iter().map(|setup| motions(setup)).collect();
+    let failures = differ_from_gnu(&mut batch_vm(), &cases);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `display--line-is-continued-p` (xdisp.c) against pinned GNU's batch:
+/// a continued line's rows and its last row, lines one column short of
+/// and at the frame's width, short, truncated and narrowed lines, ZV,
+/// word-wrap, hidden text before the row and a hidden newline within it,
+/// and the selected window's buffer while another is current.
+#[test]
+fn line_continued_matches_pinned_gnu_in_batch() {
+    let rows = |setup: &str, points: &str| format!("(progn {setup} (mapcar (lambda (p) (goto-char p) (list p (display--line-is-continued-p) (point))) '{points}))");
+    let cases = [
+        rows(r#"(insert (make-string 79 ?a) "\n" (make-string 80 ?b) "\n" (make-string 200 ?c) "\nshort\nend")"#, "(1 80 81 160 161 162 250 361 362 365 371 372)"),
+        rows(r#"(setq truncate-lines t) (insert (make-string 200 ?c) "\nb")"#, "(1 100 202 203)"),
+        rows(r#"(insert (make-string 200 ?a) "\nb") (narrow-to-region 1 150)"#, "(1 100 150)"),
+        rows(r#"(setq word-wrap t) (insert "the quick brown fox jumps over the lazy dog and keeps running far away then more words to wrap\nb")"#, "(3 85 97 98)"),
+        rows(r#"(insert "hidden\n" (make-string 200 ?s) "\nb\n") (put-text-property 1 8 'invisible t)"#, "(1 10 100 200 209)"),
+        rows(r#"(insert "* head\n" (make-string 100 ?s) "\n* next\n") (put-text-property 7 108 'invisible t)"#, "(3 110)"),
+        rows(r#"(insert (make-string 60 ?h) "\n" (make-string 60 ?k) "\nz\n") (put-text-property 61 62 'invisible t)"#, "(3 100 123)"),
+        "(progn (insert (make-string 200 ?a)) (goto-char 5) (list (with-temp-buffer (insert (make-string 300 ?y)) (goto-char 1) (list (display--line-is-continued-p) (point) (buffer-name))) (point) (progn (goto-char 190) (with-temp-buffer (list (display--line-is-continued-p) (point)))) (point)))".to_owned(),
+    ];
     let failures = differ_from_gnu(&mut batch_vm(), &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
