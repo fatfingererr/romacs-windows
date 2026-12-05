@@ -3,7 +3,7 @@
 use crate::db::fast_index::FastIndex;
 use crate::db::index::index_maildir;
 use crate::db::schema::{load_config, open_reader, open_writer, save_config};
-use crate::db::search::{execute_count, execute_search};
+use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
 use crate::db::show::{extract_message_part, show_thread};
 use crate::db::tag::apply_tags;
 use crate::model::{
@@ -73,8 +73,10 @@ enum WriteCmd {
     MaterializeSearch {
         query: String,
         now_unix: i64,
+        replace: Option<i64>,
         reply: Sender<Result<SearchReply, MailError>>,
     },
+    DropSearch(i64),
     Tag {
         query: String,
         add: Vec<String>,
@@ -191,6 +193,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
         let _ = std::fs::remove_file(&paths.socket_path);
     }
     let conn = open_writer(&paths.index_path)?;
+    clear_search_results(&conn)?;
     let initial_cfg = load_config(&conn)?.unwrap_or_default();
     let (msg_count, thread_count) = read_counts(&conn);
     let fast_index = FastIndex::load(&conn)?;
@@ -365,8 +368,12 @@ fn dispatch_method(
 
 fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
     let query = req_str(params, "query")?;
+    let replace = params.get("replace").and_then(Value::as_i64);
     let now = now_unix();
     if let CompiledSearch::Direct(reply) = compile_search(query, now)? {
+        if let Some(old) = replace {
+            let _ = shared.writer_tx.send(WriteCmd::DropSearch(old));
+        }
         return Ok(serde_json::to_value(reply)?);
     }
     let (tx, rx) = bounded(1);
@@ -375,6 +382,7 @@ fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailErro
         .send(WriteCmd::MaterializeSearch {
             query: query.to_owned(),
             now_unix: now,
+            replace,
             reply: tx,
         })
         .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
@@ -490,15 +498,22 @@ fn handle_write_cmd(
         WriteCmd::MaterializeSearch {
             query,
             now_unix,
+            replace,
             reply,
         } => {
-            let sid = *next_search_id;
-            *next_search_id += 1;
+            let sid = replace.unwrap_or_else(|| {
+                let id = *next_search_id;
+                *next_search_id += 1;
+                id
+            });
             let res = match shared.fast_index.read() {
                 Ok(fi) => execute_search(conn, Some(&fi), &query, now_unix, sid),
                 Err(_) => execute_search(conn, None, &query, now_unix, sid),
             };
             let _ = reply.send(res);
+        }
+        WriteCmd::DropSearch(id) => {
+            let _ = drop_search_result(conn, id);
         }
         WriteCmd::Tag {
             query,

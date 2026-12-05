@@ -749,3 +749,83 @@ fn assert_socket_error_resilience(socket_path: &Path) {
     assert_eq!(ok_val["id"], 7);
     assert_eq!(ok_val["result"]["index"]["messages"], 1);
 }
+
+#[test]
+fn materialized_search_no_blind_eviction_replace_refresh_and_startup_clear() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let _f1 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "4000.1:2,",
+        "Message-ID: <mat1@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Materialized Refresh\r\n\
+         Date: Thu, 04 Dec 2026 08:00:00 +0000\r\n\r\n\
+         Body with mat_token_unique.\r\n",
+    );
+    let paths = ServerPaths {
+        index_path: tmp.path().join("data/index.sqlite"),
+        socket_path: tmp.path().join("run/mail.sock"),
+        tmp_dir: tmp.path().join("run/tmp"),
+    };
+    let handle = start_server(paths.clone()).unwrap().unwrap();
+    let mut client = MailClient::connect(&paths.socket_path).unwrap();
+    client
+        .call(
+            "configure",
+            &json!({"root": mail_root.to_string_lossy(), "ignore": [], "readonly": true, "accounts": []}),
+        )
+        .unwrap();
+    for _ in 0..50 {
+        let st = client.call("status", &json!({})).unwrap();
+        if st["index"]["messages"].as_i64() == Some(1) && st["index"]["indexing"].is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    // Slot 1 stays alive even after 20 other materialized searches (no blind ring of 16).
+    let s1 = client.call("search", &json!({"query": "mat_token_unique"})).unwrap();
+    let sid1 = s1["search"].as_i64().expect("materialized search id");
+    for _ in 0..20 {
+        let _ = client.call("search", &json!({"query": "from:alice"})).unwrap();
+    }
+    let reader = romacs_mail::db::schema::open_reader(&paths.index_path).unwrap();
+    let rows1 = read_thread_page(&reader, &serde_json::from_value(s1).unwrap(), 10).unwrap();
+    assert_eq!(rows1.len(), 1, "slot 1 must not be evicted by later searches");
+
+    // Archive/spam message, then re-run search with `replace: sid1` -> reuses slot and drops stale row.
+    client
+        .call(
+            "tag",
+            &json!({"query": "id:mat1@example.test", "add": ["spam"], "remove": []}),
+        )
+        .unwrap();
+    let s1_refreshed = client
+        .call("search", &json!({"query": "mat_token_unique", "replace": sid1}))
+        .unwrap();
+    assert_eq!(s1_refreshed["search"].as_i64(), Some(sid1));
+    let rows_after =
+        read_thread_page(&reader, &serde_json::from_value(s1_refreshed).unwrap(), 10).unwrap();
+    assert!(rows_after.is_empty(), "replaced slot must drop spammed thread");
+
+    // Switching materialized slot to direct query drops the old slot.
+    let s_direct = client
+        .call("search", &json!({"query": "tag:inbox", "replace": sid1}))
+        .unwrap();
+    assert!(s_direct.get("search").is_none());
+
+    // Restarting the daemon clears leftover search_results rows on startup.
+    drop(client);
+    drop(reader);
+    handle.stop();
+    let handle2 = start_server(paths.clone()).unwrap().unwrap();
+    let reader2 = romacs_mail::db::schema::open_reader(&paths.index_path).unwrap();
+    let leftover: i64 = reader2
+        .query_row("SELECT COUNT(*) FROM search_results", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(leftover, 0, "daemon startup must clear search_results");
+    handle2.stop();
+}

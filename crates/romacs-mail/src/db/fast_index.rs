@@ -4,8 +4,6 @@
 use crate::model::MailError;
 use rusqlite::{Connection, params};
 
-const MAX_RETAINED_SEARCHES: i64 = 16;
-
 /// Compact lookup tables indexed directly by integer `messages.id` and `threads.id`.
 #[derive(Debug, Default)]
 pub struct FastIndex {
@@ -130,10 +128,6 @@ impl FastIndex {
         pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
         let tx = conn.transaction()?;
-        let evict = search_id - MAX_RETAINED_SEARCHES;
-        if evict > 0 {
-            tx.execute("DELETE FROM search_results WHERE search_id = ?1", [evict])?;
-        }
         tx.execute("DELETE FROM search_results WHERE search_id = ?1", [search_id])?;
         {
             let mut ins = tx.prepare_cached(

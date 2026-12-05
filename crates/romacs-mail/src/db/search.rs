@@ -5,7 +5,23 @@ use crate::model::{MailError, SearchReply, ThreadRow};
 use crate::query::compiler::{CompiledSearch, SqlParam, compile_search};
 use rusqlite::{Connection, types::Value};
 
-const MAX_RETAINED_SEARCHES: i64 = 16;
+/// Clear all materialized `search_results` rows (called on daemon startup).
+///
+/// # Errors
+/// Returns `MailError::Db` on `SQLite` failure.
+pub fn clear_search_results(conn: &Connection) -> Result<(), MailError> {
+    conn.execute("DELETE FROM search_results", [])?;
+    Ok(())
+}
+
+/// Drop one materialized `search_results` slot.
+///
+/// # Errors
+/// Returns `MailError::Db` on `SQLite` failure.
+pub fn drop_search_result(conn: &Connection, search_id: i64) -> Result<(), MailError> {
+    conn.execute("DELETE FROM search_results WHERE search_id = ?1", [search_id])?;
+    Ok(())
+}
 
 /// Convert `SqlParam` slice into owned `rusqlite::types::Value` vec.
 #[must_use]
@@ -61,6 +77,7 @@ pub fn execute_search(
                 from: "search_result_rows".into(),
                 where_clause: "_search_id = ?".into(),
                 args: vec![serde_json::Value::from(search_id)],
+                search: Some(search_id),
             })
         }
         CompiledSearch::Materialize { msg_where, args } => {
@@ -69,6 +86,7 @@ pub fn execute_search(
                 from: "search_result_rows".into(),
                 where_clause: "_search_id = ?".into(),
                 args: vec![serde_json::Value::from(search_id)],
+                search: Some(search_id),
             })
         }
     }
@@ -81,10 +99,6 @@ fn materialize_fts_sql(
     excl_mask: u8,
 ) -> Result<(), MailError> {
     let tx = conn.transaction()?;
-    let evict = search_id - MAX_RETAINED_SEARCHES;
-    if evict > 0 {
-        tx.execute("DELETE FROM search_results WHERE search_id = ?1", [evict])?;
-    }
     tx.execute("DELETE FROM search_results WHERE search_id = ?1", [search_id])?;
     let sql = "INSERT INTO search_results (search_id, newest, id)
                SELECT ?1, t.newest, t.id
@@ -105,10 +119,6 @@ fn materialize_search(
     args: &[SqlParam],
 ) -> Result<(), MailError> {
     let tx = conn.transaction()?;
-    let evict = search_id - MAX_RETAINED_SEARCHES;
-    if evict > 0 {
-        tx.execute("DELETE FROM search_results WHERE search_id = ?1", [evict])?;
-    }
     tx.execute("DELETE FROM search_results WHERE search_id = ?1", [search_id])?;
 
     let sql = format!(

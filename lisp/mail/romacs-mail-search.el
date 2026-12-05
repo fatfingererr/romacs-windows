@@ -40,6 +40,9 @@
 (defvar-local romacs-mail-search--generation 0
   "Monotonic generation guarding async `search' replies for this buffer.")
 
+(defvar-local romacs-mail-search--search-id nil
+  "Materialized `search_results' slot id for this buffer, or nil for direct views.")
+
 ;;; Pure row formatting
 
 (defun romacs-mail-search--state-cell (unread-p tags attach)
@@ -149,18 +152,24 @@ NOW is Unix seconds for relative date formatting (default current time)."
                                         :order '(("newest" . desc))
                                         :where where
                                         :args args))
-           (source (romacs-mail-search--wrap-source sql-source)))
-      (setq romacs-mail-search--source source)
+           (source (romacs-mail-search--wrap-source sql-source))
+           (sid (gethash "search" result)))
+      (setq romacs-mail-search--source source
+            romacs-mail-search--search-id (and (integerp sid) sid))
       (romacs-list-rows-show source))))
 
 (defun romacs-mail-search--run (query)
   "Run daemon `search' for QUERY in the current search buffer."
   (let ((buf (current-buffer))
-        (gen (cl-incf romacs-mail-search--generation)))
+        (gen (cl-incf romacs-mail-search--generation))
+        (params (if (integerp romacs-mail-search--search-id)
+                    (romacs-agent-rpc-object "query" query
+                                             "replace" romacs-mail-search--search-id)
+                  (romacs-agent-rpc-object "query" query))))
     (setq romacs-mail-search--query query
           header-line-format (romacs-mail-search--header-line))
     (romacs-mail-request
-     "search" (romacs-agent-rpc-object "query" query)
+     "search" params
      (lambda (result err)
        (when (buffer-live-p buf)
          (with-current-buffer buf
@@ -172,7 +181,9 @@ NOW is Unix seconds for relative date formatting (default current time)."
                (romacs-mail-search--apply-reply result)))))))))
 
 (defun romacs-mail-search--on-changed (params)
-  "Notify every live search buffer that thread rows in PARAMS changed."
+  "Notify every live search buffer that thread rows in PARAMS changed.
+Direct views refresh via `romacs-rows-changed'; materialized views re-run
+`search' with `replace' so archived or deleted rows leave the list."
   (let ((ids (let ((v (and (hash-table-p params) (gethash "threads" params))))
                (and (vectorp v) (append v nil)))))
     (dolist (buf (buffer-list))
@@ -180,7 +191,10 @@ NOW is Unix seconds for relative date formatting (default current time)."
         (with-current-buffer buf
           (when (and (derived-mode-p 'romacs-mail-search-mode)
                      romacs-mail-search--source)
-            (romacs-rows-changed romacs-mail-search--source ids)))))))
+            (if (and (integerp romacs-mail-search--search-id)
+                     romacs-mail-search--query)
+                (romacs-mail-search--run romacs-mail-search--query)
+              (romacs-rows-changed romacs-mail-search--source ids))))))))
 
 (add-hook 'romacs-mail-changed-functions #'romacs-mail-search--on-changed)
 

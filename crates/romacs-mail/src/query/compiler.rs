@@ -102,11 +102,13 @@ fn try_direct_search(expr: &Expr) -> Option<SearchReply> {
             from: "threads".into(),
             where_clause: "visible = 1".into(),
             args: Vec::new(),
+            search: None,
         }),
         Expr::Term(Term::Tag(tag)) if !EXCLUDED_TAGS.contains(&tag.as_str()) => Some(SearchReply {
             from: "thread_tag_rows".into(),
             where_clause: "_tag = ? AND _visible = 1".into(),
             args: vec![serde_json::Value::from(tag.as_str())],
+            search: None,
         }),
         _ => None,
     }

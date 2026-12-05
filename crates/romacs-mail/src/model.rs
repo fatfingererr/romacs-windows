@@ -149,6 +149,9 @@ pub struct SearchReply {
     pub where_clause: String,
     /// Positional `?` arguments for `where`.
     pub args: Vec<serde_json::Value>,
+    /// Materialized `search_results` slot id, or `None` for direct queries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<i64>,
 }
 
 /// One row from the threads relation.

@@ -82,9 +82,15 @@ most once a second, so a long initial index does not keep redrawing lists.
 
 * Requests
 
-** search ={query}=
-→ ={"from":S,"where":S,"args":[...]}=: pass them to =romacs-rows-sql= as
-=:from=, =:where=, =:args=.  Query errors are =kind= =query=.
+** search ={query, replace?}=
+→ ={"from":S,"where":S,"args":[...],"search":N|null}=: pass =from=,
+=where= and =args= to =romacs-rows-sql=.  When the result is materialized
+in =search_results=, =search= is its slot integer; for direct queries it
+is omitted or null.  Passing a prior slot in =replace= reuses or drops
+that slot (switching a materialized view to a direct query drops it);
+the daemon clears =search_results= on startup.  On =changed=, Lisp
+re-runs =search= with =replace= for materialized views and calls
+=romacs-rows-changed= for direct views.  Query errors are =kind= =query=.
 
 Query language, the notmuch subset: =tag:T= =from:A= =to:A= =subject:W=
 =date:R= (=today=, =yesterday=, =7d..=, =7d..today=, =2026-11-01..2026-12-01=)

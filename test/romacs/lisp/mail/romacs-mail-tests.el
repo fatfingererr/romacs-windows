@@ -459,5 +459,28 @@ and `fake-toasts'."
               (should (eq message-send-mail-function #'romacs-mail-send-it))
               (should (string-match-p "Retry me\\." (buffer-string))))))))))
 
+(ert-deftest romacs-mail-test-materialized-search-refreshes-on-changed ()
+  "Materialized search buffers re-run `search' with `replace' on `changed'."
+  (let ((search-calls nil))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("search"
+             (push (list (gethash "query" params) (gethash "replace" params)) search-calls)
+             (romacs-agent-rpc-result
+              id (romacs-agent-rpc-object
+                  "from" "threads" "where" :null "args" [] "search" 42)))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (save-window-excursion
+        (romacs-mail-search "from:alice")
+        (should (romacs-mail-tests--wait (lambda () (= (length search-calls) 1))))
+        (should (equal (car search-calls) '("from:alice" nil)))
+        (let ((buf (get-buffer "*romacs-mail-search: from:alice*")))
+          (should (romacs-mail-tests--wait
+                   (lambda () (with-current-buffer buf (eq romacs-mail-search--search-id 42))))))
+        (fake-send-event "changed" (romacs-agent-rpc-object "threads" [1]))
+        (should (romacs-mail-tests--wait (lambda () (= (length search-calls) 2))))
+        (should (equal (car search-calls) '("from:alice" 42)))))))
+
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here
