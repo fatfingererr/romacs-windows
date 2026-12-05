@@ -18,8 +18,6 @@
 
 ;;; Code:
 
-(require 'cl-lib)
-
 (declare-function keymap-popup-command-description "keymap-popup" (keymap command))
 
 (defconst romacs-key-hint--untyped-events
@@ -38,8 +36,10 @@
   (let ((generation (romacs--keymap-generation))
         (maps (romacs-key-hint--maps)))
     (unless (and (eql (car romacs-key-hint--kept) generation)
-                 (let ((kept (cadr romacs-key-hint--kept)))
-                   (and (= (length kept) (length maps)) (cl-every #'eq kept maps))))
+                 (let ((kept (cadr romacs-key-hint--kept)) (now maps))
+                   (while (and kept now (eq (car kept) (car now)))
+                     (setq kept (cdr kept) now (cdr now)))
+                   (not (or kept now))))
       (setq romacs-key-hint--kept (cons generation (cons maps (make-hash-table :test 'equal)))))
     (let ((table (cddr romacs-key-hint--kept)))
       (or (gethash key table) (puthash key (funcall make) table)))))
