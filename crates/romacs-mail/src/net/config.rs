@@ -18,9 +18,11 @@ pub struct ConfigureParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
     pub name: String,
+    #[serde(default)]
     pub address: String,
     #[serde(default)]
     pub display: Option<String>,
+    #[serde(default)]
     pub maildir: String,
     #[serde(default)]
     pub smtp: Option<SmtpConfig>,
@@ -28,6 +30,37 @@ pub struct AccountConfig {
     pub imap: Option<ImapConfig>,
     #[serde(default)]
     pub sent: Option<String>,
+}
+
+impl AccountConfig {
+    /// Local sent folder name relative to this account's maildir (default `"Sent"`).
+    #[must_use]
+    pub fn sent_folder(&self) -> &str {
+        self.sent
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Sent")
+    }
+
+    /// Effective sync mode for this account's sent folder, or `None` when no IMAP rule applies.
+    #[must_use]
+    pub fn sent_sync_mode(&self) -> Option<SyncMode> {
+        let imap = self.imap.as_ref()?;
+        let sent = self.sent_folder();
+        if let Some((_, mode)) = imap.folders.iter().find(|(pat, _)| pat == sent) {
+            return Some(mode.unwrap_or(imap.sync));
+        }
+        if let Some((_, mode)) = imap.folders.iter().find(|(pat, _)| pat == "*") {
+            return Some(mode.unwrap_or(imap.sync));
+        }
+        imap.folders.is_empty().then_some(imap.sync)
+    }
+
+    /// Return true when `send` writes a local sent copy (no IMAP, or sent folder syncs `pull-push`).
+    #[must_use]
+    pub fn saves_local_sent(&self) -> bool {
+        self.imap.is_none() || self.sent_sync_mode() == Some(SyncMode::PullPush)
+    }
 }
 
 /// SMTP submission endpoint configuration.
@@ -169,5 +202,55 @@ mod tests {
         let secret = SecretString::new("super-secret-value".to_string());
         assert_eq!(format!("{secret:?}"), "[REDACTED]");
         assert_eq!(secret.expose_secret(), "super-secret-value");
+    }
+
+    #[test]
+    fn saves_local_sent_follows_imap_and_folder_rules() {
+        let no_imap = AccountConfig {
+            name: "Local".into(),
+            address: "a@example.org".into(),
+            display: None,
+            maildir: "Local".into(),
+            smtp: None,
+            imap: None,
+            sent: Some("Sent".into()),
+        };
+        assert!(no_imap.saves_local_sent());
+
+        let pull_push_sent = AccountConfig {
+            imap: Some(ImapConfig {
+                host: "imap.example.org".into(),
+                port: 993,
+                tls: TlsMode::Tls,
+                user: "a@example.org".into(),
+                pass: None,
+                sync: SyncMode::Pull,
+                folders: vec![
+                    ("INBOX".into(), None),
+                    ("Sent".into(), Some(SyncMode::PullPush)),
+                ],
+                idle: Some("INBOX".into()),
+            }),
+            ..no_imap.clone()
+        };
+        assert_eq!(pull_push_sent.sent_sync_mode(), Some(SyncMode::PullPush));
+        assert!(pull_push_sent.saves_local_sent());
+
+        let gmail_two_way = AccountConfig {
+            imap: Some(ImapConfig {
+                host: "imap.gmail.com".into(),
+                port: 993,
+                tls: TlsMode::Tls,
+                user: "a@example.com".into(),
+                pass: None,
+                sync: SyncMode::TwoWay,
+                folders: vec![("*".into(), None)],
+                idle: Some("INBOX".into()),
+            }),
+            sent: Some("[Gmail]/Sent Mail".into()),
+            ..no_imap
+        };
+        assert_eq!(gmail_two_way.sent_sync_mode(), Some(SyncMode::TwoWay));
+        assert!(!gmail_two_way.saves_local_sent());
     }
 }

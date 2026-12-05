@@ -42,6 +42,7 @@ fn run(args: &[String]) -> Result<(), MailError> {
         "show" => cmd_show(rest),
         "part" => cmd_part(rest),
         "tag" => cmd_tag(rest),
+        "send" => cmd_send(rest),
         "status" => cmd_status(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
@@ -55,7 +56,7 @@ fn run(args: &[String]) -> Result<(), MailError> {
 }
 
 fn usage() -> &'static str {
-    "usage: romacs-mail <serve|index|import-notmuch|search|count|show|part|tag|status> [args]"
+    "usage: romacs-mail <serve|index|import-notmuch|search|count|show|part|tag|send|status> [args]"
 }
 
 fn cmd_serve(args: &[String]) -> Result<(), MailError> {
@@ -264,6 +265,29 @@ fn cmd_tag(args: &[String]) -> Result<(), MailError> {
     let query = query_parts.join(" ");
     let mut client = MailClient::connect(&socket_path)?;
     let res = client.call("tag", &json!({ "query": query, "add": add, "remove": remove }))?;
+    println!("{res}");
+    Ok(())
+}
+
+fn cmd_send(args: &[String]) -> Result<(), MailError> {
+    let mut socket_path = default_socket_path();
+    let mut from = String::new();
+    let mut path = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--socket" => socket_path = PathBuf::from(next_arg(args, &mut i, "--socket")?),
+            "--from" => next_arg(args, &mut i, "--from")?.clone_into(&mut from),
+            other if path.is_empty() => other.clone_into(&mut path),
+            other => return Err(MailError::Invalid(format!("unexpected argument: {other}"))),
+        }
+        i += 1;
+    }
+    if path.is_empty() || from.is_empty() {
+        return Err(MailError::Invalid("send requires --from ADDR PATH".into()));
+    }
+    let mut client = MailClient::connect(&socket_path)?;
+    let res = client.call("send", &json!({ "path": path, "from": from }))?;
     println!("{res}");
     Ok(())
 }
