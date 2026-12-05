@@ -164,7 +164,7 @@ for a name Romacs Icons lacks."
     (search "nf-md-magnify" "⌕" "/") (region "nf-md-selection" "▭" "=")
     (keyboard "nf-md-keyboard_outline" "⌨" "K") (clock "nf-md-clock_outline" "◷" "T")
     (missing "nf-md-cancel" "⊘" "!") (vc-edited "nf-dev-git_compare" "±" "*")
-    (vc-conflict "nf-oct-alert" "⚠" "!") (worktree "nf-custom-folder_git" "▣" "W")
+    (vc-conflict "nf-oct-alert" "⚠" "!") (worktree "nf-custom-folder_git" "▣" "W") (vc-untracked "nf-md-file_plus_outline" "+" "+")
     (mail-inbox "nf-md-inbox_outline" "▣" "I") (mail-unread "nf-cod-circle_filled" "●" "*")
     (mail-flag "nf-md-flag" "⚑" "F") (mail-attach "nf-fa-paperclip" "‡" "@")
     (mail-replied "nf-md-reply" "↩" "R")

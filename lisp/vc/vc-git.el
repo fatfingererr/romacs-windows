@@ -3195,12 +3195,30 @@ MESSAGE).  Two processes run at once, a third for detached heads."
                             (if (zerop exit) (setq branches (vc-git-review-parse-branches text)) (setq failed text))
                             (landed))))))
 
+(defun vc-git-review-parse-status (text)
+  "What TEXT, `git status --porcelain' lines, says of a worktree:
+`modified' when a tracked file changed, else `untracked' when there are
+new files, else nil."
+  (let ((lines (split-string text "\n" t)))
+    (cond ((seq-some (lambda (line) (not (string-prefix-p "?? " line))) lines) 'modified)
+          (lines 'untracked))))
+
 (defun vc-git-review-dirty (root worktree callback)
-  "Ask whether WORKTREE has uncommitted changes to tracked files, from
-ROOT; call CALLBACK with t, nil, or `unknown' when git could not tell."
-  (vc-git--review-run root (list "-C" worktree "status" "--porcelain" "-uno")
+  "Ask whether WORKTREE has uncommitted changes, new files included, from
+ROOT; call CALLBACK with the answer of `vc-git-review-parse-status',
+or `unknown' when git could not tell."
+  (vc-git--review-run root (list "-C" worktree "status" "--porcelain" "-unormal")
                       (lambda (exit text)
-                        (funcall callback (if (zerop exit) (not (string-empty-p text)) 'unknown)))))
+                        (funcall callback (if (zerop exit) (vc-git-review-parse-status text) 'unknown)))))
+
+(defun vc-git-review-counts (root trunk rev callback)
+  "Count REV's commits ahead of and behind TRUNK in ROOT; call CALLBACK
+with (:ahead N :behind M), or nil when git could not tell."
+  (vc-git--review-run root (list "rev-list" "--left-right" "--count" (concat trunk "..." rev))
+                      (lambda (exit text)
+                        (funcall callback
+                                 (pcase (and (zerop exit) (mapcar #'string-to-number (split-string text)))
+                                   (`(,behind ,ahead) (list :ahead ahead :behind behind)))))))
 
 (provide 'vc-git)
 

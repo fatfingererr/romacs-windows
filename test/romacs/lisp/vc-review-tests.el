@@ -44,6 +44,11 @@
                    (:name "old" :head "ddd" :ahead 0 :behind 40 :time 1600000000 :worktree nil
                           :subject "Old work")))))
 
+(ert-deftest vc-review-git-status-tells-changes-from-new-files ()
+  (should-not (vc-git-review-parse-status ""))
+  (should (eq (vc-git-review-parse-status "?? new.txt\n?? other\n") 'untracked))
+  (should (eq (vc-git-review-parse-status "?? new.txt\n M a.txt\n") 'modified)))
+
 (ert-deftest vc-review-git-commits-and-join ()
   (let* ((commits (vc-git-review-parse-commits (concat "ccc\0" "1650000000\0Detached work\n")))
          (joined (vc-git--review-join
@@ -106,7 +111,7 @@
 (ert-deftest vc-review-lines-show-counts-and-work-with-icons-off ()
   (let ((romacs-icons-surfaces nil)
         (row (list :kind 'worktree :path "/w/new" :branch "b" :ahead 1 :behind 3 :time 0 :now 7200
-                   :subject "newer" :dirty t)))
+                   :subject "newer" :dirty 'modified)))
     (let ((line (vc-review--worktree-line row 120 nil)))
       (should (string-match-p "↑1 ↓3" line))
       (should (string-match-p "2h" line))
@@ -178,10 +183,18 @@ HOME and global config, signing off."
         (should (equal (plist-get feat :subject) "feature work"))
         (should (equal (plist-get loose :subject) "first"))
         (should (member "lone" (mapcar (lambda (b) (plist-get b :name)) (plist-get work :branches)))))
-      ;; Dirty: tracked changes only.
+      ;; Dirty: new files alone, then a tracked change.
       (should-not (vc-review-tests--wait (lambda (cb) (vc-git-review-dirty repo tree cb))))
+      (write-region "new\n" nil (expand-file-name "new.txt" tree) nil 'silent)
+      (should (eq (vc-review-tests--wait (lambda (cb) (vc-git-review-dirty repo tree cb))) 'untracked))
       (write-region "more\n" nil (expand-file-name "b.txt" tree) t 'silent)
-      (should (eq (vc-review-tests--wait (lambda (cb) (vc-git-review-dirty repo tree cb))) t))
+      (should (eq (vc-review-tests--wait (lambda (cb) (vc-git-review-dirty repo tree cb))) 'modified))
+      ;; A detached head's counts against the trunk.
+      (vc-review-tests--commit repo "a.txt" "trunk work")
+      (should (equal (vc-review-tests--wait
+                      (lambda (cb) (vc-git-review-counts repo "main" (vc-review-tests--git tree "rev-parse" "HEAD") cb)))
+                     '(:ahead 1 :behind 1)))
+      (should-not (vc-review-tests--wait (lambda (cb) (vc-git-review-counts repo "main" "nope" cb))))
       (should (eq (vc-review-tests--wait (lambda (cb) (vc-git-review-dirty repo (expand-file-name "gone" scratch) cb)))
                   'unknown)))))
 
@@ -236,7 +249,12 @@ HOME and global config, signing off."
   "The fake backend's state of WORKTREE, recorded as asked: an odd one is
 dirty, an even one clean."
   (push worktree vc-review-tests--asked)
-  (funcall callback (cl-oddp (string-to-number (file-name-nondirectory worktree)))))
+  (funcall callback (and (cl-oddp (string-to-number (file-name-nondirectory worktree))) 'modified)))
+
+(defun vc-fake-review-counts (_root trunk rev callback)
+  "The fake backend's counts of REV against TRUNK: one ahead, two behind."
+  (push (list trunk rev) vc-review-tests--asked)
+  (funcall callback '(:ahead 1 :behind 2)))
 
 (defmacro vc-review-tests--with-list (&rest body)
   "BODY in a review list over the fake backend, shown in the selected window."
@@ -273,7 +291,7 @@ dirty, an even one clean."
       (vc-review--draw)
       (let ((rows (romacs-list-shown-rows)))
         (cl-flet ((state (path) (plist-get (seq-find (lambda (r) (equal (plist-get r :path) path)) rows) :dirty)))
-          (should (eq (state "/w/01") t))
+          (should (eq (state "/w/01") 'modified))
           (should (eq (state "/w/00") 'clean))))
       ;; Scrolling arms a probe; nobody shown is asked again.
       (let ((before (length vc-review-tests--asked)))
@@ -335,6 +353,17 @@ dirty, an even one clean."
       (unwind-protect
           (should (equal (buffer-local-value 'vc-review-trunk buffer) "beta"))
         (kill-buffer buffer)))))
+
+(ert-deftest vc-review-list-counts-detached-worktrees-as-they-show ()
+  (cl-letf (((symbol-function 'vc-fake-review-work)
+             (lambda (_root _trunk callback)
+               (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
+    (vc-review-tests--with-list
+      (should-not (string-match-p "↑1" (buffer-string)))
+      (vc-review--probe-shown (current-buffer))
+      (should (member '("beta" "ccc") vc-review-tests--asked))
+      (vc-review--draw)
+      (should (string-match-p "↑1 ↓2" (buffer-string))))))
 
 (provide 'vc-review-tests)
 ;;; vc-review-tests.el ends here
