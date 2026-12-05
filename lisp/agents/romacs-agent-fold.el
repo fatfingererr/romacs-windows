@@ -14,7 +14,6 @@
 (require 'romacs-agent)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-queue)
-(require 'romacs-agent-writer)
 
 (defvar romacs-agent--fold-drivers nil
   "The driver sources the editor gives a background worker.")

@@ -266,7 +266,6 @@ while True:
          (romacs-agent-log--chats (make-hash-table :test #'equal))
          (romacs-agent-approval-policy 'ask)
 
-         (romacs-agent-writer-queued nil)
          (romacs-agent-store--db nil)
          (romacs-agent-approval-policy 'ask)
          (romacs-agent-board-source romacs-agent-log-local)
@@ -770,7 +769,6 @@ while True:
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
 
-         (romacs-agent-writer-queued nil)
          (romacs-agent-board-source romacs-agent-log-local)
          (dir (expand-file-name id (romacs-agent--state-root)))
          (sock (romacs-agent--host-socket id))
@@ -1124,7 +1122,6 @@ large unevidenced, tool/approval, split JSONL, and interrupted-stream turns.")
          (romacs-agent-log--chats (make-hash-table :test #'equal))
          (romacs-agent-approval-policy 'ask)
 
-         (romacs-agent-writer-queued nil)
          (romacs-agent-board-source romacs-agent-log-local)
          (dir (expand-file-name id (romacs-agent--state-root)))
          (sock (romacs-agent--host-socket id))

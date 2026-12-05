@@ -889,7 +889,6 @@ replacement prompt branching from the first."
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent-log--chats (make-hash-table :test #'equal))
 
-          (romacs-agent-writer-queued nil)
           (romacs-agent-store--db nil)
           (romacs-agent-board-source romacs-agent-log-local)
           (romacs-agent-approval-policy 'ask))

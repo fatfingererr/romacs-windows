@@ -222,6 +222,60 @@ turns, and its journal's file; a state root of its own."
            (romacs-agent-tools--count-turns loaded)
            (should (= (romacs-agent-turns loaded) 4))))))))
 
+;; An old chat resumed, its journal begun anew or kept by its import:
+;; its last turns and the place after a record are found in its journal
+;; past SQLite's, and only before it in SQLite.
+(ert-deftest romacs-agent-events-tail-and-after-read-both-parts ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (dolist (kept '(nil t))
+    (let ((romacs-agent-store--db nil)
+          (romacs-agent-events--imported (make-hash-table :test #'equal)))
+      (romacs-agent-events-tests--with-session
+       3
+       (lambda (session journal)
+         (should (romacs-agent-test-import session kept))
+         (dolist (n (number-sequence 4 8))
+           (write-region (romacs-agent-events-tests--turn n (+ 2 (* 3 (1- n)))) nil journal t 'silent))
+         ;; Prompts at seqs 2 5 8 in SQLite, 11 14 17 20 23 past it.
+         (should (equal (list kept (romacs-agent--journal-tail session 2)) (list kept '(20 . 2))))
+         ;; A journal begun anew is never cut at its first prompt: SQLite's
+         ;; last turn is drawn too.  One kept holds what came before it.
+         (should (equal (list kept (romacs-agent--journal-tail session 5)) (list kept (if kept '(11 . 5) '(8 . 6)))))
+         (should (equal (list kept (romacs-agent--journal-tail session 7)) (list kept '(5 . 7))))
+         (should (equal (list kept (romacs-agent--journal-tail session 8)) (list kept '(nil . 8))))
+         (should (equal (list kept (romacs-agent-tail-start session 1 1000 17)) (list kept 14)))
+         ;; Ended past the seam, wanting turns from before it.
+         (should (equal (list kept (romacs-agent--journal-tail session 3 17)) (list kept '(8 . 3))))
+         ;; No more records than asked for, the journal's counted too.
+         (should (equal (list kept (romacs-agent-tail-start session 7 4)) (list kept 22)))
+         (should (equal (list kept (mapcar (lambda (seq) (romacs-agent--journal-after session seq)) '(5 15 25 99)))
+                        (list kept '(6 16 26 nil)))))))))
+
+;; An old chat resumed, a turn past its seam longer than a journal's
+;; tail is looked for in: its last turns asked for still all come, from
+;; its journal and SQLite.
+(ert-deftest romacs-agent-events-tail-past-the-scan-budget ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (dolist (kept '(nil t))
+    (let ((romacs-agent-store--db nil)
+          (romacs-agent-events--imported (make-hash-table :test #'equal))
+          (romacs-agent-journal-tail-bytes 4096))
+      (romacs-agent-events-tests--with-session
+       3
+       (lambda (session journal)
+         (should (romacs-agent-test-import session kept))
+         ;; Turn 4's prompt at 11, a long record of it at 12, its end at 14.
+         (let ((prompt (split-string (romacs-agent-events-tests--turn 4 11) "\n" t))
+               (end (split-string (romacs-agent-events-tests--turn 4 12) "\n" t)))
+           (write-region (concat (car prompt) "\n"
+                                 (romacs-agent-events-tests--line
+                                  12 "out" (romacs-mcp--object "type" "system" "text" (make-string 20000 ?x)))
+                                 (mapconcat (lambda (line) (concat line "\n")) (cdr end) "")
+                                 (romacs-agent-events-tests--turn 5 15))
+                         nil journal t 'silent))
+         (should (equal (list kept (romacs-agent--journal-tail session 3)) (list kept '(8 . 3))))
+         (should (equal (list kept (romacs-agent-tail-start session 3 1000)) (list kept 8))))))))
+
 (ert-deftest romacs-agent-events-past-finds-the-seam-by-halves ()
   ;; A journal's first record from a seq on, and the one before it, found
   ;; by halves: each seq's, lines longer than a read among them, a note's

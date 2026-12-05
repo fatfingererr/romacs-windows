@@ -601,11 +601,10 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
       (when empty
         (make-directory (romacs-agent--state-root) t)
         (romacs-agent-test--store-write #'ignore))
-      (let ((romacs-agent-writer-queued (not empty)))
-        (romacs-agent-service-start socket)
-        (let ((rows (romacs-agent-service--watch (romacs-agent-service-tests--lock-peer)
-                                                (romacs-agent-rpc-object))))
-          (should (equal (gethash "rows" rows) [])))))))
+      (romacs-agent-service-start socket)
+      (let ((rows (romacs-agent-service--watch (romacs-agent-service-tests--lock-peer)
+                                              (romacs-agent-rpc-object))))
+        (should (equal (gethash "rows" rows) []))))))
 
 (ert-deftest romacs-agent-service-idle-checks-membership-and-stale-summaries ()
   (romacs-agent-service-tests--with-lock-store
@@ -1029,6 +1028,29 @@ a state root of its own, and a service of its own on `socket'."
       ;; Read from the end: the turn past SQLite's comes.
       (let ((units (car (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 25 "turns" 1)))))
         (should (equal (last units 2) (last live 2)))))))
+
+;; An old chat resumed for three turns: a read of its last turns from
+;; the end begins in its journal past SQLite's, and the read before it
+;; goes on into SQLite.
+(ert-deftest romacs-agent-service-history-from-the-end-past-sqlite ()
+  (romacs-agent-service-tests--with-stored
+    (write-region (concat (romacs-agent-service-tests--turn 20 4) (romacs-agent-service-tests--turn 26 5)
+                          (romacs-agent-service-tests--turn 32 6))
+                  nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+    (romacs-agent-service-start socket)
+    (let ((client (romacs-agent-client-connect socket))
+          (live (mapcar #'car (romacs-agent-service-tests--live session))))
+      (should (wait (romacs-agent-client-revision client)))
+      (cl-flet ((read (upto)
+                  (let ((answer nil))
+                    (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" upto "turns" 2)
+                                                 (lambda (result) (setq answer result)))
+                    (should (wait answer))
+                    (cons (nth 3 answer) (mapcar (lambda (unit) (gethash "seq" unit)) (car answer)))))
+                (live (from end) (seq-filter (lambda (seq) (and (>= seq from) (< seq end))) live)))
+        (should (equal (read 37) (cons 26 (live 26 38))))
+        ;; The journal's first turn is never a cut: SQLite's last comes too.
+        (should (equal (read 25) (cons 14 (live 14 26))))))))
 
 (ert-deftest romacs-agent-service-a-remote-chat-draws-as-the-local-one ()
   ;; A chat of the session drawn through the service (another machine's,

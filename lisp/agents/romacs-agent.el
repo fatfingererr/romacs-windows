@@ -4228,8 +4228,8 @@ directory removed since it started: it runs again first, elsewhere."
 
 (defun romacs-agent--enqueue-kept (session item)
   "Put ITEM first in SESSION's queue; return a function of THEN, which
-calls THEN with the write's answer (`romacs-agent-write') once ITEM is
-kept, at once when it is already."
+calls THEN with the write's answer (`romacs-agent--keep-item') once ITEM
+is kept, at once when it is already."
   (let ((answer nil) (waiting nil))
     (romacs-agent--enqueue-first session item (lambda (written)
                                                 (setq answer written)
@@ -4405,27 +4405,23 @@ started for them a second later, a few times in a row."
 
 (defun romacs-agent--held-hosts ()
   "Start a host for each session's held notes that none is on its way
-to (`romacs-agent-writer-held-start-functions'): a drain then waits for
-them."
+to: a batch process's exit then waits for them
+\(`romacs-agent--flush-batch-notes')."
   (maphash (lambda (id _notes)
              (when-let* ((session (romacs-agent-loaded id)))
                (remhash id romacs-agent--notes-tried)
                (romacs-agent--ensure-host session)))
            (copy-hash-table romacs-agent--held-notes)))
 
-(add-hook 'romacs-agent-writer-held-start-functions #'romacs-agent--held-hosts)
-
 (defun romacs-agent--held-given-up ()
-  "A drain ends with notes still held (`romacs-agent-writer-gave-up-functions'):
-each session's, by their types, in the log and the usage log."
+  "A batch process ends with notes still held: name each session's, by
+their types, in the log and the usage log."
   (maphash (lambda (id notes)
              (let ((types (mapcar (lambda (note) (format "%s" (gethash "type" note))) notes)))
                (message "romacs-agent: %d notes of session %s not saved: %s" (length notes) id (string-join types ", "))
                (when (fboundp 'romacs-usage-log-note)
                  (romacs-usage-log-note "agent-notes-not-saved" :session id :notes (vconcat types)))))
            romacs-agent--held-notes))
-
-(add-hook 'romacs-agent-writer-gave-up-functions #'romacs-agent--held-given-up)
 
 (defun romacs-agent--end-notes-host (session)
   "Let SESSION's notes-only host go, starting or attached: it ends, and
@@ -4504,8 +4500,6 @@ this runs from, whose records after the acknowledgement would be lost."
     (maphash (lambda (_id notes) (cl-incf count (length notes))) romacs-agent--held-notes)
     count))
 
-(add-hook 'romacs-agent-writer-held-functions #'romacs-agent-held-notes-count)
-
 (defun romacs-agent-held-notes-live-p ()
   "Whether a host is on its way for some held notes: launched here,
 attached, or to start once its session is moved."
@@ -4518,8 +4512,6 @@ attached, or to start once its session is moved."
                  (throw 'live t)))
              romacs-agent--held-notes)
     nil))
-
-(add-hook 'romacs-agent-writer-held-live-functions #'romacs-agent-held-notes-live-p)
 
 (defun romacs-agent--restart (session)
   "Stop SESSION's harness to go on with its selection in a new one."
@@ -5466,13 +5458,6 @@ harnesses, its journal otherwise, numbered on from its last seq
 manager answers, else detached.  INPUT is a file the supervisor gives the
 harness as its whole stdin, and IMAGES what the journal keeps as attached
 to it."
-  ;; An ending editor, or one handing over, starts no harness: a launch
-  ;; waiting for a move it saw end is left to the next.
-  (when (bound-and-true-p romacs-agent-writer--draining)
-    ;; None runs: ended, to be resumed again (a handover cancelled).
-    (setf (romacs-agent-state session) 'ended)
-    (romacs-agent--changed session)
-    (user-error "Session %s is not started: the editor is ending" (romacs-agent-title session)))
   (romacs-agent--before-launch session)
   (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))

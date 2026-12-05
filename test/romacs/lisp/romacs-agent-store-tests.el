@@ -3,9 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Tests the remaining shared SQLite store plumbing (`queued', `commands',
-;; writer open/directory/WAL bounds, busy timeout) and pure row-projection /
-;; startup-mark helpers after the `sessions' table was retired.
+;; Tests the read-only SQLite store plumbing (`queued', `commands', open
+;; and WAL bounds) and pure row-projection / startup-mark helpers.
 
 ;;; Code:
 
@@ -29,7 +28,6 @@
           (romacs-agent-store--db nil)
 
 
-          (romacs-agent-writer-queued nil)
 
 )
      (cl-letf (((symbol-function 'romacs-agent--state-root) (lambda () root))
