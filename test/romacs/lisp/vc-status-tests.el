@@ -320,6 +320,30 @@ refusal's text, or nil."
             (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\nb.txt\n")))
         (write-region "" nil release nil 'silent)))))
 
+;; A git of the read that cannot start fails the read at once: the gits
+;; started before it are stopped, nothing stays busy, no slow notice comes.
+(ert-deftest vc-status-read-that-cannot-start ()
+  (vc-status-tests--with-repo
+    (vc-status-tests--write root "a.txt" "ONE\n")
+    (vc-status-tests--open root)
+    (let ((vc-status-slow-after 0.1)
+          (before (seq-filter #'process-live-p (process-list)))
+          (start (symbol-function 'vc-git--status-part)))
+      (cl-letf (((symbol-function 'vc-git--status-part)
+                 (lambda (root args &rest rest)
+                   (if (member "stash" args) (signal 'file-missing '("Searching for program" "No such file" "git"))
+                     (apply start root args rest)))))
+        (should-error (vc-status-refresh) :type 'file-missing))
+      (should-not (vc-change-busy-p))
+      (should-not vc-status--slow-timer)
+      (should (equal (seq-filter #'process-live-p (process-list)) before))
+      (accept-process-output nil 0.3)
+      (should-not vc-status--slow)
+      (should-not vc-status--error)
+      (vc-status-refresh)
+      (vc-status-tests--settle)
+      (should (vc-status-tests--section 'unstaged)))))
+
 (ert-deftest vc-status-discards ()
   (vc-status-tests--with-repo
     (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n")

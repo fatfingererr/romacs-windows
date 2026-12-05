@@ -95,41 +95,67 @@
               (propertize "no commit yet" 'face 'shadow))
             "\n")))
 
+(defun vc-status--banner (operation &optional state)
+  "The banner line of OPERATION in progress, STATE after its title."
+  (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
+          (propertize (format "%s in progress" (capitalize (symbol-name operation))) 'face 'vc-status-banner)
+          (or state "")
+          (if-let* ((hints (vc-status--operation-hints operation))) (concat "  " hints) "")
+          "\n"))
+
 (defun vc-status--header (data)
-  "The text above the sections: DATA's branch line, an operation in
-progress, or why there is no status."
-  (concat
-   (when vc-status--slow
-     (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
-             (propertize (format "Slow: still waiting on %s" (string-join vc-status--waiting ", "))
-                         'face 'vc-status-banner)
-             "  " (romacs-key-hints '((vc-status-stop . "stop")) 'shadow) "\n"))
-   (cond (vc-status--error (concat (propertize vc-status--error 'face 'error) "\n"))
-         ((null data) (concat (propertize "Reading the status…" 'face 'shadow) "\n"))
-         (t (vc-status--head-line data)))
-   (when-let* ((operation (plist-get data :operation)))
-     (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
-             (propertize (format "%s in progress" (capitalize (symbol-name operation))) 'face 'vc-status-banner)
-             (if-let* ((hints (vc-status--operation-hints operation))) (concat "  " hints) "")
-             "\n"))
-   "\n"))
+  "The text above the sections: a slow read's notice, DATA's branch line,
+the operation in progress, a bisect in progress, both when both are, or
+why there is no status."
+  (let ((operation (plist-get data :operation)) (bisect (plist-get data :bisect)))
+    (concat
+     (when vc-status--slow
+       (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
+               (propertize (format "Slow: still waiting on %s" (string-join vc-status--waiting ", "))
+                           'face 'vc-status-banner)
+               "  " (romacs-key-hints '((vc-status-stop . "stop")) 'shadow) "\n"))
+     (cond (vc-status--error (concat (propertize vc-status--error 'face 'error) "\n"))
+           ((null data) (concat (propertize "Reading the status…" 'face 'shadow) "\n"))
+           (t (vc-status--head-line data)))
+     (and operation (not (eq operation 'bisect)) (vc-status--banner operation))
+     (and bisect (vc-status--banner 'bisect (vc-status--bisect-state bisect (plist-get data :oid))))
+     "\n")))
 
 (defconst vc-status--operation-popups
-  '((merge vc-status-mode-map--enter-vc-ops-merge-map vc-ops-merge-map)
-    (rebase vc-status-mode-map--enter-vc-ops-rebase-map vc-ops-rebase-map)
-    (am vc-status-mode-map--enter-vc-ops-rebase-map vc-ops-rebase-map)
-    (cherry-pick vc-status-mode-map--enter-vc-ops-cherry-pick-map vc-ops-cherry-pick-map)
-    (revert vc-status-mode-map--enter-vc-ops-revert-map vc-ops-revert-map))
-  "Operations in progress, each with the command opening its popup here
-and the popup: (OPERATION ENTER MAP).")
+  '((merge vc-status-mode-map--enter-vc-ops-merge-map vc-ops-merge-map (vc-ops-continue vc-ops-abort))
+    (rebase vc-status-mode-map--enter-vc-ops-rebase-map vc-ops-rebase-map (vc-ops-continue vc-ops-skip vc-ops-abort))
+    (am vc-status-mode-map--enter-vc-ops-rebase-map vc-ops-rebase-map (vc-ops-continue vc-ops-skip vc-ops-abort))
+    (cherry-pick vc-status-mode-map--enter-vc-ops-cherry-pick-map vc-ops-cherry-pick-map
+                 (vc-ops-continue vc-ops-skip vc-ops-abort))
+    (revert vc-status-mode-map--enter-vc-ops-revert-map vc-ops-revert-map (vc-ops-continue vc-ops-skip vc-ops-abort))
+    (bisect vc-status-mode-map--enter-vc-ops-bisect-map vc-ops-bisect-map
+            (vc-ops-bisect-good vc-ops-bisect-bad vc-ops-bisect-skip vc-ops-bisect-reset)))
+  "Operations in progress, each with the command opening its popup here,
+the popup and the commands of it the banner offers: (OPERATION ENTER MAP
+COMMANDS).")
 
 (defun vc-status--operation-hints (operation)
   "The keys going on with OPERATION, in progress, or giving it up, or nil."
   (pcase (assq operation vc-status--operation-popups)
-    (`(,_ ,enter ,map)
-     (vc-ops-popup-hints enter (symbol-value map) (if (eq operation 'merge) '(vc-ops-continue vc-ops-abort)
-                                     '(vc-ops-continue vc-ops-skip vc-ops-abort))
-                         'shadow))))
+    (`(,_ ,enter ,map ,commands) (vc-ops-popup-hints enter (symbol-value map) commands 'shadow))))
+
+(defun vc-status--bisect-state (state head)
+  "STATE, a bisect's, for the banner: the first bad commit once found,
+else the commits marked and HEAD, the commit marking marks, said apart
+when git picked another to test."
+  (let ((commit (lambda (c) (concat (propertize (vc-change-short (car c)) 'face 'vc-change-id) " " (cdr c))))
+        (expected (plist-get state :expected)))
+    (if-let* ((found (plist-get state :first-bad)))
+        (concat (propertize "  first bad: " 'face 'shadow) (funcall commit found))
+      (concat (propertize (format "  %d good · %d bad · %d skipped" (length (plist-get state :good))
+                                  (if (plist-get state :bad) 1 0) (length (plist-get state :skip)))
+                          'face 'shadow)
+              (if head
+                  (concat (propertize " · testing " 'face 'shadow) (propertize (vc-change-short head) 'face 'vc-change-id))
+                "")
+              (if (and head expected (not (equal head expected)))
+                  (propertize (format " (git picked %s)" (vc-change-short expected)) 'face 'warning)
+                "")))))
 
 (defun vc-status--heading (kind count)
   "The heading of section KIND, of COUNT items."
@@ -266,15 +292,19 @@ new one comes, folds and point kept."
       (cl-flet ((current (fn) (when (buffer-live-p buffer)
                                 (with-current-buffer buffer
                                   (when (= generation vc-change--generation) (funcall fn))))))
-        (setq vc-status--slow-timer
-              (run-at-time vc-status-slow-after nil
-                           (lambda () (current (lambda () (setq vc-status--slow t) (vc-status--rerender))))))
         (vc-change-call vc-change--change 'status
                         (list (lambda (names)
                                 (current (lambda ()
                                            (setq vc-status--waiting names)
                                            (when vc-status--slow (vc-status--rerender))))))
-                        (lambda (data error) (vc-status--arrived state data error)))))))
+                        (lambda (data error) (vc-status--arrived state data error)))
+        ;; Only for a read that started.
+        (when (vc-change-busy-p)
+          (setq vc-status--slow-timer
+                (run-at-time vc-status-slow-after nil
+                             (lambda () (current (lambda () (when (vc-change-busy-p)
+                                                              (setq vc-status--slow t)
+                                                              (vc-status--rerender))))))))))))
 
 (defun vc-status--settled ()
   "No read is under way to call slow."
@@ -713,6 +743,7 @@ a revision, gives the message to start from."
   "V" ("Revert…" :keymap vc-ops-revert-map)
   "X" ("Reset…" :keymap vc-ops-reset-map)
   "t" ("Tag…" :keymap vc-ops-tag-map)
+  "B" ("Bisect…" :keymap vc-ops-bisect-map)
   :group "Remotes"
   "f" ("Fetch…" :keymap vc-ops-fetch-map)
   "F" ("Pull…" :keymap vc-ops-pull-map)
