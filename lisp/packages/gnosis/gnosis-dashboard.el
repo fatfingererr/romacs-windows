@@ -34,15 +34,13 @@
 
 (declare-function gnosis-review-count-due "gnosis-review" ())
 (declare-function gnosis-review-resume "gnosis-review" ())
-(declare-function gnosis-review--session-target "gnosis-review" ())
-(declare-function gnosis-review-topic "gnosis-review"
-                  (&optional node-id fwd-depth back-depth target validate))
 (declare-function gnosis-study-topic "gnosis-study" (&optional node))
 (declare-function gnosis-study-repair "gnosis-study" ())
 (declare-function gnosis-practice-topic "gnosis-study"
                   (&optional nodes fwd back target validate))
-(declare-function gnosis-review-due-topic "gnosis-study"
-                  (&optional nodes fwd back target validate))
+(declare-function gnosis-weak-nodes "gnosis-weak" (&optional node-ids threshold today))
+(autoload 'gnosis-inbox "gnosis-inbox" "Review agent drafts waiting in the inbox." t)
+(autoload 'gnosis-inbox-count "gnosis-inbox")
 
 (defface gnosis-face-dashboard-header
   '((t :inherit (bold font-lock-constant-face)))
@@ -52,10 +50,31 @@ Avoid using an increased height value as this messes up with
 `gnosis-center-string' implementation"
   :group 'gnosis)
 
+(defcustom gnosis-dashboard-show-menu nil
+  "Whether opening the dashboard also opens its menu.
+Its keys show on the dashboard itself; \\`?' opens the menu."
+  :type 'boolean
+  :group 'gnosis)
+
 (defvar gnosis-dashboard-modules
   '(gnosis-dashboard-module-header
     gnosis-dashboard-module-today-stats
-    gnosis-dashboard-module-average-rev))
+    gnosis-dashboard-module-average-rev
+    gnosis-dashboard-module-pending
+    gnosis-dashboard-module-keys)
+  "Variables holding the dashboard's sections, top to bottom.
+Each holds a function inserting its section at point, without a final
+newline.  The first shows at once, the rest once statistics load, each
+on its own lines after a rule.")
+
+(defun gnosis-dashboard--count (n face)
+  "N as text in FACE, or dimmed when zero."
+  (propertize (if (floatp n) (format "%.2f" n) (number-to-string n))
+              'face (if (zerop n) 'gnosis-dashboard-dim face)))
+
+(defun gnosis-dashboard--lines (&rest lines)
+  "Insert LINES centered, one per line, without a final newline."
+  (insert (mapconcat #'gnosis-center-string lines "\n")))
 
 (defvar gnosis-dashboard-module-header
   (lambda ()
@@ -66,47 +85,92 @@ Avoid using an increased height value as this messes up with
 
 (defvar gnosis-dashboard-module-today-stats
   (lambda ()
-    (let* ((activity (gnosis-study-activity))
-           (due-count (gnosis-review-count-due))
-           (overdue-count (gnosis-review-count-overdue)))
-      (insert
-       (gnosis-center-string
-        (format "\nStudied today: %s attempts"
-                (propertize (number-to-string (plist-get activity :total))
-                            'face 'success)))
-       "\n"
-       (gnosis-center-string
-        (format "Scheduled: %s (New: %s) · Practice: %s"
-                (propertize (number-to-string (plist-get activity :scheduled))
-                            'face 'font-lock-type-face)
-                (propertize (number-to-string (plist-get activity :new))
-                            'face 'font-lock-keyword-face)
-                (propertize (number-to-string (plist-get activity :practice))
-                            'face 'font-lock-type-face)))
-       "\n"
-       (gnosis-center-string
-        (format "Due themata: %s (Overdue: %s)"
-                (propertize (number-to-string due-count) 'face 'error)
-                (propertize (number-to-string overdue-count)
-                            'face 'warning)))))))
+    (let ((activity (gnosis-study-activity)))
+      (gnosis-dashboard--lines
+       (format "Studied today: %s attempts"
+               (gnosis-dashboard--count (plist-get activity :total) 'gnosis-dashboard-good))
+       (format "Scheduled: %s (New: %s) · Practice: %s"
+               (gnosis-dashboard--count (plist-get activity :scheduled) 'gnosis-dashboard-value)
+               (gnosis-dashboard--count (plist-get activity :new) 'gnosis-dashboard-new)
+               (gnosis-dashboard--count (plist-get activity :practice) 'gnosis-dashboard-value))
+       (format "Due themata: %s (Overdue: %s)"
+               (gnosis-dashboard--count (gnosis-review-count-due) 'gnosis-dashboard-due)
+               (gnosis-dashboard--count (gnosis-review-count-overdue)
+                                        'gnosis-dashboard-overdue)))))
+  "Today's study: attempts made, themata scheduled and due.")
 
 (defvar gnosis-dashboard-module-average-rev
   (lambda ()
-    (insert
-     (gnosis-center-string
-      (format "Reviews per active day: %s"
-	      (propertize
-	       (format "%.2f" (gnosis-calculate-average-daily-reviews))
-	       'face 'font-lock-type-face)))
-     "\n"
-     (gnosis-center-string
-      (format "Review streak: %s day(s)"
-	      (propertize
-	       (gnosis-dashboard--streak
-		(cl-loop for (date total) in (gnosis-review-activity)
-			 when (> total 0) collect date))
-	       'face 'success))))))
+    (gnosis-dashboard--lines
+     (format "Reviews per active day: %s"
+             (gnosis-dashboard--count (float (gnosis-calculate-average-daily-reviews))
+                                      'gnosis-dashboard-value))
+     (format "Review streak: %s day(s)"
+             (propertize (gnosis-dashboard--streak
+                          (cl-loop for (date total) in (gnosis-review-activity)
+                                   when (> total 0) collect date))
+                         'face 'gnosis-dashboard-good))))
+  "Review averages and the current streak.")
 
+(defun gnosis-dashboard--key-for (target)
+  "The key the dashboard binds to TARGET, a command or a submenu's map.
+Read live from the dashboard's active maps; nil when unbound."
+  (where-is-internal
+   (if (and (boundp target) (keymapp (symbol-value target)))
+       (keymap-popup--enter-name 'gnosis-dashboard-mode-map target)
+     target)
+   (if (derived-mode-p 'gnosis-dashboard-mode)
+       (current-active-maps)
+     (list gnosis-dashboard-mode-map))
+   t))
+
+(defun gnosis-dashboard--key (target)
+  "The key bound to TARGET as the dashboard shows keys, or nil."
+  (when-let* ((key (gnosis-dashboard--key-for target)))
+    (propertize (key-description key) 'face 'gnosis-dashboard-key)))
+
+(defvar gnosis-dashboard-module-pending
+  (lambda ()
+    (require 'gnosis-weak)
+    (gnosis-dashboard--lines
+     (format "Inbox drafts: %s %s · Weak notes: %s %s"
+             (gnosis-dashboard--count (gnosis-inbox-count) 'gnosis-dashboard-due)
+             (or (gnosis-dashboard--key 'gnosis-inbox) "")
+             (gnosis-dashboard--count (length (gnosis-weak-nodes)) 'gnosis-weak)
+             (or (gnosis-dashboard--key 'gnosis-dashboard-output-weak) ""))))
+  "What waits for attention: agent drafts and weak notes.")
+
+(defconst gnosis-dashboard--hints
+  '(((gnosis-review . "review") (gnosis-study-topic . "study")
+     (gnosis-practice-topic . "practise") (gnosis-dashboard-themata-map . "themata")
+     (gnosis-dashboard-nodes-map . "nodes"))
+    ((gnosis-inbox . "inbox") (gnosis-dashboard-output-weak . "weak")
+     (gnosis-dashboard-history . "history") (gnosis-dashboard-menu . "menu")))
+  "What the dashboard hints at: lines of (COMMAND-OR-MAP . WHAT).
+Each shows with its key, read live; unbound ones are left out.")
+
+(defun gnosis-dashboard--hint-line (hints)
+  "HINTS, a list of (COMMAND-OR-MAP . WHAT), as one line."
+  (mapconcat #'identity
+             (cl-loop for (target . what) in hints
+                      for key = (gnosis-dashboard--key target)
+                      when key collect (concat key " " (propertize what 'face 'gnosis-dashboard-dim)))
+             "  "))
+
+(defvar gnosis-dashboard-module-keys
+  (lambda ()
+    (apply #'gnosis-dashboard--lines
+           (mapcar #'gnosis-dashboard--hint-line gnosis-dashboard--hints)))
+  "The dashboard's main keys.")
+
+(defun gnosis-dashboard--insert-modules (modules)
+  "Insert the sections of MODULES, each on fresh lines after a rule.
+A section starts at the beginning of a line and leaves point at its
+last line's end."
+  (dolist (module modules)
+    (gnosis-insert-separator)
+    (insert "\n")
+    (funcall (symbol-value module))))
 
 (defun gnosis-dashboard--streak (dates)
   "Return current review streak number as a string.
@@ -303,9 +367,19 @@ Refuse to replace an unrelated buffer named *Gnosis History*."
   "w" ("Repair questions" gnosis-study-repair)
   "e" ("Exams" gnosis-exam)
   "R" ("Resume batch" gnosis-review-resume)
+  :group "Attention"
+  "i" ("Inbox drafts" gnosis-inbox)
+  "W" ("Weak notes" gnosis-dashboard-output-weak)
   :group "More"
   "x" ("Import/Export" :keymap gnosis-dashboard-import-export-map)
   "!" ("Maintenance" :keymap gnosis-dashboard-maintenance-map))
+
+(defun gnosis-dashboard-menu ()
+  "Show the dashboard's menu."
+  (interactive)
+  (keymap-popup gnosis-dashboard-mode-map))
+
+(keymap-set gnosis-dashboard-mode-map "?" #'gnosis-dashboard-menu)
 
 (define-derived-mode gnosis-dashboard-mode
   tabulated-list-mode "Gnosis Dashboard"
@@ -318,10 +392,7 @@ Refuse to replace an unrelated buffer named *Gnosis History*."
   "Enable `gnosis-dashboard-mode' if not already in a dashboard mode."
   (when (and (eq gnosis-dashboard--buffer-owner 'dashboard)
              (not buffer-file-name)
-	     (not (derived-mode-p 'gnosis-dashboard-mode
-				  'gnosis-dashboard-themata-mode
-				  'gnosis-dashboard-tags-mode
-				  'gnosis-dashboard-nodes-mode)))
+	     (not (or (derived-mode-p 'gnosis-dashboard-mode) (gnosis-dashboard--view))))
     (gnosis-dashboard-mode)))
 
 (defun gnosis-dashboard--compute-link-issues ()
@@ -382,11 +453,7 @@ GENERATION prevents stale updates when the user navigates away."
         (let ((inhibit-read-only t))
           (delete-region marker (point-max))
           (goto-char marker)
-          (let ((modules (cdr gnosis-dashboard-modules)))
-            (funcall (symbol-value (car modules)))
-            (dolist (module (cdr modules))
-              (gnosis-insert-separator)
-              (funcall (symbol-value module))))
+          (gnosis-dashboard--insert-modules (cdr gnosis-dashboard-modules))
           (goto-char (point-min)))
         (setq gnosis-dashboard--timer
               (run-with-idle-timer
@@ -415,10 +482,9 @@ Refuse to replace unrelated buffers named `gnosis-dashboard-buffer-name'."
             gnosis-dashboard--database (gnosis--ensure-db))
       ;; Show header immediately
       (funcall (symbol-value (car gnosis-dashboard-modules)))
-      (gnosis-insert-separator)
       (let ((stats-start (point-marker))
             (gen gnosis-dashboard--load-generation))
-        (insert (gnosis-center-string "Loading statistics..."))
+        (insert "\n" (gnosis-center-string "Loading statistics..."))
         (pop-to-buffer-same-window buffer)
         (goto-char (point-min))
         (gnosis-dashboard-enable-mode)
@@ -427,7 +493,8 @@ Refuse to replace unrelated buffers named `gnosis-dashboard-buffer-name'."
               (run-with-timer gnosis-dashboard-timer-delay nil
                               #'gnosis-dashboard--load-stats
                               buffer stats-start gen)))
-      (keymap-popup gnosis-dashboard-mode-map))))
+      (when gnosis-dashboard-show-menu
+        (keymap-popup gnosis-dashboard-mode-map)))))
 
 (provide 'gnosis-dashboard)
 ;;; gnosis-dashboard.el ends here

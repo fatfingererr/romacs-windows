@@ -94,10 +94,7 @@ If IDS is not provided, use current themata being displayed."
     ;; Validate inputs
     (unless ids (user-error "No themata to filter"))
     (when (string-empty-p query) (user-error "Search query cannot be empty"))
-    ;; Filter and display
-    (let ((filtered (cl-intersection ids
-                                     (gnosis-collect-thema-ids :query query)
-                                     :test #'equal)))
+    (let ((filtered (gnosis-dashboard--keep ids (gnosis-collect-thema-ids :query query))))
       (if filtered
           (progn
             ;; Save current position and IDs to history
@@ -174,25 +171,56 @@ With prefix arg, prompt for count.  Default 0 (never reviewed)."
   :interactive nil
   (gnosis-dashboard--common-setup))
 
-(defun gnosis-dashboard--format-entry (row)
-  "Format database ROW as a tabulated-list entry with single-line cells.
-ROW is (id keimenon hypothesis answer tags type suspend)."
-  (let* ((fields (cl-loop for item in (cdr row)
-                         for formatted =
-                         (replace-regexp-in-string
-                          "\n" " "
-                          (if (listp item)
-                              (mapconcat (lambda (x) (format "%s" x)) item ",")
-                            (format "%s" item)))
-                         collect (if (listp item)
-                                     formatted
-                                   (replace-regexp-in-string
-                                    "\\[\\[id:[^]]+\\]\\[\\(.*?\\)\\]\\]"
-                                    "\\1" formatted)))))
-    (list (car row)
-	  (vconcat (append (butlast fields)
-			   (list (if (equal (car (last fields)) "1")
-				     "Yes" "No")))))))
+(defconst gnosis-dashboard--link-regexp "\\[\\[id:[^]]+\\]\\[\\(.*?\\)\\]\\]"
+  "An Org ID link, its description in group 1.")
+
+(defun gnosis-dashboard--text-cell (value)
+  "VALUE as one line of text, Org ID links shown by their description."
+  (let ((text (if (stringp value) value (format "%s" (or value "")))))
+    (when (string-search "\n" text)
+      (setq text (string-replace "\n" " " text)))
+    (if (string-search "[[id:" text)
+        (replace-regexp-in-string gnosis-dashboard--link-regexp "\\1" text)
+      text)))
+
+(defun gnosis-dashboard--list-cell (items)
+  "ITEMS, a list, as one line: its nonblank elements joined by commas."
+  (mapconcat #'identity
+             (cl-loop for item in items
+                      for text = (string-trim (gnosis-dashboard--text-cell item))
+                      unless (string-empty-p text) collect text)
+             ", "))
+
+(defun gnosis-dashboard--type-cell (type)
+  "Thema TYPE as `gnosis-thema-types' names it."
+  (let ((type (format "%s" type)))
+    (or (car (assoc-string type gnosis-thema-types t)) (capitalize type))))
+
+(defun gnosis-dashboard--due-cell (suspended due-day reps today)
+  "The Due cell of a thema: SUSPENDED, else new (no REPS), else DUE-DAY.
+Dates on or before TODAY are due now."
+  (cond ((eql suspended 1) "Suspended")
+        ((eql reps 0) (propertize "New" 'face 'gnosis-dashboard-new))
+        ((not (integerp due-day)) "")
+        (t (let ((date (apply #'format "%04d-%02d-%02d" (gnosis--int-to-date due-day))))
+             (if (<= due-day today) (propertize date 'face 'gnosis-dashboard-due) date)))))
+
+(defun gnosis-dashboard--format-entry (row &optional today)
+  "Format database ROW as a table entry with single-line cells.
+ROW is (ID KEIMENON HYPOTHESIS ANSWER TAGS TYPE SUSPENDED DUE-DAY REPS);
+TODAY defaults to the logical day.  A suspended thema's row is dimmed."
+  (pcase-let* ((`(,id ,keimenon ,hypothesis ,answer ,tags ,type ,suspended ,due ,reps) row)
+               (cells (list (gnosis-dashboard--text-cell keimenon)
+                            (gnosis-dashboard--list-cell (ensure-list hypothesis))
+                            (gnosis-dashboard--list-cell (ensure-list answer))
+                            (gnosis-dashboard--list-cell (ensure-list tags))
+                            (gnosis-dashboard--type-cell type)
+                            (gnosis-dashboard--due-cell suspended due reps
+                                                        (or today (gnosis--today-int))))))
+    (list id (vconcat (if (eql suspended 1)
+                          (mapcar (lambda (cell) (propertize cell 'face 'gnosis-dashboard-dim))
+                                  cells)
+                        cells)))))
 
 (defun gnosis-dashboard--output-themata (thema-ids)
   "Read current rows for THEMA-IDS in their requested order.
@@ -200,12 +228,13 @@ Formatting is independent of the database and the destination buffer.
 No rows survive refresh in a separate cache: core and study writes are
 therefore visible without dashboard-specific invalidation hooks."
   (cl-assert (listp thema-ids))
-  (let ((entries (make-hash-table :test 'equal)))
+  (let ((entries (make-hash-table :test 'equal))
+        (today (gnosis--today-int)))
     (dolist (row (gnosis-sqlite-select-batch
                  (gnosis--ensure-db)
-                 "SELECT themata.id, themata.keimenon, themata.hypothesis, themata.answer, (SELECT '(' || GROUP_CONCAT(tag, ' ') || ')' FROM thema_tag WHERE thema_id = themata.id) AS tags, themata.type, scheduler_state.suspended FROM themata JOIN scheduler_state ON themata.id = scheduler_state.thema_id WHERE themata.id IN (%s)"
+                 "SELECT themata.id, themata.keimenon, themata.hypothesis, themata.answer, (SELECT '(' || GROUP_CONCAT(tag, ' ') || ')' FROM thema_tag WHERE thema_id = themata.id) AS tags, themata.type, scheduler_state.suspended, scheduler_state.due_day, scheduler_state.reps FROM themata JOIN scheduler_state ON themata.id = scheduler_state.thema_id WHERE themata.id IN (%s)"
                  thema-ids))
-      (puthash (car row) (gnosis-dashboard--format-entry row) entries))
+      (puthash (car row) (gnosis-dashboard--format-entry row today) entries))
     (cl-loop for id in thema-ids
              for entry = (gethash id entries)
              when entry collect entry)))
@@ -289,15 +318,15 @@ appended via timers so the UI stays responsive."
 
 (defun gnosis-dashboard--compute-column-format (width)
   "Compute the themata column format vector for window WIDTH.
-Distributes available width (minus padding and column gaps)
-proportionally so all columns fit."
-  (let ((avail (- width 7)))
-    `[("Keimenon"   ,(max 10 (/ (* avail 28) 100)) t)
+Distribute what padding, column gaps and the Due date leave
+proportionally, so all columns fit."
+  (let ((avail (- width 2 5 10)))
+    `[("Keimenon"   ,(max 10 (/ (* avail 34) 100)) t)
       ("Hypothesis" ,(max 8  (/ (* avail 16) 100)) t)
-      ("Answer"     ,(max 8  (/ (* avail 16) 100)) t)
-      ("Tags"       ,(max 8  (/ (* avail 18) 100)) t)
+      ("Answer"     ,(max 8  (/ (* avail 18) 100)) t)
+      ("Tags"       ,(max 8  (/ (* avail 20) 100)) t)
       ("Type"       ,(max 5  (/ (* avail 10) 100)) t)
-      ("Suspend"    ,(max 3  (/ (* avail 8) 100)) t)]))
+      ("Due"        10 t)]))
 
 (defun gnosis-dashboard--set-column-format ()
   "Set `tabulated-list-format' based on current window width."

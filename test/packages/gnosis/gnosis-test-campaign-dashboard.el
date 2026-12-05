@@ -57,7 +57,7 @@
       (should (= 1 (tabulated-list-get-id)))
       (should (= 3 (current-column)))
       (should (equal '("Keimenon") tabulated-list-sort-key))
-      (should (equal "Yes" (aref (tabulated-list-get-entry) 5)))
+      (should (equal "Suspended" (aref (tabulated-list-get-entry) 5)))
       (gnosis-test-dashboard--assert-marks '(1))
       (let ((before (buffer-string)))
         (drain)

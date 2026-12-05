@@ -208,25 +208,29 @@ Keep marks on cancellation or mutation failure."
   :interactive nil
   (gnosis-dashboard--common-setup))
 
+(defun gnosis-dashboard-tags--entries (&optional tags)
+  "Table entries of TAGS that still have themata, with their counts.
+TAGS defaults to every current database tag."
+  (let ((counts (gnosis-sqlite-select (gnosis--ensure-db)
+                                      "SELECT tag, COUNT(*) FROM thema_tag GROUP BY tag"))
+        (table (make-hash-table :test 'equal)))
+    (pcase-dolist (`(,tag ,count) counts) (puthash tag count table))
+    (cl-loop for tag in (or tags (mapcar #'car counts))
+             for count = (gethash tag table)
+             when count
+             collect (list tag (vector tag (number-to-string count))))))
+
 (cl-defun gnosis-dashboard-output-tags (&optional (tags nil tags-supplied-p))
   "Format the Gnosis dashboard with existing TAGS.
 When TAGS is omitted, use every current database tag.
 Ignore deleted tags in retained selections and navigation history."
   (interactive)
   (let* ((database (gnosis--ensure-db))
-         (tag-counts (gnosis-sqlite-select database
-					   "SELECT tag, COUNT(*) FROM thema_tag GROUP BY tag"))
-         (count-ht (let ((ht (make-hash-table
-                              :test 'equal
-                              :size (length tag-counts))))
-                     (dolist (row tag-counts ht)
-                       (puthash (car row) (cadr row) ht))))
-         (tags (if tags-supplied-p
-                   (seq-filter (lambda (tag) (gethash tag count-ht)) tags)
-                 (mapcar #'car tag-counts))))
+         (entries (and (or tags (not tags-supplied-p))
+                       (gnosis-dashboard-tags--entries tags))))
     (pop-to-buffer-same-window (gnosis-dashboard--buffer))
     (gnosis-dashboard-tags-mode)
-    (setq gnosis-dashboard-tags-current tags
+    (setq gnosis-dashboard-tags-current (mapcar #'car entries)
           gnosis-dashboard--database database)
     (setf gnosis-dashboard--current '(:type tags))
     (setq tabulated-list-format
@@ -234,11 +238,7 @@ Ignore deleted tags in retained selections and navigation history."
            ("Total Themata" 10
             gnosis-dashboard-sort-total-themata)])
     (tabulated-list-init-header)
-    (setq tabulated-list-entries
-          (cl-loop for tag in tags
-                   collect (list tag
-                                 (vector tag (number-to-string
-                                              (gethash tag count-ht 0))))))
+    (setq tabulated-list-entries entries)
     (gnosis-dashboard-table-print t)))
 
 (defun gnosis-dashboard--pcre-to-emacs (pattern)

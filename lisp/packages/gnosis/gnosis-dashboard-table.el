@@ -55,16 +55,18 @@ Use buffer-local functions for view decorations, such as marks.")
 
 (defun gnosis-dashboard-table--columns ()
   "The current format as `romacs-insert-rows' columns.
-A row is [ID COLS ROW CELL...]; padding is a leading column of no cell."
+A row is [ID COLS ROW CELL...]; padding is a leading column of no cell.
+The last column is drawn whole, unless right aligned: that needs its width."
   (let* ((format tabulated-list-format)
          (last (1- (length format)))
          (padding (max 0 (or tabulated-list-padding 0))))
     (vconcat
      (and (> padding 0) (list (vector (+ 3 (length format)) (1- padding) nil nil)))
      (cl-loop for column across format for i from 0
+              for right = (and (plist-get (nthcdr 3 column) :right-align) 'right)
               collect (vector (+ 3 i)
-                              (and (< i last) (nth 1 column))
-                              (and (plist-get (nthcdr 3 column) :right-align) 'right)
+                              (and (or (< i last) right) (nth 1 column))
+                              right
                               (list 'tabulated-list-column-name (car column)))))))
 
 (defun gnosis-dashboard-table--row (entry)

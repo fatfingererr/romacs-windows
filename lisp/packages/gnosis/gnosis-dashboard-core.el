@@ -45,6 +45,53 @@
 (declare-function gnosis-dashboard-output-tags "gnosis-dashboard-tags" (&optional tags))
 (declare-function gnosis-dashboard-output-nodes "gnosis-dashboard-nodes" (&optional node-ids))
 (declare-function gnosis-dashboard-nodes--data "gnosis-dashboard-nodes" (&optional node-ids))
+(declare-function gnosis-dashboard-output-weak "gnosis-dashboard-nodes" (&optional node-ids))
+
+(defconst gnosis-dashboard--views
+  '((themata gnosis-dashboard-themata-mode gnosis-dashboard-themata-current-ids
+             gnosis-dashboard--output-themata)
+    (tags gnosis-dashboard-tags-mode gnosis-dashboard-tags-current
+          gnosis-dashboard-tags--entries)
+    (nodes gnosis-dashboard-nodes-mode gnosis-dashboard-nodes-current-ids
+           gnosis-dashboard-nodes--data)
+    (weak gnosis-dashboard-weak-mode gnosis-dashboard-weak-current-ids
+          gnosis-dashboard-weak--entries))
+  "Collection views: each (TYPE MODE IDS-VARIABLE ENTRIES-FUNCTION).
+IDS-VARIABLE holds the view's row IDs; ENTRIES-FUNCTION reads current
+table entries for a nonempty list of them.")
+
+(defun gnosis-dashboard--view (&optional mode)
+  "The collection view of MODE, by default the current major mode."
+  (seq-find (lambda (view) (eq (nth 1 view) (or mode major-mode)))
+            gnosis-dashboard--views))
+
+(defface gnosis-dashboard-value '((t :inherit bold))
+  "A count or measure on the dashboard."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-good '((t :inherit success))
+  "Progress on the dashboard: attempts made today, a review streak."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-due '((t :inherit warning))
+  "Themata due now, their count and their dates."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-overdue '((t :inherit error))
+  "A nonzero count of themata past their due date."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-new '((t :inherit font-lock-doc-face))
+  "Themata never reviewed."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-dim '((t :inherit shadow))
+  "Dashboard text in the background: suspended rows, zero counts, labels."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-key '((t :inherit help-key-binding))
+  "A key in the dashboard's hints."
+  :group 'gnosis)
 
 (defvar gnosis-dashboard-timer-delay 0.01)
 
@@ -67,11 +114,8 @@ Refuse to reuse unrelated or file-visiting buffers with the same name."
                            (if history
                                (memq major-mode '(tabulated-list-mode
                                                   gnosis-dashboard-history-mode))
-                             (memq major-mode
-                                   '(gnosis-dashboard-mode
-                                     gnosis-dashboard-themata-mode
-                                     gnosis-dashboard-tags-mode
-                                     gnosis-dashboard-nodes-mode)))))))
+                             (or (eq major-mode 'gnosis-dashboard-mode)
+                                 (gnosis-dashboard--view)))))))
       (user-error "Buffer %s is not a Gnosis view; rename it first" name))
     (or buffer (generate-new-buffer name))))
 
@@ -96,6 +140,9 @@ Refuse to reuse unrelated or file-visiting buffers with the same name."
 
 (defvar-local gnosis-dashboard-tags-current nil
   "Current list of tags being displayed.")
+
+(defvar-local gnosis-dashboard-weak-current-ids nil
+  "Current list of weak node IDs being displayed.")
 
 (defvar-local gnosis-dashboard--link-issues nil
   "Count of link issues, computed on dashboard load.")
@@ -122,13 +169,8 @@ mutable tails of that prefix.  Mutations settle this suffix first.")
 (defun gnosis-dashboard--push-current-view (&optional view)
   "Push VIEW or the current list view onto navigation history."
   (let* ((snapshot (or view
-                       (pcase major-mode
-                         ('gnosis-dashboard-themata-mode
-                          (cons 'themata gnosis-dashboard-themata-current-ids))
-                         ('gnosis-dashboard-nodes-mode
-                          (cons 'nodes gnosis-dashboard-nodes-current-ids))
-                         ('gnosis-dashboard-tags-mode
-                          (cons 'tags gnosis-dashboard-tags-current)))))
+                       (when-let* ((current (gnosis-dashboard--view)))
+                         (cons (car current) (symbol-value (nth 2 current))))))
          (items (cdr snapshot)))
     ;; Global searches may start in an obsolete collection.  Do not retain
     ;; its IDs as a route back into the replacement database.
@@ -140,6 +182,12 @@ mutable tails of that prefix.  Mutations settle this suffix first.")
                         (tabulated-list-get-id))
                   :items (copy-sequence items))
             gnosis-dashboard--history))))
+
+(defun gnosis-dashboard--keep (ids kept)
+  "IDS that are also in KEPT, in the order of IDS, in linear time."
+  (let ((set (make-hash-table :test 'equal :size (length kept))))
+    (dolist (id kept) (puthash id t set))
+    (seq-filter (lambda (id) (gethash id set)) ids)))
 
 (defun gnosis-dashboard--goto-id (id)
   "Move point to dashboard row ID when it is present."
@@ -163,6 +211,9 @@ mutable tails of that prefix.  Mutations settle this suffix first.")
        (gnosis-dashboard--goto-id id))
       ('tags
        (gnosis-dashboard-output-tags items)
+       (gnosis-dashboard--goto-id id))
+      ('weak
+       (gnosis-dashboard-output-weak items)
        (gnosis-dashboard--goto-id id)))))
 
 (defun gnosis-dashboard--back ()
@@ -185,6 +236,7 @@ When non-nil, CURRENT-VALUES is a plist whose `:type' selects the view."
         gnosis-dashboard-themata-current-ids))
       ('tags
        (gnosis-dashboard-output-tags))
+      ('weak (gnosis-dashboard-output-weak))
       ('history
        (gnosis-dashboard-history)))))
 
@@ -198,9 +250,7 @@ without opening a replacement database or changing the view."
                          gnosis-dashboard--database))))
     (unless (and (not buffer-file-name)
                  (eq (car owner) (current-buffer))
-                 (memq major-mode '(gnosis-dashboard-themata-mode
-                                    gnosis-dashboard-tags-mode
-                                    gnosis-dashboard-nodes-mode))
+                 (gnosis-dashboard--view)
                  (eq (nth 1 owner) major-mode)
                  (eql (nth 2 owner) gnosis-dashboard--load-generation)
                  (eq (nth 3 owner) gnosis-dashboard--database)
@@ -314,26 +364,11 @@ Detaching the file must not revive the former database or selection."
 Preserve the selected membership and sort key.  Retire pending rows only
 once the fresh query succeeds, so canceled callbacks cannot append stale data."
   (gnosis-dashboard--check-rendering)
-  (let* ((database (gnosis--ensure-db))
-         (entries
-          (pcase major-mode
-            ('gnosis-dashboard-themata-mode
-             (gnosis-dashboard--output-themata
-              gnosis-dashboard-themata-current-ids))
-            ('gnosis-dashboard-tags-mode
-             (let ((counts (make-hash-table :test 'equal)))
-               (pcase-dolist (`(,tag ,count)
-                             (gnosis-sqlite-select
-                              database "SELECT tag, COUNT(*) FROM thema_tag GROUP BY tag"))
-                 (puthash tag count counts))
-               (cl-loop for tag in gnosis-dashboard-tags-current
-                        for count = (gethash tag counts)
-                        when count
-                        collect (list tag (vector tag (number-to-string count))))))
-            ('gnosis-dashboard-nodes-mode
-             (when gnosis-dashboard-nodes-current-ids
-               (gnosis-dashboard-nodes--data gnosis-dashboard-nodes-current-ids)))
-            (_ (user-error "Open a Gnosis collection first"))))
+  (let* ((view (or (gnosis-dashboard--view)
+                   (user-error "Open a Gnosis collection first")))
+         (database (gnosis--ensure-db))
+         (current (symbol-value (nth 2 view)))
+         (entries (and current (funcall (nth 3 view) current)))
          (ids (mapcar #'car entries)))
     (gnosis-dashboard--cancel-load)
     (setq gnosis-dashboard--selected-ids
@@ -344,12 +379,7 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
           tabulated-list--original-order (make-hash-table :test 'eq))
     (cl-loop for entry in entries for rank from 0
              do (puthash entry rank tabulated-list--original-order))
-    (pcase major-mode
-      ('gnosis-dashboard-themata-mode
-       (setq gnosis-dashboard-themata-current-ids ids))
-      ('gnosis-dashboard-tags-mode (setq gnosis-dashboard-tags-current ids))
-      ('gnosis-dashboard-nodes-mode
-       (setq gnosis-dashboard-nodes-current-ids ids)))))
+    (set (nth 2 view) ids)))
 
 (defun gnosis-dashboard--common-setup ()
   "Common buffer setup for all dashboard views."

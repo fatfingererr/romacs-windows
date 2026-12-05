@@ -40,6 +40,9 @@
                   (&optional nodes fwd back target validate))
 (declare-function gnosis-review-due-topic "gnosis-study"
                   (&optional nodes fwd back target validate))
+(declare-function gnosis-weak-nodes "gnosis-weak" (&optional node-ids threshold today))
+(declare-function gnosis-weak--start "gnosis-weak" (nodes mode))
+(defvar gnosis-weak-severe-threshold)
 
 (defcustom gnosis-dashboard-nodes-default-sort-column "Backlinks"
   "Default column to sort nodes dashboard by."
@@ -285,9 +288,7 @@ Only searches within currently displayed nodes."
       (user-error "Tag cannot be empty"))
     (let* ((nodes-with-tag (gnosis-nodes--nodes-by-tag tag))
            (matching-ids
-            (cl-intersection
-             gnosis-dashboard-nodes-current-ids
-             nodes-with-tag :test #'equal)))
+            (gnosis-dashboard--keep gnosis-dashboard-nodes-current-ids nodes-with-tag)))
       (gnosis-dashboard-nodes--show-results
        matching-ids (format "No nodes in current view have tag '%s'" tag)))))
 
@@ -472,11 +473,11 @@ backlink count, and themata links count."
     (setf tabulated-list-format
           `[("Title" ,(/ (window-width) 2) t)
             ("Links" ,(/ (window-width) 8)
-             gnosis-dashboard-sort-count)
+             gnosis-dashboard-sort-count :right-align t)
             ("Backlinks" ,(/ (window-width) 8)
-             gnosis-dashboard-sort-count)
+             gnosis-dashboard-sort-count :right-align t)
             ("Themata" ,(/ (window-width) 8)
-             gnosis-dashboard-sort-count)]
+             gnosis-dashboard-sort-count :right-align t)]
           tabulated-list-entries nil
           ;; Default sort based on user preferences.
           ;; tabulated-list uses FLIP where t=descending,
@@ -484,17 +485,97 @@ backlink count, and themata links count."
           tabulated-list-sort-key
           (cons gnosis-dashboard-nodes-default-sort-column
 		(not gnosis-dashboard-nodes-default-sort-ascending)))
-    (make-local-variable 'tabulated-list-entries)
     (tabulated-list-init-header)
-    (let* ((inhibit-read-only t)
-           ;; Extract actual node IDs being displayed
-           (displayed-ids (mapcar #'car entries)))
-      (erase-buffer)
-      (insert (format "Loading %s nodes..." (length entries)))
-      (setq tabulated-list-entries entries)
-      ;; Store current node IDs (now always populated)
-      (setq gnosis-dashboard-nodes-current-ids displayed-ids)
-      (gnosis-dashboard-table-print t))))
+    (setq tabulated-list-entries entries
+          gnosis-dashboard-nodes-current-ids (mapcar #'car entries))
+    (gnosis-dashboard-table-print t)))
+
+;;; Weak notes
+
+(defun gnosis-dashboard-weak--entry (node)
+  "Weak NODE, a plist of `gnosis-weak-nodes', as a table entry."
+  (let ((score (plist-get node :score)))
+    (list (plist-get node :node)
+          (vector (or (plist-get node :title) (plist-get node :node))
+                  (propertize (number-to-string (plist-get node :weak)) 'face 'gnosis-weak)
+                  (number-to-string (plist-get node :themata))
+                  (propertize (format "%d%%" (round (* 100 score)))
+                              'face (if (>= score gnosis-weak-severe-threshold)
+                                        'gnosis-weak-severe
+                                      'gnosis-weak))
+                  (or (plist-get (car (plist-get node :items)) :keimenon) "")))))
+
+(defun gnosis-dashboard-weak--entries (&optional node-ids)
+  "Entries of the weak nodes among NODE-IDS, or of every weak node.
+Weakest first."
+  (require 'gnosis-weak)
+  (mapcar #'gnosis-dashboard-weak--entry (gnosis-weak-nodes node-ids)))
+
+(defun gnosis-dashboard-weak--start (mode)
+  "Start a MODE batch of the weak themata of marked nodes or the one at point."
+  (let ((owner (gnosis-dashboard--command-owner))
+        (nodes (or (copy-sequence gnosis-dashboard--selected-ids)
+                   (list (or (tabulated-list-get-id) (user-error "No note at point"))))))
+    (gnosis-dashboard--command-owner owner)
+    (gnosis-weak--start nodes mode)))
+
+(defun gnosis-dashboard-weak-practice ()
+  "Practise the weak themata of marked notes or the note at point.
+Weakest first, without rescheduling."
+  (interactive)
+  (gnosis-dashboard-weak--start 'practice))
+
+(defun gnosis-dashboard-weak-review ()
+  "Review the due weak themata of marked notes or the note at point."
+  (interactive)
+  (gnosis-dashboard-weak--start 'due))
+
+(keymap-popup-define gnosis-dashboard-weak-mode-map
+  "Weak notes"
+  :parent gnosis-dashboard-common-map
+  :description (lambda ()
+                 (format "Weak notes (%s)"
+                         (propertize (number-to-string
+                                      (length gnosis-dashboard-weak-current-ids))
+                                     'face 'gnosis-dashboard-value)))
+  :group "Navigate"
+  "RET" ("Visit note" gnosis-dashboard-nodes-visit)
+  "q" ("Back" gnosis-dashboard-nodes-back)
+  "t" ("Show themata links" gnosis-dashboard-nodes-show-themata-links)
+  :group "Study"
+  "p" ("Practise weak themata" gnosis-dashboard-weak-practice)
+  "r" ("Review due weak themata" gnosis-dashboard-weak-review)
+  "S" ("Topic study view" gnosis-dashboard-nodes-study))
+
+(define-derived-mode gnosis-dashboard-weak-mode
+  tabulated-list-mode "Gnosis Weak"
+  "Major mode for the notes whose linked themata are weak."
+  :keymap gnosis-dashboard-weak-mode-map
+  :interactive nil
+  (gnosis-dashboard--common-setup))
+
+(defun gnosis-dashboard-output-weak (&optional node-ids)
+  "Display weak notes, weakest first: those among NODE-IDS, or all.
+A note is weak when a linked thema's weakness reaches
+`gnosis-weak-threshold'; Weakest is its weakest thema's score."
+  (interactive)
+  (let* ((database (gnosis--ensure-db))
+         (entries (gnosis-dashboard-weak--entries node-ids))
+         (width (window-width)))
+    (pop-to-buffer-same-window (gnosis-dashboard--buffer))
+    (gnosis-dashboard-weak-mode)
+    (setq gnosis-dashboard--database database
+          gnosis-dashboard--current '(:type weak)
+          tabulated-list-format
+          `[("Note" ,(max 16 (/ width 3)) t)
+            ("Weak" 6 gnosis-dashboard-sort-count :right-align t)
+            ("Scored" 7 gnosis-dashboard-sort-count :right-align t)
+            ("Weakest" 8 gnosis-dashboard-sort-count :right-align t)
+            ("Weakest thema" 0 nil)])
+    (tabulated-list-init-header)
+    (setq tabulated-list-entries entries
+          gnosis-dashboard-weak-current-ids (mapcar #'car entries))
+    (gnosis-dashboard-table-print)))
 
 
 (provide 'gnosis-dashboard-nodes)

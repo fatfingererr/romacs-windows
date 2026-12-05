@@ -201,20 +201,37 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
         (should e1)
         ;; Keimenon is first field
         (should (string-search "What is 2+2?" (aref vec1 0)))
-        ;; Type is "basic"
-        (should (equal (aref vec1 4) "basic"))
-        ;; Not suspended → "No"
-        (should (equal (aref vec1 5) "No")))))))
+        (should (equal (aref vec1 1) ""))
+        (should (equal (aref vec1 4) "Basic"))
+        ;; Never reviewed → "New"
+        (should (equal (aref vec1 5) "New")))))))
+
+(ert-deftest gnosis-test-dashboard-output-themata-due ()
+  "Reviewed themata show their due date, marked once due."
+  (gnosis-test-with-db
+   (gnosis-test-with-dashboard-state
+    (let ((id (gnosis-test--add-basic-thema "Q?" "A")))
+      (dolist (offset '(-1 3))
+        (gnosis-sqlite-execute
+         gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
+         (list (gnosis--date-to-int (gnosis-date offset)) id))
+        (let ((due (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))
+          (should (equal due (apply #'format "%04d-%02d-%02d" (gnosis-date offset))))
+          (should (eq (and (< offset 0) 'gnosis-dashboard-due)
+                      (get-text-property 0 'face due)))))))))
 
 (ert-deftest gnosis-test-dashboard-output-themata-suspended ()
-  "Suspended themata show \"Yes\" in suspend column."
+  "Suspended themata say so in the due column, every cell dimmed."
   (gnosis-test-with-db
    (gnosis-test-with-dashboard-state
     (let* ((id1 (gnosis-test--add-basic-thema "Q?" "A" '("t") nil nil 1))
            (entries (gnosis-dashboard--output-themata (list id1)))
            (e1 (cl-find id1 entries :key #'car))
            (vec1 (cadr e1)))
-      (should (equal (aref vec1 5) "Yes"))))))
+      (should (equal (aref vec1 5) "Suspended"))
+      (seq-doseq (cell vec1)
+        (unless (string-empty-p cell)
+          (should (eq 'gnosis-dashboard-dim (get-text-property 0 'face cell)))))))))
 
 (ert-deftest gnosis-test-dashboard-scheduler-only-themata-remain-visible ()
   "Read fresh rows without legacy scheduler records."
@@ -225,11 +242,11 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
          "basic" "Scheduler only" '("") '("A") "" '("test")
          1 nil nil id)
         (should (equal
-                 "Yes"
+                 "Suspended"
                  (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))
         (gnosis-update 'scheduler-state '(= suspended 0) `(= thema-id ,id))
         (should (equal
-                 "No"
+                 "New"
                  (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))))))
 
 (ert-deftest gnosis-test-dashboard-suspend-tag-refreshes-entry ()
@@ -239,7 +256,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (let ((id (gnosis-test--add-basic-thema "Q?" "A" '("math"))))
       (should (equal
                (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)
-               "No"))
+               "New"))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
         (let ((current-prefix-arg nil))
           (gnosis-dashboard-output-tags)
@@ -248,7 +265,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
                              `(= thema-id ,id)) 1))
       (should (equal
                (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)
-               "Yes"))))))
+               "Suspended"))))))
 
 (ert-deftest gnosis-test-dashboard-output-themata-list-tags ()
   "List-valued tags are joined with commas."
@@ -696,11 +713,15 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
                    [("A" 10 t :right-align t) ("B" 1 t)] 0 ["hi" "x"])))))
 
 (ert-deftest gnosis-test-dashboard-table-last-column-whole ()
-  "The last column is neither cut nor padded."
+  "The last column is drawn whole; right aligned, it keeps its width."
   (should (equal "ab longer than its width\n"
                  (substring-no-properties
                   (gnosis-test-dashboard-table--draw
-                   [("A" 2 t) ("B" 3 t)] 0 ["ab" "longer than its width"])))))
+                   [("A" 2 t) ("B" 3 t)] 0 ["ab" "longer than its width"]))))
+  (should (equal "ab    7\n"
+                 (substring-no-properties
+                  (gnosis-test-dashboard-table--draw
+                   [("A" 2 t) ("B" 4 t :right-align t)] 0 ["ab" "7"])))))
 
 (ert-deftest gnosis-test-dashboard-table-line-properties ()
   "A row carries its id, entry and list row; a cell its column name."
@@ -1357,7 +1378,7 @@ This is the critical bug fix: (not nil) => t was wrong."
     (should (= (length fmt) 6))
     ;; Column names
     (should (equal (car (aref fmt 0)) "Keimenon"))
-    (should (equal (car (aref fmt 5)) "Suspend"))
+    (should (equal (car (aref fmt 5)) "Due"))
     ;; Widths are positive
     (dotimes (i 6)
       (should (> (nth 1 (aref fmt i)) 0)))))
@@ -1368,7 +1389,7 @@ This is the critical bug fix: (not nil) => t was wrong."
     ;; Minimums enforced
     (should (>= (nth 1 (aref fmt 0)) 10))  ;; Keimenon
     (should (>= (nth 1 (aref fmt 4)) 5))   ;; Type
-    (should (>= (nth 1 (aref fmt 5)) 3)))) ;; Suspend
+    (should (>= (nth 1 (aref fmt 5)) 3)))) ;; Due
 
 ;; ──────────────────────────────────────────────────────────
 ;; gnosis-dashboard-table-append tests
