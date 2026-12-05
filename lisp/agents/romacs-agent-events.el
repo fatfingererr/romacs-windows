@@ -238,8 +238,8 @@ them, which hold PROMPTS prompts."
                (end (or end most-positive-fixnum)) (begin (or begin 0))
                (prompts (mapcar #'car (sqlite-select
                                        db (concat "select seq from events where session = ? and kind = 'in' and seq >= ? and seq < ?"
-                                                  " and json_extract(record, '$.in.romacsRequest') is not null order by seq desc")
-                                       (list id begin end))))
+                                                  " and json_extract(record, '$.in.romacsRequest') is not null order by seq desc limit ?")
+                                       (list id begin end (+ turns 16)))))
                (seen 0) (found nil))
           (while (and prompts (not found))
             (let ((seq (pop prompts)))

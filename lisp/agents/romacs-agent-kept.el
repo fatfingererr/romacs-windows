@@ -18,6 +18,8 @@
 (declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
 (declare-function romacs-agent-turns-first-seqs "romacs-agent-turns" (session n &optional before))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events--db "romacs-agent-events" ())
+(declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
@@ -551,6 +553,29 @@ Signals on an unreadable journal; returns non-nil when handled."
           (romacs--harness-log-close handle))))
     t))
 
+(defconst romacs-agent--events-tail-seqs 500
+  "Records past which an ended SQLite-backed session loads from its last
+prompt on (`romacs-agent--load-events-tail'), not from its first.")
+
+(defun romacs-agent--load-events-tail (session manifest)
+  "Restore ended SQLite-backed SESSION from its last prompt on, when that
+is more than `romacs-agent--events-tail-seqs' records in: one indexed
+query finds it.  Non-nil when handled."
+  (when-let* (((romacs-agent-events-p session))
+              (db (romacs-agent-events--db))
+              (from (caar (sqlite-select
+                           db (concat "select seq from events where session = ? and kind = 'in'"
+                                      " and json_extract(record, '$.in.romacsRequest') is not null"
+                                      " order by seq desc limit 1")
+                           (list (romacs-agent-id session)))))
+              ((> from romacs-agent--events-tail-seqs)))
+    (puthash session t romacs-agent--turns-partial)
+    (when (and (hash-table-p manifest) (stringp (gethash "harness" manifest)))
+      (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+    (let ((romacs-agent-event-functions nil))
+      (romacs-agent-events-read session (lambda (rec) (romacs-agent--record session rec)) from))
+    t))
+
 (defun romacs-agent--load-rest (session manifest)
   "SESSION, made from MANIFEST and its kept state back: attached when its
 supervisor runs, else its journal read on here."
@@ -570,6 +595,7 @@ supervisor runs, else its journal read on here."
                         (or st 'detached)))
                 t)))
            ((romacs-agent--load-journal-tail session manifest))
+           ((romacs-agent--load-events-tail session manifest))
            (t
             (let ((romacs-agent-event-functions nil))
               (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
