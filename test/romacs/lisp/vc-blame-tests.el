@@ -288,6 +288,22 @@ header, overlays, processes or their buffers."
       (should (equal (process-list) processes))
       (should (equal (buffer-list) buffers)))))
 
+(ert-deftest vc-blame-quit-while-starting-leaves-the-buffer-as-it-was ()
+  "A quit while the buffer's text goes to git leaves the buffer writable,
+without its header, overlays, processes or their buffers."
+  (vc-blame-tests--with-file
+    (goto-char (point-max))
+    (insert "new\n")
+    (let ((buffers (buffer-list)) (processes (process-list)) (header header-line-format))
+      (cl-letf (((symbol-function 'process-send-region) (lambda (_process _start _end) (signal 'quit nil))))
+        (should (eq (car (condition-case quit (progn (vc-blame) nil) (quit quit))) 'quit)))
+      (should-not vc-blame-mode)
+      (should-not buffer-read-only)
+      (should (equal header-line-format header))
+      (should-not (vc-blame-tests--headings))
+      (should (equal (process-list) processes))
+      (should (equal (buffer-list) buffers)))))
+
 (ert-deftest vc-blame-blames-the-buffer-when-its-file-changed-on-disk ()
   "A file changed on disk under an unmodified buffer is blamed as the
 buffer shows it: its lines keep their commits."

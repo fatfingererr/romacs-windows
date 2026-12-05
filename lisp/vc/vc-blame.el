@@ -223,8 +223,8 @@ buffer's revision."
         (add-hook 'before-change-functions #'vc-blame--changed nil t)
         (add-hook 'read-only-mode-hook #'vc-blame--writable nil t)
         (vc-blame--start))
-    (error (vc-blame--off)
-           (signal (car err) (cdr err)))))
+    (t (vc-blame--off)
+       (signal (car err) (cdr err)))))
 
 (defun vc-blame--changed (&rest _)
   "The buffer's text is about to change: the blame no longer fits it."

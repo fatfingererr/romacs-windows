@@ -3087,8 +3087,8 @@ sent before this returns.  CALLBACK gets the output buffer and nil when
 git exits with a status in OKSTATUS (default 0), else nil and git's
 error; the buffer dies after.  Output is decoded with CODING.  With
 FILTER, a process filter, the output goes to it as it comes instead of
-to the buffer.  The returned function stops git.  When git cannot start,
-this signals, nothing of it left behind."
+to the buffer.  The returned function stops git.  When git cannot start
+or starting it is quit, this signals, nothing of it left behind."
   (let* ((default-directory (file-name-as-directory root))
          ;; Paths are paths, never pathspec patterns: `[id].tsx' is not `i.tsx'.
          (process-environment (append '("GIT_OPTIONAL_LOCKS=0" "GIT_LITERAL_PATHSPECS=1") process-environment))
@@ -3115,7 +3115,7 @@ this signals, nothing of it left behind."
                   (save-restriction (widen) (process-send-region process (point-min) (point-max))))
               (process-send-string process input))
             (process-send-eof process)))
-      (error
+      (t
        (dolist (p (list process stderr)) (when (processp p) (set-process-sentinel p #'ignore) (delete-process p)))
        (let ((kill-buffer-query-functions nil)) (mapc #'kill-buffer (seq-filter #'buffer-live-p (list out err))))
        (signal (car failure) (cdr failure))))
