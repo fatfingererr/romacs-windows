@@ -3073,6 +3073,7 @@ Also note that there are git stash commands available in the
 
 (cl-defun vc-git--async (root args callback &key input okstatus (coding 'utf-8-unix))
   "Run git with ARGS in ROOT, INPUT on its standard input; return a stopper.
+INPUT is a string, or a buffer whose text is sent before this returns.
 CALLBACK gets the output buffer and nil when git exits with a status in
 OKSTATUS (default 0), else nil and git's error; the buffer dies after.
 Output is decoded with CODING.  The returned function stops git."
@@ -3088,7 +3089,9 @@ Output is decoded with CODING.  The returned function stops git."
                                (unless (process-live-p process)
                                  (vc-git--async-done process out err callback okstatus))))))
     (when input
-      (process-send-string process input)
+      (if (bufferp input)
+          (with-current-buffer input (process-send-region process (point-min) (point-max)))
+        (process-send-string process input))
       (process-send-eof process))
     (lambda () (when (process-live-p process) (delete-process process)))))
 
@@ -3274,6 +3277,24 @@ and an error."
 (defun vc-git-change-head-revision ()
   "The revision the worktree's files were checked out from: HEAD."
   "HEAD")
+
+(defun vc-git-change-revisions (root callback)
+  "Start listing the revision names of ROOT for prompts; return a stopper.
+CALLBACK gets HEAD, then its branches, tags and remote refs, most
+recently committed first, and nil; or nil and an error."
+  (vc-git--async root '("for-each-ref" "--sort=-committerdate" "--format=%(refname:short)"
+                        "refs/heads" "refs/tags" "refs/remotes")
+                 (vc-git--change-output callback (lambda (text) (cons "HEAD" (split-string text "\n" t))))))
+
+(cl-defun vc-git-apply-patch (root patch-buffer callback &key reverse cached)
+  "Start applying the patch in PATCH-BUFFER to ROOT's working tree; return a
+stopper.  REVERSE takes it back out; CACHED applies it to the index
+instead.  PATCH-BUFFER is read before this returns.  CALLBACK gets nil,
+or git's error when the patch does not apply."
+  (vc-git--async root (append '("apply" "--whitespace=nowarn")
+                              (and reverse '("--reverse")) (and cached '("--cached")))
+                 (lambda (_out error) (funcall callback error))
+                 :input patch-buffer))
 
 (defun vc-git-change-file-content (root endpoint file callback)
   "Start reading FILE as ENDPOINT, a revision or `:index', has it in ROOT.

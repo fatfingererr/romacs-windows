@@ -10,7 +10,8 @@
 ;; garbage collection takes them in its time.  A turn's change is that
 ;; from its first tree to its last, in a change view (`vc-change-show'):
 ;; a folded line per file, its patch on unfolding, its lines going to
-;; their source.
+;; their source, a hunk or a file taken back out of the project by
+;; `vc-change-revert'.
 ;;
 ;; A turn is named by its message's request id, journaled with it.  Its
 ;; start is taken as the message is written, not when its record is read

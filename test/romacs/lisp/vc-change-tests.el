@@ -284,5 +284,84 @@ configured only there; views made are killed after."
         (should fine)
         (should (seq-some (lambda (o) (equal (buffer-substring (overlay-start o) (overlay-end o)) "new")) fine))))))
 
+;;;; Reverting
+
+(defun vc-change-tests--read (root file)
+  "FILE's text in ROOT."
+  (with-temp-buffer (insert-file-contents (expand-file-name file root)) (buffer-string)))
+
+(defun vc-change-tests--revert-at (view)
+  "Revert at point in VIEW, saying yes, and wait for the view's refresh or
+the refusal."
+  (let ((generation (buffer-local-value 'vc-change--generation view))
+        (refused nil))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+              ((symbol-function 'message)
+               (lambda (format &rest args)
+                 (when (string-prefix-p "Not reverted" format) (setq refused (apply #'format-message format args))))))
+      (vc-change-revert)
+      (let ((deadline (+ (float-time) 20)))
+        (while (and (= generation (buffer-local-value 'vc-change--generation view)) (not refused)
+                    (< (float-time) deadline))
+          (accept-process-output nil 0.05))))
+    (vc-change-tests--settle view)
+    refused))
+
+(ert-deftest vc-change-reverts-a-hunk ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--write root "a.txt" "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n")
+    (vc-change-tests--git root "commit" "-q" "-am" "two")
+    (vc-change-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\nTWELVE\n")
+    (let ((view (vc-change-show root "HEAD" :worktree)))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (romacs-sections-expand (vc-change-tests--file "a.txt"))
+        (vc-change-tests--settle)
+        (goto-char (point-min))
+        (re-search-forward "^\\+TWELVE$")
+        (should-not (vc-change-tests--revert-at view))
+        (should (equal (vc-change-tests--read root "a.txt")
+                       "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"))
+        ;; Refreshed, the file still open: one hunk left.
+        (should (= (length (romacs-section-children (vc-change-tests--file "a.txt"))) 1))))))
+
+(ert-deftest vc-change-reverts-a-file ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (let ((view (vc-change-show root "HEAD" :worktree)))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (romacs-sections-expand-all)
+        (vc-change-tests--settle)
+        ;; A new file reverts away.
+        (goto-char (romacs-section-start (vc-change-tests--file "c.txt")))
+        (should-not (vc-change-tests--revert-at view))
+        (should-not (file-exists-p (expand-file-name "c.txt" root)))
+        (goto-char (romacs-section-start (vc-change-tests--file "a.txt")))
+        (romacs-sections-expand (vc-change-tests--file "a.txt"))
+        (vc-change-tests--settle)
+        (should-not (vc-change-tests--revert-at view))
+        (should (equal (vc-change-tests--read root "a.txt") "1\n2\n3\n4\n5\n"))
+        (should-not (romacs-sections-roots))))))
+
+(ert-deftest vc-change-revert-refused-when-the-file-moved-on ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (let ((view (vc-change-show root "HEAD" :worktree)))
+      (with-current-buffer view
+        (vc-change-tests--settle)
+        (romacs-sections-expand (vc-change-tests--file "a.txt"))
+        (vc-change-tests--settle)
+        (vc-change-tests--write root "a.txt" "something else\n")
+        (goto-char (point-min))
+        (re-search-forward "^\\+three$")
+        (should (string-match-p "\\`Not reverted: .*patch" (vc-change-tests--revert-at view)))
+        (should (equal (vc-change-tests--read root "a.txt") "something else\n"))))))
+
+(ert-deftest vc-change-patch-headers ()
+  (should (equal (vc-change--patch-header '(:file "a b" :status modified)) "--- a/a b\t\n+++ b/a b\t\n"))
+  (should (equal (vc-change--patch-header '(:file "n" :status untracked)) "--- /dev/null\n+++ b/n\n"))
+  (should (equal (vc-change--patch-header '(:file "d" :status deleted)) "--- a/d\n+++ /dev/null\n")))
+
 (provide 'vc-change-tests)
 ;;; vc-change-tests.el ends here

@@ -432,6 +432,64 @@ the rest wait for the next idle time."
       ('nil (user-error "%s is not in the empty tree" file))
       (_ (vc-change--visit-revision endpoint file line)))))
 
+;;;; Reverting
+
+(defun vc-change--patch-header (entry)
+  "The unified diff header of ENTRY's file: its path on the sides it is on,
+the null device on the other."
+  (let* ((file (plist-get entry :file))
+         ;; A path with a space ends at a tab, as diff writes it.
+         (tail (if (string-search " " file) "\t" ""))
+         (status (plist-get entry :status)))
+    (concat "--- " (if (memq status '(added untracked)) "/dev/null" (concat "a/" file tail)) "\n"
+            "+++ " (if (eq status 'deleted) "/dev/null" (concat "b/" file tail)) "\n")))
+
+(defun vc-change--revert-hunks (section)
+  "The hunks reverting at SECTION takes out: SECTION, a hunk, else its file's."
+  (if (vc-change--hunk-p section)
+      (list section)
+    (let ((file (romacs-sections-top section)))
+      (when (romacs-section-fill file) (user-error "Its patch is not loaded: unfold the file first"))
+      (or (romacs-section-children file) (user-error "No hunk to revert here")))))
+
+(defun vc-change--patch-of (entry hunks)
+  "A new buffer holding the patch of ENTRY's HUNKS, sections of this view."
+  (let ((view (current-buffer))
+        (patch (generate-new-buffer " *vc-change-patch*" t)))
+    (with-current-buffer patch
+      (insert (vc-change--patch-header entry))
+      (dolist (hunk hunks)
+        (insert-buffer-substring-no-properties view (romacs-section-start hunk) (romacs-section-end hunk))))
+    patch))
+
+(defun vc-change--reverted (view error)
+  "A revert in VIEW ended with ERROR, or nil: say so, and refresh VIEW."
+  (if error
+      (message "Not reverted: %s" error)
+    (message "Reverted")
+    (when (buffer-live-p view)
+      (with-current-buffer view (vc-change-refresh)))))
+
+(defun vc-change-revert ()
+  "Take the hunk at point out of the working tree, or on a file's line all
+its hunks, after asking; then refresh the view.  It applies only where
+the working tree has the change's target text."
+  (interactive nil vc-change-mode)
+  (let* ((section (or (romacs-sections-at) (user-error "No file here")))
+         (hunks (vc-change--revert-hunks section))
+         (entry (romacs-section-data (romacs-sections-top section)))
+         (change vc-change--change)
+         (view (current-buffer)))
+    (when (y-or-n-p (format (if (vc-change--hunk-p section) "Revert this hunk of %s in the working tree? "
+                              "Revert %s in the working tree? ")
+                            (plist-get entry :file)))
+      (let ((patch (vc-change--patch-of entry hunks)))
+        (unwind-protect
+            (vc-call-backend (vc-change-backend change) 'apply-patch (vc-change-root change) patch
+                             (lambda (error) (vc-change--reverted view error))
+                             :reverse t)
+          (kill-buffer patch))))))
+
 ;;;; Commands
 
 (defun vc-change-visit ()
@@ -522,7 +580,8 @@ reviewed; on a file marked reviewed, take the mark away."
 (defun vc-change--hints ()
   "The header line: the view's commands and the keys running them."
   (concat " " (romacs-key-hints '((romacs-sections-toggle . "fold") (romacs-sections-toggle-all . "fold all")
-                                  (vc-change-visit . "visit") (vc-change-toggle-reviewed . "reviewed")
+                                  (vc-change-visit . "visit") (vc-change-revert . "revert")
+                                  (vc-change-toggle-reviewed . "reviewed")
                                   (vc-change-next-unreviewed . "next unreviewed") (vc-change-refresh . "refresh"))
                                 'shadow)))
 
@@ -531,6 +590,7 @@ reviewed; on a file marked reviewed, take the mark away."
   :parent romacs-sections-mode-map
   "RET" #'vc-change-visit
   "g" #'vc-change-refresh
+  "k" #'vc-change-revert
   "v" #'vc-change-toggle-reviewed
   "N" #'vc-change-next-unreviewed)
 
@@ -592,12 +652,27 @@ shown as it is; `vc-change-refresh' lists its files again."
     (or (and backend (vc-call-backend backend 'root default-directory))
         (user-error "Not in a version-controlled directory"))))
 
+(defvar vc-change-revision-history nil
+  "Revisions read for change views.")
+
+(defun vc-change--read-revision (prompt root)
+  "Read a revision of ROOT with PROMPT, completing its names.
+The names come from the backend as the prompt shows, without waiting."
+  (let* ((names nil)
+         (stop (vc-call-backend (vc-responsible-backend root) 'change-revisions root
+                                (lambda (list _error) (setq names list)))))
+    (unwind-protect
+        (completing-read prompt (lambda (string predicate action)
+                                  (complete-with-action action names string predicate))
+                         nil nil nil 'vc-change-revision-history)
+      (vc-change-cancel stop))))
+
 ;;;###autoload
 (defun vc-change-show-revision (revision)
   "Show what REVISION changed from its first parent.
 Interactively, the revision at point in a log, else one read."
   (interactive (list (or (and (derived-mode-p 'log-view-mode) (log-view-current-tag))
-                         (read-string "Show revision: "))))
+                         (vc-change--read-revision "Show revision: " (vc-change--root)))))
   (let* ((root (vc-change--root))
          (backend (vc-responsible-backend root)))
     (vc-call-backend backend 'change-parent root revision
@@ -610,8 +685,9 @@ Interactively, the revision at point in a log, else one read."
 ;;;###autoload
 (defun vc-change-show-range (base target)
   "Show the change from revision BASE to revision TARGET."
-  (interactive (let ((base (read-string "Show change from revision: ")))
-                 (list base (read-string (format "Show change from %s to revision: " base)))))
+  (interactive (let* ((root (vc-change--root))
+                      (base (vc-change--read-revision "Show change from revision: " root)))
+                 (list base (vc-change--read-revision (format "Show change from %s to revision: " base) root))))
   (vc-change-show (vc-change--root) base target))
 
 ;;;###autoload

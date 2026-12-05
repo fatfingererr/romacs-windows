@@ -177,7 +177,13 @@ new mode 100755
       (pcase-let ((`(,base ,error) (vc-git-change-tests--await
                                     (lambda (k) (vc-git-change-merge-base root "HEAD" "HEAD" k)))))
         (should-not error)
-        (should (equal base (car ids)))))))
+        (should (equal base (car ids))))
+      (vc-git-change-tests--git root "tag" "v1")
+      (pcase-let ((`(,names ,error) (vc-git-change-tests--await
+                                     (lambda (k) (vc-git-change-revisions root k)))))
+        (should-not error)
+        (should (equal (car names) "HEAD"))
+        (should (member "v1" names))))))
 
 (provide 'vc-git-change-tests)
 ;;; vc-git-change-tests.el ends here
