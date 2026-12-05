@@ -28,8 +28,8 @@ struct Needle {
 #[derive(Debug, Clone)]
 pub struct Needles {
     needles: Vec<Needle>,
-    /// Quoted phrases: their words in order, nothing but punctuation and
-    /// spaces between.
+    /// Terms of several words (a quoted phrase, `follow-up`): their words
+    /// in order, nothing but punctuation and spaces between.
     phrases: Vec<Vec<Needle>>,
     mode: Mode,
 }
@@ -59,7 +59,7 @@ impl Needles {
                         .enumerate()
                         .map(|(i, token)| Needle { word: fold(token), prefix: prefix && i == last })
                         .collect();
-                    if words.len() > 1 && term.contains(char::is_whitespace) {
+                    if words.len() > 1 {
                         phrases.push(words.clone());
                     }
                     needles.extend(words);
@@ -261,7 +261,7 @@ mod tests {
         let words = Needles::new(&["emacs", "caf*"], Mode::Words);
         assert_eq!(words.spans("Emacs and xemacs at the Café"), [(0, 5), (24, 27)]);
         let bug = Needles::new(&["bug#123"], Mode::Words);
-        assert_eq!(bug.spans("see bug 123 and bug#1234"), [(4, 7), (8, 11), (16, 19)]);
+        assert_eq!(bug.spans("see bug 123 and bug#1234"), [(4, 11), (16, 19)]);
     }
 
     #[test]
@@ -291,6 +291,8 @@ mod tests {
         assert_eq!(hit.snippet, "We set the release date today.");
         assert_eq!(hit.spans, [(11, 23)], "the phrase marked whole");
         assert_eq!(find("Release notes only.", &needles).unwrap().snippet, "Release notes only.", "words alone, failing that");
+        let hyphen = Needles::new(&["follow-up"], Mode::Words);
+        assert_eq!(find("Follow the thread.\nA follow-up came.", &hyphen).unwrap().snippet, "A follow-up came.");
     }
 
     #[test]
