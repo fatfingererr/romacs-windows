@@ -13,8 +13,13 @@ lists directly from its read-only SQLite index.
   searches with async `count`, per-account `romacs-working` indicators).
 - `lisp/mail/romacs-mail-search.el` owns the `romacs-list-rows-mode` thread
   list (`romacs-rows-sql`) and notmuch-style tag/action bindings.
-- `lisp/mail/romacs-mail-show.el` owns the thread viewer, attachment `part`
-  fetching, and GNU `mm-decode` / EPG crypto decoding for signed/encrypted mail.
+- `lisp/mail/romacs-mail-show.el` owns the thread viewer (flat, or one message
+  as a tree's pane), quote folding, attachment `part` fetching, and GNU
+  `mm-decode` / EPG crypto decoding for signed/encrypted mail.
+  `romacs-mail-show` opens a thread as `romacs-mail-thread-view` says.
+- `lisp/mail/romacs-mail-tree.el` owns the thread tree (`tree` rows in a
+  `romacs-rows-sequence` list) and its message pane, which follows point
+  after an idle delay and marks the shown message read.
 - `lisp/mail/romacs-mail-send.el` owns `romacs-mail-user-agent`, compose,
   reply/forward account matching, and non-blocking outbox spool sending.
 
@@ -56,5 +61,8 @@ lists directly from its read-only SQLite index.
 - `message-send-mail-function` receives a buffer still containing
   `mail-header-separator`; call `mail-sendmail-undelimit-header` and strip
   `Fcc` before writing the spool file so the daemon owns sent copies.
+- The tree applies a mark-read to its row at once and skips the `changed`
+  that tag causes (`romacs-mail-tree--own-changes`); any other `changed`
+  refetches `tree`, redrawn in place when the rows are the same.
 - Never hard-code colours in faces; derive all tag and avatar chips from theme
   and standard faces.

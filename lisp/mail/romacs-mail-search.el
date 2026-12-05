@@ -77,24 +77,6 @@
   "Return tags hidden from search chips for QUERY."
   (append romacs-mail-search--state-tags (romacs-mail-search--query-tags query)))
 
-(defun romacs-mail-search--state-cell (unread-p tags attach)
-  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag.
-Starts with a default-face space so column 0 keeps baseline cursor alignment."
-  (concat
-   " "
-   (if unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
-   " "
-   (cond
-    ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
-    ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
-    (t " "))
-   " "
-   (if (member "replied" tags) (romacs-mail-icon 'mail-replied 'romacs-mail-replied-mark) " ")
-   " "
-   (if (or (and (integerp attach) (> attach 0)) (member "attachment" tags))
-       (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
-     " ")))
-
 (defun romacs-mail-search--truncate-px (text max-px)
   "Truncate TEXT so its pixel width does not exceed MAX-PX, using `…'."
   (if (<= (string-pixel-width text) max-px)
@@ -156,7 +138,7 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
          (meta (list :id id :newest newest :subject subject :authors authors
                      :total total :unread unread :tags tags :attach attach)))
     (vector id
-            (romacs-mail-search--state-cell unread-p tags attach)
+            (romacs-mail-state-cell unread-p tags attach)
             (propertize (romacs-mail-relative-date newest date-ctx) 'face 'romacs-mail-date)
             author-fit
             body-cell

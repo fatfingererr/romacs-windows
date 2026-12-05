@@ -6,6 +6,9 @@
 ;; unread ones and the last, full-width theme-derived header strips, sender
 ;; initial chips, tag chips, clickable attachments via `part', cached GNU
 ;; mm-decode/EPG decryption/verification, and live `changed' refreshes.
+;; Long quotes fold to one line.  The same mode shows one message in the
+;; pane under a thread tree (romacs-mail-tree.el); `romacs-mail-show' opens
+;; a thread the way `romacs-mail-thread-view' says.
 
 ;;; Code:
 
@@ -23,6 +26,8 @@
 (declare-function romacs-mail-reply "romacs-mail-send" (message &optional all))
 (declare-function romacs-mail-forward "romacs-mail-send" (message))
 (declare-function romacs-mail-search "romacs-mail-search" (query))
+(declare-function romacs-mail-tree "romacs-mail-tree" (thread-id))
+(declare-function romacs-mail-tree-pane-step "romacs-mail-tree" (tree n))
 
 (defvar mm-verify-option)
 (defvar mm-decrypt-option)
@@ -35,6 +40,18 @@
 
 (defvar-local romacs-mail-show--messages nil
   "List of message hash tables currently displayed, oldest first.")
+
+(defvar-local romacs-mail-show--message-id nil
+  "Database id of the one message this buffer shows, or nil for a whole thread.")
+
+(defvar-local romacs-mail-show--tree nil
+  "The tree buffer whose pane this buffer is, or nil.")
+
+(defvar-local romacs-mail-show--open-folds nil
+  "Hash table of (MESSAGE-ID . QUOTE-INDEX) keys for quotes shown unfolded.")
+
+(defconst romacs-mail-show-fold-lines 4
+  "Quotes of more lines than this fold to one line.")
 
 (defvar-local romacs-mail-show--expanded nil
   "Hash table mapping message id to non-nil when expanded.")
@@ -338,12 +355,43 @@ never wrap."
                                      (list :message msg-id :part part :name name)
                                      'mouse-face 'highlight)))))))
 
-(defun romacs-mail-show--insert-body (text)
-  "Insert message body TEXT, highlighting quoted lines."
-  (dolist (line (split-string text "\n"))
-    (if (string-prefix-p ">" (string-trim-left line))
-        (insert (propertize line 'face 'romacs-mail-quoted) "\n")
-      (insert line "\n"))))
+(defun romacs-mail-show--quoted-p (line)
+  "Return non-nil when LINE is quoted (`>' after optional blanks)."
+  (string-prefix-p ">" (string-trim-left line)))
+
+(defun romacs-mail-show--body-blocks (text)
+  "Split TEXT into blocks, in order: (text . LINE) or (quote . LINES)."
+  (let ((blocks nil) (quote nil))
+    (dolist (line (split-string text "\n"))
+      (if (romacs-mail-show--quoted-p line)
+          (push line quote)
+        (when quote (push (cons 'quote (nreverse quote)) blocks) (setq quote nil))
+        (push (cons 'text line) blocks)))
+    (when quote (push (cons 'quote (nreverse quote)) blocks))
+    (nreverse blocks)))
+
+(defun romacs-mail-show--fold-line (key count)
+  "Return the one line standing for a fold KEY of COUNT quoted lines."
+  (propertize (concat (propertize (format "› %d quoted lines" count) 'face 'romacs-mail-quoted) "\n")
+              'romacs-mail-fold key
+              'mouse-face 'highlight
+              'help-echo "RET or TAB: show the quote"))
+
+(defun romacs-mail-show--insert-body (text &optional msg-id)
+  "Insert message body TEXT of MSG-ID, quotes dimmed, long ones folded."
+  (let ((index 0))
+    (dolist (block (romacs-mail-show--body-blocks text))
+      (pcase block
+        (`(text . ,line) (insert line "\n"))
+        (`(quote . ,lines)
+         (let ((key (cons msg-id index)))
+           (setq index (1+ index))
+           (if (and (> (length lines) romacs-mail-show-fold-lines)
+                    (not (and romacs-mail-show--open-folds
+                              (gethash key romacs-mail-show--open-folds))))
+               (insert (romacs-mail-show--fold-line key (length lines)))
+             (dolist (line lines)
+               (insert (propertize line 'face 'romacs-mail-quoted) "\n")))))))))
 
 (defun romacs-mail-show--insert-message (msg max-w)
   "Insert MSG into the thread buffer according to its expanded state."
@@ -359,7 +407,7 @@ never wrap."
       (romacs-mail-show--insert-field "Cc" (gethash "cc" msg))
       (romacs-mail-show--insert-attachments msg)
       (insert "\n")
-      (romacs-mail-show--insert-body (or (plist-get data :text) ""))
+      (romacs-mail-show--insert-body (or (plist-get data :text) "") id)
       (insert "\n"))
     (put-text-property start (point) 'romacs-mail-message msg)
     (put-text-property start (point) 'romacs-mail-message-id id)))
@@ -441,14 +489,18 @@ render ends."
 
 (defun romacs-mail-show--fetch (thread-id &optional mark-read)
   "Fetch THREAD-ID asynchronously and render it in the current buffer.
-When MARK-READ is non-nil, remove `unread' if any message is unread."
+In a buffer showing one message, fetch only `romacs-mail-show--message-id'.
+When MARK-READ is non-nil, remove `unread' if any message shown is unread."
   (if romacs-mail-show--rendering
       (setq romacs-mail-show--pending-refresh t)
     (let ((buf (current-buffer))
-          (gen (cl-incf romacs-mail-show--generation)))
+          (gen (cl-incf romacs-mail-show--generation))
+          (one romacs-mail-show--message-id))
       (setq romacs-mail-show--thread-id thread-id)
       (romacs-mail-request
-       "show" (romacs-agent-rpc-object "thread" thread-id)
+       "show" (if one
+                  (romacs-agent-rpc-object "message" one)
+                (romacs-agent-rpc-object "thread" thread-id))
        (lambda (result err)
          (when (buffer-live-p buf)
            (with-current-buffer buf
@@ -465,7 +517,9 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
                              (romacs-mail-show--initial-expanded msgs)))
                    (romacs-mail-show--render)
                    (when (and mark-read (romacs-mail-show--any-unread-p msgs))
-                     (romacs-mail-tag-thread thread-id nil '("unread")))))))))))))
+                     (if one
+                         (romacs-mail-tag-message (gethash "message_id" (car msgs)) nil '("unread"))
+                       (romacs-mail-tag-thread thread-id nil '("unread"))))))))))))))
 
 (defun romacs-mail-show--on-changed (params)
   "Refresh open thread buffers whose thread id appears in `changed' PARAMS."
@@ -518,8 +572,23 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
       (user-error "No message at point")))
 
 (defun romacs-mail-show-next ()
-  "Move point to the next message header in the thread."
+  "Move point to the next message header in the thread.
+In a tree's message pane, select the tree's next message."
   (interactive nil romacs-mail-show-mode)
+  (if (buffer-live-p romacs-mail-show--tree)
+      (romacs-mail-tree-pane-step romacs-mail-show--tree 1)
+    (romacs-mail-show--next)))
+
+(defun romacs-mail-show-previous ()
+  "Move point to the previous message header in the thread.
+In a tree's message pane, select the tree's previous message."
+  (interactive nil romacs-mail-show-mode)
+  (if (buffer-live-p romacs-mail-show--tree)
+      (romacs-mail-tree-pane-step romacs-mail-show--tree -1)
+    (romacs-mail-show--previous)))
+
+(defun romacs-mail-show--next ()
+  "Move point to the next message header in the thread."
   (let ((cur (get-text-property (point) 'romacs-mail-message-id))
         (pos (point)))
     (while (and (< pos (point-max))
@@ -530,9 +599,8 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
     (when (< pos (point-max))
       (goto-char pos))))
 
-(defun romacs-mail-show-previous ()
+(defun romacs-mail-show--previous ()
   "Move point to the previous message header in the thread."
-  (interactive nil romacs-mail-show-mode)
   (let ((cur (get-text-property (point) 'romacs-mail-message-id))
         (pos (point)))
     (while (and (> pos (point-min))
@@ -546,17 +614,35 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
       (goto-char pos))))
 
 (defun romacs-mail-show-toggle ()
-  "Toggle collapsed/expanded state of the message at point."
+  "Unfold the quote at point, or toggle collapsed/expanded state of the message."
   (interactive nil romacs-mail-show-mode)
-  (let* ((msg (romacs-mail-show--current-message))
-         (id (gethash "id" msg)))
-    (unless romacs-mail-show--expanded
-      (setq romacs-mail-show--expanded (make-hash-table :test #'eql)))
-    (puthash id (not (gethash id romacs-mail-show--expanded)) romacs-mail-show--expanded)
-    (romacs-mail-show--render id)))
+  (if-let* ((fold (get-text-property (point) 'romacs-mail-fold)))
+      (romacs-mail-show--unfold fold)
+    (let* ((msg (romacs-mail-show--current-message))
+           (id (gethash "id" msg)))
+      (unless romacs-mail-show--expanded
+        (setq romacs-mail-show--expanded (make-hash-table :test #'eql)))
+      (puthash id (not (gethash id romacs-mail-show--expanded)) romacs-mail-show--expanded)
+      (romacs-mail-show--render id))))
+
+(defun romacs-mail-show--unfold (key)
+  "Show the quote folded under KEY, point and window staying where they are."
+  (unless romacs-mail-show--open-folds
+    (setq romacs-mail-show--open-folds (make-hash-table :test #'equal)))
+  (puthash key t romacs-mail-show--open-folds)
+  (let ((pos (point))
+        (win (get-buffer-window (current-buffer)))
+        (start nil))
+    (when win (setq start (window-start win)))
+    (romacs-mail-show--render)
+    (goto-char (min pos (point-max)))
+    (when win
+      (set-window-start win (min start (point-max)) t)
+      (set-window-point win (point)))))
 
 (defun romacs-mail-show-open-or-toggle ()
-  "Open attachment at point via daemon `part', or toggle message visibility."
+  "Open the attachment at point via daemon `part', or unfold or toggle.
+Unfolds the quote at point, else toggles the message at point."
   (interactive nil romacs-mail-show-mode)
   (if-let* ((att (get-text-property (point) 'romacs-mail-attachment)))
       (romacs-mail-request
@@ -640,6 +726,28 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
                            'mail-signed (romacs-mail-show--sig-face status)))
      (t (message "PGP signature status: %s" (or status 'unknown))))))
 
+(defun romacs-mail-show-toggle-view ()
+  "Show this thread the other way: as a tree with a message pane, or flat."
+  (interactive nil romacs-mail-show-mode)
+  (let ((thread romacs-mail-show--thread-id)
+        (tree romacs-mail-show--tree))
+    (unless thread (user-error "No thread loaded"))
+    (if (buffer-live-p tree)
+        (progn
+          (romacs-mail-show-quit)
+          (romacs-mail-show-flat thread))
+      (romacs-mail-tree thread))))
+
+(defun romacs-mail-show-quit ()
+  "Quit this window; a tree's message pane closes and selects its tree."
+  (interactive nil romacs-mail-show-mode)
+  (let ((tree romacs-mail-show--tree))
+    (if (and (buffer-live-p tree) (get-buffer-window tree) (not (one-window-p)))
+        (let ((tree-win (get-buffer-window tree)))
+          (delete-window)
+          (select-window tree-win))
+      (quit-window))))
+
 (defun romacs-mail-show-refresh ()
   "Reload the current thread from the daemon, clearing the decode cache."
   (interactive nil romacs-mail-show-mode)
@@ -655,7 +763,8 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
   "p" ("Previous message" romacs-mail-show-previous)
   "TAB" ("Toggle collapse" romacs-mail-show-toggle)
   "RET" ("Open attachment / toggle" romacs-mail-show-open-or-toggle)
-  "v" ("Signature details" romacs-mail-show-signature)
+  "v" ("Tree / flat view" romacs-mail-show-toggle-view)
+  "V" ("Signature details" romacs-mail-show-signature)
   :group "Compose"
   "r" ("Reply" romacs-mail-show-reply)
   "R" ("Reply all" romacs-mail-show-reply-all)
@@ -671,7 +780,7 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
   "s" ("Search" romacs-mail-search)
   "g" ("Refresh" romacs-mail-show-refresh)
   "?" ("Help" romacs-mail-show-help)
-  "q" ("Quit" quit-window))
+  "q" ("Quit" romacs-mail-show-quit))
 
 (defun romacs-mail-show-help ()
   "Open the floating glass command menu for `romacs-mail-show-mode'."
@@ -689,7 +798,15 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
 
 ;;;###autoload
 (defun romacs-mail-show (thread-id)
-  "Display mail thread THREAD-ID in `romacs-mail-show-mode'."
+  "Display mail thread THREAD-ID as `romacs-mail-thread-view' says."
+  (interactive "nThread ID: ")
+  (if (eq romacs-mail-thread-view 'flat)
+      (romacs-mail-show-flat thread-id)
+    (require 'romacs-mail-tree)
+    (romacs-mail-tree thread-id)))
+
+(defun romacs-mail-show-flat (thread-id)
+  "Display every message of thread THREAD-ID in `romacs-mail-show-mode'."
   (interactive "nThread ID: ")
   (let ((buf (get-buffer-create (format "*romacs-mail-thread: %s*" thread-id))))
     (with-current-buffer buf
@@ -701,6 +818,18 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
       (romacs-mail-show--render)
       (romacs-mail-show--fetch thread-id t))
     (pop-to-buffer-same-window buf)))
+
+(defun romacs-mail-show-message-in (buffer thread-id message-id tree)
+  "Show message MESSAGE-ID of THREAD-ID alone in BUFFER, the pane of TREE.
+Marks it read once it shows."
+  (with-current-buffer buffer
+    (unless (derived-mode-p 'romacs-mail-show-mode)
+      (romacs-mail-show-mode))
+    (unless (eql romacs-mail-show--message-id message-id)
+      (setq romacs-mail-show--message-id message-id
+            romacs-mail-show--tree tree
+            romacs-mail-show--expanded nil))
+    (romacs-mail-show--fetch thread-id t)))
 
 (provide 'romacs-mail-show)
 ;;; romacs-mail-show.el ends here

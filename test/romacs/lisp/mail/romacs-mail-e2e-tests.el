@@ -15,6 +15,7 @@
 (require 'romacs-mail-home)
 (require 'romacs-mail-search)
 (require 'romacs-mail-show)
+(require 'romacs-mail-tree)
 (require 'romacs-mail-send)
 
 (defun romacs-mail-e2e--write-msg (root rel-dir name content)
@@ -174,7 +175,8 @@ Binds `e2e-toasts' and `e2e-changed-events'."
 
                   ;; 3. Show Alpha Thread (2 messages, oldest first).
                   (let ((alpha-id (plist-get (nth 1 (romacs-list-shown-rows)) :id)))
-                    (romacs-mail-show alpha-id)
+                    (let ((romacs-mail-thread-view 'flat))
+                      (romacs-mail-show alpha-id))
                     (let ((show-buf (get-buffer (format "*romacs-mail-thread: %s*" alpha-id))))
                       (should show-buf)
                       (should (romacs-mail-e2e--wait
@@ -184,7 +186,24 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                                5.0))
                       (with-current-buffer show-buf
                         (should (string-match-p "unique_e2e_token" (buffer-string)))
-                        (should (string-match-p "Reply in Alpha Thread" (buffer-string))))))
+                        (should (string-match-p "Reply in Alpha Thread" (buffer-string)))))
+                    ;; 3b. The same thread as a tree: reply under its parent, pane on one message.
+                    (let ((tree-buf (romacs-mail-show alpha-id)))
+                      (should (romacs-mail-e2e--wait
+                               (lambda ()
+                                 (with-current-buffer tree-buf
+                                   (= (length romacs-mail-tree--visible) 2)))
+                               5.0))
+                      (with-current-buffer tree-buf
+                        (should (equal (mapcar (lambda (r) (gethash "graph" r)) romacs-mail-tree--visible)
+                                       '("" "╰─")))
+                        (should (string-match-p "Reply in Alpha Thread" (buffer-string))))
+                      (should (romacs-mail-e2e--wait
+                               (lambda ()
+                                 (with-current-buffer (get-buffer (format "*romacs-mail-message: %s*" alpha-id))
+                                   (= (length romacs-mail-show--messages) 1)))
+                               5.0))
+                      (romacs-mail-tree-quit)))
 
                   ;; 4. Archive Beta Thread (at point) and verify `changed` event schedules redraw.
                   (pop-to-buffer-same-window search-buf)

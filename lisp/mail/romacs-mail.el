@@ -75,6 +75,14 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   :type '(repeat (plist :key-type symbol :value-type sexp))
   :group 'romacs-mail)
 
+(defcustom romacs-mail-thread-view 'tree
+  "How opening a thread shows it.
+`tree': a tree of its messages over a pane showing the selected one.
+`flat': every message in one buffer, oldest first."
+  :type '(choice (const :tag "Tree and message pane" tree)
+                 (const :tag "All messages in one buffer" flat))
+  :group 'romacs-mail)
+
 ;;; Faces
 
 (defface romacs-mail-muted '((t :inherit font-lock-doc-face))
@@ -540,14 +548,36 @@ or nil for a minute-cached current context."
         (format-time-string "%b %d" (seconds-to-time unix-seconds)))
        (t (format-time-string "%Y-%m-%d" (seconds-to-time unix-seconds)))))))
 
+(defun romacs-mail-author-face (from)
+  "Return the theme-derived face that stays with sender FROM."
+  (aref romacs-mail--avatar-faces
+        (mod (sxhash-equal (downcase (or from "")))
+             (length romacs-mail--avatar-faces))))
+
 (defun romacs-mail-sender-chip (from)
   "Return a single-initial coloured badge string for sender FROM."
   (let* ((clean (string-trim (replace-regexp-in-string "[\"'<>]" "" (or from ""))))
-         (letter (if (string-empty-p clean) "?" (upcase (substring clean 0 1))))
-         (hue (aref romacs-mail--avatar-faces
-                    (mod (sxhash-equal (downcase (or from "")))
-                         (length romacs-mail--avatar-faces)))))
-    (propertize (concat " " letter " ") 'face (list hue 'romacs-mail-avatar))))
+         (letter (if (string-empty-p clean) "?" (upcase (substring clean 0 1)))))
+    (propertize (concat " " letter " ")
+                'face (list (romacs-mail-author-face from) 'romacs-mail-avatar))))
+
+(defun romacs-mail-state-cell (unread-p tags attach)
+  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag.
+Starts with a default-face space so column 0 keeps baseline cursor alignment."
+  (concat
+   " "
+   (if unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
+   " "
+   (cond
+    ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
+    ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
+    (t " "))
+   " "
+   (if (member "replied" tags) (romacs-mail-icon 'mail-replied 'romacs-mail-replied-mark) " ")
+   " "
+   (if (or (and (integerp attach) (> attach 0)) (member "attachment" tags))
+       (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
+     " ")))
 
 (defun romacs-mail-icon (role &optional face)
   "Return the icon string for ROLE in FACE, or empty string."
@@ -571,9 +601,17 @@ an error icon), prefix TEXT with that icon in ICON-FACE."
 
 (defun romacs-mail-tag-thread (thread-id add remove)
   "Apply ADD and REMOVE tag lists to THREAD-ID via the daemon."
+  (romacs-mail-tag-query (format "thread:%d" thread-id) add remove))
+
+(defun romacs-mail-tag-message (message-id add remove)
+  "Apply ADD and REMOVE tag lists to the message whose Message-ID is MESSAGE-ID."
+  (romacs-mail-tag-query (format "id:\"%s\"" message-id) add remove))
+
+(defun romacs-mail-tag-query (query add remove)
+  "Apply ADD and REMOVE tag lists to the messages QUERY matches."
   (romacs-mail-request
    "tag" (romacs-agent-rpc-object
-          "query" (format "thread:%d" thread-id)
+          "query" query
           "add" (vconcat add)
           "remove" (vconcat remove))
    (lambda (_res err)
