@@ -73,11 +73,11 @@ Require a proper list of nonempty, single-line, non-whitespace strings."
 (defconst gnosis-answer--si-unit-regexp
   (concat
    "\\`\\(?:da\\|[QRYZEPTGMkhdcmunpfazyqrμµ]\\)?"
-   "\\(?:mol\\|kat\\|cd\\|rad\\|sr\\|mmHg\\|cmH2O\\|Torr\\|atm"
+   "\\(?:mol\\|kat\\|cd\\|rad\\|sr\\|mmHg\\|cmH2O\\|Torr\\|atm\\|°C\\|°F"
    "\\|mEq\\|Eq\\|eq\\|Osm\\|osm\\|Da\\|Hz\\|Pa\\|Wb\\|lm\\|lx\\|Bq\\|Gy\\|Sv"
    "\\|eV\\|IU\\|bar\\|Cal\\|cal\\|Ci\\|rem\\|amu\\|au\\|ly\\|pc\\|dyn\\|erg"
    "\\|Gs\\|Oe\\|Mx\\|St\\|bit\\|bps\\|bp\\|nt\\|min\\|hr\\|wk\\|mo\\|yr"
-   "\\|[gmMsAKNJWCVFΩSTHLlBbhUdR]\\)"
+   "\\|[gmMsAKNJWCVFΩSTHLlBbhUdR℃℉°]\\)"
    "\\(?:\\^?-?[0-9]+\\|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+\\)?\\'")
   "An SI or scientific unit atom whose prefix case is significant.")
 

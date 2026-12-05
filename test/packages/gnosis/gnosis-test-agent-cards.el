@@ -558,7 +558,21 @@ Return the reply's decoded payload and whether it is an error."
           (pcase-let ((`(,err ,res) (gnosis-test-cards--call fresh-payload)))
             (should-not err)
             (should (equal "duplicate" (plist-get (aref (plist-get res :results) 0) :status)))
-            (should-not (gnosis-leech-requests))))))))
+            (should-not (gnosis-leech-requests)))
+          ;; If drafts were rejected before a duplicate retry, a new request stays open.
+          (while-let ((text (gnosis-inbox--read (gnosis-inbox-file)))
+                      (draft (seq-find (lambda (e)
+                                         (and (eq (plist-get e :state) 'pending)
+                                              (eql (plist-get e :target) 101)))
+                                       (gnosis-inbox-parse text))))
+            (gnosis-inbox--replace-entry (gnosis-inbox-file) (gnosis-inbox--hash text) draft
+                                         (gnosis-inbox--ledger-text draft 'rejected)))
+          (gnosis-leech-request 101)
+          (should (gnosis-leech-requests))
+          (pcase-let ((`(,err ,res) (gnosis-test-cards--call fresh-payload)))
+            (should-not err)
+            (should (equal "duplicate" (plist-get (aref (plist-get res :results) 0) :status)))
+            (should (gnosis-leech-requests))))))))
 
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here

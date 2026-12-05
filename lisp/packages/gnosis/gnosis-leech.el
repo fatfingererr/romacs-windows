@@ -393,11 +393,25 @@ STATUS is `added' or `exists'.  Writes only the inbox file."
                "\n" (gnosis-leech--request-text id (gnosis-inbox--revision id) reason)))
       (list :status 'added))))
 
-(defun gnosis-leech--close-requests (id state &optional revision)
+(defun gnosis-leech--pending-draft-p (entries key id revision)
+  "Return non-nil if ENTRIES holds a pending draft matching KEY, ID, REVISION."
+  (seq-some (lambda (entry)
+              (and (eq (plist-get entry :state) 'pending)
+                   (equal (plist-get entry :key) key)
+                   (eql (plist-get entry :target) id)
+                   (equal (plist-get entry :target-revision) revision)))
+            entries))
+
+(defun gnosis-leech--close-requests (id state &optional revision draft-key)
   "Close every open request for thema ID with ledger STATE.
-When REVISION is non-nil, only close requests matching REVISION."
+When REVISION is non-nil, only close requests matching REVISION.
+When DRAFT-KEY is non-nil, require a matching pending draft in the same
+inbox snapshot used for the compare-and-swap update."
   (while-let ((text (gnosis-inbox--read (gnosis-inbox-file)))
-              (entry (gnosis-leech--request-entry id (gnosis-inbox-parse text) revision)))
+              (entries (gnosis-inbox-parse text))
+              (entry (gnosis-leech--request-entry id entries revision))
+              (_ (or (null draft-key)
+                     (gnosis-leech--pending-draft-p entries draft-key id revision))))
     (gnosis-inbox--replace-entry (gnosis-inbox-file) (gnosis-inbox--hash text) entry
                                  (gnosis-inbox--ledger-text entry state))))
 

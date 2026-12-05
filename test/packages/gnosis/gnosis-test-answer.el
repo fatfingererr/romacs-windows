@@ -180,6 +180,7 @@
   (should-not (gnosis-answer-match-p "1 mU" "1 MU" nil 0))
   (should-not (gnosis-answer-match-p "1 mrad" "1 Mrad" nil 0))
   (should-not (gnosis-answer-match-p "1 mX" "1 MX" nil 0))
+  (should-not (gnosis-answer-match-p "1 m°C" "1 M°C" nil 0))
   (should (gnosis-answer-match-p "3 cranial nerves" "3 Cranial Nerves" nil 0))
   (should (gnosis-answer-match-p "C6" "c6" nil 1))
   (should (gnosis-answer-match-p "C5" "c5" nil 1)))
