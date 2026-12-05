@@ -118,11 +118,14 @@ them the lanes are cut, so a merge of many leaves its subject room."
   "ROLE's icon for the vc surface, or nil while icons do not show there."
   (and role (romacs-icons-p 'vc) (romacs-icon role)))
 
-(defun vc-log-graph--graph (graph)
+(defconst vc-log-graph--subject-room 24
+  "The columns a subject keeps before chips are cut, when it is that long.")
+
+(defun vc-log-graph--graph (graph limit)
   "GRAPH, as `log-graph-parse' gives it, drawn with `vc-log-graph-glyphs'
-in its lanes' faces, the commit's mark in its own, cut past
-`vc-log-graph-graph-width' columns or its mark, an ellipsis after."
-  (let* ((width (max vc-log-graph-graph-width (1+ (or (string-search "*" graph) 0))))
+in its lanes' faces, the commit's mark in its own, cut past LIMIT columns
+or its mark, whichever is further, an ellipsis after."
+  (let* ((width (max limit (1+ (or (string-search "*" graph) 0))))
          (pieces nil))
     (dotimes (i (min width (length graph)))
       (let* ((char (aref graph i))
@@ -132,7 +135,7 @@ in its lanes' faces, the commit's mark in its own, cut past
              (glyph (or (alist-get char vc-log-graph-glyphs) (string char))))
         (push (if face (propertize glyph 'face face) glyph) pieces)))
     (concat (apply #'concat (nreverse pieces))
-            (if (> (length graph) width) (propertize "…" 'face 'shadow) ""))))
+            (if (> (length graph) width) (propertize (truncate-string-ellipsis) 'face 'shadow) ""))))
 
 (defun vc-log-graph--chip (name face role)
   "A chip of NAME in FACE, ROLE's icon in it, and a space after."
@@ -142,23 +145,57 @@ in its lanes' faces, the commit's mark in its own, cut past
     (concat chip " ")))
 
 (defun vc-log-graph--chips (refs)
-  "REFS, each (KIND . NAME), as chips, kind by kind."
-  (mapconcat (pcase-lambda (`(,kind ,face ,role))
-               (mapconcat (lambda (ref) (if (eq (car ref) kind) (vc-log-graph--chip (cdr ref) face role) ""))
-                          refs ""))
-             vc-log-graph--chips ""))
+  "REFS, each (KIND . NAME), as a list of chips, kind by kind."
+  (mapcan (pcase-lambda (`(,kind ,face ,role))
+            (mapcan (lambda (ref) (and (eq (car ref) kind) (list (vc-log-graph--chip (cdr ref) face role)))) refs))
+          vc-log-graph--chips))
 
-(defun vc-log-graph-row (index record now)
-  "RECORD, line INDEX of a log read at NOW (seconds), as a list row:
-\[ID SHORT TEXT AUTHOR AGE INDEX RECORD].  ID is the commit's, or INDEX
-on a line of graph alone; TEXT is the graph, the ref chips and the
-subject."
-  (let ((graph (vc-log-graph--graph (plist-get record :graph))))
+(defun vc-log-graph--cut-chip (chip width)
+  "CHIP, its trailing space aside, cut to WIDTH columns, its ellipsis in
+its box."
+  (let* ((box (substring chip 0 -1))
+         (face (get-text-property 0 'face box))
+         (cut (romacs-truncate box width)))
+    (add-face-text-property 0 (length cut) face t cut)
+    (concat cut " ")))
+
+(defun vc-log-graph--fit-chips (chips room)
+  "CHIPS in ROOM columns (nil: any): the first that fit whole, else the
+first cut to fit, then how many did not."
+  (if (or (null room) (<= (apply #'+ (mapcar #'string-width chips)) room))
+      (apply #'concat chips)
+    (let ((kept nil) (used 0) (left (- room 4)))
+      (while (and chips (<= (+ used (string-width (car chips))) left))
+        (setq used (+ used (string-width (car chips))))
+        (push (pop chips) kept))
+      (when (and (null kept) chips (>= left 12))
+        (push (vc-log-graph--cut-chip (pop chips) (1- left)) kept))
+      (concat (apply #'concat (nreverse kept))
+              (if chips (propertize (format "+%d " (length chips)) 'face 'vc-log-graph-hint) "")))))
+
+(defun vc-log-graph--graph-limit (width)
+  "The columns a graph takes in a text cell WIDTH columns wide (nil: any)."
+  (if width (min vc-log-graph-graph-width (max 1 (/ width 4))) vc-log-graph-graph-width))
+
+(defun vc-log-graph--text (graph chips subject width)
+  "GRAPH, CHIPS, a list, and SUBJECT as a text cell of WIDTH columns (nil:
+any): chips are left out before the subject is cut, past
+`vc-log-graph--subject-room'."
+  (let ((room (and width (- width (string-width graph) 1
+                            (min (string-width subject) vc-log-graph--subject-room)))))
+    (concat graph " " (vc-log-graph--fit-chips chips room) subject)))
+
+(defun vc-log-graph-row (index record now &optional width)
+  "RECORD, line INDEX of a log read at NOW (seconds), as a list row laid
+out for a text cell WIDTH columns wide (nil: any): [ID SHORT TEXT AUTHOR
+AGE INDEX RECORD WIDTH].  ID is the commit's, or INDEX on a line of
+graph alone; TEXT is the graph, the ref chips and the subject."
+  (let ((graph (vc-log-graph--graph (plist-get record :graph) (vc-log-graph--graph-limit width))))
     (if-let* ((id (plist-get record :id)))
         (vector id (plist-get record :short)
-                (concat graph " " (vc-log-graph--chips (plist-get record :refs)) (plist-get record :subject))
-                (plist-get record :author) (vc-change-age (plist-get record :time) now) index record)
-      (vector index "" graph "" "" index record))))
+                (vc-log-graph--text graph (vc-log-graph--chips (plist-get record :refs)) (plist-get record :subject) width)
+                (plist-get record :author) (vc-change-age (plist-get record :time) now) index record width)
+      (vector index "" graph "" "" index record width))))
 
 (defun vc-log-graph--columns (id-width)
   "The log's columns, its ids ID-WIDTH wide."
@@ -171,7 +208,8 @@ subject."
 
 (cl-defstruct (vc-log-graph--feed (:constructor vc-log-graph--feed-make) (:copier nil))
   "The lines of one log, as they stream in; each made a row once asked for."
-  (lines (make-vector 1024 nil)) (count 0) done error parse (now (float-time)) pending)
+  (lines (make-vector 1024 nil)) (count 0) done error parse (now (float-time)) pending
+  (width #'ignore))
 
 (defun vc-log-graph--feed-add (feed lines)
   "Add LINES, a list of strings, to FEED's."
@@ -187,13 +225,16 @@ subject."
     (setf (vc-log-graph--feed-count feed) count)))
 
 (defun vc-log-graph--feed-read (feed start end)
-  "Make FEED's lines from START to END rows, those not made yet."
+  "Make FEED's lines from START to END rows laid out for the width its
+WIDTH function gives now: those not made yet, or for another width."
   (let ((lines (vc-log-graph--feed-lines feed))
         (parse (vc-log-graph--feed-parse feed))
-        (now (vc-log-graph--feed-now feed)))
+        (now (vc-log-graph--feed-now feed))
+        (width (funcall (vc-log-graph--feed-width feed))))
     (cl-loop for i from start below end
              for line = (aref lines i)
-             when (stringp line) do (aset lines i (vc-log-graph-row i (funcall parse line) now)))))
+             unless (and (vectorp line) (eql (aref line 7) width))
+             do (aset lines i (vc-log-graph-row i (if (stringp line) (funcall parse line) (aref line 6)) now width)))))
 
 (defun vc-log-graph--find (feed id key)
   "Where FEED's row named ID is: at KEY when it is there, else where it is,
@@ -276,6 +317,7 @@ not come yet: LAND gets the page when they do."
 (defvar-local vc-log-graph--feed nil "The lines of the log's current listing.")
 (defvar-local vc-log-graph--stops nil "What stops the backend calls under way.")
 (defvar-local vc-log-graph--fitted nil "Whether the id column fits the listing's first commit.")
+(defvar-local vc-log-graph--to-end nil "Whether the log goes to its end once it is read whole.")
 (defvar-local vc-log-graph--mark nil "The marked commit's id, or nil.")
 (defvar-local vc-log-graph--mark-overlay nil "The overlay showing the marked commit's line.")
 
@@ -290,6 +332,9 @@ not come yet: LAND gets the page when they do."
   (let ((feed vc-log-graph--feed))
     (cond ((null feed) "")
           ((vc-log-graph--feed-error feed) (propertize "  failed" 'face 'error))
+          ((and vc-log-graph--to-end (not (vc-log-graph--feed-done feed)))
+           (propertize (format "  going to the end, %d lines read…" (vc-log-graph--feed-count feed))
+                       'face 'vc-log-graph-hint))
           ((not (vc-log-graph--feed-done feed)) (propertize "  …" 'face 'vc-log-graph-hint))
           (t ""))))
 
@@ -312,9 +357,22 @@ not come yet: LAND gets the page when they do."
                 'face (if (and feed (vc-log-graph--feed-error feed)) 'error 'vc-log-graph-hint))))
 
 (defun vc-log-graph--stop ()
-  "Stop the log's backend calls; their results are dropped."
-  (mapc #'vc-change-cancel vc-log-graph--stops)
-  (setq vc-log-graph--stops nil))
+  "Stop the log's backend calls, their listing dropped first: what they
+say as they stop goes nowhere."
+  (let ((stops vc-log-graph--stops))
+    (setq vc-log-graph--feed nil vc-log-graph--stops nil)
+    (mapc #'vc-change-cancel stops)))
+
+(defun vc-log-graph--fill-width ()
+  "The columns the log's text cell has now."
+  (let ((fixed (cl-loop for column in romacs-list-rows-columns
+                        sum (if (numberp (nth 2 column)) (nth 2 column) 0))))
+    (max 8 (- (romacs-list-columns (current-buffer)) fixed (1- (length romacs-list-rows-columns))))))
+
+(defun vc-log-graph--ellipsis ()
+  "The ellipsis cut text ends in: one that takes one column's pixels, as
+the columns after it count on."
+  (if (and (display-graphic-p) (/= (string-pixel-width "…") (string-pixel-width "x"))) "..." "…"))
 
 (defun vc-log-graph--id-width (feed from)
   "The columns the short id of FEED's first commit from line FROM on
@@ -337,12 +395,17 @@ then pages land.  A log printed before that commit came is drawn again."
         (setq vc-log-graph--fitted t
               romacs-list-rows-columns (vc-log-graph--columns width))
         (when (> (or (plist-get romacs-list-rows--ends :rows) 0) 0) (romacs-list-rows-redraw))))
-    (vc-log-graph--feed-land feed)))
+    (vc-log-graph--feed-land feed)
+    (when vc-log-graph--to-end (force-mode-line-update))))
 
 (defun vc-log-graph--ended (feed error)
-  "FEED, the log's, has all its lines, or failed with ERROR."
+  "FEED, the log's, has all its lines, or failed with ERROR: a log asked
+to go to its end goes."
   (vc-log-graph--feed-end feed error)
   (when error (message "Log: %s" error))
+  (when vc-log-graph--to-end
+    (vc-log-graph--stay)
+    (romacs-list-rows-show-last))
   (force-mode-line-update))
 
 (defun vc-log-graph--current (buffer feed function)
@@ -356,9 +419,11 @@ FEED is BUFFER's listing; dropped once it is not."
   "List the log's commits anew, from one new backend listing."
   (interactive nil vc-log-graph-mode)
   (vc-log-graph--stop)
+  (vc-log-graph--stay)
   (let* ((buffer (current-buffer))
          (feed (vc-log-graph--feed-make
-                :parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse))))
+                :parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse)
+                :width (lambda () (and (buffer-live-p buffer) (with-current-buffer buffer (vc-log-graph--fill-width)))))))
     (setq vc-log-graph--feed feed vc-log-graph--fitted nil
           romacs-list-rows-columns (vc-log-graph--columns 9))
     (push (vc-call-backend vc-log-graph--backend 'log-graph vc-log-graph--root vc-log-graph--scope
@@ -407,12 +472,14 @@ commit shows next."
 
 (defun vc-log-graph-show-marked ()
   "Show the change between the marked commit and the one at point, from
-the one further down the log, the older, to the other."
+the one further down the log, the older, to the other, whatever a filter
+shows."
   (interactive nil vc-log-graph-mode)
   (let* ((row (vc-log-graph--commit))
          (mark (or vc-log-graph--mark (user-error "No commit is marked")))
-         (at (save-excursion (romacs-list-goto mark)))
-         (older-mark (or (null at) (> at (point))))
+         (line (vc-log-graph--find vc-log-graph--feed mark -1))
+         (older-mark (if (< line 0) (user-error "The marked commit is not in this log")
+                       (> line (aref row 5))))
          (base (if older-mark mark (aref row 0)))
          (target (if older-mark (aref row 0) mark)))
     (vc-change-show vc-log-graph--root base target
@@ -429,16 +496,34 @@ the one further down the log, the older, to the other."
   "Show the commit at point's whole message and what it changed, in the
 echo area."
   (interactive nil vc-log-graph-mode)
-  (let ((id (aref (vc-log-graph--commit) 0)) (buffer (current-buffer)))
+  (let ((id (aref (vc-log-graph--commit) 0)))
     (push (vc-call-backend vc-log-graph--backend 'log-message vc-log-graph--root id
-                           (lambda (text error)
-                             (when (buffer-live-p buffer)
-                               (message "%s" (or error text)))))
+                           (vc-log-graph--current (current-buffer) vc-log-graph--feed
+                                                  (lambda (_feed text error) (message "%s" (or error text)))))
           vc-log-graph--stops)))
+
+(defun vc-log-graph--stay ()
+  "Go to the log's end no more once it is read: another command ran."
+  (setq vc-log-graph--to-end nil)
+  (remove-hook 'pre-command-hook #'vc-log-graph--stay t)
+  (force-mode-line-update))
+
+(defun vc-log-graph-last ()
+  "Move to the log's last commit.  While the log is still being read, go
+there once it is, its last page shown without the rows between; any
+command meanwhile stays where it is."
+  (interactive nil vc-log-graph-mode)
+  (push-mark)
+  (if (vc-log-graph--feed-done vc-log-graph--feed)
+      (romacs-list-rows-show-last)
+    (setq vc-log-graph--to-end t)
+    (add-hook 'pre-command-hook #'vc-log-graph--stay nil t)
+    (force-mode-line-update)))
 
 (defvar-keymap vc-log-graph-mode-map
   :doc "Keys of a log graph."
   :parent romacs-list-rows-mode-map
+  "<remap> <end-of-buffer>" #'vc-log-graph-last
   "RET" #'vc-log-graph-show-commit
   "." #'vc-log-graph-mark
   "=" #'vc-log-graph-show-marked
@@ -455,7 +540,7 @@ echo area."
   (setq-local romacs-list-rows-slice 100
               romacs-list-rows-columns (vc-log-graph--columns 9)
               romacs-list-empty-function #'vc-log-graph--empty
-              truncate-string-ellipsis "…"
+              truncate-string-ellipsis (vc-log-graph--ellipsis)
               header-line-format '((:eval (vc-log-graph--header)))
               revert-buffer-function (lambda (&rest _) (vc-log-graph-refresh)))
   (add-hook 'romacs-list-highlight-hook #'vc-log-graph--show-mark nil t)
@@ -506,12 +591,12 @@ A backend without log graphs shows its root log (`vc-print-root-log')."
     (_ (call-interactively #'vc-print-root-log))))
 
 ;;;###autoload
-(defun vc-log-graph-file ()
+(defun vc-log-graph-file (&optional ask)
   "Show the log of the current buffer's file, followed through renames.
-Out of a file's buffer, or with a backend without log graphs, show the
-log of the current fileset (`vc-print-log')."
-  (interactive)
-  (pcase (and buffer-file-name (vc-log-graph--here))
+With ASK, out of a file's buffer, or with a backend without log graphs,
+show the log of the current fileset (`vc-print-log'), with its prompts."
+  (interactive "P")
+  (pcase (and buffer-file-name (not ask) (vc-log-graph--here))
     (`(,_ ,root) (let ((file (file-relative-name (file-truename buffer-file-name) (file-truename root))))
                    (vc-log-graph-show root (list :file file) file)))
     (_ (call-interactively #'vc-print-log))))

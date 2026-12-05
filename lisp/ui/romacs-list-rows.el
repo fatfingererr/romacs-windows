@@ -672,6 +672,18 @@ a shorter one's text."
      (or (buffer-narrowed-p) (not (plist-get romacs-list-rows--ends :more))))
    'more))
 
+(defun romacs-list-rows-show-last ()
+  "Move to the list's last row, by showing its source's last page without
+the rows before it when the list does not reach there yet: those come
+as they are scrolled to."
+  (if (and romacs-list-rows--ends (not romacs-list-rows--due) (not (plist-get romacs-list-rows--ends :more)))
+      (romacs-list-rows-last)
+    (romacs-list-rows--show 'last (lambda ()
+                                    (goto-char (point-max))
+                                    (while (and (not (bobp)) (or (eobp) (not (get-text-property (pos-bol) 'romacs-list-row))))
+                                      (forward-line -1))
+                                    (romacs-list-rows--place (point))))))
+
 (defun romacs-list-rows-first ()
   "Move to the list's first row."
   (interactive nil romacs-list-rows-mode)

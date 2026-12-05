@@ -90,10 +90,36 @@
 
 ;; A wide merge's lanes are cut past the width, never its commit's mark.
 (ert-deftest vc-log-graph-graph-is-cut-past-its-width ()
-  (let ((vc-log-graph-glyphs nil) (vc-log-graph-graph-width 6))
-    (should (equal (substring-no-properties (vc-log-graph--graph "| * | | | | |")) "| * | …"))
-    (should (equal (substring-no-properties (vc-log-graph--graph "| | | | | | *")) "| | | | | | *"))
-    (should (equal (substring-no-properties (vc-log-graph--graph "| *")) "| *"))))
+  (let ((vc-log-graph-glyphs nil) (truncate-string-ellipsis "…"))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| * | | | | |" 6)) "| * | …"))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| | | | | | *" 6)) "| | | | | | *"))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| *" 6)) "| *"))))
+
+;; At 80 columns the graph takes a quarter, chips are cut, the subject keeps room.
+(ert-deftest vc-log-graph-row-fits-a-narrow-cell ()
+  (let* ((vc-log-graph-glyphs nil) (truncate-string-ellipsis "…")
+         (subject "A subject that says what the commit does at some length")
+         (record (list :graph (string-join (make-list 30 "|") " ") :id "c" :short "c" :time 0 :author "a"
+                       :refs '((branch . "a-rather-long-branch-name") (tag . "v1.0.0-release-candidate"))
+                       :subject subject))
+         (text (aref (vc-log-graph-row 0 record 0 80) 2)))
+    ;; A quarter of the cell for the graph, whole chips that fit, then a count.
+    (should (string-match-p "\\`\\(| \\)\\{10\\}… " text))
+    (should (string-search " a-rather-long-branch-name  +1 " text))
+    (should-not (string-search "v1.0.0" text))
+    (should (>= (- 80 (string-width (substring text 0 (string-search subject text)))) vc-log-graph--subject-room))
+    ;; A chip too long for the room is cut inside its box.
+    (let* ((one (plist-put (copy-sequence record) :refs '((branch . "agent/a-branch-with-a-long-name"))))
+           (text (aref (vc-log-graph-row 0 one 0 60) 2))
+           (cut (string-search "…" text 16)))
+      (should cut)
+      (should (memq 'vc-log-graph-branch (ensure-list (get-text-property cut 'face text))))
+      (should-not (string-search "+1" text)))
+    ;; Nothing fits beside a long graph in a cell this narrow: only the count.
+    (should (string-search "… +2 A subject" (aref (vc-log-graph-row 0 record 0 48) 2))))
+  ;; Unbounded, nothing is cut.
+  (let ((text (aref (vc-log-graph-row 0 (list :graph "*" :id "c" :short "c" :time 0 :refs '((tag . "v1")) :subject "s") 0) 2)))
+    (should (string-search "v1" text))))
 
 ;;; The feed
 
@@ -176,6 +202,19 @@
       (should (equal (vc-log-graph-tests--ids (romacs-rows-ask source nil '(at "c4" . 4) 1 #'ignore)) '("c4")))
       (should (equal (vc-log-graph-tests--ids (romacs-rows-ask source nil '(before nil . 3) 2 #'ignore)) '("c1" "c2")))
       (should (equal (funcall (romacs-rows-source-key source) (aref (vc-log-graph--feed-lines feed) 6) 0 0) 6)))))
+
+(ert-deftest vc-log-graph-feed-lays-rows-out-for-its-width ()
+  (let* ((width 200)
+         (feed (vc-log-graph--feed-make :parse #'vc-log-graph-tests--parse :now 0 :width (lambda () width))))
+    (vc-log-graph--feed-add feed (list (vc-log-graph-tests--line 0)))
+    (vc-log-graph--feed-read feed 0 1)
+    (let ((row (aref (vc-log-graph--feed-lines feed) 0)))
+      (should (= (aref row 7) 200))
+      (vc-log-graph--feed-read feed 0 1)
+      (should (eq row (aref (vc-log-graph--feed-lines feed) 0)))
+      (setq width 40)
+      (vc-log-graph--feed-read feed 0 1)
+      (should (= (aref (aref (vc-log-graph--feed-lines feed) 0) 7) 40)))))
 
 (ert-deftest vc-log-graph-filter-matches-subject-author-and-id ()
   (let ((feed (vc-log-graph-tests--feed)))
@@ -404,6 +443,68 @@ TARGET) once its files are listed, and the files."
       (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-range "main" "feat"))
         (should (string-match-p "feature one" (buffer-string)))
         (should-not (string-match-p "trunk one" (buffer-string)))))))
+
+;; The mark is compared by its place in the log, whatever a filter hides.
+(ert-deftest vc-log-graph-marked-under-a-filter-opens-older-to-newer ()
+  (vc-log-graph-tests--with-repo
+    (let ((first (vc-log-graph-tests--commit root "a.txt" "a\n" "first commit"))
+          (second (vc-log-graph-tests--commit root "b.txt" "b\n" "second commit")))
+      (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-show root nil "head"))
+        (vc-log-graph-tests--goto "second commit")
+        (vc-log-graph-mark)
+        (romacs-list-rows--filter "first" (romacs-list-rows--window-spots))
+        (vc-log-graph-tests--settle (current-buffer))
+        (should-not (string-match-p "second commit" (buffer-string)))
+        (vc-log-graph-tests--goto "first commit")
+        (should (equal (car (vc-log-graph-tests--opened #'vc-log-graph-show-marked)) (list root first second)))))))
+
+(ert-deftest vc-log-graph-refresh-while-reading-says-nothing ()
+  (vc-log-graph-tests--with-repo
+    (vc-log-graph-tests--commit root "a.txt" "a\n" "one")
+    (let ((buffer (save-window-excursion (vc-log-graph-show root '(:all t) "all"))) (said nil))
+      (unwind-protect
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+              (vc-log-graph-refresh)
+              (vc-log-graph--stop)
+              (accept-process-output nil 0.2))
+            (should-not (seq-some (lambda (m) (string-match-p "signal\\|Log:" m)) said)))
+        (kill-buffer buffer)))))
+
+(ert-deftest vc-log-graph-goes-to-the-end-once-read ()
+  (vc-log-graph-tests--with-repo
+    (dotimes (i 120) (vc-log-graph-tests--commit root "a.txt" (format "%d\n" i) (format "commit %d" i)))
+    (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-show root nil "head"))
+      ;; Asked before the listing is read, it waits, then shows the last
+      ;; page alone; a command meanwhile would have left it.
+      (setq vc-log-graph--to-end t)
+      (vc-log-graph-refresh)
+      (should-not vc-log-graph--to-end)
+      (vc-log-graph-last)
+      (should vc-log-graph--to-end)
+      (let ((deadline (+ (float-time) 20)))
+        (while (and (or vc-log-graph--to-end romacs-list-rows--ticket romacs-list-rows--due) (< (float-time) deadline))
+          (accept-process-output nil 0.02)))
+      (should-not vc-log-graph--to-end)
+      (should (string-match-p "commit 0 " (buffer-substring-no-properties (pos-bol) (pos-eol))))
+      (let ((first (save-excursion (goto-char (point-min)) (buffer-substring-no-properties (pos-bol) (pos-eol)))))
+        (should-not (string-match-p "commit 119" first)))
+      (vc-log-graph-refresh)
+      (vc-log-graph-last)
+      (run-hooks 'pre-command-hook)
+      (should-not vc-log-graph--to-end))))
+
+(ert-deftest vc-log-graph-file-log-with-a-prefix-asks-as-vc-does ()
+  (vc-log-graph-tests--with-repo
+    (vc-log-graph-tests--commit root "a.txt" "a\n" "one")
+    (let ((file (find-file-noselect (expand-file-name "a.txt" root))) (called nil))
+      (unwind-protect
+          (with-current-buffer file
+            (cl-letf (((symbol-function 'vc-print-log) (lambda (&optional working-revision limit)
+                                                         (interactive) (setq called (list working-revision limit)))))
+              (let ((current-prefix-arg '(4))) (call-interactively #'vc-log-graph-file)))
+            (should called))
+        (kill-buffer file)))))
 
 (ert-deftest vc-log-graph-view-kills-its-process ()
   (vc-log-graph-tests--with-repo
