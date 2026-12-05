@@ -1034,8 +1034,6 @@ pub struct FrameGlyphBuffer {
 
     /// Validated pointer hit regions and transient paint overrides.
     presented_pointer: crate::presented_pointer::PresentedPointerMap,
-    /// Stable slot ownership used when compositor painting changes primitive indices.
-    presented_pointer_source: Option<std::sync::Arc<crate::PresentedPointerSourceMap>>,
 
     /// Presentation-qualified semantic regions and exact text positions.
     presented_hit_index: crate::presented_pointer::PresentedHitIndex,
@@ -1185,7 +1183,6 @@ impl FrameGlyphBuffer {
             frame_placement: _,
             layout_identity: _,
             presented_pointer: _,
-            presented_pointer_source: _,
             presented_hit_index: _,
             scroll_input_policy: _,
             status_bar_places: _,
@@ -1369,18 +1366,6 @@ impl FrameGlyphBuffer {
         }
         self.presented_hit_index = hit_index;
         self.presented_pointer = map;
-        self.presented_pointer_source = None;
-        Ok(())
-    }
-
-    /// Resolve source slots against this canonical primitive table and install.
-    pub(crate) fn install_presented_pointer_source_map(
-        &mut self,
-        source: &crate::presented_pointer::PresentedPointerSourceMap,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let (regions, appearances) = source.resolve_against(self)?;
-        self.install_presented_pointer(regions, appearances)?;
-        self.presented_pointer_source = Some(std::sync::Arc::new(source.clone()));
         Ok(())
     }
 
@@ -1505,7 +1490,6 @@ impl FrameGlyphBuffer {
             glyphs: Glyphs::default(),
             frame_chrome: crate::frame_chrome::FrameChrome::default(),
             presented_pointer: crate::presented_pointer::PresentedPointerMap::empty(),
-            presented_pointer_source: None,
             presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
@@ -1550,7 +1534,6 @@ impl FrameGlyphBuffer {
         self.glyphs.clear();
         self.frame_chrome = crate::frame_chrome::FrameChrome::default();
         self.presented_pointer = crate::presented_pointer::PresentedPointerMap::empty();
-        self.presented_pointer_source = None;
         self.presented_hit_index =
             crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
         self.window_infos.clear();

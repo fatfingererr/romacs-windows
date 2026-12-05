@@ -5,7 +5,7 @@
 //! retained: render-time consumers only receive coherent immutable records.
 
 use crate::{
-    DisplaySlotId, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, FrameRect, FrameSize,
+    DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, FrameRect, FrameSize,
     InteractionId, PresentationId,
 };
 
@@ -519,14 +519,6 @@ pub enum PresentedHitError {
     InvalidTextPositionGeometry,
     InvalidStringPositionGeometry,
     StringPositionOutsideSemanticRegion,
-    MissingBodyRow {
-        window: DisplayWindowId,
-        output_row: i64,
-    },
-    WindowGeometryMismatch {
-        window: DisplayWindowId,
-        region: PresentedRegionKind,
-    },
     PointerOutsideSemanticRegion,
     MissingPointerSemanticOwner,
     UnknownPointerSemanticOwner(PresentedRegionId),
@@ -557,14 +549,6 @@ impl std::fmt::Display for PresentedHitError {
             Self::StringPositionOutsideSemanticRegion => {
                 formatter.write_str("string position is outside its window-chrome semantic region")
             }
-            Self::MissingBodyRow { window, output_row } => write!(
-                formatter,
-                "window {window} has no canonical body row for output row {output_row}"
-            ),
-            Self::WindowGeometryMismatch { window, region } => write!(
-                formatter,
-                "window {window} has divergent geometry for semantic region {region:?}"
-            ),
             Self::PointerOutsideSemanticRegion => formatter.write_str(
                 "pointer interaction/appearance region is outside semantic presentation geometry",
             ),
@@ -1365,111 +1349,6 @@ impl PresentedPaintSpan {
     }
 }
 
-/// Source-addressed primitive paint resolved during canonical materialization.
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct PresentedSourcePaintSpan {
-    kind: PresentedPrimitiveKind,
-    row_role: crate::GlyphRowRole,
-    slot: DisplaySlotId,
-    #[serde(default = "source_span_default_len")]
-    len: u32,
-    clip: FrameRect,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    hover: Option<PointerDrawMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pressed: Option<PointerDrawMode>,
-}
-
-const fn source_span_default_len() -> u32 {
-    1
-}
-
-impl PresentedSourcePaintSpan {
-    #[must_use]
-    pub const fn new(
-        kind: PresentedPrimitiveKind,
-        row_role: crate::GlyphRowRole,
-        slot: DisplaySlotId,
-        clip: FrameRect,
-    ) -> Self {
-        Self {
-            kind,
-            row_role,
-            slot,
-            len: 1,
-            clip,
-            hover: None,
-            pressed: None,
-        }
-    }
-
-    #[must_use]
-    pub const fn new_run(
-        kind: PresentedPrimitiveKind,
-        row_role: crate::GlyphRowRole,
-        slot: DisplaySlotId,
-        len: u32,
-        clip: FrameRect,
-    ) -> Self {
-        Self {
-            kind,
-            row_role,
-            slot,
-            len,
-            clip,
-            hover: None,
-            pressed: None,
-        }
-    }
-
-    #[must_use]
-    pub const fn with_modes(mut self, hover: PointerDrawMode, pressed: PointerDrawMode) -> Self {
-        self.hover = Some(hover);
-        self.pressed = Some(pressed);
-        self
-    }
-
-    #[must_use]
-    pub const fn kind(&self) -> PresentedPrimitiveKind {
-        self.kind
-    }
-
-    #[must_use]
-    pub const fn slot(&self) -> DisplaySlotId {
-        self.slot
-    }
-
-    #[must_use]
-    pub const fn row_role(&self) -> crate::GlyphRowRole {
-        self.row_role
-    }
-
-    #[must_use]
-    pub const fn len(&self) -> u32 {
-        self.len
-    }
-
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    #[must_use]
-    pub const fn hover(&self) -> Option<PointerDrawMode> {
-        self.hover
-    }
-
-    #[must_use]
-    pub const fn pressed(&self) -> Option<PointerDrawMode> {
-        self.pressed
-    }
-
-    #[must_use]
-    pub const fn clip(&self) -> FrameRect {
-        self.clip
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct PointerReliefMargins {
     left: f32,
@@ -1664,44 +1543,6 @@ impl PartialEq for PresentedPointerAppearance {
     }
 }
 
-/// One appearance before its source slots become canonical primitive indices.
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct PresentedPointerSourceAppearance {
-    paint_spans: Vec<PresentedSourcePaintSpan>,
-    hover: PointerDrawMode,
-    pressed: PointerDrawMode,
-}
-
-impl PresentedPointerSourceAppearance {
-    #[must_use]
-    pub fn new(
-        paint_spans: Vec<PresentedSourcePaintSpan>,
-        hover: PointerDrawMode,
-        pressed: PointerDrawMode,
-    ) -> Self {
-        Self {
-            paint_spans,
-            hover,
-            pressed,
-        }
-    }
-
-    #[must_use]
-    pub fn paint_spans(&self) -> &[PresentedSourcePaintSpan] {
-        &self.paint_spans
-    }
-
-    #[must_use]
-    pub const fn hover(&self) -> PointerDrawMode {
-        self.hover
-    }
-
-    #[must_use]
-    pub const fn pressed(&self) -> PointerDrawMode {
-        self.pressed
-    }
-}
-
 impl PresentedPointerAppearance {
     #[must_use]
     pub fn new(
@@ -1763,237 +1604,6 @@ pub struct PresentedPointerRegion {
     bounds: FrameRect,
     interaction: Option<InteractionId>,
     appearance: Option<PointerAppearanceId>,
-}
-
-/// Protocol-safe pointer metadata awaiting the one canonical materialization pass.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct PresentedPointerSourceMap {
-    regions: Vec<PresentedPointerRegion>,
-    appearances: Vec<PresentedPointerSourceAppearance>,
-}
-
-impl PresentedPointerSourceMap {
-    #[must_use]
-    pub const fn empty() -> Self {
-        Self {
-            regions: Vec::new(),
-            appearances: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn new(
-        regions: Vec<PresentedPointerRegion>,
-        appearances: Vec<PresentedPointerSourceAppearance>,
-    ) -> Self {
-        Self {
-            regions,
-            appearances,
-        }
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.regions.is_empty() && self.appearances.is_empty()
-    }
-
-    #[must_use]
-    pub fn regions(&self) -> &[PresentedPointerRegion] {
-        &self.regions
-    }
-
-    #[must_use]
-    pub fn appearances(&self) -> &[PresentedPointerSourceAppearance] {
-        &self.appearances
-    }
-
-    /// Append another source-addressed adapter, remapping only its local
-    /// appearance IDs.  This lets independent layout producers (buffer text,
-    /// frame chrome) share the one canonical primitive materialization pass.
-    pub fn append(
-        &mut self,
-        other: PresentedPointerSourceMap,
-    ) -> Result<(), PresentedPointerMapError> {
-        let offset = self.appearances.len();
-        let new_len = offset
-            .checked_add(other.appearances.len())
-            .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-        if new_len > u32::MAX as usize + 1 {
-            return Err(PresentedPointerMapError::PaintSpanOutOfRange);
-        }
-        let mut remapped_regions = Vec::with_capacity(other.regions.len());
-        for region in &other.regions {
-            let appearance = region
-                .appearance
-                .map(|id| {
-                    let local = usize::try_from(id.get())
-                        .map_err(|_| PresentedPointerMapError::PaintSpanOutOfRange)?;
-                    if local >= other.appearances.len() {
-                        return Err(PresentedPointerMapError::UnknownAppearance(id));
-                    }
-                    PointerAppearanceId::try_from(offset + local)
-                        .map_err(|_| PresentedPointerMapError::PaintSpanOutOfRange)
-                })
-                .transpose()?;
-            let mut remapped =
-                PresentedPointerRegion::new(region.bounds, region.interaction, appearance);
-            remapped.owner = region.owner;
-            remapped_regions.push(remapped);
-        }
-        self.appearances.extend(other.appearances);
-        self.regions.extend(remapped_regions);
-        Ok(())
-    }
-
-    pub(crate) fn resolve_against(
-        &self,
-        frame: &FrameGlyphBuffer,
-    ) -> Result<
-        (Vec<PresentedPointerRegion>, Vec<PresentedPointerAppearance>),
-        PresentedPointerMapError,
-    > {
-        let referenced = self
-            .appearances
-            .iter()
-            .flat_map(|appearance| appearance.paint_spans.iter())
-            .map(|span| (span.kind, span.row_role, span.slot))
-            .collect::<std::collections::HashSet<_>>();
-        let mut primitive_index = std::collections::HashMap::with_capacity(referenced.len());
-        for (index, primitive) in frame.glyphs.iter().enumerate() {
-            let Some(slot) = primitive.slot_id() else {
-                continue;
-            };
-            let Some(row_role) = primitive.row_role() else {
-                continue;
-            };
-            let kind = match primitive {
-                FrameGlyph::Char { .. } | FrameGlyph::Stretch { .. } => {
-                    PresentedPrimitiveKind::Glyph
-                }
-                FrameGlyph::Image { .. } => PresentedPrimitiveKind::Image,
-                _ => continue,
-            };
-            if !referenced.contains(&(kind, row_role, slot)) {
-                continue;
-            }
-            if let Some(previous_index) = primitive_index.insert((kind, row_role, slot), index) {
-                tracing::error!(
-                    ?kind,
-                    ?row_role,
-                    ?slot,
-                    previous_index,
-                    index,
-                    previous = ?frame.glyphs[previous_index],
-                    duplicate = ?primitive,
-                    "presented pointer source identity resolves to multiple materialized primitives"
-                );
-                return Err(PresentedPointerMapError::DuplicateSourceIdentity {
-                    kind,
-                    row_role,
-                    slot,
-                });
-            }
-        }
-        let mut resolved_appearances = Vec::new();
-        let mut appearance_remap = Vec::with_capacity(self.appearances.len());
-        for appearance in &self.appearances {
-            let mut seen = std::collections::HashSet::new();
-            let mut paint_spans: Vec<PresentedPaintSpan> = Vec::new();
-            for source_span in &appearance.paint_spans {
-                let Some(&index) = primitive_index.get(&(
-                    source_span.kind,
-                    source_span.row_role,
-                    source_span.slot,
-                )) else {
-                    continue;
-                };
-                if !seen.insert(index) {
-                    continue;
-                }
-                let first = u32::try_from(index)
-                    .map_err(|_| PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let len = source_span.len;
-                let end = index
-                    .checked_add(len as usize)
-                    .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let mut primitives = frame
-                    .glyphs
-                    .get_range(index..end)
-                    .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                let compatible = primitives.all(|primitive| {
-                    let same_source_row = primitive.slot_id().is_some_and(|slot| {
-                        slot.window_id == source_span.slot.window_id
-                            && slot.row == source_span.slot.row
-                    }) && primitive.row_role() == Some(source_span.row_role);
-                    same_source_row
-                        && match source_span.kind {
-                            PresentedPrimitiveKind::Glyph => matches!(
-                                primitive,
-                                FrameGlyph::Char { .. } | FrameGlyph::Stretch { .. }
-                            ),
-                            PresentedPrimitiveKind::Image => {
-                                matches!(primitive, FrameGlyph::Image { .. })
-                            }
-                        }
-                });
-                if !compatible {
-                    return Err(PresentedPointerMapError::PrimitiveKindMismatch);
-                }
-                let mut next =
-                    PresentedPaintSpan::new(source_span.kind, first, len, source_span.clip);
-                if let (Some(hover), Some(pressed)) = (source_span.hover, source_span.pressed) {
-                    next = next.with_modes(hover, pressed);
-                }
-                if let Some(previous) = paint_spans.last_mut()
-                    && previous.kind == next.kind
-                    && previous.clip == next.clip
-                    && previous.hover == next.hover
-                    && previous.pressed == next.pressed
-                    && previous.first + previous.len == next.first
-                {
-                    previous.len = previous
-                        .len
-                        .checked_add(next.len)
-                        .ok_or(PresentedPointerMapError::PaintSpanOutOfRange)?;
-                } else {
-                    paint_spans.push(next);
-                }
-            }
-            if paint_spans.is_empty() {
-                appearance_remap.push(None);
-            } else {
-                let id = PointerAppearanceId::try_from(resolved_appearances.len())
-                    .map_err(|_| PresentedPointerMapError::PaintSpanOutOfRange)?;
-                appearance_remap.push(Some(id));
-                resolved_appearances.push(PresentedPointerAppearance::new(
-                    paint_spans,
-                    appearance.hover,
-                    appearance.pressed,
-                ));
-            }
-        }
-
-        let mut regions = Vec::with_capacity(self.regions.len());
-        for region in &self.regions {
-            let appearance = if let Some(id) = region.appearance {
-                let index = usize::try_from(id.get())
-                    .map_err(|_| PresentedPointerMapError::UnknownAppearance(id))?;
-                *appearance_remap
-                    .get(index)
-                    .ok_or(PresentedPointerMapError::UnknownAppearance(id))?
-            } else {
-                None
-            };
-            if region.interaction.is_none() && appearance.is_none() {
-                continue;
-            }
-            let mut resolved =
-                PresentedPointerRegion::new(region.bounds, region.interaction, appearance);
-            resolved.owner = region.owner;
-            regions.push(resolved);
-        }
-        Ok((regions, resolved_appearances))
-    }
 }
 
 impl PresentedPointerRegion {
@@ -2083,11 +1693,6 @@ pub enum PresentedPointerMapError {
     RegionOutsideFrame,
     ClipOutsideFrame,
     PrimitiveKindMismatch,
-    DuplicateSourceIdentity {
-        kind: PresentedPrimitiveKind,
-        row_role: crate::GlyphRowRole,
-        slot: DisplaySlotId,
-    },
     UnknownFace(FaceId),
     InvalidImageRelief,
     IncompleteSpanModes,
