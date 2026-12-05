@@ -65,13 +65,9 @@ LIVE_START = '''(progn (require 'romacs-agent) (defvar scoreboard--live nil)
 LIVE_STREAMING = "(and scoreboard--live (cl-every (lambda (s) (> (or (romacs-agent-seq s) 0) 200)) scoreboard--live))"
 
 # The session's start is over with the agents: their restore ended (its
-# tail ran), and with FLIP the installer's staged records made the
-# sessions' own (at idle).
+# tail ran).
 SETTLED = '''(and (featurep 'romacs-agent-fold) (eq romacs-agent--restored romacs-agent--sessions)
-     (not romacs-agent--restoring) (null romacs-agent--restore-pending)
-     ;; With FLIP, what the installer staged is the sessions' own.
-     (or (not {flip}) (not (fboundp 'romacs-agent-events--db)) (null (romacs-agent-events--db))
-         (null (sqlite-select (romacs-agent-events--db) "select 1 from staged limit 1"))))'''
+     (not romacs-agent--restoring) (null romacs-agent--restore-pending))'''
 
 
 def journal_sizes(n=JOURNALS, median=MEDIAN_MB, p90=P90_MB, largest=LARGEST_MB):
@@ -85,16 +81,14 @@ def journal_sizes(n=JOURNALS, median=MEDIAN_MB, p90=P90_MB, largest=LARGEST_MB):
 
 def ensure_store(cache, staged, tools, commit, host):
     """The agent fixture at a heavy user's sizes (agent_fixture.py: harness
-    logs, and the store beta's supervisor and installer made of them),
-    made into CACHE once, and warmed once for build COMMIT: a session of
-    STAGED has run its start on it (its restore, its fill, the staged
-    records made the sessions' own), as a user's first start after the
+    logs, and the journals beta's supervisor made of them), made into
+    CACHE once, and warmed once for build COMMIT: a session of STAGED has
+    run its start on it (its restore), as a user's first start after the
     install does.  A directory of the warm `.claude' and `agents'."""
     warm = cache / f'agent-store-warm-{commit}'
     if (warm / '.done').is_file():
         return warm
-    home = agent_fixture.ensure(cache, host, staged, lambda h: agent_fixture.env_for_home(staged, h),
-                                journal_sizes(), SESSIONS, MIX)
+    home = agent_fixture.ensure(cache, host, journal_sizes(), SESSIONS, MIX)
     view = cache / 'agent-view'
     if view.exists():
         shutil.rmtree(view)
@@ -103,7 +97,7 @@ def ensure_store(cache, staged, tools, commit, host):
     (view / 'agents').symlink_to(home / '.local/state/romacs/agents')
     with serve(staged, view, tools, cache) as (engine, root, private, _):
         try:
-            parity_live.wait(lambda: engine.ask(SETTLED.format(fill='t', flip='t')), 3600, 'the warming start', engine.process, 2)
+            parity_live.wait(lambda: engine.ask(SETTLED), 3600, 'the warming start', engine.process, 2)
             engine.ask("(progn (run-at-time 0.1 nil #'kill-emacs 0) t)")
             parity_live.wait(lambda: engine.process.poll() is not None, 120, 'the warming session\'s exit', None, .5)
         finally:
@@ -231,7 +225,7 @@ def restart_session(engine, root, home, log, out, store, live, timeout):
     successor = None
     try:
         if store:
-            parity_live.wait(lambda: engine.ask(SETTLED.format(fill='t', flip='nil')), timeout,
+            parity_live.wait(lambda: engine.ask(SETTLED), timeout,
                              'the old session\'s agent restore and fill', engine.process, 1)
         result['sqlite_mb'] = round(sum(p.stat().st_size for p in agents.glob('sessions.sqlite*')) / 1e6, 1)
         if live:

@@ -421,19 +421,24 @@ sees, asked of its owner (`romacs-agent-tools--ask-owner').  A
           (user-error "No task %s. Call romacs_task_list for task ids." id)))))
 
 (declare-function romacs--journal-turn-count "crates/romacs-vm/src/prims/agent_log.rs" (path))
-(declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-turns "romacs-agent-events" (session))
+(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
+(declare-function romacs-agent-events-turns "romacs-agent-events" (session &optional end))
 
 (defun romacs-agent-tools--count-turns (session)
   "Count SESSION's turns once when it loaded from its records' tail
-\(`romacs-agent--turns-partial'): the turn ends in its journal or in its
-SQLite records, whichever are more."
+\(`romacs-agent--turns-partial'): the turn ends in its journal, and an
+old chat's in SQLite before its journal's (`romacs-agent-events-seam'),
+or, its journal a copy of some of them, whichever are more."
   (when (gethash session romacs-agent--turns-partial)
     (remhash session romacs-agent--turns-partial)
     (let* ((dir (romacs-agent-dir session))
            (journal (and dir (expand-file-name "journal.jsonl" dir)))
-           (count (max (or (and journal (file-regular-p journal) (ignore-errors (romacs--journal-turn-count journal))) 0)
-                       (or (and (romacs-agent-events-p session) (romacs-agent-events-turns session)) 0))))
+           (in-journal (or (and journal (file-regular-p journal) (ignore-errors (romacs--journal-turn-count journal))) 0))
+           (seam (romacs-agent-events-seam session))
+           (count (pcase seam
+                    ('nil in-journal)
+                    (`(,end . 0) (+ in-journal (or (romacs-agent-events-turns session end) 0)))
+                    (_ (max in-journal (or (romacs-agent-events-turns session) 0))))))
       (when (> count (romacs-agent-turns session))
         (setf (romacs-agent-turns session) count)
         (romacs-agent--summary-stale (romacs-agent-id session))))))

@@ -1365,8 +1365,8 @@ newest first."
   '(;; They decide what is dispatched, or their value is needed at once.
     romacs-agent-hold-functions romacs-agent-requested-functions romacs-agent-writer-held-live-functions
     ;; Machinery whose work its caller goes on from: a session loaded
-    ;; whole (its kept queue), a restore's setup, the store's tables.
-    romacs-agent-loaded-functions romacs-agent-restored-hook romacs-agent-store-made-functions
+    ;; whole (its kept queue), a restore's setup.
+    romacs-agent-loaded-functions romacs-agent-restored-hook
     ;; Run below the agents module, which they do not load: the store's
     ;; writer process, the protocol client, the MCP server, the question
     ;; popup and the glyph table (a user's customization).

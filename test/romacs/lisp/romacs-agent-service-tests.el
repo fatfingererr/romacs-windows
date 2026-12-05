@@ -11,6 +11,7 @@
   (require 'romacs-agent)
   (require 'romacs-agent-service)
   (require 'romacs-agent-client))
+(require 'romacs-agent-test-stored)
 
 (defun romacs-agent-service-tests--make (id state now &rest fields)
   "Register a session ID in STATE at NOW, with extra FIELDS."
@@ -483,7 +484,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
           (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent-store--db nil)
-          (romacs-agent-store-patience 0))
+)
      (unwind-protect
          (progn ,@body)
        (setq romacs-agent-service--peers nil)
@@ -599,7 +600,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (romacs-agent-service-tests--with-lock-store
       (when empty
         (make-directory (romacs-agent--state-root) t)
-        (should (romacs-agent-store--open)))
+        (romacs-agent-test--store-write #'ignore))
       (let ((romacs-agent-writer-queued (not empty)))
         (romacs-agent-service-start socket)
         (let ((rows (romacs-agent-service--watch (romacs-agent-service-tests--lock-peer)
@@ -911,7 +912,7 @@ a state root of its own, and a service of its own on `socket'."
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent--launched (make-hash-table :test #'equal))
           (romacs-agent--held-notes (make-hash-table :test #'equal))
-          (romacs-agent-store--db nil) (romacs-agent-events--made nil)
+          (romacs-agent-store--db nil)
           (romacs-agent-events--imported (make-hash-table :test #'equal))
           (romacs-agent-event-functions nil)
           (id "e7e70000-2222-4333-8444-555566667778")
@@ -930,9 +931,7 @@ a state root of its own, and a service of its own on `socket'."
                            nil (expand-file-name "journal.jsonl" dir) nil 'silent))
            (romacs-agent--load dir)
            (let ((session (romacs-agent-get id)))
-             (romacs-agent-events-import session)
-             (require 'romacs-agent-turns)
-             (romacs-agent-turns-fill session)
+             (romacs-agent-test-import session)
              (cl-macrolet ((wait (form) `(let ((deadline (+ (float-time) 5)))
                                             (while (and (not ,form) (< (float-time) deadline))
                                               (accept-process-output nil 0.02))
@@ -984,13 +983,11 @@ a state root of its own, and a service of its own on `socket'."
         (should-not (string-search "answer 2" (cdr (assoc 12 after)))))
       (let ((romacs-agent-service--catch-up 5))
         (should (cdr (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 19 "after" 2)))))
-      ;; Where a chat begins is read from the turns' rows, an end given
-      ;; or not: a running session's history read up to a seq before its
-      ;; end starts as its chat does.
+      ;; Where a chat begins, an end given or not: a running session's
+      ;; history read up to a seq before its end starts as its chat does.
       (should (equal (romacs-agent-tail-start session 1 100) 14))
       (should (equal (romacs-agent-tail-start session 1 100 20) 14))
-      (cl-letf (((symbol-function 'romacs-agent-events-tail) (lambda (&rest _) (error "Prompts scanned"))))
-        (should (equal (romacs-agent-tail-start session 1 100 14) 8)))
+      (should (equal (romacs-agent-tail-start session 1 100 14) 8))
       ;; A read from the end begins where a chat of its turns does
       ;; (`romacs-agent-tail-start'): a turn within RECORDS of the end from
       ;; its start (14, six records before 20), one longer from within it,
@@ -1004,6 +1001,34 @@ a state root of its own, and a service of its own on `socket'."
                      (cons (seq-filter (lambda (unit) (>= (car unit) 17)) live) nil)))
       (should (equal (car (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 19 "after" 17)))
                      (seq-filter (lambda (unit) (> (car unit) 17)) live))))))
+
+;; An old chat resumed: its turns past SQLite's records are its journal's,
+;; and its history and open serve them, its cursor no further than read.
+(ert-deftest romacs-agent-service-history-reads-on-past-sqlite ()
+  (romacs-agent-service-tests--with-stored
+    (write-region (romacs-agent-service-tests--turn 20 4) nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+    (romacs-agent-service-start socket)
+    (let ((client (romacs-agent-client-connect socket)) (live (romacs-agent-service-tests--live session)))
+      (should (wait (romacs-agent-client-revision client)))
+      (let ((answer nil))
+        (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" 25 "after" 19)
+                                     (lambda (result) (setq answer result)))
+        (should (wait answer))
+        (should (car answer))
+        (should (equal (gethash "seq" (car (last (car answer)))) 25))
+        (should (= (romacs-agent-service--last-seq session) 25))
+        (should (equal (mapcar (lambda (unit) (cons (gethash "seq" unit) (json-serialize (gethash "events" unit)))) (car answer))
+                       (seq-filter (lambda (unit) (> (car unit) 19)) live)))
+        (should (= (gethash "seq" (nth 1 answer)) 25)))
+      ;; Asked past what there is: its cursor says how far it read.
+      (let ((answer nil))
+        (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" 40 "after" 22)
+                                     (lambda (result) (setq answer result)))
+        (should (wait answer))
+        (should (= (gethash "seq" (nth 1 answer)) 25)))
+      ;; Read from the end: the turn past SQLite's comes.
+      (let ((units (car (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 25 "turns" 1)))))
+        (should (equal (last units 2) (last live 2)))))))
 
 (ert-deftest romacs-agent-service-a-remote-chat-draws-as-the-local-one ()
   ;; A chat of the session drawn through the service (another machine's,
@@ -1577,7 +1602,7 @@ a state root of its own, and a service of its own on `socket'."
                     (romacs-agent-client-request client method params (lambda (r e) (setq answer (list r e))))
                     (wait answer)
                     answer))))
-      (cl-letf (((symbol-function 'romacs-agent--launch-when-placed)
+      (cl-letf (((symbol-function 'romacs-agent--launch-attempt)
                  (lambda (session _launch) (push (romacs-agent-options session) launched)))
                 ((symbol-function 'romacs-agent--check-companions) #'ignore))
         (should (wait (romacs-agent-client-revision client)))
@@ -1601,7 +1626,7 @@ a state root of its own, and a service of its own on `socket'."
         (should (equal (gethash "kind" (gethash "data" (cadr (funcall ask "agents/start" (romacs-agent-rpc-object "cid" "s2" "cwd" "relative")))))
                        "bad-params"))
         ;; One that fails after the deadline: queued, then its repeats say so.
-        (cl-letf (((symbol-function 'romacs-agent--launch-when-placed)
+        (cl-letf (((symbol-function 'romacs-agent--launch-attempt)
                    (lambda (session _launch)
                      (run-at-time 1 nil (lambda () (setf (romacs-agent-state session) 'unstarted))))))
           (let ((params (romacs-agent-rpc-object "cid" "s4" "cwd" cwd)))
@@ -1609,7 +1634,7 @@ a state root of its own, and a service of its own on `socket'."
             (should (wait (let ((error (cadr (funcall ask "agents/start" params))))
                             (and error (equal (gethash "kind" (gethash "data" error)) "not-live")))))))
         ;; A host that does not start: the start says so, and so does its repeat.
-        (cl-letf (((symbol-function 'romacs-agent--launch-when-placed)
+        (cl-letf (((symbol-function 'romacs-agent--launch-attempt)
                    (lambda (session _launch) (setf (romacs-agent-state session) 'unstarted))))
           (let ((params (romacs-agent-rpc-object "cid" "s3" "cwd" cwd)))
             (should (equal (gethash "kind" (gethash "data" (cadr (funcall ask "agents/start" params)))) "not-live"))

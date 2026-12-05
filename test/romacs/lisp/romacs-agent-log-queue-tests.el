@@ -92,7 +92,6 @@
   ;; the store keeps what the queue holds, no more.
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "c0c0c0c0-0000-4000-8000-000000000000")
            (session (romacs-agent-test-attach
                      (romacs-agent--make :id id :harness 'claude :state 'running :title "q")
@@ -293,7 +292,6 @@
   ;; back as they were; every message, as last said, is still kept.
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
-    (should (romacs-agent-store--open))
     (let* ((id "c8c8c8c8-0000-4000-8000-000000000000")
            (session (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'running) t)))
       (romacs-agent-send-later session "a" nil nil nil nil t)

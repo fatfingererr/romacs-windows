@@ -521,7 +521,7 @@
 
 (defun romacs-agent-index-tests--fold (dir)
   "Fold DIR's journal through the standard Lisp drivers for parity checking."
-  (let ((romacs-agent-events-store nil)
+  (let (
         (copy (romacs-agent-replay-copy
                (romacs-agent--of-manifest dir (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
                nil)))
