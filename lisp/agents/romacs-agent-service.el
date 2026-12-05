@@ -909,26 +909,6 @@ process holds `owner.lock'; persisted to `service-commands.json'.")
           (romacs-agent--json key)
           (romacs-agent--json (romacs-agent-rpc-object "digest" digest "outcome" outcome "at" at))))
 
-(defun romacs-agent-service--commands-write (table before)
-  "Write TABLE (KEY -> (DIGEST OUTCOME AT)) to `service-commands.json',
-dropping entries older than BEFORE and capping at
-`romacs-agent-service--command-most'.  Return `(ok t)' or `(error ERR)'."
-  (condition-case err
-      (progn
-        (romacs-agent-store--require-owner)
-        (let ((rows nil) (file (romacs-agent-service--commands-file)))
-          (maphash (lambda (k e) (when (>= (nth 2 e) before) (push (cons k e) rows))) table)
-          (when (> (length rows) romacs-agent-service--command-most)
-            (setq rows (seq-take (sort rows (lambda (a b) (> (nth 3 a) (nth 3 b)))) romacs-agent-service--command-most)))
-          (make-directory (file-name-directory file) t)
-          (romacs-agent--write-json
-           file (cons :raw (concat "{" (mapconcat (lambda (r) (romacs-agent-service--command-json-entry
-                                                               (car r) (nth 1 r) (nth 2 r) (nth 3 r)))
-                                                  rows ",") "}")))
-          (setq romacs-agent-service--commands-root nil)
-          '(ok t)))
-    (error (list 'error err))))
-
 (defun romacs-agent-service--commands-evict (before)
   "Drop expired (older than BEFORE) and excess entries over cap from memory.
 Return alist of dropped `(KEY CMD . JSON)' for rollback on write failure."

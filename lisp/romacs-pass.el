@@ -44,6 +44,7 @@
 
 (require 'subr-x)
 (require 'epg-config)
+(require 'romacs-key-hint)
 
 (defvar auth-source-pass-filename)
 (defvar warm-restart-blocker-functions)
@@ -494,8 +495,7 @@ by a session image."
 
 (defun romacs-pass--edit-header ()
   "The header line of a buffer editing an entry."
-  (substitute-command-keys
-   "\\<romacs-pass-edit-mode-map>\\[romacs-pass-edit-save] store  \\[romacs-pass-edit-cancel] cancel"))
+  (romacs-key-hints '((romacs-pass-edit-save . "store") (romacs-pass-edit-cancel . "cancel")) nil nil "  "))
 
 (defvar-keymap romacs-pass-decrypting-mode-map
   :doc "Keys of a buffer waiting for its entry's text: C-g stops the wait."

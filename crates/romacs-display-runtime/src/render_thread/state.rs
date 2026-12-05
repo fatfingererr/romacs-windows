@@ -11,11 +11,8 @@ use crate::clipboard::ClipboardService;
 use crate::host_types::ResolvedImageMetadata;
 pub(crate) use crate::thread_comm::MonitorInfo;
 use crate::thread_comm::RenderComms;
-pub(super) use romacs_display_protocol::PointerAppearancePhase;
 use romacs_display_protocol::{
-    FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
-    InteractionId, PointerAppearanceId, PointerAppearanceSelection, PresentationId,
-    PresentedResizeAxis, VisualConfig,
+    ImageCacheUsage, ImageId, ImageLoadToken, PresentedResizeAxis, VisualConfig,
 };
 use romacs_renderer_wgpu::{RowRange, WgpuRenderer};
 
@@ -23,7 +20,6 @@ use super::frame_windows::{
     FrameLifecycle, GuiFrameRenderState, GuiFrameWindowManager, GuiFrameWindowState,
 };
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
-pub(super) use super::toolbar::ToolbarResources;
 
 /// Decoded image facts shared from the render thread to the evaluator.
 ///
@@ -361,377 +357,6 @@ pub(super) struct ImeCursorArea {
     pub(super) height: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PresentedAppearanceKey {
-    frame_id: u64,
-    presentation: PresentationId,
-    appearance: PointerAppearanceId,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PendingPointerDamage {
-    key: PresentedAppearanceKey,
-    rect: FrameRect,
-}
-
-impl PendingPointerDamage {
-    pub(super) const fn new(key: PresentedAppearanceKey, rect: FrameRect) -> Self {
-        Self { key, rect }
-    }
-
-    #[cfg(test)]
-    pub(super) const fn rect(self) -> FrameRect {
-        self.rect
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PresentedPointerHit {
-    frame_id: u64,
-    presentation: PresentationId,
-    interaction: Option<InteractionId>,
-    appearance: Option<PointerAppearanceId>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PresentedInteractionKey {
-    frame_id: u64,
-    presentation: PresentationId,
-    interaction: InteractionId,
-}
-
-impl PresentedInteractionKey {
-    pub(super) const fn new(presentation: PresentationId, interaction: InteractionId) -> Self {
-        Self {
-            frame_id: 0,
-            presentation,
-            interaction,
-        }
-    }
-
-    pub(super) const fn for_frame(
-        frame_id: u64,
-        presentation: PresentationId,
-        interaction: InteractionId,
-    ) -> Self {
-        Self {
-            frame_id,
-            presentation,
-            interaction,
-        }
-    }
-
-    pub(super) const fn frame_id(self) -> u64 {
-        self.frame_id
-    }
-
-    pub(super) const fn presentation(self) -> PresentationId {
-        self.presentation
-    }
-
-    pub(super) const fn interaction(self) -> InteractionId {
-        self.interaction
-    }
-}
-
-/// A left-button press owned by a presented interaction. A `None` target is
-/// reserved for blank chrome space whose release must not leak to the buffer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PresentedPressCapture {
-    target: Option<PresentedInteractionKey>,
-    surface_origin: (f32, f32),
-}
-
-impl PresentedPressCapture {
-    // Only `GuiFrameWindowState::capture_presented`, itself `#[cfg(test)]`,
-    // captures a press without a surface origin.
-    #[cfg(test)]
-    pub(super) const fn new(target: Option<PresentedInteractionKey>) -> Self {
-        Self {
-            target,
-            surface_origin: (0.0, 0.0),
-        }
-    }
-
-    pub(super) const fn with_surface_origin(
-        target: PresentedInteractionKey,
-        surface_origin: (f32, f32),
-    ) -> Self {
-        Self {
-            target: Some(target),
-            surface_origin,
-        }
-    }
-
-    pub(super) const fn target(self) -> Option<PresentedInteractionKey> {
-        self.target
-    }
-
-    pub(super) fn local_coordinates(self, surface_x: f32, surface_y: f32) -> (f32, f32) {
-        (
-            surface_x - self.surface_origin.0,
-            surface_y - self.surface_origin.1,
-        )
-    }
-}
-
-impl PresentedPointerHit {
-    pub(super) const fn new(
-        frame_id: u64,
-        presentation: PresentationId,
-        interaction: Option<InteractionId>,
-        appearance: Option<PointerAppearanceId>,
-    ) -> Self {
-        Self {
-            frame_id,
-            presentation,
-            interaction,
-            appearance,
-        }
-    }
-
-    pub(super) const fn presentation(self) -> PresentationId {
-        self.presentation
-    }
-
-    pub(super) const fn interaction(self) -> Option<InteractionId> {
-        self.interaction
-    }
-
-    pub(super) fn appearance_key(self) -> Option<PresentedAppearanceKey> {
-        self.appearance.map(|appearance| {
-            PresentedAppearanceKey::for_frame(self.frame_id, self.presentation, appearance)
-        })
-    }
-}
-
-impl PresentedAppearanceKey {
-    #[cfg(test)]
-    pub(super) const fn new(presentation: PresentationId, appearance: PointerAppearanceId) -> Self {
-        Self {
-            frame_id: 0,
-            presentation,
-            appearance,
-        }
-    }
-
-    pub(super) const fn for_frame(
-        frame_id: u64,
-        presentation: PresentationId,
-        appearance: PointerAppearanceId,
-    ) -> Self {
-        Self {
-            frame_id,
-            presentation,
-            appearance,
-        }
-    }
-
-    pub(super) const fn frame_id(self) -> u64 {
-        self.frame_id
-    }
-
-    pub(super) const fn presentation(self) -> PresentationId {
-        self.presentation
-    }
-
-    pub(super) const fn appearance(self) -> PointerAppearanceId {
-        self.appearance
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ActivePointerAppearance {
-    key: PresentedAppearanceKey,
-    phase: PointerAppearancePhase,
-}
-
-impl ActivePointerAppearance {
-    pub(super) const fn new(key: PresentedAppearanceKey, phase: PointerAppearancePhase) -> Self {
-        Self { key, phase }
-    }
-
-    pub(super) const fn key(self) -> PresentedAppearanceKey {
-        self.key
-    }
-
-    pub(super) const fn presentation(self) -> PresentationId {
-        self.key.presentation()
-    }
-
-    pub(super) const fn appearance(self) -> PointerAppearanceId {
-        self.key.appearance()
-    }
-
-    #[cfg(test)]
-    pub(super) const fn phase(self) -> PointerAppearancePhase {
-        self.phase
-    }
-
-    /// Produce renderer state only for the exact immutable presentation that
-    /// owns both the appearance id and its primitive spans.
-    pub(super) fn selection_for(
-        self,
-        frame: &FrameGlyphBuffer,
-    ) -> Option<PointerAppearanceSelection> {
-        if self.presentation() != frame.presentation_id
-            || frame
-                .presented_pointer()
-                .appearance(self.appearance())
-                .is_none()
-        {
-            return None;
-        }
-        Some(PointerAppearanceSelection::new(
-            self.appearance(),
-            self.phase,
-        ))
-    }
-}
-
-/// Snapshot-qualified pointer visual selection.
-///
-/// The pressed key is intentionally independent from the currently hovered
-/// key: capture may remain on one visual range while the pointer hovers
-/// another, and returning to the captured range restores its pressed phase.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PointerAppearanceState {
-    active: Option<ActivePointerAppearance>,
-    pressed: Option<PresentedAppearanceKey>,
-}
-
-impl PointerAppearanceState {
-    pub(super) const fn active(self) -> Option<ActivePointerAppearance> {
-        self.active
-    }
-
-    pub(super) fn selection_for(
-        self,
-        frame: &FrameGlyphBuffer,
-    ) -> Option<PointerAppearanceSelection> {
-        self.active.and_then(|active| active.selection_for(frame))
-    }
-
-    #[cfg(test)]
-    pub(super) const fn pressed(self) -> Option<PresentedAppearanceKey> {
-        self.pressed
-    }
-
-    pub(super) fn hover(&mut self, key: Option<PresentedAppearanceKey>) -> bool {
-        let previous = *self;
-        let next = key.map(|key| {
-            let phase = if self.pressed == Some(key) {
-                PointerAppearancePhase::Pressed
-            } else {
-                PointerAppearancePhase::Hover
-            };
-            ActivePointerAppearance::new(key, phase)
-        });
-        self.active = next;
-        *self != previous
-    }
-
-    pub(super) fn hover_would_change(self, key: Option<PresentedAppearanceKey>) -> bool {
-        let mut next = self;
-        next.hover(key)
-    }
-
-    pub(super) fn button_would_change(
-        self,
-        key: Option<PresentedAppearanceKey>,
-        pressed: bool,
-    ) -> bool {
-        let mut next = self;
-        let mut changed = next.hover(key);
-        changed |= if pressed {
-            next.press()
-        } else {
-            next.release()
-        };
-        changed
-    }
-
-    pub(super) fn press(&mut self) -> bool {
-        let previous = *self;
-        self.pressed = self.active.map(ActivePointerAppearance::key);
-        if let Some(active) = self.active.as_mut() {
-            active.phase = PointerAppearancePhase::Pressed;
-        }
-        *self != previous
-    }
-
-    pub(super) fn release(&mut self) -> bool {
-        let previous = *self;
-        self.pressed = None;
-        if let Some(active) = self.active.as_mut() {
-            active.phase = PointerAppearancePhase::Hover;
-        }
-        *self != previous
-    }
-
-    pub(super) fn retire(&mut self, presentation: PresentationId) -> bool {
-        let previous = *self;
-        if self
-            .active
-            .is_some_and(|active| active.presentation() == presentation)
-        {
-            self.active = None;
-        }
-        if self
-            .pressed
-            .is_some_and(|pressed| pressed.presentation() == presentation)
-        {
-            self.pressed = None;
-        }
-        *self != previous
-    }
-
-    pub(super) fn cancel(&mut self) -> bool {
-        let changed = self.active.is_some() || self.pressed.is_some();
-        *self = Self::default();
-        changed
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GuiChromeInteractionState {
-    pub(super) menu_bar_hovered: Option<u32>,
-    pub(super) menu_bar_active: Option<u32>,
-    pub(super) toolbar_hovered: Option<u32>,
-    pub(super) toolbar_pressed: Option<u32>,
-    pub(super) toolbar_press_captured: bool,
-    pub(super) compact_bar_menu_hovered: Option<u32>,
-    pub(super) compact_bar_menu_active: Option<u32>,
-    pub(super) compact_bar_tool_hovered: Option<u32>,
-    pub(super) compact_bar_tool_pressed: Option<u32>,
-}
-
-impl GuiChromeInteractionState {
-    pub(super) fn clear_menu_bar(&mut self) {
-        self.menu_bar_hovered = None;
-        self.menu_bar_active = None;
-    }
-
-    pub(super) fn clear_tab_bar(&mut self) {
-        // Preserve press capture across chrome removal so a chrome press does
-        // not leak a buffer release if the tab bar disappears mid-click.
-    }
-
-    pub(super) fn clear_toolbar(&mut self) {
-        self.toolbar_hovered = None;
-        self.toolbar_pressed = None;
-        // Preserve press capture across chrome removal so a chrome press does
-        // not leak a buffer release if the toolbar disappears mid-click.
-    }
-
-    pub(super) fn clear_compact_bar(&mut self) {
-        self.compact_bar_menu_hovered = None;
-        self.compact_bar_menu_active = None;
-        self.compact_bar_tool_hovered = None;
-        self.compact_bar_tool_pressed = None;
-    }
-}
-
 pub(super) struct ChildFrameStyle {
     pub(super) corner_radius: f32,
     pub(super) shadow_enabled: bool,
@@ -779,7 +404,6 @@ pub(super) struct RenderApp {
     pub(super) pane_states: super::pane_layers::PaneStates,
     /// The over-pane hook, installed once for the app's life.
     pub(super) over_pane: super::pane_layers::SharedOverPane,
-    pub(super) menu_bar: crate::menu_bar::MenuBar,
 
     /// Display-lifetime owner for decoded application icon data and native
     /// Wayland toplevel-icon protocol state.
@@ -801,14 +425,6 @@ pub(super) struct RenderApp {
     /// GNU's whole-frame opacity controls and native focus: the display's own.
     pub(super) frame_opacity: crate::thread_comm::FrameOpacityState,
     pub(super) renderer: Option<WgpuRenderer>,
-    /// Native decoder workers signal this callback after replacing a latest
-    /// frame or publishing control state. Production installs a winit proxy;
-    /// tests deliberately retain the no-op callback.
-    /// Native browser callbacks wake winit after publishing lifecycle, script,
-    /// or frame work. Production replaces the no-op test value before run.
-    /// Device generation attached to every imported native video surface.
-    /// GPU-independent playback intent parked while a lost device and its
-    /// renderer-owned VideoSystem are rebuilt.
     pub(super) backend_profile: RenderBackendProfile,
     pub(super) render_policy: RenderQualityPolicy,
 
@@ -858,7 +474,6 @@ pub(super) struct RenderApp {
     pub(super) scene_children: Vec<u64>,
 
     pub(super) child_frame_style: ChildFrameStyle,
-    pub(super) toolbar: ToolbarResources,
 
     pub(super) scroll_indicators_enabled: bool,
 
@@ -1035,7 +650,6 @@ impl RenderApp {
             startup_error: None,
             startup_commands: Default::default(),
             frame_opacity: Default::default(),
-            menu_bar: crate::menu_bar::MenuBar::default(),
             renderer: None,
             backend_profile,
             render_policy,
@@ -1056,7 +670,6 @@ impl RenderApp {
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),
-            toolbar: ToolbarResources::default(),
             scroll_indicators_enabled: false,
             extra_line_spacing: 0.0,
             extra_letter_spacing: 0.0,

@@ -183,7 +183,7 @@ A copy: what is done there stays there."
     (add-hook 'kill-buffer-hook #'romacs-markdown-code--release nil t)
     (setq-local header-line-format
                 (substitute-command-keys
-                 "\\<romacs-markdown-code-edit-mode-map>Code block: \\[romacs-markdown-code-finish] writes it back, \\[romacs-markdown-code-abort] drops it"))))
+                 "Code block: \\[romacs-markdown-code-finish] writes it back, \\[romacs-markdown-code-abort] drops it"))))
 ;; Its keys stay through a change of major mode, as its source does.
 (put 'romacs-markdown-code-edit-mode 'permanent-local t)
 

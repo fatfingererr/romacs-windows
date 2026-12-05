@@ -35,6 +35,8 @@ mod tests {
     use romacs_display_protocol::{FrameGlyph, frame_glyphs::GlyphRowRole};
     use romacs_vm::Vm;
 
+    mod line_move;
+
     struct Hosted { vm: Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>, width: u32, height: u32 }
 
     fn hosted() -> Hosted { hosted_with(None) }
@@ -1989,6 +1991,83 @@ mod tests {
         assert_eq!(h.eval("wsf-calls"), "1", "paint scroll hook calling redisplay must not recurse");
     }
 
+    /// Text faces and overlay faces read as the query asks (L3-3) answer as
+    /// the copied text does: every motion, visibility and position query
+    /// over text in taller, shorter, proportional, bold and colour faces,
+    /// as text properties, face lists and overlays, with the region shown,
+    /// matches the same queries once an overlay sends the window to
+    /// ShownText; the plain view copies nothing, and makes a face it met
+    /// for the first time once; a face overlay that comes to hide text
+    /// sends the window back to ShownText.
+    #[test]
+    fn read_time_faces_answer_as_the_copied_text_does() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil) (delete-other-windows-internal)
+          (dotimes (i 90)
+            (insert (propertize (format "w%d " i) 'face (nth (% i 7) '(hosted-big bold hosted-small hosted-sans font-lock-keyword-face (bold hosted-small) nil)))
+                    (make-string (* 7 (% i 11)) ?x) "\n"))
+          (dotimes (i 30) (overlay-put (make-overlay (+ 3 (* i 97)) (+ 9 (* i 97))) 'face (if (= (% i 2) 0) 'hosted-big 'italic)))
+          (setq transient-mark-mode t) (goto-char 200) (set-mark 400) (goto-char 1) (set-window-start nil 1)
+          (defun l3-probe ()
+            (let (out)
+              (dolist (p '(1 150 900 2000 3100))
+                (goto-char p) (set-window-start nil 1)
+                (push (list (vertical-motion 3) (point)) out)
+                (goto-char p) (push (list (vertical-motion '(4 . -5)) (point)) out)
+                (goto-char p) (recenter) (redisplay) (push (list (window-start) (window-end nil t)) out)
+                (push (pos-visible-in-window-p p nil t) out)
+                (push (nth 2 (posn-at-point p)) out)
+                (goto-char p) (recenter 2) (redisplay) (push (window-start) out)
+                (condition-case nil (scroll-up 4) (error nil)) (redisplay) (push (list (window-start) (point)) out))
+              (nreverse out)))
+          (defun l3-count (name) (or (nth 2 (assq name (romacs--host-calls))) 0)))"#);
+        h.paint();
+        let counts = |h: &mut Hosted| h.eval("(list (l3-count 'layout.shown-query) (l3-count 'layout.face-miss))");
+        let before = counts(&mut h);
+        let plain = h.eval("(l3-probe)");
+        let cold = counts(&mut h);
+        assert_eq!(h.eval("(l3-probe)"), plain, "a warm view answers as the cold one");
+        assert_eq!(counts(&mut h), cold, "a warm view copies nothing and misses no face");
+        let parse = |s: &str| s.trim_matches(|c| c == '(' || c == ')').split(' ').map(|n| n.parse::<u64>().unwrap()).collect::<Vec<_>>();
+        let (before, cold) = (parse(&before), parse(&cold));
+        assert_eq!(cold[0], before[0], "the plain view copied text");
+        assert!(cold[1] > before[1], "a cold view met no face to make: {cold:?}");
+        h.eval("(progn (setq l3-empty (make-overlay 1 2)) (overlay-put l3-empty 'before-string \"\"))");
+        let shown = h.eval("(l3-probe)");
+        assert!(parse(&counts(&mut h))[0] > cold[0], "the overlay did not send the window to ShownText");
+        assert_eq!(plain, shown);
+        // An overlay that came to hide text sends the window back.
+        h.eval("(delete-overlay l3-empty)");
+        let face_only = parse(&counts(&mut h));
+        h.eval("(l3-probe)");
+        assert_eq!(parse(&counts(&mut h))[0], face_only[0], "face overlays alone copied text");
+        h.eval("(overlay-put (car (overlays-in 3 4)) 'invisible t)");
+        h.eval("(l3-probe)");
+        assert!(parse(&counts(&mut h))[0] > face_only[0], "an overlay made invisible stayed on the plain view");
+    }
+
+    /// On a cold table each round of a row-bounded query makes narrow
+    /// faces, so lines that wrapped fit a row, the next round reaches
+    /// further and meets faces no round met before; the reply waits for
+    /// every face, as ShownText's does (motion's L3-3 review).
+    #[test]
+    fn a_cold_table_meeting_new_faces_each_round_answers_as_shown_text() {
+        let mut h = hosted();
+        h.eval(r##"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil) (delete-other-windows-internal)
+          (dotimes (i 600)
+            (insert (propertize (concat (format "l%d " i) (make-string 140 ?x) "\n")
+                                'face (list :height (+ 0.4 (* 0.03 (% i 5))) :foreground (format "#00%04x" i)))))
+          (defun l3-count (name) (or (nth 2 (assq name (romacs--host-calls))) 0))
+          (defun l3-probe () (goto-char 1) (list (vertical-motion 300) (point))))"##);
+        let misses = |h: &mut Hosted| h.eval("(l3-count 'layout.face-miss)").parse::<u64>().unwrap();
+        let before = misses(&mut h);
+        let plain = h.eval("(l3-probe)");
+        let rounds = misses(&mut h) - before;
+        h.eval("(overlay-put (make-overlay 1 2) 'before-string \"\")");
+        assert_eq!(plain, h.eval("(l3-probe)"), "the plain view answered unlike ShownText");
+        assert!(rounds >= 5, "the query met its faces in {rounds} rounds, not 5 or more");
+    }
+
     #[test]
     fn non_plain_upward_jump_wrapped_boundary() {
         let mut h = hosted();
@@ -2005,56 +2084,9 @@ mod tests {
         assert!(ws < pt_line, "wrapped upward jump > body_rows must centre ({ws} vs {pt_line})");
     }
 
-    /// Each of POINTS in the selected window after SETUP: whether
-    /// `display--line-is-continued-p` says point's row continues.
-    fn continued_at(h: &mut Hosted, setup: &str, points: &str) -> String {
-        h.eval(&format!("(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil truncate-partial-width-windows nil) {setup} (set-window-start nil 1) \
-          (mapcar (lambda (p) (goto-char p) (display--line-is-continued-p)) (list {points})))"))
-    }
-
-    /// `display--line-is-continued-p` answers what paint draws: a wrapped
-    /// line's rows but its last, tall rows too; never a short line, a
-    /// truncated one or ZV; word-wrapped rows; rows after hidden text,
-    /// and a row whose hidden newline paint does not break at.
-    #[test]
-    fn line_continued_answers_what_paint_wraps() {
-        let mut h = hosted();
-        let middle = "(save-excursion (goto-char 1) (vertical-motion 1) (+ (point) 2))";
-        for (setup, points, answer) in [
-            (r#"(insert (make-string 200 ?a) "\nshort\n")"#, format!("1 {middle} 200 203 (point-max)"), "(t t nil nil nil)"),
-            (r#"(insert (propertize (make-string 200 ?a) 'face 'hosted-big) "\nshort")"#, format!("1 {middle} 200 203"), "(t t nil nil)"),
-            (r#"(setq truncate-lines t) (insert (make-string 200 ?a) "\nshort\n")"#, "1 100".into(), "(nil nil)"),
-            (r#"(setq word-wrap t) (insert "the quick brown fox jumps over the lazy dog and keeps running far away\nb")"#, "3 (- (point-max) 4)".into(), "(t nil)"),
-            (r#"(insert "hidden\n" (make-string 200 ?s) "\nb\n") (put-text-property 1 8 'invisible t)"#, "1 10 206 209".into(), "(t t nil nil)"),
-            (r#"(insert "* head" (propertize "\nbody text\nmore" 'invisible t) "\n* next\n")"#, "3 (- (point-max) 3)".into(), "(nil nil)"),
-            (r#"(insert (make-string 40 ?h) (propertize "\nbody" 'invisible t) (make-string 40 ?k) "\nz")"#, format!("3 {middle} (- (point-max) 3)"), "(t t nil)"),
-            // A fold at ZV with no newline after it: its ellipsis wraps.
-            (r#"(setq buffer-invisibility-spec '((hide . t))) (insert (make-string (1- (window-body-width)) ?h) (propertize "\nbody" 'invisible 'hide))"#, "3".into(), "(t)"),
-            // A string's newline ends the row: the row is not continued.
-            (r#"(insert "short\nnext") (overlay-put (make-overlay 4 4) 'after-string "x\ny")"#, "2".into(), "(nil)"),
-        ] {
-            assert_eq!(continued_at(&mut h, setup, &points), answer, "{setup}");
-        }
-    }
-
-    /// The answer reads the selected window's buffer and its point, and
-    /// leaves the current buffer and its point where they were.
-    #[test]
-    fn line_continued_reads_the_selected_windows_buffer() {
-        let mut h = hosted();
-        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil truncate-partial-width-windows nil)
-          (insert (make-string 200 ?a) "\nshort") (goto-char 5) (set-window-start nil 1))"#);
-        let probe = "(with-temp-buffer (insert (make-string 300 ?y) \"\\nshort\") (goto-char (point-max)) (list (display--line-is-continued-p) (point) (buffer-name)))";
-        assert_eq!(h.eval(&format!("(list {probe} (point))")), "((t 307 \" *temp*\") 5)");
-        h.eval("(goto-char (point-max))");
-        assert_eq!(h.eval("(with-temp-buffer (insert (make-string 300 ?y)) (goto-char 1) (list (display--line-is-continued-p) (point)))"), "(nil 1)");
-    }
-
     /// C-n near the window's bottom in an Org buffer, over tall headings,
-    /// wrapped lines and folded subtrees, goes through `line-move-partial`, which asks
-    /// `display--line-is-continued-p`, and signals nothing; under
-    /// `visual-line-mode` a word-wrapped row continues. A wrapped heading
-    /// continues on its first row, not on its last.
+    /// wrapped lines and folded subtrees, moves point on every key and
+    /// signals nothing.
     #[test]
     fn next_line_near_the_bottom_over_tall_and_wrapped_rows() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
@@ -2077,24 +2109,20 @@ mod tests {
               (font-lock-ensure)
               (goto-char 1)
               (while (re-search-forward "^\\*\\* Folded" nil t) (org-fold-subtree t))
-              (goto-char 1) (set-window-start nil 1)
-              (defvar line-continued-asked 0)
-              (advice-add 'display--line-is-continued-p :before (lambda () (setq line-continued-asked (1+ line-continued-asked)))))"#).unwrap();
+              (goto-char 1) (set-window-start nil 1))"#).unwrap();
             vm.display_apply_layout(&[]).unwrap();
+            let point = |vm: &mut Vm| vm.eval_source("(point)").unwrap().display().unwrap().parse::<i64>().unwrap();
+            let mut at = point(&mut vm);
             for _ in 0..60 {
                 vm.set_host_input(Some(Box::new(Keys([14].into()))));
                 let step = vm.host_command().unwrap();
                 assert!(step.signal.is_none(), "{step:?}");
+                let next = point(&mut vm);
+                assert!(next > at, "C-n moved from {at} to {next}");
+                at = next;
             }
             vm.set_host_input(None);
             assert_eq!(vm.eval_source("last-command").unwrap().display().unwrap(), "next-line");
-            assert_ne!(vm.eval_source("line-continued-asked").unwrap().display().unwrap(), "0", "line-move-partial asked whether a row continues");
-            let heading = "(progn (set-window-start nil 1) (list (progn (goto-char 3) (display--line-is-continued-p)) (progn (goto-char 1) (end-of-line) (backward-char) (display--line-is-continued-p))))";
-            assert_eq!(vm.eval_source(heading).unwrap().display().unwrap(), "(t nil)", "a wrapped heading's first and last rows");
-            let wrapped = r#"(with-current-buffer (switch-to-buffer (get-buffer-create "words")) (visual-line-mode 1)
-              (dotimes (_ 3) (insert "the quick brown fox jumps over the lazy dog "))
-              (mapcar (lambda (p) (goto-char p) (display--line-is-continued-p)) (list 3 (1- (point-max)))))"#;
-            assert_eq!(vm.eval_source(wrapped).unwrap().display().unwrap(), "(t nil)", "visual-line-mode");
         }).unwrap().join().unwrap();
     }
 }

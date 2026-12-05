@@ -1,14 +1,17 @@
 //! VM adapters (`BufferView`) and `WindowCtx` construction for pure layout
 //! queries (`LayoutHost::query`). Plain buffers borrow `&TextBody` and
-//! `FaceTable::faces_borrow()` directly; buffers with display specs, face
-//! properties, overlays, line numbers, or mini-window splicing use `ShownText`.
+//! `FaceTable::faces_borrow()` directly, reading the text's `face' and the
+//! overlays' faces as the query asks for them (`ViewFaces`); buffers with
+//! display specs, invisible text, overlays that show more than a face, line
+//! numbers, or mini-window splicing use `ShownText`.
+use crate::annotations::AnnotatedBuffer;
 use crate::data::Object;
-use crate::display::ShownText;
+use crate::display::{FaceTable, ShownText, TableRef};
 use crate::known::Known;
 use crate::properties::Key;
 use crate::text::{Text, TextBody};
 use crate::{Result, Value, Vm};
-use romacs_layout_input::{Face, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
+use romacs_layout_input::{Face, FaceHandle, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
 use std::cell::RefCell;
 use std::ops::Range;
 
@@ -27,6 +30,7 @@ pub(crate) struct BufferView<'a> {
     bounds: Range<usize>,
     // CELL(Plain)
     cursor: RefCell<romacs_store::Cursor<'a>>,
+    faces: Option<ViewFaces<'a>>,
 }
 
 impl<'a> BufferView<'a> {
@@ -36,6 +40,139 @@ impl<'a> BufferView<'a> {
             body,
             bounds: r.start.0..r.end.0,
             cursor: RefCell::new(body.store_text().cursor()),
+            faces: None,
+        }
+    }
+}
+
+/// What a `BufferView` reads for its faces as a query asks (L3-3): the
+/// handles WINDOW's face table holds for the text's `face' under the faces
+/// of the overlays there, as ShownText merges them (`Vm::element_face`).
+/// The query borrows the table's rows, so it cannot make a face: one the
+/// table lacks is noted in MISSING, and `Vm::query_plain` makes it and
+/// asks again.
+struct ViewFaces<'a> {
+    vm: &'a Vm,
+    // CELL(Plain)
+    props: RefCell<Option<PropCursor<'a>>>,
+    text: &'a AnnotatedBuffer,
+    table: &'a FaceTable,
+    window: Value,
+    /// The symbols `face', `window' and `priority'.
+    keys: [Value; 3],
+    /// Whether the buffer has overlays to read, and those read last.
+    overlaid: bool,
+    // CELL(Plain)
+    overlays: RefCell<(Range<usize>, Vec<crate::display::FaceOverlay>)>,
+    // CELL(Plain)
+    missing: RefCell<Vec<Vec<Value>>>,
+    /// The handles found so far, by layers.
+    // CELL(Plain)
+    seen: RefCell<Vec<(Vec<Value>, FaceHandle)>>,
+}
+
+type PropSet = romacs_store::PropSet<crate::store_val::StoreVal>;
+/// The property runs after a `PropCursor`'s run, in order.
+type PropRuns<'a> = Box<dyn Iterator<Item = (Range<usize>, &'a PropSet)> + 'a>;
+
+/// Where a `ViewFaces` last read the text's properties: the run there and
+/// the runs after it, so a walk down the rows reads each run once.
+struct PropCursor<'a> {
+    run: Range<usize>,
+    set: Option<&'a PropSet>,
+    rest: Option<PropRuns<'a>>,
+}
+
+impl<'a> ViewFaces<'a> {
+    fn runs(&self, range: Range<usize>, out: &mut Vec<FaceRun>) {
+        let overlays = self.overlays_over(&range);
+        let key = crate::store_val::store_key(Key::FACE);
+        let mut at = range.start;
+        while at < range.end {
+            let (run_end, set) = self.props_at(at);
+            let end = run_end.min(range.end);
+            let text = set.and_then(|set| set.get(key)).map(|p| self.vm.store_pool.resolve(&p.value)).filter(|&face| face != Value::NIL);
+            while at < end {
+                let (face, next) = if overlays.is_empty() {
+                    (text.map_or(FaceHandle(0), |face| self.handle(&[face])), end)
+                } else {
+                    let (mut layers, next) = crate::display::overlay_layers(&overlays, end, at);
+                    layers.extend(text);
+                    (self.handle(&layers), next)
+                };
+                match out.last_mut() {
+                    _ if face.0 == 0 => {}
+                    Some(last) if last.face == face && last.bytes.end == at => last.bytes.end = next,
+                    _ => out.push(FaceRun { bytes: at..next, face }),
+                }
+                at = next;
+            }
+        }
+    }
+
+    /// The overlays `overlays_in` finds over a span holding RANGE: those
+    /// read for the last span when it holds RANGE, else those of a span
+    /// of RANGE and a couple of kilobytes either side, so the rows of a
+    /// query read them once.
+    fn overlays_over(&self, range: &Range<usize>) -> std::cell::Ref<'_, Vec<crate::display::FaceOverlay>> {
+        const AROUND: usize = 512;
+        if self.overlaid {
+            let mut read = self.overlays.borrow_mut();
+            if !(read.0.start <= range.start && range.end <= read.0.end) {
+                let span = range.start.saturating_sub(AROUND)..range.end.saturating_add(AROUND).min(self.text.len_bytes());
+                *read = (span.clone(), self.overlays_in(span));
+            }
+        }
+        std::cell::Ref::map(self.overlays.borrow(), |(_, overlays)| overlays)
+    }
+
+    /// The overlays over RANGE that apply to the window, with their faces,
+    /// as `Vm::face_overlays` finds them: read from their own properties,
+    /// since a plain view's overlays have no `category' and no
+    /// `char-property-alias-alist' renames one (`Vm::is_plain_for_query`).
+    fn overlays_in(&self, range: Range<usize>) -> Vec<crate::display::FaceOverlay> {
+        let (text, mut out) = (self.text, vec![]);
+        let [face, window, priority] = self.keys;
+        text.store().overlays().visit_in(text.overlay_owner, range.start, range.end, false, range.end == text.len_bytes(), &mut |id, start, end| {
+            let Some(o) = text.overlay_values.get(&id).and_then(|&overlay| Some((overlay, self.vm.overlay(overlay).ok()?))) else { return };
+            let (overlay, o) = o;
+            let get = |key: Value| o.properties.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |&(_, v)| v);
+            let shown_in = get(window);
+            if start >= end || matches!(self.vm.object_if(shown_in), Some(Object::Window(_))) && shown_in != self.window { return; }
+            let (priority, secondary) = self.vm.sort_priority(get(priority));
+            let item = crate::overlay_order::SortItem { overlay, start: start as u32, end: end as u32, priority, secondary, inserted: o.inserted };
+            out.push((item, start, end, get(face)));
+        });
+        out
+    }
+
+    /// The end of the property run at AT and its properties: from the
+    /// runs after the last one read when AT is past it, else from a seek.
+    fn props_at(&self, at: usize) -> (usize, Option<&'a PropSet>) {
+        let mut cursor = self.props.borrow_mut();
+        // A run far ahead is sought, not walked to.
+        if let Some(c) = cursor.as_mut() && at >= c.run.start && at < c.run.end.saturating_add(4096) {
+            if at < c.run.end { return (c.run.end, c.set); }
+            let rest = c.rest.get_or_insert_with(|| Box::new(self.text.store().prop_runs(c.run.end..self.text.len_bytes())));
+            while at >= c.run.end {
+                let Some((run, set)) = rest.next() else { break };
+                (c.run, c.set) = (run, Some(set));
+            }
+            if at < c.run.end { return (c.run.end, c.set); }
+        }
+        let (run, set) = self.text.store().props_ref_at(at).map_or((at..usize::MAX, None), |(set, run)| (run, Some(set)));
+        *cursor = Some(PropCursor { run: run.clone(), set, rest: None });
+        (run.end, set)
+    }
+
+    /// The handle of the face LAYERS make, the last asked first; the
+    /// default's, noting LAYERS, where the table has none yet.
+    fn handle(&self, layers: &[Value]) -> FaceHandle {
+        if layers.is_empty() { return FaceHandle(0); }
+        if let Some(&(_, face)) = self.seen.borrow().iter().find(|(seen, _)| seen.as_slice() == layers) { return face; }
+        match self.vm.known_face(self.table, layers) {
+            Some(face) => { self.seen.borrow_mut().push((layers.to_vec(), face)); face }
+            None => { self.missing.borrow_mut().push(layers.to_vec()); FaceHandle(0) }
         }
     }
 }
@@ -61,7 +198,11 @@ impl TextView for BufferView<'_> {
         (at > limit).then(|| self.cursor.borrow_mut().newline_before(at, limit)).flatten()
     }
 
-    fn face_runs(&self, _range: Range<usize>, _out: &mut Vec<FaceRun>) {}
+    fn face_runs(&self, range: Range<usize>, out: &mut Vec<FaceRun>) {
+        let Some(faces) = &self.faces else { return };
+        let (start, end) = (range.start.max(self.bounds.start), range.end.min(self.bounds.end));
+        if start < end { faces.runs(start..end, out); }
+    }
 
     fn floor_char_boundary(&self, at: usize) -> usize {
         if at >= self.bounds.end { return self.bounds.end; }
@@ -91,11 +232,13 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
         let (is_ascii, has_raw, props_empty) = (b.is_ascii(), b.has_raw(), b.store().props_is_empty());
         if !props_empty {
-            let syms = [Known::Display, Known::Invisible, Known::Category, Known::Face].map(|k| self.known_symbol(k));
+            // A unibyte buffer's properties run in its own bytes.
+            if matches!(self.object_if(buffer), Some(Object::ByteBuffer(_))) { return Ok(false); }
+            let syms = [Known::Display, Known::Invisible, Known::Category].map(|k| self.known_symbol(k));
             let b = self.shown_text(buffer)?;
             if syms.into_iter().filter_map(Key::of).any(|k| b.store().has_prop_key(crate::store_val::store_key(k))) { return Ok(false); }
         }
-        if self.overlay_store(buffer).is_some_and(|s| !s.overlay_values.is_empty()) { return Ok(false); }
+        if !self.overlays_only_face(buffer) { return Ok(false); }
         if self.terminal_bindings.iter().any(|tb| tb.contains_buffer(buffer)) { return Ok(false); }
         let (aliases, defaults) = self.textget_variables();
         if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }
@@ -114,17 +257,41 @@ impl Vm {
         Ok(true)
     }
 
+    /// Whether BUFFER's overlays at most give its text faces: none has a
+    /// non-nil property that shows something else (`display', `invisible', a
+    /// string, a prefix, a line height) or a `category' that could. Read
+    /// once per overlay revision.
+    fn overlays_only_face(&mut self, buffer: Value) -> bool {
+        let Some(store) = self.overlay_store(buffer) else { return true };
+        if store.overlay_values.is_empty() { return true; }
+        let revision = store.overlay_revision;
+        if let Some((known, only)) = self.display_state.only_face && known == revision && revision != 0 { return only; }
+        let mut shows: Vec<Value> = [Known::Display, Known::Invisible, Known::Category, Known::BeforeString, Known::AfterString]
+            .map(|k| self.known_symbol(k)).into();
+        shows.extend(["line-prefix", "wrap-prefix", "line-height", "line-spacing"].into_iter()
+            .filter_map(|name| self.names.get(name)).map(|&slot| Value::reference(slot + 1, 7)));
+        let only = self.overlay_store(buffer).is_none_or(|store| store.overlay_values.values()
+            .all(|&overlay| self.overlay(overlay).is_ok_and(|o| !o.properties.iter().any(|(key, value)| *value != Value::NIL && shows.contains(key)))));
+        self.display_state.only_face = Some((revision, only));
+        only
+    }
+
     fn region_matches_default_layout(&mut self, window: Value) -> Result<bool> {
         let table = self.window_faces(window)?;
         let Some(region) = self.named(self.face_table(&table), "region") else { return Ok(true) };
         let faces = self.face_table(&table).faces_borrow();
-        let (a, b) = (&faces[0], &faces[region.0 as usize]);
-        Ok(a.family == b.family && a.pixel_size.to_bits() == b.pixel_size.to_bits()
-            && a.weight == b.weight && a.italic == b.italic && a.width == b.width && a.decor.boxed == b.decor.boxed)
+        Ok(faces[region.0 as usize].lays_out_as(&faces[0]))
     }
 
-    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        if !self.has_layout_host() { return Ok(None); }
+    /// QUERY's reply over WINDOW, and the faces a plain view, reading
+    /// TABLE's faces, lacked for it; SHOWN's own faces when given.
+    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, table: Option<&TableRef>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
+        if !self.has_layout_host() { return Ok((None, vec![])); }
+        // What a plain view's faces read: none in text without properties
+        // or overlays.
+        let faced = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
+            || self.overlay_store(buffer).is_some_and(|store| !store.overlay_values.is_empty()));
+        let keys = if faced { [self.known_symbol(Known::Face), self.intern("window"), self.intern("priority")] } else { [Value::NIL; 3] };
         let (columns, (width, height)) = (self.buffer_width_rule(buffer)?, self.window_body_size(window)?);
         let (window_id, vscroll) = { let w = self.window(window)?; (w.id, w.vscroll_px) };
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
@@ -132,8 +299,7 @@ impl Vm {
         let (tab_width, wrap, hscroll) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?, self.window_hscroll_px(window, buffer)?);
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
         let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
-        let table = if shown.is_none() { Some(self.window_faces(window)?) } else { None };
-        let borrowed_faces = table.as_ref().map(|t| self.face_table(t).faces_borrow());
+        let borrowed_faces = table.map(|t| self.face_table(t).faces_borrow());
         let owned_faces = shown.map(|s| s.published_faces(self));
         let faces: &[Face] = match (&owned_faces, &borrowed_faces) {
             (Some(f), _) => f,
@@ -148,23 +314,47 @@ impl Vm {
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
         match shown {
-            Some(s) => self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose(),
+            Some(s) => {
+                // A query over copied text, and its bytes: copies per query.
+                crate::host_calls::count("layout.shown-query");
+                crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
+                Ok((self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]))
+            }
             None => {
-                let Ok(body) = self.shown_text(buffer) else { return Ok(None) };
-                let view = BufferView::new(body);
-                self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+                let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
+                let mut view = BufferView::new(text);
+                let overlaid = !text.overlay_values.is_empty();
+                if faced && let Some(table) = table {
+                    view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
+                }
+                let reply = self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
+                Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
             }
         }
     }
 
-    /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies.
+    /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies,
+    /// again after making the faces it met that WINDOW's table lacked.
     pub(crate) fn query_plain(&mut self, window: Value, buffer: Value, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        self.query_window(window, buffer, None, opts, q)
+        // One table for every round, as `convert_rows' holds one: taken
+        // again, a table past its limit would start empty. Each round makes
+        // the faces the last lacked, which the table then knows, so a round
+        // lacks only faces no round met before: the rounds end. A face a
+        // round could not make answers None, never a reply in a wrong face.
+        let table = self.window_faces(window)?;
+        loop {
+            let (reply, missing) = self.query_window(window, buffer, None, Some(&table), opts, q)?;
+            if missing.is_empty() { return Ok(reply); }
+            crate::host_calls::count("layout.face-miss");
+            let faces = self.face_table(&table);
+            for layers in &missing { self.realize_face(faces, layers); }
+            if missing.iter().any(|layers| self.known_face(faces, layers).is_none()) { return Ok(None); }
+        }
     }
 
     /// Run QUERY over a materialized `ShownText`.
     pub(crate) fn query_shown(&mut self, window: Value, buffer: Value, shown: &ShownText, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
-        self.query_window(window, buffer, Some(shown), opts, q)
+        Ok(self.query_window(window, buffer, Some(shown), None, opts, q)?.0)
     }
 
     /// Run QUERY directly over an already-published `WindowSnapshot`.

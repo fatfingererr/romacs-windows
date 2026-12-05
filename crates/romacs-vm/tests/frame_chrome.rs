@@ -454,3 +454,68 @@ fn pane_chrome_paints_fringes_in_the_window_background() {
     let (fringe, default) = fringe_and_default(&mut vm);
     assert_eq!(fringe, default, "a pane-chrome switch alone shows no stale strip");
 }
+
+/// The snapshot id of the frame's rightmost pane.
+fn right_pane(vm: &mut Vm) -> u64 {
+    let frame = vm.frame_snapshot(1216, 876).unwrap();
+    frame.windows.iter().filter(|w| w.snapshot.id != frame.chrome.minibuffer)
+        .max_by_key(|w| w.x).expect("a pane").snapshot.id
+}
+
+/// A split themed frame whose right pane W2 is selected, and W2's id.
+fn split_session() -> (Vm, u64) {
+    let mut vm = themed_session();
+    eval(&mut vm, "(setq root (selected-frame) w1 (selected-window) w2 (split-window-right))");
+    eval(&mut vm, "(select-window w2)");
+    let w2 = right_pane(&mut vm);
+    assert_eq!(chrome(&mut vm).selected, w2, "the selected pane has the focus edge");
+    (vm, w2)
+}
+
+/// A child frame with the input focus (an agent composer) takes the focus
+/// edge from every pane of its frame, which keeps the colour for its bar;
+/// the focus back in the frame gives it back to the selected pane.
+#[test]
+fn a_focused_child_frame_takes_the_focus_edge_from_the_panes() {
+    let (mut vm, w2) = split_session();
+    eval(&mut vm, "(setq c (romacs--create-frame `((parent-frame . ,root) (width . 30) (height . 8) (left . 10) (top . 300))))");
+    eval(&mut vm, "(select-frame-set-input-focus c)");
+    let shown = chrome(&mut vm);
+    assert_eq!(shown.selected, 0, "no pane has the focus edge");
+    assert!(shown.focus.is_some(), "the focus colour stays for the bar and the logo");
+    eval(&mut vm, "(select-frame-set-input-focus root)");
+    assert_eq!(chrome(&mut vm).selected, w2);
+}
+
+/// A prompt in the minibuffer a child frame hosts has the focus: no pane
+/// shows the edge until it is given back.
+#[test]
+fn a_hosted_minibuffer_prompt_takes_the_focus_edge_from_the_panes() {
+    let (mut vm, w2) = split_session();
+    // A prompt in the frame's own minibuffer leaves the edge on its origin.
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 1 romacs--minibuf-selected-window w2) (select-window (minibuffer-window)))");
+    assert_eq!(chrome(&mut vm).selected, w2);
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 0) (select-window w2))");
+    eval(&mut vm, "(setq c (romacs--create-frame `((parent-frame . ,root) (minibuffer . ,(minibuffer-window)) \
+                   (width . (text-pixels . 600)) (height . (text-pixels . 100)) (left . 100) (top . 100))))");
+    eval(&mut vm, "(romacs--host-minibuffer c)");
+    eval(&mut vm, "(progn (setq romacs--minibuf-level 1 romacs--minibuf-selected-window w2) (select-window (minibuffer-window)))");
+    let shown = chrome(&mut vm);
+    assert_eq!(shown.selected, 0, "the floating prompt has the focus");
+    assert!(shown.focus.is_some());
+    // Stepping out of the prompt into a pane gives that pane the edge.
+    eval(&mut vm, "(select-window w2)");
+    assert_eq!(chrome(&mut vm).selected, w2);
+    eval(&mut vm, "(setq romacs--minibuf-level 0)");
+}
+
+/// A passive layer (a toast that takes no focus) leaves the edge on the
+/// selected pane.
+#[test]
+fn a_passive_child_frame_leaves_the_focus_edge_on_the_pane() {
+    let (mut vm, w2) = split_session();
+    eval(&mut vm, "(setq c (romacs--create-frame `((parent-frame . ,root) (no-accept-focus . t) (width . 30) (height . 2) (left . 10) (top . 10))))");
+    assert_eq!(eval(&mut vm, "(eq (selected-frame) root)"), "t");
+    assert_eq!(vm.frame_snapshot(1216, 876).unwrap().children.len(), 1, "the layer shows");
+    assert_eq!(chrome(&mut vm).selected, w2);
+}

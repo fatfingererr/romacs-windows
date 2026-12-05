@@ -103,7 +103,6 @@ fn draw_picture(
         0,
         0.0,
         0.0,
-        None,
     );
     Ok(Some(shown.head))
 }

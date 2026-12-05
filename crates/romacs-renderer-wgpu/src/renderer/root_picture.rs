@@ -83,7 +83,6 @@ impl PaintTarget<'_> {
             self.mapping,
             self.cursor_visible,
             None,
-            None,
         );
     }
 }
@@ -330,7 +329,7 @@ impl RootPicture {
         let picture = self.texture.view().clone();
         for scissor in scissors {
             with_glyphs(&mut shown.indexed.frame, Vec::new(), false, |sub| {
-                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, true, Some(scissor));
+                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, true, Some(scissor));
             });
         }
     }
@@ -359,7 +358,6 @@ impl RootPicture {
                         mapping,
                         false,
                         None,
-                        None,
                         true,
                         Some(scissor),
                     );
@@ -383,7 +381,7 @@ impl RootPicture {
         let cursors = std::mem::take(&mut shown.indexed.frame.window_cursors);
         let frame = &shown.indexed.frame;
         ((), self.reach, self.rows) = reach::seen(|| {
-            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None);
+            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None);
         });
         shown.indexed.frame.window_cursors = cursors;
         shown.pictured = true;
@@ -452,7 +450,6 @@ impl RootPicture {
                             atlas,
                             mapping,
                             cursor_visible,
-                            None,
                             None,
                             true,
                             Some(scissor),

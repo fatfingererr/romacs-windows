@@ -350,7 +350,7 @@ fn menus_share_one_look_and_motion() {
         "t",
         "t",
         "(nil nil)",
-        "((\"⇒ End of buffer\" romacs-eval-chip-error) nil \"line-move-visual: End of buffer\")",
+        "((\"⇒ End of buffer\" romacs-eval-chip-error) nil \"line-move: End of buffer\")",
         "(t nil)",
         "(t nil)",
         "(nil (\"error in process filter: Filter boom\"))",

@@ -18,7 +18,6 @@ use crate::render_thread::frame_windows::{
     GuiFrameNativeWindowState, GuiFrameRenderState, RetainedStatic,
 };
 use crate::render_thread::models::{ModelPicture, picture_of};
-use crate::render_thread::state::PointerAppearanceState;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_renderer_wgpu::model::store::Snapshot;
 use romacs_renderer_wgpu::{FullFrameTexture, SnapshotSize, UnpooledTexture, WgpuRenderer};
@@ -36,8 +35,6 @@ pub(super) fn is_eligible(compositor_only_hint: bool, render: &GuiFrameRenderSta
         && render.compositor.child_frames.frames.values().all(|child| top_layer_cursors(&child.frame))
         && render.compositor.current_frame.as_deref().is_none_or(|frame| frame.foreign_panes.is_empty())
         && !window_has_active_overlays(render)
-        && pointer_appearance_allowed(&render.pointer_appearance)
-        && !render.has_pointer_paint_damage()
         && std::env::var_os("ROMACS_DISABLE_RETAINED_STATIC").is_none()
 }
 
@@ -253,10 +250,6 @@ pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
         // retained scene would freeze it, so a full render is required
         // while it is shown.
         || render.overlays.fps.enabled
-}
-
-pub(super) fn pointer_appearance_allowed(pointer_appearance: &PointerAppearanceState) -> bool {
-    pointer_appearance.active().is_none()
 }
 
 /// Ensure the window's retained-static texture exists at `size` in the

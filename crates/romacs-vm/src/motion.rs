@@ -127,7 +127,7 @@ impl Vm {
         }
     }
 
-    fn visible_line_end(&mut self, window: Value, buffer: Value, mut to: usize, zv: usize) -> Result<usize> {
+    pub(crate) fn visible_line_end(&mut self, window: Value, buffer: Value, mut to: usize, zv: usize) -> Result<usize> {
         while to < zv && to > 0 && self.hides_newline(window, buffer, to - 1)? {
             to = self.shown_text(buffer)?.newline_after(to, zv).map_or(zv, |nl| nl + 1);
             self.native_poll_text()?;
@@ -370,17 +370,56 @@ impl Vm {
 
     /// Motion by LINES buffer lines from byte PT of BUFFER's accessible text.
     pub(crate) fn line_motion(&self, buffer: Value, pt: usize, lines: i64) -> Result<(usize, i64)> {
+        // Only the newlines it crosses are read, never a count to ZV.
         let b = self.shown_text(buffer)?;
         let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
-        let (first, here, last) = (b.line_of_byte(ByteOffset(begv))?, b.line_of_byte(ByteOffset(pt.clamp(begv, zv)))?, b.line_of_byte(ByteOffset(zv))?);
-        let line = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        let want = line(here).saturating_add(lines);
-        if want > line(last) { return Ok((zv, line(last) - line(here))); }
-        let want = usize::try_from(want.max(line(first))).unwrap_or(first);
-        Ok((b.byte_of_line(want)?.0.max(begv), line(want) - line(here)))
+        let pt = pt.clamp(begv, zv);
+        if lines > 0 {
+            let wanted = crate::text::newline_count(lines);
+            let found = b.newlines_after(pt, zv, wanted);
+            return Ok(found.last.filter(|_| found.count == wanted).map_or((zv, found.lines()), |nl| (nl + 1, lines)));
+        }
+        let wanted = crate::text::newline_count(lines).saturating_add(1);
+        let found = b.newlines_before(pt, begv, wanted);
+        Ok(found.last.filter(|_| found.count == wanted).map_or((begv, -found.lines()), |nl| (nl + 1, lines)))
     }
 
-    fn visible_line_start(&mut self, window: Value, buffer: Value, at: usize) -> Result<usize> {
+    /// LINES buffer lines from byte PT of BUFFER as `line-move' counts
+    /// them: with HIDE, a newline WINDOW hides ends no line
+    /// (`line-move-ignore-invisible'). Where it stopped, a line start
+    /// unless it ran out of lines going down, and the lines moved.
+    pub(crate) fn visible_line_motion(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, hide: bool) -> Result<(usize, i64)> {
+        let (at, moved) = self.line_motion(buffer, pt, lines)?;
+        let invisible = self.known_symbol(Known::Invisible);
+        if !hide || self.char_property_absent(buffer, invisible, pt.min(at).saturating_sub(1)..pt.max(at)) { return Ok((at, moved)); }
+        let (begv, zv) = { let r = self.shown_text(buffer)?.accessible(); (r.start.0, r.end.0) };
+        let (mut at, mut moved) = (pt, 0);
+        while moved != lines {
+            if lines > 0 {
+                let Some(next) = self.next_visible_line(window, buffer, at, zv)? else { at = zv; break };
+                (at, moved) = (next, moved + 1);
+            } else {
+                at = self.visible_line_start(window, buffer, at)?;
+                if at <= begv { break; }
+                (at, moved) = (self.visible_line_start(window, buffer, at - 1)?, moved - 1);
+            }
+            self.native_poll_text()?;
+        }
+        Ok((at, moved))
+    }
+
+    /// The start of the line after the first newline past AT that WINDOW
+    /// shows; none when every newline to ZV is hidden.
+    fn next_visible_line(&mut self, window: Value, buffer: Value, mut at: usize, zv: usize) -> Result<Option<usize>> {
+        while let Some(newline) = self.shown_text(buffer)?.newline_after(at, zv) {
+            if !self.hides_newline(window, buffer, newline)? { return Ok(Some(newline + 1)); }
+            at = newline + 1;
+            self.native_poll_text()?;
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn visible_line_start(&mut self, window: Value, buffer: Value, at: usize) -> Result<usize> {
         let line_start = |vm: &Self, at: usize| -> Result<(usize, usize)> {
             let b = vm.shown_text(buffer)?;
             let begv = b.accessible().start.0;
@@ -433,15 +472,6 @@ impl Vm {
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row is whole pixels tall")]
     pub(crate) fn rows_line_height(&mut self, window: Value) -> Result<Option<u32>> {
         Ok(self.row_at_point(window)?.map(|r| r.height.round() as u32))
-    }
-
-    /// GNU's display--line-is-continued-p: whether paint continues the row
-    /// holding point in WINDOW's buffer onto the next. Never at ZV or with
-    /// no layout host.
-    pub(crate) fn rows_line_continued(&mut self, window: Value) -> Result<bool> {
-        let buffer = self.window(window)?.buffer;
-        let before_zv = self.shown_text(buffer).is_ok_and(|b| b.point.0 < b.accessible().end.0);
-        Ok(before_zv && self.row_at_point(window)?.is_some_and(|r| r.continued))
     }
 
     /// The row holding point in WINDOW's buffer as paint lays it out, from

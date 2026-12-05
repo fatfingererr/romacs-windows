@@ -210,9 +210,7 @@ mod gpu {
     use super::*;
     use romacs_renderer_wgpu::image_cache::ImageCache;
     use romacs_renderer_wgpu::scene_graph::{CacheSources, SceneInputs, ScenePass};
-    use romacs_renderer_wgpu::shader_surface::{
-        SurfaceChannelSource, SurfaceShaderLanguage, SurfaceUniformInit,
-    };
+    use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage, SurfaceUniformInit};
     use romacs_renderer_wgpu::shader_surface_cache::ShaderSurfaceCache;
     use romacs_renderer_wgpu::WgpuGlyphAtlas;
     use std::path::{Path, PathBuf};
@@ -282,7 +280,7 @@ mod gpu {
 
     fn render_surfaces(device: &wgpu::Device, queue: &wgpu::Queue, surfaces: &mut ShaderSurfaceCache) {
         let now = romacs_display_protocol::frame_time::observe_platform_now();
-        surfaces.render_pending(device, queue, &Default::default(),
+        surfaces.render_pending(device, queue,
                                 romacs_display_protocol::frame_time::FrameSample::new(now, Duration::ZERO));
     }
 
@@ -360,7 +358,7 @@ mod gpu {
             gpu.surfaces
                 .create_shader(&gpu.device, gpu.images.bind_group_layout(), gpu.images.sampler(), FORMAT,
                                MARK_SURFACE, SurfaceShaderLanguage::Wgsl, mark_wgsl(), &uniforms, size.0, size.1,
-                               1.0, false, None, Some(SurfaceChannelSource::Surface(FIELD_SURFACE)))
+                               1.0, false, None, Some(FIELD_SURFACE))
                 .expect("mark surface");
             gpu.mark_size = Some(size);
         }
@@ -538,7 +536,7 @@ mod gpu {
             GeometrySize::<LogicalPixels>::from_px(page_frame.width, page_frame.height).expect("size"),
         ));
         renderer.render_frame_glyphs(&target.create_view(&Default::default()), &page_frame, &mut atlas, mapping,
-                                     false, None, None);
+                                     false, None);
         let shown = read(&device, &queue, &target);
 
         // The page, away from the landing and at the placement's edges.

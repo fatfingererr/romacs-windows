@@ -11,6 +11,9 @@ service, NDJSON).
 - =romacs-mail serve= is the daemon.  It listens on
   =$XDG_RUNTIME_DIR/romacs/services/mail.sock=, creating the directory with
   mode 0700.  A second =serve= finds a live socket and exits 0.
+- Once bound, =serve= reads the index (and its =-wal=) through once on a
+  background thread at nice 19, so the first threads opened after a
+  restart do not wait on cold pages.  Errors end it quietly.
 - The daemon is the only writer of the index and of the Maildirs.  It
   outlives Romacs: Lisp starts it detached when no socket answers, and
   connects to the running one otherwise.
@@ -107,8 +110,14 @@ its other messages matches.
 ** count ={query, utc_offset?}=
 → ={"count":N}=, threads.  =utc_offset= as in =search=.
 
-** show ={thread}=
-→ ={"messages":[M...]}=, oldest first.  Each M:
+** tags ={}=
+→ ={"tags":[{"tag":T,"threads":N}...],"folders":[F...]}=, sorted by name:
+every tag with the threads =count {query: "tag:T"}= gives, and every
+folder =folder:F= takes.
+
+** show ={thread}= or ={message}=
+→ ={"messages":[M...]}=, oldest first: the thread's, or the one message
+=message= (a database id).  Each M:
 
 #+begin_src json
 {"id": 12, "message_id": "...", "date": 1764900000,
@@ -124,6 +133,35 @@ its other messages matches.
 =encrypted= or =signed= messages are decoded by Lisp from =path= (mm-decode
 and EPG, GNU's crypto path); =body= is then whatever plain text the daemon
 found, possibly empty.
+
+** tree ={thread}=
+→ ={"rows":[R...]}=, one per message in reply order: each root (by date)
+then its replies depth first, siblings by date.  Each R:
+
+#+begin_src json
+{"id": 12, "message_id": "m12@example.org", "parent": 11, "depth": 2,
+ "name": "Ann", "from": "Ann <ann@example.org>", "date": 1764900000,
+ "tags": ["inbox", "unread"], "snippet": "First own line of the body",
+ "subject": "Re: Topic", "subject_changed": false}
+#+end_src
+
+Threads join messages by =<...>= ids of =Message-ID=, =In-Reply-To= and
+=References= outside comments and quoted strings; an =In-Reply-To= with
+free text around its ids (=Name <addr>'s message of ...=) is ignored.  An
+id that is the message's own From, To or Cc address, or the address of any
+indexed message's sender and no indexed message's id, names an author
+(=<addr> Monday, ...=, a bare =<addr>= in =References=) and is dropped.  An
+index written before these rules is rethreaded once, when the daemon or
+=romacs-mail index= next opens it.
+
+A message's parent is its first =In-Reply-To= id found in the thread,
+else its last =References= id found there; one that would close a cycle
+makes it a root (=parent= null).  Lisp draws the reply graph from
+=depth=, for the rows it shows.  =snippet= is the first
+line the author wrote: quotes, attributions (=X writes:=, =On ... wrote:=),
+greetings and blank lines skipped, from the first 16 KiB of the file, at
+most 160 characters.  =subject_changed= is true for roots and when the
+subject, =Re:=/=Fwd:=/=[list]= stripped, differs from the parent's.
 
 ** part ={message, part}=
 → ={"path":S}=, a temporary file holding the decoded part, for Lisp to open.

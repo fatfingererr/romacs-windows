@@ -17,21 +17,18 @@ use romacs_display_protocol::types::FaceId;
 use std::collections::HashMap;
 
 use romacs_display_protocol::DeviceScale;
-use romacs_display_protocol::PresentedPrimitiveKind;
 use romacs_display_protocol::face::{BoxType, BoxVerticalEdges};
 use romacs_display_protocol::frame_glyphs::{
-    FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
+    FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
 };
 use romacs_display_protocol::types::{Color, Rect};
 
 use super::super::vertex::RectVertex;
 use super::cursor_presentation::InverseVideoCell;
-use super::pointer_override::PointerOverrideResolver;
 
 /// Immutable per-frame inputs shared by every render phase.
 pub(super) struct FrameParams<'a> {
     pub(super) frame_glyphs: &'a FrameGlyphBuffer,
-    pub(super) pointer_override: PointerOverrideResolver,
     pub(super) faces: &'a FrameFaceMap,
     pub(super) cursor_visible: bool,
     /// The glyph the active filled-box cursor covers, drawn in inverse video.
@@ -83,74 +80,6 @@ pub(super) struct BoxSpan {
 pub(super) enum BoxPaintPolicy {
     Rounded,
     Sharp,
-}
-
-/// A transient face paint starts a box run of its own.  Reusing the base
-/// glyph's edge ownership would make a hover/pressed box inherit an unrelated
-/// open side; GNU adds terminal sides at mouse-face transitions instead.
-pub(super) const fn box_edges_for_face_paint(
-    base_face: FaceId,
-    painted_face: FaceId,
-    base_edges: BoxVerticalEdges,
-    continues_left: bool,
-    continues_right: bool,
-) -> BoxVerticalEdges {
-    if base_face.get() == painted_face.get() {
-        base_edges
-    } else {
-        BoxVerticalEdges::from_ownership(!continues_left, !continues_right)
-    }
-}
-
-/// Whether the glyph beside the one at INDEX (on its left, or its right),
-/// in its window, carries the same pointer face PAINTED_FACE on.
-fn transient_face_continues(
-    frame_glyphs: &FrameGlyphBuffer,
-    pointer_override: &PointerOverrideResolver,
-    index: usize,
-    current_rect: Rect,
-    current_role: GlyphRowRole,
-    painted_face: FaceId,
-    neighbor_on_left: bool,
-) -> bool {
-    let neighbor_index = if neighbor_on_left { index.checked_sub(1) } else { index.checked_add(1) };
-    let (Some(current), Some(neighbor)) = (
-        frame_glyphs.glyphs.get(index),
-        neighbor_index.and_then(|at| frame_glyphs.glyphs.get(at)),
-    ) else {
-        return false;
-    };
-    let Some(neighbor_index) = neighbor_index else {
-        return false;
-    };
-    if pointer_override.transient_face(box_pointer_kind(neighbor), neighbor_index)
-        != Some(painted_face)
-    {
-        return false;
-    }
-    let Some(neighbor_rect) = neighbor.box_rect() else {
-        return false;
-    };
-    if neighbor.window_id() != current.window_id()
-        || neighbor.row_role() != Some(current_role)
-        || (neighbor_rect.y - current_rect.y).abs() >= 1.0
-        || (neighbor_rect.height - current_rect.height).abs() >= 1.0
-    {
-        return false;
-    }
-    if neighbor_on_left {
-        ((neighbor_rect.x + neighbor_rect.width) - current_rect.x).abs() < 1.0
-    } else {
-        ((current_rect.x + current_rect.width) - neighbor_rect.x).abs() < 1.0
-    }
-}
-
-const fn box_pointer_kind(glyph: &FrameGlyph) -> PresentedPrimitiveKind {
-    if matches!(glyph, FrameGlyph::Image { .. }) {
-        PresentedPrimitiveKind::Image
-    } else {
-        PresentedPrimitiveKind::Glyph
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -236,85 +165,51 @@ impl BoxSpanAccumulator {
 ///
 /// Main and child-frame rendering deliberately share this semantic pass.  The
 /// only difference between those paths is the later coordinate offset; box
-/// membership, pointer-face substitution, material identity, and terminal
-/// ownership must not drift.
+/// membership, material identity, and terminal ownership must not drift.
 pub(super) fn collect_frame_box_spans(
     frame_glyphs: &FrameGlyphBuffer,
     faces: &FrameFaceMap,
-    pointer_override: &PointerOverrideResolver,
 ) -> Vec<BoxSpan> {
     let mut box_spans = BoxSpanAccumulator::default();
-    for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+    for glyph in &frame_glyphs.glyphs {
         let Some(rect) = glyph.box_rect() else {
             continue;
         };
         let (gx, gy, gw, gh) = (rect.x, rect.y, rect.width, rect.height);
-        let Some(base_face_id) = glyph.face_id() else {
+        let Some(face_id) = glyph.face_id() else {
             continue;
         };
         let Some(row_role) = glyph.row_role() else {
             continue;
         };
-        let glyph_rect = Rect::new(gx, gy, gw, gh);
-        for paint in pointer_override.face_paints_for(
-            box_pointer_kind(glyph),
-            glyph_index,
-            base_face_id,
-            glyph_rect,
-            glyph.clip_rect().as_ref(),
-        ) {
-            let face_id = paint.face_id();
-            let Some(face) = faces.get(&face_id) else {
-                continue;
-            };
-            // A box shows when either axis has edges (`:line-width (3 . 0)').
-            let visible = face.box_line_width.is_visible()
-                || face.box_vertical_line_width.is_some_and(|width| width.is_visible());
-            if matches!(face.box_type, BoxType::None) || !visible {
-                continue;
-            }
-            let policy = if face.box_corner_radius > 0 {
-                BoxPaintPolicy::Rounded
-            } else {
-                BoxPaintPolicy::Sharp
-            };
-            box_spans.push(BoxSpan {
-                window: glyph.window_id().map_or(0, romacs_display_protocol::types::DisplayWindowId::get),
-                x: gx,
-                y: gy,
-                width: gw,
-                height: gh,
-                face_id,
-                row_role,
-                bg: Some(face.background),
-                clip: paint.clip(),
-                policy,
-                requires_background_fill: glyph.box_requires_background_fill(),
-                box_vertical_edges: box_edges_for_face_paint(
-                    base_face_id,
-                    face_id,
-                    glyph.box_vertical_edges().unwrap_or_default(),
-                    transient_face_continues(
-                        frame_glyphs,
-                        pointer_override,
-                        glyph_index,
-                        glyph_rect,
-                        row_role,
-                        face_id,
-                        true,
-                    ),
-                    transient_face_continues(
-                        frame_glyphs,
-                        pointer_override,
-                        glyph_index,
-                        glyph_rect,
-                        row_role,
-                        face_id,
-                        false,
-                    ),
-                ),
-            });
+        let Some(face) = faces.get(&face_id) else {
+            continue;
+        };
+        // A box shows when either axis has edges (`:line-width (3 . 0)').
+        let visible = face.box_line_width.is_visible()
+            || face.box_vertical_line_width.is_some_and(|width| width.is_visible());
+        if matches!(face.box_type, BoxType::None) || !visible {
+            continue;
         }
+        let policy = if face.box_corner_radius > 0 {
+            BoxPaintPolicy::Rounded
+        } else {
+            BoxPaintPolicy::Sharp
+        };
+        box_spans.push(BoxSpan {
+            window: glyph.window_id().map_or(0, romacs_display_protocol::types::DisplayWindowId::get),
+            x: gx,
+            y: gy,
+            width: gw,
+            height: gh,
+            face_id,
+            row_role,
+            bg: Some(face.background),
+            clip: glyph.clip_rect(),
+            policy,
+            requires_background_fill: glyph.box_requires_background_fill(),
+            box_vertical_edges: glyph.box_vertical_edges().unwrap_or_default(),
+        });
     }
     box_spans.finish()
 }

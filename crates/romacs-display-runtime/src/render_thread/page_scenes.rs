@@ -23,9 +23,7 @@ use kurbo::{Rect, Size};
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
 use romacs_display_protocol::types::{FaceId, SurfaceId};
-use romacs_renderer_wgpu::shader_surface::{
-    SurfaceChannelSource, SurfaceShaderLanguage, SurfaceUniformInit,
-};
+use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage, SurfaceUniformInit};
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 use romacs_scene::draw::{DrawList, Source};
 use romacs_scene::layout::{self, Measure, Measured};
@@ -289,7 +287,7 @@ impl PageScene {
             .collect();
         let created = renderer.create_shader_surface(mark, SurfaceShaderLanguage::Wgsl, landing::mark_wgsl(),
                                                       &uniforms, size.0, size.1, false, None,
-                                                      Some(SurfaceChannelSource::Surface(field)), false);
+                                                      Some(field), false);
         match created {
             Ok(()) => {
                 self.mark_size = Some(size);
