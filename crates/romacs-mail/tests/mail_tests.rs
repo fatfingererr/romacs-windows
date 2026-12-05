@@ -1,0 +1,536 @@
+//! Unit and integration tests for `romacs-mail`:
+//! MIME/HTML parsing, query compiler, recipient allowlist, Maildir flag renames,
+//! threading, incremental rescan, `import-notmuch`, and live Unix-socket JSON-RPC daemon.
+
+use romacs_mail::allowlist::{allow_recipients, normalize_address};
+use romacs_mail::client::MailClient;
+use romacs_mail::db::fast_index::FastIndex;
+use romacs_mail::db::index::index_maildir;
+use romacs_mail::db::notmuch::{import_notmuch_dump, parse_notmuch_dump_line};
+use romacs_mail::db::schema::open_writer;
+use romacs_mail::db::search::{execute_count, execute_search, read_thread_page, read_thread_page_after};
+use romacs_mail::db::show::{extract_message_part, show_thread};
+use romacs_mail::db::tag::apply_tags;
+use romacs_mail::maildir::{IgnoreSet, plan_flag_rename, tags_from_maildir_flags};
+use romacs_mail::mime::date::parse_rfc2822_date;
+use romacs_mail::mime::decode::{decode_quoted_printable, decode_rfc2047, decode_rfc2231};
+use romacs_mail::mime::html::html_to_text;
+use romacs_mail::mime::{extract_part, parse_for_index, parse_for_show};
+use romacs_mail::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailConfig};
+use romacs_mail::query::compiler::{CompiledSearch, compile_message_where, compile_search};
+use romacs_mail::query::date::parse_date_range;
+use romacs_mail::query::parser::{Expr, Term, parse_query};
+use romacs_mail::server::{ServerPaths, start_server};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Cursor, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+fn write_msg(dir: &Path, subdir: &str, name: &str, content: &str) -> PathBuf {
+    let target_dir = dir.join(subdir);
+    std::fs::create_dir_all(&target_dir).expect("create maildir subdir");
+    let path = target_dir.join(name);
+    std::fs::write(&path, content.as_bytes()).expect("write mail fixture");
+    path
+}
+
+#[test]
+fn allow_recipients_enforces_allowlist() {
+    assert!(allow_recipients(None, &["anyone@example.org"]).is_ok());
+
+    let env = Some("alice@example.com, Bob <BOB@example.org>");
+    assert!(allow_recipients(env, &["Alice <alice@example.com>", "bob@example.org"]).is_ok());
+
+    let err = allow_recipients(env, &["alice@example.com", "stranger@evil.test"]).unwrap_err();
+    assert_eq!(err.kind(), "refused");
+
+    let empty_err = allow_recipients(Some("  , "), &["alice@example.com"]).unwrap_err();
+    assert_eq!(empty_err.kind(), "refused");
+
+    let bad_err = allow_recipients(env, &["not-an-email"]).unwrap_err();
+    assert_eq!(bad_err.kind(), "refused");
+
+    assert_eq!(
+        normalize_address("\"Display Name\" <User@Example.NET>"),
+        Some("user@example.net".into())
+    );
+}
+
+#[test]
+fn mime_rfc2047_rfc2231_dates_and_html() {
+    assert_eq!(
+        decode_rfc2047("=?UTF-8?Q?Caf=C3=A9_?= =?UTF-8?B?VGVzdA==?="),
+        "Café Test"
+    );
+    assert_eq!(
+        decode_rfc2231("UTF-8''hello%20world%2Epdf"),
+        "hello world.pdf"
+    );
+    assert_eq!(
+        String::from_utf8(decode_quoted_printable(b"line1=\r\nline2=20ok", false)).unwrap(),
+        "line1line2 ok"
+    );
+
+    let ts = parse_rfc2822_date("Sat, 05 Dec 2026 06:30:00 +0200").expect("valid date");
+    let utc = parse_rfc2822_date("05 Dec 2026 04:30:00 +0000").expect("valid utc date");
+    assert_eq!(ts, utc);
+
+    let html = "<html><head><title>X</title><style>body{color:red}</style></head>\
+                <body><h1>Hello &amp; Welcome</h1><p>Line &lt;1&gt;<br>Line 2 &mdash; ok</p>\
+                <script>alert('no')</script><ul><li>Item A</li></ul></body></html>";
+    let text = html_to_text(html);
+    assert!(text.contains("Hello & Welcome"));
+    assert!(text.contains("Line <1>"));
+    assert!(text.contains("Line 2 -- ok"));
+    assert!(text.contains("- Item A"));
+    assert!(!text.contains("color:red"));
+    assert!(!text.contains("alert"));
+
+    // Multi-byte UTF-8 right near '&' must never panic (regression for Spike 0 catch).
+    let tricky = "Caf&eacute; &óóóóóóóóóóóóó; end";
+    let stripped = html_to_text(tricky);
+    assert!(stripped.contains("end"));
+}
+
+#[test]
+fn mime_multipart_attachments_and_crypto_flags() {
+    let raw = concat!(
+        "Message-ID: <m1@example.test>\r\n",
+        "From: Alice <alice@example.test>\r\n",
+        "To: Bob <bob@example.test>\r\n",
+        "Subject: Report\r\n",
+        "Date: Fri, 04 Dec 2026 12:00:00 +0000\r\n",
+        "Content-Type: multipart/mixed; boundary=\"bnd\"\r\n\r\n",
+        "--bnd\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "Hello body\r\n",
+        "--bnd\r\n",
+        "Content-Type: application/pdf; name=\"doc.pdf\"\r\n",
+        "Content-Disposition: attachment; filename=\"doc.pdf\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "JVBERi0xLjQ=\r\n",
+        "--bnd--\r\n"
+    );
+    let idx = parse_for_index(raw.as_bytes());
+    assert_eq!(idx.message_id, "m1@example.test");
+    assert_eq!(idx.from_name, "Alice");
+    assert!(idx.has_attach);
+    assert!(!idx.encrypted);
+    assert!(!idx.signed);
+    assert!(idx.body_text.contains("Hello body"));
+
+    let shown = parse_for_show(raw.as_bytes());
+    assert_eq!(shown.attachments.len(), 1);
+    assert_eq!(shown.attachments[0].name, "doc.pdf");
+    assert_eq!(shown.attachments[0].mime_type, "application/pdf");
+    assert_eq!(shown.attachments[0].size, 8);
+
+    let extracted = extract_part(raw.as_bytes(), shown.attachments[0].part).expect("part");
+    assert_eq!(extracted.name, "doc.pdf");
+    assert_eq!(extracted.data, b"%PDF-1.4");
+
+    let signed_raw = "Content-Type: multipart/signed; boundary=s\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nhi\r\n--s--\r\n";
+    assert!(parse_for_index(signed_raw.as_bytes()).signed);
+
+    let enc_raw = "Content-Type: multipart/encrypted; boundary=e\r\n\r\n--e\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--e--\r\n";
+    assert!(parse_for_index(enc_raw.as_bytes()).encrypted);
+}
+
+#[test]
+fn maildir_flags_ignore_and_pure_rename_planner() {
+    let ignores = IgnoreSet::new(&[
+        "2013-07".into(),
+        "/^\\.notmuch\\.corrupt-1$/".into(),
+        "/^\\.#/".into(),
+    ]);
+    assert!(ignores.is_ignored(".notmuch"));
+    assert!(ignores.is_ignored("bin"));
+    assert!(ignores.is_ignored("2013-07"));
+    assert!(ignores.is_ignored(".notmuch.corrupt-1"));
+    assert!(ignores.is_ignored(".#draft"));
+    assert!(ignores.is_ignored("foo~"));
+    assert!(!ignores.is_ignored("Inbox"));
+
+    let p_unread = Path::new("/mail/Inbox/cur/1700000000.1,U=42:2,F");
+    let tags = tags_from_maildir_flags(p_unread);
+    assert!(tags.contains(&"unread"));
+    assert!(tags.contains(&"flagged"));
+
+    // Marking read + replied + keeping existing D flag preserves ,U=42 and sorts flags.
+    let p_draft = Path::new("/mail/Inbox/cur/1700000000.1,U=42:2,D");
+    let renamed = plan_flag_rename(
+        p_draft,
+        &["flagged".into(), "replied".into()],
+    )
+    .expect("should rename");
+    assert_eq!(
+        renamed,
+        PathBuf::from("/mail/Inbox/cur/1700000000.1,U=42:2,DFRS")
+    );
+
+    // Moving from new/ to cur/ when read.
+    let p_new = Path::new("/mail/Inbox/new/1700000000.2,U=99");
+    let renamed_new = plan_flag_rename(p_new, &[]).expect("moves to cur");
+    assert_eq!(
+        renamed_new,
+        PathBuf::from("/mail/Inbox/cur/1700000000.2,U=99:2,S")
+    );
+
+    // No-op when flags already match.
+    let p_same = Path::new("/mail/Inbox/cur/1700000000.1:2,RS");
+    assert_eq!(plan_flag_rename(p_same, &["replied".into()]), None);
+}
+
+#[test]
+fn query_parser_dates_and_compiler() {
+    let now = 1_796_450_400; // 2026-12-05T06:00:00Z
+    let b_today = parse_date_range("today", now).expect("today");
+    assert!(b_today.start.unwrap() <= now && now <= b_today.end.unwrap());
+    let b_7d = parse_date_range("7d..", now).expect("7d..");
+    assert_eq!(b_7d.start, Some(now - 7 * 86_400));
+    assert_eq!(b_7d.end, None);
+    let b_cal = parse_date_range("2026-11-01..2026-12-01", now).expect("calendar range");
+    assert!(b_cal.start.unwrap() < b_cal.end.unwrap());
+    assert!(parse_date_range("not-a-date", now).is_err());
+
+    assert_eq!(parse_query("*").unwrap(), Expr::All);
+    assert_eq!(
+        parse_query("tag:inbox and (from:alice or subject:\"hello world\") not tag:muted").unwrap(),
+        Expr::And(vec![
+            Expr::Term(Term::Tag("inbox".into())),
+            Expr::Or(vec![
+                Expr::Term(Term::From("alice".into())),
+                Expr::Term(Term::Subject("hello world".into())),
+            ]),
+            Expr::Not(Box::new(Expr::Term(Term::Tag("muted".into())))),
+        ])
+    );
+
+    assert!(parse_query("").is_err());
+    assert!(parse_query("(tag:inbox").is_err());
+    assert!(parse_query("thread:abc").is_err());
+    assert!(parse_query("\"unclosed").is_err());
+
+    // Direct fast paths
+    assert!(matches!(compile_search("*", now).unwrap(), CompiledSearch::Direct(r) if r.from == "threads"));
+    assert!(matches!(compile_search("tag:inbox", now).unwrap(), CompiledSearch::Direct(r) if r.from == "thread_tag_rows"));
+    // Pure FTS fast path
+    assert!(matches!(compile_search("from:alice emacs", now).unwrap(), CompiledSearch::FtsFast { excl_mask: 7, .. }));
+    // Excluded tag named -> removed from excl_mask
+    let (sql_spam, args_spam) = compile_message_where("tag:spam", now, true).unwrap();
+    assert!(sql_spam.contains("excluded_mask"));
+    // spam=1 named, so only deleted(2)|muted(4) = 6 remain excluded
+    assert_eq!(args_spam.last().unwrap().to_json(), json!(6));
+}
+
+#[test]
+fn index_threading_show_spill_and_parts() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    let scratch_tmp = tmp.path().join("tmp");
+
+    let _f1 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "1000.1,U=1:2,",
+        "Message-ID: <root@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Thread Subject\r\n\
+         Date: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\n\
+         First message with unique_keyword_alpha.\r\n",
+    );
+    let _f2 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "1001.2,U=2:2,S",
+        "Message-ID: <reply@example.test>\r\n\
+         In-Reply-To: <root@example.test>\r\n\
+         From: Bob <bob@example.test>\r\n\
+         To: Alice <alice@example.test>\r\n\
+         Subject: Re: Thread Subject\r\n\
+         Date: Mon, 01 Dec 2026 11:00:00 +0000\r\n\r\n\
+         Reply body.\r\n",
+    );
+    let big_body = "x".repeat(MAX_INLINE_BODY_BYTES + 1024);
+    let big_raw = format!(
+        "Message-ID: <big@example.test>\r\n\
+         From: Carol <carol@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Huge Mail\r\n\
+         Date: Tue, 02 Dec 2026 09:00:00 +0000\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\n{big_body}\r\n\
+         --b\r\nContent-Type: application/octet-stream; name=\"a.bin\"\r\n\
+         Content-Disposition: attachment; filename=\"a.bin\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\nAQIDBA==\r\n--b--\r\n"
+    );
+    let _f3 = write_msg(&mail_root, "Inbox/cur", "1002.3,U=3:2,S", &big_raw);
+
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: false,
+        accounts: Vec::new(),
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    let stats = index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
+    assert_eq!(stats.messages_added, 3);
+
+    let fast = FastIndex::load(&conn).expect("fast index");
+    assert_eq!(execute_count(&conn, Some(&fast), "*", 1_800_000_000).unwrap(), 2);
+    assert_eq!(
+        execute_count(&conn, Some(&fast), "unique_keyword_alpha", 1_800_000_000).unwrap(),
+        1
+    );
+
+    let search_all = execute_search(&mut conn, Some(&fast), "*", 1_800_000_000, 1).unwrap();
+    let p1 = read_thread_page(&conn, &search_all, 1).unwrap();
+    assert_eq!(p1.len(), 1);
+    assert_eq!(p1[0].subject, "Huge Mail");
+    assert_eq!(p1[0].attach, 1);
+
+    let p2 = read_thread_page_after(&conn, &search_all, p1[0].newest, p1[0].id, 10).unwrap();
+    assert_eq!(p2.len(), 1);
+    assert_eq!(p2[0].subject, "Thread Subject");
+    assert_eq!(p2[0].authors, "Alice, Bob");
+    assert_eq!(p2[0].total, 2);
+    assert_eq!(p2[0].unread, 1);
+
+    let big_msgs = show_thread(&conn, p1[0].id, &scratch_tmp).unwrap();
+    assert_eq!(big_msgs.len(), 1);
+    assert!(big_msgs[0].body.is_none());
+    let body_file = big_msgs[0].body_file.as_ref().expect("body_file");
+    assert_eq!(std::fs::read_to_string(body_file).unwrap().len(), big_body.len());
+    let att_part = big_msgs[0].attachments[0].part;
+    let extracted_path = extract_message_part(&conn, big_msgs[0].id, att_part, &scratch_tmp).unwrap();
+    assert_eq!(std::fs::read(extracted_path).unwrap(), vec![1, 2, 3, 4]);
+}
+
+#[test]
+fn tag_renames_notmuch_import_and_incremental_rescan() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    let scratch_tmp = tmp.path().join("tmp");
+
+    let f1 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "1000.1,U=1:2,",
+        "Message-ID: <root@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Thread Subject\r\n\
+         Date: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nHello.\r\n",
+    );
+    let _f2 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "1002.3,U=3:2,S",
+        "Message-ID: <other@example.test>\r\n\
+         From: Carol <carol@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Other\r\n\
+         Date: Tue, 02 Dec 2026 09:00:00 +0000\r\n\r\nOther.\r\n",
+    );
+
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: false,
+        accounts: Vec::new(),
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
+
+    // Tagging with readonly=true does NOT rename file on disk.
+    let readonly_res = apply_tags(
+        &mut conn,
+        "id:root@example.test",
+        &["flagged".into()],
+        &["unread".into()],
+        1_800_000_000,
+        true,
+    )
+    .unwrap();
+    assert_eq!(readonly_res.messages_changed, 1);
+    assert!(f1.exists(), "readonly must not rename file on disk");
+
+    // Tagging with readonly=false renames file on disk to :2,FRS.
+    let writable_res = apply_tags(
+        &mut conn,
+        "id:root@example.test",
+        &["replied".into()],
+        &[],
+        1_800_000_000,
+        false,
+    )
+    .unwrap();
+    assert_eq!(writable_res.messages_changed, 1);
+    assert!(!f1.exists(), "original filename should be renamed");
+    assert!(mail_root.join("Inbox/cur/1000.1,U=1:2,FRS").exists());
+
+    // Import notmuch dump: drops jev-* and new, applies spam exclusion.
+    let dump = "#notmuch-dump batch-tag:3 config,properties,tags\n\
+                +inbox +jev-filtered +new +custom -- id:root@example.test\n\
+                +spam -- id:other@example.test\n";
+    assert_eq!(
+        parse_notmuch_dump_line("+inbox +jev-x +new -- id:a%20b").unwrap(),
+        ("a b".into(), vec!["inbox".into()])
+    );
+    let imp = import_notmuch_dump(&mut conn, Cursor::new(dump)).unwrap();
+    assert_eq!(imp.messages_matched, 2);
+    let fast2 = FastIndex::load(&conn).unwrap();
+    assert_eq!(execute_count(&conn, Some(&fast2), "*", 1_800_000_000).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast2), "tag:spam", 1_800_000_000).unwrap(), 1);
+
+    // Incremental rescan picks up a newly added reply and merges it into the existing thread.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let _f3 = write_msg(
+        &mail_root,
+        "Inbox/new",
+        "1003.4,U=4",
+        "Message-ID: <reply2@example.test>\r\n\
+         References: <root@example.test>\r\n\
+         From: Dave <dave@example.test>\r\n\
+         To: Alice <alice@example.test>\r\n\
+         Subject: Re: Thread Subject\r\n\
+         Date: Wed, 03 Dec 2026 12:00:00 +0000\r\n\r\nReply.\r\n",
+    );
+    let inc = index_maildir(&mut conn, &cfg, |_, _| {}).unwrap();
+    assert_eq!(inc.messages_added, 1);
+    assert_eq!(inc.changed_threads.len(), 1);
+    let msgs_in_thread = show_thread(&conn, inc.changed_threads[0], &scratch_tmp).unwrap();
+    assert_eq!(msgs_in_thread.len(), 2);
+}
+
+#[test]
+fn daemon_socket_protocol_single_instance_and_error_resilience() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let _f1 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "2000.1:2,",
+        "Message-ID: <sock1@example.test>\r\n\
+         From: Eve <eve@example.test>\r\n\
+         To: Frank <frank@example.test>\r\n\
+         Subject: Socket Protocol Test\r\n\
+         Date: Thu, 04 Dec 2026 08:00:00 +0000\r\n\r\n\
+         Body mentions searchable_token_xyz.\r\n",
+    );
+
+    let paths = ServerPaths {
+        index_path: tmp.path().join("data/index.sqlite"),
+        socket_path: tmp.path().join("run/romacs/services/mail.sock"),
+        tmp_dir: tmp.path().join("run/romacs/mail/tmp"),
+    };
+
+    let handle = start_server(paths.clone())
+        .expect("start server")
+        .expect("first server should bind");
+
+    // Socket directory must have mode 0700.
+    let dir_mode = std::fs::metadata(paths.socket_path.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700);
+
+    // Second start_server sees live socket and returns None (CLI exits 0).
+    assert!(start_server(paths.clone()).unwrap().is_none());
+
+    let mut client = MailClient::connect(&paths.socket_path).expect("connect");
+    assert_eq!(client.hello().hello, "romacs-mail");
+    assert_eq!(client.hello().version, [1, 1]);
+    assert_eq!(client.hello().max_line, MAX_LINE_BYTES);
+
+    // Configure triggers initial index (readonly=true).
+    client
+        .call(
+            "configure",
+            &json!({
+                "root": mail_root.to_string_lossy(),
+                "ignore": [],
+                "readonly": true,
+                "accounts": []
+            }),
+        )
+        .expect("configure");
+
+    // Wait briefly for writer_loop to finish indexing the 1 message.
+    let mut ready = false;
+    for _ in 0..50 {
+        let st = client.call("status", &json!({})).unwrap();
+        if st["index"]["messages"].as_i64() == Some(1) && st["index"]["indexing"].is_null() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(ready, "daemon did not index message");
+
+    // Search + count + show + tag
+    let cnt = client.call("count", &json!({ "query": "searchable_token_xyz" })).unwrap();
+    assert_eq!(cnt["count"], 1);
+
+    let srch = client.call("search", &json!({ "query": "tag:inbox" })).unwrap();
+    assert_eq!(srch["from"], "thread_tag_rows");
+
+    let tag_res = client
+        .call(
+            "tag",
+            &json!({ "query": "id:sock1@example.test", "add": ["starred"], "remove": [] }),
+        )
+        .unwrap();
+    assert_eq!(tag_res["messages"], 1);
+
+    // send and sync return unsupported
+    let send_err = client.call("send", &json!({})).unwrap_err();
+    assert_eq!(send_err.kind(), "unsupported");
+    let sync_err = client.call("sync", &json!({})).unwrap_err();
+    assert_eq!(sync_err.kind(), "unsupported");
+
+    // Bad query returns kind=query, connection stays open.
+    let q_err = client.call("search", &json!({ "query": "(unclosed" })).unwrap_err();
+    assert_eq!(q_err.kind(), "query");
+    assert!(client.call("status", &json!({})).is_ok());
+
+    // Raw socket resilience: malformed JSON and >1 MiB line return errors without closing socket!
+    let mut raw = UnixStream::connect(&paths.socket_path).unwrap();
+    let mut raw_reader = BufReader::new(raw.try_clone().unwrap());
+    let mut banner = String::new();
+    raw_reader.read_line(&mut banner).unwrap();
+
+    raw.write_all(b"{not valid json\n").unwrap();
+    raw.flush().unwrap();
+    let mut err_line = String::new();
+    raw_reader.read_line(&mut err_line).unwrap();
+    let err_val: Value = serde_json::from_str(&err_line).unwrap();
+    assert_eq!(err_val["error"]["data"]["kind"], "invalid");
+
+    let huge = format!("{}\n", "a".repeat(MAX_LINE_BYTES + 64));
+    raw.write_all(huge.as_bytes()).unwrap();
+    raw.flush().unwrap();
+    err_line.clear();
+    raw_reader.read_line(&mut err_line).unwrap();
+    let over_val: Value = serde_json::from_str(&err_line).unwrap();
+    assert_eq!(over_val["error"]["data"]["kind"], "invalid");
+
+    // Connection still answers valid requests afterwards.
+    raw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"status\",\"params\":{}}\n")
+        .unwrap();
+    raw.flush().unwrap();
+    let mut ok_line = String::new();
+    raw_reader.read_line(&mut ok_line).unwrap();
+    let ok_val: Value = serde_json::from_str(&ok_line).unwrap();
+    assert_eq!(ok_val["id"], 7);
+    assert_eq!(ok_val["result"]["index"]["messages"], 1);
+
+    handle.stop();
+}
