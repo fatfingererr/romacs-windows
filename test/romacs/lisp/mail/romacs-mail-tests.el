@@ -978,7 +978,7 @@ the same order at every width."
   ;; Wide enough: all of them, in order.
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") '("inbox") 40))))
-    (should (string-match-p "a-very-long-lis….* short " chips))))
+    (should (string-match-p "a-very-long-li….* short " chips))))
 
 (ert-deftest romacs-mail-pane-strip-leaves-the-sender-to-the-header-line ()
   "A pane showing one message names the sender once, in its header line;
@@ -997,7 +997,13 @@ its strip keeps the address and the tree's compact date."
     (with-temp-buffer
       (let ((strip (substring-no-properties
                     (romacs-mail-show--build-header-line msg t nil nil 80))))
-        (should (string-match-p "Grace Ito" strip))))))
+        (should (string-match-p "Grace Ito" strip)))))
+  ;; A long sender in a narrow pane's header line still fits it.
+  (let ((hdr (romacs-mail-show--header-line
+              "Re: Benchmarks for the boundary cache" 40
+              "Maximilian Alexander Featherstonehaugh <max@example.org>")))
+    (should (<= (string-width hdr) 40))
+    (should (string-match-p "Maximilian" hdr))))
 
 (ert-deftest romacs-mail-author-palette-keeps-a-view-apart ()
   (let* ((msg (lambda (from date)
@@ -1254,7 +1260,27 @@ change, and a pane acts on the tree's selection before its body comes."
             (should (equal (plist-get (romacs-mail--target) :query) "id:\"m4@example.org\""))
             (romacs-mail-tree-pane-step tree 1)
             (should (string-match-p "Body of 4\\." (buffer-string)))
-            (should (equal (plist-get (romacs-mail--target) :query) "id:\"m3@example.org\""))))))))
+            (should (equal (plist-get (romacs-mail--target) :query) "id:\"m3@example.org\"")))
+          ;; U1: the tree laid out again for a new width keeps the pane's
+          ;; message selected, wherever the buffer's own point was.
+          (romacs-mail-tree-pane-step tree 1)
+          (should (romacs-mail-tests--wait
+                   (lambda () (with-current-buffer pane (string-match-p "Body of 5\\." (buffer-string))))))
+          (let* ((win (get-buffer-window tree))
+                 ;; The batch frame is narrow: lay the tree out wide, as
+                 ;; before a split, so the resize must cross back.
+                 (was (with-current-buffer tree
+                        (setq romacs-list-rows-columns romacs-mail-tree--columns))))
+            (should (romacs-mail-tree--narrow-p (window-body-width win)))
+            (with-current-buffer tree (goto-char (point-min)))
+            (romacs-mail-tree--resized win)
+            (with-current-buffer tree
+              (should-not (eq romacs-list-rows-columns was))
+              (should (eql romacs-mail-tree--wanted 5))
+              (should (eql (save-excursion (goto-char (window-point win))
+                                           (romacs-mail-tree--id-at-point))
+                           5)))
+            (should (eql (buffer-local-value 'romacs-mail-show--message-id pane) 5))))))))
 
 (ert-deftest romacs-mail-search-star-under-a-filter-tags-the-rows-it-keeps ()
   "Under `/', `*' narrows the query to every thread the filter keeps, read

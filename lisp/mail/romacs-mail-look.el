@@ -15,6 +15,9 @@
 (require 'subr-x)
 (require 'romacs-icons)
 (require 'romacs-theme)
+;; The selected row's face inherits `hl-line': its background must exist
+;; when faces are derived, or they are only legible off the selection.
+(require 'hl-line)
 
 (declare-function romacs-color-oklab "crates/romacs-vm/src/prims/colour.rs" (color))
 (declare-function romacs-color-from-oklab "crates/romacs-vm/src/prims/colour.rs" (lab))

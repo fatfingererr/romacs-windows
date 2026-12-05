@@ -441,8 +441,9 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
         (push tag kept)))
     (sort kept #'string<)))
 
-(defconst romacs-mail--chip-least 5
-  "Fewest columns a cut chip takes: a space, two letters, `…', a space.")
+(defconst romacs-mail--chip-least 6
+  "Fewest columns a cut chip takes: a space, two letters, `…' (two cells
+wide), a space.")
 
 (defun romacs-mail-format-tags-bounded (tags hidden max-cols)
   "Format visible TAGS (excluding HIDDEN), sorted, within MAX-COLS columns.
@@ -499,13 +500,14 @@ Each element of PAIRS is passed to `romacs-key-hint' with LABEL-FACE."
     (mapconcat #'identity (nreverse kept) (propertize " · " 'face face))))
 
 (defun romacs-mail-truncate-width (text max-cols)
-  "Truncate TEXT to at most MAX-COLS display columns using `…'."
+  "Truncate TEXT to at most MAX-COLS display columns using `…'.
+The mail fonts draw `…' two cells wide, though `string-width' counts one,
+so a cut leaves it two."
   (let ((s (or text "")))
     (cond
-     ((<= max-cols 0) "")
      ((<= (string-width s) max-cols) s)
-     ((= max-cols 1) "…")
-     (t (concat (truncate-string-to-width s (1- max-cols)) "…")))))
+     ((< max-cols 2) "")
+     (t (concat (truncate-string-to-width s (- max-cols 2)) "…")))))
 
 (defun romacs-mail-relative-ago (unix-seconds &optional now)
   "Format elapsed time since UNIX-SECONDS relative to NOW as e.g. `2m' or `1h'."

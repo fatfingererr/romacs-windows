@@ -473,7 +473,9 @@ CRLF line ends count as LF."
 FROM, for a pane showing one message, leads it: the sender stays in
 view however far the message scrolls."
   (let* ((sender (if from
-                     (let ((name (string-trim (car (split-string from " <")) "[\" ]+" "[\" ]+")))
+                     (let ((name (romacs-mail-truncate-width
+                                  (string-trim (car (split-string from " <")) "[\" ]+" "[\" ]+")
+                                  (max 8 (/ max-w 3)))))
                        (concat (romacs-mail-sender-chip from) " "
                                (propertize name 'face (romacs-mail-author-face from))
                                (propertize " · " 'face 'romacs-mail-muted)))
