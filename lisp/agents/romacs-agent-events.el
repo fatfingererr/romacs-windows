@@ -276,14 +276,15 @@ Uses the `events_kind' index, bounded by SESSION's note count."
   "As `romacs-agent--journal-tail', in places that are seqs: its last
 TURNS prompts before END looked for in its journal past its seam
 \(`romacs-agent-events-seam') first, then in SQLite before it for those
-still wanted.  None is cut at its journal's first prompt there: what
-came before that prompt is SQLite's."
+still wanted.  Its journal is read back as far as those turns go, no
+window standing in for them; none is cut at its journal's first prompt
+there: what came before that prompt is SQLite's."
   (pcase-let* ((`(,seam . ,at) (romacs-agent-events-seam session))
                (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
                (size (file-attribute-size (file-attributes journal)))
                (stop (and at size (or (null end) (> end seam))
                           (or (and end (car (romacs-agent-events--past journal end))) size)))
-               (`(,cut . ,seen) (if stop (romacs-agent--journal-file-tail session turns stop at) (cons nil 0))))
+               (`(,cut . ,seen) (if stop (romacs-agent--journal-file-tail session turns stop at 'none) (cons nil 0))))
     (if cut (cons (cdr (romacs-agent-events--line-at journal size cut)) seen)
       (pcase-let ((`(,from . ,prompts)
                    (romacs-agent-events--sqlite-tail session (max 1 (- turns seen)) (if end (min end seam) seam))))
