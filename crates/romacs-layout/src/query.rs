@@ -397,7 +397,7 @@ fn rows<'v>(
     env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
     from: usize, n: i64, anchor: Option<usize>, row_start: bool,
 ) -> Result<MotionRows, String> {
-    if env.ctx.width == 0 { return Ok(MotionRows { pos: from, moved: 0, height: env.metrics0.1, next: None }); }
+    if env.ctx.width == 0 { return Ok(MotionRows { pos: from, moved: 0, height: env.metrics0.1, next: None, continued: false }); }
     let line = if row_start { from } else { line_start(view, from) };
     let eff_anchor = anchor.filter(|&a| !row_start && a > line && a <= from).unwrap_or(line);
     if n >= 0 { rows_down(env, view, kept, eff_anchor, from, n) } else { rows_up(env, view, kept, line, eff_anchor, from, n) }
@@ -408,7 +408,7 @@ fn rows_down<'v>(
     start: usize, from: usize, n: i64,
 ) -> Result<MotionRows, String> {
     let zv = view.bounds().end;
-    let (mut cur, mut past_from, mut last_le, mut moved, mut last_h) = (start, false, (from, env.metrics0.1), 0i64, env.metrics0.1);
+    let (mut cur, mut past_from, mut last_le, mut moved, mut last_h) = (start, false, (from, env.metrics0.1, false), 0i64, env.metrics0.1);
     let row_next = |h: &LineHandle, r: &Wrapped| if r.continued { Some(h.start + r.end) } else { h.next_line_start(view, zv) };
     loop {
         let handle = env.read_line(view, kept, cur, zv, false, None)?;
@@ -418,24 +418,24 @@ fn rows_down<'v>(
             last_h = row.height;
             if past_from {
                 moved += 1;
-                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height, next: row_next(&handle, &row) }); }
+                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height, next: row_next(&handle, &row), continued: row.continued }); }
             } else if rstart <= from {
-                last_le = (rstart, row.height);
+                last_le = (rstart, row.height, row.continued);
             } else {
                 past_from = true;
-                if n == 0 { return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1, next: Some(rstart) }); }
+                if n == 0 { return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1, next: Some(rstart), continued: last_le.2 }); }
                 moved += 1;
-                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height, next: row_next(&handle, &row) }); }
+                if moved == n { return Ok(MotionRows { pos: rstart, moved, height: row.height, next: row_next(&handle, &row), continued: row.continued }); }
             }
             if !row.continued { break; }
             i += 1;
         }
         if !past_from && n == 0 {
-            return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1, next: handle.next_line_start(view, zv) });
+            return Ok(MotionRows { pos: last_le.0, moved: 0, height: last_le.1, next: handle.next_line_start(view, zv), continued: last_le.2 });
         }
         past_from = true;
         if let Some(next) = handle.next_line_start(view, zv) { cur = next; } else {
-            return Ok(MotionRows { pos: zv, moved, height: last_h, next: None });
+            return Ok(MotionRows { pos: zv, moved, height: last_h, next: None, continued: false });
         }
     }
 }
@@ -449,14 +449,14 @@ fn rows_up<'v>(
     if anchor > line {
         let rows = line_rows_through(env, view, kept, anchor, from)?;
         let at = rows.iter().rposition(|r| r.0 <= from).unwrap_or(0);
-        if at >= want { let (pos, height) = rows[at - want]; return Ok(MotionRows { pos, moved: n, height, next: None }); }
+        if at >= want { let (pos, height) = rows[at - want]; return Ok(MotionRows { pos, moved: n, height, next: None, continued: false }); }
     }
     let (mut left, mut taken, mut top) = if from == line && line > bounds.start {
         (want, 0usize, (line, env.metrics0.1))
     } else {
         let cur_rows = line_rows_through(env, view, kept, line, from)?;
         let at = cur_rows.iter().rposition(|r| r.0 <= from).unwrap_or(0);
-        if at >= want { let (pos, height) = cur_rows[at - want]; return Ok(MotionRows { pos, moved: n, height, next: None }); }
+        if at >= want { let (pos, height) = cur_rows[at - want]; return Ok(MotionRows { pos, moved: n, height, next: None, continued: false }); }
         (want - at, at, cur_rows[0])
     };
     let mut cur_line = line;
@@ -464,20 +464,20 @@ fn rows_up<'v>(
         let prev_start = line_start(view, cur_line - 1);
         let handle = env.read_line(view, kept, prev_start, cur_line, false, None)?;
         if let LineKind::Fast { ref row, .. } = handle.kind {
-            if left == 1 { return Ok(MotionRows { pos: handle.start, moved: n, height: row.height, next: None }); }
+            if left == 1 { return Ok(MotionRows { pos: handle.start, moved: n, height: row.height, next: None, continued: false }); }
             (left, taken, top) = (left - 1, taken + 1, (handle.start, row.height));
         } else {
             let prev = handle.all_rows(kept);
             let k = prev.len();
             if k >= left {
                 let row = &prev[k - left];
-                return Ok(MotionRows { pos: handle.start + row.restart.at, moved: n, height: row.height, next: None });
+                return Ok(MotionRows { pos: handle.start + row.restart.at, moved: n, height: row.height, next: None, continued: false });
             }
             (left, taken, top) = (left - k, taken + k, (handle.start + prev[0].restart.at, prev[0].height));
         }
         cur_line = prev_start;
     }
-    Ok(MotionRows { pos: top.0, moved: -i64::try_from(taken).unwrap_or(i64::MAX), height: top.1, next: None })
+    Ok(MotionRows { pos: top.0, moved: -i64::try_from(taken).unwrap_or(i64::MAX), height: top.1, next: None, continued: false })
 }
 
 fn handle_rows_through(handle: &LineHandle, kept: &mut Kept<'_, '_>, from: usize, default_h: f32) -> Vec<(usize, f32)> {

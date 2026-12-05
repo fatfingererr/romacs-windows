@@ -2004,4 +2004,97 @@ mod tests {
         let (ws, pt_line): (i64, i64) = (h.eval("(window-start)").parse().unwrap(), h.eval("(line-beginning-position)").parse().unwrap());
         assert!(ws < pt_line, "wrapped upward jump > body_rows must centre ({ws} vs {pt_line})");
     }
+
+    /// Each of POINTS in the selected window after SETUP: whether
+    /// `display--line-is-continued-p` says point's row continues.
+    fn continued_at(h: &mut Hosted, setup: &str, points: &str) -> String {
+        h.eval(&format!("(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil truncate-partial-width-windows nil) {setup} (set-window-start nil 1) \
+          (mapcar (lambda (p) (goto-char p) (display--line-is-continued-p)) (list {points})))"))
+    }
+
+    /// `display--line-is-continued-p` answers what paint draws: a wrapped
+    /// line's rows but its last, tall rows too; never a short line, a
+    /// truncated one or ZV; word-wrapped rows; rows after hidden text,
+    /// and a row whose hidden newline paint does not break at.
+    #[test]
+    fn line_continued_answers_what_paint_wraps() {
+        let mut h = hosted();
+        let middle = "(save-excursion (goto-char 1) (vertical-motion 1) (+ (point) 2))";
+        for (setup, points, answer) in [
+            (r#"(insert (make-string 200 ?a) "\nshort\n")"#, format!("1 {middle} 200 203 (point-max)"), "(t t nil nil nil)"),
+            (r#"(insert (propertize (make-string 200 ?a) 'face 'hosted-big) "\nshort")"#, format!("1 {middle} 200 203"), "(t t nil nil)"),
+            (r#"(setq truncate-lines t) (insert (make-string 200 ?a) "\nshort\n")"#, "1 100".into(), "(nil nil)"),
+            (r#"(setq word-wrap t) (insert "the quick brown fox jumps over the lazy dog and keeps running far away\nb")"#, "3 (- (point-max) 4)".into(), "(t nil)"),
+            (r#"(insert "hidden\n" (make-string 200 ?s) "\nb\n") (put-text-property 1 8 'invisible t)"#, "1 10 206 209".into(), "(t t nil nil)"),
+            (r#"(insert "* head" (propertize "\nbody text\nmore" 'invisible t) "\n* next\n")"#, "3 (- (point-max) 3)".into(), "(nil nil)"),
+            (r#"(insert (make-string 40 ?h) (propertize "\nbody" 'invisible t) (make-string 40 ?k) "\nz")"#, format!("3 {middle} (- (point-max) 3)"), "(t t nil)"),
+            // A fold at ZV with no newline after it: its ellipsis wraps.
+            (r#"(setq buffer-invisibility-spec '((hide . t))) (insert (make-string (1- (window-body-width)) ?h) (propertize "\nbody" 'invisible 'hide))"#, "3".into(), "(t)"),
+            // A string's newline ends the row: the row is not continued.
+            (r#"(insert "short\nnext") (overlay-put (make-overlay 4 4) 'after-string "x\ny")"#, "2".into(), "(nil)"),
+        ] {
+            assert_eq!(continued_at(&mut h, setup, &points), answer, "{setup}");
+        }
+    }
+
+    /// The answer reads the selected window's buffer and its point, and
+    /// leaves the current buffer and its point where they were.
+    #[test]
+    fn line_continued_reads_the_selected_windows_buffer() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil truncate-partial-width-windows nil)
+          (insert (make-string 200 ?a) "\nshort") (goto-char 5) (set-window-start nil 1))"#);
+        let probe = "(with-temp-buffer (insert (make-string 300 ?y) \"\\nshort\") (goto-char (point-max)) (list (display--line-is-continued-p) (point) (buffer-name)))";
+        assert_eq!(h.eval(&format!("(list {probe} (point))")), "((t 307 \" *temp*\") 5)");
+        h.eval("(goto-char (point-max))");
+        assert_eq!(h.eval("(with-temp-buffer (insert (make-string 300 ?y)) (goto-char 1) (list (display--line-is-continued-p) (point)))"), "(nil 1)");
+    }
+
+    /// C-n near the window's bottom in an Org buffer, over tall headings,
+    /// wrapped lines and folded subtrees, goes through `line-move-partial`, which asks
+    /// `display--line-is-continued-p`, and signals nothing; under
+    /// `visual-line-mode` a word-wrapped row continues. A wrapped heading
+    /// continues on its first row, not on its last.
+    #[test]
+    fn next_line_near_the_bottom_over_tall_and_wrapped_rows() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let mut vm = Vm::new();
+            vm.set_frame_geometry(600, 410, 20, 10).unwrap();
+            vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+            crate::test_home::private_home(&mut vm, "next-line-near-bottom");
+            crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
+            let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
+            vm.set_layout_host(Some(Box::new(Host { engine })));
+            vm.eval_source(r#"(progn (switch-to-buffer (get-buffer-create "notes.org"))
+              (setq noninteractive nil truncate-partial-width-windows nil)
+              (org-mode)
+              (setq truncate-lines nil)
+              (face-remap-add-relative 'org-level-1 :height 1.6)
+              (insert "* A first heading long enough that it wraps onto a second screen row of this window, and on\n")
+              (dotimes (i 40)
+                (insert (format "* Heading %d\n" i) "A body line long enough to wrap " (make-string (* 9 (1+ (% i 5))) ?w) " onto the next screen rows\n"
+                        "** Folded\nfolded body\nmore folded body\n"))
+              (font-lock-ensure)
+              (goto-char 1)
+              (while (re-search-forward "^\\*\\* Folded" nil t) (org-fold-subtree t))
+              (goto-char 1) (set-window-start nil 1)
+              (defvar line-continued-asked 0)
+              (advice-add 'display--line-is-continued-p :before (lambda () (setq line-continued-asked (1+ line-continued-asked)))))"#).unwrap();
+            vm.display_apply_layout(&[]).unwrap();
+            for _ in 0..60 {
+                vm.set_host_input(Some(Box::new(Keys([14].into()))));
+                let step = vm.host_command().unwrap();
+                assert!(step.signal.is_none(), "{step:?}");
+            }
+            vm.set_host_input(None);
+            assert_eq!(vm.eval_source("last-command").unwrap().display().unwrap(), "next-line");
+            assert_ne!(vm.eval_source("line-continued-asked").unwrap().display().unwrap(), "0", "line-move-partial asked whether a row continues");
+            let heading = "(progn (set-window-start nil 1) (list (progn (goto-char 3) (display--line-is-continued-p)) (progn (goto-char 1) (end-of-line) (backward-char) (display--line-is-continued-p))))";
+            assert_eq!(vm.eval_source(heading).unwrap().display().unwrap(), "(t nil)", "a wrapped heading's first and last rows");
+            let wrapped = r#"(with-current-buffer (switch-to-buffer (get-buffer-create "words")) (visual-line-mode 1)
+              (dotimes (_ 3) (insert "the quick brown fox jumps over the lazy dog "))
+              (mapcar (lambda (p) (goto-char p) (display--line-is-continued-p)) (list 3 (1- (point-max)))))"#;
+            assert_eq!(vm.eval_source(wrapped).unwrap().display().unwrap(), "(t nil)", "visual-line-mode");
+        }).unwrap().join().unwrap();
+    }
 }
