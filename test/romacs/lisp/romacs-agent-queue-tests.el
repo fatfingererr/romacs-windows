@@ -796,11 +796,13 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; Written to its harness, its id in the journal's input record, then
   ;; the editor ends before its kept row is let go: the session made
   ;; again sends it no second time, and its row goes.  Its records in
-  ;; their journal, or moved to SQLite.
-  (dolist (where '(journal store))
+  ;; their journal, or moved to SQLite, or an old chat's resumed: its
+  ;; input in the journal past SQLite's records.
+  (dolist (where '(journal store resumed))
     (romacs-agent-test-with-store
       (make-directory (file-name-directory (romacs-agent-store--file)) t)
-      (let* ((id (if (eq where 'journal) "b1b1b1b1-0000-4000-8000-000000000000" "b2b2b2b2-0000-4000-8000-000000000000"))
+      (let* ((id (pcase where ('journal "b1b1b1b1-0000-4000-8000-000000000000") ('store "b2b2b2b2-0000-4000-8000-000000000000")
+                   (_ "b4b4b4b4-0000-4000-8000-000000000000")))
              (dir (expand-file-name id (romacs-agent--state-root)))
              (session (progn (make-directory dir t)
                              (romacs-agent-test-attach
@@ -817,15 +819,20 @@ error event raised on a session, newest first, and `sent' each line written."
                   ((symbol-function 'romacs-agent-store-queued-delete) #'ignore))
           (romacs-agent--dispatch session))
         (should (gethash "romacsQueued" journaled))
-        (write-region (concat (json-serialize (romacs-mcp--object "seq" 1 "t" 1.0 "in" journaled)) "\n")
+        (when (eq where 'resumed)
+          (write-region (concat (json-serialize (romacs-mcp--object "note" (romacs-mcp--object "type" "run") "seq" 1 "t" 1.0)) "\n")
+                        nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+          (remhash id romacs-agent-events--imported)
+          (should (romacs-agent-test-import session)))
+        (write-region (concat (json-serialize (romacs-mcp--object "seq" (if (eq where 'resumed) 2 1) "t" 1.0 "in" journaled)) "\n")
                       nil (expand-file-name "journal.jsonl" dir) nil 'silent)
         (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("once")))
         (let ((again (romacs-agent-test-attach
                       (romacs-agent--make :id id :harness 'claude :state 'idle :title "once" :dir dir) t)))
           (when (eq where 'store)
             (remhash id romacs-agent-events--imported)
-            (should (romacs-agent-test-import again t))
-            (should (romacs-agent-events-p again)))
+            (should (romacs-agent-test-import again t)))
+          (unless (eq where 'journal) (should (romacs-agent-events-p again)))
           (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
           (should-not sent)
           (should-not (romacs-agent-queue again)))
