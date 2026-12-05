@@ -117,7 +117,7 @@ pub fn apply_commit(
             .iter()
             .map(|p| (commit.local_folder.clone(), p.clone()))
             .collect();
-        out.changed_threads = index_files(conn, config, &files)?.changed_threads;
+        out.changed_threads = index_files(conn, config, &files, sync_tags)?.changed_threads;
         out.new_threads = threads_of(conn, &commit.new_files)?;
     }
     // A file renamed since the pass listed it (the user retagged it) keeps
@@ -170,6 +170,30 @@ pub fn apply_commit(
     }
     tx.commit()?;
     Ok(out)
+}
+
+/// First tags of a message sync brings in: its flags' tags, `sent` when
+/// it is from one of the accounts' addresses, and `inbox` unless it is
+/// one's own mail first seen outside an Inbox (Gmail's sent mail in All
+/// Mail).  Mail between one's own accounts thus lands in the inbox too.
+/// Spam and Drafts folders tag `spam` and `draft` instead of `inbox`.
+fn sync_tags(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'static str> {
+    let mut tags = flag_tags.to_vec();
+    let lower = folder.to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or("");
+    if from_own {
+        tags.push("sent");
+    }
+    if leaf == "spam" || leaf == "junk" {
+        tags.push("spam");
+    } else if leaf == "drafts" || leaf == "draft" {
+        tags.push("draft");
+    } else if !from_own || leaf == "inbox" {
+        tags.push("inbox");
+    }
+    tags.sort_unstable();
+    tags.dedup();
+    tags
 }
 
 fn threads_of(conn: &Connection, paths: &[PathBuf]) -> Result<Vec<i64>, MailError> {
@@ -254,6 +278,33 @@ fn flag_tags(flags: Flags) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::db::schema::open_writer;
+
+    #[test]
+    fn sync_tags_put_self_mail_in_the_inbox_and_own_sent_mail_out() {
+        let unread = ["unread"];
+        assert_eq!(
+            sync_tags("Acct/Inbox", false, &unread),
+            vec!["inbox", "unread"]
+        );
+        assert_eq!(
+            sync_tags("Acct/Inbox", true, &unread),
+            vec!["inbox", "sent", "unread"]
+        );
+        assert_eq!(sync_tags("Acct/[Gmail]/All Mail", true, &[]), vec!["sent"]);
+        assert_eq!(sync_tags("Acct/[Gmail]/Sent Mail", true, &[]), vec!["sent"]);
+        assert_eq!(
+            sync_tags("Acct/[Gmail]/All Mail", false, &unread),
+            vec!["inbox", "unread"]
+        );
+        assert_eq!(
+            sync_tags("Acct/[Gmail]/Spam", false, &unread),
+            vec!["spam", "unread"]
+        );
+        assert_eq!(
+            sync_tags("Acct/[Gmail]/Drafts", true, &[]),
+            vec!["draft", "sent"]
+        );
+    }
 
     #[test]
     fn commit_round_trips_folder_state() {
