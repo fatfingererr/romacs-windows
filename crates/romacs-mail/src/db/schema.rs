@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS tags (
     PRIMARY KEY (message_id, tag)
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS message_refs (
+    ref_mid    TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY (ref_mid, message_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS threads (
     id      INTEGER PRIMARY KEY,
     newest  INTEGER NOT NULL,
@@ -112,6 +118,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_date ON messages (date DESC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_files_message ON files (message_id);
 CREATE INDEX IF NOT EXISTS idx_files_folder ON files (folder, message_id);
 CREATE INDEX IF NOT EXISTS idx_tags_tag_msg ON tags (tag, message_id);
+CREATE INDEX IF NOT EXISTS idx_message_refs_msg ON message_refs (message_id);
 CREATE INDEX IF NOT EXISTS idx_threads_newest ON threads (newest DESC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_threads_visible_newest ON threads (visible, newest DESC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_thread_tags_thread ON thread_tags (thread_id, tag);

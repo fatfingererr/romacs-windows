@@ -491,6 +491,99 @@ fn incremental_rescan_rename_preserves_message_id_and_user_tags() {
 }
 
 #[test]
+fn incremental_threading_exact_refs_no_wildcard_or_substring_false_merge() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+
+    // Seed messages with IDs containing '_' and long IDs that contain a short ID as substring.
+    let _f1 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "3000.1:2,S",
+        "Message-ID: <child_ref@example.test>\r\n\
+         In-Reply-To: <0123@example.test>\r\n\
+         References: <foox1@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Thread A\r\n\
+         Date: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nA.\r\n",
+    );
+    let _f2 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "3001.2:2,S",
+        "Message-ID: <orphan-child@example.test>\r\n\
+         In-Reply-To: <late-parent@example.test>\r\n\
+         From: Bob <bob@example.test>\r\n\
+         To: Alice <alice@example.test>\r\n\
+         Subject: Re: Late Parent\r\n\
+         Date: Mon, 01 Dec 2026 11:00:00 +0000\r\n\r\nChild arrived first.\r\n",
+    );
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: true,
+        accounts: Vec::new(),
+        extra: serde_json::Map::new(),
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+
+    // Incremental arrivals:
+    // 1) <123@example.test> is a substring of <0123@example.test> -> MUST NOT merge with Thread A.
+    // 2) <foo_1@example.test> has SQL '_' wildcard matching <foox1@example.test> -> MUST NOT merge.
+    // 3) <late-parent@example.test> is exact parent of <orphan-child@example.test> -> MUST merge.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let _f3 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "3002.3:2,S",
+        "Message-ID: <123@example.test>\r\n\
+         From: Carol <carol@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Substring ID\r\n\
+         Date: Mon, 01 Dec 2026 12:00:00 +0000\r\n\r\nSub.\r\n",
+    );
+    let _f4 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "3003.4:2,S",
+        "Message-ID: <foo_1@example.test>\r\n\
+         From: Dave <dave@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Underscore ID\r\n\
+         Date: Mon, 01 Dec 2026 12:05:00 +0000\r\n\r\nUnder.\r\n",
+    );
+    let _f5 = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "3004.5:2,S",
+        "Message-ID: <late-parent@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Late Parent\r\n\
+         Date: Mon, 01 Dec 2026 09:00:00 +0000\r\n\r\nParent arrived later.\r\n",
+    );
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("incremental index");
+
+    let tid_of = |mid: &str| -> i64 {
+        conn.query_row(
+            "SELECT thread_id FROM messages WHERE message_id = ?1",
+            [mid],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_ne!(tid_of("123@example.test"), tid_of("child_ref@example.test"));
+    assert_ne!(tid_of("foo_1@example.test"), tid_of("child_ref@example.test"));
+    assert_eq!(
+        tid_of("late-parent@example.test"),
+        tid_of("orphan-child@example.test")
+    );
+}
+
+#[test]
 fn daemon_socket_protocol_single_instance_and_error_resilience() {
     let tmp = TempDir::new().expect("tempdir");
     let mail_root = tmp.path().join("Mail");

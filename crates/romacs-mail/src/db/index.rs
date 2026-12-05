@@ -223,10 +223,27 @@ fn insert_new_message_rows(
     ])?;
     insert_file_row(tx, item, db_id)?;
     insert_fts_row(tx, db_id, &item.parsed)?;
+    insert_message_refs(tx, db_id, &item.parsed)?;
     let mut ins_tag =
         tx.prepare_cached("INSERT OR IGNORE INTO tags (message_id, tag) VALUES (?1, ?2)")?;
     for tag in tags {
         ins_tag.execute(params![db_id, tag])?;
+    }
+    Ok(())
+}
+
+fn insert_message_refs(
+    tx: &Connection,
+    msg_id: i64,
+    parsed: &ParsedForIndex,
+) -> Result<(), MailError> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT OR IGNORE INTO message_refs (ref_mid, message_id) VALUES (?1, ?2)",
+    )?;
+    for ref_mid in parsed.in_reply_to.iter().chain(parsed.references.iter()) {
+        if !ref_mid.is_empty() {
+            stmt.execute(params![ref_mid, msg_id])?;
+        }
     }
     Ok(())
 }
@@ -382,6 +399,7 @@ fn remove_file_entry(tx: &Connection, path: &str) -> Result<Option<i64>, MailErr
     let remaining: i64 =
         tx.query_row("SELECT COUNT(*) FROM files WHERE message_id = ?1", [msg_id], |r| r.get(0))?;
     if remaining == 0 {
+        tx.execute("DELETE FROM message_refs WHERE message_id = ?1", [msg_id])?;
         tx.execute("DELETE FROM tags WHERE message_id = ?1", [msg_id])?;
         tx.execute("DELETE FROM fts WHERE rowid = ?1", [msg_id])?;
         tx.execute("DELETE FROM messages WHERE id = ?1", [msg_id])?;
@@ -524,7 +542,8 @@ fn drop_secondary_indexes(conn: &Connection) -> Result<(), MailError> {
          DROP INDEX IF EXISTS idx_messages_date;
          DROP INDEX IF EXISTS idx_files_message;
          DROP INDEX IF EXISTS idx_files_folder;
-         DROP INDEX IF EXISTS idx_tags_tag_msg;",
+         DROP INDEX IF EXISTS idx_tags_tag_msg;
+         DROP INDEX IF EXISTS idx_message_refs_msg;",
     )?;
     Ok(())
 }

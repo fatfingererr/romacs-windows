@@ -381,18 +381,23 @@ pub fn resolve_incremental_thread(
 ) -> Result<(i64, Vec<i64>), MailError> {
     let mut linked_threads = Vec::new();
     let mut by_mid = tx.prepare_cached("SELECT thread_id FROM messages WHERE message_id = ?1")?;
+    let mut by_ref = tx.prepare_cached(
+        "SELECT DISTINCT m.thread_id
+         FROM message_refs r
+         JOIN messages m ON m.id = r.message_id
+         WHERE r.ref_mid = ?1 AND m.id != ?2",
+    )?;
     for target in in_reply_to.iter().chain(references.iter()) {
         if let Ok(tid) = by_mid.query_row([target], |r| r.get::<_, i64>(0)) {
             linked_threads.push(tid);
         }
+        let siblings = by_ref.query_map(params![target, msg_db_id], |r| r.get::<_, i64>(0))?;
+        for tid in siblings {
+            linked_threads.push(tid?);
+        }
     }
-    let pattern = format!("%{message_id}%");
-    let mut children = tx.prepare_cached(
-        "SELECT DISTINCT thread_id FROM messages
-         WHERE id != ?1 AND (in_reply_to LIKE ?2 OR references_ids LIKE ?2)",
-    )?;
-    let rows = children.query_map(params![msg_db_id, pattern], |r| r.get::<_, i64>(0))?;
-    for tid in rows {
+    let children = by_ref.query_map(params![message_id, msg_db_id], |r| r.get::<_, i64>(0))?;
+    for tid in children {
         linked_threads.push(tid?);
     }
 
