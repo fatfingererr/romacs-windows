@@ -275,6 +275,26 @@ impl<S: Read + Write> ImapClient<S> {
         Ok(out)
     }
 
+    /// Execute `UID FETCH <set> (UID FLAGS)`: flags only, cheap enough to poll.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Network` or `Imap` errors on transport or server failure.
+    pub fn uid_fetch_flags(
+        &mut self,
+        sequence_set: &str,
+    ) -> Result<Vec<MessageHeaderInfo>, NetError> {
+        let cmd = format!("UID FETCH {sequence_set} (UID FLAGS)");
+        let (untagged, _) = self.run_simple(&cmd, ErrorKind::Imap)?;
+        Ok(untagged
+            .iter()
+            .filter_map(|item| match item {
+                Untagged::Fetch { items, .. } => fetch_items_to_header_info(items),
+                _ => None,
+            })
+            .collect())
+    }
+
     /// Execute `UID FETCH <uid> (BODY.PEEK[])` and return the raw message bytes.
     ///
     /// # Errors

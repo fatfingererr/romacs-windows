@@ -13,10 +13,13 @@ use crate::model::{
 };
 use crate::net::{AccountConfig, send_message};
 use crate::proto::{
-    ReadLineResult, RpcRequest, format_error_line, format_event_line, format_result_line,
+    ReadLineResult, RpcRequest, format_arrived_event, format_error_line, format_event_line,
+    format_result_line,
     make_hello, read_bounded_line,
 };
 use crate::query::compiler::{CompiledSearch, compile_search};
+use crate::sync::store::{CommitOutcome, SyncCommit, apply_commit};
+use crate::sync::{SyncHost, SyncManager, dry_run_accounts};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -25,7 +28,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const STATUS_THROTTLE: Duration = Duration::from_millis(250);
@@ -49,12 +52,16 @@ pub struct ServerHandle {
     accept_thread: Option<std::thread::JoinHandle<()>>,
     writer_thread: Option<std::thread::JoinHandle<()>>,
     writer_tx: Sender<WriteCmd>,
+    shared: Arc<SharedState>,
 }
 
 impl ServerHandle {
     /// Signal shutdown and wait for the server threads to finish.
     pub fn stop(mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(sync) = self.shared.sync.get() {
+            sync.stop_all();
+        }
         let _ = UnixStream::connect(&self.socket_path);
         let _ = self.writer_tx.send(WriteCmd::Shutdown);
         if let Some(h) = self.accept_thread.take() {
@@ -87,6 +94,10 @@ enum WriteCmd {
         reply: Sender<Result<Vec<i64>, MailError>>,
     },
     TriggerIndex,
+    SyncCommit {
+        commit: SyncCommit,
+        reply: Sender<Result<CommitOutcome, MailError>>,
+    },
     Shutdown,
 }
 
@@ -113,9 +124,39 @@ struct SharedState {
     pending_changed: Mutex<Vec<i64>>,
     fast_index: RwLock<FastIndex>,
     shutdown: Arc<AtomicBool>,
+    sync: OnceLock<SyncManager>,
+}
+
+impl SyncHost for SharedState {
+    fn commit(&self, commit: SyncCommit) -> Result<CommitOutcome, MailError> {
+        let (tx, rx) = bounded(1);
+        self.writer_tx
+            .send(WriteCmd::SyncCommit { commit, reply: tx })
+            .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+        rx.recv()
+            .map_err(|_| MailError::Internal("writer dropped reply".into()))?
+    }
+
+    fn set_status(&self, status: AccountStatus) {
+        if let Some(sync) = self.sync.get() {
+            sync.record(status);
+        }
+        self.emit_status(true);
+    }
+
+    fn arrived(&self, account: &str, folder: &str, count: usize, threads: &[i64]) {
+        self.broadcast(&format_arrived_event(account, folder, count, threads));
+    }
 }
 
 impl SharedState {
+    /// Sync `account` now (the `send` path pulls the server's sent copy this way).
+    pub fn request_sync(&self, account: &str) {
+        if let Some(sync) = self.sync.get() {
+            let _ = sync.request(Some(account));
+        }
+    }
+
     fn snapshot_status(&self) -> StatusPayload {
         let accounts = self
             .config
@@ -123,11 +164,13 @@ impl SharedState {
             .map(|c| {
                 c.account_names()
                     .into_iter()
-                    .map(|name| AccountStatus {
-                        name,
-                        state: "idle".into(),
-                        error: None,
-                        last: None,
+                    .map(|name| {
+                        self.sync.get().and_then(|s| s.status(&name)).unwrap_or(AccountStatus {
+                            name,
+                            state: "idle".into(),
+                            error: None,
+                            last: None,
+                        })
                     })
                     .collect()
             })
@@ -193,9 +236,6 @@ impl SharedState {
             }
         }
     }
-
-    #[expect(clippy::unused_self, reason = "stub for sync subsystem")]
-    fn request_sync(&self, _account: &str) {}
 }
 
 /// Start the daemon in background threads (returns `None` if an existing daemon already answers).
@@ -233,7 +273,13 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
         pending_changed: Mutex::new(Vec::new()),
         fast_index: RwLock::new(fast_index),
         shutdown: Arc::clone(&shutdown),
+        sync: OnceLock::new(),
     });
+    let host = Arc::clone(&shared) as Arc<dyn SyncHost>;
+    let _ = shared.sync.set(SyncManager::new(host, paths.index_path.clone()));
+    if let Some(sync) = shared.sync.get() {
+        sync.configure(&initial_cfg);
+    }
 
     if !initial_cfg.root.is_empty() {
         let _ = writer_tx.send(WriteCmd::TriggerIndex);
@@ -251,6 +297,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
         accept_thread: Some(accept_thread),
         writer_thread: Some(writer_thread),
         writer_tx,
+        shared,
     }))
 }
 
@@ -393,9 +440,7 @@ fn dispatch_method(
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
         "configure" => handle_configure(params, shared),
-        "sync" => Err(MailError::Unsupported(
-            "method 'sync' is not yet implemented".into(),
-        )),
+        "sync" => handle_sync(params, shared),
         other => Err(MailError::Unsupported(format!("unknown method: {other}"))),
     }
 }
@@ -565,6 +610,19 @@ fn handle_configure(params: &Value, shared: &SharedState) -> Result<Value, MailE
     Ok(json!({}))
 }
 
+fn handle_sync(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let account = params.get("account").and_then(Value::as_str);
+    if params.get("dry_run").and_then(Value::as_bool).unwrap_or(false) {
+        let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+        let reports = dry_run_accounts(&cfg, &shared.paths.index_path, account)?;
+        return Ok(json!({ "accounts": reports }));
+    }
+    if let Some(sync) = shared.sync.get() {
+        sync.request(account)?;
+    }
+    Ok(json!({}))
+}
+
 fn writer_loop(mut conn: Connection, rx: Receiver<WriteCmd>, shared: &SharedState) {
     let mut next_search_id = 1i64;
     for cmd in rx {
@@ -606,6 +664,7 @@ fn handle_write_cmd(
             let _ = drop_search_result(conn, id);
         }
         WriteCmd::Tag(cmd) => write_tag(conn, &cmd, shared),
+        WriteCmd::SyncCommit { commit, reply } => write_sync_commit(conn, &commit, &reply, shared),
         WriteCmd::IndexSentFile {
             path,
             folder,
@@ -632,6 +691,11 @@ fn write_configure(
         }
     });
     let trigger = res.is_ok() && !config.root.is_empty();
+    if res.is_ok()
+        && let Some(sync) = shared.sync.get()
+    {
+        sync.configure(config);
+    }
     let _ = reply.send(res);
     if trigger {
         run_index_pass(conn, config, shared);
@@ -664,6 +728,28 @@ fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
             let _ = cmd.reply.send(Err(e));
         }
     }
+}
+
+fn write_sync_commit(
+    conn: &mut Connection,
+    commit: &SyncCommit,
+    reply: &Sender<Result<CommitOutcome, MailError>>,
+    shared: &SharedState,
+) {
+    let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+    let res = apply_commit(conn, &cfg, commit);
+    if let Ok(out) = &res
+        && !out.changed_threads.is_empty()
+    {
+        if let Ok(mut fi) = shared.fast_index.write() {
+            let _ = fi.refresh_threads(conn, &out.changed_threads);
+        }
+        let (msgs, threads) = read_counts(conn);
+        shared.msg_count.store(msgs, Ordering::Relaxed);
+        shared.thread_count.store(threads, Ordering::Relaxed);
+        shared.emit_changed(&out.changed_threads, true);
+    }
+    let _ = reply.send(res);
 }
 
 fn write_index_sent_file(

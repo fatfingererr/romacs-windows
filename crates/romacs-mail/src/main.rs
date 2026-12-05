@@ -45,6 +45,7 @@ fn run(args: &[String]) -> Result<(), MailError> {
         "tag" => cmd_tag(rest),
         "send" => cmd_send(rest),
         "status" => cmd_status(rest),
+        "sync" => cmd_sync(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -57,7 +58,7 @@ fn run(args: &[String]) -> Result<(), MailError> {
 }
 
 fn usage() -> &'static str {
-    "usage: romacs-mail <serve|index|import-notmuch|search|count|show|part|tag|send|status> [args]"
+    "usage: romacs-mail <serve|index|import-notmuch|search|count|show|part|tag|send|status|sync> [args]\n       romacs-mail sync [--dry-run] [ACCOUNT]"
 }
 
 fn cmd_serve(args: &[String]) -> Result<(), MailError> {
@@ -306,6 +307,16 @@ fn cmd_status(args: &[String]) -> Result<(), MailError> {
     let (socket_path, _) = split_socket_flag(args)?;
     let mut client = MailClient::connect(&socket_path)?;
     let res = client.call("status", &json!({}))?;
+    println!("{res}");
+    Ok(())
+}
+
+fn cmd_sync(args: &[String]) -> Result<(), MailError> {
+    let (socket_path, rest) = split_socket_flag(args)?;
+    let dry_run = rest.contains(&"--dry-run");
+    let account = rest.iter().find(|a| !a.starts_with("--"));
+    let mut client = MailClient::connect(&socket_path)?;
+    let res = client.call("sync", &json!({ "account": account, "dry_run": dry_run }))?;
     println!("{res}");
     Ok(())
 }
