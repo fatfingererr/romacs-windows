@@ -184,7 +184,7 @@ def tree_calls(root, names):
         try:
             found += calls(path, text, names)
         except lf.ReadError as exc:
-            errors.append(f'gap_callers: {path} does not read: {exc}')
+            errors.append(f'{path}: does not read ({exc}); fix: balance it, or teach tools/lib/lisp_functions.py its syntax')
     return found, errors
 
 

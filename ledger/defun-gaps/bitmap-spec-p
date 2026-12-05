@@ -1,2 +1,2 @@
-no shipped Lisp calls it and it is no command
+Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display); romacs-frame.el checks a :stipple value with it
 called: lisp/ui/romacs-frame.el romacs--merge-face-attribute
