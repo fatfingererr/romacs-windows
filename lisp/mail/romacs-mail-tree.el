@@ -1085,7 +1085,9 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   (add-hook 'kill-buffer-hook #'romacs-mail-tree--cancel-timer nil t)
   (add-hook 'window-size-change-functions #'romacs-mail-tree--resized nil t)
   (add-hook 'post-command-hook #'romacs-mail-tree--follow nil t)
-  (add-hook 'window-selection-change-functions #'romacs-mail-tree--focus-changed nil t))
+  (add-hook 'window-selection-change-functions #'romacs-mail-tree--focus-changed nil t)
+  ;; A draw replaces the rows' text, and the marks on it with it.
+  (add-hook 'romacs-list-highlight-hook #'romacs-mail-tree--mark-selection nil t))
 
 ;;;###autoload
 (defun romacs-mail-tree (thread-id)
