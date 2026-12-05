@@ -4,6 +4,7 @@
 //! (`append_window'), and the measurement that shares its geometry
 //! (`measure_inner').
 use super::{fringe, glyphless, ink, add_cursor, advance, CharCell, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
+use crate::wrap::AT_ROW_TOP;
 
 /// Paint SNAPSHOT's window at OX, OY, its ink reaching into PADDING beside
 /// its box, and report its rows (`WindowEnd`).
@@ -501,7 +502,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             // it shows on the row's first glyph: the left truncation glyph,
             // else the first in view.
             let in_view = if inside { in_from_left(x, cursor) } else { in_from_left(x, advance_px) };
-            let mark_ascent = if in_view || left_mark(shift) == 0.0 { ascent } else { metrics[0].0 };
+            let mark_ascent = if in_view || left_mark(shift) == 0.0 { ascent } else { AT_ROW_TOP };
             let cell = if in_view { shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: cursor, byte: from }) }
                 else if left_mark(shift) > 0.0 { Some(CharCell { x: x0, width: left_mark(shift), byte: None }) }
                 else { first_in_view = Some(row_start); None };

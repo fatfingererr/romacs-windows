@@ -678,7 +678,7 @@ impl Walk<'_> {
                 // wholly), it shows on the row's first glyph: the left
                 // truncation glyph, else the first in view.
                 let in_view = if inside { in_from_left(x, cursor) } else { in_from_left(s.x, advance_px) };
-                let mark_ascent = if in_view || left_mark == 0.0 { ascent } else { default.0 };
+                let mark_ascent = if in_view || left_mark == 0.0 { ascent } else { AT_ROW_TOP };
                 rect = Some((at, if at == x - shift { cursor } else { default.2 }, s.row_height, mark_ascent));
                 on = if in_view { crate::shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: cursor, byte: from }) }
                     else if left_mark > 0.0 { Some(CharCell { x: x0, width: left_mark, byte: None }) }
@@ -993,6 +993,10 @@ fn settle(ops: &mut [Op], height: f32, images: &[(usize, f32)], line: &LineText)
     }
     (bottom, row_ascent)
 }
+
+/// The ascent of a cursor on a row's left truncation glyph: one no row
+/// reaches, so the cursor stays at the row's top, where that glyph is drawn.
+pub(crate) const AT_ROW_TOP: f32 = f32::INFINITY;
 
 /// The cursor rectangle RECT (x, width, height, ascent) of a row settled
 /// on ASCENT and HEIGHT tall: how far below the row's top it sits, and

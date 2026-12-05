@@ -185,8 +185,9 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
 }
 
 /// A VM's window showing what INSERT (Lisp) inserts, truncated, 400 by
-/// 200 with 8-pixel fringes, scrolled SCROLL pixels, point at byte POINT.
-fn vm_window(insert: &str, scroll: u32, point: usize) -> WindowSnapshot {
+/// 200 with FRINGE-pixel fringes, scrolled SCROLL pixels, point at byte
+/// POINT.
+fn vm_window(insert: &str, fringe: u32, scroll: u32, point: usize) -> WindowSnapshot {
     let mut vm = romacs_vm::Vm::new();
     let face = vm.display_default_face().unwrap();
     let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
@@ -194,7 +195,7 @@ fn vm_window(insert: &str, scroll: u32, point: usize) -> WindowSnapshot {
     vm.eval_source(&format!("(set-buffer (get-buffer-create \"scrolled\")) (insert {insert}) (set-window-buffer nil (current-buffer))")).unwrap();
     let mut snapshot = vm.frame_snapshot(800, 600).unwrap().windows.remove(0).snapshot;
     (snapshot.hscroll, snapshot.wrap, snapshot.point_byte) = (Hscroll { rows: scroll, point_row: scroll }, LineWrap::Truncate, point);
-    snapshot.chrome = WindowChrome { left_fringe: 8, right_fringe: 8, ..snapshot.chrome };
+    snapshot.chrome = WindowChrome { left_fringe: fringe, right_fringe: fringe, ..snapshot.chrome };
     (snapshot.width, snapshot.height) = (400, 200);
     snapshot
 }
@@ -225,7 +226,7 @@ fn whole_px(x: f32) -> u32 {
 #[test]
 fn point_scrolled_out_settles_on_the_short_glyph_first_in_view() {
     let insert = r#""a" (propertize "b" 'face '(:height 0.7)) (propertize "c" 'face '(:box (:line-width 9))) "def\n""#;
-    let probe = vm_window(insert, 0, 0);
+    let probe = vm_window(insert, 8, 0, 0);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, romacs_display_protocol::Color::WHITE).unwrap();
     let at = |want: char| frame.glyphs.iter().find_map(|g| match g {
         FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } if *char == want => Some((*x, *y)),
@@ -235,7 +236,7 @@ fn point_scrolled_out_settles_on_the_short_glyph_first_in_view() {
     assert!(b_y > a_y, "b settles below a ({b_y} > {a_y})");
     // Scrolled just past a.
     let scroll = whole_px(b - a);
-    assert_eq!(inverted_both_ways(|point| vm_window(insert, scroll, point), 4, 0), vec!['b']);
+    assert_eq!(inverted_both_ways(|point| vm_window(insert, 8, scroll, point), 4, 0), vec!['b']);
 }
 
 /// Point on the variation selector of `❤︎`, a composed sequence wholly
@@ -243,7 +244,7 @@ fn point_scrolled_out_settles_on_the_short_glyph_first_in_view() {
 #[test]
 fn point_inside_a_composition_scrolled_out_shows_on_the_first_glyph_in_view() {
     let insert = r#""❤︎bcdef\n""#;
-    let probe = vm_window(insert, 0, 0);
+    let probe = vm_window(insert, 8, 0, 0);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, romacs_display_protocol::Color::WHITE).unwrap();
     let b = frame.glyphs.iter().find_map(|g| match g {
         FrameGlyph::Char { char: 'b', x, .. } => Some(*x),
@@ -251,7 +252,7 @@ fn point_inside_a_composition_scrolled_out_shows_on_the_first_glyph_in_view() {
     }).unwrap();
     assert!(frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { composed: Some(text), .. } if &**text == "\u{2764}\u{fe0e}")), "one composed glyph");
     let scroll = whole_px(b - 8.0);
-    assert_eq!(inverted_both_ways(|point| vm_window(insert, scroll, point), 7, 3), vec!['b']);
+    assert_eq!(inverted_both_ways(|point| vm_window(insert, 8, scroll, point), 7, 3), vec!['b']);
 }
 
 /// With `a` scrolled out, a control character first in view shows as
@@ -268,4 +269,25 @@ fn point_scrolled_out_inverts_the_first_glyph_of_a_control_character() {
     assert_eq!(bytes, [('^', Some(1)), ('A', Some(1))], "C-a shows as two glyphs of its byte");
     assert_eq!(inverted_both_ways(at, 3, 1), vec!['^'], "point on C-a");
     assert_eq!(inverted_both_ways(at, 3, 0), vec!['^'], "point on a, scrolled out");
+}
+
+/// Without fringes, point on `a`, wholly scrolled out, shows on the left
+/// `$`, which sits at the top of a row a tall boxed `c` settles down: the
+/// cursor sits there too, not on the row's baseline.
+#[test]
+fn point_scrolled_out_onto_the_left_mark_sits_where_the_mark_does() {
+    let insert = r#""ab" (propertize "c" 'face '(:height 2.5 :box (:line-width 9))) "def\n""#;
+    let probe = vm_window(insert, 0, 0, 0);
+    let color = romacs_display_protocol::Color::WHITE;
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, color).unwrap();
+    let at = |frame: &romacs_display_protocol::FrameGlyphBuffer, want: char| frame.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } if *char == want => Some((*x, *y)),
+        _ => None,
+    }).unwrap();
+    let ((a, _), (b, _)) = (at(&frame, 'a'), at(&frame, 'b'));
+    let scroll = whole_px(b - a);
+    let window = |point| vm_window(insert, 0, scroll, point);
+    let (whole, _) = romacs_layout::layout_frame_with_cursors(&frame_of(window(0)), 1, probe.id, color).unwrap();
+    assert_eq!(whole.active_cursor().unwrap().y, at(&whole, '$').1, "the cursor sits where `$` does");
+    assert_eq!(inverted_both_ways(window, 3, 0), vec!['$']);
 }
