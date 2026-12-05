@@ -354,6 +354,7 @@ pub fn idle_round() {
 /// The evaluator waits for input: its span of work ended, a stall kept when
 /// it ran past the threshold.
 pub fn waiting() {
+    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return; }
     WAITS.fetch_add(1, Ordering::Relaxed);
     span_ended();
 }
@@ -578,14 +579,18 @@ fn look(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, flush: 
         crate::stderr::line(&format!("romacs-stall: {line}"));
         romacs_vm::host::note_stall(line);
     }
-    let span = span::read();
-    let since = span.since;
-    let running = (since != 0).then(|| now().saturating_sub(since)).filter(|&ran| ran >= THRESHOLD.load(Ordering::Relaxed));
-    let Some(ran) = running else {
+    romacs_vm::host::note_ongoing_stall(running(stall, busy, startup, span::read()));
+}
+
+/// The record of what runs in SPAN, read whole at its tick: the stall
+/// going on, watched in STALL, or else the busy stretch BUSY watches.
+/// STARTUP is startup's span's start.
+fn running(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, span: span::Span) -> Option<String> {
+    let (since, ran) = (span.since, span.ran());
+    if since == 0 || ran < THRESHOLD.load(Ordering::Relaxed) {
         stall.take();
-        romacs_vm::host::note_ongoing_stall(busy::look(busy, span, now()));
-        return;
-    };
+        return busy::look(busy, span);
+    }
     // A stall is no window of a busy stretch: the next is judged afresh.
     *busy = busy::Watch::NONE;
     if stall.as_ref().is_some_and(|s| s.since != since) { stall.take(); }
@@ -593,7 +598,7 @@ fn look(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, flush: 
     watch(watched, span, ran);
     let line = record(watched, ran, since == startup, None);
     if said(&mut watched.said, ran) { crate::stderr::line(&format!("romacs-stall: {line}")); }
-    romacs_vm::host::note_ongoing_stall(Some(line));
+    Some(line)
 }
 
 /// Sample STALL, RAN ns into SPAN, when a sample is due, and read the
@@ -952,15 +957,15 @@ mod tests {
         let (mut stall, mut busy) = (None, busy::Watch::NONE);
         SINCE.store(0, Ordering::Relaxed);
         let start = now();
-        assert!(busy::look(&mut busy, span::read(), start).is_none());
+        assert!(busy::look(&mut busy, span::read_at(start)).is_none());
         THRESHOLD.store(1, Ordering::Relaxed);
         SINCE.store(start, Ordering::Relaxed);
         look(&mut stall, &mut busy, 0, false);
         assert!(stall.is_some(), "a stall is watched");
         SINCE.store(0, Ordering::Relaxed);
         BUSY.fetch_add(20 * second, Ordering::Relaxed);
-        assert!(busy::look(&mut busy, span::read(), start + 21 * second).is_none(), "the stall's 20 s are not a stretch");
-        assert!(busy::look(&mut busy, span::read(), start + 22 * second).is_none(), "nor the idle second after");
+        assert!(busy::look(&mut busy, span::read_at(start + 21 * second)).is_none(), "the stall's 20 s are not a stretch");
+        assert!(busy::look(&mut busy, span::read_at(start + 22 * second)).is_none(), "nor the idle second after");
         THRESHOLD.store(u64::MAX, Ordering::Relaxed);
     }
 
@@ -974,7 +979,7 @@ mod tests {
         let mut busy = busy::Watch::NONE;
         SINCE.store(0, Ordering::Relaxed);
         let start = now();
-        assert!(busy::look(&mut busy, span::read(), start).is_none());
+        assert!(busy::look(&mut busy, span::read_at(start)).is_none());
         THRESHOLD.store(1, Ordering::Relaxed);
         working();
         waiting();
@@ -983,8 +988,36 @@ mod tests {
         HELD.store(false, Ordering::Relaxed);
         // The stall's 10 s, as its end counted them.
         BUSY.fetch_add(10 * second, Ordering::Relaxed);
-        assert!(busy::look(&mut busy, span::read(), start + 10 * second).is_none(), "the stall's time is not a stretch");
-        assert!(busy::look(&mut busy, span::read(), start + 11 * second).is_none(), "nor the idle second after");
+        assert!(busy::look(&mut busy, span::read_at(start + 10 * second)).is_none(), "the stall's time is not a stretch");
+        assert!(busy::look(&mut busy, span::read_at(start + 11 * second)).is_none(), "nor the idle second after");
+    }
+
+    /// One look judges a stall and a busy window at the one tick its span
+    /// was read at.  A span begun 9 s into a busy stretch, read at 9.995 s,
+    /// is short of a stall then, and the stretch short of being said.  It
+    /// ends a stall at 10.010 s; the look at 10.020 s drops the stretch.
+    /// Neither is said as a busy stretch.
+    #[test]
+    fn one_look_judges_a_stall_and_a_busy_window_at_one_tick() {
+        let _guard = lock_tests();
+        let (second, ms) = (1_000_000_000, 1_000_000);
+        THRESHOLD.store(second, Ordering::Relaxed);
+        let (mut stall, mut busy) = (None, busy::Watch::NONE);
+        let start = 1_000;
+        SINCE.store(0, Ordering::Relaxed);
+        assert!(running(&mut stall, &mut busy, 0, span::read_at(start)).is_none());
+        for n in 1..=9 {
+            BUSY.fetch_add(second, Ordering::Relaxed);
+            assert!(running(&mut stall, &mut busy, 0, span::read_at(start + n * second)).is_none(), "{n} s: not yet said");
+        }
+        SINCE.store(start + 9 * second, Ordering::Relaxed);
+        assert!(running(&mut stall, &mut busy, 0, span::read_at(start + 9_995 * ms)).is_none(), "9.995 s: neither a stall nor said");
+        assert!(stall.is_none());
+        SINCE.store(0, Ordering::Relaxed);
+        BUSY.fetch_add(1_010 * ms, Ordering::Relaxed);
+        STALLS_ENDED.fetch_add(1, Ordering::Relaxed);
+        assert!(running(&mut stall, &mut busy, 0, span::read_at(start + 10_020 * ms)).is_none(), "the stall's end drops the stretch");
+        THRESHOLD.store(u64::MAX, Ordering::Relaxed);
     }
 
     /// Past its SAMPLES, a stall keeps its first ones and its latest last.

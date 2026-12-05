@@ -1,20 +1,23 @@
 //! The evaluator's span of work as the watchdog's thread reads it: when it
 //! began, the time the spans before it worked, its CPU baseline and the
-//! stalls that ended, all of one moment.  The evaluator alone writes them,
+//! stalls that ended, all of one moment, and that moment's tick.  The evaluator alone writes them,
 //! inside [`publish`]; a reader retries while a write is under way or one
 //! came between its loads (a sequence lock), so it never blocks the
 //! evaluator and never reads a span's start with another span's sums.
-use super::{BUSY, CPU_SINCE, SINCE, STALLS_ENDED};
+use super::{BUSY, CPU_SINCE, SINCE, STALLS_ENDED, now};
 use std::sync::atomic::{AtomicU64, Ordering, fence};
 
 /// Odd while the evaluator writes the span, bumped twice per write.
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// The span at one moment: its start ([`SINCE`], 0 between spans), the
-/// spans that ended ([`BUSY`]), its CPU baseline ([`CPU_SINCE`]) and the
-/// stalls ended so far ([`STALLS_ENDED`]).
+/// The span at one moment, AT: its start ([`SINCE`], 0 between spans),
+/// the spans that ended ([`BUSY`]), its CPU baseline ([`CPU_SINCE`]) and
+/// the stalls ended so far ([`STALLS_ENDED`]).  AT is read inside the read,
+/// so a span open then had not ended by AT (its end is read inside its
+/// write): one look judges a stall and a busy window at the same AT.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Span {
+    pub(super) at: u64,
     pub(super) since: u64,
     pub(super) busy: u64,
     pub(super) cpu: u64,
@@ -25,6 +28,11 @@ impl Span {
     /// The nanoseconds worked until AT, the span running included.
     pub(super) fn worked(self, at: u64) -> u64 {
         self.busy + if self.since == 0 { 0 } else { at.saturating_sub(self.since) }
+    }
+
+    /// How long the span running had run at AT; 0 between spans.
+    pub(super) fn ran(self) -> u64 {
+        if self.since == 0 { 0 } else { self.at.saturating_sub(self.since) }
     }
 }
 
@@ -47,6 +55,7 @@ pub(super) fn read() -> Span {
             continue;
         }
         let span = Span {
+            at: now(),
             since: SINCE.load(Ordering::Relaxed),
             busy: BUSY.load(Ordering::Relaxed),
             cpu: CPU_SINCE.load(Ordering::Relaxed),
@@ -55,6 +64,12 @@ pub(super) fn read() -> Span {
         fence(Ordering::Acquire);
         if SEQUENCE.load(Ordering::Relaxed) == sequence { return span; }
     }
+}
+
+/// The span now, as if read at AT: a test's clock.
+#[cfg(test)]
+pub(super) fn read_at(at: u64) -> Span {
+    Span { at, ..read() }
 }
 
 #[cfg(test)]
@@ -105,8 +120,8 @@ mod tests {
             });
             let mut before = 0;
             while !done.load(Ordering::Relaxed) {
-                let at = super::super::now();
-                let worked = read().worked(at);
+                let span = read();
+                let worked = span.worked(span.at);
                 assert!(worked >= before, "the time worked went back: {worked} after {before}");
                 before = worked;
             }

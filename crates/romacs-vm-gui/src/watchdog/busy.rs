@@ -164,10 +164,10 @@ fn record(busy: &Busy, ns: u64, counts: Counts) -> String {
     line.to_string()
 }
 
-/// The window ending AT, SPAN then, judged once [`LATEST`] long: its start
-/// and whether the evaluator worked [`DUTY`] percent of it.
-fn judge(window: &mut Option<Window>, span: Span, at: u64) -> Option<(Window, bool)> {
-    let worked = span.worked(at);
+/// The window ending at SPAN's tick, judged once [`LATEST`] long: its
+/// start and whether the evaluator worked [`DUTY`] percent of it.
+fn judge(window: &mut Option<Window>, span: Span) -> Option<(Window, bool)> {
+    let (at, worked) = (span.at, span.worked(span.at));
     let Some(then) = *window else {
         *window = Some(Window { at, worked, counts: Counts::now() });
         return None;
@@ -178,13 +178,15 @@ fn judge(window: &mut Option<Window>, span: Span, at: u64) -> Option<(Window, bo
     Some((then, worked.saturating_sub(then.worked).saturating_mul(100) >= length.saturating_mul(DUTY)))
 }
 
-/// One look AT, no stall going on, SPAN then, at the evaluator's work: the
-/// busy stretch's record once past [`ONGOING`], said on stderr when due.  A
+/// One look at the evaluator's work, SPAN read at its tick, no stall going
+/// on: the busy stretch's record once past [`ONGOING`], said on stderr
+/// when due.  A
 /// stall that ended since the window began, seen running or not, is no
 /// part of a stretch: the window and stretch go, the next judged afresh.
-pub(super) fn look(watch: &mut Watch, span: Span, at: u64) -> Option<String> {
+pub(super) fn look(watch: &mut Watch, span: Span) -> Option<String> {
+    let at = span.at;
     if span.stalls != watch.stalls { *watch = Watch { stalls: span.stalls, ..Watch::NONE }; }
-    match judge(&mut watch.window, span, at) {
+    match judge(&mut watch.window, span) {
         Some((_, false)) => watch.stretch = None,
         Some((then, true)) if watch.stretch.is_none() => {
             watch.stretch = Some(Busy { since: then.at, start: then.counts, ..Busy::default() });
@@ -241,7 +243,7 @@ mod tests {
         let mut line = None;
         for second in 1..=seconds {
             super::super::BUSY.fetch_add(work, Ordering::Relaxed);
-            line = look(watch, super::super::span::read(), at + second * SECOND);
+            line = look(watch, super::super::span::read_at(at + second * SECOND));
         }
         line
     }
@@ -254,7 +256,7 @@ mod tests {
         let since = 1_000;
         super::super::SINCE.store(since, Ordering::Relaxed);
         let mut watch = Watch::default();
-        assert!(look(&mut watch, super::super::span::read(), since).is_none());
+        assert!(look(&mut watch, super::super::span::read_at(since)).is_none());
         assert!(seconds(&mut watch, since, 9, 0).is_none(), "not yet said");
         assert!(watch.stretch.is_some());
         let line: serde_json::Value = serde_json::from_str(&seconds(&mut watch, since + 9 * SECOND, 1, 0).unwrap()).unwrap();
@@ -273,11 +275,11 @@ mod tests {
         let _guard = super::super::lock_tests();
         super::super::SINCE.store(0, Ordering::Relaxed);
         let mut watch = Watch::default();
-        look(&mut watch, super::super::span::read(), SECOND);
+        look(&mut watch, super::super::span::read_at(SECOND));
         let line: serde_json::Value = serde_json::from_str(&seconds(&mut watch, SECOND, 11, 950_000_000).unwrap()).unwrap();
         assert_eq!(line["ms"].as_u64(), Some(11_000));
         let mut idle = Watch::default();
-        look(&mut idle, super::super::span::read(), SECOND);
+        look(&mut idle, super::super::span::read_at(SECOND));
         assert!(seconds(&mut idle, SECOND, 30, 10_000_000).is_none());
         assert!(idle.stretch.is_none());
     }
