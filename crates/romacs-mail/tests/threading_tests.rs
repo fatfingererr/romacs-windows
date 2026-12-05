@@ -178,7 +178,7 @@ fn upgrade_tries_again_when_a_file_cannot_be_read() {
         let mut conn = open_writer(&db).expect("open");
         index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
         conn.execute_batch(
-            "UPDATE messages SET in_reply_to = 'ann@example.org' WHERE message_id LIKE 'reply-%';
+            "UPDATE messages SET in_reply_to = 'message of ann@example.org' WHERE message_id LIKE 'reply-%';
              UPDATE files SET path = path || '.gone'
                WHERE message_id = (SELECT id FROM messages WHERE message_id = 'reply-alpha@example.org');
              PRAGMA user_version = 0;",
@@ -191,7 +191,7 @@ fn upgrade_tries_again_when_a_file_cannot_be_read() {
     let kept: String = conn
         .query_row("SELECT in_reply_to FROM messages WHERE message_id = 'reply-alpha@example.org'", [], |r| r.get(0))
         .expect("row");
-    assert_eq!(kept, "ann@example.org", "its row is left for the retry");
+    assert_eq!(kept, "message of", "its row is left for the retry, less the author's address");
 }
 
 #[test]
@@ -260,4 +260,58 @@ fn tag_counts_agree_with_count() {
         assert_eq!(c.threads, want, "tag {}", c.tag);
     }
     assert_eq!(romacs_mail::db::tags::folders(&conn).expect("folders"), ["Inbox"]);
+}
+
+/// A reply whose headers name the parent's author as a bare `<addr>`, as VM
+/// and some list software write: the author is not among its own From,
+/// To or Cc, but is the sender of indexed mail.
+fn author_reply(root: &Path, n: u32, topic: &str) {
+    write_msg(
+        root,
+        &format!("{n}.root:2,S"),
+        &format!(
+            "Message-ID: <root-{topic}@example.org>\r\nFrom: Ann Example <ann@example.org>\r\n\
+             Subject: {topic}\r\nDate: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nStart.\r\n"
+        ),
+    );
+    write_msg(
+        root,
+        &format!("{n}.reply:2,S"),
+        &format!(
+            "Message-ID: <reply-{topic}@example.org>\r\nFrom: Bo Example <bo@example.org>\r\n\
+             To: list@example.org\r\n\
+             In-Reply-To: <ann@example.org> Monday, 1 December 2026 10:00:00 +0000\r\n\
+             References: <root-{topic}@example.org> <ann@example.org>\r\n\
+             Subject: Re: {topic}\r\nDate: Mon, 01 Dec 2026 11:00:00 +0000\r\n\r\nReply.\r\n"
+        ),
+    );
+}
+
+#[test]
+fn bare_author_addresses_do_not_merge_threads() {
+    let bulk = TempDir::new().expect("tempdir");
+    let root = bulk.path().join("Mail");
+    author_reply(&root, 1, "alpha");
+    author_reply(&root, 2, "beta");
+    let mut conn = open_writer(&bulk.path().join("index.sqlite")).expect("open");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("bulk index");
+    assert_two_threads(&conn);
+
+    let inc = TempDir::new().expect("tempdir");
+    let root = inc.path().join("Mail");
+    author_reply(&root, 1, "alpha");
+    let mut conn = open_writer(&inc.path().join("index.sqlite")).expect("open");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("bulk index");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    author_reply(&root, 2, "beta");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("incremental index");
+    assert_two_threads(&conn);
+    let (irt, refs): (String, String) = conn
+        .query_row(
+            "SELECT in_reply_to, references_ids FROM messages WHERE message_id = 'reply-beta@example.org'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("row");
+    assert_eq!((irt.as_str(), refs.as_str()), ("", "root-beta@example.org"));
 }

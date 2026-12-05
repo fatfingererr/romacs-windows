@@ -1,5 +1,6 @@
 //! Index upgrades keyed on `PRAGMA user_version`, run when the writer opens.
 
+use crate::db::authors::{drop_stored_authors, sender_addresses};
 use crate::db::threads::rebuild_all_threads_in;
 use crate::mime::{msgid, parse_thread_ids};
 use crate::model::MailError;
@@ -53,17 +54,11 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
         {
             let mut upd =
                 tx.prepare_cached("UPDATE messages SET in_reply_to = ?1, references_ids = ?2 WHERE id = ?3")?;
-            let mut known = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE message_id = ?1)")?;
-            // A sender's address that is no message's id names an author.
-            let mut link = |t: &String| -> Result<bool, MailError> {
-                Ok(!senders.contains(&t.to_ascii_lowercase()) || known.query_row([t], |r| r.get(0))?)
-            };
             for (id, irt, refs) in &reread {
-                let irt = keep(irt, &mut link)?;
-                let refs = keep(refs, &mut link)?;
                 upd.execute(params![irt.join(" "), refs.join(" "), id])?;
             }
         }
+        drop_stored_authors(&tx)?;
         rebuild_all_threads_in(&tx)?;
     }
     if failed == 0 {
@@ -81,19 +76,6 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
         );
     }
     Ok(())
-}
-
-fn keep<'a>(
-    ids: &'a [String],
-    link: &mut impl FnMut(&String) -> Result<bool, MailError>,
-) -> Result<Vec<&'a str>, MailError> {
-    let mut out = Vec::new();
-    for id in ids {
-        if link(id)? {
-            out.push(id.as_str());
-        }
-    }
-    Ok(out)
 }
 
 fn version(conn: &Connection) -> Result<i64, MailError> {
@@ -173,29 +155,6 @@ fn load_suspects(
         .collect()
 }
 
-/// Every sender's address, lower-cased: older parsing took these from
-/// comments as ids, and as ids they merge unrelated threads.
-fn sender_addresses(conn: &Connection) -> Result<FxHashSet<String>, MailError> {
-    let mut stmt = conn.prepare("SELECT DISTINCT from_addr FROM messages")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    let mut out = FxHashSet::default();
-    for row in rows {
-        if let Some(addr) = address_of(&row?) {
-            out.insert(addr);
-        }
-    }
-    Ok(out)
-}
-
-/// The address in a stored `Name <addr>` or bare `addr`, lower-cased.
-fn address_of(from: &str) -> Option<String> {
-    let addr = match (from.rfind('<'), from.rfind('>')) {
-        (Some(open), Some(close)) if open < close => &from[open + 1..close],
-        _ => from.trim(),
-    };
-    addr.contains('@').then(|| addr.to_ascii_lowercase())
-}
-
 /// Whether stored ids look wrong: a token that is no id, several
 /// `In-Reply-To` tokens (a comment that held an address), or a token that is
 /// some sender's address.
@@ -213,7 +172,7 @@ fn plausible_only(stored: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_of, suspect};
+    use super::suspect;
     use rustc_hash::FxHashSet;
 
     #[test]
@@ -225,12 +184,5 @@ mod tests {
         assert!(suspect("a@x.example.org ann@example.org", "", &senders));
         assert!(suspect("", "a@x.example.org Ann@Example.org", &senders));
         assert!(suspect("ann@example.org", "", &senders));
-    }
-
-    #[test]
-    fn sender_addresses_from_stored_from() {
-        assert_eq!(address_of("Ann Example <Ann@Example.org>").as_deref(), Some("ann@example.org"));
-        assert_eq!(address_of("ann@example.org").as_deref(), Some("ann@example.org"));
-        assert_eq!(address_of("Unknown"), None);
     }
 }
