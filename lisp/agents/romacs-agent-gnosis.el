@@ -188,14 +188,37 @@ KEYS lists allowed fields; WHAT names the field in error messages."
     (romacs-mcp--object "type" "object" "properties" props
                         "required" ["action"] "additionalProperties" :false)))
 
-(defun romacs-agent-gnosis--register (name description actions properties handler)
-  "Register consolidated Gnosis MCP tool NAME with ACTIONS and HANDLER."
+(defun romacs-agent-gnosis--check-action-args (tool action arguments action-args)
+  "Validate that ACTION is known for TOOL and ARGUMENTS uses only allowed keys.
+ACTION-ARGS is an alist of (ACTION . ALLOWED-KEYS) pairs; \"action\" and
+\"instance\" are always permitted."
+  (let ((entry (assoc action action-args)))
+    (unless entry (user-error "Unknown %s action: %s" tool action))
+    (let ((allowed (cdr entry))
+          (bad nil))
+      (maphash (lambda (key _value)
+                 (unless (or (equal key "action")
+                             (equal key "instance")
+                             (member key allowed))
+                   (push key bad)))
+               arguments)
+      (when bad
+        (user-error "Unsupported argument%s for %s action %s: %s"
+                    (if (cdr bad) "s" "")
+                    tool action
+                    (mapconcat #'identity (sort bad #'string<) ", "))))))
+
+(defun romacs-agent-gnosis--register (name description action-args properties handler)
+  "Register consolidated Gnosis MCP tool NAME with ACTION-ARGS and HANDLER.
+ACTION-ARGS maps each action name to its list of allowed argument keys."
   (romacs-mcp-register-tool
-   name description (romacs-agent-gnosis--schema actions properties)
+   name description (romacs-agent-gnosis--schema (mapcar #'car action-args) properties)
    (lambda (arguments)
      (romacs-mcp--instance arguments)
-     (let ((value (funcall handler (romacs-agent-gnosis--req-string arguments "action") arguments)))
-       (if (stringp value) value (romacs-agent-gnosis--json value))))))
+     (let ((action (romacs-agent-gnosis--req-string arguments "action")))
+       (romacs-agent-gnosis--check-action-args name action arguments action-args)
+       (let ((value (funcall handler action arguments)))
+         (if (stringp value) value (romacs-agent-gnosis--json value)))))))
 
 ;;; Study tool (lazy-loads `gnosis-agent')
 
@@ -243,8 +266,15 @@ current (active practice reservation or null), status (exact session-id: practic
 results (per-item outcomes of practice or tutoring session-id), resume (schedule unfinished session-id), \
 cancel (cancel pending/interrupted session-id keeping evidence), sessions (discover retained sessions: \
 optional limit 1..50, cursor token, kind agent-review|practice|due)."
- '("start_practice" "start_practice_groups" "start_review_groups"
-   "current" "status" "results" "resume" "cancel" "sessions")
+ '(("start_practice" "thema-ids" "topic-ids" "limit" "policy")
+   ("start_practice_groups" "tags" "thema-groups" "limit" "policy")
+   ("start_review_groups" "tags" "thema-groups" "limit")
+   ("current")
+   ("status" "session-id")
+   ("results" "session-id")
+   ("resume" "session-id")
+   ("cancel" "session-id")
+   ("sessions" "limit" "cursor" "kind"))
  '(("session-id" . "string") ("limit" . "integer") ("cursor" . "string")
    ("kind" . "string") ("policy" . "object") ("thema-ids" . "array")
    ("topic-ids" . "array") ("tags" . "array") ("thema-groups" . "array"))
@@ -276,7 +306,10 @@ Actions: start (questions array up to 128 records {id, type, question, answer[],
 reference-answer, rubric, hints[], parathema, tags[], source}, goal, source), status (session-id), \
 results (transcript and outcomes for session-id), save_question (save question-id from paused session-id \
 as an ordinary thema on explicit request)."
- '("start" "status" "results" "save_question")
+ '(("start" "questions" "goal" "source")
+   ("status" "session-id")
+   ("results" "session-id")
+   ("save_question" "session-id" "question-id"))
  '(("session-id" . "string") ("question-id" . "string") ("questions" . "array")
    ("goal" . "string") ("source" . "string"))
  #'romacs-agent-gnosis--tutor)
@@ -339,7 +372,13 @@ up to 500), vocabulary (kind \"tags\" or \"sources\", optional limit, cursor), s
 by id), encounter (read-only metadata of running native encounter), preview (owner from fetch + changes \
 [{id, revision, add-tags?, remove-tags?, add-sources?, remove-sources?}] -> plan + plan-token), \
 apply (atomically apply plan-token)."
- '("search" "fetch" "vocabulary" "source" "encounter" "preview" "apply")
+ '(("search" "text" "tag" "source-id" "limit" "cursor")
+   ("fetch" "ids")
+   ("vocabulary" "kind" "limit" "cursor")
+   ("source" "id")
+   ("encounter")
+   ("preview" "owner" "changes")
+   ("apply" "plan-token"))
  '(("ids" . "array") ("text" . "string") ("tag" . "string") ("source-id" . "string")
    ("kind" . "string") ("id" . "string") ("limit" . "integer") ("cursor" . "string")
    ("owner" . "string") ("changes" . "array") ("plan-token" . "string"))
@@ -453,7 +492,9 @@ tags[], aliases[], rubric, kind lecture|contrast|rework-replace|rework-split|rew
 page, span, agent, reason, target, target-revision}] into inbox.org for learner approval without opening \
 the DB), inbox (inspect pending/recent proposals: optional state pending|applied|rejected|duplicate, \
 limit)."
- '("create" "propose" "inbox")
+ '(("create" "cards" "dry-run")
+   ("propose" "drafts")
+   ("inbox" "state" "limit"))
  '(("cards" . "array") ("dry-run" . "boolean") ("drafts" . "array")
    ("state" . "string") ("limit" . "integer"))
  #'romacs-agent-gnosis--cards)
@@ -499,7 +540,15 @@ Actions: status (renderer availability and open viewers), scenes (managed scenes
 observation), close (close viewer and free resources), card_preview (preview find|name model card on \
 resource+target; optional question, answer, view, cues, alternates, tags, parathema -> plan + \
 plan-token), card_save (save plan-token idempotently)."
- '("status" "scenes" "describe" "show" "observe" "close" "card_preview" "card_save")
+ '(("status")
+   ("scenes")
+   ("describe" "resource")
+   ("show" "resource" "view" "labels" "highlight")
+   ("observe" "viewer")
+   ("close" "viewer")
+   ("card_preview" "resource" "type" "target" "question" "answer"
+    "view" "cues" "alternates" "tags" "parathema")
+   ("card_save" "plan-token"))
  '(("resource" . "string") ("viewer" . "string") ("view" . "array") ("labels" . "boolean")
    ("highlight" . "array") ("type" . "string") ("target" . "string") ("question" . "string")
    ("answer" . "string") ("cues" . "array") ("alternates" . "array") ("tags" . "array")

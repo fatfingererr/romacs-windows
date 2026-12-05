@@ -269,13 +269,15 @@
   (gnosis-test-with-db
     (gnosis-inbox-add (list (gnosis-test-inbox--draft)))
     ;; Simulate a crash after the database commit but before the file write.
-    (gnosis-inbox-apply (car (gnosis-test-inbox--entries)))
-    (let ((rows (gnosis-test-inbox--rows)))
-      (gnosis-test-inbox--ui
-        (should (string-match-p "already in collection" (buffer-string)))
-        (gnosis-inbox-accept))
-      (should (equal rows (gnosis-test-inbox--rows)))
-      (should (eq (plist-get (car (gnosis-test-inbox--entries)) :state) 'duplicate)))))
+    (let ((saved-ids (gnosis-inbox-apply (car (gnosis-test-inbox--entries)))))
+      (let ((rows (gnosis-test-inbox--rows)))
+        (gnosis-test-inbox--ui
+          (should (string-match-p "already in collection" (buffer-string)))
+          (gnosis-inbox-accept))
+        (should (equal rows (gnosis-test-inbox--rows)))
+        (let ((closed (car (gnosis-test-inbox--entries))))
+          (should (eq (plist-get closed :state) 'applied))
+          (should (equal (plist-get closed :themata) saved-ids)))))))
 
 (ert-deftest gnosis-inbox-edit-saves-through-native-editor ()
   (gnosis-test-with-db
@@ -780,7 +782,7 @@ renamed back only so `gnosis-test-inbox--ui' can clean it up."
       (should-not (file-exists-p (gnosis-inbox-file))))))
 
 (ert-deftest gnosis-inbox-edited-approval-crash-reconciles-by-proposal-key ()
-  "A crash after an edited DB commit reconciles via `inbox:key:' without duplicating."
+  "A crash after an edited DB commit reconciles via `inbox:key:' as `applied'."
   (gnosis-test-with-db
     (gnosis-inbox-add (list (gnosis-test-inbox--draft)))
     (gnosis-test-inbox--ui
@@ -803,9 +805,46 @@ renamed back only so `gnosis-test-inbox--ui' can clean it up."
         (gnosis-inbox-accept))
       (should (equal rows (gnosis-test-inbox--rows)))
       (let ((closed (car (gnosis-test-inbox--entries))))
-        (should (eq 'duplicate (plist-get closed :state)))
+        (should (eq 'applied (plist-get closed :state)))
         (should (= 1 (length (plist-get closed :themata))))
-        (should (equal (plist-get closed :key) (plist-get entry :key)))))))
+        (should (equal (plist-get closed :key) (plist-get entry :key))))
+      (should (= 1 (plist-get (gnosis-inbox-entries 'applied) :total)))
+      (should (= 0 (plist-get (gnosis-inbox-entries 'duplicate) :total))))))
+
+(ert-deftest gnosis-inbox-distinguishes-proposal-receipt-from-preexisting-duplicate ()
+  "An exact `inbox:key:' receipt settles as `applied'; a separate card settles as `duplicate'."
+  (gnosis-test-with-db
+    (gnosis-inbox-add (list (gnosis-test-inbox--draft) (gnosis-test-inbox--mcq)))
+    (let* ((entries (gnosis-test-inbox--entries))
+           (draft-entry (nth 0 entries))
+           (mcq-entry (nth 1 entries))
+           ;; Entry 1: commit via accept, then fail inbox.org rewrite.
+           (committed-id
+            (car (gnosis-inbox-apply draft-entry)))
+           ;; Entry 2: separately save an identical card without this proposal's inbox:key: receipt.
+           (preexisting-id
+            (car (gnosis-save-thema (gnosis-inbox--effective-thema mcq-entry) t))))
+      (let ((rows (gnosis-test-inbox--rows)))
+        (gnosis-test-inbox--ui
+          ;; Accept entry 1 (own receipt -> applied), then entry 2 (separate card -> duplicate).
+          (gnosis-inbox-accept)
+          (gnosis-inbox-accept))
+        (should (equal rows (gnosis-test-inbox--rows)))
+        (let* ((after (gnosis-test-inbox--entries))
+               (e1 (nth 0 after))
+               (e2 (nth 1 after)))
+          (should (eq 'applied (plist-get e1 :state)))
+          (should (equal (list committed-id) (plist-get e1 :themata)))
+          (should (eq 'duplicate (plist-get e2 :state)))
+          (should (equal (list preexisting-id) (plist-get e2 :themata)))
+          (let ((applied (gnosis-inbox-entries 'applied))
+                (dup (gnosis-inbox-entries 'duplicate)))
+            (should (= 1 (plist-get applied :total)))
+            (should (equal (plist-get draft-entry :key)
+                           (plist-get (car (plist-get applied :entries)) :key)))
+            (should (= 1 (plist-get dup :total)))
+            (should (equal (plist-get mcq-entry :key)
+                           (plist-get (car (plist-get dup :entries)) :key)))))))))
 
 (ert-deftest gnosis-inbox-commit-retry-is-idempotent-for-multi-thema-split ()
   "Retrying `gnosis-inbox--commit' for a committed proposal key returns its IDs without duplicating."

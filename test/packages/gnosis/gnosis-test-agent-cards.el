@@ -360,6 +360,39 @@ Return the reply's decoded payload and whether it is an error."
                            (plist-get (aref (plist-get result :items) 0) :question)))))
       (delete-directory dir t))))
 
+(ert-deftest gnosis-test-cards-propose-rejects-dry-run-without-writing ()
+  "Passing unsupported `dry-run' to `gnosis_cards' `propose' errors before writing `inbox.org'."
+  (let* ((dir (make-temp-file "gnosis-mcp-propose-dry-" t))
+         (gnosis-dir (file-name-as-directory dir))
+         (gnosis-db nil)
+         (pdf (expand-file-name "Slides.pdf" gnosis-dir)))
+    (unwind-protect
+        (progn
+          (write-region "%PDF-1.4\n" nil pdf nil 'silent)
+          (pcase-let ((`(,error ,result)
+                       (gnosis-test-cards--call
+                        (json-serialize
+                         (romacs-mcp--object
+                          "name" "gnosis_cards"
+                          "arguments" (romacs-mcp--object
+                                       "action" "propose"
+                                       "dry-run" t
+                                       "drafts" (vector
+                                                 (romacs-mcp--object
+                                                  "type" "basic"
+                                                  "question" "Must not write?"
+                                                  "answer" ["No"]
+                                                  "kind" "lecture"
+                                                  "source" pdf
+                                                  "page" 1
+                                                  "agent" "claude/test"
+                                                  "reason" "dry-run test"))))))))
+            (should error)
+            (should (string-match-p "Unsupported argument.*dry-run" result))
+            (should-not gnosis-db)
+            (should-not (file-exists-p (expand-file-name "inbox.org" gnosis-dir)))))
+      (delete-directory dir t))))
+
 (ert-deftest gnosis-test-cards-fast-validator-skips-org-and-matches-editor ()
   "Clean cards skip Org round-trip while suspect cards match the Org editor exactly."
   (gnosis-test-with-db

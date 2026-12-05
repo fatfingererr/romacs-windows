@@ -1670,36 +1670,84 @@ and wait for it to end."
     (setq problems (warm-restart--restore-parts-now form))
     (should (null problems))))
 
-(ert-deftest warm-restart-gnosis-closes-db-before-handover-and-reopens-lazily ()
-  ;; Before handover, `warm-restart--gnosis-close-db' closes `gnosis-db' and
-  ;; cancels pending agent launches; `gnosis--ensure-db' reopens lazily.
-  (require 'gnosis-db)
+(ert-deftest warm-restart-gnosis-closes-db-only-after-spawn-and-reopens-lazily ()
+  ;; `warm-restart--gnosis-close-db' runs from `kill-emacs-hook' after the
+  ;; successor spawns, never before confirmation or spawn: an aborted or
+  ;; failed restart leaves `gnosis-db', open drafts, and launches intact.
+  (require 'gnosis)
   (require 'gnosis-agent)
-  (let* ((dir (make-temp-file "romacs-wr-gnosis-db-" t))
-         (gnosis-dir (file-name-as-directory dir))
+  (require 'gnosis-inbox)
+  (let* ((warm-restart-directory (make-temp-file "romacs-wr-gnosis-db-" t))
+         (gnosis-dir (file-name-as-directory (make-temp-file "romacs-wr-gdir-db-" t)))
          (gnosis-db nil)
-         (gnosis-agent--launches nil))
+         (gnosis-agent--launches nil)
+         (pdf (expand-file-name "Lecture.pdf" gnosis-dir))
+         (romacs-server-name nil))
     (unwind-protect
-        (progn
+        (save-window-excursion
+          (write-region "%PDF-1.4\n" nil pdf nil 'silent)
           (let* ((opened (gnosis--ensure-db))
                  (timer (run-with-timer 60 nil #'ignore))
                  (record (list :db opened :timer timer)))
             (push record gnosis-agent--launches)
+            (gnosis-inbox-add
+             (list (list :type "basic" :keimenon "Keep open?" :answer '("Yes")
+                         :kind "lecture" :source pdf :page 1 :agent "test" :reason "r")))
+            (gnosis-inbox)
+            (gnosis-inbox-edit)
             (should (sqlitep gnosis-db))
-            (should (memq #'warm-restart--gnosis-close-db warm-restart-before-handover-functions))
-            (run-hooks 'warm-restart-before-handover-functions)
-            (should-not gnosis-db)
-            (should-not gnosis-agent--launches)
+            (should-not (memq #'warm-restart--gnosis-close-db warm-restart-before-handover-functions))
+            (should (memq #'warm-restart--gnosis-close-db kill-emacs-hook))
+            ;; Aborted restart leaves `gnosis-db' and launches untouched.
+            (let ((blocker (generate-new-buffer "wr-gnosis-abort-blocker")))
+              (unwind-protect
+                  (progn
+                    (with-current-buffer blocker
+                      (setq-local warm-restart-blocker-functions (list (lambda () "busy"))))
+                    (should-error (romacs-restart t) :type 'user-error)
+                    (should (eq gnosis-db opened))
+                    (should (memq record gnosis-agent--launches)))
+                (kill-buffer blocker)))
+            ;; Failed spawn leaves `gnosis-db', launches, and open draft savable.
+            (cl-letf (((symbol-function 'romacs-restart--spawn)
+                       (lambda (_image) (error "spawn failed"))))
+              (should-error (romacs-restart t) :type 'user-error))
+            (should (eq gnosis-db opened))
+            (should (memq record gnosis-agent--launches))
+            (with-current-buffer "*Gnosis Inbox Draft*"
+              (gnosis-inbox-draft-save))
+            (should (= 1 (length (gnosis-select 'id 'themata nil t))))
+            ;; Successful spawn runs `kill-emacs-hook', closing `gnosis-db' and launches.
+            (let ((spawned nil) (killed nil) (db-at-spawn nil))
+              (cl-letf (((symbol-function 'romacs-restart--spawn)
+                         (lambda (image)
+                           (setq spawned image db-at-spawn gnosis-db)))
+                        ((symbol-function 'kill-emacs)
+                         (lambda (&optional code) (setq killed code))))
+                (romacs-restart t))
+              (should spawned)
+              (should (eq db-at-spawn opened))
+              (should (eql killed 0))
+              (should-not gnosis-db)
+              (should-not gnosis-agent--launches)
+              ;; Serialized snapshot never carried a live `gnosis-db' handle.
+              (should (listp (car (warm-restart--read spawned)))))
             (let ((reopened (gnosis--ensure-db)))
               (should (sqlitep reopened))
               (should-not (eq opened reopened)))))
+      (dolist (name '("*Gnosis Inbox*" "*Gnosis Inbox Draft*"))
+        (when-let* ((b (get-buffer name))) (kill-buffer b)))
+      (dolist (r (copy-sequence gnosis-agent--launches))
+        (ignore-errors (gnosis-agent--release r)))
       (when gnosis-db (ignore-errors (gnosis-sqlite-close gnosis-db)))
-      (delete-directory dir t))))
+      (delete-directory gnosis-dir t)
+      (delete-directory warm-restart-directory t))))
 
 (ert-deftest warm-restart-gnosis-views-save-and-restore-passively ()
-  ;; Dashboard, Exams, and Inbox save lightweight descriptors and restore
-  ;; passively without touching `gnosis-db' during placeholder creation;
-  ;; active review buffers (`gnosis-mode') are never snapshotted.
+  ;; Dashboard, Exams, and Inbox save lightweight descriptors without
+  ;; closing `gnosis-db' first, and restore passively without touching
+  ;; `gnosis-db' during placeholder creation; active review buffers
+  ;; (`gnosis-mode') are never snapshotted.
   (require 'gnosis)
   (require 'gnosis-dashboard)
   (require 'gnosis-exam)
@@ -1738,10 +1786,10 @@ and wait for it to end."
                                   :key (lambda (e) (plist-get e :name)) :test #'equal)))
                 (should rev)
                 (should (eq 'dropped (plist-get rev :strategy)))))
-            ;; Close DB as handover does before writing image, then kill buffers and restore.
+            ;; Image writes cleanly while `gnosis-db' is open; DB closes on exit.
+            (setq image (warm-restart-write))
             (warm-restart--gnosis-close-db)
             (should-not gnosis-db)
-            (setq image (warm-restart-write))
             (dolist (name '("*Gnosis Dashboard*" "*Gnosis Exams*" "*Gnosis Inbox*" "*gnosis*"))
               (when-let* ((b (get-buffer name))) (kill-buffer b)))
             ;; Passive restore must not open DB before activation runs.
@@ -1775,4 +1823,139 @@ and wait for it to end."
           (kill-buffer b)))
       (when gnosis-db (ignore-errors (gnosis-sqlite-close gnosis-db)))
       (delete-directory gnosis-dir t)
+      (delete-directory warm-restart-directory t))))
+
+(ert-deftest warm-restart-gnosis-restore-preserves-occupied-buffer-and-guards-placeholder ()
+  ;; Restoring a Gnosis view never overwrites an existing unrelated buffer
+  ;; sharing its name, and deferred activation requires the exact placeholder
+  ;; token and no visited file.
+  (require 'gnosis)
+  (require 'gnosis-inbox)
+  (let* ((warm-restart-directory (make-temp-file "romacs-wr-gnosis-c4-" t))
+         (gnosis-dir (file-name-as-directory (make-temp-file "romacs-wr-gdir-c4-" t)))
+         (gnosis-db nil)
+         (pdf (expand-file-name "Lecture.pdf" gnosis-dir))
+         (note-file (expand-file-name "note.txt" gnosis-dir))
+         (occupied nil)
+         (restored nil)
+         image)
+    (unwind-protect
+        (save-window-excursion
+          (write-region "%PDF-1.4\n" nil pdf nil 'silent)
+          (gnosis--ensure-db)
+          (gnosis-inbox-add
+           (list (list :type "basic" :keimenon "Safe restore?" :answer '("Yes")
+                       :kind "lecture" :source pdf :page 1 :agent "test" :reason "r")))
+          (gnosis-inbox)
+          (setq image (warm-restart-write))
+          (kill-buffer "*Gnosis Inbox*")
+          (warm-restart--gnosis-close-db)
+          ;; Occupy "*Gnosis Inbox*" with a user buffer before restore.
+          (setq occupied (generate-new-buffer "*Gnosis Inbox*"))
+          (with-current-buffer occupied
+            (insert "User note that must survive"))
+          (warm-restart-restore-image image)
+          (with-current-buffer occupied
+            (should (equal (buffer-string) "User note that must survive"))
+            (should-not (gnosis-inbox--live-p)))
+          (setq restored (cl-find-if (lambda (b)
+                                       (and (not (eq b occupied))
+                                            (with-current-buffer b (gnosis-inbox--live-p))))
+                                     (buffer-list)))
+          (should restored)
+          (kill-buffer restored)
+          ;; Deferred activation refuses if placeholder acquires a file or changes mode.
+          (let ((warm-restart-passive t)
+                (warm-restart-activate-functions nil)
+                (misc (list :view 'inbox :file (gnosis-inbox-file)
+                            :db-path (gnosis-inbox--canonical-db-path))))
+            (let ((b-file (warm-restart--gnosis-restore-view nil "*Gnosis Inbox*" misc))
+                  (b-mode (warm-restart--gnosis-restore-view nil "*Gnosis Exams*" '(:view exam))))
+              (unwind-protect
+                  (progn
+                    (should (buffer-local-value 'warm-restart--gnosis-placeholder b-file))
+                    (should (buffer-local-value 'warm-restart--gnosis-placeholder b-mode))
+                    (with-current-buffer b-file
+                      (set-visited-file-name note-file t)
+                      (auto-save-mode -1)
+                      (let ((inhibit-read-only t))
+                        (erase-buffer)
+                        (insert "File text"))
+                      ;; Even after detaching the file name, ownership is retired.
+                      (set-visited-file-name nil)
+                      (set-buffer-modified-p nil))
+                    (with-current-buffer b-mode
+                      (text-mode)
+                      (let ((inhibit-read-only t))
+                        (erase-buffer)
+                        (insert "Switched mode text")))
+                    (mapc #'funcall warm-restart-activate-functions)
+                    (with-current-buffer b-file
+                      (should (equal (buffer-string) "File text"))
+                      (should-not (gnosis-inbox--live-p)))
+                    (with-current-buffer b-mode
+                      (should (equal (buffer-string) "Switched mode text"))
+                      (should (eq major-mode 'text-mode))))
+                (dolist (b (list b-file b-mode))
+                  (when (buffer-live-p b)
+                    (with-current-buffer b
+                      (set-visited-file-name nil)
+                      (set-buffer-modified-p nil))
+                    (kill-buffer b)))))))
+      (when (buffer-live-p occupied) (kill-buffer occupied))
+      (when (buffer-live-p restored) (kill-buffer restored))
+      (when gnosis-db (ignore-errors (gnosis-sqlite-close gnosis-db)))
+      (delete-directory gnosis-dir t)
+      (delete-directory warm-restart-directory t))))
+
+(ert-deftest warm-restart-gnosis-inbox-refuses-cross-database-restore ()
+  ;; An inbox saved under collection A must not bind to collection B when
+  ;; `gnosis-dir' changes between sessions.
+  (require 'gnosis)
+  (require 'gnosis-inbox)
+  (let* ((warm-restart-directory (make-temp-file "romacs-wr-gnosis-c5-" t))
+         (dir-a (file-name-as-directory (make-temp-file "romacs-wr-gdir-a-" t)))
+         (dir-b (file-name-as-directory (make-temp-file "romacs-wr-gdir-b-" t)))
+         (gnosis-dir dir-a)
+         (gnosis-db nil)
+         (pdf-a (expand-file-name "LectureA.pdf" dir-a))
+         image)
+    (unwind-protect
+        (save-window-excursion
+          (write-region "%PDF-1.4\n" nil pdf-a nil 'silent)
+          (gnosis--ensure-db)
+          (gnosis-inbox-add
+           (list (list :type "basic" :keimenon "From collection A?" :answer '("A")
+                       :kind "lecture" :source pdf-a :page 1 :agent "test" :reason "r")))
+          (gnosis-inbox)
+          (setq image (warm-restart-write))
+          ;; Verify the saved descriptor records collection A's canonical DB path.
+          (let* ((rec (cl-find "*Gnosis Inbox*"
+                               (plist-get (car (warm-restart--read image)) :buffers)
+                               :key (lambda (r) (plist-get r :name)) :test #'equal))
+                 (misc (plist-get rec :misc)))
+            (should (equal (plist-get misc :db-path) (gnosis-inbox--canonical-db-path dir-a))))
+          (kill-buffer "*Gnosis Inbox*")
+          (warm-restart--gnosis-close-db)
+          ;; Switch to collection B before restoring.
+          (setq gnosis-dir dir-b)
+          (warm-restart-restore-image image)
+          ;; Restoring mismatched inbox must not open collection B's DB or bind A's inbox.
+          (should-not gnosis-db)
+          (with-current-buffer "*Gnosis Inbox*"
+            (should buffer-read-only)
+            (should-not (gnosis-inbox--live-p))
+            (should-not (derived-mode-p 'gnosis-inbox-mode))
+            (should (string-match-p "Gnosis inbox not restored" (buffer-string)))
+            (should (string-match-p "does not match" (buffer-string)))
+            (should-error (gnosis-inbox-accept) :type 'user-error))
+          ;; Collection A's inbox remains pending and collection B has zero cards.
+          (let ((gnosis-dir dir-a))
+            (should (= 1 (gnosis-inbox-count))))
+          (gnosis--ensure-db)
+          (should (= 0 (length (gnosis-select 'id 'themata nil t)))))
+      (when-let* ((b (get-buffer "*Gnosis Inbox*"))) (kill-buffer b))
+      (when gnosis-db (ignore-errors (gnosis-sqlite-close gnosis-db)))
+      (delete-directory dir-a t)
+      (delete-directory dir-b t)
       (delete-directory warm-restart-directory t))))

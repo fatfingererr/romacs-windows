@@ -802,6 +802,9 @@ Plain text, distinct from the dimmed explanation it extends.")
 (defvar-local gnosis-inbox--db nil
   "Database connection the inbox approves into.")
 
+(defvar-local gnosis-inbox--db-path nil
+  "Canonical database file path owning this inbox view.")
+
 (defvar-local gnosis-inbox--current nil
   "Key of the entry being shown.")
 
@@ -823,6 +826,7 @@ File or mode reassociation clears it for good.")
   "Retire this inbox view; detaching or re-entering the mode never revives it."
   (setq gnosis-inbox--occurrence nil
         gnosis-inbox--db nil
+        gnosis-inbox--db-path nil
         gnosis-inbox--retired t))
 
 (defun gnosis-inbox--live-p (&optional occurrence)
@@ -926,20 +930,28 @@ EXTRA is a plist of additional ledger properties."
          (_ (unless (plist-get entry :thema)
               (user-error "Invalid draft: %s; k to reject" (plist-get entry :error))))
          (thema (gnosis-inbox--effective-thema entry))
-         (existing (gnosis-inbox--entry-existing-ids entry thema)))
-    (if existing
-        (progn
-          (setq gnosis-inbox--last
-                (format "Already saved as #%s · nothing added: “%s”"
-                        (mapconcat #'number-to-string existing ", #")
-                        (gnosis-inbox--title entry)))
-          (gnosis-inbox--close entry 'duplicate existing))
+         (committed (gnosis-inbox--committed-ids entry))
+         (existing (and (not committed) (gnosis-inbox--entry-existing-ids entry thema))))
+    (cond
+     (committed
+      (setq gnosis-inbox--last
+            (format "Already saved as #%s · reconciled: “%s”"
+                    (mapconcat #'number-to-string committed ", #")
+                    (gnosis-inbox--title entry)))
+      (gnosis-inbox--close entry 'applied committed))
+     (existing
+      (setq gnosis-inbox--last
+            (format "Already saved as #%s · nothing added: “%s”"
+                    (mapconcat #'number-to-string existing ", #")
+                    (gnosis-inbox--title entry)))
+      (gnosis-inbox--close entry 'duplicate existing))
+     (t
       (let ((ids (gnosis-inbox--commit entry (list thema))))
         (setq gnosis-inbox--last
               (format "Saved #%s: “%s”" (mapconcat #'number-to-string ids ", #")
                       (gnosis-inbox--title entry)))
         (unwind-protect (gnosis-inbox--close entry 'applied ids)
-          (dolist (id ids) (run-hook-with-args 'gnosis-save-hook id)))))))
+          (dolist (id ids) (run-hook-with-args 'gnosis-save-hook id))))))))
 
 (defun gnosis-inbox-reject (&optional reason)
   "Reject the current draft, recording REASON if it is a string.
@@ -1415,11 +1427,53 @@ Fill prose to WIDTH columns."
   (add-hook 'after-set-visited-file-name-hook #'gnosis-inbox--retire nil t)
   (add-hook 'change-major-mode-hook #'gnosis-inbox--retire nil t))
 
+(defun gnosis-inbox--canonical-path (path)
+  "Return canonical file path string for PATH, or nil."
+  (when (stringp path)
+    (or (ignore-errors (file-truename path)) (expand-file-name path))))
+
+(defun gnosis-inbox--canonical-db-path (&optional dir)
+  "Return the canonical `gnosis.db' path for DIR (default `gnosis-dir')."
+  (let ((base (or dir (bound-and-true-p gnosis-dir))))
+    (when (stringp base)
+      (gnosis-inbox--canonical-path (expand-file-name "gnosis.db" base)))))
+
+(defun gnosis-inbox--restore-mismatch-p (file db-path)
+  "Return non-nil if saved FILE or DB-PATH differs from current `gnosis-dir'."
+  (let ((current-db (gnosis-inbox--canonical-db-path)))
+    (cond
+     (db-path (not (and current-db
+                        (equal (gnosis-inbox--canonical-path db-path) current-db))))
+     (file (not (equal (gnosis-inbox--canonical-path file)
+                       (gnosis-inbox--canonical-path (gnosis-inbox-file)))))
+     (t nil))))
+
+(defun gnosis-inbox--render-restore-mismatch (buffer saved-db current-db)
+  "Show a read-only database mismatch notice in BUFFER without binding an inbox."
+  (with-current-buffer buffer
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (insert (propertize "Gnosis inbox not restored" 'face 'gnosis-inbox-warning)
+              "\n\n"
+              (propertize
+               (format "Saved database (%s) does not match current database (%s).\n"
+                       (or saved-db "unknown")
+                       (or current-db "unset"))
+               'face 'gnosis-inbox-dim)
+              "\n"
+              (propertize
+               (substitute-command-keys
+                "Run \\[gnosis-inbox] to open the current collection's inbox.\n")
+               'face 'gnosis-inbox-dim)))
+    (setq buffer-read-only t)
+    (goto-char (point-min))))
+
 ;;;###autoload
 (defun gnosis-inbox ()
   "Review agent drafts waiting in the inbox."
   (interactive)
   (let ((db (gnosis--ensure-db))
+        (db-path (gnosis-inbox--canonical-db-path))
         (file (gnosis-inbox-file))
         (buffer (get-buffer "*Gnosis Inbox*")))
     ;; Never repurpose a retired or unrelated buffer of that name.
@@ -1428,6 +1482,7 @@ Fill prose to WIDTH columns."
     (pop-to-buffer-same-window buffer)
     (gnosis-inbox-mode)
     (setq gnosis-inbox--db db
+          gnosis-inbox--db-path db-path
           gnosis-inbox--occurrence (list 'gnosis-inbox)
           gnosis-inbox--file file
           gnosis-inbox--tally nil
@@ -1435,23 +1490,30 @@ Fill prose to WIDTH columns."
     (gnosis-inbox--load)
     (gnosis-inbox--render)))
 
-(defun gnosis-inbox--restore-buffer (buffer &optional file current)
+(defun gnosis-inbox--restore-buffer (buffer &optional file current db-path)
   "Passively restore a Gnosis inbox view in BUFFER without stealing focus.
-Lazily opens `gnosis-db', binds FILE (default `gnosis-inbox-file') and
-optional CURRENT proposal key, then loads and renders the view."
+Verify that DB-PATH (canonical `gnosis.db' path) matches the current
+`gnosis-dir' before opening `gnosis-db' and binding FILE (default
+`gnosis-inbox-file') and CURRENT proposal key.  When mismatched, display
+a read-only notice and leave the buffer unbound."
   (when (and (buffer-live-p buffer) (not (buffer-file-name buffer)))
-    (let ((db (gnosis--ensure-db))
-          (path (or file (gnosis-inbox-file))))
-      (with-current-buffer buffer
-        (gnosis-inbox-mode)
-        (setq gnosis-inbox--db db
-              gnosis-inbox--occurrence (list 'gnosis-inbox)
-              gnosis-inbox--file path
-              gnosis-inbox--current current
-              gnosis-inbox--tally nil
-              gnosis-inbox--last nil)
-        (gnosis-inbox--load)
-        (gnosis-inbox--render)))))
+    (if (gnosis-inbox--restore-mismatch-p file db-path)
+        (gnosis-inbox--render-restore-mismatch
+         buffer (or db-path file) (gnosis-inbox--canonical-db-path))
+      (let ((db (gnosis--ensure-db))
+            (owner-db-path (gnosis-inbox--canonical-db-path))
+            (path (or file (gnosis-inbox-file))))
+        (with-current-buffer buffer
+          (gnosis-inbox-mode)
+          (setq gnosis-inbox--db db
+                gnosis-inbox--db-path owner-db-path
+                gnosis-inbox--occurrence (list 'gnosis-inbox)
+                gnosis-inbox--file path
+                gnosis-inbox--current current
+                gnosis-inbox--tally nil
+                gnosis-inbox--last nil)
+          (gnosis-inbox--load)
+          (gnosis-inbox--render))))))
 
 ;;;###autoload
 (defun gnosis-inbox-entries (&optional state limit)
