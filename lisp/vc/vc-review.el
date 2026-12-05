@@ -38,6 +38,7 @@
 (require 'romacs-key-hint)
 
 (require 'vc-change)
+(require 'vc-log-graph)
 (declare-function romacs-icon "romacs-icons" (name &optional face))
 (defvar romacs-icons-mode)
 (defvar romacs-icons-surfaces)
@@ -91,18 +92,6 @@ colour on the glass background.")
   "The hint line and quiet notes.")
 
 ;;; Rows: pure
-
-(defun vc-review-age (time now)
-  "How long before NOW (seconds) TIME is, compactly: 5m, 3h, 2d, 6w, 4mo, 2y."
-  (if (not (numberp time)) ""
-    (let ((s (max 0 (- now time))))
-      (cond ((< s 60) "now")
-            ((< s 3600) (format "%dm" (/ s 60)))
-            ((< s 86400) (format "%dh" (/ s 3600)))
-            ((< s (* 14 86400)) (format "%dd" (/ s 86400)))
-            ((< s (* 60 86400)) (format "%dw" (/ s (* 7 86400))))
-            ((< s (* 365 86400)) (format "%dmo" (/ s (* 30 86400))))
-            (t (format "%dy" (/ s (* 365 86400))))))))
 
 (defun vc-review--newest-first (entries)
   "ENTRIES sorted by :time, newest first, those without one last."
@@ -247,7 +236,7 @@ new files alone, a question when that could not be told."
 
 (defun vc-review--age-cell (row)
   "How old ROW's last commit is."
-  (propertize (vc-review-age (plist-get row :time) (plist-get row :now)) 'face 'vc-review-age))
+  (propertize (vc-change-age (plist-get row :time) (plist-get row :now)) 'face 'vc-review-age))
 
 (defun vc-review--head (row role)
   "The start of ROW's line: its ROLE icon, two columns, or indent alone.
@@ -655,18 +644,12 @@ known only after redisplay."
   (interactive nil vc-review-mode)
   (vc-change-show (vc-review--worktree-of (vc-review--row)) "HEAD" :worktree))
 
-(defun vc-review-log-range (backend root base target)
-  "Show the log of the commits TARGET has that BASE lacks, in ROOT through
-BACKEND.  The one place the list shows a log, to be swapped for the log
-graph."
-  (let ((default-directory (file-name-as-directory root)))
-    (vc-print-log-internal backend (list root) target t base)))
-
 (defun vc-review-log ()
-  "Show the log of the row's branch since it left the trunk."
+  "Show the log graph of the row's branch since it left the trunk."
   (interactive nil vc-review-mode)
-  (let ((row (vc-review--row)))
-    (vc-review-log-range vc-review--backend (vc-review--row-root row) vc-review--trunk (plist-get row :target))))
+  (let* ((row (vc-review--row)) (target (plist-get row :target)))
+    (vc-log-graph-show (vc-review--row-root row) (list :revisions (list target) :exclude (list vc-review--trunk))
+                       (format "%s..%s" vc-review--trunk target))))
 
 (defun vc-review-dired ()
   "Visit the row's worktree in Dired."

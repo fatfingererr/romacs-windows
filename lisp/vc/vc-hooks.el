@@ -1030,14 +1030,15 @@ In the latter case, VC mode is deactivated for this buffer."
   "b s" #'vc-switch-branch
   "c r" #'vc-change-show-revision
   "c R" #'vc-change-show-range
+  "c l" #'vc-log-graph-range
   "c w" #'vc-change-show-worktree
   "d"   #'vc-status-or-dir
   "g"   #'vc-annotate
   "G"   #'vc-ignore
   "h"   #'vc-region-history
   "i"   #'vc-register
-  "l"   #'vc-print-log
-  "L"   #'vc-print-root-log
+  "l"   #'vc-log-graph-file                ; Romacs: vc-print-log without a file.
+  "L"   #'vc-log-graph-repository          ; Romacs: vc-print-root-log without log graphs.
   "I"   #'vc-root-log-incoming
   "O"   #'vc-root-log-outgoing
   "M L" #'vc-log-mergebase

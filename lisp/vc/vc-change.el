@@ -197,6 +197,18 @@ CALLBACK runs in this buffer, unless it died or was refreshed since."
   "ID, a full object name, shortened for showing."
   (if (> (length id) 12) (substring id 0 7) id))
 
+(defun vc-change-age (time now)
+  "How long before NOW (seconds) TIME is, compactly: 5m, 3h, 2d, 6w, 4mo, 2y."
+  (if (not (numberp time)) ""
+    (let ((s (max 0 (- now time))))
+      (cond ((< s 60) "now")
+            ((< s 3600) (format "%dm" (/ s 60)))
+            ((< s 86400) (format "%dh" (/ s 3600)))
+            ((< s (* 14 86400)) (format "%dd" (/ s 86400)))
+            ((< s (* 60 86400)) (format "%dw" (/ s (* 7 86400))))
+            ((< s (* 365 86400)) (format "%dmo" (/ s (* 30 86400))))
+            (t (format "%dy" (/ s (* 365 86400))))))))
+
 (defun vc-change--endpoint-label (endpoint id)
   "ENDPOINT as the header shows it, ID its full object name if known."
   (pcase endpoint
