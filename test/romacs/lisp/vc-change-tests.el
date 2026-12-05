@@ -36,6 +36,24 @@
     (insert "diff x\nindex 1..2\nBinary files a/f and b/f differ\n")
     (should (equal (vc-change--patch-notes (point-min) (point-max)) '("Binary files a/f and b/f differ")))))
 
+;; A region's lines: forward (staging), a change left out that takes a
+;; line out keeps it as context and one bringing a line in goes; backward
+;; (unstaging, discarding), the other way round.
+(ert-deftest vc-change-hunk-subsets ()
+  (let ((lines '(" a" "-b" "-c" "+B" "+C" " d")))
+    (should (equal (vc-change-hunk-subset "@@ -1,4 +1,4 @@ f" lines 1 1 nil)
+                   "@@ -1,4 +1,3 @@ f\n a\n-b\n c\n d\n"))
+    (should (equal (vc-change-hunk-subset "@@ -1,4 +1,4 @@" lines 3 3 t)
+                   "@@ -1,3 +1,4 @@\n a\n+B\n C\n d\n"))
+    (should-not (vc-change-hunk-subset "@@ -1,4 +1,4 @@" lines 0 0 nil)))
+  ;; A no-newline marker goes with its line; an emptied side names the line before.
+  (should (equal (vc-change-hunk-subset "@@ -1 +1 @@" '("-x" "\\ No newline at end of file" "+x") 0 0 nil)
+                 "@@ -1,1 +0,0 @@\n-x\n\\ No newline at end of file\n"))
+  ;; Part of a new file's lines, backward: the old side gets lines from line 1.
+  (should (equal (vc-change-hunk-subset "@@ -0,0 +1,2 @@" '("+a" "+b") 1 1 t)
+                 "@@ -1,1 +1,2 @@\n a\n+b\n"))
+  (should (equal (vc-change--patch-header '(:file "n" :status added) t) "--- a/n\n+++ b/n\n")))
+
 ;;;; Against a repository
 
 (defmacro vc-change-tests--with-repo (&rest body)
@@ -298,7 +316,8 @@ the refusal."
     (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
               ((symbol-function 'message)
                (lambda (format &rest args)
-                 (when (string-prefix-p "Not reverted" format) (setq refused (apply #'format-message format args))))))
+                 (let ((text (apply #'format-message format args)))
+                   (when (string-prefix-p "Not reverted" text) (setq refused text))))))
       (vc-change-revert)
       (let ((deadline (+ (float-time) 20)))
         (while (and (= generation (buffer-local-value 'vc-change--generation view)) (not refused)

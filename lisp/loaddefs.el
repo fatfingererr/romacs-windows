@@ -30124,12 +30124,55 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 (register-definition-prefixes "vc-git" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-log-graph.el
+
+(autoload 'vc-log-graph-show "vc-log-graph"
+"Show the log of SCOPE in the worktree ROOT, called TITLE; return its buffer.
+SCOPE is a plist: :revisions, the revisions whose history it lists (by
+default the head), :all non-nil for every ref's, :exclude, revisions
+whose history it leaves out, and :file, a file, relative to ROOT, whose
+history it follows through renames.  A log of the same scope is shown
+as it is; `vc-log-graph-refresh' lists it anew.
+
+(fn ROOT SCOPE &optional TITLE)")
+(autoload 'vc-log-graph-repository "vc-log-graph"
+"Show the log of the current repository's head; with ALL, of every ref.
+A backend without log graphs shows its root log (`vc-print-root-log').
+
+(fn &optional ALL)" t)
+(autoload 'vc-log-graph-file "vc-log-graph"
+"Show the log of the current buffer's file, followed through renames.
+With ASK, out of a file's buffer, or with a backend without log graphs,
+show the log of the current fileset (`vc-print-log'), with its prompts.
+
+(fn &optional ASK)" t)
+(autoload 'vc-log-graph-range "vc-log-graph"
+"Show the log of the commits TARGET has and BASE lacks.
+
+(fn BASE TARGET)" t)
+(register-definition-prefixes "vc-log-graph" '("vc-log-graph-"))
+
+
 ;;; Generated autoloads from vc/vc-review.el
 
 (autoload 'vc-review "vc-review"
 "List the current repository's work in flight: its worktrees, and its
 branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
 (register-definition-prefixes "vc-review" '("vc-review-"))
+
+
+;;; Generated autoloads from vc/vc-status.el
+
+(autoload 'vc-status "vc-status"
+"Show the status of DIRECTORY's repository, by default `default-directory''s.
+One buffer per repository root; showing it again reads the status again.
+
+(fn &optional DIRECTORY)" t)
+(autoload 'vc-status-or-dir "vc-status"
+"Show the status of `default-directory''s repository where its backend
+reads one (`vc-status'; with a prefix argument, of a directory read),
+else run `vc-dir' as a command." t)
+(register-definition-prefixes "vc-status" '("vc-status-"))
 
 
 ;;; Generated autoloads from vcursor.el
