@@ -12,9 +12,11 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   (a tree and its pane, or a flat thread) moved them; the tree's formatter
   binds it, since it may run outside the tree's buffer.
 - `lisp/mail/romacs-mail-commands.el`: shared commands (tags, `k`, `c` stash, raw,
-  pipe, save, `s`, jump, sync), tag-count cache; views set `romacs-mail-target-function`.
+  pipe, save, `s`, jump, sync), tag-count cache; views set the buffer-local
+  `romacs-mail-target-function`.
 - `lisp/mail/romacs-mail-home.el`: the `romacs-mail` dashboard (saved searches, async
-  `count`, daemon Tags, `romacs-working` per account).
+  `count`, daemon Tags, `romacs-working` per account); a saved search's own `:key`
+  overrides the built-in binding.
 - `lisp/mail/romacs-mail-search.el`: the `romacs-list-rows-mode` thread list.
 - `lisp/mail/romacs-mail-show.el`: viewer (flat, or a tree's pane), quote folding,
   `part` fetching, `mm-decode`/EPG crypto; `romacs-mail-thread-view` picks.
@@ -28,8 +30,9 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
 
 - Never block on the daemon: async RPCs; startup is detached `make-process` + retry.
 - Pass `search`'s `from`, `where`, `args` unchanged to `romacs-rows-sql`: no SQL in Lisp.
-- `lisp/session/romacs-defaults.el` binds `C-x m`, sets `read-mail-command`,
-  `mail-user-agent`; accounts are `romacs-mail-account` forms in user init.
+- `lisp/session/romacs-defaults.el`: `C-x m` and `read-mail-command` run `romacs-mail`,
+  `mail-user-agent` is `romacs-mail-user-agent`; accounts are `romacs-mail-account`
+  forms in user init.
 - Keys follow notmuch 0.40's maps and meanings; extras sit on keys notmuch
   leaves free; the keymaps are the reference.  Deviations: show's `TAB` is
   next button and `RET` folds; tree fold `H`, only-author `O`; flat/tree `T`;
