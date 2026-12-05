@@ -36,6 +36,6 @@ fn move_to_window_line(cx, arg: Value) {
 // them all or stepped through a tall row by vscroll.
 defsubr! { name = "romacs--line-move", gnu = "simple.el:8077", effect = Global,
 fn romacs_line_move(cx, arg: Value; optional try_vscroll: Value) {
-    let lines = arg.integer_value().ok_or(Fault::Wrong("fixnump", arg))?;
+    let lines = arg.integer_value().ok_or_else(|| Fault::Wrong("fixnump", arg))?;
     Ok(if cx.quittable(|cx| cx.line_move(lines, try_vscroll != Value::NIL))? { Value::TRUE } else { Value::NIL })
 }}
