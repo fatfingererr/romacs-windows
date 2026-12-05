@@ -9,4 +9,6 @@ error[E0599]: no method named `wide_b` found for struct `Pc<'f, Kernel>` in the 
    | pub(super) struct Pc<'f, K>(*const Inst, Brand<'f>, PhantomData<K>);
    | --------------------------- method `wide_b` not found for this struct
    |
-   = note: the method was found for `Pc<'f, Wides>`
+   = note: the method was found for
+           - `Pc<'f, Wides>`
+           - `Pc<'f, audited::Vars>`
