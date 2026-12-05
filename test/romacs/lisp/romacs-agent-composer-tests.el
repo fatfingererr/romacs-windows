@@ -279,6 +279,37 @@
       (when (buffer-live-p chat) (kill-buffer chat))
       (romacs-agent-composer--hooks nil))))
 
+(ert-deftest romacs-agent-composer-anchors-to-the-split-in-use ()
+  ;; A chat shown in two splits anchors its floater to the selected one, not
+  ;; the first; from the composer, to the split it is anchored to.
+  (let ((chat (generate-new-buffer " *test-fc-split*"))
+        (config (current-window-configuration)))
+    (unwind-protect
+        (progn
+          (delete-other-windows)
+          (set-window-buffer (selected-window) chat)
+          (let* ((first (selected-window))
+                 (second (split-window-right)))
+            (should (eq (get-buffer-window chat t) first))
+            (select-window second)
+            (should (eq (romacs-agent-composer--window-for chat) second))
+            (should (eq (romacs-agent-composer--window-for chat first) first))
+            (let ((comp (with-current-buffer chat
+                          (setq-local romacs-agent-log--composer (generate-new-buffer " *test-fc-split-comp*")))))
+              (unwind-protect
+                  (progn
+                    (with-current-buffer comp (setq-local romacs-agent-composer--window second))
+                    (let ((other (split-window-below)))
+                      (set-window-buffer other "*scratch*")
+                      (select-window other))
+                    (should (eq (romacs-agent-composer--window-for chat) second)))
+                (kill-buffer comp)))
+            (set-window-buffer first "*scratch*")
+            (set-window-buffer second "*scratch*")
+            (should-not (romacs-agent-composer--window-for chat))))
+      (set-window-configuration config)
+      (kill-buffer chat))))
+
 (ert-deftest romacs-agent-composer-slash-recognition-and-fx-pills ()
   ;; Exact matching on strings (with optional args and leading space); non-commands ignored.
   (let ((m-compact (romacs-agent-composer-slash-match "/compact keep api notes"))
@@ -473,7 +504,8 @@
                         ((symbol-function 'selected-window) (lambda () 'child-win))
                         ((symbol-function 'window-buffer)
                          (lambda (&optional w)
-                           (if (eq (or w 'child-win) 'child-win) comp (funcall orig-window-buffer w))))
+                           (cond ((eq (or w 'child-win) 'child-win) comp)
+                                 ((windowp w) (funcall orig-window-buffer w)))))
                         ((symbol-function 'romacs-agent-composer-visible-p) (lambda (_) t))
                         ((symbol-function 'romacs-agent-log-chat) (lambda (&rest _) chat))
                         ((symbol-function 'romacs-agent-log--show-end) #'ignore)
