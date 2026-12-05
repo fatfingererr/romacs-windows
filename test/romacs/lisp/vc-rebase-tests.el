@@ -48,8 +48,8 @@
     (setf (nth 2 rows) (plist-put (copy-sequence (nth 2 rows)) :text "Three and four"))
     (should-not (vc-rebase-missing-message rows))
     (should (equal (vc-rebase-todo rows)
-                   '((pick "a1") (message "One, reworded") (drop "b2") (pick "c3") (fixup "d4")
-                     (message "Three and four") (edit "e5") (fixup "f6"))))
+                   '((pick "a1") (message "One, reworded" "a1") (drop "b2") (pick "c3") (fixup "d4")
+                     (message "Three and four" "c3") (edit "e5") (fixup "f6"))))
     (should-error (vc-rebase-todo (list (vc-rebase-tests--row "a1" "one" 'drop) (vc-rebase-tests--row "b2" "two" 'fixup)))
                   :type 'user-error)
     (should (equal (vc-rebase-tests--ids (vc-rebase-move rows 0 -1)) (vc-rebase-tests--ids rows)))
@@ -57,14 +57,19 @@
 
 (ert-deftest vc-rebase-git-todo-text-and-commits ()
   (let ((vc-git-program "git"))
-    (should (equal (vc-git-rebase-todo-text '((pick "a1") (message "m") (drop "b2") (fixup "c3") (message "n") (edit "d4"))
-                                            '("/x/message-1" "/x/a b"))
-                   (concat "pick a1\nexec git commit --amend --only --allow-empty --quiet --file=/x/message-1\n"
-                           "drop b2\nfixup c3\n"
-                           "exec git commit --amend --only --allow-empty --quiet --file=/x/a\\ b\n"
-                           "edit d4\n"))))
-  (should (equal (vc-git-rebase-parse-commits "a1\0one\n\nbody\n\0b2\0two\n\0")
-                 '((:id "a1" :subject "one" :message "one\n\nbody") (:id "b2" :subject "two" :message "two")))))
+    (should (equal (vc-git-rebase-todo-text '((pick "a1") (message "m" "a1") (drop "b2") (fixup "c3") (edit "d4"))
+                                            '(("/x/a b" . "/x/expect-1")))
+                   (concat "pick a1\n"
+                           "exec if [ \"$(git log -1 --date=raw --format\\=\\%an\\%n\\%ae\\%n\\%ad\\%n\\%B HEAD)\""
+                           " = \"$(cat /x/expect-1)\" ]; then git commit --amend --only --allow-empty --quiet"
+                           " --file=/x/a\\ b; else echo New\\ message\\ of\\ a1\\ left\\ out\\:\\ HEAD\\ is\\ not\\ its\\ commit; fi\n"
+                           "drop b2\nfixup c3\nedit d4\n"))))
+  (should (equal (vc-git-rebase-parse-commits "a1\0p0\0one\n\nbody\n\0b2\0p1 p2\0two\n\0")
+                 '((:id "a1" :subject "one" :message "one\n\nbody" :merge nil)
+                   (:id "b2" :subject "two" :message "two" :merge t))))
+  (should (equal (vc-git-rebase-parse-ends "b0\nh1\nh1\nrefs/heads/feat\n")
+                 '(:head "h1" :branch "feat" :base "b0" :target "h1")))
+  (should-not (plist-get (vc-git-rebase-parse-ends "b0\nh1\nh1\nHEAD\n") :branch)))
 
 (ert-deftest vc-rebase-lines-name-commands-only ()
   (with-temp-buffer
@@ -253,6 +258,57 @@ the echo area said last."
     (should-not (string-prefix-p "Not " (vc-rebase-tests--run #'vc-ops-continue)))
     (should-not (vc-ops-operation root))
     (should (equal (vc-rebase-tests--subjects root base) '("c1" "c3" "c4" "c5, reworded")))))
+
+(ert-deftest vc-rebase-skip-never-moves-a-message-to-a-neighbour ()
+  (vc-rebase-tests--with-repo
+    (vc-rebase-tests--commit root "f2.txt" "x\ny\n" "c5 edits f2")
+    (with-current-buffer (vc-rebase-tests--plan root base)
+      (vc-rebase-tests--goto "c2")
+      (vc-rebase-drop)
+      (vc-rebase-tests--goto "c5 edits f2")
+      (vc-rebase-reword)
+      (vc-rebase-submit)
+      (should (string-prefix-p "Not rebased" (vc-rebase-tests--run #'vc-rebase-tests--keep-message "c5, reworded"))))
+    (should (eq (vc-ops-operation root) 'rebase))
+    ;; Skipped: its message was c5's alone; c4 keeps its own.
+    (should-not (string-prefix-p "Not " (vc-rebase-tests--run #'vc-ops-skip)))
+    (should-not (vc-ops-operation root))
+    (should (equal (vc-rebase-tests--subjects root base) '("c1" "c3" "c4")))))
+
+(ert-deftest vc-rebase-refuses-merges ()
+  (vc-rebase-tests--with-repo
+    (vc-rebase-tests--git root "checkout" "-q" "-b" "side" "HEAD~1")
+    (vc-rebase-tests--commit root "side.txt" "s\n" "side")
+    (vc-rebase-tests--git root "checkout" "-q" "main")
+    (vc-rebase-tests--git root "merge" "-q" "--no-ff" "-m" "merge side" "side")
+    (let ((said nil))
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format-message format args)))))
+        (vc-rebase-interactive base)
+        (let ((deadline (+ (float-time) 20)))
+          (while (and (not said) (< (float-time) deadline)) (accept-process-output nil 0.05))))
+      (should (string-match-p "contain merges; not supported yet" said))
+      (should-not (get-buffer (format "*rebase: %s*" (abbreviate-file-name (directory-file-name root))))))))
+
+(ert-deftest vc-rebase-keeps-its-base-and-branch ()
+  (vc-rebase-tests--with-repo
+    (vc-rebase-tests--git root "branch" "from" "HEAD~2")
+    (with-current-buffer (vc-rebase-tests--plan root "from")
+      (should (equal (mapcar (lambda (r) (plist-get r :subject)) vc-rebase--rows) '("c3" "c4")))
+      ;; The base's name moves on: the plan keeps the commit it named.
+      (vc-rebase-tests--git root "branch" "-f" "from" "HEAD~3")
+      (vc-rebase-tests--goto "c4")
+      (vc-rebase-drop)
+      (should (equal (vc-rebase-tests--run #'vc-rebase-submit) "Rebased")))
+    (should (equal (vc-rebase-tests--subjects root base) '("c1" "c2" "c3")))
+    ;; Another branch out at the same commit: refused, nothing moves.
+    (with-current-buffer (vc-rebase-tests--plan root base)
+      (vc-rebase-tests--git root "checkout" "-q" "-b" "other")
+      (vc-rebase-tests--goto "c1")
+      (vc-rebase-drop)
+      (should (string-prefix-p "Not rebased" (vc-rebase-tests--run #'vc-rebase-submit)))
+      (should (string-match-p "HEAD moved since: .* on other" (vc-rebase-tests--output root))))
+    (should (equal (vc-rebase-tests--subjects root base) '("c1" "c2" "c3")))
+    (should (equal (vc-rebase-tests--git root "rev-parse" "main") (vc-rebase-tests--git root "rev-parse" "other")))))
 
 (ert-deftest vc-rebase-stops-at-an-edit ()
   (vc-rebase-tests--with-repo

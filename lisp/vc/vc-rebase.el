@@ -132,9 +132,9 @@ squashed into it among ROWS, a blank line between."
 
 (defun vc-rebase-todo (rows)
   "ROWS as the backend's plan: (pick ID), (edit ID), (fixup ID), (drop ID)
-and (message TEXT), the commit before it given TEXT; a reword is a pick
-and a squash a fixup, the last commit folded into one followed by the
-new message it takes."
+and (message TEXT ID), the commit before it, ID's rewrite, given TEXT; a
+reword is a pick and a squash a fixup, the last commit folded into one
+followed by the new message it takes."
   (let ((ends (mapcan (lambda (g) (and (vc-rebase--needs-message-p g) (list (cons (car (last g)) (car g)))))
                       (vc-rebase-groups rows)))
         (todo nil))
@@ -143,7 +143,9 @@ new message it takes."
                   (plist-get row :id))
             todo)
       (when-let* ((head (cdr (assq row ends))))
-        (push (list 'message (or (plist-get head :text) (error "No message for %s" (plist-get head :id)))) todo)))
+        (push (list 'message (or (plist-get head :text) (error "No message for %s" (plist-get head :id)))
+                    (plist-get head :id))
+              todo)))
     (nreverse todo)))
 
 (defun vc-rebase-move (rows index delta)
@@ -159,6 +161,7 @@ new message it takes."
 (defvar-local vc-rebase--root nil "The worktree whose HEAD the plan rewrites.")
 (defvar-local vc-rebase--base nil "The commit the rewritten commits follow.")
 (defvar-local vc-rebase--head nil "HEAD's commit as the plan was made: it runs only while HEAD is still it.")
+(defvar-local vc-rebase--branch nil "HEAD's branch as the plan was made, or nil when detached: it runs only on it.")
 (defvar-local vc-rebase--rows nil
   "The plan, oldest first: each commit's (:id :subject :message :action
 :text), :text its new message once written.")
@@ -368,10 +371,10 @@ written yet has it written first, then this goes on."
       (vc-rebase--compose row t)
     (let ((todo (vc-rebase-todo vc-rebase--rows))
           (plan (current-buffer))
-          (root vc-rebase--root) (base vc-rebase--base) (head vc-rebase--head))
+          (root vc-rebase--root) (base vc-rebase--base) (head vc-rebase--head) (branch vc-rebase--branch))
       (vc-ops-run root "Rebasing" (vc-rebase--done-text)
                   (lambda (finish)
-                    (vc-ops-step finish root 'ops-rebase-interactive base head todo
+                    (vc-ops-step finish root 'ops-rebase-interactive base head branch todo
                                  (lambda (error)
                                    (unless (or error (not (buffer-live-p plan))) (kill-buffer plan))
                                    (funcall finish error))))
@@ -417,16 +420,18 @@ what becomes of it.
 
 ;;;; Opening a plan
 
-(defun vc-rebase--open (root base value)
+(defun vc-rebase--open (root value)
   "Show the plan of ROOT's commits VALUE lists (the backend's
-`rebase-commits'), after BASE."
-  (let ((commits (plist-get value :commits)))
+`rebase-commits'), after its base, by id."
+  (let ((commits (plist-get value :commits))
+        (base (plist-get value :base)))
     (unless commits (user-error "No commit after %s to rewrite" (vc-change-short base)))
     (with-current-buffer (get-buffer-create (format "*rebase: %s*" (abbreviate-file-name (directory-file-name root))))
       (vc-rebase-mode)
       (let ((rows (mapcar (lambda (c) (append (list :action 'pick) c)) commits)))
         (setq default-directory root
               vc-rebase--root root vc-rebase--base base vc-rebase--head (plist-get value :head)
+              vc-rebase--branch (plist-get value :branch)
               vc-rebase--rows (if vc-rebase-autosquash (vc-rebase-arrange rows) rows)))
       (vc-rebase--render 0)
       (pop-to-buffer (current-buffer)))))
@@ -452,7 +457,7 @@ one read."
     (vc-ops-call root 'rebase-commits base
                  (lambda (value error)
                    (if error (message "%s" error)
-                     (condition-case err (vc-rebase--open root base value)
+                     (condition-case err (vc-rebase--open root value)
                        (user-error (message "%s" (error-message-string err))))))
                  :target target)))
 
