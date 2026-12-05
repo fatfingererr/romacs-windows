@@ -267,9 +267,9 @@ When ALL is non-nil, compose a wide reply."
                     (romacs-mail-truncate-width rcpts 48))))
       (format "Send failed: %s" (romacs-mail-truncate-width clean 72)))))
 
-(defun romacs-mail-send--reopen-draft (draft-text spool-path &optional error-reason)
+(defun romacs-mail-send--reopen-draft (draft-text spool-path &optional short-error full-error)
   "Reopen failed DRAFT-TEXT (or SPOOL-PATH fallback) in a `message-mode' buffer.
-When ERROR-REASON is non-nil, keep the full failure message in the header line."
+Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
   (when (or (stringp draft-text) (and (stringp spool-path) (file-readable-p spool-path)))
     (let ((buf (generate-new-buffer "*romacs-mail-failed-draft*")))
       (with-current-buffer buf
@@ -283,12 +283,13 @@ When ERROR-REASON is non-nil, keep the full failure message in the header line."
             (insert "\n" mail-header-separator "\n")))
         (message-mode)
         (romacs-mail-send--setup-buffer)
-        (when (and (stringp error-reason) (not (string-empty-p error-reason)))
+        (when (and (stringp short-error) (not (string-empty-p short-error)))
           (let ((icon (romacs-mail-icon 'error 'error)))
             (setq-local header-line-format
                         (concat " " (if (string-empty-p icon) "✗" icon) " "
-                                (propertize (format "Send failed: %s" error-reason)
-                                            'face 'error)))))
+                                (propertize short-error
+                                            'face 'error
+                                            'help-echo (or full-error short-error))))))
         (set-buffer-modified-p t))
       (pop-to-buffer buf)
       buf)))
@@ -300,11 +301,14 @@ When ERROR-REASON is non-nil, keep the full failure message in the header line."
    "send" (romacs-agent-rpc-object "path" spool "from" from)
    (lambda (_result err)
      (if err
-         (let ((reason (or (gethash "message" err) "unknown error")))
+         (let* ((reason (or (gethash "message" err) "unknown error"))
+                (short (romacs-mail-send--format-error reason)))
            (setq romacs-mail-send--last-failed
                  (list :spool spool :from from :draft draft-text))
-           (romacs-mail--notify (romacs-mail-send--format-error reason) 'error)
-           (romacs-mail-send--reopen-draft draft-text spool reason))
+           (let ((inhibit-message t))
+             (message "Send failed: %s" reason))
+           (romacs-mail--notify short 'error)
+           (romacs-mail-send--reopen-draft draft-text spool short reason))
        (when (equal (plist-get romacs-mail-send--last-failed :spool) spool)
          (setq romacs-mail-send--last-failed nil))
        (romacs-mail--notify "Sent" nil 'mail-sent 'success)))))

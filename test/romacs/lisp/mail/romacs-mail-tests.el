@@ -679,22 +679,35 @@ and `fake-toasts'."
     (should (string-match-p " alpha " tags-str))
     (should (string-match-p "\\+2" tags-str))
     (should-not (string-match-p "bet\\|zet" tags-str)))
-  ;; L2: state column has fixed slots with gap + replied glyph; subject row keeps meta at index 6.
+  ;; Round 2 #3: never emit a bare +N when even the first chip does not fit.
+  (should (equal (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6) ""))
+  ;; Round 2 #3: narrow thread header drops whole key+label pairs (no bare "r").
+  (let ((hdr (substring-no-properties
+              (romacs-mail-show--header-line
+               "[PATCH] Emacs hermes chat: open the command menu with /" 78))))
+    (should (string-match-p "TAB toggle" hdr))
+    (should-not (string-match-p "· r\\'" hdr))
+    (should-not (string-match-p "reply" hdr)))
+  ;; L2 + Round 2 #1/#6: state cell starts with space, authors truncated inside 18 cols with ….
   (let* ((row (romacs-mail-search--format-row
                '(7 1764900300 "🎉 Huge celebration subject line that is quite long"
-                   "Alice" 3 1 "inbox unread flagged replied work" 1)
+                   "TikTok For Business" 3 1 "inbox unread flagged replied work" 1)
                7 (romacs-mail-date-context 1764900300) '("inbox" "unread" "flagged" "replied" "attachment") 90 nil))
          (state (aref row 1))
+         (authors (substring-no-properties (aref row 3)))
          (subj (aref row 4))
          (meta (aref row 6)))
-    (should (= (string-width state) 7))
-    (should (equal (substring state 1 2) " "))
-    (should (equal (substring state 3 4) " "))
-    (should (equal (substring state 5 6) " "))
+    (should (= (string-width state) 8))
+    (should (equal (substring state 0 1) " "))
+    (should (equal (substring state 2 3) " "))
+    (should (equal (substring state 4 5) " "))
+    (should (equal (substring state 6 7) " "))
+    (should (<= (string-width authors) 17))
+    (should (string-suffix-p "…" authors))
     (should (eql (plist-get meta :id) 7))
     (should (string-match-p " work " (substring-no-properties subj)))
     (should (text-property-not-all 0 (length subj) 'display nil subj)))
-  ;; H1/H2: relative ago formatting and indexing dash counts + col-0 working thread.
+  ;; H1/H2 + Round 2 #2: fixed line-1 Mail title, line-2 col-0 spinner, neutral ✓ for idle.
   (should (equal (romacs-mail-relative-ago 1000 1030) "now"))
   (should (equal (romacs-mail-relative-ago 1000 1120) "2m"))
   (should (equal (romacs-mail-relative-ago 1000 8200) "2h"))
@@ -709,11 +722,15 @@ and `fake-toasts'."
       (romacs-mail-home--build)
       (should (string-match-p "indexing 50/200" (buffer-string)))
       (should (string-match-p "–" (buffer-string)))
+      (should (string-match-p "✓  Work" (buffer-string)))
+      (goto-char (point-min))
+      (should (string-match-p "Mail" (buffer-substring-no-properties (pos-bol) (pos-eol))))
       (let* ((hdr-wid (list 'romacs-mail-home-header (current-buffer)))
              (el (romacs-working--element hdr-wid)))
         (should el)
         (save-excursion
           (goto-char (plist-get el :start))
+          (should (= (line-number-at-pos) 2))
           (should (= (current-column) 0))))
       (romacs-mail-home--stop-working)))
   ;; T1/T2: collapsed message is 1 line with no rule line, narrow header never wraps, att count 1 omitted.

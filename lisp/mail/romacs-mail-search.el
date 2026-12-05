@@ -27,14 +27,23 @@
   "Thread columns selected from the daemon's SQL relation (doc/mail-protocol.org).")
 
 (defconst romacs-mail-search--columns
-  '(("State" 1 7)
+  '(("State" 1 8)
     ("Date" 2 10 :align right)
     ("Authors" 3 18)
     ("Subject" 4 nil))
   "Display columns of `romacs-mail-search-mode'.")
 
-(defconst romacs-mail-search--fixed-prefix-width 38
+(defconst romacs-mail-search--fixed-prefix-width 39
   "Columns occupied by State, Date, Authors and their separators.")
+
+(defconst romacs-mail-search--header-hints
+  '("\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-archive] archive"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-delete] delete"
+    "\\<romacs-mail-search-mode-map>\\[romacs-list-rows-filter] filter"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search] search"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-help] help")
+  "Whole key-hint pairs shown in the search header line as space permits.")
 
 (defconst romacs-mail-search--state-tags
   '("unread" "flagged" "replied" "attachment")
@@ -70,8 +79,10 @@
   (append romacs-mail-search--state-tags (romacs-mail-search--query-tags query)))
 
 (defun romacs-mail-search--state-cell (unread-p tags attach)
-  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag."
+  "Build fixed-slot state icon string from UNREAD-P, TAGS list and ATTACH flag.
+Starts with a default-face space so column 0 keeps baseline cursor alignment."
   (concat
+   " "
    (if unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark) " ")
    " "
    (cond
@@ -145,7 +156,8 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
     (vector id
             (romacs-mail-search--state-cell unread-p tags attach)
             (propertize (romacs-mail-relative-date newest date-ctx) 'face 'romacs-mail-date)
-            (propertize authors 'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read))
+            (propertize (romacs-mail-truncate-width authors 17)
+                        'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read))
             subj-cell
             tags-str
             meta
@@ -207,14 +219,16 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
   "Build the header line string for the current search buffer."
   (let* ((icon (romacs-mail-icon 'search 'romacs-mail-section))
          (busy (or (null romacs-mail-search--source) (romacs-mail-syncing-p)))
-         (indicator (if busy (concat " " (romacs-working-still 4 'running)) "")))
-    (concat (if (string-empty-p icon) " " (concat " " icon " "))
-            (propertize (or romacs-mail-search--query "") 'face 'romacs-mail-header-subject)
-            indicator
-            "   "
-            (romacs-key-hint
-             "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open · \\[romacs-mail-search-archive] archive · \\[romacs-mail-search-delete] delete · \\[romacs-list-rows-filter] filter · \\[romacs-mail-search] search · \\[romacs-mail-search-help] help"
-             'romacs-mail-muted))))
+         (indicator (if busy (concat " " (romacs-working-still 4 'running)) ""))
+         (lead (concat (if (string-empty-p icon) " " (concat " " icon " "))
+                       (propertize (or romacs-mail-search--query "") 'face 'romacs-mail-header-subject)
+                       indicator))
+         (win (get-buffer-window (current-buffer)))
+         (room (- (if win (window-body-width win) (frame-width)) (string-width lead) 5))
+         (hints (if (> room 6)
+                    (romacs-mail-fit-key-hints romacs-mail-search--header-hints room 'romacs-mail-muted)
+                  "")))
+    (if (string-empty-p hints) lead (concat lead "   " hints))))
 
 (defun romacs-mail-search--apply-reply (result)
   "Show SQL search RESULT (`from', `where', `args') in the current buffer."

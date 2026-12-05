@@ -377,6 +377,28 @@ never wrap."
                        (when romacs-mail-show--thread-id
                          (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))))
 
+(defconst romacs-mail-show--header-hints
+  '("\\<romacs-mail-show-mode-map>\\[romacs-mail-show-toggle] toggle"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply] reply"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply-all] reply-all"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-forward] forward"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-archive] archive"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-help] help")
+  "Whole key-hint pairs shown in the thread header line as space permits.")
+
+(defun romacs-mail-show--header-line (subject max-w)
+  "Build thread header line for SUBJECT with whole key hints fitting MAX-W."
+  (let* ((subj-str (propertize subject 'face 'romacs-mail-header-subject))
+         ;; Subject uses :height 1.1; scale its column footprint accordingly.
+         (subj-cols (+ 1 (ceiling (* 1.1 (string-width subject)))))
+         (room (- max-w subj-cols 3))
+         (hints (if (> room 6)
+                    (romacs-mail-fit-key-hints romacs-mail-show--header-hints room 'romacs-mail-muted)
+                  "")))
+    (if (string-empty-p hints)
+        (concat " " subj-str)
+      (concat " " subj-str "   " hints))))
+
 (defun romacs-mail-show--render (&optional keep-id)
   "Render all messages in `romacs-mail-show--messages', keeping point on KEEP-ID.
 Non-reentrant: a refresh arriving while EPG decodes is deferred until
@@ -395,12 +417,7 @@ render ends."
                                      (gethash "subject" (car romacs-mail-show--messages)))
                                 "(no subject)")))
               (setq romacs-mail-show--last-width max-w
-                    header-line-format
-                    (concat " " (propertize subject 'face 'romacs-mail-header-subject)
-                            "   "
-                            (romacs-key-hint
-                             "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-toggle] toggle · \\[romacs-mail-show-reply] reply · \\[romacs-mail-show-reply-all] reply-all · \\[romacs-mail-show-forward] forward · \\[romacs-mail-show-archive] archive · \\[romacs-mail-show-help] help"
-                             'romacs-mail-muted)))
+                    header-line-format (romacs-mail-show--header-line subject max-w))
               (with-silent-modifications
                 (erase-buffer)
                 (if (null romacs-mail-show--messages)

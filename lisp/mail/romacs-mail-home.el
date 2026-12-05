@@ -151,14 +151,11 @@ show a steady check or error glyph without dotted braille cells."
                              romacs-mail-home--working-cols 'running)))
      (t
       (let ((glyph (if (equal state "failed")
-                       (romacs-mail-icon 'error 'error)
-                     (romacs-mail-icon 'check 'success))))
+                       (let ((ic (romacs-mail-icon 'error 'error)))
+                         (if (string-empty-p ic) (propertize "⊘" 'face 'error) ic))
+                     (propertize "✓" 'face 'romacs-mail-muted))))
         (insert "  "
-                (if (string-empty-p glyph)
-                    (if (equal state "failed")
-                        (propertize "✖" 'face 'error)
-                      (propertize "✓" 'face 'success))
-                  glyph)
+                glyph
                 "  "
                 (propertize (format "%-16s" name) 'face 'romacs-mail-header-value)
                 " "
@@ -172,28 +169,26 @@ show a steady check or error glyph without dotted braille cells."
     (goto-char pos)))
 
 (defun romacs-mail-home--insert-header (indexing-p)
-  "Insert the title banner and summary; animate at column 0 while INDEXING-P."
+  "Insert the fixed title banner and 1-line working slot below it.
+Icon and \"Mail\" stay fixed on line 1; while INDEXING-P, line 2 hosts the
+column-0 `romacs-working' indicator so layout never jumps when indexing ends."
   (let ((icon (romacs-mail-icon 'mail 'romacs-mail-section))
         (summary (propertize (romacs-mail-home--format-summary romacs-mail--status)
                              'face 'romacs-mail-muted
                              'romacs-mail-home-summary t)))
+    (insert (if (string-empty-p icon) "" (concat icon " "))
+            (propertize "Mail" 'face 'romacs-mail-header-subject)
+            "   "
+            summary
+            "\n")
     (if indexing-p
         (let ((hdr-wid (list 'romacs-mail-home-header (current-buffer)))
               (start (point)))
-          (insert (romacs-working-still romacs-mail-home--header-cols 'running)
-                  "  "
-                  (propertize "Mail" 'face 'romacs-mail-header-subject)
-                  "  "
-                  summary
-                  "\n\n")
+          (insert (romacs-working-still romacs-mail-home--header-cols 'running) "\n")
           (push hdr-wid romacs-mail-home--working-ids)
           (romacs-working-show hdr-wid (current-buffer) start
                                romacs-mail-home--header-cols 'running))
-      (insert (if (string-empty-p icon) "" (concat icon " "))
-              (propertize "Mail" 'face 'romacs-mail-header-subject)
-              "   "
-              summary
-              "\n\n"))))
+      (insert "\n"))))
 
 (defun romacs-mail-home--build (&optional keep-query)
   "Build the `romacs-mail' home buffer layout from scratch.

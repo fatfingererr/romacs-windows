@@ -13,6 +13,7 @@
 (require 'subr-x)
 (require 'romacs-agent-rpc)
 (require 'romacs-icons)
+(require 'romacs-key-hint)
 
 (declare-function romacs-layer-notify "romacs-layer" (text &optional kind))
 (declare-function sqlite-open "sqlite.c")
@@ -120,7 +121,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for the thread subject banner."
   :group 'romacs-mail)
 
-(defface romacs-mail-header-strip '((t :inherit romacs-layer-glass :extend t))
+(defface romacs-mail-header-strip '((t :inherit mode-line-inactive :extend t))
   "Full-width surface strip for message headers in thread view."
   :group 'romacs-mail)
 
@@ -128,7 +129,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for clickable attachment lines."
   :group 'romacs-mail)
 
-(defface romacs-mail-quoted '((t :inherit font-lock-comment-face))
+(defface romacs-mail-quoted '((t :inherit romacs-mail-muted))
   "Face for quoted reply lines in message bodies."
   :group 'romacs-mail)
 
@@ -152,7 +153,8 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for the attachment indicator icon."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag '((t :inherit romacs-layer-glass))
+(defface romacs-mail-tag
+  '((t :inherit romacs-layer-glass :box (:line-width (-1 . -1) :style flat-button)))
   "Base face for mail tag chips."
   :group 'romacs-mail)
 
@@ -440,11 +442,28 @@ Tags are sorted stably; any that do not fit whole collapse into a `+N' chip."
                    (setq used (+ used sep cw)
                          vis more))
           (setq left (length vis) vis nil))))
-    (when (> left 0)
+    (when (and (> left 0) parts)
       (let ((overflow (propertize (format " +%d " left) 'face 'romacs-mail-tag)))
         (when (<= (+ used (if parts 1 0) (string-width overflow)) max-cols)
           (push overflow parts))))
     (mapconcat #'identity (nreverse parts) " ")))
+
+(defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
+  "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.
+Each element of PAIRS is passed to `romacs-key-hint' with LABEL-FACE."
+  (let ((face (or label-face 'romacs-mail-muted))
+        (kept nil)
+        (used 0))
+    (while pairs
+      (let* ((piece (romacs-key-hint (car pairs) face))
+             (pw (string-width piece))
+             (sep (if kept 3 0)))
+        (if (<= (+ used sep pw) max-cols)
+            (progn (push piece kept)
+                   (setq used (+ used sep pw)
+                         pairs (cdr pairs)))
+          (setq pairs nil))))
+    (mapconcat #'identity (nreverse kept) (propertize " · " 'face face))))
 
 (defun romacs-mail-truncate-width (text max-cols)
   "Truncate TEXT to at most MAX-COLS display columns using `…'."
@@ -523,7 +542,7 @@ or nil for a minute-cached current context."
          (hue (aref romacs-mail--avatar-faces
                     (mod (sxhash-equal (downcase (or from "")))
                          (length romacs-mail--avatar-faces)))))
-    (propertize (concat " " letter " ") 'face (list hue 'romacs-mail-avatar))))
+    (propertize (concat " " letter " ") 'face (list hue 'romacs-mail-avatar 'default))))
 
 (defun romacs-mail-icon (role &optional face)
   "Return the icon string for ROLE in FACE, or empty string."
