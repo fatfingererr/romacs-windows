@@ -16,8 +16,8 @@
 # Environment overrides (useful for offline or CI testing):
 #
 #   ROMACS_RELEASES         base URL for Romacs release downloads
-#   ROMACS_OS_RELEASE       path to os-release file (default: /etc/os-release,
-#                           then /usr/lib/os-release)
+#   ROMACS_OS_RELEASE       colon-separated os-release files, the first readable
+#                           one read (default: /etc/os-release:/usr/lib/os-release)
 #   ROMACS_CEF_URL          override CEF minimal tarball URL
 #   ROMACS_CEF_SHA256       expected SHA-256 hex digest for the CEF archive
 #   ROMACS_CEF_SEARCH_PATH  colon-separated CEF runtime search directories
@@ -49,7 +49,13 @@ esac
 cef_dir=$data_home/romacs/cef
 cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
+desktop_file=$share/applications/romacs.desktop
+icon_file=$share/icons/hicolor/scalable/apps/romacs.svg
+# The files outside $prefix a release writes; a rollback puts each back.
+integration=("$launcher" "$desktop_file" "$icon_file")
 staging=''
+placing=0
+release_committed=0
 cef_staging=''
 cef_old=''
 work=''
@@ -146,13 +152,15 @@ version_at_least() {
 
 # The os-release file: /etc's, else the vendor one os-release(5) falls back to.
 os_release_file() {
-    if [ -n "${ROMACS_OS_RELEASE:-}" ]; then
-        printf '%s' "$ROMACS_OS_RELEASE"
-    elif [ -r /etc/os-release ]; then
-        printf '%s' /etc/os-release
-    else
-        printf '%s' /usr/lib/os-release
-    fi
+    local file
+    local -a files=()
+    IFS=: read -r -a files <<<"${ROMACS_OS_RELEASE:-/etc/os-release:/usr/lib/os-release}"
+    for file in "${files[@]}"; do
+        if [ -r "$file" ]; then
+            printf '%s' "$file"
+            return
+        fi
+    done
 }
 
 # Read a KEY=VALUE field from os-release without sourcing untrusted code.
@@ -248,20 +256,21 @@ can_run_as_root() {
 # The command a person runs to install FAMILY's space-separated PKGS: plain
 # as root, through sudo where there is one, else through su.
 install_command() {
-    local family=$1 pkgs=$2 command
+    local family=$1 pkgs=$2 sudo='' command
     [ -n "$pkgs" ] || return 0
+    if ! is_root && command -v sudo >/dev/null 2>&1; then
+        sudo='sudo '
+    fi
     case $family in
-        arch)     command="pacman -S --needed $pkgs" ;;
-        debian)   command="apt-get update; apt-get install -y $pkgs" ;;
-        fedora)   command="dnf install -y $pkgs" ;;
-        opensuse) command="zypper --non-interactive install $pkgs" ;;
-        void)     command="xbps-install -Sy $pkgs" ;;
+        arch)     command="${sudo}pacman -S --needed $pkgs" ;;
+        debian)   command="${sudo}apt-get update && ${sudo}apt-get install -y $pkgs" ;;
+        fedora)   command="${sudo}dnf install -y $pkgs" ;;
+        opensuse) command="${sudo}zypper --non-interactive install $pkgs" ;;
+        void)     command="${sudo}xbps-install -Sy $pkgs" ;;
         *)        return 0 ;;
     esac
-    if is_root; then
+    if is_root || [ -n "$sudo" ]; then
         printf '%s\n' "$command"
-    elif command -v sudo >/dev/null 2>&1; then
-        printf 'sudo %s\n' "${command//; /; sudo }"
     else
         printf 'su -c "%s"\n' "$command"
     fi
@@ -316,7 +325,7 @@ run_install_packages() {
     case $family in
         arch)     pacman_install "${pkg_list[@]}" ;;
         debian)
-            apt_update || return 1
+            apt_update || return
             run_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkg_list[@]}"
             ;;
         fedora)   run_sudo dnf install -y "${pkg_list[@]}" ;;
@@ -332,7 +341,10 @@ offer_install() {
     local family=$1 pkgs=$2 command=$3
     can_run_as_root || return 1
     confirm_no "Run '$command'?" || return 1
-    run_install_packages "$family" "$pkgs" && return 0
+    local status=0
+    run_install_packages "$family" "$pkgs" || status=$?
+    [ "$status" -eq 0 ] && return 0
+    [ "$status" -ne 130 ] || interrupted
     if [ "$family" = arch ]; then
         warn "pacman failed; if a mirror returned 404, run 'sudo pacman -Syu' first."
     fi
@@ -406,11 +418,12 @@ install_libraries() {
 check_tools() {
     local tool command
     local -a missing=() pkgs=()
-    for tool in curl tar gzip sha256sum; do
+    for tool in curl tar gzip sha256sum flock; do
         command -v "$tool" >/dev/null 2>&1 && continue
         missing+=("$tool")
         case $tool in
             sha256sum) pkgs+=(coreutils) ;;
+            flock)     pkgs+=(util-linux) ;;
             *)         pkgs+=("$tool") ;;
         esac
     done
@@ -514,33 +527,103 @@ check_launcher() {
     launcher_is_ours || die "$(tilde "$launcher") already exists and isn't this installer's; move it and run this again."
 }
 
+# LAUNCHER as one Exec argument of a desktop entry (Desktop Entry spec, "The
+# Exec key"): quoted, with " ` $ \ escaped inside the quotes and % doubled,
+# then every backslash doubled again for the string value.
+desktop_exec_arg() {
+    local arg=$1
+    arg=${arg//\\/\\\\}
+    arg=${arg//\"/\\\"}
+    arg=${arg//\`/\\\`}
+    arg=${arg//\$/\\\$}
+    arg=${arg//%/%%}
+    arg=${arg//\\/\\\\}
+    printf '"%s"' "$arg"
+}
+
+# The release's desktop entry, its Exec running the launcher by path: a
+# desktop session's PATH often lacks ~/.local/bin.
+write_desktop_entry() {
+    local line exec
+    exec=$(desktop_exec_arg "$launcher")
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            'Exec=romacs' | 'Exec=romacs '*) line="Exec=$exec${line#Exec=romacs}" ;;
+        esac
+        printf '%s\n' "$line"
+    done <"$prefix/share/applications/romacs.desktop" >"$desktop_file"
+}
+
+# Hold $opt for this installer until it exits, so that two installs, or an
+# install and an uninstall, never place or remove a release at once.
+lock_opt() {
+    mkdir -p -- "$opt"
+    exec 7<"$opt"
+    flock -n 7 && return 0
+    say "Waiting for another Romacs install to finish"
+    flock -w 600 7 || die "another Romacs install held $(tilde "$opt") for 10 minutes; nothing was changed."
+}
+
 # Replace the installation with the tree in archive $1, so no file of an
-# older release remains; any failure leaves the old one working.
+# older release remains.  Nothing counts until `release_committed': a
+# failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
-    mkdir -p "$opt" "$bin" "$share"
+    local i
+    lock_opt
+    mkdir -p -- "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
     tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
     [ -x "$staging/$name/bin/romacs" ] || die "the archive holds no bin/romacs; nothing was installed."
-    [ ! -e "$prefix" ] || mv "$prefix" "$staging/old"
-    if ! mv "$staging/$name" "$prefix"; then
-        restore_release
-        die "couldn't place the new release; nothing was installed."
-    fi
-    ln -sfn "$prefix/bin/romacs" "$launcher"
-    cp -r -- "$prefix/share/applications" "$prefix/share/icons" "$share/"
-    # A desktop session's PATH often lacks ~/.local/bin.
-    sed -i "s|^Exec=romacs|Exec=\"$launcher\"|" "$share/applications/romacs.desktop"
+    for i in "${!integration[@]}"; do
+        if [ -e "${integration[i]}" ] || [ -L "${integration[i]}" ]; then
+            cp -P -- "${integration[i]}" "$staging/saved.$i"
+        fi
+    done
+    if [ -e "$prefix" ]; then mv -T -- "$prefix" "$staging/old"; fi
+    placing=1
+    mv -T -- "$staging/$name" "$prefix" || die "couldn't place the new release."
+    ln -sfn -- "$prefix/bin/romacs" "$launcher"
+    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_file"
+    write_desktop_entry
     if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database -q "$share/applications" || true
+        update-desktop-database -q "${desktop_file%/*}" || true
     fi
+    release_committed=1
     ok "Installed to $(tilde "$prefix")"
 }
 
-# Put the installation `place_release' moved aside back, if none replaced
-# it: a failure or Ctrl-C between its two moves never leaves no Romacs.
-restore_release() {
-    if [ -n "$staging" ] && [ -e "$staging/old" ] && [ ! -e "$prefix" ]; then
-        mv -- "$staging/old" "$prefix"
+# Undo an uncommitted `place_release': its release out, and the release
+# and launcher and desktop files it moved aside or replaced back.  False,
+# printing where it is, when the earlier release can't go back: the caller
+# then keeps $staging.
+rollback_release() {
+    local i restored=0
+    [ -n "$staging" ] && [ "$release_committed" -eq 0 ] || return 0
+    if [ "$placing" -eq 1 ] && [ -e "$prefix" ]; then
+        if ! mv -T -- "$prefix" "$staging/failed"; then
+            [ ! -e "$staging/old" ] || warn "couldn't put the earlier installation back; it is at $staging/old"
+            return 1
+        fi
+    fi
+    if [ -e "$staging/old" ] && [ ! -e "$prefix" ]; then
+        if ! mv -T -- "$staging/old" "$prefix"; then
+            warn "couldn't put the earlier installation back; it is at $staging/old"
+            return 1
+        fi
+        restored=1
+    fi
+    [ "$placing" -eq 1 ] || return 0
+    for i in "${!integration[@]}"; do
+        if [ -e "$staging/saved.$i" ] || [ -L "$staging/saved.$i" ]; then
+            mv -T -- "$staging/saved.$i" "${integration[i]}" || return 1
+        else
+            rm -f -- "${integration[i]}"
+        fi
+    done
+    if [ "$restored" -eq 1 ]; then
+        warn "rolled back; the earlier installation is as it was."
+    else
+        warn "rolled back; nothing was installed."
     fi
 }
 
@@ -828,11 +911,12 @@ uninstall() {
         ok "Romacs isn't installed in $(tilde "$opt"); nothing to remove."
         return 0
     fi
+    if [ -d "$opt" ]; then lock_opt; fi
     if launcher_is_ours; then rm -f -- "$launcher"; fi
     rm -rf -- "$prefix"
-    rm -f -- "$share/applications/romacs.desktop" "$share/icons/hicolor/scalable/apps/romacs.svg"
+    rm -f -- "$desktop_file" "$icon_file"
     if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database -q "$share/applications" 2>/dev/null || true
+        update-desktop-database -q "${desktop_file%/*}" 2>/dev/null || true
     fi
     # Only a CEF runtime this installer placed; never a hand-installed one.
     if [ -f "$cef_dir/$cef_marker" ]; then
@@ -843,8 +927,10 @@ uninstall() {
 
 cleanup() {
     restore_cef
-    restore_release
-    rm -rf -- "$work" "$staging" "$cef_staging"
+    if rollback_release; then
+        rm -rf -- "$staging"
+    fi
+    rm -rf -- "$work" "$cef_staging"
 }
 
 interrupted() {
@@ -855,6 +941,8 @@ interrupted() {
 
 main() {
     local channel=stable cef_mode=auto do_uninstall=0
+    trap cleanup EXIT
+    trap interrupted INT TERM HUP
     while [ $# -gt 0 ]; do
         case $1 in
             --nightly)    channel=nightly ;;
@@ -883,8 +971,6 @@ main() {
     print_summary
     check_tools
     install_libraries
-    trap cleanup EXIT
-    trap interrupted INT TERM HUP
     work=$(mktemp -d)
     fetch_release "$channel" "$work"
     place_release "$work/$name.tar.gz"
