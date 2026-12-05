@@ -580,7 +580,15 @@ impl Vm {
             // REENTRY(autoload_do_load, clean): the caller's form is a form or rooted; the macro is looked up again after the load
             let loaded = self.autoload_do_load(fundef, symbol, macro_only);
             if let Err(error) = loaded {
-                // Compilation fails here with the load's condition as text;
+                // A quit from C-g still unwinds: its escape stays, as an
+                // expander's does (`run_expander`), for the expansion's
+                // caller to defer to the form's reach (`expansion_failed`)
+                // or carry on, not to be dropped for a retry that loads the
+                // file again behind it.
+                if self.mutator.quit_unwinding {
+                    return Err(error);
+                }
+                // Any other: compilation fails here with the load's condition as text;
                 // its structured escape belongs to no engine and must not
                 // outlive this request (it would replace a later signal).
                 return Err(match self.mutator.propagated_escape.take() {

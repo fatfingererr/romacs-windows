@@ -1771,6 +1771,7 @@ impl Vm {
         };
         // A leaf's Lisp comes here, by pending variables, `safe_call' and
         // watchers: it sees the leaf's frame, whichever way it came.
+        // REENTRY(leaf_lisp, rooted): FUNCTION and ARGS, on the native stack, become the trampoline's registers at its entry, before anything can collect
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
             // REENTRY(execute_args_once, suspended): the caller set its engine aside; ARGS become the callee's registers before it can collect
@@ -4463,10 +4464,15 @@ unsafe fn generated_step(
             debug_assert_eq!(r, e.regs, "a call runs in the current frame");
             return Continue::Read(Box::new((Pc::new(pc), Imm::new(e.vm, target).expect("a primitive"), base + start, argc)));
         }
+        // A leaf that runs Lisp (`Vm::leaf_lisp`: `eval`'s expansion, a
+        // watcher) nests at this engine's depth, as a lend does: published
+        // for the call, the old one back after it.
+        let saved_depth = e.swap_eval_depth();
         let step = {
             let _native = crate::stall_sample::NativeGuard::enter(target.0);
             e.vm.call_generated(target, base + start, argc)
         };
+        e.vm.mutator.eval_depth = saved_depth;
         // A poll the call asked for (`Vm::poll_requested`) is `leave_native`'s,
         // which every way out of the step reaches: its value, a collection, an
         // escape (`route_escape`), or a call step's last continuation.

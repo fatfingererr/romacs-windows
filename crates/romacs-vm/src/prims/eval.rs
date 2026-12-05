@@ -10,6 +10,8 @@ use crate::eval_form::Evaluation;
 
 defsubr! { name = "eval", gnu = "eval.c:2398", effect = Global,
 fn eval(cx, form: Value; optional lexical: Value) -> Step {
+    // REENTRY(leaf_lisp, held): the calling engine runs unsuspended, so no run nested in this one may collect (`Vm::may_collect`); FORM and LEXICAL are not used after
+    // REENTRY(eval_prepare, held): as `leaf_lisp`'s: only the entry and captures it returns are used after
     let prepared = cx.vm_mut().leaf_lisp(|vm| vm.eval_prepare(&[form, lexical]));
     let (entry, captures) = match prepared {
         Ok(Evaluation::Value(value)) => return Ok(Step::Done(value)),

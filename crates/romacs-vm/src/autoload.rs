@@ -394,6 +394,39 @@ mod tests {
         let shown = vm.eval_source_raw("(al-m-caller-lazy 1)").unwrap();
         assert_eq!(vm.display(shown).unwrap(), "((1) 7 7)", "lazy");
     }
+    /// A quit in the file a macro's autoload loads, asked for only the first
+    /// time, leaves the `eval` that expanded it: its caller's handler sees
+    /// it, and nothing loads the file again behind it.
+    #[test]
+    fn a_quit_in_a_macro_autoload_reaches_the_caller_of_eval() {
+        let d = dir("eval-quit");
+        std::fs::write(d.join("al-q-macro.el"), "(setq al-q-loads (1+ al-q-loads))\n\
+            (when al-q-once (setq al-q-once nil) (setq quit-flag t))\n\
+            (defmacro al-q-twice (x) `(list ,x ,x))\n").unwrap();
+        let mut vm = Vm::new();
+        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.eval_source_raw("(defvar al-q-once t) (defvar al-q-loads 0) \
+            (autoload 'al-q-twice \"al-q-macro\" nil nil 'macro) \
+            (defun al-q-caller () (condition-case nil (eval '(al-q-twice 7)) (quit 'quit-caught)))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-q-caller) al-q-loads)").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)");
+    }
+    /// `eval` near `max-lisp-eval-depth` expands its form at its caller's
+    /// depth: an expander that needs more levels than are left signals
+    /// `excessive-lisp-nesting`, as GNU's would, instead of running at the
+    /// depth its engine entered at.
+    #[test]
+    fn an_expander_under_eval_shares_the_callers_depth_budget() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(setq max-lisp-eval-depth 400) \
+            (defun al-d-burn (n) (if (> n 0) (1+ (al-d-burn (1- n))) 0)) \
+            (defmacro al-d-deep-m () (al-d-burn 150) 1) \
+            (defmacro al-d-shallow-m () (al-d-burn 150) 1) \
+            (defun al-d-down (n form) (if (> n 0) (al-d-down (1- n) form) (eval form))) \
+            (defun al-d-try (n form) (condition-case nil (al-d-down n form) (excessive-lisp-nesting 'too-deep)))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-d-try 300 '(al-d-deep-m)) (al-d-try 50 '(al-d-shallow-m)))").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "(too-deep 1)");
+    }
     /// A load's bindings are made with what they bind rooted, so a watcher on one
     /// may collect, and the load goes on with what moved. A watcher's signal ends
     /// the load, and every binding it made unwinds.
