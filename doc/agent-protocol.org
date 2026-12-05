@@ -94,8 +94,8 @@ its lines their meaning, in Lisp.
   reported rejected that the user never saw; the affected records would
   confirm it.  The chat rebuild removes both deny arms and records who
   answered each request.
-- *Store writes.* The host writes =events=.  The editor's writer worker VM
-  writes =sessions=, =turns= and the folded state.
+- *Store writes.* The host writes the session's journal.  The editor only
+  reads =sessions.sqlite=, for chats imported there before journals.
 - *Harness tools.* Each harness runs =romacs-mcp --reconnect= as its Romacs
   MCP server.  Its route link (=route/ID.sock=) leads to the attached
   editor.  The reconnect helper answers discovery and
@@ -160,7 +160,7 @@ speak a semantic protocol.  The four candidates, with their costs:
     restarts.
 - *(ii-b) The service as its own process* (recommended).  A headless
   Romacs process runs today's Lisp agent layer: drivers, fold, policy,
-  queue, notes, store writer, agent tools.
+  queue, notes, agent tools.
   - /Startup/: 0.43 s.  /Memory/: 180 MB RSS; a bare batch process is
     0.08 s and 94 MB.  Measured three times on the Ryzen 9 5950X, build
     d886623c, with =/usr/bin/time= around =romacs-vm-gui --batch= requiring
@@ -1016,8 +1016,8 @@ Once the service runs on its own, an agent's editor tool needs an editor.
   capabilities and keeps v0.
 - *Cut over in order.*  Moving authority from the desktop editor to the
   service is one ordered handoff:
-  1. the editor stops its restore, attach and writer paths;
-  2. it drains what it owes (notes, queued writes);
+  1. the editor stops its restore and attach paths;
+  2. it drains what it owes (notes);
   3. the service restores and attaches;
   4. the routes are relinked to the service;
   5. commands are admitted again, with =busy= returned until then.

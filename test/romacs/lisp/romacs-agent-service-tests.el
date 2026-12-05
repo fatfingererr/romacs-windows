@@ -601,11 +601,10 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
       (when empty
         (make-directory (romacs-agent--state-root) t)
         (romacs-agent-test--store-write #'ignore))
-      (let ((romacs-agent-writer-queued (not empty)))
-        (romacs-agent-service-start socket)
-        (let ((rows (romacs-agent-service--watch (romacs-agent-service-tests--lock-peer)
-                                                (romacs-agent-rpc-object))))
-          (should (equal (gethash "rows" rows) [])))))))
+      (romacs-agent-service-start socket)
+      (let ((rows (romacs-agent-service--watch (romacs-agent-service-tests--lock-peer)
+                                              (romacs-agent-rpc-object))))
+        (should (equal (gethash "rows" rows) []))))))
 
 (ert-deftest romacs-agent-service-idle-checks-membership-and-stale-summaries ()
   (romacs-agent-service-tests--with-lock-store

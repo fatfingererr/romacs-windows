@@ -1363,15 +1363,14 @@ newest first."
 
 (defconst romacs-agent-submit-admission-tests--direct-hooks
   '(;; They decide what is dispatched, or their value is needed at once.
-    romacs-agent-hold-functions romacs-agent-requested-functions romacs-agent-writer-held-live-functions
+    romacs-agent-hold-functions romacs-agent-requested-functions
     ;; Machinery whose work its caller goes on from: a session loaded
     ;; whole (its kept queue), a restore's setup.
     romacs-agent-loaded-functions romacs-agent-restored-hook
-    ;; Run below the agents module, which they do not load: the store's
-    ;; writer process, the protocol client, the MCP server, the question
-    ;; popup and the glyph table (a user's customization).
-    romacs-agent-writer-start-functions romacs-agent-writer-held-start-functions
-    romacs-agent-writer-gave-up-functions romacs-agent-client-follow-functions
+    ;; Run below the agents module, which they do not load: the protocol
+    ;; client, the MCP server, the question popup and the glyph table (a
+    ;; user's customization).
+    romacs-agent-client-follow-functions
     romacs-agent-client-rows-functions romacs-agent-client-session-functions romacs-agent-client-ended-functions
     romacs-mcp-peer-close-functions
     romacs-agent-ask-sent-functions romacs-agent-glyph-alist-changed-hook

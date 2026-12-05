@@ -18,7 +18,6 @@
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent))
-(require 'romacs-agent-writer)
 (require 'romacs-test-socket)
 
 (defun romacs-agent-notes-host-tests--host ()
@@ -154,14 +153,14 @@ state and runtime directories its own."
          (romacs-agent-notes-host-tests--check session '("plan")))))))
 
 (ert-deftest romacs-agent-notes-host-an-ending-editor-waits-for-it ()
-  ;; Ending: the drain waits for the notes on their way.
+  ;; A batch process ending waits for the notes on their way.
   (skip-unless (romacs-agent-notes-host-tests--host))
   (romacs-agent-notes-host-tests--with
    (lambda (session)
      (cl-letf (((symbol-function 'redisplay) #'ignore)
                ((symbol-function 'message) #'ignore))
        (romacs-agent--note session (romacs-mcp--object "type" "plan"))
-       (romacs-agent-writer-drain)
+       (romacs-agent--flush-batch-notes)
        (should (zerop (romacs-agent-held-notes-count)))
        (romacs-agent-notes-host-tests--check session '("plan"))))))
 
@@ -177,7 +176,7 @@ state and runtime directories its own."
      (let ((id (romacs-agent-id session)))
        (with-temp-buffer
          (call-process (expand-file-name invocation-name invocation-directory) nil t nil "--batch"
-                       "-l" "romacs-agent" "-l" "romacs-agent-writer"
+                       "-l" "romacs-agent"
                        "--eval" (format "(progn (romacs-agent--load %S) (romacs-agent--note (romacs-agent-get %S) (romacs-mcp--object \"type\" \"plan\")))"
                                         (romacs-agent-dir session) id)))
        (romacs-agent-notes-host-tests--check session '("plan"))
