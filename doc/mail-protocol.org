@@ -47,9 +47,19 @@ builds SQL itself.
 
 The daemon guarantees that every page of what it answers is a cheap,
 indexed read: under 2 ms in Romacs's own =sqlite-select=, for any query,
-on the full index.  Whether that is a direct =where= over the threads table
-or a results table the daemon fills off the main loop is the daemon's
-choice per query (the slice 0 spike decides and records the figures here).
+on the full index.  Per-query list path (measured in the slice 0 spike on
+712K messages / 105K threads, SQLite 3.53.2 WAL, Romacs read-only
+=sqlite-select= 51-row pages):
+
+- =*= reads directly from =threads= (=visible = 1=, ~0.27 ms/page).
+- A single non-excluded =tag:T= (=tag:inbox=, =tag:unread=, =tag:sent=,
+  ...) reads directly from =thread_tag_rows= (backed by a covering
+  =thread_tags= index, zero writes, compile ~0.4-0.8 ms, ~0.28 ms/page).
+- FTS5 (=from:=, =to:=, =subject:=, free text) and composite queries
+  materialize matching thread ids into =search_results= off the main loop
+  (=xapian= 0.6 ms, =from:eli= 75 ms, =emacs= 558K hits / 81K threads
+  232 ms warm, vs 350-1,480 ms/page unmaterialized) and Lisp pages
+  =search_result_rows= (=_search_id = ?=, ~0.15-0.28 ms/page).
 
 The relation Lisp reads, whatever =from= the daemon names, has these
 columns, one row per thread:
