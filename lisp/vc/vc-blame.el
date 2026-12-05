@@ -19,6 +19,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'hl-line)
 (require 'vc-change)
 (require 'romacs-key-hint)
 (require 'romacs-truncate)
@@ -41,7 +42,7 @@
 (defface vc-blame-author '((t :inherit font-lock-variable-name-face))
   "The author in a blame heading.")
 
-(defface vc-blame-summary '((t :inherit default))
+(defface vc-blame-summary '((t nil))
   "The commit's summary in a blame heading.")
 
 (defface vc-blame-stripe '((t :inherit hl-line :extend t))
@@ -96,7 +97,10 @@ author, age and summary, on the heading's background."
                                    "  " (propertize (or (plist-get chunk :summary) "") 'face 'vc-blame-summary))
                          "")
                        "\n")))
+    ;; Whatever the heading leaves unspecified comes from `default', never
+    ;; from the buffer text the heading shows over.
     (add-face-text-property 0 (length line) 'vc-blame-heading t line)
+    (add-face-text-property 0 (length line) 'default t line)
     line))
 
 ;;;; Stretches as they come

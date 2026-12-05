@@ -30,9 +30,11 @@
 
 (defun vc-reflog-row (entry now)
   "ENTRY, a reflog entry, as a list row read at NOW (seconds):
-\[INDEX SHORT ACTION MESSAGE AGE ENTRY]."
+\[INDEX SHORT ACTION MESSAGE AGE ENTRY], the full ids MESSAGE names
+shortened."
   (vector (plist-get entry :index) (vc-change-short (plist-get entry :id)) (plist-get entry :action)
-          (plist-get entry :message) (vc-change-age (plist-get entry :time) now) entry))
+          (replace-regexp-in-string "\\_<[0-9a-f]\\{40,64\\}\\_>" #'vc-change-short (plist-get entry :message) t t)
+          (vc-change-age (plist-get entry :time) now) entry))
 
 (defconst vc-reflog--columns
   '(("Commit" 1 8 :face vc-change-id)

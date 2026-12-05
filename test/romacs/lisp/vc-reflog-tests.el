@@ -30,6 +30,15 @@ made it and the rest of its subject."
     (should (equal (plist-get (nth 2 entries) :action) ""))
     (should (equal (plist-get (nth 2 entries) :id) "38436f946717addcec2676fe8ec2c42fb504bd3e"))))
 
+(ert-deftest vc-reflog-row-shortens-the-ids-it-names ()
+  "A message's full ids show short; other words stay."
+  (let ((row (vc-reflog-row (list :index 0 :id "2a787ab70ee1eaeea961313cfd8633cc3024d633" :time 100 :action "checkout"
+                                  :message "moving from e1b663a6ea41d77252cdb3526bfd28123aa4d546 to main")
+                            160)))
+    (should (equal (aref row 1) "2a787ab"))
+    (should (equal (aref row 3) "moving from e1b663a to main"))
+    (should (equal (aref row 4) "1m"))))
+
 (defun vc-reflog-tests--settle (buffer)
   "Wait until BUFFER's reflog is read and its rows are text."
   (let ((deadline (+ (float-time) 20)))
