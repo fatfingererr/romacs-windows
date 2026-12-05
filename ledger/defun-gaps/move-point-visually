@@ -1,1 +1,3 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/bindings.el left-char
+called: lisp/bindings.el right-char

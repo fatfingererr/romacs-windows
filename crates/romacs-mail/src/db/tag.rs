@@ -67,14 +67,20 @@ pub fn apply_tags_to(
             .chain(remove.iter())
             .any(|t| SYNCED_FLAG_TAGS.contains(&t.as_str()));
 
+    let spam_target = spam_retrain_target(add, remove);
     let mut changed_msgs = Vec::new();
+    let mut spam_retrain_msgs = Vec::new();
     let mut changed_threads = FxHashSet::default();
     let tx = conn.transaction()?;
     for (msg_id, thread_id) in targets {
-        if mutate_message_tags(&tx, msg_id, add, remove)? {
+        let (any_changed, spam_changed) = mutate_message_tags(&tx, msg_id, add, remove)?;
+        if any_changed {
             update_message_excluded_mask(&tx, msg_id)?;
             changed_msgs.push(msg_id);
             changed_threads.insert(thread_id);
+        }
+        if spam_changed {
+            spam_retrain_msgs.push(msg_id);
         }
     }
     if touches_maildir_flags {
@@ -89,10 +95,26 @@ pub fn apply_tags_to(
     }
     tx.commit()?;
 
+    if let Some(target) = spam_target
+        && !spam_retrain_msgs.is_empty()
+    {
+        crate::spam::retrain_messages(conn, &spam_retrain_msgs, target)?;
+    }
+
     Ok(TagResult {
         messages_changed: u64::try_from(changed_msgs.len()).unwrap_or(0),
         changed_threads: thread_list,
     })
+}
+
+fn spam_retrain_target(add: &[String], remove: &[String]) -> Option<crate::spam::SpamClass> {
+    let adds_spam = add.iter().any(|t| t == "spam");
+    let removes_spam = remove.iter().any(|t| t == "spam");
+    match (adds_spam, removes_spam) {
+        (true, false) => Some(crate::spam::SpamClass::Spam),
+        (false, true) => Some(crate::spam::SpamClass::Ham),
+        _ => None,
+    }
 }
 
 fn find_matching_messages(
@@ -118,21 +140,28 @@ fn mutate_message_tags(
     msg_id: i64,
     add: &[String],
     remove: &[String],
-) -> Result<bool, MailError> {
+) -> Result<(bool, bool), MailError> {
     let mut changed = false;
+    let mut spam_changed = false;
     let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO tags (message_id, tag) VALUES (?1, ?2)")?;
     for tag in add {
         if !tag.is_empty() && ins.execute(params![msg_id, tag])? > 0 {
             changed = true;
+            if tag == "spam" {
+                spam_changed = true;
+            }
         }
     }
     let mut del = tx.prepare_cached("DELETE FROM tags WHERE message_id = ?1 AND tag = ?2")?;
     for tag in remove {
         if !tag.is_empty() && del.execute(params![msg_id, tag])? > 0 {
             changed = true;
+            if tag == "spam" {
+                spam_changed = true;
+            }
         }
     }
-    Ok(changed)
+    Ok((changed, spam_changed))
 }
 
 fn mirror_maildir_flags(tx: &Connection, msg_id: i64) -> Result<(), MailError> {

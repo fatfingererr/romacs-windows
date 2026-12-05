@@ -80,6 +80,10 @@ pub(crate) struct WaitRecord {
     /// A claim's wait: until the buffer is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
     pub(crate) buffer: Option<romacs_core::BufferId>,
+    /// The descriptor only this wait reads while its turn is parked: the
+    /// output of the process it waits for, which no other wait reads
+    /// meanwhile (`Vm::held_by_parked_turn`), as GNU's `waiting_thread`.
+    pub(crate) held: Option<std::os::fd::RawFd>,
     /// What waits, for the count of waits a host turn blocked on in place
     /// (`Vm::turn_blocks`).
     pub(crate) site: &'static str,
@@ -102,16 +106,20 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, site: "process" }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, held: None, site: "process" }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, site: "call-process" }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, held: None, site: "call-process" }
     }
     /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
     pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
-        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), site: "claim" }
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), held: None, site: "claim" }
+    }
+    /// The same wait, holding HELD while its turn is parked.
+    pub(crate) fn holding(self, held: Option<std::os::fd::RawFd>) -> Self {
+        Self { held, ..self }
     }
     /// The same wait, counted as SITE's.
     pub(crate) fn at(self, site: &'static str) -> Self {

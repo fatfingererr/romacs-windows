@@ -353,8 +353,9 @@ chat draws the journal, and Earlier goes on into SQLite before it."
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-c1-kept-journal-beside-its-import ()
-  "A journal kept beside its import holds SQLite's records: drawn once when
-it is as far on, and not read at all when SQLite went on past it."
+  "A journal kept beside its import holds SQLite's records: read alone when
+it is as far on, not at all when SQLite went on past it, and from SQLite's
+end on, SQLite's records above, when written on past them since."
   (let* ((root (make-temp-file "romacs-c1-kept-" t))
          (dir (expand-file-name "01999999-5555-4555-8555-000000000015" root))
          (journal (expand-file-name "journal.jsonl" dir))
@@ -369,11 +370,24 @@ it is as far on, and not read at all when SQLite went on past it."
           (setq chat (romacs-agent-log-show session))
           (with-current-buffer chat
             (should-not (integerp romacs-agent-log--from)))
+          (kill-buffer chat)
           (should (romacs-agent--load-journal-tail session nil))
           ;; SQLite went on past the journal (a resume that wrote there).
           (setq end 93)
           (should-not (romacs-agent--load-journal-tail session nil))
-          (should (romacs-agent-events-behind-p session (list (list 'line 0 0 "{\"seq\":78}")))))
+          (should (equal (romacs-agent-events-journal-page session (list (list 'line 0 0 "{\"seq\":78}")) nil)
+                         (list 93)))
+          ;; Written on past SQLite's since: its turn drawn, SQLite's above.
+          (romacs-agent-c1-tests--write-agy (concat journal ".past") 1 92)
+          (with-temp-buffer
+            (insert-file-contents (concat journal ".past"))
+            (append-to-file (point-min) (point-max) journal))
+          (setq chat (romacs-agent-log-show session))
+          (with-current-buffer chat
+            (should (eql romacs-agent-log--from 93)))
+          ;; The kept copy's own first prompt is not drawn: only the turn past it.
+          (should (= 1 (romacs-agent-c1-tests--count "agy prompt 00" (romacs-agent-c1-tests--chat-text chat))))
+          (should (romacs-agent--load-journal-tail session nil)))
       (when (buffer-live-p chat) (kill-buffer chat))
       (delete-directory root t))))
 

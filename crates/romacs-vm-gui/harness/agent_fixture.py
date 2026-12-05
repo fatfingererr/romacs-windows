@@ -7,10 +7,8 @@ that ran it: its directory, its manifest, and the journal its supervisor
 wrote, written by the real supervisor (romacs-agent-host) as the harness
 printed the session (replay_harness.py), what Romacs's driver for that
 harness sends (a Claude prompt; Codex's startup and `turn/start's) sent
-over the supervisor's socket as a server sends it.  The journals then move into the SQLite store through the
-installer's own step (`romacs-agent-events-migrate-batch', tools/install.sh
-`migrate_agents'), which also fills the sessions' rows, as a user's
-install did.  The rest of the session directories hold a manifest alone.
+over the supervisor's socket as a server sends it.  The rest of the
+session directories hold a manifest alone.
 A branch that reads the harness logs alone runs on the same logs.
 
 The fixture is generated, never a user's transcript.  Its sizes (the
@@ -161,17 +159,6 @@ def run_session(host, where, made, timeout=3600):
     return (where / 'journal.jsonl').stat().st_size
 
 
-def migrate(staged, env):
-    """The installer's step: the journals into the SQLite store, the rows
-    filled.  Its report.  It passes over what it has done, so one stopped
-    midway goes on where it stopped when run again."""
-    done = subprocess.run([str(staged), '--batch', '-l', 'romacs-agent', '-f', 'romacs-agent-events-migrate-batch'],
-                          env=env, capture_output=True, text=True)
-    if done.returncode != 0:
-        raise RuntimeError(f'migrate: {done.returncode}: {done.stdout[-500:]}{done.stderr[-500:]}')
-    return done.stdout
-
-
 # Each harness's logs under a HOME.
 LOGS = {'claude': '.claude/projects/*/*.jsonl', 'codex': '.codex/sessions/*/*/*/rollout-*.jsonl'}
 
@@ -196,27 +183,23 @@ def run(home, host, sizes, sessions, mix, jobs=8, mark=None):
     shutil.rmtree(streams)
 
 
-def measure(home, sessions, mix, report):
-    """The fixture's sizes, read from HOME: its harness logs', its
-    journals', its database's, and the migration's REPORT."""
+def measure(home, sessions, mix):
+    """The fixture's sizes, read from HOME: its harness logs' and its
+    journals'."""
     agents = home / '.local/state/romacs/agents'
     found = {harness: list(home.glob(LOGS[harness])) for harness in mix}
     logs = sorted(path.stat().st_size / 1e6 for paths in found.values() for path in paths)
     journals = sum(path.stat().st_size for path in agents.glob('*/journal.jsonl'))
-    database = sum(p.stat().st_size for p in agents.glob('sessions.sqlite*')) / 1e6
     return {'sessions': sessions, 'with_records': len(logs),
             'by_harness': {h: len(paths) for h, paths in found.items()}, 'harness_logs_mb': round(sum(logs)),
             'harness_log_p50_mb': round(statistics.median(logs), 3), 'harness_log_p90_mb': round(logs[int(.9 * len(logs))], 2),
-            'harness_log_max_mb': round(logs[-1], 1), 'journals_mb': round(journals / 1e6),
-            'database_mb': round(database), 'migrate': report.strip().splitlines()[-3:]}
+            'harness_log_max_mb': round(logs[-1], 1), 'journals_mb': round(journals / 1e6)}
 
 
-def ensure(cache, host, staged, env_for, sizes, sessions, mix, mark=None):
+def ensure(cache, host, sizes, sessions, mix, mark=None):
     """The fixture under CACHE, made once: its HOME, with `.done' holding
-    its sizes (`measure').  Its sessions are run (`run') and marked `.ran',
-    then migrated (`migrate'); a HOME marked `.ran' is migrated on from
-    where it stopped, any other unfinished one made anew.  ENV_FOR gives
-    the environment of a HOME."""
+    its sizes (`measure').  Its sessions are run (`run') and marked `.ran';
+    any other unfinished one is made anew."""
     home = cache / 'agent-home'
     if (home / '.done').is_file():
         return home
@@ -226,8 +209,7 @@ def ensure(cache, host, staged, env_for, sizes, sessions, mix, mark=None):
         home.mkdir(parents=True)
         run(home, host, sizes, sessions, mix, mark=mark)
         (home / '.ran').touch()
-    report = migrate(staged, env_for(home))
-    (home / '.done').write_text(json.dumps(measure(home, sessions, mix, report), indent=1) + '\n')
+    (home / '.done').write_text(json.dumps(measure(home, sessions, mix), indent=1) + '\n')
     return home
 
 

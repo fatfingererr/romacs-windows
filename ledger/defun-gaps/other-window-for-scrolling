@@ -1,1 +1,6 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/window.el beginning-of-buffer-other-window
+called: lisp/window.el end-of-buffer-other-window
+called: lisp/window.el recenter-other-window
+called: lisp/window.el scroll-other-window
+called: lisp/window.el scroll-other-window-down

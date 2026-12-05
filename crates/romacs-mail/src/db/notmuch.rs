@@ -85,7 +85,8 @@ pub fn import_notmuch_dump<R: BufRead>(
     Ok(stats)
 }
 
-/// Parse one batch-tag `notmuch dump` line: `+tag1 +tag2 -- id:MSGID`.
+/// Parse one batch-tag `notmuch dump` line: `+tag1 +tag2 -- id:MSGID`, or ` -- id:MSGID`
+/// for a message with no tags.
 /// Drops tags starting with `jev-` and the tag `new`.
 #[must_use]
 pub fn parse_notmuch_dump_line(line: &str) -> Option<(String, Vec<String>)> {
@@ -93,7 +94,10 @@ pub fn parse_notmuch_dump_line(line: &str) -> Option<(String, Vec<String>)> {
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
-    let (tags_part, query_part) = trimmed.split_once(" -- ")?;
+    let (tags_part, query_part) = match trimmed.strip_prefix("-- ") {
+        Some(query) => ("", query),
+        None => trimmed.split_once(" -- ")?,
+    };
     let raw_id = query_part.trim().strip_prefix("id:")?;
     let msg_id = decode_notmuch_token(raw_id);
     if msg_id.is_empty() {

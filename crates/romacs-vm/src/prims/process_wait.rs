@@ -351,7 +351,9 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
             for &(fd, events) in &fds {
                 saved.extend([fixnum(i64::from(fd))?, fixnum(i64::from(events))?]);
             }
-            Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline)), then: polled, saved }))
+            // Its process's output is this wait's alone while it is parked.
+            let held = cx.process_read_fd(wait.wait_proc);
+            Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline).holding(held)), then: polled, saved }))
         }
     }
 }

@@ -1,1 +1,3 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/touch-screen.el touch-screen-handle-point-update
+called: lisp/touch-screen.el touch-screen-handle-touch

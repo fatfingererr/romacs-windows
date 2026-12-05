@@ -10,7 +10,7 @@ use crate::mime::{ParsedForIndex, parse_for_index};
 use crate::model::{MailConfig, MailError, excluded_mask_for_tags};
 use crossbeam_channel::bounded;
 use rayon::prelude::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -367,6 +367,25 @@ pub fn index_files(
     Ok(stats)
 }
 
+/// The indexed `(message, thread)` a message file belongs to, by its
+/// Message-ID, if the index has it already.
+///
+/// # Errors
+/// Returns `MailError::Db` on failure.
+pub fn indexed_message_of(conn: &Connection, path: &Path) -> Result<Option<(i64, i64)>, MailError> {
+    let Some(item) = parse_one_file("", path) else {
+        return Ok(None);
+    };
+    let mid = effective_message_id(&item);
+    Ok(conn
+        .query_row(
+            "SELECT id, thread_id FROM messages WHERE message_id = ?1",
+            [&mid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
 struct DirDiff {
     new_files: Vec<(String, PathBuf)>,
     removed_paths: Vec<String>,
@@ -451,6 +470,7 @@ fn remove_file_entry(tx: &Connection, path: &str) -> Result<Option<i64>, MailErr
     if remaining == 0 {
         tx.execute("DELETE FROM message_refs WHERE message_id = ?1", [msg_id])?;
         tx.execute("DELETE FROM tags WHERE message_id = ?1", [msg_id])?;
+        tx.execute("DELETE FROM spam_trained WHERE message_id = ?1", [msg_id])?;
         tx.execute("DELETE FROM fts WHERE rowid = ?1", [msg_id])?;
         tx.execute("DELETE FROM messages WHERE id = ?1", [msg_id])?;
     }
@@ -478,7 +498,11 @@ fn insert_incremental_file(
     }
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
-    insert_new_message_rows(tx, next_id, &mid, item, tagger)?;
+    let tags = arrival_tags(tx, item, tagger)?;
+    insert_message_with_tags(tx, next_id, &mid, item, &tags)?;
+    if tags.contains(&"sent") {
+        crate::spam::record_sent_recipients(tx, &item.parsed.to_addr, &item.parsed.cc_addr)?;
+    }
     stats.messages_added += 1;
 
     let (winner, mut merged) = resolve_incremental_thread(
@@ -543,6 +567,7 @@ fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, M
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
     insert_message_with_tags(tx, next_id, &mid, item, &["sent"])?;
+    crate::spam::record_sent_recipients(tx, &item.parsed.to_addr, &item.parsed.cc_addr)?;
     let (winner, mut merged) = resolve_incremental_thread(
         tx,
         next_id,
@@ -552,6 +577,25 @@ fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, M
     )?;
     merged.push(winner);
     Ok(merged)
+}
+
+/// Compute initial tags for an arriving message, applying the Bayes spam filter
+/// (`+spam -inbox`) to incoming inbox mail when the classifier is trained.
+fn arrival_tags(
+    tx: &Connection,
+    item: &ParsedFile,
+    tagger: &Tagger,
+) -> Result<Vec<&'static str>, MailError> {
+    let mut tags = tagger.tags(item);
+    let classifiable = tags.contains(&"inbox")
+        && !tags.contains(&"sent")
+        && !tags.contains(&"draft")
+        && !tags.contains(&"spam");
+    if classifiable && crate::spam::is_arrival_spam(tx, &item.parsed)? {
+        tags.retain(|&t| t != "inbox");
+        tags.push("spam");
+    }
+    Ok(tags)
 }
 
 fn sync_maildir_flag_tags(
@@ -605,7 +649,10 @@ fn parse_one_file(folder: &str, path: &Path) -> Option<ParsedFile> {
         .unwrap_or(0);
     let size = i64::try_from(bytes.len()).unwrap_or(0);
     let flag_tags = tags_from_maildir_flags(path);
-    let parsed = parse_for_index(&bytes);
+    let mut parsed = parse_for_index(&bytes);
+    if parsed.message_id.is_empty() {
+        parsed.message_id = content_message_id(&bytes);
+    }
     Some(ParsedFile {
         path: path.to_string_lossy().into_owned(),
         folder: folder.to_owned(),
@@ -617,10 +664,21 @@ fn parse_one_file(folder: &str, path: &Path) -> Option<ParsedFile> {
 }
 
 fn effective_message_id(item: &ParsedFile) -> String {
-    if !item.parsed.message_id.is_empty() {
-        return item.parsed.message_id.clone();
+    item.parsed.message_id.clone()
+}
+
+/// The id notmuch gives a message without a Message-ID: the SHA-1 of the file.
+/// Stable across flag renames, and it matches a notmuch dump.
+fn content_message_id(bytes: &[u8]) -> String {
+    use sha1::Digest;
+    use std::fmt::Write;
+    let digest = sha1::Sha1::digest(bytes);
+    let mut id = String::with_capacity(13 + 40);
+    id.push_str("notmuch-sha1-");
+    for b in digest {
+        let _ = write!(id, "{b:02x}");
     }
-    format!("romacs-path:{}", item.path)
+    id
 }
 
 fn collect_own_addresses(config: &MailConfig) -> FxHashSet<String> {
@@ -697,4 +755,15 @@ fn load_files_in_dir(conn: &Connection, dir: &Path) -> Result<FxHashSet<String>,
         set.insert(r?);
     }
     Ok(set)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn content_message_id_matches_notmuch() {
+        assert_eq!(
+            super::content_message_id(b"abc"),
+            "notmuch-sha1-a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+    }
 }

@@ -32,7 +32,6 @@
      (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
             (romacs-agent--children (make-hash-table :test #'equal))
             (romacs-agent-log--chats (make-hash-table :test #'equal))
-            (romacs-agent-writer-queued nil)
             (romacs-agent-board-source romacs-agent-log-local)
             (romacs-agent-event-functions nil)
             (romacs-agent-loaded-functions nil)

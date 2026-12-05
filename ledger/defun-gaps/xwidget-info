@@ -1,1 +1,4 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/image-mode.el image-display-size
+called: lisp/xwidget.el xwidget-webkit-scroll-backward
+called: lisp/xwidget.el xwidget-webkit-scroll-forward

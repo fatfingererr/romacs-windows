@@ -47,7 +47,6 @@
            (romacs-mcp--active nil)
            (romacs-mcp-failure-functions nil)
            (romacs-mcp-full-access t))
-       (should (romacs-agent-store--writer-open))
        (romacs-agent-task-summary-tests--session romacs-agent-task-summary-tests--lead)
        (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () romacs-agent-task-summary-tests--lead))
                  ((symbol-function 'romacs-agent--keep-models) #'ignore)

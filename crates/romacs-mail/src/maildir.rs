@@ -310,13 +310,6 @@ pub fn resolve_sent_folder(root: &Path, account_maildir: &str, sent_folder: &str
 /// # Errors
 /// Returns `MailError::Io` if creating Maildir subdirs, writing, or renaming fails.
 pub fn write_sent_maildir_copy(sent_dir: &Path, raw: &[u8]) -> Result<PathBuf, MailError> {
-    let tmp_dir = sent_dir.join("tmp");
-    let cur_dir = sent_dir.join("cur");
-    let new_dir = sent_dir.join("new");
-    std::fs::create_dir_all(&tmp_dir)?;
-    std::fs::create_dir_all(&cur_dir)?;
-    std::fs::create_dir_all(&new_dir)?;
-
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -328,24 +321,41 @@ pub fn write_sent_maildir_copy(sent_dir: &Path, raw: &[u8]) -> Result<PathBuf, M
         std::process::id(),
         seq,
     );
-    let tmp_path = tmp_dir.join(&unique);
-    let cur_path = cur_dir.join(format!("{unique}:2,S"));
+    Ok(deliver(sent_dir, &unique, "S", raw)?)
+}
 
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp_path)?;
-        f.write_all(raw)?;
+/// Deliver `bytes` into the Maildir at `dir` (created as needed) as
+/// `<base>:2,<flags>`: written and synced in `tmp/`, then renamed into `cur/`
+/// when seen (`S`), else `new/`.  The `tmp/` file never outlives a failure.
+///
+/// # Errors
+/// I/O errors from creating directories, writing or renaming.
+pub fn deliver(dir: &Path, base: &str, flags: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    for sub in ["tmp", "cur", "new"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    let tmp = dir.join("tmp").join(base);
+    let sub = if flags.contains('S') { "cur" } else { "new" };
+    let dest = dir.join(sub).join(format!("{base}:2,{flags}"));
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
-        Ok(())
+        std::fs::rename(&tmp, &dest)
     })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err.into());
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    if let Err(err) = std::fs::rename(&tmp_path, &cur_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err.into());
-    }
-    Ok(cur_path)
+    written.map(|()| dest)
+}
+
+/// List the message files in a Maildir's `cur/` and `new/` (missing: none).
+#[must_use]
+pub fn list_message_files(dir: &Path) -> Vec<PathBuf> {
+    let ignores = IgnoreSet::new(&[]);
+    let mut files = list_maildir_files(&dir.join("cur"), &ignores);
+    files.extend(list_maildir_files(&dir.join("new"), &ignores));
+    files
 }
 
 fn extract_info_flags(name: &str) -> Option<&str> {
@@ -353,7 +363,9 @@ fn extract_info_flags(name: &str) -> Option<&str> {
     Some(&name[idx + 3..])
 }
 
-fn split_maildir_info(name: &str) -> (&str, &str) {
+/// Split a Maildir file name into its base and its `:2,` info flags.
+#[must_use]
+pub fn split_maildir_info(name: &str) -> (&str, &str) {
     if let Some(idx) = name.rfind(":2,") {
         (&name[..idx], &name[idx + 3..])
     } else {

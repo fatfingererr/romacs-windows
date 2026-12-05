@@ -13,7 +13,6 @@
 (require 'subr-x)
 (require 'keymap-popup)
 (require 'romacs-key-hint)
-(require 'romacs-list)
 (require 'romacs-mail)
 
 (declare-function mm-dissect-buffer "mm-decode" (&optional no-strict-mime loose-mime from))
@@ -45,6 +44,15 @@
 
 (defvar-local romacs-mail-show--generation 0
   "Monotonic generation guarding async `show' replies for this buffer.")
+
+(defvar-local romacs-mail-show--rendering nil
+  "Non-nil while `romacs-mail-show--render' is in progress.")
+
+(defvar-local romacs-mail-show--pending-refresh nil
+  "Non-nil when a refresh arrived while rendering and must run once it ends.")
+
+(defvar-local romacs-mail-show--last-width nil
+  "Window body width in columns used for the last header render.")
 
 ;;; Pure helpers and crypto decoding
 
@@ -211,43 +219,87 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
   (pcase sig-status
     ('good 'success)
     ('bad 'error)
-    (_ 'shadow)))
+    (_ 'romacs-mail-muted)))
 
-(defun romacs-mail-show--crypto-badges (msg sig-status)
-  "Return encrypted/signed icon badges for MSG reflecting real SIG-STATUS."
+(defun romacs-mail-show--sig-badge (msg sig-status sig-info)
+  "Return a compact inline signature badge for MSG with full text in `help-echo'."
+  (if (not (eq (gethash "signed" msg) t))
+      ""
+    (let* ((face (romacs-mail-show--sig-face sig-status))
+           (icon (romacs-mail-icon (if (eq sig-status 'bad) 'error 'mail-signed) face))
+           (label (pcase sig-status
+                    ('good "signed")
+                    ('bad "bad sig")
+                    (_ "signed")))
+           (tip (or (and (stringp sig-info) (not (string-empty-p sig-info)) sig-info)
+                    (format "PGP signature: %s" (or sig-status 'unknown)))))
+      (propertize (concat "  " (if (string-empty-p icon) "" (concat icon " "))
+                          (propertize label 'face face))
+                  'help-echo tip))))
+
+(defun romacs-mail-show--crypto-badges (msg sig-status sig-info)
+  "Return compact encrypted and signed badges for MSG."
   (concat
    (if (eq (gethash "encrypted" msg) t)
-       (concat " " (romacs-mail-icon 'mail-encrypted 'romacs-mail-flag-mark))
+       (concat " " (romacs-mail-icon 'mail-encrypted 'romacs-working-waiting))
      "")
-   (if (eq (gethash "signed" msg) t)
-       (concat " " (romacs-mail-icon 'mail-signed (romacs-mail-show--sig-face sig-status)))
-     "")))
+   (romacs-mail-show--sig-badge msg sig-status sig-info)))
 
-(defun romacs-mail-show--insert-header (msg expanded sig-status)
-  "Insert the full-width summary header strip for MSG."
-  (let* ((id (gethash "id" msg))
-         (from (or (gethash "from" msg) ""))
+(defun romacs-mail-show--attach-badge (att-count)
+  "Return compact attachment badge for ATT-COUNT (omitting count when 1)."
+  (cond
+   ((<= att-count 0) "")
+   ((= att-count 1)
+    (concat "  " (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)))
+   (t
+    (concat "  "
+            (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
+            (propertize (format " %d" att-count) 'face 'romacs-mail-count)))))
+
+(defun romacs-mail-show--window-width ()
+  "Return target column width for fitting message header strips."
+  (let ((win (get-buffer-window (current-buffer))))
+    (max 20 (- (if win (window-body-width win) (frame-width)) 4))))
+
+(defun romacs-mail-show--build-header-line (msg expanded sig-status sig-info max-w)
+  "Build a single-line header strip for MSG fitting inside MAX-W columns.
+Drops tag chips first, then truncates sender with `…' so narrow windows
+never wrap."
+  (let* ((from (or (gethash "from" msg) ""))
          (date (romacs-mail-relative-date (gethash "date" msg)))
          (tags (romacs-mail-show--msg-tags msg))
          (atts (gethash "attachments" msg))
          (att-count (if (vectorp atts) (length atts) 0))
-         (start (point)))
-    (insert (if expanded " ▾ " " ▸ ")
-            (romacs-mail-sender-chip from) " "
-            (propertize from 'face (if (member "unread" tags)
-                                       'romacs-mail-subject-unread
-                                     'romacs-mail-author))
-            "  "
-            (propertize date 'face 'romacs-mail-date)
-            (romacs-mail-show--crypto-badges msg sig-status))
-    (when (> att-count 0)
-      (insert "  "
-              (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
-              (propertize (format " %d" att-count) 'face 'romacs-mail-count)))
-    (when tags
-      (insert "  " (romacs-mail-format-tags tags)))
-    (insert "\n")
-    (add-face-text-property start (point) 'romacs-mail-header-strip t)
+         (disclosure (if expanded
+                         (propertize " ▼ " 'face 'romacs-icons-blue)
+                       (propertize " ▸ " 'face 'romacs-mail-muted)))
+         (prefix (concat disclosure (romacs-mail-sender-chip from) " "))
+         (meta (concat "  "
+                       (propertize date 'face 'romacs-mail-date)
+                       (romacs-mail-show--crypto-badges msg sig-status sig-info)
+                       (romacs-mail-show--attach-badge att-count)))
+         (fixed-w (+ (string-width prefix) (string-width meta)))
+         (room (max 4 (- max-w fixed-w)))
+         (from-w (string-width from))
+         (chips-budget (- room from-w 2))
+         (chips (if (and tags (>= chips-budget 4))
+                    (romacs-mail-format-tags-bounded tags nil chips-budget)
+                  ""))
+         (chips-tail (if (string-empty-p chips) "" (concat "  " chips)))
+         (from-budget (max 4 (- room (string-width chips-tail))))
+         (from-fit (romacs-mail-truncate-width from from-budget))
+         (from-face (if (or expanded (member "unread" tags))
+                        'romacs-mail-subject-unread
+                      'romacs-mail-author)))
+    (concat prefix (propertize from-fit 'face from-face) meta chips-tail "\n")))
+
+(defun romacs-mail-show--insert-header (msg expanded sig-status sig-info max-w)
+  "Insert the single-line summary header strip for MSG sized to MAX-W columns."
+  (let ((id (gethash "id" msg))
+        (strip-face (if expanded 'romacs-mail-header-strip-open 'romacs-mail-header-strip))
+        (start (point)))
+    (insert (romacs-mail-show--build-header-line msg expanded sig-status sig-info max-w))
+    (add-face-text-property start (point) strip-face t)
     (add-text-properties start (point)
                          (list 'romacs-mail-header t
                                'romacs-mail-message msg
@@ -279,7 +331,7 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
                   (if (string-empty-p icon) "" (concat icon " "))
                   (propertize name 'face 'romacs-mail-attachment)
                   "  "
-                  (propertize (format "%s (%s)" ctype size-str) 'face 'shadow)
+                  (propertize (format "%s (%s)" ctype size-str) 'face 'romacs-mail-muted)
                   "\n")
           (add-text-properties start (point)
                                (list 'romacs-mail-attachment
@@ -293,88 +345,127 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
         (insert (propertize line 'face 'romacs-mail-quoted) "\n")
       (insert line "\n"))))
 
-(defun romacs-mail-show--rule ()
-  "Return a window-width horizontal rule string in `romacs-list-rule'."
-  (let* ((win (get-buffer-window (current-buffer)))
-         (width (max 20 (1- (if win (window-body-width win) (frame-width))))))
-    (propertize (make-string width ?─) 'face 'romacs-list-rule)))
-
-(defun romacs-mail-show--insert-message (msg)
+(defun romacs-mail-show--insert-message (msg max-w)
   "Insert MSG into the thread buffer according to its expanded state."
   (let* ((id (gethash "id" msg))
          (expanded (gethash id romacs-mail-show--expanded))
-         (data (romacs-mail-show--message-data msg expanded))
+         (data (romacs-mail-show--message-data msg nil))
          (sig-status (plist-get data :sig-status))
          (sig-info (plist-get data :sig-info))
          (start (point)))
-    (romacs-mail-show--insert-header msg expanded sig-status)
+    (romacs-mail-show--insert-header msg expanded sig-status sig-info max-w)
     (when expanded
       (romacs-mail-show--insert-field "To" (gethash "to" msg))
       (romacs-mail-show--insert-field "Cc" (gethash "cc" msg))
-      (when (and (stringp sig-info) (not (string-empty-p sig-info)))
-        (insert "  "
-                (propertize "Signature: " 'face 'romacs-mail-header-label)
-                (propertize sig-info 'face (romacs-mail-show--sig-face sig-status))
-                "\n"))
       (romacs-mail-show--insert-attachments msg)
       (insert "\n")
       (romacs-mail-show--insert-body (or (plist-get data :text) ""))
       (insert "\n"))
-    (insert (romacs-mail-show--rule) "\n")
     (put-text-property start (point) 'romacs-mail-message msg)
     (put-text-property start (point) 'romacs-mail-message-id id)))
 
+(defun romacs-mail-show--warm-cache (messages)
+  "Pre-decode all expanded messages in MESSAGES before mutating the buffer."
+  (dolist (msg messages)
+    (when (and romacs-mail-show--expanded
+               (gethash (gethash "id" msg) romacs-mail-show--expanded))
+      (romacs-mail-show--message-data msg t))))
+
+(defun romacs-mail-show--flush-pending (buf)
+  "Schedule a deferred refresh for BUF when one arrived during rendering."
+  (when (and (buffer-live-p buf)
+             (with-current-buffer buf romacs-mail-show--pending-refresh))
+    (with-current-buffer buf (setq romacs-mail-show--pending-refresh nil))
+    (run-at-time 0 nil
+                 (lambda ()
+                   (when (buffer-live-p buf)
+                     (with-current-buffer buf
+                       (when romacs-mail-show--thread-id
+                         (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))))
+
+(defconst romacs-mail-show--header-hints
+  '("\\<romacs-mail-show-mode-map>\\[romacs-mail-show-toggle] toggle"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply] reply"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply-all] reply-all"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-forward] forward"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-archive] archive"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-help] help")
+  "Whole key-hint pairs shown in the thread header line as space permits.")
+
+(defun romacs-mail-show--header-line (subject max-w)
+  "Build thread header line for SUBJECT with whole key hints fitting MAX-W."
+  (let* ((subj-str (propertize subject 'face 'romacs-mail-header-subject))
+         ;; Subject uses :height 1.1; scale its column footprint accordingly.
+         (subj-cols (+ 1 (ceiling (* 1.1 (string-width subject)))))
+         (room (- max-w subj-cols 3))
+         (hints (if (> room 6)
+                    (romacs-mail-fit-key-hints romacs-mail-show--header-hints room 'romacs-mail-muted)
+                  "")))
+    (if (string-empty-p hints)
+        (concat " " subj-str)
+      (concat " " subj-str "   " hints))))
+
 (defun romacs-mail-show--render (&optional keep-id)
-  "Render all messages in `romacs-mail-show--messages', keeping point on KEEP-ID."
-  (let* ((inhibit-read-only t)
-         (target-id (or keep-id (get-text-property (point) 'romacs-mail-message-id)))
-         (subject (or (and romacs-mail-show--messages
-                           (gethash "subject" (car romacs-mail-show--messages)))
-                      "(no subject)")))
-    (setq header-line-format
-          (concat " " (propertize subject 'face 'romacs-mail-header-subject)
-                  "   "
-                  (romacs-key-hint
-                   "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-toggle] toggle · \\[romacs-mail-show-reply] reply · \\[romacs-mail-show-reply-all] reply-all · \\[romacs-mail-show-forward] forward · \\[romacs-mail-show-archive] archive · \\[romacs-mail-show-help] help"
-                   'shadow)))
-    (with-silent-modifications
-      (erase-buffer)
-      (if (null romacs-mail-show--messages)
-          (insert (propertize "Loading thread…\n" 'face 'shadow))
-        (dolist (msg romacs-mail-show--messages)
-          (romacs-mail-show--insert-message msg))))
-    (goto-char (point-min))
-    (when target-id
-      (when-let* ((pos (text-property-any (point-min) (point-max) 'romacs-mail-message-id target-id)))
-        (goto-char pos)))))
+  "Render all messages in `romacs-mail-show--messages', keeping point on KEEP-ID.
+Non-reentrant: a refresh arriving while EPG decodes is deferred until
+render ends."
+  (if romacs-mail-show--rendering
+      (setq romacs-mail-show--pending-refresh t)
+    (let* ((buf (current-buffer))
+           (target-id (or keep-id (get-text-property (point) 'romacs-mail-message-id)))
+           (romacs-mail-show--rendering t))
+      (unwind-protect
+          (progn
+            (romacs-mail-show--warm-cache romacs-mail-show--messages)
+            (let* ((inhibit-read-only t)
+                   (max-w (romacs-mail-show--window-width))
+                   (subject (or (and romacs-mail-show--messages
+                                     (gethash "subject" (car romacs-mail-show--messages)))
+                                "(no subject)")))
+              (setq romacs-mail-show--last-width max-w
+                    header-line-format (romacs-mail-show--header-line subject max-w))
+              (with-silent-modifications
+                (erase-buffer)
+                (if (null romacs-mail-show--messages)
+                    (insert (propertize "Loading thread…\n" 'face 'romacs-mail-muted))
+                  (dolist (msg romacs-mail-show--messages)
+                    (romacs-mail-show--insert-message msg max-w))))
+              (goto-char (point-min))
+              (when target-id
+                (when-let* ((pos (text-property-any (point-min) (point-max)
+                                                    'romacs-mail-message-id target-id)))
+                  (goto-char pos)))))
+        (romacs-mail-show--flush-pending buf)))))
 
 ;;; Loading and live refresh
 
 (defun romacs-mail-show--fetch (thread-id &optional mark-read)
   "Fetch THREAD-ID asynchronously and render it in the current buffer.
 When MARK-READ is non-nil, remove `unread' if any message is unread."
-  (let ((buf (current-buffer))
-        (gen (cl-incf romacs-mail-show--generation)))
-    (setq romacs-mail-show--thread-id thread-id)
-    (romacs-mail-request
-     "show" (romacs-agent-rpc-object "thread" thread-id)
-     (lambda (result err)
-       (when (buffer-live-p buf)
-         (with-current-buffer buf
-           (when (= romacs-mail-show--generation gen)
-             (if err
-                 (romacs-mail--notify
-                  (format "Show failed: %s" (or (gethash "message" err) "error"))
-                  'error)
-               (let* ((vec (and (hash-table-p result) (gethash "messages" result)))
-                      (msgs (and (vectorp vec) (append vec nil))))
-                 (setq romacs-mail-show--messages msgs
-                       romacs-mail-show--expanded
-                       (or romacs-mail-show--expanded
-                           (romacs-mail-show--initial-expanded msgs)))
-                 (romacs-mail-show--render)
-                 (when (and mark-read (romacs-mail-show--any-unread-p msgs))
-                   (romacs-mail-tag-thread thread-id nil '("unread"))))))))))))
+  (if romacs-mail-show--rendering
+      (setq romacs-mail-show--pending-refresh t)
+    (let ((buf (current-buffer))
+          (gen (cl-incf romacs-mail-show--generation)))
+      (setq romacs-mail-show--thread-id thread-id)
+      (romacs-mail-request
+       "show" (romacs-agent-rpc-object "thread" thread-id)
+       (lambda (result err)
+         (when (buffer-live-p buf)
+           (with-current-buffer buf
+             (when (= romacs-mail-show--generation gen)
+               (if err
+                   (romacs-mail--notify
+                    (format "Show failed: %s" (or (gethash "message" err) "error"))
+                    'error)
+                 (let* ((vec (and (hash-table-p result) (gethash "messages" result)))
+                        (msgs (and (vectorp vec) (append vec nil))))
+                   (setq romacs-mail-show--messages msgs
+                         romacs-mail-show--expanded
+                         (or romacs-mail-show--expanded
+                             (romacs-mail-show--initial-expanded msgs)))
+                   (romacs-mail-show--render)
+                   (when (and mark-read (romacs-mail-show--any-unread-p msgs))
+                     (romacs-mail-tag-thread thread-id nil '("unread")))))))))))))
 
 (defun romacs-mail-show--on-changed (params)
   "Refresh open thread buffers whose thread id appears in `changed' PARAMS."
@@ -386,7 +477,9 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
           (when (and (derived-mode-p 'romacs-mail-show-mode)
                      romacs-mail-show--thread-id
                      (or (null ids) (member romacs-mail-show--thread-id ids)))
-            (romacs-mail-show--fetch romacs-mail-show--thread-id nil)))))))
+            (if romacs-mail-show--rendering
+                (setq romacs-mail-show--pending-refresh t)
+              (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))))
 
 (defun romacs-mail-show--on-reconnect ()
   "Refresh all open thread buffers after daemon reconnect."
@@ -395,10 +488,26 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
       (with-current-buffer buf
         (when (and (derived-mode-p 'romacs-mail-show-mode)
                    romacs-mail-show--thread-id)
-          (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))
+          (if romacs-mail-show--rendering
+              (setq romacs-mail-show--pending-refresh t)
+            (romacs-mail-show--fetch romacs-mail-show--thread-id nil)))))))
+
+(defun romacs-mail-show--on-resize (_frame)
+  "Refit thread header strips when a thread buffer's window width changes."
+  (dolist (buf (buffer-list))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (and (derived-mode-p 'romacs-mail-show-mode)
+                   romacs-mail-show--messages
+                   (not romacs-mail-show--rendering)
+                   (get-buffer-window buf))
+          (let ((w (romacs-mail-show--window-width)))
+            (when (and romacs-mail-show--last-width (/= w romacs-mail-show--last-width))
+              (romacs-mail-show--render))))))))
 
 (add-hook 'romacs-mail-changed-functions #'romacs-mail-show--on-changed)
 (add-hook 'romacs-mail-reconnect-functions #'romacs-mail-show--on-reconnect)
+(add-hook 'window-size-change-functions #'romacs-mail-show--on-resize)
 
 ;;; Commands
 
@@ -516,6 +625,21 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
   (require 'romacs-mail-send)
   (romacs-mail-forward (romacs-mail-show--current-message)))
 
+(defun romacs-mail-show-signature ()
+  "Show full PGP signature verification details for the message at point."
+  (interactive nil romacs-mail-show-mode)
+  (let* ((msg (romacs-mail-show--current-message))
+         (data (romacs-mail-show--message-data msg t))
+         (status (plist-get data :sig-status))
+         (info (plist-get data :sig-info)))
+    (cond
+     ((not (eq (gethash "signed" msg) t))
+      (message "Message is not signed"))
+     ((and (stringp info) (not (string-empty-p info)))
+      (romacs-mail--notify info (if (eq status 'bad) 'error nil)
+                           'mail-signed (romacs-mail-show--sig-face status)))
+     (t (message "PGP signature status: %s" (or status 'unknown))))))
+
 (defun romacs-mail-show-refresh ()
   "Reload the current thread from the daemon, clearing the decode cache."
   (interactive nil romacs-mail-show-mode)
@@ -531,6 +655,7 @@ When MARK-READ is non-nil, remove `unread' if any message is unread."
   "p" ("Previous message" romacs-mail-show-previous)
   "TAB" ("Toggle collapse" romacs-mail-show-toggle)
   "RET" ("Open attachment / toggle" romacs-mail-show-open-or-toggle)
+  "v" ("Signature details" romacs-mail-show-signature)
   :group "Compose"
   "r" ("Reply" romacs-mail-show-reply)
   "R" ("Reply all" romacs-mail-show-reply-all)

@@ -79,8 +79,8 @@
 (declare-function romacs-agent-menu--session "romacs-agent-menu" ())
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-before "romacs-agent-events" (session items))
-(declare-function romacs-agent-events-behind-p "romacs-agent-events" (session items))
+(declare-function romacs-agent-events-journal-page "romacs-agent-events" (session items more))
+(declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
 (declare-function romacs-agent-events-note-seq "romacs-agent-events" (session type end))
 (declare-function romacs-agent--claude-questions "romacs-agent-claude" (input))
 (declare-function romacs-agent--codex-questions "romacs-agent-codex" (params))
@@ -2100,11 +2100,12 @@ a line's JSON hash table, a record too long to read its `large' event."
 (defun romacs-agent-log--journal-earlier (session handle)
   "Draw one earlier Rust-paged `journal.jsonl' page above the current chat."
   (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
-         (more (plist-get page :hole))
-         (items (plist-get page :items)))
+         (journal (romacs-agent-events-journal-page session (plist-get page :items) (plist-get page :hole)))
+         (sqlite-end (car journal))
+         (more (and (plist-get page :hole) (not sqlite-end)))
+         (items (if journal (cdr journal) (plist-get page :items))))
     (unless more (romacs-agent-log--close-handle))
-    (let* ((sqlite-end (and (not more) (romacs-agent-events-before session items)))
-           (imported (and (not more) (not sqlite-end) (romacs-agent-imported session)))
+    (let* ((imported (and (not more) (not sqlite-end) (romacs-agent-imported session)))
            (read (and imported (romacs-agent-log--read-imported session imported)))
            (next-from (cond (more 'transcript)
                             (sqlite-end sqlite-end)
@@ -2351,7 +2352,8 @@ Preserves the composer draft and each window's scroll position and point."
 (defun romacs-agent-log--fill-journal (session)
   "Fill the current chat tail-first from SESSION's `journal.jsonl' via Rust.
 Returns non-nil when `journal.jsonl' existed and was paged: not when an
-imported session's SQLite records go past it (`romacs-agent-events-behind-p')."
+imported session's holds no turn past SQLite's records
+\(`romacs-agent-events-journal-page')."
   (when-let* ((dir (romacs-agent-dir session))
               (journal (expand-file-name "journal.jsonl" dir))
               ((and (file-exists-p journal) (not (file-directory-p journal))))
@@ -2359,11 +2361,13 @@ imported session's SQLite records go past it (`romacs-agent-events-behind-p')."
     (let ((keep nil))
       (unwind-protect
           (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
-                 (more (plist-get page :hole))
-                 (items (plist-get page :items))
-                 (sqlite-end (and (not more) (romacs-agent-events-before session items))))
-            ;; A journal kept beside its import and left behind: SQLite is read.
-            (unless (romacs-agent-events-behind-p session items)
+                 (journal (romacs-agent-events-journal-page session (plist-get page :items) (plist-get page :hole)))
+                 (sqlite-end (car journal))
+                 (more (and (plist-get page :hole) (not sqlite-end)))
+                 (items (if journal (cdr journal) (plist-get page :items))))
+            ;; An imported session's journal with no turn past SQLite's:
+            ;; SQLite's last turns are read, then its journal past them.
+            (unless (and (car journal) (not (romacs-agent-events-journal-turn-p items)))
               (cond
                (more
                 (setq keep t)

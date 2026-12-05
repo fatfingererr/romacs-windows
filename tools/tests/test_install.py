@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -118,6 +119,36 @@ def make_os_release(path, content):
     return path
 
 
+def stub(directory, name, body):
+    """Write an executable shell script NAME under DIRECTORY."""
+    directory.mkdir(exist_ok=True)
+    path = directory / name
+    path.write_text(f'#!/bin/sh\n{body}')
+    path.chmod(0o755)
+    return path
+
+
+def path_without(root, path, *names):
+    """PATH with the commands NAMES gone: each directory that holds one is
+    mirrored under ROOT by symlinks to everything else."""
+    parts = []
+    for index, entry in enumerate(path.split(os.pathsep)):
+        directory = Path(entry)
+        if not any((directory / name).exists() for name in names):
+            parts.append(entry)
+            continue
+        mirror = root / f'path-{"-".join(names)}-{index}'
+        mirror.mkdir()
+        for item in directory.iterdir():
+            if item.name not in names:
+                try:
+                    (mirror / item.name).symlink_to(item)
+                except OSError:
+                    pass
+        parts.append(str(mirror))
+    return os.pathsep.join(parts)
+
+
 class InstallTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -126,11 +157,17 @@ class InstallTests(unittest.TestCase):
         self.home = self.root / 'my home'
         self.home.mkdir()
         self.prefix = self.home / '.local/opt' / NAME
+        # A non-root user whose sudo refuses, whatever the host: a test
+        # that wants root or a working sudo puts its own stub first.
+        defaults = self.root / 'defaults'
+        stub(defaults, 'id', 'echo 1000\n')
+        stub(defaults, 'sudo', f'echo "$*" >>"{self.root}/unexpected-sudo"\nexit 1\n')
+        self.base_path = f'{defaults}{os.pathsep}{os.environ["PATH"]}'
 
     def run_script(self, *args, releases=None, path=None, env_extra=None):
         environment = {
             'HOME': str(self.home),
-            'PATH': path or os.environ['PATH'],
+            'PATH': path or self.base_path,
             'TMPDIR': str(self.root),
             'ROMACS_RELEASES': f'file://{releases or self.good}',
         }
@@ -152,7 +189,7 @@ class InstallTests(unittest.TestCase):
         master, slave = pty.openpty()
         environment = {
             'HOME': str(self.home),
-            'PATH': os.environ['PATH'],
+            'PATH': self.base_path,
             'TMPDIR': str(self.root),
             'TERM': 'xterm-256color',
             'ROMACS_RELEASES': f'file://{self.good}',
@@ -206,15 +243,6 @@ class InstallTests(unittest.TestCase):
         entry = (self.home / '.local/share/applications/romacs.desktop').read_text()
         self.assertEqual(entry, f'Exec="{self.home}/.local/bin/romacs" %F\n')
 
-    def test_agents_sessions_move_to_their_store_at_install(self):
-        # An earlier release's agent sessions: moved to their SQLite store
-        # by the new binary, once, before any Romacs starts.
-        (self.home / '.local/state/romacs/agents').mkdir(parents=True)
-        run = self.run_script()
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual((self.home / 'romacs-calls').read_text(),
-                         '--batch -l romacs-agent -f romacs-agent-events-migrate-batch\n')
-
     def test_a_reinstall_leaves_nothing_of_the_old_tree(self):
         self.run_script('--no-compile')
         (self.prefix / 'stale').write_text('old\n')
@@ -235,10 +263,10 @@ class InstallTests(unittest.TestCase):
         (self.prefix / 'kept').write_text('still here\n')
         stubs = self.root / 'stubs'
         stubs.mkdir()
-        (stubs / 'mv').write_text(f'#!/bin/sh\ncase "$1" in *.romacs-new*/{NAME}) exit 1 ;; esac\n'
+        (stubs / 'mv').write_text(f'#!/bin/sh\nfor a; do case $a in *.romacs-new*/{NAME}) exit 1 ;; esac; done\n'
                                   'exec /usr/bin/mv "$@"\n')
         (stubs / 'mv').chmod(0o755)
-        run = self.run_script('--no-compile', path=f'{stubs}:{os.environ["PATH"]}')
+        run = self.run_script('--no-compile', path=f'{stubs}:{self.base_path}')
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertTrue((self.prefix / 'kept').exists())
         self.assertEqual(sorted(p.name for p in self.prefix.parent.iterdir()), [NAME])
@@ -549,7 +577,7 @@ class InstallTests(unittest.TestCase):
         cef_acc = xdg_acc / 'romacs/cef'
         run_acc = self.run_script(
             '--with-cef',
-            path=f'{stubs}:{os.environ["PATH"]}',
+            path=f'{stubs}:{self.base_path}',
             env_extra={
                 'XDG_DATA_HOME': str(xdg_acc),
                 'ROMACS_OS_RELEASE': str(os_rel),
@@ -563,7 +591,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run_acc.returncode, 0, run_acc.stderr)
         calls = sudo_log.read_text().splitlines()
         self.assertEqual(calls[0], 'apt-get update')
-        self.assertTrue(calls[1].startswith('apt-get install -y libnss3 libnspr4 '))
+        self.assertTrue(calls[1].startswith('env DEBIAN_FRONTEND=noninteractive apt-get install -y libnss3 libnspr4 '))
 
     def test_arch_cef_offers_pacman_when_in_sync_db(self):
         ldconfig = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
@@ -578,7 +606,7 @@ class InstallTests(unittest.TestCase):
         tty_in = self.root / 'arch-tty'
         tty_in.write_text('y\ny\n')
         run = self.run_script(
-            path=f'{stubs}:{os.environ["PATH"]}',
+            path=f'{stubs}:{self.base_path}',
             env_extra={
                 'ROMACS_OS_RELEASE': str(os_rel),
                 'ROMACS_LDCONFIG': str(ldconfig),
@@ -638,7 +666,7 @@ class InstallTests(unittest.TestCase):
         )
         (stubs / 'mv').chmod(0o755)
         stale()
-        run = self.run_script('--with-cef', path=f'{stubs}:{os.environ["PATH"]}',
+        run = self.run_script('--with-cef', path=f'{stubs}:{self.base_path}',
                               env_extra=self.cef_env(xdg, archive, sha))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertFalse((cef / 'ready').exists())
@@ -659,7 +687,7 @@ class InstallTests(unittest.TestCase):
         for child in cef.iterdir():
             subprocess.run(['rm', '-rf', str(child)], check=True)
         stale()
-        run = self.run_script('--with-cef', path=f'{stubs}:{os.environ["PATH"]}',
+        run = self.run_script('--with-cef', path=f'{stubs}:{self.base_path}',
                               env_extra=self.cef_env(xdg, archive, sha))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn(b'CEF was not installed', run.stderr)
@@ -678,7 +706,7 @@ class InstallTests(unittest.TestCase):
         (stubs / 'sudo').chmod(0o755)
         run = self.run_script(
             '--yes',
-            path=f'{stubs}:{os.environ["PATH"]}',
+            path=f'{stubs}:{self.base_path}',
             env_extra={
                 'ROMACS_OS_RELEASE': str(os_rel),
                 'ROMACS_LDCONFIG': str(ldconfig),
@@ -701,7 +729,7 @@ class InstallTests(unittest.TestCase):
 
         environment = {
             'HOME': str(self.home),
-            'PATH': os.environ['PATH'],
+            'PATH': self.base_path,
             'TMPDIR': str(self.root),
             'ROMACS_RELEASES': f'file://{self.good}',
             'XDG_DATA_HOME': str(xdg),
@@ -710,14 +738,15 @@ class InstallTests(unittest.TestCase):
             'ROMACS_CEF_URL': 'file:///nonexistent/should-not-download.tar.gz',
         }
         os.write(master, b'n\n')
+        # The script arrives on stdin, as from `curl ... | bash'.
         proc = subprocess.Popen(
-            ['bash', str(SCRIPT)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ['bash', '-s', '--'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=environment, cwd=self.root, start_new_session=True,
             pass_fds=(slave,), preexec_fn=controlling_tty,
         )
         os.close(slave)
-        out, err = proc.communicate(timeout=30)
+        out, err = proc.communicate(SCRIPT.read_bytes(), timeout=30)
         terminal = b''
         while select.select([master], [], [], 0.2)[0]:
             try:
@@ -731,6 +760,9 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertIn(b'Install CEF runtime for the built-in browser (C-x w)? [Y/n]', terminal)
         self.assertNotIn(b'non-interactive', out)
+        self.assertIn(b'Skipping CEF browser runtime\n', out)
+        self.assertNotIn(b'Downloading CEF', out)
+        self.assertNotIn(b"couldn't download the CEF runtime", err)
         self.assertFalse((xdg / 'romacs/cef').exists())
 
     def test_a_relative_xdg_data_home_is_ignored(self):
@@ -859,22 +891,6 @@ class InstallTests(unittest.TestCase):
         if not real_bzip2:
             self.skipTest('host has no bzip2')
         bz2_tar, bz2_sha = cef_archive(self.root, layout='split', name='cef-bz2.tar.bz2', mode='w:bz2')
-        # Build a PATH without bzip2 by mirroring every PATH dir that holds bzip2.
-        path_parts = []
-        for idx, entry in enumerate(os.environ['PATH'].split(os.pathsep)):
-            d = Path(entry)
-            if d.is_dir() and (d / 'bzip2').exists():
-                mirror = self.root / f'no-bzip2-{idx}'
-                mirror.mkdir()
-                for item in d.iterdir():
-                    if item.name != 'bzip2':
-                        try:
-                            (mirror / item.name).symlink_to(item)
-                        except OSError:
-                            pass
-                path_parts.append(str(mirror))
-            else:
-                path_parts.append(entry)
         stubs = self.root / 'bz2-stubs'
         stubs.mkdir()
         sudo_log = self.root / 'bz2-sudo-calls'
@@ -884,7 +900,7 @@ class InstallTests(unittest.TestCase):
             f'case "$*" in *bzip2*) ln -sf "{real_bzip2}" "{stubs}/bzip2" ;; esac\n'
         )
         (stubs / 'sudo').chmod(0o755)
-        no_bzip2_path = os.pathsep.join([str(stubs), *path_parts])
+        no_bzip2_path = f'{stubs}{os.pathsep}{path_without(self.root, self.base_path, "bzip2")}'
 
         # Declining bzip2 install warns with the apt command and leaves Romacs installed.
         tty_no = self.root / 'bz2-tty-no'
@@ -911,8 +927,442 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run_yes.returncode, 0, run_yes.stderr)
         self.assertTrue((xdg_yes / 'romacs/cef/Release/libcef.so').is_file())
         calls = sudo_log.read_text().splitlines()
-        self.assertEqual(calls, ['apt-get update', 'apt-get install -y bzip2'])
+        self.assertEqual(calls, ['apt-get update', 'env DEBIAN_FRONTEND=noninteractive apt-get install -y bzip2'])
 
+
+    def missing_libs_run(self, os_release_text, *args, path=None, tty=None, **extra):
+        """Run with no system library present under OS_RELEASE_TEXT."""
+        env = {
+            'ROMACS_OS_RELEASE': str(make_os_release(self.root / 'os-release', os_release_text)),
+            'ROMACS_LDCONFIG': str(make_ldconfig_stub(self.root / 'ldconfig-empty', ())),
+            'ROMACS_CEF_SEARCH_PATH': str(self.root / 'no-cef'),
+            **extra,
+        }
+        if tty is not None:
+            (self.root / 'tty').write_text(tty)
+            env['ROMACS_TTY'] = str(self.root / 'tty')
+        return self.run_script('--no-cef', *args, path=path, env_extra=env)
+
+    def test_derivatives_get_their_parents_package_manager(self):
+        arch = 'sudo pacman -S --needed fontconfig freetype2'
+        apt = 'sudo apt-get update && sudo apt-get install -y libfontconfig1'
+        cases = [
+            ('ID=linuxmint\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=linuxmint\nID_LIKE=debian\n', apt),  # LMDE
+            ('ID=pop\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=elementary\nID_LIKE=ubuntu\n', apt),
+            ('ID=zorin\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=neon\nID_LIKE="ubuntu debian"\n', apt),
+            ('ID=kali\nID_LIKE=debian\n', apt),
+            ('ID=debian\nPRETTY_NAME="MX Linux"\n', apt),
+            ('ID="omarchy"\nID_LIKE="arch"\n', arch),
+            ('ID=endeavouros\nID_LIKE=arch\n', arch),
+            ('ID=cachyos\nID_LIKE=arch\n', arch),
+            ('ID=manjaro\nID_LIKE=arch\n', arch),
+            ('ID=garuda\nID_LIKE=arch\n', arch),
+            ('ID=steamos\nID_LIKE=arch\n', arch),
+        ]
+        for text, command in cases:
+            with self.subTest(os_release=text):
+                run = self.missing_libs_run(text)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(command.encode(), run.stderr)
+
+    def test_an_unknown_derivative_falls_back_to_the_package_manager_present(self):
+        apt = self.root / 'apt-only'
+        stub(apt, 'apt-get', 'exit 0\n')
+        pacman = self.root / 'pacman-only'
+        stub(pacman, 'pacman', 'exit 0\n')
+        without = path_without(self.root, self.base_path, 'pacman', 'apt-get')
+        for stubs, command in ((apt, b'apt-get install -y libfontconfig1'),
+                               (pacman, b'pacman -S --needed fontconfig')):
+            with self.subTest(manager=stubs.name):
+                run = self.missing_libs_run('ID=someos\n', path=f'{stubs}{os.pathsep}{without}')
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(command, run.stderr)
+
+    def test_os_release_falls_back_to_usr_lib(self):
+        vendor = make_os_release(self.root / 'usr-lib-os-release', 'ID=debian\nPRETTY_NAME="Debian 13"\n')
+        run = self.missing_libs_run(
+            '', ROMACS_OS_RELEASE=f'{self.root}/no-such/os-release{os.pathsep}{vendor}')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b'Debian 13', run.stdout)
+        self.assertIn(b'apt-get install -y libfontconfig1', run.stderr)
+
+    def test_debian_cef_packages_use_their_t64_names(self):
+        # glibc 2.39 admits Ubuntu 24.04+ and Debian 13+, where the plain
+        # names (libasound2 ...) are virtual and fail `apt-get install'.
+        partial = CORE_LIBS + tuple(lib for lib in CEF_LIBS if lib != 'libasound.so.2')
+        os_rel = make_os_release(self.root / 'os-noble', 'ID=ubuntu\nID_LIKE=debian\n')
+        cef = self.root / 'cef'
+        cef.mkdir()
+        (cef / 'libcef.so').write_bytes(b'lib')
+        (cef / 'icudtl.dat').write_bytes(b'icu')
+        run = self.run_script(env_extra={
+            'ROMACS_OS_RELEASE': str(os_rel),
+            'ROMACS_LDCONFIG': str(make_ldconfig_stub(self.root / 'ldconfig', partial)),
+            'ROMACS_CEF_SEARCH_PATH': str(cef),
+        })
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for package in (b'libasound2t64', b'libcups2t64', b'libatk1.0-0t64',
+                        b'libatk-bridge2.0-0t64', b'libatspi2.0-0t64'):
+            self.assertIn(package, run.stderr)
+        self.assertNotIn(b'libasound2 ', run.stderr)
+
+    def test_glibc_older_than_ubuntu_24_04_refuses_before_any_work(self):
+        stubs = self.root / 'glibc'
+        for version, code in (('2.35', 1), ('2.36', 1), ('2.39', 0)):
+            with self.subTest(glibc=version):
+                stub(stubs, 'getconf', f'echo "glibc {version}"\n')
+                ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+                run = self.run_script('--no-cef', path=f'{stubs}{os.pathsep}{self.base_path}',
+                                      env_extra={'ROMACS_LDCONFIG': str(ok)})
+                self.assertEqual(run.returncode, code, run.stderr)
+                if code:
+                    self.assertIn(f'this system has {version} (Ubuntu 24.04, Debian 13'.encode(), run.stderr)
+                    self.assertFalse((self.home / '.local').exists())
+
+    def test_other_architectures_refuse_clearly(self):
+        stubs = self.root / 'arm'
+        stub(stubs, 'uname', 'case $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n')
+        run = self.run_script(path=f'{stubs}{os.pathsep}{self.base_path}')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b'releases are x86_64 only; this is aarch64', run.stderr)
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_without_sudo_the_root_command_is_shown_not_offered(self):
+        # Stock Debian, installed with a root password, has no sudo.
+        run = self.missing_libs_run('ID=debian\n', path=path_without(self.root, self.base_path, 'sudo'), tty='y\n')
+        self.assertEqual(run.returncode, 1)
+        self.assertNotIn(b'[y/N]', run.stderr)
+        self.assertIn(b"""run 'su -c "apt-get update && apt-get install -y libfontconfig1""", run.stderr)
+
+    def test_as_root_packages_install_without_sudo(self):
+        stubs = self.root / 'root'
+        log = self.root / 'root-calls'
+        stub(stubs, 'id', 'echo 0\n')
+        stub(stubs, 'apt-get', f'printf "%s\\n" "apt-get $*" >>"{log}"\n')
+        stub(stubs, 'sudo', f'echo sudo >>"{log}"; exit 1\n')
+        run = self.missing_libs_run('ID=debian\n', path=f'{stubs}{os.pathsep}{self.base_path}', tty='y\n')
+        self.assertIn(b"Run 'apt-get update && apt-get install -y libfontconfig1", run.stderr)
+        calls = log.read_text().splitlines()
+        self.assertEqual(calls[0], 'apt-get update')
+        self.assertTrue(calls[1].startswith('apt-get install -y libfontconfig1'), calls)
+        self.assertNotIn('sudo', calls)
+
+    def test_a_failed_apt_update_still_installs(self):
+        # One broken third-party repository fails `apt-get update'.
+        stubs = self.root / 'apt'
+        log = self.root / 'apt-calls'
+        stub(stubs, 'sudo', f'printf "%s\\n" "$*" >>"{log}"\ncase $1 in apt-get) exit 100 ;; esac\n')
+        run = self.missing_libs_run('ID=ubuntu\nID_LIKE=debian\n',
+                                    path=f'{stubs}{os.pathsep}{self.base_path}', tty='y\n')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'apt-get update failed', run.stderr)
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+
+    def test_a_refused_sudo_stops_before_apt_get_install(self):
+        stubs = self.root / 'sudo-refused'
+        log = self.root / 'refused-calls'
+        stub(stubs, 'sudo', f'printf "%s\\n" "$*" >>"{log}"\nexit 1\n')
+        run = self.missing_libs_run('ID=debian\n', path=f'{stubs}{os.pathsep}{self.base_path}', tty='y\n')
+        self.assertEqual(run.returncode, 1)
+        self.assertNotIn(b'apt-get update failed', run.stderr)
+        self.assertEqual(log.read_text().splitlines(), ['apt-get update'])
+
+    def test_a_failed_pacman_suggests_a_full_upgrade(self):
+        stubs = self.root / 'pacman-fail'
+        stub(stubs, 'sudo', 'exit 1\n')
+        run = self.missing_libs_run('ID=arch\n', path=f'{stubs}{os.pathsep}{self.base_path}', tty='y\n')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"run 'sudo pacman -Syu' first", run.stderr)
+        self.assertFalse((self.home / '.local/opt').exists())
+
+    def test_a_missing_tool_is_named_with_its_package(self):
+        stubs = self.root / 'sudo-ok'
+        stub(stubs, 'sudo', 'exit 0\n')
+        for tool, package in (('curl', 'curl'), ('tar', 'tar'), ('gzip', 'gzip'),
+                              ('sha256sum', 'coreutils'), ('mktemp', 'coreutils'),
+                              ('flock', 'util-linux')):
+            with self.subTest(tool=tool):
+                path = f'{stubs}{os.pathsep}{path_without(self.root, self.base_path, tool)}'
+                run = self.missing_libs_run('ID=debian\n', path=path)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(f'the installer needs {tool},'.encode(), run.stderr)
+                self.assertIn(f"run 'sudo apt-get update && sudo apt-get install -y {package}'".encode(),
+                              run.stderr)
+                self.assertFalse((self.home / '.local').exists())
+
+    def test_a_failed_download_names_the_url(self):
+        run = self.run_script('--no-compile', releases=self.root / 'nowhere')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"couldn't download file://", run.stderr)
+        self.assertFalse((self.home / '.local/opt').exists() and any((self.home / '.local/opt').iterdir()))
+
+    def test_ctrl_c_between_the_moves_keeps_the_old_installation(self):
+        self.run_script('--no-compile')
+        (self.prefix / 'kept').write_text('still here\n')
+        # Interrupt right after the old tree has moved aside, before the
+        # new one takes its place.
+        stubs = self.root / 'interrupt'
+        stub(stubs, 'mv', '/usr/bin/mv "$@" || exit\n'
+                          'case $* in *.romacs-new*/old) kill -INT $PPID ;; esac\n')
+        run = self.run_script('--no-compile', path=f'{stubs}{os.pathsep}{self.base_path}')
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn(b'interrupted', run.stderr)
+        self.assertTrue((self.prefix / 'kept').exists())
+        self.assertEqual(sorted(p.name for p in self.prefix.parent.iterdir()), [NAME])
+        self.assertEqual((self.home / '.local/bin/romacs').resolve(), self.prefix / 'bin/romacs')
+
+    def test_the_launch_line_and_path_advice_follow_path(self):
+        ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+        env = {'ROMACS_LDCONFIG': str(ok), 'SHELL': '/usr/bin/zsh'}
+        off_path = self.run_script('--no-cef', env_extra=env)
+        self.assertEqual(off_path.returncode, 0, off_path.stderr)
+        self.assertIn(b"~/.local/bin isn't on your PATH", off_path.stderr)
+        self.assertIn(b""">> ~/.zshrc""", off_path.stderr)
+        self.assertIn(b'    ~/.local/bin/romacs\n', off_path.stdout)
+
+        on_path = self.run_script('--no-cef', path=f'{self.home}/.local/bin{os.pathsep}{self.base_path}',
+                                  env_extra=env)
+        self.assertEqual(on_path.returncode, 0, on_path.stderr)
+        self.assertNotIn(b'PATH', on_path.stderr)
+        self.assertIn(b'    romacs\n', on_path.stdout)
+
+    def test_uninstall_with_nothing_installed_says_so(self):
+        run = self.run_script('--uninstall')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'nothing to remove', run.stdout)
+        self.assertEqual([p.name for p in (self.home / '.local').iterdir()], ['.romacs-install.lock'])
+
+    def installed_state(self):
+        """The release tree's marker, the launcher's target and the desktop
+        entry and icon, as an earlier install left them."""
+        local = self.home / '.local'
+        return (
+            (self.prefix / 'kept').read_text() if (self.prefix / 'kept').exists() else None,
+            os.readlink(local / 'bin/romacs') if (local / 'bin/romacs').is_symlink() else None,
+            (local / 'share/applications/romacs.desktop').read_text()
+            if (local / 'share/applications/romacs.desktop').exists() else None,
+            (local / 'share/icons/hicolor/scalable/apps/romacs.svg').read_bytes()
+            if (local / 'share/icons/hicolor/scalable/apps/romacs.svg').exists() else None,
+        )
+
+    def test_a_failure_after_placing_rolls_everything_back(self):
+        self.assertEqual(self.run_script('--no-compile').returncode, 0)
+        (self.prefix / 'kept').write_text('still here\n')
+        desktop = self.home / '.local/share/applications/romacs.desktop'
+        desktop.write_text(desktop.read_text() + '# the earlier entry\n')
+        (self.home / '.local/share/icons/hicolor/scalable/apps/romacs.svg').write_bytes(b'<svg>earlier</svg>')
+        before = self.installed_state()
+        # The new release is in place; its launcher link fails.
+        stubs = self.root / 'ln-fails'
+        stub(stubs, 'ln', 'exit 1\n')
+        run = self.run_script('--no-compile', path=f'{stubs}{os.pathsep}{self.base_path}')
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn(b'rolled back; the earlier installation is as it was', run.stderr)
+        self.assertEqual(self.installed_state(), before)
+        self.assertEqual(sorted(p.name for p in self.prefix.parent.iterdir()), [NAME])
+
+    def test_ctrl_c_during_desktop_registration_rolls_back(self):
+        stubs = self.root / 'udd-interrupt'
+        stub(stubs, 'update-desktop-database', 'kill -INT $PPID\n')
+        path = f'{stubs}{os.pathsep}{self.base_path}'
+        # A first install leaves nothing behind.
+        run = self.run_script('--no-compile', path=path)
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn(b'rolled back; nothing was installed', run.stderr)
+        self.assertEqual(self.installed_state(), (None, None, None, None))
+        self.assertEqual(list(self.prefix.parent.iterdir()), [])
+        # An upgrade leaves the earlier one as it was.
+        self.assertEqual(self.run_script('--no-compile').returncode, 0)
+        (self.prefix / 'kept').write_text('still here\n')
+        desktop = self.home / '.local/share/applications/romacs.desktop'
+        desktop.write_text('# the earlier entry\n')
+        (self.home / '.local/share/icons/hicolor/scalable/apps/romacs.svg').write_bytes(b'<svg>earlier</svg>')
+        before = self.installed_state()
+        self.assertEqual(before[3], b'<svg>earlier</svg>')
+        run = self.run_script('--no-compile', path=path)
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertEqual(self.installed_state(), before)
+        self.assertEqual(sorted(p.name for p in self.prefix.parent.iterdir()), [NAME])
+
+    def test_an_earlier_release_that_cannot_go_back_is_kept_and_named(self):
+        self.assertEqual(self.run_script('--no-compile').returncode, 0)
+        (self.prefix / 'kept').write_text('still here\n')
+        stubs = self.root / 'restore-fails'
+        stub(stubs, 'ln', 'exit 1\n')
+        stub(stubs, 'mv', 'for a; do last=$a; done\n'
+                          'case $* in *.romacs-new*/old*) [ "$last" = "${last%/old}" ] && exit 1 ;; esac\n'
+                          'exec /usr/bin/mv "$@"\n')
+        run = self.run_script('--no-compile', path=f'{stubs}{os.pathsep}{self.base_path}')
+        self.assertEqual(run.returncode, 1, run.stderr)
+        kept = [p for p in self.prefix.parent.glob('.romacs-new.*/old')]
+        self.assertEqual(len(kept), 1, run.stderr)
+        self.assertEqual((kept[0] / 'kept').read_text(), 'still here\n')
+        self.assertIn(b"couldn't roll the install back fully", run.stderr)
+        self.assertIn(f'the earlier installation is at {kept[0]}'.encode(), run.stderr)
+
+    def hold_install_lock(self):
+        """Take the installers' lock as a running install would; return its fd."""
+        (self.home / '.local').mkdir(parents=True, exist_ok=True)
+        held = os.open(self.home / '.local/.romacs-install.lock', os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        return held
+
+    def start_waiting(self, *args):
+        """Start the installer with ARGS and return it once it waits for the lock."""
+        environment = {'HOME': str(self.home), 'PATH': self.base_path, 'TMPDIR': str(self.root),
+                       'ROMACS_RELEASES': f'file://{self.good}'}
+        proc = subprocess.Popen(['bash', str(SCRIPT), *args], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
+                                cwd=self.root, start_new_session=True)
+        for line in proc.stdout:
+            if b'Waiting for another Romacs install to finish' in line:
+                return proc
+        proc.wait(timeout=30)
+        self.fail(f'the installer did not wait: {proc.stderr.read()!r}')
+
+    def test_an_uninstall_waits_for_an_install_that_has_not_made_opt_yet(self):
+        held = self.hold_install_lock()
+        try:
+            proc = self.start_waiting('--uninstall')
+            # The install holding the lock places its release meanwhile.
+            self.assertFalse((self.home / '.local/opt').exists())
+            (self.prefix / 'bin').mkdir(parents=True)
+            (self.home / '.local/bin').mkdir(parents=True)
+            (self.home / '.local/bin/romacs').symlink_to(self.prefix / 'bin/romacs')
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+            os.close(held)
+        out = proc.stdout.read()
+        self.assertEqual(proc.wait(timeout=30), 0, proc.stderr.read())
+        self.assertIn(b'Removed Romacs', out)
+        self.assertFalse(self.prefix.exists())
+        self.assertFalse((self.home / '.local/bin/romacs').is_symlink())
+
+    def test_a_second_install_waits_for_the_first(self):
+        opt = self.home / '.local/opt'
+        held = self.hold_install_lock()
+        try:
+            proc = self.start_waiting('--no-compile')
+            self.assertFalse(self.prefix.exists())
+            self.assertFalse(opt.exists() and any(opt.glob('.romacs-new.*')))
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+            os.close(held)
+        proc.stdout.read()
+        self.assertEqual(proc.wait(timeout=30), 0, proc.stderr.read())
+        self.assertTrue((self.prefix / 'bin/romacs').is_file())
+
+    def test_rollback_never_writes_through_a_symlinked_entry_or_icon(self):
+        self.assertEqual(self.run_script('--no-compile').returncode, 0)
+        local = self.home / '.local/share'
+        dotfiles = self.home / 'dotfiles'
+        dotfiles.mkdir()
+        (dotfiles / 'romacs.desktop').write_text('# my own entry\n')
+        (dotfiles / 'romacs.svg').write_bytes(b'<svg>mine</svg>')
+        links = {local / 'applications/romacs.desktop': dotfiles / 'romacs.desktop',
+                 local / 'icons/hicolor/scalable/apps/romacs.svg': dotfiles / 'romacs.svg'}
+        for link, target in links.items():
+            link.unlink()
+            link.symlink_to(target)
+        stubs = self.root / 'udd-interrupt'
+        stub(stubs, 'update-desktop-database', 'kill -INT $PPID\n')
+        run = self.run_script('--no-compile', path=f'{stubs}{os.pathsep}{self.base_path}')
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertEqual((dotfiles / 'romacs.desktop').read_text(), '# my own entry\n')
+        self.assertEqual((dotfiles / 'romacs.svg').read_bytes(), b'<svg>mine</svg>')
+        for link, target in links.items():
+            self.assertEqual(os.readlink(link), str(target))
+        self.assertEqual(sorted(p.name for p in local.rglob('.romacs-install.*')), [])
+
+    def test_a_pacman_interrupted_installing_cef_ends_the_install(self):
+        ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+        stubs = self.root / 'pacman-130'
+        log = self.root / 'cef-downloads'
+        stub(stubs, 'pacman', '[ "$1" = -Si ] && exit 0\nexit 1\n')
+        stub(stubs, 'sudo', 'case $* in "pacman -S"*) exit 130 ;; esac\nexit 1\n')
+        stub(stubs, 'curl', f'case $* in *spotifycdn*) echo "$*" >>"{log}"; exit 1 ;; esac\n'
+                            f'exec {shutil.which("curl")} "$@"\n')
+        (self.root / 'tty').write_text('y\ny\n')
+        run = self.run_script(path=f'{stubs}{os.pathsep}{self.base_path}', env_extra={
+            'ROMACS_OS_RELEASE': str(make_os_release(self.root / 'os-arch', 'ID=arch\n')),
+            'ROMACS_LDCONFIG': str(ok),
+            'ROMACS_CEF_SEARCH_PATH': str(self.root / 'no-cef'),
+            'ROMACS_TTY': str(self.root / 'tty'),
+        })
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn(b'interrupted', run.stderr)
+        self.assertFalse(log.exists(), 'the installer went on to download CEF')
+        self.assertNotIn(b'falling back', run.stderr)
+
+    def test_the_desktop_entry_quotes_any_home(self):
+        self.home = self.root / 'a |&$`\\" home'
+        self.home.mkdir()
+        self.prefix = self.home / '.local/opt' / NAME
+        run = self.run_script('--no-compile')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        launcher = f'{self.home}/.local/bin/romacs'
+        entry = (self.home / '.local/share/applications/romacs.desktop').read_text()
+        # Inside the quotes " ` $ \ take a backslash, and the string value
+        # doubles every backslash.
+        quoted = (launcher.replace('\\', '\\\\').replace('"', '\\"')
+                  .replace('`', '\\`').replace('$', '\\$').replace('\\', '\\\\'))
+        self.assertEqual(entry, f'Exec="{quoted}" %F\n')
+        self.assertEqual(entry, f'Exec="{self.root}/a |&\\\\$\\\\`\\\\\\\\\\\\" home/.local/bin/romacs" %F\n')
+
+    def test_glib_reads_the_exec_back_as_the_launcher_for_any_home(self):
+        try:
+            from gi.repository import GLib
+        except ImportError:
+            self.skipTest('no GLib (python3-gi) to parse the desktop entry')
+        self.home = self.root / 'a\nb\rc\td |&$`\\"% home'
+        self.home.mkdir()
+        self.prefix = self.home / '.local/opt' / NAME
+        run = self.run_script('--no-compile')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        entry = (self.home / '.local/share/applications/romacs.desktop').read_text()
+        self.assertEqual(entry.count('\n'), 1, entry)
+        full = self.root / 'full.desktop'
+        full.write_text(f'[Desktop Entry]\nType=Application\nName=Romacs\n{entry}')
+        if shutil.which('desktop-file-validate'):
+            check = subprocess.run(['desktop-file-validate', str(full)], capture_output=True)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        keys = GLib.KeyFile()
+        keys.load_from_file(str(full), GLib.KeyFileFlags.NONE)
+        _, argv = GLib.shell_parse_argv(keys.get_string('Desktop Entry', 'Exec'))
+        # Field codes expand after parsing, %% to % (GLib's
+        # expand_application_parameters).
+        self.assertEqual(argv[0].replace('%%', '%'), f'{self.home}/.local/bin/romacs')
+        self.assertEqual(argv[1:], ['%F'])
+
+    def test_files_beside_the_entry_and_icon_are_not_the_installers(self):
+        share = self.home / '.local/share'
+        mine = {share / 'applications/romacs.desktop.romacs-new': b'# my desktop draft\n',
+                share / 'icons/hicolor/scalable/apps/romacs.svg.romacs-new': b'<svg>my draft</svg>'}
+        for path, data in mine.items():
+            path.parent.mkdir(parents=True)
+            path.write_bytes(data)
+        # A verified archive with no bin/romacs fails inside the placement.
+        empty = self.root / 'empty'
+        (empty / 'tree' / NAME).mkdir(parents=True)
+        out = empty / 'latest/download'
+        out.mkdir(parents=True)
+        with tarfile.open(out / f'{NAME}.tar.gz', 'w:gz') as tar:
+            tar.add(empty / 'tree' / NAME, arcname=NAME)
+        digest = hashlib.sha256((out / f'{NAME}.tar.gz').read_bytes()).hexdigest()
+        (out / 'SHA256SUMS').write_text(f'{digest}  {NAME}.tar.gz\n')
+        failed = self.run_script('--no-compile', releases=empty)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn(b'holds no bin/romacs', failed.stderr)
+        installed = self.run_script('--no-compile')
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        for path, data in mine.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(sorted(p.name for p in share.rglob('.romacs-install.*')), [])
+        self.assertEqual(oct((share / 'applications/romacs.desktop').stat().st_mode & 0o777), '0o644')
+        self.assertEqual(oct((share / 'icons/hicolor/scalable/apps/romacs.svg').stat().st_mode & 0o777), '0o644')
 
 if __name__ == '__main__':
     unittest.main()

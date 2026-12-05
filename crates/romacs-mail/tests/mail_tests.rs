@@ -415,6 +415,10 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
         parse_notmuch_dump_line("+inbox +jev-x +new -- id:a%20b").unwrap(),
         ("a b".into(), vec!["inbox".into()])
     );
+    assert_eq!(
+        parse_notmuch_dump_line(" -- id:untagged@example.test").unwrap(),
+        ("untagged@example.test".into(), Vec::<String>::new())
+    );
     let imp = import_notmuch_dump(&mut conn, Cursor::new(dump)).unwrap();
     assert_eq!(imp.messages_matched, 2);
     let fast2 = FastIndex::load(&conn).unwrap();
@@ -1188,4 +1192,205 @@ fn assert_concurrent_send_and_status(sock: &Path, slow_spool: &Path) {
     assert_eq!(replies[1]["id"], 10);
     assert_eq!(replies[1]["error"]["data"]["kind"], "smtp");
     assert!(slow_spool.exists(), "spool must be kept when SMTP fails");
+}
+
+fn seed_spam_fixture_maildir(mail_root: &Path) {
+    for i in 0..4 {
+        write_msg(
+            mail_root,
+            "Acct/Sent/cur",
+            &format!("100{i}.1:2,S"),
+            &format!(
+                "Message-ID: <sent-{i}@example.org>\r\n\
+                 From: Me <me@example.org>\r\n\
+                 To: Alice <alice@example.org>\r\n\
+                 Subject: Project roadmap discussion {i}\r\n\
+                 Date: Mon, 01 Dec 2026 10:0{i}:00 +0000\r\n\r\n\
+                 Reviewing the Rust compiler patch and unit tests for milestone {i}.\r\n"
+            ),
+        );
+        write_msg(
+            mail_root,
+            "Acct/Inbox/cur",
+            &format!("101{i}.1:2,S"),
+            &format!(
+                "Message-ID: <ham-{i}@example.org>\r\n\
+                 From: Alice <alice@example.org>\r\n\
+                 To: Me <me@example.org>\r\n\
+                 Subject: Re: Project roadmap discussion {i}\r\n\
+                 Date: Mon, 01 Dec 2026 11:0{i}:00 +0000\r\n\r\n\
+                 Looks clean, the benchmark and Rust module layout passed review.\r\n"
+            ),
+        );
+    }
+    for i in 0..6 {
+        write_msg(
+            mail_root,
+            "Acct/[Gmail]/Spam/cur",
+            &format!("102{i}.1:2,S"),
+            &format!(
+                "Message-ID: <spam-{i}@promo.invalid>\r\n\
+                 Authentication-Results: mx.example.org; dkim=fail; spf=fail; dmarc=fail\r\n\
+                 From: Winner <promo{i}@casino-jackpot.invalid>\r\n\
+                 To: Me <me@example.org>\r\n\
+                 Subject: Urgent casino jackpot bonus winner {i}\r\n\
+                 Date: Mon, 01 Dec 2026 12:0{i}:00 +0000\r\n\r\n\
+                 Claim your free crypto casino jackpot bonus now at https://claim.casino-jackpot.invalid/win?id={i}\r\n"
+            ),
+        );
+    }
+}
+
+fn message_tags(conn: &rusqlite::Connection, mid: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.tag FROM tags t JOIN messages m ON m.id = t.message_id
+             WHERE m.message_id = ?1 ORDER BY t.tag",
+        )
+        .unwrap();
+    stmt.query_map([mid], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn spam_filter_train_classify_on_arrival_and_tag_retrain_maildir() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    seed_spam_fixture_maildir(&mail_root);
+
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: true,
+        accounts: Vec::new(),
+        extra: serde_json::Map::new(),
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+
+    let stats = romacs_mail::spam::train_initial(&mut conn).expect("train");
+    assert_eq!((stats.ham, stats.spam), (8, 6));
+    assert!(stats.known_correspondents >= 1);
+
+    // Deliver two new messages into Inbox: one obvious spam, one ham from Alice.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let spam_file = write_msg(
+        &mail_root,
+        "Acct/Inbox/new",
+        "2000.1",
+        "Message-ID: <arrive-spam@promo.invalid>\r\n\
+         Authentication-Results: mx.example.org; dkim=fail; spf=fail; dmarc=fail\r\n\
+         From: Promo <deals@casino-jackpot.invalid>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Urgent casino jackpot bonus\r\n\
+         Date: Tue, 02 Dec 2026 09:00:00 +0000\r\n\r\n\
+         Claim your free crypto casino jackpot bonus at https://claim.casino-jackpot.invalid/now\r\n",
+    );
+    write_msg(
+        &mail_root,
+        "Acct/Inbox/new",
+        "2001.2",
+        "Message-ID: <arrive-ham@example.org>\r\n\
+         From: Alice <alice@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Re: Project roadmap\r\n\
+         Date: Tue, 02 Dec 2026 09:05:00 +0000\r\n\r\n\
+         Ready to merge the Rust patch after unit tests.\r\n",
+    );
+
+    let inc = index_maildir(&mut conn, &cfg, |_, _| {}).expect("incremental");
+    assert_eq!(inc.messages_added, 2);
+    assert_eq!(message_tags(&conn, "arrive-spam@promo.invalid"), vec!["spam", "unread"]);
+    assert_eq!(message_tags(&conn, "arrive-ham@example.org"), vec!["inbox", "unread"]);
+
+    // Retrain via `tag` (`=` removes spam -> trains as ham; `!` adds spam -> moves back to spam).
+    let before = romacs_mail::spam::load_corpus_counts(&conn).unwrap();
+    apply_tags(
+        &mut conn,
+        "id:arrive-spam@promo.invalid",
+        &["inbox".into()],
+        &["spam".into()],
+        1_800_000_000,
+        0,
+        true,
+    )
+    .unwrap();
+    let after_ham = romacs_mail::spam::load_corpus_counts(&conn).unwrap();
+    assert_eq!((after_ham.nham, after_ham.nspam), (before.nham + 1, before.nspam));
+
+    // Renaming a user-tagged message on disk must NEVER re-classify it as spam.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let moved = mail_root.join("Acct/Inbox/cur/2000.1:2,S");
+    std::fs::rename(&spam_file, &moved).unwrap();
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan after rename");
+    assert_eq!(message_tags(&conn, "arrive-spam@promo.invalid"), vec!["inbox"]);
+
+    // Flip back to spam via `!` (`+spam -inbox`).
+    apply_tags(
+        &mut conn,
+        "id:arrive-spam@promo.invalid",
+        &["spam".into()],
+        &["inbox".into()],
+        1_800_000_000,
+        0,
+        true,
+    )
+    .unwrap();
+    let after_flip = romacs_mail::spam::load_corpus_counts(&conn).unwrap();
+    assert_eq!((after_flip.nham, after_flip.nspam), (before.nham, before.nspam + 1));
+}
+
+#[test]
+fn sync_commit_arrived_excludes_caught_spam() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    seed_spam_fixture_maildir(&mail_root);
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        readonly: true,
+        ..MailConfig::default()
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+    romacs_mail::spam::train_initial(&mut conn).expect("train");
+
+    let spam_path = write_msg(
+        &mail_root,
+        "Acct/Inbox/new",
+        "3000.1",
+        "Message-ID: <sync-spam@promo.invalid>\r\n\
+         Authentication-Results: mx.example.org; dkim=fail; spf=fail; dmarc=fail\r\n\
+         From: Promo <deals@casino-jackpot.invalid>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Urgent casino jackpot bonus\r\n\r\n\
+         Claim your free crypto casino jackpot bonus at https://claim.casino-jackpot.invalid/now\r\n",
+    );
+    let ham_path = write_msg(
+        &mail_root,
+        "Acct/Inbox/new",
+        "3001.2",
+        "Message-ID: <sync-ham@example.org>\r\n\
+         From: Alice <alice@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Re: Project roadmap\r\n\r\n\
+         Ready to merge the Rust patch after unit tests.\r\n",
+    );
+    let commit = romacs_mail::sync::store::SyncCommit {
+        account: "Acct".into(),
+        folder: "INBOX".into(),
+        local_folder: "Acct/Inbox".into(),
+        uidvalidity: 1,
+        highest: 2,
+        new_files: vec![spam_path, ham_path],
+        ..romacs_mail::sync::store::SyncCommit::default()
+    };
+    let out = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &commit).expect("commit");
+    assert_eq!(out.inbox_arrivals, 1);
+    assert_eq!(out.new_threads.len(), 1);
+    assert_eq!(message_tags(&conn, "sync-spam@promo.invalid"), vec!["spam", "unread"]);
+    assert_eq!(message_tags(&conn, "sync-ham@example.org"), vec!["inbox", "unread"]);
 }

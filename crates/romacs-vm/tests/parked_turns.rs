@@ -972,3 +972,50 @@ fn a_turn_ready_under_a_blocked_read_counts_its_burial() {
     assert_eq!(text(&mut vm, "(let ((b (romacs-turn-buried))) (list (car b) (< 0.2 (nth 1 b) 0.6)))"), "(1 t)",
         "ready at 0.1 s, resumed after the 0.4 s read");
 }
+
+/// Turn ID's command, parked at WAIT on `t-cat' with cat's answer ready:
+/// the host's idle round (`romacs--process-idle') leaves that answer to the
+/// turn, which its resume reads, while it still reads another process's
+/// output. Before, the idle round took it and the turn waited on.
+fn a_parked_turn_reads_its_own_process(wait: &str) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("nil");
+    text(&mut vm, &format!("(progn (setq t-got nil t-echoed nil)
+        (setq t-cat (make-process :name \"cat\" :command '(\"cat\") :noquery t :connection-type 'pipe
+                                  :filter (lambda (_ s) (setq t-got (concat t-got s)))))
+        (setq t-echo (make-process :name \"echo\" :command '(\"sh\" \"-c\" \"read l; echo $l; exec sleep 30\")
+                                   :noquery t :connection-type 'pipe :filter (lambda (_ s) (setq t-echoed s))))
+        (global-set-key [f8] (lambda () (interactive)
+                               (process-send-string t-cat \"hello\\n\")
+                               (while (not t-got) {wait})
+                               (setq t-other 'answered))))"));
+    keys.press(CommandEvent::Named("f8".into()));
+    let CommandStep::Waiting(Wait::Poll { fds, .. }) = vm.run_command_turn(TurnId(2)).unwrap() else { panic!("the command parks at its wait") };
+    let ready = |fds: &[(i32, i16)]| romacs_vm::poll_now(fds).unwrap().iter().any(|&events| events != 0);
+    for _ in 0..250 {
+        if ready(&fds) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    text(&mut vm, "(process-send-string t-echo \"other\\n\")");
+    for _ in 0..250 {
+        if text(&mut vm, "(progn (while (romacs--process-idle)) t-echoed)") != "nil" { break; }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(text(&mut vm, "(list t-got t-echoed)"), "(nil \"other\\n\")", "the idle round read only the other process");
+    assert!(ready(&fds), "cat's answer still wakes the turn: {fds:?}");
+    let polled = romacs_vm::poll_now(&fds).unwrap();
+    let step = vm.resume_command_turn(TurnId(2), Woke::Polled(polled)).unwrap();
+    assert!(matches!(step, CommandStep::Ended(_)), "the resumed turn read its answer: {step:?}");
+    assert_eq!(text(&mut vm, "(list t-got t-other)"), "(\"hello\\n\" answered)");
+    text(&mut vm, "(progn (delete-process t-cat) (delete-process t-echo))");
+}
+
+#[test]
+fn a_parked_wait_on_just_its_process_keeps_its_output() {
+    a_parked_turn_reads_its_own_process("(accept-process-output t-cat nil nil t)");
+}
+
+#[test]
+fn a_parked_wait_naming_its_process_keeps_its_output() {
+    a_parked_turn_reads_its_own_process("(accept-process-output t-cat 30)");
+}

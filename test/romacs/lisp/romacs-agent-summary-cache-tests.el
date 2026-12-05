@@ -37,7 +37,6 @@ loaded and `stored' a row alone."
             (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal))
             (romacs-agent-watch--watches (make-hash-table :test #'equal))
             (romacs-agent-log--chats (make-hash-table :test #'equal))
-            (romacs-agent-writer-queued nil)
             (romacs-agent-event-functions (list #'romacs-agent-ui--on-event))
             (romacs-agent-approval-policy 'ask)
             (made (cl-mapcar

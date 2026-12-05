@@ -1,1 +1,4 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/emacs-lisp/bytecomp.el byte-compile-from-buffer
+called: lisp/emacs-lisp/bytecomp.el compile-defun
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-analyze-form

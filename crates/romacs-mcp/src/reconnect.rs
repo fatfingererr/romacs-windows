@@ -38,9 +38,34 @@
 //!   server is silent, so a harness that starts against a frozen session
 //!   can still ask where it is stuck, and says the list changed once the
 //!   server answers. The tool's answer is diagnostics: a timed-out call
-//!   keeps its own outcome.
+//!   keeps its own outcome;
+//! - it answers `ping` itself when the server's answer is known
+//!   (`handshake`): a request that names its protocol era, or one made at a
+//!   handshake stage the server's own answers confirm, ready only once it
+//!   gave a plain request a result. Anything else (an offer unanswered, a
+//!   replay after a reconnect not yet answered, an initialized not yet
+//!   confirmed, a line the server would not frame, an id already waiting)
+//!   goes to the server, the line as the harness wrote it;
+//! - a request under an id still waiting for its answer is refused; one
+//!   that reuses the id of a call answered here, whose reply may yet come,
+//!   goes to the server under an id of the relay's (`calls`), and its reply
+//!   back under the harness's; a call the harness cancels is no longer
+//!   waited on;
+//! - ids beginning `romacs-relay-` are the relay's own: a harness request
+//!   under one, or withdrawing one, is refused.
+//! - an id is its JSON token, as the editor reads it (`id`): an integer
+//!   past 64 bits is itself, never a float's rounding, and a float is the
+//!   editor's to refuse.
 //!
 //! The harness never sees its MCP server end.
+mod calls;
+mod handshake;
+mod id;
+mod raw;
+
+use calls::{Call, Calls, Place};
+use handshake::{Handshake, Tag};
+use id::Id;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -83,35 +108,11 @@ const REFUSED_WITHIN: Duration = Duration::from_secs(1);
 /// The longest wait between attempts at a server that keeps refusing.
 const REFUSED_MAX: Duration = Duration::from_secs(30);
 
-struct Call {
-    id: Json,
-    method: String,
-    sent: Instant,
-    /// The withdrawal sent for it, and when.
-    cancel: Option<(String, Instant)>,
-    /// The writer has taken it: the server may have it. Until then a
-    /// withdrawn call is simply not sent.
-    written: bool,
-    /// What the writer knows this admission by, as an id can be reused.
-    token: u64,
-    /// `initialize''s requested protocol version.
-    version: Option<Json>,
-    /// Its line, sent again when it is held (`queued' false).
-    text: String,
-    /// In a connection's queue; false while held for the next connection.
-    queued: bool,
-}
-
-impl Call {
-    /// A call the relay can answer itself when the server is silent.
-    fn discovery(&self) -> bool { matches!(self.method.as_str(), "initialize" | "tools/list") }
-}
-
 /// A line for the server. With a call, the writer sends it only while that
 /// admission is still waiting.
 struct Line {
     text: String,
-    call: Option<(String, u64)>,
+    call: Option<(Id, u64)>,
 }
 
 /// The server connection: the queue to its writer, its number, and a handle
@@ -128,21 +129,23 @@ struct State {
     /// The server connection while there is one.
     upstream: Option<Upstream>,
     connections: u64,
+    /// Admissions and writer tokens, one count.
     tokens: u64,
-    /// By the call's id as JSON text.
-    inflight: HashMap<String, Call>,
-    /// A withdrawal's id to the call it withdraws.
-    cancels: HashMap<String, String>,
-    initialize: Option<Json>,
-    initialized: Option<String>,
+    calls: Calls,
+    /// A call left this connection with the server's reply to it still to
+    /// come: the calls after it go under wire ids of the relay's.
+    rewire_next: bool,
+    /// A withdrawal's id to the call it withdraws: its wire id, admission.
+    cancels: HashMap<Id, (Id, u64)>,
+    handshake: Handshake,
     /// The harness holds the relay's own tool list, not the server's.
     provisional: bool,
     /// The relay's `tools/list' probe, which ends that.
-    probe: Option<String>,
+    probe: Option<Id>,
     /// The harness's own `tools/list' params, which the probe carries: a
     /// stateless client's protocol metadata travels in each request, and
-    /// the server refuses a list asked without it.
-    list_params: Option<Json>,
+    /// the server refuses a list asked without it. As written.
+    list_params: Option<String>,
     probes: u64,
     /// Connections in a row the server ended within `REFUSED_WITHIN`.
     refusals: u32,
@@ -168,20 +171,70 @@ fn path_identity(path: &std::path::Path) -> Option<(u64, i64, i64)> {
     std::fs::symlink_metadata(path).ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
-fn key(id: &Json) -> String { id.to_string() }
+/// The relay's own ids, which no harness request takes.
+const RESERVED: &str = "romacs-relay-";
+
+fn internal_id(kind: &str, number: u64) -> Id { Id::name(&format!("{RESERVED}{kind}-{number}")) }
+
+fn reserved(id: &Id) -> bool { id.as_str().strip_prefix('"').is_some_and(|id| id.starts_with(RESERVED)) }
+
+/// The relay's request ID of METHOD, with PARAMS, a JSON object, if any.
+fn request(id: &Id, method: &str, params: Option<&str>) -> String {
+    let params = params.map_or(String::new(), |params| format!(r#","params":{params}"#));
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"method":{}{params}}}"#, Json::from(method))
+}
+
+/// The answer to ID, under its token as the harness wrote it: FIELD
+/// (`result` or `error`) VALUE.
+fn response(id: &Id, field: &str, value: &Json) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"{field}":{value}}}"#)
+}
+
+/// MESSAGE, of METHOD, under ID, takes or withdraws one of the relay's ids.
+/// LINE, MESSAGE parsed, is a `notifications/cancelled' the server reads
+/// as one: framed, and no id at all (`"id": null' is an invalid request).
+fn cancellation(line: &str, message: &Json) -> bool {
+    message.get("method").and_then(Json::as_str) == Some("notifications/cancelled") && message.get("id").is_none()
+        && handshake::framed(line, message)
+}
+
+/// The wire id CALL, its MESSAGE, FRAMED or not, goes under: false when
+/// none will do. While REWIRE (a call let go with its reply to come), a
+/// fresh one of the relay's, never its own, which the late reply may take,
+/// unless the server refuses the line whatever its id.
+fn wire_for(rewire: bool, call: &mut Call, message: Option<&Json>, framed: bool) -> bool {
+    if !rewire { return true; }
+    if framed { call.rewire(internal_id("u", call.admission), handshake::FRAME_LIMIT); }
+    call.wire != call.id || message.is_none_or(|m| handshake::refused(&call.text, m))
+}
+
+/// Where a cancellation names its request.
+const CANCEL_TARGET: [&str; 2] = ["params", "requestId"];
+
+/// The harness's cancellation LINE, under the call's WIRE id: as written
+/// but for that, or, past the editor's frame limit (which would end the
+/// connection), with nothing but it.
+fn cancellation_for(line: &str, wire: &Id) -> String {
+    raw::put(line, &CANCEL_TARGET, wire.as_str()).filter(|text| text.len() <= handshake::FRAME_LIMIT).unwrap_or_else(|| {
+        format!(r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{wire}}}}}"#)
+    })
+}
+
+const DUPLICATE: &str = "Duplicate in-flight request id";
+
+fn trespasses(id: &Id, method: &str, message: Option<&Json>) -> bool {
+    let withdrawn = message.and_then(|m| m.pointer("/params/id")).and_then(Json::as_str);
+    reserved(id) || (method == "romacs/cancel" && withdrawn.is_some_and(|id| id.starts_with(RESERVED)))
+}
 
 /// The answer to a call that cannot be relayed: a tool call gets a tool
 /// error the model reads, anything else a JSON-RPC error.
-fn refusal(id: &Json, method: &str, text: &str) -> String {
-    if method == "tools/call" {
-        json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": true}})
-    } else {
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": text}})
-    }.to_string()
+fn refusal(id: &Id, method: &str, text: &str) -> String {
+    if method == "tools/call" { tool_answer(id, text, true) } else { response(id, "error", &json!({"code": -32000, "message": text})) }
 }
 
-fn tool_answer(id: &Json, text: &str, failed: bool) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": failed}}).to_string()
+fn tool_answer(id: &Id, text: &str, failed: bool) -> String {
+    response(id, "result", &json!({"content": [{"type": "text", "text": text}], "isError": failed}))
 }
 
 /// The tool's description, as `tools/list' gives it.
@@ -193,36 +246,47 @@ fn inspect_tool() -> Json {
            "annotations": {"readOnlyHint": true}})
 }
 
-/// The server's `tools/list' reply LINE, with the relay's own tool.
-fn with_inspect_tool(line: &str) -> String {
-    let Ok(mut reply) = serde_json::from_str::<Json>(line) else { return line.to_owned() };
-    let Some(tools) = reply.pointer_mut("/result/tools").and_then(Json::as_array_mut) else { return line.to_owned() };
-    tools.push(inspect_tool());
-    reply.to_string()
+/// The server's reply LINE to CALL as the harness asked it: under its own
+/// id, and a `tools/list' with the relay's own tool.
+fn reply_for(call: &Call, line: &str) -> String {
+    if call.wire == call.id && call.method != "tools/list" { return line.to_owned(); }
+    let listed = if call.method == "tools/list" { with_inspect(line) } else { None }.unwrap_or_else(|| line.to_owned());
+    raw::put(&listed, &["id"], call.id.as_str()).unwrap_or(listed)
 }
+
+/// The server's `tools/list` reply LINE with the relay's own tool, its
+/// own tools as written.
+fn with_inspect(line: &str) -> Option<String> {
+    let tools = raw::field(raw::field(line, "result")?, "tools")?;
+    let mut tools: Vec<&serde_json::value::RawValue> = serde_json::from_str(tools).ok()?;
+    let inspect = serde_json::value::to_raw_value(&inspect_tool()).ok()?;
+    tools.push(&inspect);
+    raw::put(line, &["result", "tools"], &serde_json::to_string(&tools).ok()?)
+}
+
+/// The harness's request ID refused here, for WHY.
+fn invalid(id: &Id, why: &str) -> String { response(id, "error", &json!({"code": -32600, "message": why})) }
 
 /// `tools/list' answered with the server silent: the relay's tool alone.
-fn local_list(id: &Json) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [inspect_tool()]}}).to_string()
-}
+fn local_list(id: &Id) -> String { response(id, "result", &json!({"tools": [inspect_tool()]})) }
 
 /// `initialize' answered with the server silent.
-fn local_initialize(id: &Json, version: Option<&Json>) -> String {
+fn local_initialize(id: &Id, version: Option<&Json>) -> String {
     let version = version.cloned().unwrap_or(json!("2025-06-18"));
-    json!({"jsonrpc": "2.0", "id": id,
-           "result": {"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}},
-                      "serverInfo": {"name": "Romacs", "version": "1"}}}).to_string()
+    response(id, "result", &json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}},
+                                   "serverInfo": {"name": "Romacs", "version": "1"}}))
 }
 
 fn list_changed() -> String {
     json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}).to_string()
 }
 
-fn unknown(id: &Json, why: &str) -> String {
+fn unknown(id: &Id, why: &str) -> String {
     format!("outcome unknown: {why} (request id {id}). Call romacs_identity, then romacs_call_outcome with this id, \
              and read the state again before repeating it.")
 }
 
+const OVERSIZED: &str = "not executed: the request is longer than Romacs reads (131072 bytes); nothing was done.";
 const NOT_EXECUTED: &str = "not executed: Romacs is not running or is restarting; nothing was done. Retry shortly.";
 const WITHDRAWN: &str = "not executed: Romacs was busy past the reply timeout and the call was withdrawn before it \
                          ran; nothing was done. Retry when Romacs is idle.";
@@ -245,7 +309,7 @@ impl Relay {
     }
 
     /// Queue a line for the server, without waiting.
-    fn send(state: &State, text: String, call: Option<(String, u64)>) -> bool {
+    fn send(state: &State, text: String, call: Option<(Id, u64)>) -> bool {
         state.upstream.as_ref().is_some_and(|upstream| upstream.queue.try_send(Line { text, call }).is_ok())
     }
 
@@ -254,11 +318,8 @@ impl Relay {
     fn probe(state: &mut State) {
         if !state.provisional || state.probe.is_some() { return; }
         state.probes += 1;
-        let id = format!("romacs-relay-probe-{}", state.probes);
-        let mut request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
-        if let Some(params) = &state.list_params { request["params"] = params.clone(); }
-        let request = request.to_string();
-        if Self::send(state, request, None) { state.probe = Some(key(&json!(id))); }
+        let id = internal_id("probe", state.probes);
+        if Self::send(state, request(&id, "tools/list", state.list_params.as_deref()), None) { state.probe = Some(id); }
     }
 
     /// The server is silent or gone: the relay's answer to a discovery call.
@@ -276,7 +337,7 @@ impl Relay {
 
     /// Answer the inspect tool, within its bounds, off the harness's thread:
     /// it waits on the session's endpoint, never on the server's connection.
-    fn inspect(self: &Arc<Self>, id: Json) {
+    fn inspect(self: &Arc<Self>, id: Id) {
         if self.inspections.fetch_add(1, Ordering::SeqCst) >= INSPECTIONS {
             self.inspections.fetch_sub(1, Ordering::SeqCst);
             return self.to_harness(&tool_answer(&id, "too many inspections at once; try again", true));
@@ -299,53 +360,117 @@ impl Relay {
         });
     }
 
+    /// MESSAGE, LINE parsed, under ID, is a `ping` whose answer is known
+    /// here: that answer.
+    fn local_ping(state: &State, line: &str, id: &Id, message: &Json) -> Option<String> {
+        if message.get("method").and_then(Json::as_str) != Some("ping") || !handshake::framed(line, message) {
+            return None;
+        }
+        if state.calls.of(id).is_some() { return None; }
+        let empty = json!({});
+        Some(match handshake::pong(message.get("params").unwrap_or(&empty), state.handshake.stage())? {
+            Ok(result) => response(id, "result", &result),
+            Err(error) => response(id, "error", &error),
+        })
+    }
+
+    /// The harness's LINE, MESSAGE parsed, of METHOD, under ID, answered
+    /// here: one of the relay's ids, an id still waiting, a known `ping`.
+    fn answer_here(state: &State, line: &str, id: &Id, method: &str, message: Option<&Json>) -> Option<String> {
+        if trespasses(id, method, message) { return Some(invalid(id, "Request ID is reserved by the relay")); }
+        // One call per id waits: the server would end the connection.
+        if state.calls.active(id) { return Some(invalid(id, DUPLICATE)); }
+        message.and_then(|m| Self::local_ping(state, line, id, m))
+    }
+
     /// One line from the harness.
     fn from_harness(self: &Arc<Self>, line: &str) {
-        let message: Option<Json> = serde_json::from_str(line).ok();
-        let id = message.as_ref().and_then(|m| m.get("id")).filter(|id| !id.is_null()).cloned();
+        let message = raw::read(line);
+        let id = message.as_ref().and_then(|_| Id::of(line)).filter(|id| !id.is_null());
         let method = message.as_ref().and_then(|m| m.get("method")).and_then(Json::as_str).unwrap_or("").to_owned();
+        let mut state = self.lock();
+        if message.as_ref().is_some_and(|m| handshake::refused(line, m)) { return self.forward_refused(state, line, id, &method); }
+        if let Some(answer) = id.as_ref().and_then(|id| Self::answer_here(&state, line, id, &method, message.as_ref())) {
+            drop(state);
+            return self.to_harness(&answer);
+        }
         if method == "tools/call" && message.as_ref().and_then(|m| m.pointer("/params/name")).and_then(Json::as_str) == Some(INSPECT_TOOL) {
+            drop(state);
             if let Some(id) = id { self.inspect(id); }
             return;
         }
-        let mut state = self.lock();
-        // The harness cancels a call no server has taken (held, or queued and
-        // not written): it is never sent, and, cancelled, never answered.
-        if method == "notifications/cancelled" {
-            let target = message.as_ref().and_then(|m| m.pointer("/params/requestId")).map(key);
-            if let Some(target) = target.filter(|k| state.inflight.get(k).is_some_and(|call| !call.written)) {
-                state.inflight.remove(&target);
-                return;
-            }
+        let framed = message.as_ref().is_some_and(|m| handshake::framed(line, m));
+        if message.as_ref().is_some_and(|m| cancellation(line, m)) {
+            return Self::cancelled(&mut state, line);
         }
-        if method == "initialize" { state.initialize = message.clone(); }
-        if method == "notifications/initialized" { state.initialized = Some(line.to_owned()); }
-        if method == "tools/list" { state.list_params = message.as_ref().and_then(|m| m.get("params")).cloned(); }
+        if method == "tools/list" { state.list_params = raw::field(line, "params").map(str::to_owned); }
+        // A line read otherwise here than by the server may be its
+        // handshake; one it cannot parse never is (`-32700').
+        if message.is_none() && raw::editor_reads(line) { state.handshake.unsure(); }
         let Some(id) = id else {
-            Self::send(&state, line.to_owned(), None);
+            let queued = Self::send(&state, line.to_owned(), None);
+            if method == "notifications/initialized" && framed && let Some(m) = &message {
+                state.handshake.initialized(line, m, queued);
+            }
             return;
         };
+        self.admit(state, Call::new(id, method, line, message.as_ref()), message.as_ref(), framed);
+    }
+
+    /// The harness's LINE, of METHOD, under ID if any, the server refuses as
+    /// it frames it: its to refuse, as written, no call waiting on it. Over
+    /// its line limit the server ends the connection unanswered, the line
+    /// never run: the harness is told so here.
+    fn forward_refused(&self, state: std::sync::MutexGuard<'_, State>, line: &str, id: Option<Id>, method: &str) {
+        Self::send(&state, line.to_owned(), None);
+        drop(state);
+        if line.len() > handshake::FRAME_LIMIT && let Some(id) = id.filter(|id| !id.bad()) {
+            self.to_harness(&refusal(&id, method, OVERSIZED));
+        }
+    }
+
+    /// The harness's `notifications/cancelled' LINE. The call it names is
+    /// answered: one not yet sent never is, and one sent is cancelled under
+    /// its wire id, its reply, if one comes, dropped.
+    fn cancelled(state: &mut State, line: &str) {
+        let target = Id::at(line, &CANCEL_TARGET);
+        if target.as_ref().is_some_and(reserved) { return; }
+        let Some(call) = target.and_then(|target| state.calls.of(&target)).and_then(|wire| state.calls.remove(&wire)) else {
+            Self::send(state, line.to_owned(), None);
+            return;
+        };
+        if call.method == "initialize" { state.handshake.cancelled(call.admission, call.written()); }
+        if !call.written() { return; }
+        state.rewire_next = true;
+        Self::send(state, cancellation_for(line, &call.wire), None);
+    }
+
+    /// Send CALL, its MESSAGE, FRAMED when the server frames its line as it
+    /// is, to the server, or hold it for the next, or answer it here.
+    fn admit(self: &Arc<Self>, mut state: std::sync::MutexGuard<'_, State>, mut call: Call, message: Option<&Json>,
+             framed: bool) {
         state.tokens += 1;
-        let token = state.tokens;
-        let version = message.as_ref().and_then(|m| m.pointer("/params/protocolVersion")).cloned();
-        let mut call = Call { id, method, sent: Instant::now(), cancel: None, written: false, token, version,
-                              text: line.to_owned(), queued: true };
-        // `initialize' reaches the server even when answered here first:
-        // the calls after it need the handshake.
-        let tracked = (call.method != "initialize").then(|| (key(&call.id), token));
-        if Self::send(&state, line.to_owned(), tracked) {
-            // Under the lock the writer needs, so it finds the call.
-            state.inflight.insert(key(&call.id), call);
-            return;
+        (call.admission, call.token) = (state.tokens, state.tokens);
+        if !wire_for(state.rewire_next, &mut call, message, framed) {
+            drop(state);
+            return self.to_harness(&invalid(&call.id, "Request cannot go under a fresh id"));
         }
-        // No server listening: held for the next one (`hold'), but for
-        // discovery, answered here, and a call past a full queue (a server
-        // that stops reading), refused.
-        if state.upstream.is_none() && !call.discovery() {
-            call.queued = false;
-            state.inflight.insert(key(&call.id), call);
-            return;
+        if state.calls.get(&call.wire).is_some() {
+            drop(state);
+            return self.to_harness(&invalid(&call.id, DUPLICATE));
         }
+        let queued = Self::send(&state, call.text.clone(), Some((call.wire.clone(), call.token)));
+        if call.method == "initialize" && let Some(m) = message {
+            state.handshake.offered(call.admission, &call.wire, &call.text, m, queued);
+        }
+        // Under the lock the writer needs, so it finds the call; with no
+        // server listening, held for the next one (`hold').
+        if queued || (state.upstream.is_none() && !call.discovery()) {
+            if !queued { call.place = Place::Held; }
+            return state.calls.insert(call);
+        }
+        // Discovery is answered here, and a call past a full queue (a
+        // server that stops reading) refused.
         drop(state);
         if call.discovery() {
             self.to_harness(&Self::settled(&call));
@@ -358,113 +483,151 @@ impl Relay {
     /// Send the held calls to the server now listening, in the order they
     /// came; those its queue has no room for stay held for the next tick.
     fn send_held(state: &mut State) {
-        let mut held: Vec<(u64, String)> = state.inflight.iter()
-            .filter(|(_, call)| !call.queued)
-            .map(|(k, call)| (call.token, k.clone())).collect();
-        held.sort();
-        for (token, call_key) in held {
-            let text = state.inflight[&call_key].text.clone();
-            if !Self::send(state, text, Some((call_key.clone(), token))) { return; }
-            if let Some(call) = state.inflight.get_mut(&call_key) { call.queued = true; }
+        for wire in state.calls.select(Call::held) {
+            let Some(call) = state.calls.get(&wire) else { continue };
+            let (text, token) = (call.text.clone(), call.token);
+            if !Self::send(state, text, Some((wire.clone(), token))) { return; }
+            if let Some(call) = state.calls.get_mut(&wire) { call.place = Place::Queued; }
         }
     }
 
     /// One line from the server.
     fn from_server(&self, line: &str) {
-        let message: Option<Json> = serde_json::from_str(line).ok();
-        let id = message.as_ref().and_then(|m| m.get("id")).filter(|id| !id.is_null()).cloned();
+        let message = raw::read(line);
+        let id = message.as_ref().and_then(|_| Id::of(line)).filter(|id| !id.is_null());
         // Notifications, and the server's own requests, are the harness's.
-        let (Some(id), None) = (id, message.as_ref().and_then(|m| m.get("method"))) else {
+        let (Some(wire), None) = (id, message.as_ref().and_then(|m| m.get("method"))) else {
             return self.to_harness(line);
         };
+        let taken = message.as_ref().is_some_and(|m| m.get("result").is_some());
         let mut state = self.lock();
-        if state.probe.as_deref() == Some(key(&id).as_str()) {
+        // No call waits for it: the relay's own, or one let go, whose
+        // answer may still be an offer's.
+        let Some(call) = state.calls.remove(&wire) else {
+            state.handshake.answered_wire(&wire, taken);
+            if reserved(&wire) { self.internal(state, &wire, message.as_ref()); }
+            return;
+        };
+        // Answered before its withdrawal was: that answer is no one's.
+        if let Some((cancel, _)) = &call.cancel { state.cancels.remove(cancel); }
+        if call.method == "initialize" {
+            state.handshake.answered(Tag::Call(call.admission), taken);
+        } else if call.legacy && taken {
+            state.handshake.confirmed();
+        }
+        drop(state);
+        if !call.answered { self.to_harness(&reply_for(&call, line)); }
+    }
+
+    /// The server's MESSAGE answering the relay's own request ID.
+    fn internal(&self, mut state: std::sync::MutexGuard<'_, State>, id: &Id, message: Option<&Json>) {
+        let taken = message.is_some_and(|m| m.get("result").is_some());
+        let replay = state.upstream.as_ref().map(|upstream| internal_id("initialize", upstream.number));
+        if replay.as_ref() == Some(id) { return state.handshake.answered(Tag::Replay, taken); }
+        if state.probe.as_ref() == Some(id) {
             state.probe = None;
-            if message.as_ref().is_some_and(|m| m.get("result").is_some()) && std::mem::take(&mut state.provisional) {
+            if taken && std::mem::take(&mut state.provisional) {
                 drop(state);
                 self.to_harness(&list_changed());
             }
             return;
         }
-        if let Some(call_key) = state.cancels.remove(&key(&id)) {
-            // A withdrawal's answer: the call it names is answered now.
-            let withdrawn = message.as_ref().and_then(|m| m.pointer("/result/cancelled")) == Some(&Json::Bool(true));
-            if let Some(call) = state.inflight.remove(&call_key) {
-                drop(state);
-                let text = if withdrawn { WITHDRAWN.to_owned() } else { unknown(&call.id, "it ran past the reply timeout") };
-                self.to_harness(&refusal(&call.id, &call.method, &text));
-            }
+        // A withdrawal's answer: the call it names is answered now. One
+        // still queued never runs; one that ran may yet reply, and leaves.
+        let Some(call) = state.cancels.remove(id).and_then(|(wire, admission)| state.calls.take(&wire, admission)) else {
             return;
-        }
-        // No call waits for it: the relay's own, or one already answered.
-        let Some(call) = state.inflight.remove(&key(&id)) else { return };
+        };
+        let withdrawn = message.and_then(|m| m.pointer("/result/cancelled")) == Some(&Json::Bool(true));
+        state.rewire_next |= !withdrawn;
         drop(state);
-        if call.method == "tools/list" {
-            self.to_harness(&with_inspect_tool(line));
-        } else {
-            self.to_harness(line);
-        }
+        let text = if withdrawn { WITHDRAWN.to_owned() } else { unknown(&call.wire, "it ran past the reply timeout") };
+        self.to_harness(&refusal(&call.id, &call.method, &text));
     }
 
-    /// Withdraw calls past the reply timeout; answer those whose withdrawal
-    /// went unanswered.
+    /// Settle what waits too long: discovery from a silent server, calls
+    /// past the reply timeout or held past `HOLD`, withdrawals unanswered.
     fn watch(&self) {
         let now = Instant::now();
         let mut answers = Vec::new();
         let mut state = self.lock();
-        // A silent server: discovery is answered here. The call goes, so its
-        // reply finds no one, and a queued `tools/list' is not sent.
-        let silent: Vec<String> = state.inflight.iter()
-            .filter(|(_, call)| call.discovery() && now.duration_since(call.sent) >= DISCOVERY)
-            .map(|(k, _)| k.clone()).collect();
-        let mut listed = false;
-        for call_key in silent {
-            if let Some(call) = state.inflight.remove(&call_key) {
-                listed |= call.method == "tools/list";
-                answers.push(Self::settled(&call));
-            }
-        }
+        let listed = Self::settle_silent(&mut state, now, &mut answers);
         // A full queue refused the last probe: try again while it matters.
         Self::probe(&mut state);
         Self::send_held(&mut state);
         let restarting = self.config.restart_pending.as_ref().is_some_and(|file| file.exists());
         if restarting { state.restart_seen = Some(now); }
-        let restart_seen = state.restart_seen;
-        let late: Vec<String> = state.inflight.iter()
-            .filter(|(_, call)| !call.discovery() && call.cancel.is_none() && {
-                let held_since = restart_seen.map_or(call.sent, |seen| seen.max(call.sent));
-                now.duration_since(call.sent) >= self.config.reply_timeout
-                    || (!call.queued && !restarting && now.duration_since(held_since) >= HOLD)
-            })
-            .map(|(k, _)| k.clone()).collect();
-        for call_key in late {
-            // Still queued, or held: never sent, the writer finds it gone.
-            if !state.inflight[&call_key].written {
-                if let Some(call) = state.inflight.remove(&call_key) {
-                    answers.push(refusal(&call.id, &call.method, if call.queued { WITHDRAWN } else { NOT_EXECUTED }));
-                }
-                continue;
-            }
-            let cancel_id = format!("romacs-relay-cancel-{call_key}");
-            let request = json!({"jsonrpc": "2.0", "id": cancel_id, "method": "romacs/cancel",
-                                 "params": {"id": state.inflight[&call_key].id}}).to_string();
-            // A full queue is a server not reading: the grace ends it too.
-            Self::send(&state, request, None);
-            state.cancels.insert(key(&json!(cancel_id)), call_key.clone());
-            if let Some(call) = state.inflight.get_mut(&call_key) { call.cancel = Some((cancel_id, now)); }
-        }
-        let unanswered: Vec<String> = state.inflight.iter()
-            .filter(|(_, call)| call.cancel.as_ref().is_some_and(|(_, at)| now.duration_since(*at) >= CANCEL_GRACE))
-            .map(|(k, _)| k.clone()).collect();
-        for call_key in unanswered {
-            if let Some(call) = state.inflight.remove(&call_key) {
-                if let Some((cancel_id, _)) = &call.cancel { state.cancels.remove(&key(&json!(cancel_id))); }
-                answers.push(refusal(&call.id, &call.method, &unknown(&call.id, "Romacs stayed busy past the reply timeout")));
-            }
-        }
+        self.withdraw_late(&mut state, now, restarting, &mut answers);
+        Self::expire(&mut state, now, &mut answers);
         drop(state);
         for answer in answers { self.to_harness(&answer); }
         if listed { self.listed_locally(); }
+    }
+
+    /// A silent server: discovery is answered here, to ANSWERS; true when a
+    /// list was. A `tools/list' not yet written is never sent, nor
+    /// waited on; an `initialize' not yet written, which still reaches the
+    /// server (the calls after it need the handshake), waits for the
+    /// writer, cancellable until then. A call sent leaves.
+    fn settle_silent(state: &mut State, now: Instant, answers: &mut Vec<String>) -> bool {
+        let mut listed = false;
+        let silent = state.calls.select(|call| {
+            call.discovery() && !call.answered && now.duration_since(call.sent) >= DISCOVERY
+        });
+        for wire in silent {
+            let Some(call) = state.calls.get_mut(&wire) else { continue };
+            listed |= call.method == "tools/list";
+            answers.push(Self::settled(call));
+            let (written, initialize) = (call.written(), call.method == "initialize");
+            if initialize && !written {
+                call.answered = true;
+            } else {
+                state.calls.remove(&wire);
+            }
+            state.rewire_next |= written || initialize;
+        }
+        listed
+    }
+
+    /// Withdraw calls past the reply timeout, or held past `HOLD` with no
+    /// restart under way (RESTARTING): one never written is answered at
+    /// once, to ANSWERS, and the writer finds it gone.
+    fn withdraw_late(&self, state: &mut State, now: Instant, restarting: bool, answers: &mut Vec<String>) {
+        let restart_seen = state.restart_seen;
+        let late = state.calls.select(|call| {
+            let held_since = restart_seen.map_or(call.sent, |seen| seen.max(call.sent));
+            !call.discovery() && call.cancel.is_none()
+                && (now.duration_since(call.sent) >= self.config.reply_timeout
+                    || (call.held() && !restarting && now.duration_since(held_since) >= HOLD))
+        });
+        for wire in late {
+            let Some(call) = state.calls.get(&wire) else { continue };
+            if !call.written() {
+                let text = if call.held() { NOT_EXECUTED } else { WITHDRAWN };
+                answers.push(refusal(&call.id, &call.method, text));
+                state.calls.remove(&wire);
+                continue;
+            }
+            let (cancel_id, admission) = (internal_id("cancel", call.admission), call.admission);
+            let withdrawal = request(&cancel_id, "romacs/cancel", Some(&format!(r#"{{"id":{}}}"#, call.wire)));
+            // A full queue is a server not reading: the grace ends it too.
+            Self::send(state, withdrawal, None);
+            state.cancels.insert(cancel_id.clone(), (wire.clone(), admission));
+            if let Some(call) = state.calls.get_mut(&wire) { call.cancel = Some((cancel_id, now)); }
+        }
+    }
+
+    /// Answer, to ANSWERS, calls whose withdrawal went unanswered past the
+    /// grace: they leave, their replies, if any come, dropped.
+    fn expire(state: &mut State, now: Instant, answers: &mut Vec<String>) {
+        let unanswered = state.calls.select(|call| {
+            call.cancel.as_ref().is_some_and(|(_, at)| now.duration_since(*at) >= CANCEL_GRACE)
+        });
+        for wire in unanswered {
+            let Some(call) = state.calls.remove(&wire) else { continue };
+            if let Some((cancel, _)) = &call.cancel { state.cancels.remove(cancel); }
+            state.rewire_next = true;
+            answers.push(refusal(&call.id, &call.method, &unknown(&call.wire, "Romacs stayed busy past the reply timeout")));
+        }
     }
 
     /// Connection NUMBER ended: answer what it left unanswered, and release
@@ -480,22 +643,21 @@ impl Relay {
                 state.refusals = if upstream.since.elapsed() < REFUSED_WITHIN { state.refusals.saturating_add(1) } else { 0 };
             }
             state.cancels.clear();
-            state.probe = None;
-            let mut left: Vec<Call> = state.inflight.drain().map(|(_, call)| call).collect();
-            // In the order they came, as their new tokens keep it.
-            left.sort_by_key(|call| call.token);
-            for mut call in left {
+            (state.probe, state.rewire_next) = (None, false);
+            state.handshake.lost();
+            for mut call in state.calls.take_all() {
+                if call.answered { continue; }
                 listed |= call.method == "tools/list";
                 if call.discovery() {
                     answers.push(Self::settled(&call));
-                } else if call.written {
-                    answers.push(refusal(&call.id, &call.method, &unknown(&call.id, "Romacs stopped while this call ran")));
+                } else if call.written() {
+                    answers.push(refusal(&call.id, &call.method, &unknown(&call.wire, "Romacs stopped while this call ran")));
                 } else {
                     // Never taken: held for the next server, under a new
                     // token, so the old connection's writer skips it.
                     state.tokens += 1;
-                    (call.token, call.queued) = (state.tokens, false);
-                    state.inflight.insert(key(&call.id), call);
+                    (call.token, call.place) = (state.tokens, Place::Held);
+                    state.calls.insert(call);
                 }
             }
         }
@@ -507,10 +669,15 @@ impl Relay {
     /// no lock held. A call no longer waiting is skipped.
     fn write_lines(&self, lines: Receiver<Line>, mut stream: UnixStream) {
         for line in lines {
-            if let Some((call, token)) = &line.call {
-                match self.lock().inflight.get_mut(call).filter(|call| call.token == *token) {
-                    Some(call) => call.written = true,
-                    None => continue,
+            if let Some((wire, token)) = &line.call {
+                let mut state = self.lock();
+                let Some(call) = state.calls.get_mut(wire).filter(|call| call.token == *token) else { continue };
+                if call.answered {
+                    // Answered here: sent, it leaves, its reply dropped.
+                    state.calls.remove(wire);
+                    state.rewire_next = true;
+                } else {
+                    call.place = Place::Written;
                 }
             }
             if stream.write_all(format!("{}\n", line.text).as_bytes()).is_err() {
@@ -529,15 +696,10 @@ impl Relay {
         let mut state = self.lock();
         state.connections += 1;
         let number = state.connections;
-        let hello_id = json!(format!("romacs-relay-hello-{number}"));
-        let mut lines = vec![json!({"jsonrpc": "2.0", "id": hello_id, "method": "romacs/hello",
-                                    "params": {"session": self.config.session, "relay": self.incarnation}}).to_string()];
-        // After the first, the handshake is replayed under an id of its own.
-        if let Some(mut initialize) = state.initialize.clone() {
-            initialize["id"] = json!(format!("romacs-relay-initialize-{number}"));
-            lines.push(initialize.to_string());
-            lines.extend(state.initialized.clone());
-        }
+        let hello = json!({"session": self.config.session, "relay": self.incarnation}).to_string();
+        let mut lines = vec![request(&internal_id("hello", number), "romacs/hello", Some(&hello))];
+        // The handshake is replayed, the offer under an id of its own.
+        lines.extend(state.handshake.replay(&internal_id("initialize", number)));
         let (queue, waiting) = sync_channel(QUEUE);
         for text in lines {
             if queue.try_send(Line { text, call: None }).is_err() { return false; }
@@ -588,13 +750,66 @@ pub fn main(config: Config) -> ! {
         if relay.connected() { break; }
         std::thread::sleep(Duration::from_millis(50));
     }
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) { relay.from_harness(&line); }
+    read_harness(&relay);
     std::process::exit(0)
+}
+
+/// The harness's lines, each as it wrote it, its LF aside: a CR stays, as
+/// the server frames it (`handshake::framed`). Ends at EOF or a line that
+/// is not UTF-8.
+fn read_harness(relay: &Arc<Relay>) {
+    let mut stdin = std::io::stdin().lock();
+    let mut line = Vec::new();
+    while stdin.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if line.last() == Some(&b'\n') { line.pop(); }
+        let Ok(text) = std::str::from_utf8(&line) else { return };
+        relay.from_harness(text);
+        line.clear();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_framed_cancellation_with_no_id_is_one() {
+        // Sol's Round 4: anything else is the server's to refuse.
+        let line = |text: &str| (text.to_owned(), serde_json::from_str::<Json>(text).unwrap());
+        let (ok, message) = line(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#);
+        assert!(cancellation(&ok, &message));
+        assert!(!cancellation(&format!("{ok}\r"), &message));
+        for text in [r#"{"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":3}}"#,
+                     r#"{"jsonrpc":"2.0","id":null,"method":"notifications/cancelled","params":{"requestId":3}}"#,
+                     r#"{"jsonrpc":"2.0","id":4,"method":"notifications/cancelled","params":{"requestId":3}}"#,
+                     r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":[3]}"#] {
+            let (text, message) = line(text);
+            assert!(!cancellation(&text, &message), "{text}");
+        }
+    }
+
+    #[test]
+    fn after_a_call_let_go_none_goes_under_an_id_its_reply_may_take() {
+        // Sol's Round 5: a line too long to rewire is refused, unless the
+        // server refuses it whatever its id.
+        let request = |pad: usize| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"pad": "x".repeat(pad)}});
+        let base = request(0).to_string().len();
+        let fits = request(handshake::FRAME_LIMIT - base);
+        let one = Id::token("1");
+        let mut call = Call::new(one.clone(), "tools/call".to_owned(), &fits.to_string(), Some(&fits));
+        assert!(wire_for(false, &mut call, Some(&fits), true) && call.wire == one);
+        assert!(!wire_for(true, &mut call, Some(&fits), true) && call.wire == one);
+        let short = request(1);
+        let mut call = Call::new(one.clone(), "tools/call".to_owned(), &short.to_string(), Some(&short));
+        call.admission = 7;
+        assert!(wire_for(true, &mut call, Some(&short), true) && call.wire == Id::name("romacs-relay-u-7"));
+        let crlf = format!("{short}\r");
+        let mut call = Call::new(one.clone(), "tools/call".to_owned(), &crlf, Some(&short));
+        assert!(wire_for(true, &mut call, Some(&short), false) && call.wire == one);
+        let escaped = json!({"jsonrpc": "2.0", "id": "a\"b", "method": "ping"});
+        let mut call = Call::new(Id::name("a\"b"), "ping".to_owned(), &escaped.to_string(), Some(&escaped));
+        assert!(!wire_for(true, &mut call, Some(&escaped), false));
+    }
 
     #[test]
     fn a_refusing_server_is_asked_less_often_than_an_absent_one() {
@@ -605,11 +820,61 @@ mod tests {
 
     #[test]
     fn a_lost_tool_call_is_a_tool_error_and_other_calls_are_rpc_errors() {
-        let tool: Json = serde_json::from_str(&refusal(&json!(7), "tools/call", &unknown(&json!(7), "gone"))).unwrap();
+        let seven = Id::token("7");
+        let tool: Json = serde_json::from_str(&refusal(&seven, "tools/call", &unknown(&seven, "gone"))).unwrap();
         assert_eq!(tool["result"]["isError"], true);
         assert!(tool["result"]["content"][0]["text"].as_str().unwrap().contains("romacs_call_outcome"));
-        let list: Json = serde_json::from_str(&refusal(&json!("a"), "tools/list", NOT_EXECUTED)).unwrap();
+        let list: Json = serde_json::from_str(&refusal(&Id::name("a"), "tools/list", NOT_EXECUTED)).unwrap();
         assert_eq!(list["error"]["code"], -32000);
         assert_eq!(list["id"], "a");
+    }
+
+    #[test]
+    fn the_relay_s_answers_carry_the_harness_s_token() {
+        // Sol's Round 7: an id past 64 bits, never rounded.
+        let big = Id::token("18446744073709551617");
+        assert!(invalid(&big, DUPLICATE).contains(r#""id":18446744073709551617,"#));
+        let call = Call { wire: Id::name("romacs-relay-u-3"), ..Call::new(big, "tools/list".to_owned(), "", None) };
+        let reply = reply_for(&call, r#"{"jsonrpc":"2.0","id":"romacs-relay-u-3","result":{"tools":[]}}"#);
+        assert!(reply.contains(r#""id":18446744073709551617,"#) && reply.contains(INSPECT_TOOL), "{reply}");
+        let withdrawal = request(&internal_id("cancel", 3), "romacs/cancel", Some(r#"{"id":18446744073709551617}"#));
+        assert_eq!(Id::at(&withdrawal, &["params", "id"]), Some(Id::token("18446744073709551617")));
+    }
+
+    #[test]
+    fn a_reply_past_a_float_s_range_comes_back_as_written() {
+        // Sol's Round 8: 10^309 in a rewired call's result, and in its id.
+        let huge = format!("1{}", "0".repeat(309));
+        let id = Id::token(&huge);
+        for method in ["tools/call", "tools/list"] {
+            let call = Call { wire: Id::name("romacs-relay-u-3"), ..Call::new(id.clone(), method.to_owned(), "", None) };
+            let line = format!(r#"{{"jsonrpc":"2.0","id":"romacs-relay-u-3","result":{{"n":{huge},"tools":[{{"n":{huge}}}]}}}}"#);
+            let reply = reply_for(&call, &line);
+            assert_eq!(Id::of(&reply), Some(id.clone()), "{reply}");
+            assert_eq!(reply.matches(&huge).count(), 3, "{reply}");
+            assert_eq!(reply.contains(INSPECT_TOOL), method == "tools/list");
+        }
+    }
+
+    #[test]
+    fn a_cancellation_naming_an_id_past_a_float_s_range_is_one() {
+        let huge = format!("1{}", "0".repeat(309));
+        let line = format!(r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{huge},"reason":"x"}}}}"#);
+        assert!(raw::read(&line).is_some_and(|message| cancellation(&line, &message)));
+        let rewired = raw::put(&line, &["params", "requestId"], Id::name("romacs-relay-u-3").as_str()).unwrap();
+        assert!(rewired.contains(r#""params":{"reason":"x","requestId":"romacs-relay-u-3"}"#), "{rewired}");
+    }
+
+    #[test]
+    fn a_cancellation_rewritten_stays_within_the_frame_limit() {
+        // Sol's Round 9: a compact line at the limit, its reason the pad.
+        let (wire, line) = (Id::name("romacs-relay-u-2"), |reason: &str| {
+            format!(r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"reason":"{reason}","requestId":1}}}}"#)
+        });
+        let full = line(&"x".repeat(handshake::FRAME_LIMIT - line("").len()));
+        assert_eq!(full.len(), handshake::FRAME_LIMIT);
+        let sent = cancellation_for(&full, &wire);
+        assert_eq!(sent, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"romacs-relay-u-2"}}"#);
+        assert_eq!(cancellation_for(&line("r"), &wire), line("r").replace("1}", r#""romacs-relay-u-2"}"#));
     }
 }
