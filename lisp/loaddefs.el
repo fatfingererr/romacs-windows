@@ -30194,6 +30194,17 @@ merges, rebases, picks, resets, tags, stashes and remotes." t)
 (register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
 
 
+;;; Generated autoloads from vc/vc-reflog.el
+
+(autoload 'vc-reflog "vc-reflog"
+"Show HEAD's reflog in the current worktree: where it has been." t)
+(autoload 'vc-reflog-branch "vc-reflog"
+"Show BRANCH's reflog: where it has pointed.
+
+(fn BRANCH)" t)
+(register-definition-prefixes "vc-reflog" '("vc-reflog-"))
+
+
 ;;; Generated autoloads from vc/vc-review.el
 
 (autoload 'vc-review "vc-review"

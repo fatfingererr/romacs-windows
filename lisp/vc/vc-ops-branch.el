@@ -4,7 +4,8 @@
 
 ;;; Commentary:
 ;; The branch popup: check out, create, rename, delete a branch and set
-;; its upstream; add, remove and visit a worktree.  Each runs through
+;; its upstream; add, remove and visit a worktree; show where HEAD or a
+;; branch has been (vc-reflog.el).  Each runs through
 ;; `vc-ops-run'.  A branch is deleted only after asking when it has
 ;; commits HEAD lacks, never while a worktree has it out.  A worktree is
 ;; removed after asking, saying how many files of it changed and that its
@@ -18,6 +19,8 @@
 (require 'vc-ops-core)
 
 (declare-function vc-status "vc-status" (&optional directory))
+(declare-function vc-reflog "vc-reflog" ())
+(declare-function vc-reflog-branch "vc-reflog" (branch))
 
 ;;;; Branches
 
@@ -245,7 +248,10 @@ repository; no worktree holding a directory in use is removed."
   :group "Worktree"
   "w" ("Add worktree" vc-ops-worktree-add)
   "k" ("Remove worktree" vc-ops-worktree-remove)
-  "v" ("Visit worktree" vc-ops-worktree-visit))
+  "v" ("Visit worktree" vc-ops-worktree-visit)
+  :group "Reflog"
+  "l" ("Where HEAD has been" vc-reflog)
+  "L" ("Where a branch has been" vc-reflog-branch))
 
 (provide 'vc-ops-branch)
 ;;; vc-ops-branch.el ends here
