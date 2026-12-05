@@ -38,7 +38,12 @@ It is the echo area's message, which the host shows and keeps until the
 next command (crates/romacs-vm-gui/src/echo.rs): text put in the
 minibuffer's buffer behind its back is erased by the next idle pass."
   (let ((message-log-max nil)) (message "%s" text)))
+(declare-function romacs-popup-dismiss "romacs-popup" (&optional buffer))
 (defun romacs-gui-confirm (action)
+  "Ask to confirm ACTION (`save', `quit' or `kill') with \`y'/\`n' in the
+current buffer's local map, dismissing first a menu taking keys, whose
+map over every key would take the answer."
+  (when (fboundp 'romacs-popup-dismiss) (romacs-popup-dismiss))
   (when romacs-gui-pending (romacs-gui-answer-no))
   (setq romacs-gui-pending (list action (current-buffer) (if (fboundp 'current-local-map) (current-local-map) nil)))
   (let ((map (make-sparse-keymap)))

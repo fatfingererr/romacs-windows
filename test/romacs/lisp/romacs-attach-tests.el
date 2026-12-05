@@ -30,4 +30,36 @@
       (when (process-live-p first) (delete-process first))
       (mapc (lambda (buffer) (when (buffer-live-p buffer) (kill-buffer buffer))) outputs))))
 
+(defmacro romacs-attach-tests--editing (&rest body)
+  "BODY in a tray of two chips in edit mode, its transient map private."
+  (declare (indent 0))
+  `(let ((overriding-terminal-local-map nil) (romacs-attach--edit-exit nil)
+         (pre-command-hook pre-command-hook))
+     (with-temp-buffer
+       (setq-local romacs-attach--tray (list :redisplay #'ignore)
+                   romacs-attach-items (list (list :id "a") (list :id "b")))
+       (romacs-attach-edit)
+       (unwind-protect (progn ,@body)
+         (when romacs-attach--edit-exit (funcall romacs-attach--edit-exit))))))
+
+(ert-deftest romacs-attach-caption-reads-with-edit-keys-set-aside ()
+  ;; The prompt's keys are the minibuffer's; edit mode's are back after.
+  (romacs-attach-tests--editing
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _)
+                 (should-not (memq romacs-attach-edit-map overriding-terminal-local-map))
+                 "the log")))
+      (should (equal (romacs-attach--read-caption) "the log")))
+    (should (memq romacs-attach-edit-map overriding-terminal-local-map))))
+
+(ert-deftest romacs-attach-caption-leaves-an-ended-edit-mode-ended ()
+  ;; A command outside the prompt ends edit mode while it reads: its map
+  ;; stays gone, not back to take every key.
+  (romacs-attach-tests--editing
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (funcall romacs-attach--edit-exit) "late")))
+      (romacs-attach--read-caption))
+    (should-not romacs-attach--edit-exit)
+    (should-not (memq romacs-attach-edit-map overriding-terminal-local-map))))
+
 ;;; romacs-attach-tests.el ends here
