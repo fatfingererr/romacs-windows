@@ -37,6 +37,10 @@
 (defface vc-status-banner '((t :inherit (bold warning)))
   "The operation in progress, under the branch line.")
 
+(defcustom vc-status-slow-after 5
+  "Seconds a status read may take before the buffer says what it waits on."
+  :type 'number)
+
 (defconst vc-status--sections
   '((untracked "Untracked" vc-untracked) (unstaged "Unstaged" vc-edited) (staged "Staged" check)
     (conflict "Conflicts" vc-conflict) (stashes "Stashes" vc-stash)
@@ -48,6 +52,9 @@
 (defvar-local vc-status--data nil "The status the buffer shows: the backend's plist.")
 (defvar-local vc-status--error nil "Why the status could not be read, or nil.")
 (defvar-local vc-status--stale nil "Non-nil when a file of the repository was saved while hidden.")
+(defvar-local vc-status--waiting nil "The backend's queries the read under way still waits on.")
+(defvar-local vc-status--slow nil "Non-nil once the read under way took `vc-status-slow-after'.")
+(defvar-local vc-status--slow-timer nil "The timer telling the read under way is slow.")
 
 ;;;; Layout
 
@@ -92,6 +99,11 @@
   "The text above the sections: DATA's branch line, an operation in
 progress, or why there is no status."
   (concat
+   (when vc-status--slow
+     (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
+             (propertize (format "Slow: still waiting on %s" (string-join vc-status--waiting ", "))
+                         'face 'vc-status-banner)
+             "  " (romacs-key-hints '((vc-status-stop . "stop")) 'shadow) "\n"))
    (cond (vc-status--error (concat (propertize vc-status--error 'face 'error) "\n"))
          ((null data) (concat (propertize "Reading the status…" 'face 'shadow) "\n"))
          (t (vc-status--head-line data)))
@@ -232,6 +244,7 @@ their change is in the index."
 (defun vc-status--arrived (state data error)
   "Show DATA, the backend's status, or ERROR, keeping STATE."
   (vc-change-end-write)
+  (vc-status--settled)
   (setq vc-status--data (if data (vc-status--fingerprint data) vc-status--data) vc-status--error error)
   (vc-status--render)
   (vc-status--restore state))
@@ -244,10 +257,43 @@ new one comes, folds and point kept."
   (when (and vc-change--writing (called-interactively-p 'any)) (setq vc-change--writing 'done))
   (let ((state (vc-status--state)))
     (vc-change-stop)
+    (vc-status--settled)
     (setq vc-status--stale nil vc-change--refine-queue nil
           vc-change--refined (make-hash-table :test #'eq :weakness 'key))
-    (vc-change-call vc-change--change 'status nil
-                    (lambda (data error) (vc-status--arrived state data error)))))
+    (let ((buffer (current-buffer)) (generation vc-change--generation))
+      (cl-flet ((current (fn) (when (buffer-live-p buffer)
+                                (with-current-buffer buffer
+                                  (when (= generation vc-change--generation) (funcall fn))))))
+        (setq vc-status--slow-timer
+              (run-at-time vc-status-slow-after nil
+                           (lambda () (current (lambda () (setq vc-status--slow t) (vc-status--rerender))))))
+        (vc-change-call vc-change--change 'status
+                        (list (lambda (names)
+                                (current (lambda ()
+                                           (setq vc-status--waiting names)
+                                           (when vc-status--slow (vc-status--rerender))))))
+                        (lambda (data error) (vc-status--arrived state data error)))))))
+
+(defun vc-status--settled ()
+  "No read is under way to call slow."
+  (when vc-status--slow-timer (cancel-timer vc-status--slow-timer))
+  (setq vc-status--slow-timer nil vc-status--slow nil vc-status--waiting nil))
+
+(defun vc-status--rerender ()
+  "Lay the buffer out again, keeping folds and point."
+  (let ((state (vc-status--state)))
+    (vc-status--render)
+    (vc-status--restore state)))
+
+(defun vc-status-stop ()
+  "Stop reading the status; the buffer keeps showing the last one read."
+  (interactive nil vc-status-mode)
+  (unless (vc-change-busy-p) (user-error "Not reading the status"))
+  (vc-change-stop)
+  (vc-status--settled)
+  (unless vc-status--data (setq vc-status--error "Stopped reading the status"))
+  (vc-status--rerender)
+  (message "Stopped reading the status"))
 
 (defun vc-status--saved ()
   "A file was saved: refresh the status buffers of its repository now
@@ -279,6 +325,7 @@ buffers now when they show, else when they next show."
 
 (defun vc-status--forget ()
   "Drop this buffer from the live status buffers."
+  (vc-status--settled)
   (setq vc-status--buffers (delq (current-buffer) vc-status--buffers))
   (unless vc-status--buffers (remove-hook 'after-save-hook #'vc-status--saved)))
 
@@ -668,6 +715,7 @@ a revision, gives the message to start from."
   :group "View"
   "RET" ("Visit" vc-status-visit)
   "g" ("Refresh" vc-status-refresh)
+  "C-c C-k" ("Stop reading" vc-status-stop)
   "q" ("Quit" quit-window))
 
 (define-derived-mode vc-status-mode vc-change-files-mode "Status"

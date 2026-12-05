@@ -3655,16 +3655,26 @@ or nil when git fails: no upstream, no HEAD yet.  Return a stopper."
                  (lambda (out _error)
                    (funcall join index (and out (with-current-buffer out (funcall parse (buffer-string)))) nil))))
 
-(defun vc-git-status (root callback)
+(defconst vc-git--status-queries
+  ["git status" "git log (HEAD)" "git stash list" "git log (unpushed)" "git log (unpulled)"]
+  "What each of a status read's gits is called while it is waited on.")
+
+(defun vc-git-status (root waiting callback)
   "Start reading ROOT's status; return a function that stops it.
 CALLBACK gets a plist and nil, or nil and an error: the plist of
 `vc-git-status-parse', with :subject, HEAD's subject, :stashes
 \(`vc-git-status-parse-stashes'), :unpushed and :unpulled, the commits
 HEAD is ahead of and behind its upstream (`vc-git-status-parse-log'),
 and :operation (`vc-git-status-operation').  Five gits run at once; only
-the status's failing fails it."
+the status's failing fails it.  WAITING, nil or a function, gets the
+names of the gits still running (`vc-git--status-queries') as they
+start and each time one ends: a hook or a lock can hold any of them."
   (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
          (operation (vc-git-status-operation (vc-git--status-git-dir root)))
+         (left (number-sequence 0 (1- (length vc-git--status-queries))))
+         (said (lambda ()
+                 (when waiting
+                   (funcall waiting (mapcar (lambda (i) (aref vc-git--status-queries i)) left)))))
          (join (vc-git--change-join
                 5 (lambda (results error)
                     (funcall callback
@@ -3673,14 +3683,19 @@ the status's failing fails it."
                                     (append status (list :subject subject :stashes stashes :unpushed unpushed
                                                          :unpulled unpulled :operation operation))))
                              error))))
+         (part (lambda (index value error)
+                 (setq left (delq index left))
+                 (when left (funcall said))
+                 (funcall join index value error)))
          (stops
           (list (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
-                               (vc-git--change-output (lambda (v e) (funcall join 0 v e)) #'vc-git-status-parse))
-                (vc-git--status-part root '("log" "-1" "--format=%s" "HEAD") #'string-trim-right join 1)
+                               (vc-git--change-output (lambda (v e) (funcall part 0 v e)) #'vc-git-status-parse))
+                (vc-git--status-part root '("log" "-1" "--format=%s" "HEAD") #'string-trim-right part 1)
                 (vc-git--status-part root '("stash" "list" "--format=%gd%x1f%H%x1f%s")
-                                     #'vc-git-status-parse-stashes join 2)
-                (vc-git--status-part root (append log '("@{upstream}..HEAD" "--")) #'vc-git-status-parse-log join 3)
-                (vc-git--status-part root (append log '("HEAD..@{upstream}" "--")) #'vc-git-status-parse-log join 4))))
+                                     #'vc-git-status-parse-stashes part 2)
+                (vc-git--status-part root (append log '("@{upstream}..HEAD" "--")) #'vc-git-status-parse-log part 3)
+                (vc-git--status-part root (append log '("HEAD..@{upstream}" "--")) #'vc-git-status-parse-log part 4))))
+    (funcall said)
     (lambda () (mapc #'funcall stops))))
 
 (defun vc-git--status-run (root args callback &optional input)

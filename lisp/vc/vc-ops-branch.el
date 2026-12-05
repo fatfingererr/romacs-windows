@@ -160,7 +160,7 @@ anew right before, and refused if it changed meanwhile.  Then THEN."
    root path expect here finish
    (lambda (entry)
      (vc-ops-step
-      finish path 'status
+      finish path 'status nil
       (vc-ops-then
        finish
        (lambda (status)

@@ -160,7 +160,7 @@ loses and overwrites, ask, and reset to that id; then FINISH."
     (lambda (ids)
       (if-let* ((id (car ids)))
           (vc-ops-step
-           finish root 'status
+           finish root 'status nil
            (vc-ops-then
             finish
             (lambda (status)

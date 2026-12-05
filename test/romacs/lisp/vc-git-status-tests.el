@@ -129,7 +129,7 @@ only there."
     (write-region "2\n" nil (expand-file-name "a.txt" root) nil 'silent)
     (write-region "n\n" nil (expand-file-name "n.txt" root) nil 'silent)
     ;; No upstream: the unpushed and unpulled parts come empty, not as an error.
-    (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root k)))))
+    (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root nil k)))))
       (should-not error)
       (should (equal (plist-get status :subject) "one"))
       (should (equal (plist-get status :branch) "main"))
@@ -174,7 +174,7 @@ only there."
           (eval '(defvar values nil) t)
           (should (special-variable-p 'values))
           (vc-git-status-tests--with-repo
-            (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root k)))))
+            (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root nil k)))))
               (should-not error)
               (should (equal (plist-get status :subject) "one")))))
       (unless was (internal-make-var-non-special 'values)))))
@@ -189,7 +189,7 @@ only there."
           (vc-git-status-tests--git scratch "init" "-q")
           (write-region "x\n" nil (expand-file-name "x" scratch) nil 'silent)
           (vc-git-status-tests--git scratch "add" "x")
-          (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status scratch k)))))
+          (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status scratch nil k)))))
             (should-not error)
             (should-not (plist-get status :oid))
             (should-not (plist-get status :subject))

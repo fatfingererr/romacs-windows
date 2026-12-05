@@ -210,6 +210,66 @@ refusal's text, or nil."
       (should-not (vc-status-tests--do #'vc-status-stage)))
     (should (equal (vc-status-tests--staged root) " (setq a 1)\n+(defun f1 ())"))))
 
+;; A git held by a hook (here core.fsmonitor, until released) makes the
+;; read slow: the buffer says what it waits on, keeps the last status,
+;; and stops on request.
+(ert-deftest vc-status-says-when-git-is-slow ()
+  (vc-status-tests--with-repo
+    (let* ((release (expand-file-name "release" scratch))
+           (hook (expand-file-name "fsmonitor-hook" scratch))
+           (vc-status-slow-after 0.2))
+      (unwind-protect
+          (progn
+            (write-region (format "#!/bin/sh\nn=0\nwhile [ ! -e '%s' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\nexit 1\n"
+                                  release)
+                          nil hook nil 'silent)
+            (set-file-modes hook #o755)
+            (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+            (vc-status-tests--open root)
+            (should (vc-status-tests--file 'unstaged "a.txt"))
+            (vc-status-tests--git root "config" "core.fsmonitor" hook)
+            (vc-status-refresh)
+            (let ((deadline (+ (float-time) 10)))
+              (while (and (not vc-status--slow) (< (float-time) deadline))
+                (accept-process-output nil 0.05)))
+            (should (vc-change-busy-p))
+            (should vc-status--slow)
+            (should (equal vc-status--waiting '("git status")))
+            (should (string-match-p "Slow: still waiting on git status" (buffer-string)))
+            ;; The last status stays shown, and the read stops on request.
+            (should (vc-status-tests--file 'unstaged "a.txt"))
+            (call-interactively #'vc-status-stop)
+            (should-not (vc-change-busy-p))
+            (should-not (string-match-p "Slow:" (buffer-string)))
+            (should (vc-status-tests--file 'unstaged "a.txt"))
+            ;; Released, a read comes as before.
+            (write-region "" nil release nil 'silent)
+            (vc-status-tests--git root "config" "--unset" "core.fsmonitor")
+            (vc-status-refresh)
+            (vc-status-tests--settle)
+            (should-not vc-status--slow)
+            (should (vc-status-tests--file 'unstaged "a.txt")))
+        (write-region "" nil release nil 'silent)))))
+
+(ert-deftest vc-status-stopped-before-the-first-read ()
+  (vc-status-tests--with-repo
+    (let* ((release (expand-file-name "release" scratch))
+           (hook (expand-file-name "fsmonitor-hook" scratch)))
+      (unwind-protect
+          (progn
+            (write-region (format "#!/bin/sh\nn=0\nwhile [ ! -e '%s' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\nexit 1\n"
+                                  release)
+                          nil hook nil 'silent)
+            (set-file-modes hook #o755)
+            (vc-status-tests--git root "config" "core.fsmonitor" hook)
+            (set-buffer (vc-status root))
+            (should (vc-change-busy-p))
+            (call-interactively #'vc-status-stop)
+            (should-not (vc-change-busy-p))
+            (should (string-match-p "Stopped reading the status" (buffer-string)))
+            (should-error (call-interactively #'vc-status-stop) :type 'user-error))
+        (write-region "" nil release nil 'silent)))))
+
 (ert-deftest vc-status-discards ()
   (vc-status-tests--with-repo
     (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n")
