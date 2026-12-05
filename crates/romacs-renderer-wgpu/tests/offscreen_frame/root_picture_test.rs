@@ -49,11 +49,11 @@ fn face(frame: &mut FrameGlyphBuffer, id: u32, fg: Color, bg: Color) {
 }
 
 /// SCENE's frame at SCALE; with `shared_slots`, a frame cell taller than
-/// its rows, so glyphs of two rows can share a slot id (derived from pixels).
+/// its rows, so glyphs of two rows can share a slot id (derived from pixels),
+/// which places no cursor.
 #[expect(
     clippy::too_many_lines,
     clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     reason = "one scene's whole frame, built in one place from a test's few rows and columns"
 )]
@@ -180,33 +180,20 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
             *face_id = FaceId::new(MODE);
         }
     }
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row,
-        col: col as u16,
-        slot_id: DisplaySlotId {
-            window_id: DisplayWindowId::new(1),
-            row: row as u32,
-            col: col as u16,
-        },
         x: 2.0 + col as f32 * CELL,
         y: 1.0 + row as f32 * ROW,
         width: CELL,
         height: ROW,
-        ascent: 9.0,
         style,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
     });
     // The other window's cursor, unselected: drawn hollow.
     frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(2),
-        slot_id: DisplaySlotId {
-            window_id: DisplayWindowId::new(2),
-            row: 0,
-            col: 1,
-        },
         x: SPLIT + 2.0 + CELL,
         y: 1.0,
         width: CELL,
@@ -214,7 +201,6 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
         style: CursorStyle::Hollow,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::BLACK,
-        ascent: 9.0,
         active: false,
     });
     frame
@@ -407,8 +393,8 @@ fn a_translucent_frame_through_the_root_picture_equals_it_drawn_whole() {
 
 #[test]
 fn a_frame_through_the_root_picture_equals_it_drawn_whole_where_rows_share_slots() {
-    // The whole pass draws every glyph in the cursor's slot inverse: so must
-    // the cursor's patch.
+    // Rows two to a grid slot: the cursor inverts the glyph it covers, never
+    // its slot-mate a row away, in the whole pass and in its patch alike.
     through_picture_equals_whole(1.0, true, 1.0);
 }
 
@@ -462,9 +448,6 @@ fn a_filled_box_matches_whole_over_adjacent_ink() {
         frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
         frame.add_stretch(20.0, 25.0, 4.0, 5.0, Color::new(0.2, 0.7, 0.2, 0.53), FaceId::new(1), false);
         frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-        // Match the destination's real slot to exercise settled inversion too.
-        let slot = frame.glyphs[0].slot_id().unwrap();
-        frame.active_cursor_mut().unwrap().slot_id = slot;
 
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let mapping = mapping_for_scale(&frame, W, H, scale);
@@ -557,7 +540,6 @@ fn typing_frame(lines: [&str; 2], (row, col): (u32, u16)) -> FrameGlyphBuffer {
     }
     frame.window_cursors.push(WindowCursor {
         window_id,
-        slot_id: DisplaySlotId { window_id, row, col },
         x: 2.0 + f32::from(col) * CELL,
         y: if row == 0 { 0.0 } else { ROW },
         width: CELL,
@@ -565,7 +547,6 @@ fn typing_frame(lines: [&str; 2], (row, col): (u32, u16)) -> FrameGlyphBuffer {
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::BLACK,
-        ascent: 9.0,
         active: true,
     });
     frame
@@ -601,5 +582,69 @@ fn typing_through_the_root_picture_equals_whole_frames() {
         let retained = read_back(&h);
         assert!(retained == whole, "typing step {step}, {lines:?}, cursor {cursor:?}");
         assert_eq!(painted, expected, "typing step {step}, {lines:?}");
+    }
+}
+
+/// A box cursor moving off the short-ascent glyph under a tall header line
+/// (`cursor_test::tall_header_frame`) and back, the glyphs unchanged: the
+/// picture shows each frame as the whole pass draws it, the glyph it left
+/// in its own colours and the one it reached in the cursor's.
+#[test]
+fn a_cursor_moving_under_a_tall_header_line_patches_as_drawn_whole() {
+    let Some(mut h) = try_harness() else {
+        return;
+    };
+    h.renderer.cursor_look = romacs_display_protocol::CursorLookConfig {
+        style: romacs_display_protocol::CursorLookStyle::Plain,
+        ..Default::default()
+    };
+    let on_icon = super::cursor_test::tall_header_frame(CursorStyle::FilledBox, Some(Color::BLACK));
+    let mut on_a = on_icon.clone();
+    let cursor = &mut on_a.window_cursors[0];
+    (cursor.x, cursor.y, cursor.width, cursor.height) = (7.0, 16.0, 7.0, 12.0);
+    let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
+    let mut painted = Vec::new();
+    for (name, frame) in [("first", &on_icon), ("pictured", &on_icon), ("moved", &on_a), ("back", &on_icon)] {
+        let mapping = mapping_for(frame, W, H);
+        h.atlas.set_current_frame_fonts(frame.font_bindings());
+        let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
+        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, true, None);
+        let whole = read_tex(&h.renderer, &whole_texture);
+        let (texture, view) = make_tex(&h.renderer, "through-picture");
+        let target = PaintTarget { view: &view, mapping, cursor_visible: true };
+        painted.push(picture.paint(&mut h.renderer, &mut h.atlas, frame, target));
+        assert_eq!(whole, read_tex(&h.renderer, &texture), "{name}: the picture differs from the whole pass");
+    }
+    assert_eq!(&painted[2..], &[Painted::Clean, Painted::Clean], "cursor moves repaint only the cursors' patches");
+}
+
+/// A box narrower and shorter than the character it covers (a box run's
+/// side, a glyph taller than point's row): the whole pass draws all of the
+/// character in the cursor's colours, and so must the cursor's patch.
+#[test]
+fn a_box_smaller_than_its_character_patches_all_of_it() {
+    let Some(mut h) = try_harness() else {
+        return;
+    };
+    h.renderer.cursor_look = romacs_display_protocol::CursorLookConfig {
+        style: romacs_display_protocol::CursorLookStyle::Plain,
+        ..Default::default()
+    };
+    let mut frame = filled_box_frame();
+    let cursor = &mut frame.window_cursors[0];
+    (cursor.x, cursor.width, cursor.height) = (19.0, 2.0, 4.0);
+    let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
+    let mut moved = frame.clone();
+    moved.window_cursors[0].x = 60.0;
+    for (name, frame) in [("first", &frame), ("pictured", &frame), ("moved", &moved), ("back", &frame)] {
+        let mapping = mapping_for(frame, W, H);
+        h.atlas.set_current_frame_fonts(frame.font_bindings());
+        let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
+        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, true, None);
+        let whole = read_tex(&h.renderer, &whole_texture);
+        let (texture, view) = make_tex(&h.renderer, "through-picture");
+        let target = PaintTarget { view: &view, mapping, cursor_visible: true };
+        picture.paint(&mut h.renderer, &mut h.atlas, frame, target);
+        assert_eq!(whole, read_tex(&h.renderer, &texture), "{name}: the picture differs from the whole pass");
     }
 }

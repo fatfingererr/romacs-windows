@@ -18,7 +18,7 @@ use super::overhang::{CoverageQuad, draw_coverage, push_coverage};
 use super::glyphs::{
     CHAR_OVERLAP_MIN_AXIS, RenderedCharBounds, RenderedGlyphGeometry, build_coverage_vertices,
     color_is_grayscale, coverage_background_color, coverage_foreground_color,
-    glyph_geometry_diagnostics_enabled, log_cursor_glyph_alignment, log_rendered_char_overlaps,
+    glyph_geometry_diagnostics_enabled, log_rendered_char_overlaps,
     trace_face_debug_enabled,
 };
 use super::{GlyphRenderStats, WgpuRenderer};
@@ -107,12 +107,6 @@ impl WgpuRenderer {
                 let frame_id = ctx.params.frame_glyphs.frame_placement.frame().get();
                 let pass_name = if want_overlay { "overlay" } else { "text" };
                 log_rendered_char_overlaps(frame_id, pass_name, &batches.rendered_char_bounds);
-                log_cursor_glyph_alignment(
-                    frame_id,
-                    pass_name,
-                    ctx.params.frame_glyphs,
-                    &batches.rendered_char_bounds,
-                );
             }
 
             self.draw_box_borders(ctx, want_overlay, spans);
@@ -509,7 +503,7 @@ impl TextTessellator<'_, '_> {
                             .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
                     if self.params.cursor_visible
                         && let Some(inverse) = self.params.cursor_inverse_video
-                        && glyph.slot_id().is_some_and(|slot| slot == inverse.slot_id)
+                        && inverse.covers(glyph)
                     {
                         effective_fg = inverse.paint.glyph_foreground;
                         effective_bg = inverse.paint.body_background;

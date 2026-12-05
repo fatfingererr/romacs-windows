@@ -200,3 +200,36 @@ fn a_cursor_only_change_reuses_the_last_layout() {
     let (moved, _) = engine.layout_frame(&snap, 4, Some((id, rum))).unwrap();
     assert_ne!(moved.active_cursor().unwrap().y, on.active_cursor().unwrap().y, "a moved point is laid out again");
 }
+
+/// Under a header line taller than a row (`:height 1.1`), point on a
+/// column-0 character of shorter ascent than its row's (here a boxed run
+/// beside it raises the row's), which the row settles down past half a
+/// row of the frame's grid: the published cursor is that glyph's cell,
+/// between the header line and the next row, and covers that glyph alone.
+#[test]
+fn a_cursor_under_a_tall_header_line_is_its_settled_glyph_s_cell() {
+    use romacs_display_protocol::{FrameGlyph, GlyphRowRole};
+    let mut vm = Vm::new();
+    let face = vm.display_default_face().unwrap();
+    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
+    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    vm.eval_source("(set-buffer (get-buffer-create \"search\")) (internal-make-lisp-face 'header-line) (internal-set-lisp-face-attribute 'header-line :height 1.1 0) (insert \"x\" (propertize \"abc\" 'face '(:box (:line-width 9))) \"\\nnext\\n\") (setq header-line-format \"Search\") (set-window-buffer (selected-window) (current-buffer)) (goto-char 1)").unwrap();
+    let snap = vm.frame_snapshot(800, 600).unwrap();
+    let id = snap.windows[0].snapshot.id;
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, id, Color::WHITE).unwrap();
+    let cursor = frame.active_cursor().unwrap();
+    let char_at = |want: char| frame.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { char, row_role: GlyphRowRole::Text, x, y, width, height, .. } if *char == want => Some((*x, *y, *width, *height)),
+        _ => None,
+    }).unwrap();
+    let (x, y, width, _) = char_at('x');
+    let (_, row_top, _, _) = char_at('a');
+    assert!(y > row_top, "the short glyph settles below its row's top");
+    assert_eq!((cursor.x, cursor.y, cursor.width), (x, y, width));
+    let header_bottom = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::HeaderLine))
+        .filter_map(FrameGlyph::cell_rect).map(|(_, y, _, h)| y + h).fold(0.0, f32::max);
+    assert!(header_bottom > 0.0 && cursor.y >= header_bottom, "below the header line ({header_bottom})");
+    assert!(cursor.y + cursor.height <= char_at('n').1, "above the next row");
+    let covered: Vec<_> = frame.glyphs.iter().filter(|g| cursor.covers(g)).collect();
+    assert!(matches!(covered.as_slice(), [FrameGlyph::Char { char: 'x', .. }]), "{covered:?}");
+}

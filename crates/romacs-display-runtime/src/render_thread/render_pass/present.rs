@@ -118,8 +118,6 @@ impl RenderApp {
             window_state,
             &self.child_frame_style,
             self.scroll_indicators_enabled,
-            self.extra_line_spacing,
-            self.extra_letter_spacing,
             compositor_only_hint,
             &self.render_policy,
             &mut self.device_lost,

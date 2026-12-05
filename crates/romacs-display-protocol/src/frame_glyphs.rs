@@ -51,12 +51,10 @@ impl GlyphRowRole {
     }
 }
 
-/// Stable identity for one materialized display slot within a frame.
-///
-/// This is the shared contract between layout and rendering for
-/// "the thing under point": the cursor points at a slot id, and the
-/// renderer can target that exact slot instead of re-discovering it
-/// from geometry.
+/// Stable identity for one materialized display slot within a frame: the
+/// grid cell a glyph occupies, which text animation and retained pictures
+/// key glyphs by. A cursor is never placed by it; layout gives each cursor
+/// its exact rect ([`WindowCursor`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct DisplaySlotId {
     /// Window that owns the slot.
@@ -433,11 +431,8 @@ impl FrameGlyph {
         }
     }
 
-    /// Pixel rect `(x, y, width, height)` of the cell this glyph occupies. This
-    /// is the authoritative position at which a cursor sitting on the glyph is
-    /// drawn; the cursor's grid-derived `PhysCursor` geometry is only an
-    /// approximation that diverges from the glyph under scaled fonts. Returns
-    /// `None` for glyph kinds that do not occupy a cursor cell (backgrounds,
+    /// Pixel rect `(x, y, width, height)` of the cell this glyph occupies.
+    /// Returns `None` for glyph kinds that occupy no cell (backgrounds,
     /// borders, scroll bars).
     pub fn cell_rect(&self) -> Option<(f32, f32, f32, f32)> {
         match self {
@@ -685,50 +680,15 @@ impl FrameGlyph {
     }
 }
 
-/// Authoritative physical cursor snapshot for a frame.
-///
-/// This mirrors GNU's `phys_cursor` / `phys_cursor_*` split at the
-/// display-protocol level: layout owns the cursor slot and geometry,
-/// the renderer only consumes it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PhysCursor {
-    /// Window that owns the cursor.
-    pub window_id: DisplayWindowId,
-    /// Buffer position covered by the cursor slot.
-    pub charpos: usize,
-    /// Matrix row that owns the cursor.
-    pub row: usize,
-    /// Column within the owning row.
-    pub col: u16,
-    /// Stable identity of the covered display slot.
-    pub slot_id: DisplaySlotId,
-    /// Frame-absolute cursor origin.
-    pub x: f32,
-    pub y: f32,
-    /// Cursor rectangle dimensions in pixels.
-    pub width: f32,
-    pub height: f32,
-    /// Pixels above the baseline.
-    pub ascent: f32,
-    /// Visual cursor style.
-    pub style: CursorStyle,
-    /// Cursor color.
-    pub color: Color,
-    /// Foreground color to use when redrawing the covered slot.
-    pub cursor_fg: Color,
-}
-
 /// Unified per-window cursor emitted by layout.
 ///
 /// Exactly one entry per window exists in `FrameGlyphBuffer::window_cursors`.
-/// The selected window's entry has `active: true` (the former
-/// `FrameGlyphBuffer::phys_cursor`); non-selected windows are decorative.
-/// Geometry (x/y/width/height) lives here so animation/spacing/bidi code can
-/// adjust every cursor uniformly.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The selected window's entry has `active: true`; non-selected windows are
+/// decorative. Layout owns the geometry: x/y/width/height is the exact,
+/// frame-absolute rect the cursor is drawn at, never re-derived from glyphs.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WindowCursor {
     pub window_id: DisplayWindowId,
-    pub slot_id: DisplaySlotId,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -738,10 +698,33 @@ pub struct WindowCursor {
     /// Foreground for the glyph under a box cursor. Default Color::BLACK for
     /// non-selected/decorative cursors that never invert text.
     pub cursor_fg: Color,
-    /// Pixels above the baseline. 0.0 for decorative cursors.
-    pub ascent: f32,
     /// True for the selected window's cursor.
     pub active: bool,
+}
+
+impl WindowCursor {
+    /// The draw rect `(x, y, width, height)`.
+    #[must_use]
+    pub const fn rect(&self) -> (f32, f32, f32, f32) {
+        (self.x, self.y, self.width, self.height)
+    }
+
+    /// Whether GLYPH is a character this cursor's box covers: a character of
+    /// its window whose cell begins within the box's columns and holds the
+    /// box's top edge. Half a pixel of slack absorbs float rounding, so a
+    /// neighbour sharing an edge (the glyph before, the row above) never is.
+    #[must_use]
+    pub fn covers(&self, glyph: &FrameGlyph) -> bool {
+        let FrameGlyph::Char { window_id, x, y, height, .. } = glyph else {
+            return false;
+        };
+        let top = self.y + 0.5;
+        *window_id == self.window_id
+            && *x >= self.x - 0.5
+            && *x < self.x + self.width - 0.5
+            && top >= *y
+            && top < *y + *height
+    }
 }
 
 /// Which fringe a [`FrameGlyph::FringeBitmap`] belongs to.
@@ -1880,7 +1863,7 @@ impl FrameGlyphBuffer {
         });
     }
 
-    /// Add cursor
+    /// Add a decorative cursor at the exact rect layout gives it.
     pub fn add_cursor(
         &mut self,
         window_id: DisplayWindowId,
@@ -1891,23 +1874,16 @@ impl FrameGlyphBuffer {
         style: CursorStyle,
         color: Color,
     ) {
+        // A cursor is at least a pixel each way.
         self.window_cursors.push(WindowCursor {
             window_id,
-            slot_id: DisplaySlotId::from_pixels(
-                window_id,
-                Px(x),
-                Px(y),
-                Px(self.char_width),
-                Px(self.char_height),
-            ),
             x,
             y,
-            width,
-            height,
+            width: width.max(1.0),
+            height: height.max(1.0),
             style,
             color,
             cursor_fg: Color::BLACK,
-            ascent: 0.0,
             active: false,
         });
     }
@@ -1966,238 +1942,6 @@ impl FrameGlyphBuffer {
             char_height,
             buffer_name,
         });
-    }
-
-    /// Set the authoritative physical cursor for the frame.
-    pub fn set_phys_cursor(&mut self, mut cursor: PhysCursor) {
-        if let Some(
-            FrameGlyph::Image { .. }
-            | FrameGlyph::Surface { .. },
-        ) = self.slot_glyph(cursor.slot_id)
-        {
-            cursor.style = CursorStyle::Hollow;
-        }
-        let (x, y, width, height) = self.cursor_draw_rect(
-            cursor.slot_id,
-            cursor.style,
-            cursor.ascent,
-            (cursor.x, cursor.y, cursor.width, cursor.height),
-        );
-        cursor.x = x;
-        cursor.y = y;
-        cursor.width = width;
-        cursor.height = height;
-        cursor.ascent = cursor.ascent.min(height).max(1.0);
-        let entry = WindowCursor {
-            window_id: cursor.window_id,
-            slot_id: cursor.slot_id,
-            x: cursor.x,
-            y: cursor.y,
-            width: cursor.width,
-            height: cursor.height,
-            style: cursor.style,
-            color: cursor.color,
-            cursor_fg: cursor.cursor_fg,
-            ascent: cursor.ascent,
-            active: true,
-        };
-        // Exactly one active entry per window: replace an existing active entry
-        // for this window rather than duplicating it.
-        if let Some(existing) = self
-            .window_cursors
-            .iter_mut()
-            .find(|c| c.active && c.window_id == entry.window_id)
-        {
-            *existing = entry;
-        } else {
-            self.window_cursors.push(entry);
-        }
-    }
-
-    /// Look up the text or stretch glyph occupying a given display slot.
-    pub fn slot_glyph(&self, slot_id: DisplaySlotId) -> Option<&FrameGlyph> {
-        self.glyphs
-            .iter()
-            .find(|glyph| glyph.slot_id().is_some_and(|slot| slot == slot_id))
-    }
-
-    /// The position of the glyph [`Self::cursor_draw_rect`] reads to place a
-    /// cursor on `slot_id`: the slot's own glyph, else the nearest glyph
-    /// before it in its row. A frame that holds it places the cursor where
-    /// this one does.
-    #[must_use]
-    pub fn cursor_anchor(&self, slot_id: DisplaySlotId) -> Option<usize> {
-        self.cursor_anchor_and_slot(slot_id).0
-    }
-
-    /// The cursor's anchor index and the glyphs occupying its slot in frame
-    /// order. For an empty slot the iterator is empty even if there is a
-    /// preceding glyph to use as the anchor.
-    #[inline]
-    #[must_use]
-    pub fn cursor_anchor_and_slot(
-        &self,
-        slot_id: DisplaySlotId,
-    ) -> (Option<usize>, impl Iterator<Item = &FrameGlyph>) {
-        let mut glyphs = self.glyphs.iter().enumerate();
-        let mut preceding = None;
-        let first = glyphs.find_map(|(at, glyph)| {
-            let slot = glyph.slot_id()?;
-            if slot == slot_id {
-                return Some((at, glyph));
-            }
-            if slot.window_id == slot_id.window_id
-                && slot.row == slot_id.row
-                && slot.col < slot_id.col
-                && preceding.is_none_or(|(col, _)| slot.col >= col)
-                && glyph.cell_rect().is_some()
-            {
-                // Equal columns use the last glyph, like row_pen_x_before.
-                preceding = Some((slot.col, at));
-            }
-            None
-        });
-        let anchor = first.map(|(at, _)| at).or(preceding.map(|(_, at)| at));
-        let in_slot = first.into_iter().map(|(_, glyph)| glyph).chain(
-            glyphs.filter_map(move |(_, glyph)| (glyph.slot_id() == Some(slot_id)).then_some(glyph)),
-        );
-        (anchor, in_slot)
-    }
-
-    /// The pixel x where a glyph in `slot_id`'s column would begin: the right
-    /// edge of the nearest glyph in the same window+row with a smaller column.
-    /// Used to place a cursor that occupies an empty slot (a blank line or the
-    /// end of a line) flush with the text column -- where the next glyph would
-    /// start -- instead of at a grid-approximate `col * average_width` x. This
-    /// mirrors GNU's end-of-line cursor, which sits at `row->x` plus the row's
-    /// used pixel widths. Returns None when nothing precedes the slot (e.g. an
-    /// empty line with no line-number gutter), leaving the caller's fallback x.
-    fn row_pen_x_before(&self, slot_id: DisplaySlotId) -> Option<f32> {
-        self.glyphs
-            .iter()
-            .filter_map(|glyph| {
-                let slot = glyph.slot_id()?;
-                if slot.window_id == slot_id.window_id
-                    && slot.row == slot_id.row
-                    && slot.col < slot_id.col
-                {
-                    let (gx, _gy, gw, _gh) = glyph.cell_rect()?;
-                    Some((slot.col, gx + gw))
-                } else {
-                    None
-                }
-            })
-            .max_by_key(|(col, _)| *col)
-            .map(|(_, right_edge)| right_edge)
-    }
-
-    #[cfg(test)]
-    /// Return the glyph's pixel cell rect, or the layout-supplied fallback
-    /// when the slot is empty.
-    pub(crate) fn cursor_cell_rect(
-        &self,
-        slot_id: DisplaySlotId,
-        fallback: (f32, f32, f32, f32),
-    ) -> (f32, f32, f32, f32) {
-        self.slot_glyph(slot_id)
-            .and_then(FrameGlyph::cell_rect)
-            .unwrap_or(fallback)
-    }
-
-    /// The full pixel rect `(x, y, width, height)` at which a cursor on
-    /// `slot_id` with the given `style` is drawn. Resolves the glyph occupying
-    /// the slot (its cell `x`, and full rect for media glyphs), keeping the
-    /// layout's row `y`/`height`, applying the box/bar/stretch width policy, and
-    /// shifting bar/hollow cursors to the right edge on RTL glyphs. `fallback`
-    /// (the layout's grid-derived geometry) is used when no glyph occupies the
-    /// slot, e.g. an empty line.
-    ///
-    /// Static and per-window cursor draws share this placement computation.
-    pub fn cursor_draw_rect(
-        &self,
-        slot_id: DisplaySlotId,
-        style: CursorStyle,
-        ascent: f32,
-        fallback: (f32, f32, f32, f32),
-    ) -> (f32, f32, f32, f32) {
-        let mut x = fallback.0;
-        // Position is derived from the matrix glyph at draw, like GNU draws the
-        // cursor over the glyph at (vpos, hpos): x = the glyph cell's x, and the
-        // cursor top y = the glyph baseline minus the cursor ascent (which
-        // already encodes the tall-glyph baseline shift). For a slot with no
-        // Char glyph (stretch, image, empty line) the layout fallback stands in.
-        let mut y = fallback.1;
-        let mut width = fallback.2.max(1.0);
-        let height = fallback.3.max(1.0);
-
-        if let Some(slot) = self.slot_glyph(slot_id) {
-            match slot {
-                FrameGlyph::Char {
-                    x: slot_x,
-                    baseline,
-                    width: slot_width,
-                    ..
-                } => {
-                    x = *slot_x;
-                    y = *baseline - ascent;
-                    if !matches!(style, CursorStyle::Bar(_)) {
-                        width = slot_width.max(1.0);
-                    }
-                }
-                FrameGlyph::Stretch { .. } => {
-                    // Layout owns the cursor geometry for stretch slots.  A
-                    // stretch can be a row-wide face extension whose origin is
-                    // the window edge, not the text position represented by the
-                    // slot, so it must not replace the layout-supplied x.  The
-                    // stretch-cursor width policy is likewise already resolved
-                    // into the fallback width by layout.
-                }
-                FrameGlyph::Image { slot_rect, .. } => {
-                    return (
-                        slot_rect.x,
-                        slot_rect.y,
-                        slot_rect.width.max(1.0),
-                        slot_rect.height.max(1.0),
-                    );
-                }
-                FrameGlyph::Surface {
-                    x: slot_x,
-                    y: slot_y,
-                    width: slot_width,
-                    height: slot_height,
-                    ..
-                } => {
-                    return (*slot_x, *slot_y, slot_width.max(1.0), slot_height.max(1.0));
-                }
-                _ => {}
-            }
-        } else if let Some(end_x) = self.row_pen_x_before(slot_id) {
-            // No glyph occupies the slot (a blank line or the end of a line).
-            // Snap to the right edge of the nearest preceding glyph in the row
-            // -- where the next glyph would start -- rather than the layout's
-            // grid-approximate fallback x, so the cursor is flush with the text
-            // column instead of landing a few pixels into the line-number
-            // gutter. GNU's end-of-line cursor likewise sits at the row's used
-            // pixel width.
-            x = end_x;
-        }
-
-        if matches!(
-            style,
-            CursorStyle::Bar(_) | CursorStyle::Hbar(_) | CursorStyle::Hollow
-        ) && let Some(slot) = self.slot_glyph(slot_id)
-            && slot.bidi_level().is_some_and(|level| level & 1 != 0)
-        {
-            let slot_width = match slot {
-                FrameGlyph::Char { width, .. } | FrameGlyph::Stretch { width, .. } => *width,
-                _ => width,
-            };
-            if slot_width > width {
-                x += slot_width - width;
-            }
-        }
-
-        (x, y, width, height)
     }
 
     /// Add border

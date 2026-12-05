@@ -1335,18 +1335,9 @@ impl GuiFrameWindowManager {
         emacs_frame_id: u64,
         frame: &FrameGlyphBuffer,
     ) -> Option<CursorTarget> {
-        frame.active_cursor().map(|cursor| {
-            // The exact rect the static cursor is drawn at -- the shared
-            // cursor_draw_rect -- not the grid-approximate cursor geometry,
-            // which under scaled fonts differs.
-            let (x, y, width, height) = frame.cursor_draw_rect(
-                cursor.slot_id,
-                cursor.style,
-                cursor.ascent,
-                (cursor.x, cursor.y, cursor.width, cursor.height),
-            );
-            CursorTarget::new(cursor.window_id.get(), (x, y, width, height), emacs_frame_id)
-        })
+        frame
+            .active_cursor()
+            .map(|cursor| CursorTarget::new(cursor.window_id.get(), cursor.rect(), emacs_frame_id))
     }
 
     pub(crate) fn adopt_primary_frame_id(&mut self, emacs_frame_id: u64) {

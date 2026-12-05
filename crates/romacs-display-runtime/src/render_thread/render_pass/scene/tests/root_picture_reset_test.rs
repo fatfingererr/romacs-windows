@@ -2,7 +2,7 @@
 //! frame's root pass is drawn whole, as a fresh renderer draws it.
 use super::*;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameWindowManager, GuiFrameWindowState};
-use romacs_display_protocol::frame_glyphs::{CursorStyle, DisplaySlotId, GlyphRowRole, PhysCursor};
+use romacs_display_protocol::frame_glyphs::{CursorStyle, GlyphRowRole, WindowCursor};
 
 /// Rows of coloured cells with a box cursor, the second row's cells in
 /// SECOND's order of colours (no font: this crate's tests have none).
@@ -22,21 +22,16 @@ fn text(second: &str) -> FrameGlyphBuffer {
             frame.add_stretch(x, y, 7.0, 12.0, Color::rgb(shade, 0.4, 1.0 - shade), FaceId::new(0), false);
         }
     }
-    let slot = DisplaySlotId { window_id: DisplayWindowId::new(1), row: 0, col: 1 };
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row: 0,
-        col: 1,
-        slot_id: slot,
         x: 9.0,
         y: 1.0,
         width: 7.0,
         height: 12.0,
-        ascent: 9.0,
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
     });
     frame
 }

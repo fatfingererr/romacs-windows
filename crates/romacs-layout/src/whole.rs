@@ -535,7 +535,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             }
         }
     }
-    if let (Some((active, color)), Some((x, y, width, height, ascent))) = (cursor, point_rect) {
+    if let (Some((active, color)), Some((x, y, width, height, _))) = (cursor, point_rect) {
         // No cursor may bleed into the mode line or another window.
         // With a right fringe, a cursor after a row that fills the text
         // area shows in the fringe (`overflow-newline-into-fringe').
@@ -556,9 +556,9 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             if let Some(style) = style {
                 frame.add_cursor(DisplayWindowId::new(snapshot.id as i64), ox + x, oy + y,
                     width, height, style, color);
-                let published = frame.window_cursors.last_mut().unwrap();
-                published.active = active;
-                published.ascent = ascent;
+                if let Some(published) = frame.window_cursors.last_mut() {
+                    published.active = active;
+                }
             }
         }
     }

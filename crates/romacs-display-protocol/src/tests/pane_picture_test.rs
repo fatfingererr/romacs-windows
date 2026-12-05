@@ -84,7 +84,6 @@ fn font(id: u32, file: &str) -> ResolvedFont {
 fn cursor(window: DisplayWindowId) -> WindowCursor {
     WindowCursor {
         window_id: window,
-        slot_id: slot(window, 0, 0),
         x: 0.0,
         y: 0.0,
         width: 8.0,
@@ -92,7 +91,6 @@ fn cursor(window: DisplayWindowId) -> WindowCursor {
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
-        ascent: 12.0,
         active: true,
     }
 }

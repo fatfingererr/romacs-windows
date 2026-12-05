@@ -1,14 +1,13 @@
 //! The cursor as drawn on its first frame after a move: its look's light
 //! where it stands.
 use super::*;
-use romacs_display_protocol::frame_glyphs::WindowCursor;
+use romacs_display_protocol::{CursorLookConfig, CursorLookStyle};
 
 /// A bar cursor of window ID at X, 20: the selected window's when ACTIVE.
 fn bar(id: i64, x: f32, active: bool) -> WindowCursor {
     let window_id = DisplayWindowId::new(id);
     WindowCursor {
         window_id,
-        slot_id: DisplaySlotId { window_id, row: 0, col: 0 },
         x,
         y: 20.0,
         width: 8.0,
@@ -16,7 +15,6 @@ fn bar(id: i64, x: f32, active: bool) -> WindowCursor {
         style: CursorStyle::Bar(2.0),
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
-        ascent: 12.0,
         active,
     }
 }
@@ -46,4 +44,68 @@ fn after_a_window_switch_the_glow_sits_on_the_selected_cursor_only() {
     for x in 20..62 {
         assert_eq!(pxb(&drawn, x, 28), background, "nothing between the two windows at x {x}");
     }
+}
+
+/// The mail search buffer's shape, scaled to the target: a header line
+/// taller than a row (0..14), text rows 12 tall from y 16, and on row 0 a
+/// column-0 glyph of short ascent settled 2 px down, so the cursor on it
+/// starts at y 18, 1.5 rows of 12 down. Row 1 (28..40) holds `b` in column
+/// 0. Glyph slots are layout's: each row's from its top.
+pub(super) fn tall_header_frame(style: CursorStyle, cursor_fg: Option<Color>) -> FrameGlyphBuffer {
+    let window = DisplayWindowId::new(1);
+    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    (frame.char_width, frame.char_height) = (7.0, 12.0);
+    frame.background = Color::rgb(0.10, 0.12, 0.16);
+    frame.set_face(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, 400, false, 0, None, 0, None, 0, None);
+    frame.set_draw_context(window, GlyphRowRole::HeaderLine, None);
+    frame.add_char('H', 0.0, 0.0, 7.0, 14.0, 11.0, false);
+    frame.set_draw_context(window, GlyphRowRole::Text, None);
+    let (top, next) = (frame.slot_row(16.0), frame.slot_row(28.0));
+    let face = FaceId::default();
+    frame.add_char_on_row('M', (0.0, 18.0, top), (7.0, 10.0, 7.0), face, BoxVerticalEdges::Both);
+    frame.add_char_on_row('a', (7.0, 16.0, top), (7.0, 12.0, 9.0), face, BoxVerticalEdges::Both);
+    frame.add_char_on_row('b', (0.0, 28.0, next), (7.0, 12.0, 9.0), face, BoxVerticalEdges::Both);
+    if let Some(cursor_fg) = cursor_fg {
+        frame.window_cursors.push(WindowCursor {
+            window_id: window,
+            x: 0.0,
+            y: 18.0,
+            width: 7.0,
+            height: 10.0,
+            style,
+            color: Color::rgb(1.0, 0.5, 0.0),
+            cursor_fg,
+            active: true,
+        });
+    }
+    frame
+}
+
+/// Whether DRAWN and BARE, the frame without its cursor, differ anywhere in
+/// the first 8 columns of rows TOP..BOTTOM.
+fn differs_in_rows(drawn: &[u8], bare: &[u8], (top, bottom): (u32, u32)) -> bool {
+    (top..bottom).any(|y| (0..8).any(|x| pxb(drawn, x, y) != pxb(bare, x, y)))
+}
+
+/// A cursor whose settled top lies 1.5 grid rows down, under a header line
+/// taller than a row, draws on its own row: the grid row its y rounds to is
+/// the next one's, whose glyph it never lands on nor inverts.
+#[test]
+fn a_cursor_under_a_tall_header_line_stays_on_its_row() {
+    let Some(mut h) = try_harness() else {
+        return;
+    };
+    h.renderer.cursor_look = CursorLookConfig { style: CursorLookStyle::Plain, ..Default::default() };
+    let bare = draw(&mut h, &tall_header_frame(CursorStyle::FilledBox, None), "bare");
+    for style in [CursorStyle::FilledBox, CursorStyle::Bar(2.0)] {
+        let drawn = draw(&mut h, &tall_header_frame(style, Some(Color::BLACK)), "tall-header");
+        assert!(differs_in_rows(&drawn, &bare, (18, 28)), "{style:?} draws on row 0");
+        assert!(!differs_in_rows(&drawn, &bare, (0, 14)), "{style:?} leaves the header line");
+        assert!(!differs_in_rows(&drawn, &bare, (28, 40)), "{style:?} leaves row 1");
+    }
+    // The box inverts the glyph it sits on, not the next row's.
+    let black = draw(&mut h, &tall_header_frame(CursorStyle::FilledBox, Some(Color::BLACK)), "fg-black");
+    let white = draw(&mut h, &tall_header_frame(CursorStyle::FilledBox, Some(Color::WHITE)), "fg-white");
+    assert!(differs_in_rows(&black, &white, (18, 28)), "row 0's glyph takes the cursor's foreground");
+    assert!(!differs_in_rows(&black, &white, (28, 40)), "row 1's glyph keeps its own");
 }

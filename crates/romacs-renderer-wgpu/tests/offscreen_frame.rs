@@ -23,7 +23,7 @@ mod root_picture_test;
 #[path = "offscreen_frame/root_picture_moves_test.rs"]
 mod root_picture_moves_test;
 use romacs_display_protocol::frame_glyphs::{
-    CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, PhysCursor,
+    CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, WindowCursor,
 };
 use romacs_display_protocol::image::EncodedBytes;
 use romacs_display_protocol::types::{
@@ -214,24 +214,16 @@ fn frame_with_cursor(cursor_color: Color) -> FrameGlyphBuffer {
     frame.background = Color::rgb(0.10, 0.12, 0.16);
     // A bar cursor near the left edge: a clean top-layer cursor (no inverse
     // video), so its pixels are localized and its color is the only variable.
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId {
-            window_id: DisplayWindowId::new(1),
-            row: 0,
-            col: 0,
-        },
         x: 8.0,
         y: 8.0,
         width: 4.0,
         height: 24.0,
-        ascent: 20.0,
         style: CursorStyle::Bar(4.0),
         color: cursor_color,
         cursor_fg: Color::BLACK,
+        active: true,
     });
     frame
 }
@@ -1227,25 +1219,18 @@ fn filled_box_frame() -> FrameGlyphBuffer {
         0,
         None,
     );
+    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     frame.add_char('A', 20.0, 16.0, 10.0, 18.0, 14.0, false);
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId {
-            window_id: DisplayWindowId::new(1),
-            row: 0,
-            col: 0,
-        },
         x: 20.0,
         y: 16.0,
         width: 10.0,
         height: 18.0,
-        ascent: 14.0,
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
     });
     frame
 }

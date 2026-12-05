@@ -402,7 +402,7 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
 /// selected and its colour, in a text area at OX, OY, BODY tall.
 fn add_cursor(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, (ox, oy, body_height): (f32, f32, f32), cursor: Option<(bool, Color)>, rect: Option<CursorRect>) {
     let window = DisplayWindowId::new(snapshot.id.cast_signed());
-    if let (Some((active, color)), Some((x, y, width, height, ascent))) = (cursor, rect) {
+    if let (Some((active, color)), Some((x, y, width, height, _))) = (cursor, rect) {
         // No cursor may bleed into the mode line or another window.
         // With a right fringe, a cursor after a row that fills the text
         // area shows in the fringe (`overflow-newline-into-fringe`).
@@ -424,7 +424,6 @@ fn add_cursor(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, (ox, oy, 
                 frame.add_cursor(window, ox + x, oy + y, width, height, style, color);
                 if let Some(published) = frame.window_cursors.last_mut() {
                     published.active = active;
-                    published.ascent = ascent;
                 }
             }
         }
