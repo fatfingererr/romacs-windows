@@ -1239,3 +1239,15 @@ fn fedcm_is_disabled_on_windowless_pages() {
     stop.store(true, Ordering::Release);
     shut(child, session);
 }
+
+/// Overlay scrollbars appear only while scrolling and take zero layout gutter.
+#[test]
+fn overlay_scrollbars_take_no_layout_gutter() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("overlay-scrollbars");
+    let html = "<div style='height:4000px'><div id=b style='width:100px;height:100px;overflow:scroll'><div style='height:500px'></div></div></div>";
+    let (child, mut session) = page_with(&dir, &runtime, html);
+    let expr = "window.innerWidth - document.documentElement.clientWidth === 0 && b.offsetWidth === b.clientWidth";
+    assert_eq!(session.evaluate(11, expr), Some(serde_json::json!(true)), "overlay scrollbars must reserve no layout gutter");
+    shut(child, session);
+}
