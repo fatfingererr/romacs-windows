@@ -3962,6 +3962,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "signal-hook",
  "stacker",
  "str_indices",
  "tree-sitter",
