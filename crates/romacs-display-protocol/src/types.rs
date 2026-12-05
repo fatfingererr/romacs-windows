@@ -727,41 +727,6 @@ pub fn ease_out_expo(t: f32) -> f32 {
     }
 }
 
-/// 2D transform matrix
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Transform {
-    /// 2D affine transform: [a, b, c, d, tx, ty]
-    /// | a  b  0 |
-    /// | c  d  0 |
-    /// | tx ty 1 |
-    pub matrix: [f32; 6],
-}
-
-impl Transform {
-    pub const IDENTITY: Self = Self {
-        matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-    };
-
-    pub fn translate(tx: f32, ty: f32) -> Self {
-        Self {
-            matrix: [1.0, 0.0, 0.0, 1.0, tx, ty],
-        }
-    }
-
-    pub fn scale(sx: f32, sy: f32) -> Self {
-        Self {
-            matrix: [sx, 0.0, 0.0, sy, 0.0, 0.0],
-        }
-    }
-}
-
-impl Default for Transform {
-    fn default() -> Self {
-        Self::IDENTITY
-    }
-}
-
 #[cfg(test)]
 mod tests;
 

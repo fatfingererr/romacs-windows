@@ -328,6 +328,7 @@ and `fake-toasts'."
                                "max_line" 1048576 "index" fake-db))))))
              (cl-flet ((fake-send-event (method params)
                          (romacs-agent-rpc-send fake-peer (romacs-agent-rpc-notification method params))))
+               (ignore #'fake-send-event)
                ,@body))
          (romacs-mail-disconnect)
          (when (and fake-peer (romacs-agent-rpc-live-p fake-peer))
@@ -1209,6 +1210,32 @@ its strip keeps the address and the tree's compact date."
           (should (derived-mode-p 'romacs-mail-show-mode))
           (should-not (get-buffer-window pane)))))))
 
+
+(ert-deftest romacs-mail-tree-search-reads-query-before-leaving ()
+  "`s' and `j' in a tree read first: \\[keyboard-quit] keeps the tree and its pane."
+  (let ((rows (romacs-mail-tests--tree-rows)))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("tree" (romacs-agent-rpc-result id (romacs-agent-rpc-object "rows" rows)))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((tree (romacs-mail-show 7))
+               (pane (get-buffer "*romacs-mail-message: 7*"))
+               (searched nil))
+          (should (get-buffer-window pane))
+          (cl-letf (((symbol-function 'romacs-mail-read-query) (lambda (&rest _) (signal 'quit nil)))
+                    ((symbol-function 'read-multiple-choice) (lambda (&rest _) (signal 'quit nil))))
+            (dolist (command '(romacs-mail-tree-search romacs-mail-tree-jump))
+              (should (condition-case nil (progn (call-interactively command) nil) (quit t)))))
+          (should (eq (window-buffer (selected-window)) tree))
+          (should (get-buffer-window pane))
+          (cl-letf (((symbol-function 'romacs-mail-read-query) (lambda (&rest _) "tag:inbox"))
+                    ((symbol-function 'romacs-mail-search) (lambda (q) (push q searched))))
+            (call-interactively #'romacs-mail-tree-search))
+          (should (equal searched '("tag:inbox")))
+          (should-not (get-buffer-window pane)))))))
 
 (ert-deftest romacs-mail-tree-acts-on-what-shows-and-what-is-selected ()
   "`*' tags only a filter's matches, a filter is worked out again when tags
