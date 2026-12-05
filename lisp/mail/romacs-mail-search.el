@@ -10,7 +10,10 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'keymap-popup)
+(require 'romacs-key-hint)
 (require 'romacs-mail)
+(require 'romacs-working)
 (require 'romacs-rows)
 (require 'romacs-list-rows)
 
@@ -24,7 +27,7 @@
   "Thread columns selected from the daemon's SQL relation (doc/mail-protocol.org).")
 
 (defconst romacs-mail-search--columns
-  '(("State" 1 3)
+  '(("State" 1 4)
     ("Date" 2 10 :align right)
     ("Authors" 3 18)
     ("Subject" 4 fill)
@@ -52,9 +55,9 @@
      "")
    (if (member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark) "")))
 
-(defun romacs-mail-search--format-row (raw sql-key &optional now)
+(defun romacs-mail-search--format-row (raw sql-key &optional date-ctx)
   "Convert RAW SQL thread row and SQL-KEY into a formatted display row vector.
-NOW is Unix seconds for relative date formatting (default current time)."
+DATE-CTX is a plist from `romacs-mail-date-context' (default current context)."
   (let* ((id (nth 0 raw))
          (newest (nth 1 raw))
          (subject (or (nth 2 raw) "(no subject)"))
@@ -72,7 +75,7 @@ NOW is Unix seconds for relative date formatting (default current time)."
                      :total total :unread unread :tags tags :attach attach)))
     (vector id
             (romacs-mail-search--state-cell unread-p tags attach)
-            (propertize (romacs-mail-relative-date newest now) 'face 'romacs-mail-date)
+            (propertize (romacs-mail-relative-date newest date-ctx) 'face 'romacs-mail-date)
             (propertize authors 'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read))
             subj-str
             (romacs-mail-format-tags tags)
@@ -86,13 +89,13 @@ NOW is Unix seconds for relative date formatting (default current time)."
          (n (plist-get page :n))
          (slice (if n (seq-subseq raw-rows start (+ start n))
                   (if (> start 0) (seq-subseq raw-rows start) raw-rows)))
-         (now (float-time))
+         (date-ctx (romacs-mail-date-context))
          (first-key (plist-get page :first))
          (idx 0)
          (formatted (vconcat
                      (mapcar (lambda (raw)
                                (prog1 (romacs-mail-search--format-row
-                                       raw (funcall key-fn raw first-key idx) now)
+                                       raw (funcall key-fn raw first-key idx) date-ctx)
                                  (setq idx (1+ idx))))
                              slice))))
     (list :rows formatted
@@ -104,33 +107,33 @@ NOW is Unix seconds for relative date formatting (default current time)."
 
 (defun romacs-mail-search--wrap-source (sql-source)
   "Wrap `romacs-rows-sql' SQL-SOURCE to yield formatted mail thread rows."
-  (let* ((key-fn (romacs-rows-source-key sql-source))
-         (wrapped (romacs-rows-source
-                   (lambda (view anchor n land)
-                     (let ((page (romacs-rows-ask
-                                  sql-source view anchor n
-                                  (lambda (p) (funcall land (romacs-mail-search--format-page p key-fn))))))
-                       (if (romacs-rows-page-p page)
-                           (romacs-mail-search--format-page page key-fn)
-                         page)))
-                   :id 0
-                   :key (lambda (row &rest _) (aref row 7))
-                   :cancel (lambda (ticket) (romacs-rows-cancel sql-source ticket)))))
-    (romacs-rows-listen sql-source wrapped
-                        (lambda (ids) (romacs-rows-changed wrapped ids)))
-    wrapped))
+  (let ((key-fn (romacs-rows-source-key sql-source)))
+    (romacs-rows-source
+     (lambda (view anchor n land)
+       (let ((page (romacs-rows-ask
+                    sql-source view anchor n
+                    (lambda (p) (funcall land (romacs-mail-search--format-page p key-fn))))))
+         (if (romacs-rows-page-p page)
+             (romacs-mail-search--format-page page key-fn)
+           page)))
+     :id 0
+     :key (lambda (row &rest _) (aref row 7))
+     :cancel (lambda (ticket) (romacs-rows-cancel sql-source ticket)))))
 
 ;;; Query loading and live updates
 
 (defun romacs-mail-search--header-line ()
   "Build the header line string for the current search buffer."
-  (let ((icon (romacs-mail-icon 'search 'romacs-mail-section)))
+  (let* ((icon (romacs-mail-icon 'search 'romacs-mail-section))
+         (busy (or (null romacs-mail-search--source) (romacs-mail-syncing-p)))
+         (indicator (if busy (concat " " (romacs-working-still 4 'running)) "")))
     (concat (if (string-empty-p icon) " " (concat " " icon " "))
             (propertize (or romacs-mail-search--query "") 'face 'romacs-mail-header-subject)
+            indicator
             "   "
-            (propertize (substitute-command-keys
-                         "\\[romacs-mail-search-show-thread] open  \\[romacs-mail-search-archive] archive  \\[romacs-mail-search-delete] delete  \\[romacs-list-rows-filter] filter  \\[romacs-mail-search] search  \\[romacs-mail-compose] compose")
-                        'face 'shadow))))
+            (romacs-key-hint
+             "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open · \\[romacs-mail-search-archive] archive · \\[romacs-mail-search-delete] delete · \\[romacs-list-rows-filter] filter · \\[romacs-mail-search] search · \\[romacs-mail-search-help] help"
+             'shadow))))
 
 (defun romacs-mail-search--apply-reply (result)
   "Show SQL search RESULT (`from', `where', `args') in the current buffer."
@@ -157,8 +160,8 @@ NOW is Unix seconds for relative date formatting (default current time)."
   "Run daemon `search' for QUERY in the current search buffer."
   (let ((buf (current-buffer))
         (gen (cl-incf romacs-mail-search--generation)))
-    (setq romacs-mail-search--query query
-          header-line-format (romacs-mail-search--header-line))
+    (setq romacs-mail-search--query query)
+    (force-mode-line-update)
     (romacs-mail-request
      "search" (romacs-agent-rpc-object "query" query)
      (lambda (result err)
@@ -182,7 +185,25 @@ NOW is Unix seconds for relative date formatting (default current time)."
                      romacs-mail-search--source)
             (romacs-rows-changed romacs-mail-search--source ids)))))))
 
+(defun romacs-mail-search--on-status (_params)
+  "Refresh header-line busy indicators on open search buffers."
+  (dolist (buf (buffer-list))
+    (when (and (buffer-live-p buf)
+               (with-current-buffer buf (derived-mode-p 'romacs-mail-search-mode)))
+      (with-current-buffer buf (force-mode-line-update)))))
+
+(defun romacs-mail-search--on-reconnect ()
+  "Re-run searches in all open search buffers after daemon reconnect."
+  (dolist (buf (buffer-list))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (and (derived-mode-p 'romacs-mail-search-mode)
+                   romacs-mail-search--query)
+          (romacs-mail-search-refresh))))))
+
 (add-hook 'romacs-mail-changed-functions #'romacs-mail-search--on-changed)
+(add-hook 'romacs-mail-status-functions #'romacs-mail-search--on-status)
+(add-hook 'romacs-mail-reconnect-functions #'romacs-mail-search--on-reconnect)
 
 ;;; Row inspection and actions
 
@@ -195,19 +216,8 @@ NOW is Unix seconds for relative date formatting (default current time)."
     (aref cells 6)))
 
 (defun romacs-mail-search--tag-thread (add remove)
-  "Apply ADD and REMOVE tag lists to the thread at point via the daemon."
-  (let* ((meta (romacs-mail-search--current-meta))
-         (id (plist-get meta :id)))
-    (romacs-mail-request
-     "tag" (romacs-agent-rpc-object
-            "query" (format "thread:%d" id)
-            "add" (vconcat add)
-            "remove" (vconcat remove))
-     (lambda (_res err)
-       (when err
-         (romacs-mail--notify
-          (format "Tag failed: %s" (or (gethash "message" err) "error"))
-          'error))))))
+  "Apply ADD and REMOVE tag lists to the thread at point."
+  (romacs-mail-tag-thread (plist-get (romacs-mail-search--current-meta) :id) add remove))
 
 (defun romacs-mail-search-show-thread ()
   "Open the thread at point in `romacs-mail-show-mode'."
@@ -275,6 +285,7 @@ NOW is Unix seconds for relative date formatting (default current time)."
 
 (defun romacs-mail-search--with-last-message (action)
   "Fetch the thread at point asynchronously and pass its last message to ACTION."
+  (require 'romacs-mail-send)
   (let ((id (plist-get (romacs-mail-search--current-meta) :id)))
     (romacs-mail-request
      "show" (romacs-agent-rpc-object "thread" id)
@@ -304,30 +315,43 @@ NOW is Unix seconds for relative date formatting (default current time)."
 
 ;;; Mode and entry point
 
-(defvar-keymap romacs-mail-search-mode-map
-  :doc "Keymap for `romacs-mail-search-mode'."
+(keymap-popup-define romacs-mail-search-mode-map
+  "Mail Search"
   :parent romacs-list-rows-mode-map
-  "RET" #'romacs-mail-search-show-thread
-  "a" #'romacs-mail-search-archive
-  "d" #'romacs-mail-search-delete
-  "!" #'romacs-mail-search-spam
-  "=" #'romacs-mail-search-not-spam
-  "u" #'romacs-mail-search-toggle-unread
-  "*" #'romacs-mail-search-toggle-flag
-  "+" #'romacs-mail-search-add-tag
-  "-" #'romacs-mail-search-remove-tag
-  "s" #'romacs-mail-search
-  "g" #'romacs-mail-search-refresh
-  "c" #'romacs-mail-compose
-  "r" #'romacs-mail-search-reply
-  "R" #'romacs-mail-search-reply-all
-  "f" #'romacs-mail-search-forward)
+  :group "Read"
+  "RET" ("Open thread" romacs-mail-search-show-thread)
+  "s" ("New search" romacs-mail-search)
+  "/" ("Filter rows" romacs-list-rows-filter)
+  "g" ("Refresh" romacs-mail-search-refresh)
+  :group "Tag"
+  "a" ("Archive" romacs-mail-search-archive)
+  "d" ("Delete" romacs-mail-search-delete)
+  "!" ("Spam" romacs-mail-search-spam)
+  "=" ("Not spam" romacs-mail-search-not-spam)
+  "u" ("Toggle unread" romacs-mail-search-toggle-unread)
+  "*" ("Toggle flag" romacs-mail-search-toggle-flag)
+  "+" ("Add tag" romacs-mail-search-add-tag)
+  "-" ("Remove tag" romacs-mail-search-remove-tag)
+  :group "Compose"
+  "c" ("New message" romacs-mail-compose)
+  "r" ("Reply" romacs-mail-search-reply)
+  "R" ("Reply all" romacs-mail-search-reply-all)
+  "f" ("Forward" romacs-mail-search-forward)
+  :group "View"
+  "?" ("Help" romacs-mail-search-help)
+  "q" ("Quit" quit-window))
+
+(defun romacs-mail-search-help ()
+  "Open the floating glass command menu for `romacs-mail-search-mode'."
+  (interactive nil romacs-mail-search-mode)
+  (keymap-popup romacs-mail-search-mode-map))
 
 (define-derived-mode romacs-mail-search-mode romacs-list-rows-mode "Mail-Search"
   "Major mode for paged mail thread search results.
 \\{romacs-mail-search-mode-map}"
   :interactive nil
   (setq-local romacs-list-rows-columns romacs-mail-search--columns
+              header-line-format '(:eval (romacs-mail-search--header-line))
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'shadow))
               revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh))))
 

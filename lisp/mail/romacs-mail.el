@@ -56,14 +56,14 @@ on every connect as `configure'."
   :group 'romacs-mail)
 
 (defcustom romacs-mail-saved-searches
-  '((:name "Inbox"  :query "tag:inbox"  :key "i" :icon mail-inbox)
-    (:name "Unread" :query "tag:unread" :key "u" :icon mail-unread)
-    (:name "Today"  :query "date:today" :key "t" :icon mail-today)
-    (:name "Sent"   :query "tag:sent"   :key "S" :icon mail-sent)
-    (:name "Drafts" :query "tag:draft"  :key "d" :icon mail-draft)
-    (:name "All"    :query "*"          :key "a" :icon mail-all))
+  '((:name "Inbox"  :query "tag:inbox"  :key "i" :icon mail-inbox  :face romacs-icons-blue)
+    (:name "Unread" :query "tag:unread" :key "u" :icon mail-unread :face romacs-icons-cyan)
+    (:name "Today"  :query "date:today" :key "t" :icon mail-today  :face romacs-icons-yellow)
+    (:name "Sent"   :query "tag:sent"   :key "S" :icon mail-sent   :face romacs-icons-green)
+    (:name "Drafts" :query "tag:draft"  :key "d" :icon mail-draft  :face romacs-icons-orange)
+    (:name "All"    :query "*"          :key "a" :icon mail-all    :face romacs-icons-dim))
   "Saved searches displayed in the `romacs-mail' home view.
-Each element is a plist with :name, :query, :key and optional :icon role."
+Each element is a plist with :name, :query, :key, optional :icon and :face."
   :type '(repeat (plist :key-type symbol :value-type sexp))
   :group 'romacs-mail)
 
@@ -107,6 +107,10 @@ Each element is a plist with :name, :query, :key and optional :icon role."
 
 (defface romacs-mail-header-subject '((t :inherit bold :height 1.1))
   "Face for the thread subject banner."
+  :group 'romacs-mail)
+
+(defface romacs-mail-header-strip '((t :inherit romacs-layer-glass :extend t))
+  "Full-width surface strip for message headers in thread view."
   :group 'romacs-mail)
 
 (defface romacs-mail-attachment '((t :inherit link))
@@ -344,6 +348,9 @@ Each element is a plist with :name, :query, :key and optional :icon role."
                                  (romacs-mail--expand-account entry romacs-mail-root))
                                romacs-mail-accounts))))
 
+(defvar romacs-mail--conn nil
+  "Active `romacs-mail--conn' instance, or nil.")
+
 ;;;###autoload
 (defun romacs-mail-account (name &rest plist)
   "Register or replace mail account NAME in `romacs-mail-accounts' with PLIST.
@@ -357,7 +364,8 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
                       romacs-mail-accounts)
             (append romacs-mail-accounts (list entry)))))
   (when (romacs-mail-connected-p)
-    (romacs-mail--send-configure))
+    (romacs-mail--dispatch-request
+     romacs-mail--conn "configure" (romacs-mail--configure-params) nil))
   romacs-mail-accounts)
 
 (defun romacs-mail-account-from (entry)
@@ -384,22 +392,56 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
   "Format TAGS (a list or vector of strings) as space-separated chips."
   (mapconcat #'romacs-mail-format-tag (append tags nil) " "))
 
-(defun romacs-mail-relative-date (unix-seconds &optional now)
-  "Format UNIX-SECONDS relative to NOW (default current time)."
+(defvar romacs-mail--date-cache nil
+  "Cached date boundaries `(MINUTE . CTX)' for fast per-row formatting.")
+
+(defun romacs-mail-date-context (&optional now)
+  "Compute Unix-second day and year boundaries around NOW.
+Returns a plist (:today :tomorrow :yesterday :year-start :year-end)."
+  (let* ((now-sec (or now (float-time)))
+         (d (decode-time (seconds-to-time now-sec)))
+         (day (decoded-time-day d))
+         (mon (decoded-time-month d))
+         (yr (decoded-time-year d))
+         (today (float-time (encode-time 0 0 0 day mon yr)))
+         (tomorrow (float-time (encode-time 0 0 0 (1+ day) mon yr)))
+         (yesterday (float-time (encode-time 0 0 0 (1- day) mon yr)))
+         (year-start (float-time (encode-time 0 0 0 1 1 yr)))
+         (year-end (float-time (encode-time 0 0 0 1 1 (1+ yr)))))
+    (list :today today :tomorrow tomorrow :yesterday yesterday
+          :year-start year-start :year-end year-end)))
+
+(defun romacs-mail--current-date-context ()
+  "Return a minute-cached `romacs-mail-date-context' for the current time."
+  (let* ((now (float-time))
+         (minute (truncate (/ now 60))))
+    (if (and romacs-mail--date-cache (eql (car romacs-mail--date-cache) minute))
+        (cdr romacs-mail--date-cache)
+      (let ((ctx (romacs-mail-date-context now)))
+        (setq romacs-mail--date-cache (cons minute ctx))
+        ctx))))
+
+(defun romacs-mail-relative-date (unix-seconds &optional ctx-or-now)
+  "Format UNIX-SECONDS relative to CTX-OR-NOW.
+CTX-OR-NOW may be a plist from `romacs-mail-date-context', Unix seconds,
+or nil for a minute-cached current context."
   (if (not (numberp unix-seconds))
       ""
-    (let* ((now-sec (or now (float-time)))
-           (msg-time (seconds-to-time unix-seconds))
-           (now-time (seconds-to-time now-sec))
-           (msg-day (format-time-string "%Y-%m-%d" msg-time))
-           (today (format-time-string "%Y-%m-%d" now-time))
-           (yesterday (format-time-string "%Y-%m-%d" (seconds-to-time (- now-sec 86400)))))
+    (let* ((ctx (cond ((consp ctx-or-now) ctx-or-now)
+                      ((numberp ctx-or-now) (romacs-mail-date-context ctx-or-now))
+                      (t (romacs-mail--current-date-context))))
+           (today (plist-get ctx :today))
+           (tomorrow (plist-get ctx :tomorrow))
+           (yesterday (plist-get ctx :yesterday)))
       (cond
-       ((equal msg-day today) (format-time-string "%H:%M" msg-time))
-       ((equal msg-day yesterday) "Yesterday")
-       ((equal (format-time-string "%Y" msg-time) (format-time-string "%Y" now-time))
-        (format-time-string "%b %d" msg-time))
-       (t (format-time-string "%Y-%m-%d" msg-time))))))
+       ((and (>= unix-seconds today) (< unix-seconds tomorrow))
+        (format-time-string "%H:%M" (seconds-to-time unix-seconds)))
+       ((and (>= unix-seconds yesterday) (< unix-seconds today))
+        "Yesterday")
+       ((and (>= unix-seconds (plist-get ctx :year-start))
+             (< unix-seconds (plist-get ctx :year-end)))
+        (format-time-string "%b %d" (seconds-to-time unix-seconds)))
+       (t (format-time-string "%Y-%m-%d" (seconds-to-time unix-seconds)))))))
 
 (defun romacs-mail-sender-chip (from)
   "Return a single-initial coloured badge string for sender FROM."
@@ -414,17 +456,36 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
   "Return the icon string for ROLE in FACE, or empty string."
   (or (romacs-icon role face) ""))
 
-(defun romacs-mail--notify (text &optional kind)
-  "Log TEXT in *Messages* and show a toast of KIND when layers are loaded."
-  (let ((inhibit-message (fboundp 'romacs-layer-notify)))
-    (message "%s" text))
-  (when (fboundp 'romacs-layer-notify)
-    (romacs-layer-notify text kind)))
+(defun romacs-mail--notify (text &optional kind icon-role icon-face)
+  "Log TEXT in *Messages* and show a toast of KIND when layers are loaded.
+When ICON-ROLE is non-nil (and KIND is not `error', which already renders
+an error icon), prefix TEXT with that icon in ICON-FACE."
+  (let* ((glyph (and icon-role (not (eq kind 'error))
+                     (romacs-mail-icon icon-role icon-face)))
+         (shown (if (and (stringp glyph) (not (string-empty-p glyph)))
+                    (concat glyph " " text)
+                  text))
+         (inhibit-message (fboundp 'romacs-layer-notify)))
+    (message "%s" shown)
+    (when (fboundp 'romacs-layer-notify)
+      (romacs-layer-notify shown kind))))
+
+;;; Shared tagging helper
+
+(defun romacs-mail-tag-thread (thread-id add remove)
+  "Apply ADD and REMOVE tag lists to THREAD-ID via the daemon."
+  (romacs-mail-request
+   "tag" (romacs-agent-rpc-object
+          "query" (format "thread:%d" thread-id)
+          "add" (vconcat add)
+          "remove" (vconcat remove))
+   (lambda (_res err)
+     (when err
+       (romacs-mail--notify
+        (format "Tag failed: %s" (or (gethash "message" err) "error"))
+        'error)))))
 
 ;;; Daemon connection and RPC
-
-(defvar romacs-mail-connect-hook nil
-  "Hook run after the daemon connection completes its `hello' handshake.")
 
 (defvar romacs-mail-status-functions nil
   "Functions called with `status' event params (a hash table).")
@@ -432,8 +493,8 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
 (defvar romacs-mail-changed-functions nil
   "Functions called with `changed' event params (a hash table).")
 
-(defvar romacs-mail-arrived-functions nil
-  "Functions called with `arrived' event params (a hash table).")
+(defvar romacs-mail-reconnect-functions nil
+  "Functions called with no arguments after reconnecting to the daemon.")
 
 (defvar romacs-mail--status nil
   "Most recent `status' event params received from the daemon.")
@@ -445,14 +506,20 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
   (pending (make-hash-table :test #'eql))
   queued retry-timer (retry-left 0) spawned)
 
-(defvar romacs-mail--conn nil
-  "Active `romacs-mail--conn' instance, or nil.")
+(defvar romacs-mail--reconnect-timer nil
+  "Timer scheduling async daemon reconnect/respawn after an unexpected drop.")
+
+(defvar romacs-mail--reconnect-delay 0.25
+  "Current backoff seconds before attempting reconnect after daemon drop.")
+
+(defvar romacs-mail--was-connected nil
+  "Non-nil once a connection completed `hello' before a drop.")
 
 (defconst romacs-mail--retry-interval 0.05
   "Seconds between async socket reconnect attempts after starting the daemon.")
 
-(defconst romacs-mail--retry-max 40
-  "Maximum async reconnect attempts before failing queued requests.")
+(defconst romacs-mail--retry-max 200
+  "Maximum async reconnect attempts (~10 s) before failing queued requests.")
 
 (defun romacs-mail-socket-path ()
   "Return the Unix socket path of the `romacs-mail' daemon."
@@ -479,6 +546,16 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
        (romacs-mail--conn-rpc romacs-mail--conn)
        (romacs-agent-rpc-live-p (romacs-mail--conn-rpc romacs-mail--conn))))
 
+(defun romacs-mail-syncing-p ()
+  "Return non-nil when any account is syncing or indexing is active."
+  (when (hash-table-p romacs-mail--status)
+    (let ((accounts (gethash "accounts" romacs-mail--status))
+          (index (gethash "index" romacs-mail--status)))
+      (or (and (hash-table-p index) (hash-table-p (gethash "indexing" index)))
+          (and (vectorp accounts)
+               (cl-some (lambda (acc) (equal (gethash "state" acc) "syncing"))
+                        (append accounts nil)))))))
+
 (defun romacs-mail-index-db ()
   "Return the read-only SQLite handle for the daemon's index, or nil."
   (when-let* ((conn romacs-mail--conn)
@@ -499,24 +576,57 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
     (when (functionp cb)
       (ignore-errors (funcall cb nil err)))))
 
+(defun romacs-mail--open-search-buffers-p ()
+  "Return non-nil when any live `romacs-mail-search-mode' buffer exists."
+  (cl-some (lambda (buf)
+             (and (buffer-live-p buf)
+                  (with-current-buffer buf
+                    (derived-mode-p 'romacs-mail-search-mode))))
+           (buffer-list)))
+
+(defun romacs-mail--teardown (conn close-db)
+  "Tear down CONN, failing pending requests and closing SQLite if CLOSE-DB."
+  (when-let* ((timer (romacs-mail--conn-retry-timer conn)))
+    (cancel-timer timer)
+    (setf (romacs-mail--conn-retry-timer conn) nil))
+  (when-let* ((db (romacs-mail--conn-db conn)))
+    (setf (romacs-mail--conn-db conn) nil)
+    (when (and close-db (not (romacs-mail--open-search-buffers-p)))
+      (ignore-errors (sqlite-close db))))
+  (let ((queued (mapcar #'caddr (nreverse (romacs-mail--conn-queued conn))))
+        (pending (hash-table-values (romacs-mail--conn-pending conn))))
+    (setf (romacs-mail--conn-queued conn) nil)
+    (clrhash (romacs-mail--conn-pending conn))
+    (when-let* ((rpc (romacs-mail--conn-rpc conn)))
+      (romacs-agent-rpc-close rpc))
+    (romacs-mail--fail-callbacks
+     (append pending queued)
+     (romacs-mail--error "disconnected" "Mail daemon disconnected"))))
+
 (defun romacs-mail-disconnect ()
-  "Close the daemon connection, cancel retries, and release SQLite."
+  "Close the daemon connection explicitly without scheduling auto-reconnect."
+  (when romacs-mail--reconnect-timer
+    (cancel-timer romacs-mail--reconnect-timer)
+    (setq romacs-mail--reconnect-timer nil))
+  (setq romacs-mail--was-connected nil
+        romacs-mail--reconnect-delay 0.25)
   (when-let* ((conn romacs-mail--conn))
     (setq romacs-mail--conn nil)
-    (when-let* ((timer (romacs-mail--conn-retry-timer conn)))
-      (cancel-timer timer)
-      (setf (romacs-mail--conn-retry-timer conn) nil))
-    (when-let* ((db (romacs-mail--conn-db conn)))
-      (setf (romacs-mail--conn-db conn) nil)
-      (ignore-errors (sqlite-close db)))
-    (let ((queued (mapcar #'caddr (nreverse (romacs-mail--conn-queued conn))))
-          (pending (hash-table-values (romacs-mail--conn-pending conn))))
-      (setf (romacs-mail--conn-queued conn) nil)
-      (clrhash (romacs-mail--conn-pending conn))
-      (when-let* ((rpc (romacs-mail--conn-rpc conn)))
-        (romacs-agent-rpc-close rpc))
-      (let ((err (romacs-mail--error "disconnected" "Mail daemon disconnected")))
-        (romacs-mail--fail-callbacks (append pending queued) err)))))
+    (romacs-mail--teardown conn t)))
+
+(defun romacs-mail--schedule-reconnect ()
+  "Schedule an async reconnect/respawn with exponential backoff."
+  (unless romacs-mail--reconnect-timer
+    (let ((delay romacs-mail--reconnect-delay))
+      (setq romacs-mail--reconnect-delay (min 5.0 (* 2.0 delay))
+            romacs-mail--reconnect-timer
+            (run-at-time delay nil #'romacs-mail--do-reconnect)))))
+
+(defun romacs-mail--do-reconnect ()
+  "Reconnect timer callback: clear timer and connect/respawn daemon."
+  (setq romacs-mail--reconnect-timer nil)
+  (unless (romacs-mail-connected-p)
+    (romacs-mail-connect)))
 
 (defun romacs-mail--spawn-daemon ()
   "Start `romacs-mail serve' detached without blocking the main loop."
@@ -560,7 +670,9 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
         (setq romacs-mail--conn nil)
         (romacs-mail--notify "Mail daemon did not answer" 'error)
         (romacs-mail--fail-callbacks
-         queued (romacs-mail--error "unavailable" "Mail daemon did not answer")))))))
+         queued (romacs-mail--error "unavailable" "Mail daemon did not answer"))
+        (when romacs-mail--was-connected
+          (romacs-mail--schedule-reconnect)))))))
 
 (defun romacs-mail-connect ()
   "Ensure a non-blocking connection to the `romacs-mail' daemon is active."
@@ -590,12 +702,6 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
      (romacs-agent-rpc-request id method (or params (romacs-agent-rpc-object))))
     id))
 
-(defun romacs-mail--send-configure (&optional callback)
-  "Send current account options to the daemon via `configure'."
-  (when (romacs-mail-connected-p)
-    (romacs-mail--dispatch-request
-     romacs-mail--conn "configure" (romacs-mail--configure-params) callback)))
-
 (defun romacs-mail-request (method params &optional callback)
   "Send async RPC METHOD with PARAMS; call CALLBACK with (RESULT ERROR).
 Connects and queues the request if the handshake has not finished yet."
@@ -607,23 +713,28 @@ Connects and queues the request if the handshake has not finished yet."
 
 (defun romacs-mail--handle-hello (conn msg)
   "Process daemon welcome MSG on CONN, send `configure', and flush queued calls."
-  (let ((index (gethash "index" msg)))
+  (let ((index (gethash "index" msg))
+        (reconnected romacs-mail--was-connected))
     (setf (romacs-mail--conn-hello conn) msg
           (romacs-mail--conn-index-path conn) (and (stringp index) index)
           (romacs-mail--conn-ready conn) t)
+    (setq romacs-mail--was-connected t
+          romacs-mail--reconnect-delay 0.25)
     (romacs-mail--dispatch-request conn "configure" (romacs-mail--configure-params) nil)
     (let ((queued (nreverse (romacs-mail--conn-queued conn))))
       (setf (romacs-mail--conn-queued conn) nil)
       (dolist (req queued)
         (romacs-mail--dispatch-request conn (nth 0 req) (nth 1 req) (nth 2 req))))
-    (run-hooks 'romacs-mail-connect-hook)))
+    (when reconnected
+      (run-hooks 'romacs-mail-reconnect-functions))))
 
 (defun romacs-mail--notify-arrived (params)
-  "Show a notification toast for `arrived' event PARAMS."
+  "Show a notification toast with mail icon for `arrived' event PARAMS."
   (let ((count (gethash "count" params))
         (folder (or (gethash "folder" params) "Inbox")))
     (when (and (integerp count) (> count 0))
-      (romacs-mail--notify (format "%d new in %s" count folder)))))
+      (romacs-mail--notify (format "%d new in %s" count folder)
+                           nil 'mail-inbox 'romacs-working-running))))
 
 (defun romacs-mail--handle-event (method params)
   "Dispatch daemon notification METHOD with PARAMS."
@@ -634,8 +745,7 @@ Connects and queues the request if the handshake has not finished yet."
     ("changed"
      (run-hook-with-args 'romacs-mail-changed-functions params))
     ("arrived"
-     (romacs-mail--notify-arrived params)
-     (run-hook-with-args 'romacs-mail-arrived-functions params))))
+     (romacs-mail--notify-arrived params))))
 
 (defun romacs-mail--receive (conn msg)
   "Route parsed JSON hash table MSG received on CONN."
@@ -651,12 +761,19 @@ Connects and queues the request if the handshake has not finished yet."
      ((stringp method)
       (romacs-mail--handle-event method (or (gethash "params" msg) (romacs-agent-rpc-object)))))))
 
+(defun romacs-mail--drop (conn)
+  "Handle an unexpected drop on CONN: keep open SQLite handles and reconnect."
+  (when (eq conn romacs-mail--conn)
+    (setq romacs-mail--conn nil)
+    (romacs-mail--teardown conn nil)
+    (romacs-mail--schedule-reconnect)))
+
 (defun romacs-mail--filter (process chunk)
   "Process filter for the `romacs-mail' socket PROCESS receiving CHUNK."
   (when-let* ((conn (process-get process 'romacs-mail-conn)))
     (let ((lines (romacs-agent-rpc-lines (romacs-mail--conn-rpc conn) chunk)))
       (if (eq lines 'over)
-          (romacs-mail-disconnect)
+          (romacs-mail--drop conn)
         (dolist (line lines)
           (when-let* ((msg (romacs-agent-rpc-parse line)))
             (romacs-mail--receive conn msg)))))))
@@ -664,8 +781,8 @@ Connects and queues the request if the handshake has not finished yet."
 (defun romacs-mail--sentinel (process _event)
   "Process sentinel for the `romacs-mail' socket PROCESS."
   (unless (process-live-p process)
-    (when (eq (process-get process 'romacs-mail-conn) romacs-mail--conn)
-      (romacs-mail-disconnect))))
+    (when-let* ((conn (process-get process 'romacs-mail-conn)))
+      (romacs-mail--drop conn))))
 
 (provide 'romacs-mail)
 ;;; romacs-mail.el ends here
