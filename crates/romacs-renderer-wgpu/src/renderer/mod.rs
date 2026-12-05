@@ -184,9 +184,6 @@ impl WgpuRenderer {
         )
     }
 
-    /// Create a renderer whose native video adapters share this render
-    /// thread's wake source and device generation.
-
     /// Internal helper that creates the renderer with the given device/queue.
     ///
     /// This handles pipeline and buffer creation, and is used by both `offscreen`
@@ -554,10 +551,6 @@ impl WgpuRenderer {
 
         // Create image cache (also creates its bind group layout)
         let image_cache = ImageCache::new(&device);
-
-        // Create video cache
-
-        // Create the WebView texture cache.
 
         // Create shader-surface cache
         let shader_surface_cache = crate::shader_surface_cache::ShaderSurfaceCache::new(&device);
@@ -1362,10 +1355,6 @@ impl WgpuRenderer {
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }
-
-    // =========== Image Loading Methods ===========
-
-    // =========== Video Loading Methods ===========
 
     /// Get the surface format
     pub fn surface_format(&self) -> wgpu::TextureFormat {

@@ -1,5 +1,5 @@
 //! Inline media draw phases of `render_frame_glyphs` (z-order step 7):
-//! images, videos, and WebKit xwidget views.
+//! images and shader surfaces.
 
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use romacs_display_protocol::types::Rect;

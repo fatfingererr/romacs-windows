@@ -1132,8 +1132,7 @@ impl RenderApp {
                         });
                     // iMouse click state (docs/display-engine/SHADER_SURFACES.md):
                     // a press over a shader-surface glyph routes the press
-                    // position into that surface's iMouse.zw — the Surface
-                    // mirror of the Xwidget search above. Render-thread
+                    // position into that surface's iMouse.zw. Render-thread
                     // internal, like hover; the Lisp event below is unchanged.
                     if state == ElementState::Pressed
                         && let Some((surface_id, u, v)) = Self::surface_target_for_frame_window(

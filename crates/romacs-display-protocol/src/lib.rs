@@ -51,7 +51,6 @@ pub(crate) mod visual_config;
 pub mod window_chrome;
 pub mod x11_colors;
 pub(crate) mod xterm_palette;
-pub(crate) mod xwidget_extent;
 
 pub use effect_command::*;
 pub use effect_config::*;
@@ -79,7 +78,6 @@ pub use ui_types::*;
 pub use visual_config::*;
 pub use x11_colors::{x11_color_lookup, x11_color_spec_16bit, x11_color_value, X11_COLOR_NAMES};
 pub use xterm_palette::xterm_256_rgb;
-pub use xwidget_extent::*;
 
 #[cfg(test)]
 mod tests;

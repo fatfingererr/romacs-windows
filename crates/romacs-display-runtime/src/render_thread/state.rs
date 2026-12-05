@@ -801,14 +801,6 @@ pub(super) struct RenderApp {
     /// GNU's whole-frame opacity controls and native focus: the display's own.
     pub(super) frame_opacity: crate::thread_comm::FrameOpacityState,
     pub(super) renderer: Option<WgpuRenderer>,
-    /// Native decoder workers signal this callback after replacing a latest
-    /// frame or publishing control state. Production installs a winit proxy;
-    /// tests deliberately retain the no-op callback.
-    /// Native browser callbacks wake winit after publishing lifecycle, script,
-    /// or frame work. Production replaces the no-op test value before run.
-    /// Device generation attached to every imported native video surface.
-    /// GPU-independent playback intent parked while a lost device and its
-    /// renderer-owned VideoSystem are rebuilt.
     pub(super) backend_profile: RenderBackendProfile,
     pub(super) render_policy: RenderQualityPolicy,
 

@@ -9,11 +9,8 @@ use crate::face::{
     BoxBorderStyle, BoxType, BoxVerticalEdges, Face, FaceAttributes, UnderlineStyle,
 };
 use crate::types::{
-    Color, DisplayFrameId, DisplayWindowId, FaceId, ImageId, Px, Rect, SurfaceId, VideoId,
-    WebViewId, XwidgetId,
+    Color, DisplayFrameId, DisplayWindowId, FaceId, ImageId, Px, Rect, SurfaceId,
 };
-use crate::xwidget_extent::XwidgetPresentationGeometry;
-use crate::FrameSpace;
 use rustc_hash::FxHashMap as HashMap;
 
 pub use crate::cursor::{CursorKind, CursorSpec, CursorStyle};
@@ -257,39 +254,7 @@ pub enum FrameGlyph {
         box_vertical_edges: BoxVerticalEdges,
     },
 
-    /// Video glyph (inline in buffer)
-    Video {
-        window_id: DisplayWindowId,
-        row_role: GlyphRowRole,
-        clip_rect: Option<Rect>,
-        slot_id: Option<DisplaySlotId>,
-        video_id: VideoId,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        /// Compositor alpha in the closed interval 0..=1.
-        opacity: f32,
-        face_id: FaceId,
-        box_vertical_edges: BoxVerticalEdges,
-    },
 
-    /// Xwidget glyph (inline in buffer).
-    ///
-    /// [`XwidgetPresentationGeometry`] keeps GNU's three distinct geometries
-    /// together: intrinsic widget content, possibly cropped glyph advance,
-    /// and the window clip.  Native placement, Linux composition, cursor
-    /// geometry, and hit-testing all consume that one typed contract.
-    Xwidget {
-        window_id: DisplayWindowId,
-        row_role: GlyphRowRole,
-        slot_id: Option<DisplaySlotId>,
-        xwidget_id: XwidgetId,
-        webview_id: WebViewId,
-        presentation: XwidgetPresentationGeometry<FrameSpace>,
-        face_id: FaceId,
-        box_vertical_edges: BoxVerticalEdges,
-    },
 
     /// Shader-surface glyph (inline in buffer): a texture the compositor
     /// renders from a user-supplied WGSL shader or uploaded pixels
@@ -399,8 +364,6 @@ impl FrameGlyph {
             FrameGlyph::Char { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Stretch { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Image { row_role, .. } => row_role.is_chrome(),
-            FrameGlyph::Video { row_role, .. } => row_role.is_chrome(),
-            FrameGlyph::Xwidget { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Surface { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::FringeBitmap { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Border { row_role, .. } => row_role.is_chrome(),
@@ -421,8 +384,6 @@ impl FrameGlyph {
                 Some(*slot_id)
             }
             FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Video { slot_id, .. }
-            | FrameGlyph::Xwidget { slot_id, .. }
             | FrameGlyph::Surface { slot_id, .. } => *slot_id,
             _ => None,
         }
@@ -433,8 +394,6 @@ impl FrameGlyph {
         match self {
             FrameGlyph::Char { slot_id, .. } | FrameGlyph::Stretch { slot_id, .. } => Some(slot_id),
             FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Video { slot_id, .. }
-            | FrameGlyph::Xwidget { slot_id, .. }
             | FrameGlyph::Surface { slot_id, .. } => slot_id.as_mut(),
             _ => None,
         }
@@ -460,12 +419,6 @@ impl FrameGlyph {
                 box_vertical_edges, ..
             }
             | FrameGlyph::Image {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Video {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Xwidget {
                 box_vertical_edges, ..
             }
             | FrameGlyph::Surface {
@@ -497,13 +450,6 @@ impl FrameGlyph {
                 height,
                 ..
             }
-            | FrameGlyph::Video {
-                x,
-                y,
-                width,
-                height,
-                ..
-            }
             | FrameGlyph::Surface {
                 x,
                 y,
@@ -511,10 +457,6 @@ impl FrameGlyph {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            FrameGlyph::Xwidget { presentation, .. } => {
-                let slot = presentation.layout_slot_rect();
-                Some((slot.x(), slot.y(), slot.width(), slot.height()))
-            }
             FrameGlyph::Image { slot_rect, .. } => {
                 Some((slot_rect.x, slot_rect.y, slot_rect.width, slot_rect.height))
             }
@@ -570,13 +512,11 @@ impl FrameGlyph {
             FrameGlyph::Char { window_id, .. }
             | FrameGlyph::Stretch { window_id, .. }
             | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Video { window_id, .. }
-            | FrameGlyph::Xwidget { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
             | FrameGlyph::Border { window_id, .. }
             | FrameGlyph::ScrollBar { window_id, .. } => Some(*window_id),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -587,8 +527,6 @@ impl FrameGlyph {
             FrameGlyph::Char { window_id, .. }
             | FrameGlyph::Stretch { window_id, .. }
             | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Video { window_id, .. }
-            | FrameGlyph::Xwidget { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
             | FrameGlyph::Border { window_id, .. }
@@ -606,13 +544,11 @@ impl FrameGlyph {
             FrameGlyph::Char { row_role, .. }
             | FrameGlyph::Stretch { row_role, .. }
             | FrameGlyph::Image { row_role, .. }
-            | FrameGlyph::Video { row_role, .. }
-            | FrameGlyph::Xwidget { row_role, .. }
             | FrameGlyph::Surface { row_role, .. }
             | FrameGlyph::FringeBitmap { row_role, .. }
             | FrameGlyph::Border { row_role, .. }
             | FrameGlyph::ScrollBar { row_role, .. } => Some(*row_role),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -622,15 +558,11 @@ impl FrameGlyph {
             FrameGlyph::Char { clip_rect, .. }
             | FrameGlyph::Stretch { clip_rect, .. }
             | FrameGlyph::Image { clip_rect, .. }
-            | FrameGlyph::Video { clip_rect, .. }
             | FrameGlyph::Surface { clip_rect, .. }
             | FrameGlyph::FringeBitmap { clip_rect, .. }
             | FrameGlyph::Border { clip_rect, .. }
             | FrameGlyph::ScrollBar { clip_rect, .. } => *clip_rect,
-            FrameGlyph::Xwidget { presentation, .. } => presentation
-                .clip_rect()
-                .map(|clip| Rect::new(clip.x(), clip.y(), clip.width(), clip.height())),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -655,13 +587,6 @@ impl FrameGlyph {
                 ..
             }
             | FrameGlyph::Image {
-                x,
-                y,
-                width,
-                height,
-                ..
-            }
-            | FrameGlyph::Video {
                 x,
                 y,
                 width,
@@ -696,10 +621,6 @@ impl FrameGlyph {
                 height,
                 ..
             } => Some(Rect::new(*x, *y, *width, *height)),
-            FrameGlyph::Xwidget { presentation, .. } => {
-                let slot = presentation.layout_slot_rect();
-                Some(Rect::new(slot.x(), slot.y(), slot.width(), slot.height()))
-            }
             FrameGlyph::Background { bounds, .. } => Some(*bounds),
             #[cfg(feature = "romacs-term")]
             FrameGlyph::Terminal {
@@ -718,8 +639,6 @@ impl FrameGlyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
             | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Video { face_id, .. }
-            | FrameGlyph::Xwidget { face_id, .. }
             | FrameGlyph::Surface { face_id, .. } => Some(*face_id),
             _ => None,
         }
@@ -745,8 +664,6 @@ impl FrameGlyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
             | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Video { face_id, .. }
-            | FrameGlyph::Xwidget { face_id, .. }
             | FrameGlyph::Surface { face_id, .. } => Some(face_id),
             _ => None,
         }
@@ -1951,24 +1868,6 @@ impl FrameGlyphBuffer {
         self.glyphs.push(glyph);
     }
 
-    /// Add a video glyph
-    pub fn add_video(&mut self, video_id: VideoId, x: f32, y: f32, width: f32, height: f32) {
-        let glyph = FrameGlyph::Video {
-            window_id: self.current_window_id,
-            row_role: self.current_row_role,
-            clip_rect: self.current_clip_rect,
-            slot_id: Some(self.current_slot_id(x, y)),
-            video_id,
-            x,
-            y,
-            width,
-            height,
-            opacity: 1.0,
-            face_id: self.current_face_id,
-            box_vertical_edges: BoxVerticalEdges::Both,
-        };
-        self.glyphs.push(glyph);
-    }
 
     /// Add a shader-surface glyph.
     pub fn add_surface(&mut self, surface_id: SurfaceId, x: f32, y: f32, width: f32, height: f32) {
@@ -2114,8 +2013,6 @@ impl FrameGlyphBuffer {
     pub fn set_phys_cursor(&mut self, mut cursor: PhysCursor) {
         if let Some(
             FrameGlyph::Image { .. }
-            | FrameGlyph::Video { .. }
-            | FrameGlyph::Xwidget { .. }
             | FrameGlyph::Surface { .. },
         ) = self.slot_glyph(cursor.slot_id)
         {
@@ -2304,14 +2201,7 @@ impl FrameGlyphBuffer {
                         slot_rect.height.max(1.0),
                     );
                 }
-                FrameGlyph::Video {
-                    x: slot_x,
-                    y: slot_y,
-                    width: slot_width,
-                    height: slot_height,
-                    ..
-                }
-                | FrameGlyph::Surface {
+                FrameGlyph::Surface {
                     x: slot_x,
                     y: slot_y,
                     width: slot_width,
@@ -2319,15 +2209,6 @@ impl FrameGlyphBuffer {
                     ..
                 } => {
                     return (*slot_x, *slot_y, slot_width.max(1.0), slot_height.max(1.0));
-                }
-                FrameGlyph::Xwidget { presentation, .. } => {
-                    let slot = presentation.layout_slot_rect();
-                    return (
-                        slot.x(),
-                        slot.y(),
-                        slot.width().max(1.0),
-                        slot.height().max(1.0),
-                    );
                 }
                 _ => {}
             }

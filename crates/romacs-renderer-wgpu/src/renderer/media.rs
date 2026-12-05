@@ -411,7 +411,6 @@ impl WgpuRenderer {
                 SurfaceChannelSource::Image(id) => {
                     self.caches.image.get(id).map(|cached| cached.view.clone())
                 }
-                SurfaceChannelSource::Video(_) => None,
             };
             if let Some(view) = view {
                 external.insert(source, view);

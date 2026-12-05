@@ -44,9 +44,6 @@ macro_rules! display_id_type {
 display_id_type!(DisplayFrameId, u64);
 display_id_type!(DisplayWindowId, i64);
 display_id_type!(ImageId, u32);
-display_id_type!(VideoId, u32);
-display_id_type!(WebViewId, u32);
-display_id_type!(XwidgetId, u32);
 // Shader surface: a compositor-rendered texture created from Elisp
 // (`docs/display-engine/SHADER_SURFACES.md`).
 display_id_type!(SurfaceId, u32);

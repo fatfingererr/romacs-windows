@@ -168,7 +168,7 @@ pub enum PictureError {
     /// Postcard could not write the picture.
     Unencodable(postcard::Error),
     UnknownFormat(u16),
-    /// A video, xwidget, surface or terminal glyph: what a pane does not
+    /// A surface or terminal glyph: what a pane does not
     /// draw.
     UnsupportedGlyph,
     /// A font whose outline is held in memory, whose bytes would travel in
@@ -188,7 +188,7 @@ impl std::fmt::Display for PictureError {
             Self::Malformed(error) => write!(f, "malformed pane picture: {error}"),
             Self::Unencodable(error) => write!(f, "pane picture could not be encoded: {error}"),
             Self::UnknownFormat(word) => write!(f, "unknown pane picture format {word}"),
-            Self::UnsupportedGlyph => write!(f, "pane picture has a video, xwidget, surface or terminal glyph"),
+            Self::UnsupportedGlyph => write!(f, "pane picture has a surface or terminal glyph"),
             Self::MemoryFont => write!(f, "pane picture has a memory-backed font"),
             Self::MissingFace(face) => write!(f, "pane picture glyph names face {face}, not in its faces"),
             Self::FontOutsideSlot(font) => write!(f, "pane picture font {} is outside its owner's slot", font.0),
@@ -285,7 +285,7 @@ impl PanePicture {
     /// # Errors
     ///
     /// Refused: bytes too short or unreadable, another format word, a box
-    /// over `PANE_BOX_LIMIT` either way, a video, xwidget, surface or
+    /// over `PANE_BOX_LIMIT` either way, a surface or
     /// terminal glyph, a glyph's face not in `faces`, a memory-backed
     /// font, a font id (in `fonts`' keys and records, `char_fonts`,
     /// `shaped_clusters`, faces' primary fonts) outside slot SLOT's, or an
@@ -353,7 +353,7 @@ impl PanePicture {
     }
 }
 
-/// Whether a pane draws GLYPH: not a video, xwidget, surface or terminal,
+/// Whether a pane draws GLYPH: not a surface or terminal,
 /// whose players and views live in the master.
 fn drawn_in_panes(glyph: &FrameGlyph) -> bool {
     match glyph {
@@ -364,7 +364,7 @@ fn drawn_in_panes(glyph: &FrameGlyph) -> bool {
         | FrameGlyph::Border { .. }
         | FrameGlyph::ScrollBar { .. }
         | FrameGlyph::Background { .. } => true,
-        FrameGlyph::Video { .. } | FrameGlyph::Xwidget { .. } | FrameGlyph::Surface { .. } => false,
+        FrameGlyph::Surface { .. } => false,
         #[cfg(feature = "romacs-term")]
         FrameGlyph::Terminal { .. } => false,
     }

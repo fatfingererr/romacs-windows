@@ -1426,7 +1426,7 @@ impl WgpuRenderer {
         //   3. Non-overlay text (with cursor_fg swap for char at cursor position)
         //   4. Overlay backgrounds (mode-line/echo bg)
         //   5. Overlay text (mode-line/echo text)
-        //   6. Inline media (images, videos, xwidgets)
+        //   6. Inline media (images, shader surfaces)
         //   7. Front cursors (bar, hbar, hollow) and borders
         //
         // Filled box cursor (style 0) is split across steps 2-3 for inverse video.

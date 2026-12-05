@@ -10,7 +10,7 @@
 //!   little-endian format word, then Postcard.
 //! - `PanePicture::decode(bytes: &[u8], slot: u8) -> Result<Self, PictureError>`
 //!   validates font and image IDs in their own ranges. It returns
-//!   `PictureError::UnsupportedGlyph` for Video, Xwidget, Surface or Terminal,
+//!   `PictureError::UnsupportedGlyph` for Surface or Terminal,
 //!   and `PictureError::MemoryFont` for a memory-backed outline in the font table.
 //! - `FrameGlyph::image_id(&self) -> Option<ImageId>` returns an image glyph's ID.
 use crate::face::Face;
@@ -29,10 +29,8 @@ use crate::submission::SubmittedWindow;
 use crate::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
 use crate::{
     BoxVerticalEdges, Color, CursorStyle, DisplaySlotId, DisplayWindowId, FaceId, FrameGlyph,
-    FrameGlyphBuffer, FrameSpace, FringeBitmapData, FringeSide, GeometryPoint, GlyphRowRole,
-    ImageId, ImageSourceRect, LogicalPixels, Px, Rect, SurfaceId, VideoId, WebViewId,
-    WindowCursor, XwidgetContentExtent, XwidgetId, XwidgetLayoutAdvance,
-    XwidgetPresentationGeometry,
+    FrameGlyphBuffer, FringeBitmapData, FringeSide, GlyphRowRole, ImageId, ImageSourceRect,
+    Rect, SurfaceId, WindowCursor,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
@@ -380,29 +378,7 @@ fn assert_unsupported_glyph(glyph: FrameGlyph) {
     assert!(matches!(result, Err(PictureError::UnsupportedGlyph)), "{result:?}");
 }
 
-#[test]
-fn a_video_glyph_is_refused() {
-    assert_unsupported_glyph(FrameGlyph::Video {
-        window_id: MASTER, row_role: GlyphRowRole::Text, clip_rect: None, slot_id: None,
-        video_id: VideoId::new(2), x: 32.0, y: 16.0, width: 32.0, height: 32.0, opacity: 0.5,
-        face_id: PLAIN, box_vertical_edges: BoxVerticalEdges::Unboxed,
-    });
-}
 
-#[test]
-fn an_xwidget_glyph_is_refused() {
-    assert_unsupported_glyph(FrameGlyph::Xwidget {
-        window_id: MASTER, row_role: GlyphRowRole::Text, slot_id: None,
-        xwidget_id: XwidgetId::new(3), webview_id: WebViewId::new(4),
-        presentation: XwidgetPresentationGeometry::new(
-            GeometryPoint::<FrameSpace, LogicalPixels>::from_px(64.0, 16.0).unwrap(),
-            XwidgetContentExtent::new(60.0, 40.0).unwrap(),
-            XwidgetLayoutAdvance::new(Px(64.0)).unwrap(),
-            None,
-        ),
-        face_id: PLAIN, box_vertical_edges: BoxVerticalEdges::Unboxed,
-    });
-}
 
 #[test]
 fn a_surface_glyph_is_refused() {
