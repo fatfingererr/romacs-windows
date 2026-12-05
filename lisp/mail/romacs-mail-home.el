@@ -144,7 +144,8 @@ Each tag is a chip and its count; RET on one searches `tag:TAG'."
   (let ((lines nil) (line nil) (col 0))
     (pcase-dolist (`(,tag . ,threads) counts)
       (when (and (integerp threads) (> threads 0))
-        (let* ((item (propertize (concat (romacs-mail-format-tag tag)
+        (let* ((item (propertize (concat (romacs-mail-format-tag
+                                          tag (if (<= (+ 2 (string-width tag)) (- width 8)) t (max 6 (- width 8))))
                                          (propertize (concat " " (romacs-mail-home--short-count threads))
                                                      'face 'romacs-mail-count))
                                  'romacs-mail-search-query (concat "tag:" tag)
@@ -512,12 +513,13 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
   "t" ("Search by tag" romacs-mail-search-by-tag)
   :group "Actions"
   "m" ("Compose" romacs-mail-compose)
-  "=" ("Refresh" romacs-mail-home-refresh)
-  "g" ("Refresh" romacs-mail-home-refresh)
-  "G" ("Sync all accounts" romacs-mail-sync)
-  "U" ("Sync all accounts" romacs-mail-sync)
+  "=" ("Refresh (g)" romacs-mail-home-refresh)
+  "G" ("Sync all accounts (U)" romacs-mail-sync)
   "?" ("Help" romacs-mail-home-help)
   "q" ("Quit" quit-window))
+;; Keys that repeat another's command: bound, not listed in the menu.
+(keymap-set romacs-mail-home-mode-map "g" #'romacs-mail-home-refresh)
+(keymap-set romacs-mail-home-mode-map "U" #'romacs-mail-sync)
 
 (defun romacs-mail-home-help ()
   "Open the floating glass command menu for `romacs-mail-home-mode'."

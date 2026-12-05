@@ -427,8 +427,7 @@ It persists in the image, as `romacs-option-save' does."
   "RET" ("Open thread" romacs-mail-search-show-thread)
   "z" ("Open as tree" romacs-mail-search-tree)
   "SPC" ("Scroll down" scroll-up-command)
-  "b" ("Scroll up" scroll-down-command)
-  "DEL" ("Scroll up" scroll-down-command)
+  "DEL" ("Scroll up (b)" scroll-down-command)
   "<" ("First thread" romacs-list-rows-first)
   ">" ("Last thread" romacs-list-rows-last)
   "/" ("Filter rows" romacs-list-rows-filter)
@@ -439,9 +438,7 @@ It persists in the image, as `romacs-option-save' does."
   "E" ("Edit search" romacs-mail-search-edit)
   "j" ("Saved search" romacs-mail-jump)
   "S" ("Save this search" romacs-mail-search-save)
-  "=" ("Refresh" romacs-mail-search-refresh)
-  "g" ("Refresh" romacs-mail-search-refresh)
-  "u" ("Refresh" romacs-mail-search-refresh)
+  "=" ("Refresh (g u)" romacs-mail-search-refresh)
   "G" ("Sync" romacs-mail-sync)
   :group "Tag"
   "a" ("Archive" romacs-mail-archive)
@@ -449,6 +446,7 @@ It persists in the image, as `romacs-option-save' does."
   "-" ("Remove tags" romacs-mail-remove-tag)
   "*" ("Tag all matching" romacs-mail-tag-all)
   "k" ("Tag menu…" romacs-mail-tag-jump)
+  :group "Message"
   "d" ("Delete" romacs-mail-delete)
   "c" ("Copy…" :keymap romacs-mail-stash-map)
   :group "Compose"
@@ -458,8 +456,12 @@ It persists in the image, as `romacs-option-save' does."
   "f" ("Forward" romacs-mail-search-forward)
   :group "View"
   "?" ("Help" romacs-mail-search-help)
-  "x" ("Quit" quit-window)
-  "q" ("Quit" quit-window))
+  "q" ("Quit (x)" quit-window))
+;; Keys that repeat another's command: bound, not listed in the menu.
+(keymap-set romacs-mail-search-mode-map "b" #'scroll-down-command)
+(keymap-set romacs-mail-search-mode-map "g" #'romacs-mail-search-refresh)
+(keymap-set romacs-mail-search-mode-map "u" #'romacs-mail-search-refresh)
+(keymap-set romacs-mail-search-mode-map "x" #'quit-window)
 
 (defun romacs-mail-search-help ()
   "Open the floating glass command menu for `romacs-mail-search-mode'."

@@ -385,10 +385,11 @@ CRLF line ends count as LF."
 
 (defun romacs-mail-show--fold-line (key count open)
   "Return the line leading a fold KEY of COUNT quoted lines, OPEN or not."
-  (propertize (concat (romacs-mail-glyph (if open 'open 'closed) 'romacs-mail-count)
+  (propertize (concat (romacs-mail-glyph (if open 'open 'closed) 'romacs-mail-quoted)
                       (propertize (format " %d quoted lines" count) 'face 'romacs-mail-quoted)
                       "\n")
               'romacs-mail-fold key
+              'romacs-mail-fold-line t
               'mouse-face 'highlight
               'help-echo (substitute-command-keys
                           (if open "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle]: fold the quote"
@@ -461,11 +462,19 @@ CRLF line ends count as LF."
     "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-help] help")
   "Whole key-hint pairs shown in the thread header line as space permits.")
 
-(defun romacs-mail-show--header-line (subject max-w)
-  "Build thread header line for SUBJECT with whole key hints fitting MAX-W."
-  (let* ((subj-str (propertize subject 'face 'romacs-mail-header-subject))
+(defun romacs-mail-show--header-line (subject max-w &optional from)
+  "Build thread header line for SUBJECT with whole key hints fitting MAX-W.
+FROM, for a pane showing one message, leads it: the sender stays in
+view however far the message scrolls."
+  (let* ((sender (if from
+                     (let ((name (string-trim (car (split-string from " <")) "[\" ]+" "[\" ]+")))
+                       (concat (romacs-mail-sender-chip from) " "
+                               (propertize name 'face (romacs-mail-author-face from))
+                               (propertize " · " 'face 'romacs-mail-muted)))
+                   ""))
+         (subj-str (concat sender (propertize subject 'face 'romacs-mail-header-subject)))
          ;; Subject uses :height 1.1; scale its column footprint accordingly.
-         (subj-cols (+ 1 (ceiling (* 1.1 (string-width subject)))))
+         (subj-cols (+ 1 (string-width sender) (ceiling (* 1.1 (string-width subject)))))
          (room (- max-w subj-cols 3))
          (hints (if (> room 6)
                     (romacs-mail-fit-key-hints romacs-mail-show--header-hints room 'romacs-mail-muted)
@@ -498,7 +507,10 @@ render ends."
                                      (gethash "subject" (car romacs-mail-show--messages)))
                                 "(no subject)")))
               (setq romacs-mail-show--last-width max-w
-                    header-line-format (romacs-mail-show--header-line subject max-w))
+                    header-line-format (romacs-mail-show--header-line
+                                        subject max-w
+                                        (and romacs-mail-show--message-id romacs-mail-show--messages
+                                             (gethash "from" (car romacs-mail-show--messages)))))
               (with-silent-modifications
                 (erase-buffer)
                 (if (null romacs-mail-show--messages)
@@ -545,6 +557,11 @@ When MARK-READ is non-nil, remove `unread' if any message shown is unread."
                     'error)
                  (let* ((vec (and (hash-table-p result) (gethash "messages" result)))
                         (msgs (and (vectorp vec) (append vec nil))))
+                   ;; A tree's pane draws its authors as the tree does.
+                   (setq-local romacs-mail-author-palette
+                               (if (buffer-live-p romacs-mail-show--tree)
+                                   (buffer-local-value 'romacs-mail-author-palette romacs-mail-show--tree)
+                                 (romacs-mail-author-palette msgs)))
                    (setq romacs-mail-show--messages msgs
                          romacs-mail-show--expanded
                          (or romacs-mail-show--expanded
@@ -685,8 +702,7 @@ Point goes to the fold's first line."
     (while (and (not found) (< pos (point-max)))
       (setq pos (min (point-max) (1+ pos)))
       (when (or (get-text-property pos 'romacs-mail-attachment)
-                (and (get-text-property pos 'romacs-mail-fold)
-                     (not (eq (get-text-property pos 'face) 'romacs-mail-quoted))))
+                (get-text-property pos 'romacs-mail-fold-line))
         (setq found pos))
       (setq pos (save-excursion (goto-char pos) (pos-eol))))
     (if found (goto-char found) (message "No more buttons"))))
@@ -818,17 +834,13 @@ Folds or unfolds the quote at point, else toggles the message at point."
   "Mail Thread"
   :parent special-mode-map
   :group "Read"
-  "n" ("Next message" romacs-mail-show-next)
-  "p" ("Previous message" romacs-mail-show-previous)
-  "N" ("Next message" romacs-mail-show-next)
-  "P" ("Previous message" romacs-mail-show-previous)
+  "n" ("Next message (N)" romacs-mail-show-next)
+  "p" ("Previous message (P)" romacs-mail-show-previous)
   "RET" ("Fold / open / toggle" romacs-mail-show-open-or-toggle)
   "TAB" ("Next button" romacs-mail-show-next-button)
+  :group "View"
   "T" ("Tree / flat view" romacs-mail-show-toggle-view)
   "$" ("Signature details" romacs-mail-show-signature)
-  "V" ("Raw message" romacs-mail-view-raw)
-  "w" ("Save attachment" romacs-mail-save-attachment)
-  "|" ("Pipe message" romacs-mail-pipe-message)
   :group "Tag"
   "a" ("Archive, next" romacs-mail-show-archive-then-next)
   "x" ("Archive, next or quit" romacs-mail-show-archive-then-next-or-exit)
@@ -838,8 +850,12 @@ Folds or unfolds the quote at point, else toggles the message at point."
   "-" ("Remove tags" romacs-mail-remove-tag)
   "*" ("Tag thread" romacs-mail-tag-all)
   "k" ("Tag menu…" romacs-mail-tag-jump)
+  :group "Message"
   "d" ("Delete" romacs-mail-delete)
   "c" ("Copy…" :keymap romacs-mail-stash-map)
+  "V" ("Raw message" romacs-mail-view-raw)
+  "w" ("Save attachment" romacs-mail-save-attachment)
+  "|" ("Pipe message" romacs-mail-pipe-message)
   :group "Compose"
   "r" ("Reply to sender" romacs-mail-show-reply)
   "R" ("Reply all" romacs-mail-show-reply-all)
@@ -850,10 +866,13 @@ Folds or unfolds the quote at point, else toggles the message at point."
   "t" ("Search by tag" romacs-mail-search-by-tag)
   "j" ("Saved search" romacs-mail-jump)
   "G" ("Sync" romacs-mail-sync)
-  "=" ("Refresh" romacs-mail-show-refresh)
-  "g" ("Refresh" romacs-mail-show-refresh)
+  "=" ("Refresh (g)" romacs-mail-show-refresh)
   "?" ("Help" romacs-mail-show-help)
   "q" ("Quit" romacs-mail-show-quit))
+;; Keys that repeat another's command: bound, not listed in the menu.
+(keymap-set romacs-mail-show-mode-map "N" #'romacs-mail-show-next)
+(keymap-set romacs-mail-show-mode-map "P" #'romacs-mail-show-previous)
+(keymap-set romacs-mail-show-mode-map "g" #'romacs-mail-show-refresh)
 
 (defun romacs-mail-show-help ()
   "Open the floating glass command menu for `romacs-mail-show-mode'."

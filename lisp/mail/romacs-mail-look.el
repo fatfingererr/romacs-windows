@@ -16,6 +16,10 @@
 (require 'romacs-icons)
 (require 'romacs-theme)
 
+(declare-function romacs-color-oklab "crates/romacs-vm/src/prims/colour.rs" (color))
+(declare-function romacs-color-from-oklab "crates/romacs-vm/src/prims/colour.rs" (lab))
+(declare-function romacs-color--oklch "crates/romacs-vm/src/prims/colour.rs" (l chroma hue))
+
 (defcustom romacs-mail-glyphs
   '((selected . "▌") (unread . "●") (replied . "↩")
     (open . "▾") (closed . "▸") (deep . "┄"))
@@ -65,8 +69,9 @@ month and day this year (`Nov 24'), else the year."
   "A row shown only for its place in the thread, as a filter's ancestors."
   :group 'romacs-mail)
 
-(defface romacs-mail-match '((t :inherit match))
-  "A filter's match in the rows it keeps."
+(defface romacs-mail-match '((t :inherit match :weight bold :underline t))
+  "A filter's match in the rows it keeps: bold and underlined, so it shows
+on the selected row too."
   :group 'romacs-mail)
 
 (defface romacs-mail-selected '((t :inherit hl-line :extend t))
@@ -81,9 +86,15 @@ month and day this year (`Nov 24'), else the year."
   "The `selected' glyph at the row or message being read."
   :group 'romacs-mail)
 
-(defconst romacs-mail--author-hues
-  '(blue magenta green yellow cyan orange bright-blue bright-magenta)
-  "Theme hues authors are coloured in, in order; never its dim greys.")
+(defconst romacs-mail--author-hues '(70 110 150 185 220 255 290 325)
+  "Oklch hues, in degrees, authors are coloured in: evenly apart, none of
+them the red an error is shown in (about 30).")
+
+(defconst romacs-mail--chip-hues '(90 165 200 240 275 310)
+  "Oklch hues, in degrees, of tag chips without a face of their own.")
+
+(defconst romacs-mail--amber-hue 75
+  "Oklch hue, in degrees, of a flag: amber, never an error's red.")
 
 (defconst romacs-mail-author-faces
   (vconcat (cl-loop for i below (length romacs-mail--author-hues)
@@ -101,16 +112,64 @@ month and day this year (`Nov 24'), else the year."
                        (format "Author colour %d of `romacs-mail-author-faces'." i)
                        :group 'romacs-mail))
 
-(defun romacs-mail-author-face (from)
-  "Return the face of sender FROM: the same for them everywhere."
-  (aref romacs-mail-author-faces
-        (mod (sxhash-equal (downcase (or from ""))) (length romacs-mail-author-faces))))
+(defvar romacs-mail-author-palette nil
+  "The author faces one view draws, by address, else nil.
+A view with several authors sets it from `romacs-mail-author-palette',
+so that no two of its authors share a colour while there are colours to
+spare.")
 
-(defun romacs-mail--hue-colour (hue)
-  "The theme's colour for HUE: its palette's, else its ANSI face's."
-  (or (and (fboundp 'romacs-theme-color) (romacs-theme-color hue))
-      (let ((face (intern-soft (format "ansi-color-%s" hue))))
-        (and face (facep face) (face-foreground face nil t)))))
+(defun romacs-mail--author-key (from)
+  "The address in sender FROM, else FROM itself, in lower case."
+  (let ((from (or from "")))
+    (downcase (save-match-data
+                (if (string-match "<\\([^>]+\\)>" from) (match-string 1 from) (string-trim from))))))
+
+(defun romacs-mail--author-slot (key)
+  "The author face KEY prefers: the same one in every view."
+  (mod (sxhash-equal key) (length romacs-mail-author-faces)))
+
+(defun romacs-mail-author-palette (messages)
+  "Return a palette for the senders of MESSAGES, a sequence of the
+daemon's message tables.  From the earliest, each sender takes the face
+they prefer, else the next one no earlier sender took, so that authors of
+one view differ; a later message never moves an earlier sender's colour."
+  (let* ((count (length romacs-mail-author-faces))
+         (taken (make-vector count nil))
+         (palette (make-hash-table :test #'equal))
+         (froms (mapcar (lambda (m) (gethash "from" m))
+                        (seq-sort (lambda (a b) (< (or (gethash "date" a) 0) (or (gethash "date" b) 0)))
+                                  messages))))
+    (dolist (from froms palette)
+      (let ((key (romacs-mail--author-key from)))
+        (unless (gethash key palette)
+          (let* ((slot (romacs-mail--author-slot key))
+                 (free (cl-loop for i below count
+                                for s = (mod (+ slot i) count)
+                                unless (aref taken s) return s)))
+            (when free (aset taken free t))
+            (puthash key (aref romacs-mail-author-faces (or free slot)) palette)))))))
+
+(defun romacs-mail-author-face (from)
+  "Return the face of sender FROM: theirs in `romacs-mail-author-palette',
+else the one they prefer."
+  (let ((key (romacs-mail--author-key from)))
+    (or (and romacs-mail-author-palette (gethash key romacs-mail-author-palette))
+        (aref romacs-mail-author-faces (romacs-mail--author-slot key)))))
+
+(defun romacs-mail--hue-colour (degrees)
+  "The colour at Oklch hue DEGREES that sits with the theme's text: the
+lightness of the default foreground, a little toward its background, at
+one chroma for every hue, so that hues alone tell colours apart; then
+kept readable on the background.  Nil when the theme has no colours."
+  (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
+        (bg (romacs-color-hex (face-background 'default nil t))))
+    (when (and fg bg)
+      (let* ((fl (car (romacs-color-oklab fg)))
+             (bl (car (romacs-color-oklab bg)))
+             (lightness (+ bl (* 0.8 (- fl bl))))
+             (colour (romacs-color-from-oklab
+                      (romacs-color--oklch lightness 0.13 (* degrees (/ float-pi 180))))))
+        (romacs-color-legible colour bg)))))
 
 (defun romacs-mail--blend (amount &optional contrast)
   "The default foreground AMOUNT of the way to the background, readable at
@@ -126,19 +185,32 @@ CONTRAST (4.5:1 by default), or nil when either is no colour."
     (and bg accent (romacs-color-mix bg accent amount))))
 
 (defun romacs-mail--set-spec (face attrs fallback)
-  "Make ATTRS FACE's default spec, else FALLBACK's when ATTRS has a nil value."
-  (face-spec-set face `((t ,@(if (cl-loop for (_ v) on attrs by #'cddr always v) attrs fallback)))
-                 'face-defface-spec))
+  "Make ATTRS FACE's default spec, else FALLBACK's when ATTRS has a nil value.
+A face not defined yet is left to its `defface'."
+  (when (facep face)
+    (face-spec-set face `((t ,@(if (cl-loop for (_ v) on attrs by #'cddr always v) attrs fallback)))
+                   'face-defface-spec)))
 
 (defun romacs-mail--derive-faces (&rest _)
   "Give the author, snippet, rail and selection faces the theme's colours."
   (when (display-graphic-p)
     (cl-loop for hue in romacs-mail--author-hues
              for i from 0
-             for colour = (romacs-mail--hue-colour hue)
              do (romacs-mail--set-spec (aref romacs-mail-author-faces i)
-                                       (list :foreground (and colour (romacs-color-legible colour)))
+                                       (list :foreground (romacs-mail--hue-colour hue))
                                        `(:inherit ,(aref romacs-mail--author-fallbacks i))))
+    (cl-loop for hue in romacs-mail--chip-hues
+             for i from 0
+             do (romacs-mail--set-spec (intern (format "romacs-mail-tag-%d" i))
+                                       (list :foreground (romacs-mail--hue-colour hue) :inherit 'romacs-mail-tag)
+                                       '(:inherit romacs-mail-tag)))
+    (let ((amber (romacs-mail--hue-colour romacs-mail--amber-hue)))
+      (romacs-mail--set-spec 'romacs-mail-flag-mark (list :foreground amber) '(:inherit warning))
+      (romacs-mail--set-spec 'romacs-mail-tag-flagged (list :foreground amber :inherit 'romacs-mail-tag)
+                             '(:inherit (warning romacs-mail-tag))))
+    ;; Quotes are read, not skimmed: nearer the text than a snippet.
+    (romacs-mail--set-spec 'romacs-mail-quoted (list :foreground (romacs-mail--blend 0.2 5.5))
+                           '(:inherit romacs-mail-snippet))
     (romacs-mail--set-spec 'romacs-mail-snippet (list :foreground (romacs-mail--blend 0.3)) '(:inherit shadow))
     (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 2.0)) '(:inherit shadow))
     (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5 3.0)) '(:inherit shadow))

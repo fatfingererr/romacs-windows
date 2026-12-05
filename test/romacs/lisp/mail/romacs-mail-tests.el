@@ -681,10 +681,11 @@ and `fake-toasts'."
                      '("inbox" "unread" "flagged" "replied" "zeta" "alpha" "beta") hidden 16))))
     (should-not (string-match-p "inbox\\|unread\\|flagged\\|replied" tags-str))
     (should (string-match-p " alpha " tags-str))
-    (should (string-match-p "\\+2" tags-str))
-    (should-not (string-match-p "bet\\|zet" tags-str)))
-  ;; Round 3 #4: consistent overflow rule (first chip + +N, or +N when narrow, empty below 4 cols).
-  (should (equal (substring-no-properties (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6)) " +2 "))
+    (should (string-match-p " beta " tags-str))
+    ;; No room left for zeta, cut or counted.
+    (should-not (string-match-p "zet\\|\\+" tags-str)))
+  ;; What fits shows; nothing at all below a chip's width.
+  (should (equal (substring-no-properties (romacs-mail-format-tags-bounded '("alpha" "beta") nil 6)) " beta "))
   (should (equal (romacs-mail-format-tags-bounded '("alpha" "beta") nil 3) ""))
   ;; Round 2 #3: narrow thread header drops whole key+label pairs (no bare "r").
   (let ((hdr (substring-no-properties
@@ -944,9 +945,17 @@ and `fake-toasts'."
     (let ((at (string-search "Side topic" (aref side 4))))
       (should (memq 'romacs-mail-match (ensure-list (get-text-property at 'face (aref side 4))))))
     (should (eq (get-text-property (- (length (aref context 4)) 1) 'face (aref context 4)) 'romacs-mail-context))
-    ;; Narrow: a badge without the name.
-    (should (= (string-width (aref narrow 3)) 3))
-    (should (= (string-width (aref narrow 1)) 3))
+    ;; Narrow: a badge and the first name; state slots stay their width.
+    (should (string-match-p "\\` A  Ann\\'" (substring-no-properties (aref narrow 3))))
+    (should (= (string-width (aref narrow 1)) 5))
+    ;; The last column ends in `…' where its room ends, never at the window's edge.
+    (let ((cut (aref (romacs-mail-tree--format-row
+                      (aref rows 2) (plist-put (copy-sequence ctx) :thread-cols 8) "│ ╰─")
+                     4)))
+      (should (= (string-width cut) 8))
+      (should (string-suffix-p "…" cut)))
+    (should (= (string-width (aref reply 1)) 9))
+    (should (= (string-width (aref context 1)) 9))
     ;; Same sender, same colour, wherever it shows.
     (should (equal (romacs-mail-author-face "Ann <ann@example.org>")
                    (romacs-mail-author-face "Ann <ann@example.org>")))
@@ -955,13 +964,47 @@ and `fake-toasts'."
 (ert-deftest romacs-mail-tag-chips-pass-over-only-what-does-not-fit ()
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") nil 20))))
-    (should (string-match-p "short" chips))
-    (should (string-match-p "\\+1" chips))
+    (should (string-match-p "a-very-long-lis…" chips))
     (should (<= (string-width chips) 20)))
+  ;; Room left: the tag passed over shows cut, not as `+1'.
+  (let ((chips (substring-no-properties
+                (romacs-mail-format-tags-bounded '("a-long-tag-name" "alpha") nil 16))))
+    (should (string-match-p " alpha " chips))
+    (should (string-match-p "a-lo.*…" chips))
+    (should-not (string-match-p "\\+" chips))
+    (should (<= (string-width chips) 16)))
+  ;; Two passed over and room for one: it shows cut, the other counts.
+  (let ((chips (substring-no-properties
+                (romacs-mail-format-tags-bounded '("b-long-tag-name" "c-long-tag-name" "alpha") nil 22))))
+    (should (string-match-p "…" chips))
+    (should (string-match-p "\\+1" chips))
+    (should (<= (string-width chips) 22)))
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") '("inbox") 40))))
     (should (string-match-p "a-very-long-lis…" chips))
     (should (string-match-p "short" chips))))
+
+(ert-deftest romacs-mail-author-palette-keeps-a-view-apart ()
+  (let* ((msg (lambda (from date)
+                (let ((m (make-hash-table :test #'equal)))
+                  (puthash "from" from m) (puthash "date" date m) m)))
+         (names '("alice" "bob" "carol" "dave" "erin" "frank" "grace" "heidi"))
+         (msgs (cl-loop for n in names for d from 1
+                        collect (funcall msg (format "%s <%s@example.org>" (capitalize n) n) d)))
+         (palette (romacs-mail-author-palette (reverse msgs))))
+    ;; Eight authors, eight colours; a sender is keyed by address.
+    (should (= (length (delete-dups (hash-table-values palette))) 8))
+    (let ((romacs-mail-author-palette palette))
+      (should (eq (romacs-mail-author-face "A. <Alice@example.org>")
+                  (gethash "alice@example.org" palette))))
+    ;; A later author never moves an earlier one's colour.
+    (let ((fewer (romacs-mail-author-palette (butlast msgs))))
+      (dolist (n (butlast names))
+        (let ((key (format "%s@example.org" n)))
+          (should (eq (gethash key fewer) (gethash key palette))))))
+    ;; With no palette, an author has the face they prefer.
+    (should (eq (romacs-mail-author-face "x@example.org")
+                (romacs-mail-author-face "X <x@example.org>")))))
 
 (ert-deftest romacs-mail-show-folds-long-quotes ()
   (should (equal (romacs-mail-show--body-blocks "Hi\r\n> a\r\n> b\nok")
@@ -972,6 +1015,10 @@ and `fake-toasts'."
       (should (string-match-p "▸ 5 quoted lines" (buffer-string)))
       (should-not (string-match-p "> 3" (buffer-string)))
       (should (string-match-p "> short" (buffer-string)))
+      ;; TAB lands on the fold line, whatever face it is drawn in.
+      (goto-char (point-min))
+      (romacs-mail-show-next-button)
+      (should (looking-at-p "▸ 5 quoted lines"))
       (should (equal (get-text-property (text-property-not-all (point-min) (point-max) 'romacs-mail-fold nil)
                                         'romacs-mail-fold)
                      '(7 . 0))))

@@ -11,7 +11,11 @@ lists directly from its read-only SQLite index.
   non-blocking socket connection, and read-only SQLite index access.
 - `lisp/mail/romacs-mail-look.el` owns what views draw with: the
   `romacs-mail-glyphs` defcustom, compact dates, and faces derived from the
-  theme (author palette, snippet, rail, context, selection) as defface specs.
+  theme (author, chip and flag hues in Oklch, snippet, rail, context,
+  selection) as defface specs.  An author's face is the one their address
+  hashes to, unless the view's `romacs-mail-author-palette` (set by a tree
+  and its pane, or a flat thread) moved them to a free one; the tree's
+  formatter binds it, since it may run outside the tree's buffer.
 - `lisp/mail/romacs-mail-commands.el` owns the commands every view shares
   (tagging, the `k` tag menu, `c` stash, raw/pipe/save, `s` query
   completion, jump, sync) and the tag-count cache.  A view says what they

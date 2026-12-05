@@ -420,9 +420,11 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
 (defconst romacs-mail-tag-chip-cols 18
   "Widest a tag chip is: a longer tag's name ends in `…'.")
 
-(defun romacs-mail-format-tag (tag)
-  "Format TAG as a coloured chip string, at most `romacs-mail-tag-chip-cols' wide."
-  (let ((name (romacs-mail-truncate-width tag (- romacs-mail-tag-chip-cols 2))))
+(defun romacs-mail-format-tag (tag &optional cols)
+  "Format TAG as a coloured chip string, at most COLS wide (by default
+`romacs-mail-tag-chip-cols'; t for its whole name)."
+  (let* ((cols (or cols romacs-mail-tag-chip-cols))
+         (name (if (eq cols t) tag (romacs-mail-truncate-width tag (- cols 2)))))
     (propertize (concat " " name " ") 'face (romacs-mail-tag-face tag)
                 'help-echo (and (not (equal name tag)) tag))))
 
@@ -439,32 +441,36 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
         (push tag kept)))
     (sort kept #'string<)))
 
-(defun romacs-mail--pack-chips (chips budget)
-  "Return (KEPT . LEFT): those of CHIPS that fit BUDGET columns in order,
-one space apart, each passed over only when it alone does not fit, and
-how many were passed over."
-  (let ((kept nil) (used 0) (left 0))
-    (dolist (chip chips)
-      (let ((need (+ (if kept 1 0) (string-width chip))))
-        (if (<= (+ used need) budget)
-            (setq kept (cons chip kept) used (+ used need))
-          (setq left (1+ left)))))
-    (cons (nreverse kept) left)))
+(defconst romacs-mail--chip-least 5
+  "Fewest columns a cut chip takes: a space, two letters, `…', a space.")
 
 (defun romacs-mail-format-tags-bounded (tags hidden max-cols)
   "Format visible TAGS (excluding HIDDEN), sorted, within MAX-COLS columns.
-A tag too wide for what is left is passed over, not the ones after it;
-those passed over count in a closing `+N' chip."
-  (let* ((chips (mapcar #'romacs-mail-format-tag (romacs-mail-visible-tags tags hidden)))
-         (packed (romacs-mail--pack-chips chips max-cols)))
-    (when (> (cdr packed) 0)
-      (setq packed (romacs-mail--pack-chips
-                    chips (- max-cols 1 (string-width (format " +%d " (length chips)))))))
-    (let ((kept (mapconcat #'identity (car packed) " "))
-          (more (propertize (format " +%d " (cdr packed)) 'face 'romacs-mail-tag)))
-      (cond ((= (cdr packed) 0) kept)
-            ((string-empty-p kept) (if (<= (string-width more) max-cols) more ""))
-            (t (concat kept " " more))))))
+A tag too wide for what is left is passed over, not the ones after it.
+The first passed over then takes the room left, cut with `…'; a `+N'
+chip counts any more, when it fits."
+  (let ((kept nil) (used 0) (passed nil))
+    (dolist (tag (romacs-mail-visible-tags tags hidden))
+      (let* ((chip (romacs-mail-format-tag tag))
+             (need (+ (if kept 1 0) (string-width chip))))
+        (if (<= (+ used need) max-cols)
+            (setq kept (cons chip kept) used (+ used need))
+          (push tag passed))))
+    (setq passed (nreverse passed))
+    (let* ((more (lambda (n) (propertize (format " +%d " n) 'face 'romacs-mail-tag)))
+           (reserve (if (cdr passed) (1+ (string-width (funcall more (length passed)))) 0))
+           (room (- max-cols used (if kept 1 0) reserve)))
+      (when (and passed (>= room romacs-mail--chip-least))
+        (setq kept (cons (romacs-mail-format-tag (car passed) (min room romacs-mail-tag-chip-cols)) kept)
+              used (+ used (if (cdr kept) 1 0) (string-width (car kept)))
+              passed (cdr passed)))
+      (let ((line (mapconcat #'identity (nreverse kept) " ")))
+        (if (null passed)
+            line
+          (let ((tail (funcall more (length passed))))
+            (cond ((string-empty-p line) (if (<= (string-width tail) max-cols) tail ""))
+                  ((<= (+ used 1 (string-width tail)) max-cols) (concat line " " tail))
+                  (t line))))))))
 
 (defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
   "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.
@@ -921,6 +927,8 @@ Connects and queues the request if the handshake has not finished yet."
 
 (add-hook 'emacs-startup-hook #'romacs-mail--schedule-autostart)
 ;;;###autoload (add-hook 'emacs-startup-hook (lambda () (when (and (bound-and-true-p romacs-mail-accounts) (or (not (boundp 'romacs-mail-autostart)) romacs-mail-autostart) (not noninteractive)) (romacs-mail--schedule-autostart))))
+
+(romacs-mail--derive-faces)             ; now the chip and quote faces exist
 
 (provide 'romacs-mail)
 ;;; romacs-mail.el ends here
