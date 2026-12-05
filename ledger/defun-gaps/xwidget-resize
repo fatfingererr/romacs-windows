@@ -1,1 +1,4 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/xwidget.el xwidget-adjust-size-to-content
+called: lisp/xwidget.el xwidget-webkit-adjust-size
+called: lisp/xwidget.el xwidget-webkit-adjust-size-to-window

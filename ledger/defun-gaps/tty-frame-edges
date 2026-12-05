@@ -1,1 +1,2 @@
 terminal frames: Romacs has none (GUI and batch only)
+called: lisp/frame.el frame-edges

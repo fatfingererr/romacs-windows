@@ -1,1 +1,3 @@
 D-Bus: not linked
+called: lisp/system-sleep.el system-sleep--dbus-delay-lock
+called: lisp/system-sleep.el system-sleep--unblock-sleep

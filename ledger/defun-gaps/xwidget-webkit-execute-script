@@ -1,1 +1,15 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/net/shr.el shr-tag-video
+called: lisp/xwidget.el xwidget-webkit-end-edit-textarea
+called: lisp/xwidget.el xwidget-webkit-get-selection
+called: lisp/xwidget.el xwidget-webkit-insert-string
+called: lisp/xwidget.el xwidget-webkit-scroll-backward
+called: lisp/xwidget.el xwidget-webkit-scroll-bottom
+called: lisp/xwidget.el xwidget-webkit-scroll-down
+called: lisp/xwidget.el xwidget-webkit-scroll-forward
+called: lisp/xwidget.el xwidget-webkit-scroll-top
+called: lisp/xwidget.el xwidget-webkit-scroll-up
+called: lisp/xwidget.el xwidget-webkit-show-element
+called: lisp/xwidget.el xwidget-webkit-show-id-element
+called: lisp/xwidget.el xwidget-webkit-show-id-or-named-element
+called: lisp/xwidget.el xwidget-webkit-show-named-element

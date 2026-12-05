@@ -1,1 +1,2 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/faces.el set-face-attribute-from-resource

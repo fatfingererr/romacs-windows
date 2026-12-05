@@ -1,1 +1,5 @@
 platform: X11 build only (Romacs frames are Wayland, pgtk-style)
+called: lisp/x-dnd.el x-dnd-do-offix-drop
+called: lisp/x-dnd.el x-dnd-handle-motif
+called: lisp/x-dnd.el x-dnd-handle-xdnd
+called: lisp/x-dnd.el x-dnd-handle-xds-drop

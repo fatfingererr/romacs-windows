@@ -1,1 +1,7 @@
 D-Bus: not linked
+called: lisp/net/dbus.el dbus-call-method
+called: lisp/net/dbus.el dbus-call-method-asynchronously
+called: lisp/net/dbus.el dbus-check-arguments
+called: lisp/net/dbus.el dbus-method-error-internal
+called: lisp/net/dbus.el dbus-method-return-internal
+called: lisp/net/dbus.el dbus-send-signal
