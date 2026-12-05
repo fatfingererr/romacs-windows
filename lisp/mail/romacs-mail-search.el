@@ -86,6 +86,10 @@ threads only, also when it searches again for changed mail.")
 (defvar-local romacs-mail-search--pending nil
   "The query asked and not yet answered, or nil.")
 
+(defvar-local romacs-mail-search--changed nil
+  "Non-nil when mail changed while a search was asked: search again
+once it is answered.")
+
 (defvar-local romacs-mail-search--shown nil
   "The query and the daemon's `from', `where' and `args' the list shows.")
 
@@ -438,14 +442,17 @@ quiet about a query not yet whole."
                    (setq romacs-mail-search--hits (make-hash-table :test #'eql)))
                  (setq romacs-mail-search--query query)
                  (force-mode-line-update)
-                 (romacs-mail-search--apply-reply result))))))))))
+                 (romacs-mail-search--apply-reply result)))
+             (when (and romacs-mail-search--changed romacs-mail-search--query)
+               (setq romacs-mail-search--changed nil)
+               (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)))))))))
 
 (defun romacs-mail-search--on-changed (params)
   "Notify every live search buffer that thread rows in PARAMS changed.
 Why the changed threads matched is asked again, all threads' when PARAMS
 names none.  Direct views refresh via `romacs-rows-changed'; materialized
 views re-run `search' with `replace' so archived or deleted rows leave
-the list, unless a search is already asked: its reply is as new."
+the list; while a search is asked, once it is answered."
   (let ((ids (let ((v (and (hash-table-p params) (gethash "threads" params))))
                (and (vectorp v) (append v nil)))))
     (dolist (buf (buffer-list))
@@ -461,8 +468,8 @@ the list, unless a search is already asked: its reply is as new."
              ((not (and (integerp romacs-mail-search--search-id)
                         romacs-mail-search--query))
               (romacs-rows-changed romacs-mail-search--source ids))
-             ((not romacs-mail-search--pending)
-              (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)))))))))
+             (romacs-mail-search--pending (setq romacs-mail-search--changed t))
+             (t (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)))))))))
 
 (defun romacs-mail-search--on-status (_params)
   "Refresh header-line busy indicators on open search buffers."

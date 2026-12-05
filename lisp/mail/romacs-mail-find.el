@@ -61,6 +61,18 @@ outside double quotes."
         ((or ?\s ?\t) (unless quoted (setq start (1+ i))))))
     start))
 
+(defun romacs-mail-find--field-end (string suffix)
+  "Index in SUFFIX, the text after STRING, where STRING's last term ends:
+at the first blank outside double quotes."
+  (let ((quoted (cl-oddp (cl-count ?\" string :start (romacs-mail-find--field-start string))))
+        (end nil))
+    (dotimes (i (length suffix))
+      (unless end
+        (pcase (aref suffix i)
+          (?\" (setq quoted (not quoted)))
+          ((or ?\s ?\t) (unless quoted (setq end i))))))
+    (or end (length suffix))))
+
 (defun romacs-mail-find--matching (text candidates)
   "CANDIDATES holding TEXT anywhere, case folded, in their order."
   (let ((case-fold-search t) (re (regexp-quote text)))
@@ -168,7 +180,7 @@ that asks it."
                       (display-sort-function . identity)
                       (affixation-function . ,(lambda (cands) (romacs-mail-find--people-rows cands names typed)))))
           (`(boundaries . ,suffix)
-           `(boundaries ,start . ,(length (car (split-string suffix "[ \t]")))))
+           `(boundaries ,start . ,(romacs-mail-find--field-end string suffix)))
           (_
            (let* ((text (romacs-mail-find--people-text field))
                   (people (and text (romacs-mail-find--people text minibuffer)))

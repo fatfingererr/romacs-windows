@@ -658,7 +658,12 @@ and `fake-toasts'."
           (romacs-mail-search--on-changed (romacs-agent-rpc-object "threads" [1]))
           (should-not (gethash 1 romacs-mail-search--hits))
           (should (eq (gethash 2 romacs-mail-search--hits) 'none))
-          (should-not (romacs-mail-tests--wait (lambda () (= (length search-calls) 3)) 0.3)))))))
+          (should-not (romacs-mail-tests--wait (lambda () (= (length search-calls) 3)) 0.3))
+          ;; ...until the asked one is answered: then once more.
+          (romacs-mail-search--run "from:alice")
+          (should (romacs-mail-tests--wait (lambda () (= (length search-calls) 4))))
+          (should-not romacs-mail-search--changed)
+          (should-not (romacs-mail-tests--wait (lambda () (= (length search-calls) 5)) 0.3)))))))
 
 (ert-deftest romacs-mail-autostart-schedules-on-startup-and-late-account ()
   (romacs-mail-tests--with-daemon #'romacs-mail-tests--default-handler
@@ -1391,6 +1396,13 @@ page after page, not only those drawn."
 (ert-deftest romacs-mail-find-completes-the-last-term ()
   (should (= (romacs-mail-find--field-start "from:ann tag:in") 9))
   (should (= (romacs-mail-find--field-start "subject:\"a b") 0))
+  ;; A quoted value ends at its closing quote, blanks inside it kept.
+  (let ((table (romacs-mail-find--table)))
+    (should (equal (completion-boundaries "is:unread folder:" table nil "\"Client Projects\" tag:inbox")
+                   '(10 . 17)))
+    (should (equal (completion-boundaries "folder:\"Client" table nil " Projects\" tag:inbox")
+                   '(0 . 10)))
+    (should (equal (completion-boundaries "from:ann" table nil " tag:inbox") '(0 . 0))))
   (should (equal (romacs-mail-find--people-text "from:stef") "stef"))
   (should-not (romacs-mail-find--people-text "from:"))
   (let ((people (list (romacs-agent-rpc-object "name" "Ann Example" "address" "ann@example.org"))))
