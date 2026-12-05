@@ -60,9 +60,10 @@ pub fn execute_search(
     fast: Option<&FastIndex>,
     query: &str,
     now_unix: i64,
+    utc_offset: i64,
     search_id: i64,
 ) -> Result<SearchReply, MailError> {
-    match compile_search(query, now_unix)? {
+    match compile_search(query, now_unix, utc_offset)? {
         CompiledSearch::Direct(reply) => Ok(reply),
         CompiledSearch::FtsFast {
             fts_match,
@@ -145,8 +146,9 @@ pub fn execute_count(
     fast: Option<&FastIndex>,
     query: &str,
     now_unix: i64,
+    utc_offset: i64,
 ) -> Result<i64, MailError> {
-    match compile_search(query, now_unix)? {
+    match compile_search(query, now_unix, utc_offset)? {
         CompiledSearch::Direct(reply) => count_direct(conn, &reply),
         CompiledSearch::FtsFast {
             fts_match,

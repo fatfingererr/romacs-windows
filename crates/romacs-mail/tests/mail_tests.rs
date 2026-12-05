@@ -20,9 +20,7 @@ use romacs_mail::mime::{extract_part, parse_for_index, parse_for_show};
 use romacs_mail::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailConfig};
 use romacs_mail::net::{NetError, allow_recipients};
 use romacs_mail::query::compiler::{CompiledSearch, compile_message_where, compile_search};
-use romacs_mail::query::date::{
-    days_from_civil, local_utc_offset, parse_date_range, parse_date_range_with_offset,
-};
+use romacs_mail::query::date::{days_from_civil, parse_date_range, parse_utc_offset_hhmm};
 use romacs_mail::query::parser::{Expr, Term, parse_query};
 use romacs_mail::server::{ServerPaths, start_server};
 use serde_json::{Value, json};
@@ -217,14 +215,14 @@ fn maildir_flags_ignore_and_pure_rename_planner() {
 #[test]
 fn query_parser_dates_and_compiler() {
     let now = 1_796_450_400; // 2026-12-05T06:00:00Z
-    let b_today = parse_date_range("today", now).expect("today");
+    let b_today = parse_date_range("today", now, 0).expect("today");
     assert!(b_today.start.unwrap() <= now && now <= b_today.end.unwrap());
-    let b_7d = parse_date_range("7d..", now).expect("7d..");
+    let b_7d = parse_date_range("7d..", now, 0).expect("7d..");
     assert_eq!(b_7d.start, Some(now - 7 * 86_400));
     assert_eq!(b_7d.end, None);
-    let b_cal = parse_date_range("2026-11-01..2026-12-01", now).expect("calendar range");
+    let b_cal = parse_date_range("2026-11-01..2026-12-01", now, 0).expect("calendar range");
     assert!(b_cal.start.unwrap() < b_cal.end.unwrap());
-    assert!(parse_date_range("not-a-date", now).is_err());
+    assert!(parse_date_range("not-a-date", now, 0).is_err());
 
     assert_eq!(parse_query("*").unwrap(), Expr::All);
     assert_eq!(
@@ -245,12 +243,12 @@ fn query_parser_dates_and_compiler() {
     assert!(parse_query("\"unclosed").is_err());
 
     // Direct fast paths
-    assert!(matches!(compile_search("*", now).unwrap(), CompiledSearch::Direct(r) if r.from == "threads"));
-    assert!(matches!(compile_search("tag:inbox", now).unwrap(), CompiledSearch::Direct(r) if r.from == "thread_tag_rows"));
+    assert!(matches!(compile_search("*", now, 0).unwrap(), CompiledSearch::Direct(r) if r.from == "threads"));
+    assert!(matches!(compile_search("tag:inbox", now, 0).unwrap(), CompiledSearch::Direct(r) if r.from == "thread_tag_rows"));
     // Pure FTS fast path
-    assert!(matches!(compile_search("from:alice emacs", now).unwrap(), CompiledSearch::FtsFast { excl_mask: 7, .. }));
+    assert!(matches!(compile_search("from:alice emacs", now, 0).unwrap(), CompiledSearch::FtsFast { excl_mask: 7, .. }));
     // Excluded tag named -> removed from excl_mask
-    let (sql_spam, args_spam) = compile_message_where("tag:spam", now, true).unwrap();
+    let (sql_spam, args_spam) = compile_message_where("tag:spam", now, 0, true).unwrap();
     assert!(sql_spam.contains("excluded_mask"));
     // spam=1 named, so only deleted(2)|muted(4) = 6 remain excluded
     assert_eq!(args_spam.last().unwrap().to_json(), json!(6));
@@ -313,13 +311,13 @@ fn index_threading_show_spill_and_parts() {
     assert_eq!(stats.messages_added, 3);
 
     let fast = FastIndex::load(&conn).expect("fast index");
-    assert_eq!(execute_count(&conn, Some(&fast), "*", 1_800_000_000).unwrap(), 2);
+    assert_eq!(execute_count(&conn, Some(&fast), "*", 1_800_000_000, 0).unwrap(), 2);
     assert_eq!(
-        execute_count(&conn, Some(&fast), "unique_keyword_alpha", 1_800_000_000).unwrap(),
+        execute_count(&conn, Some(&fast), "unique_keyword_alpha", 1_800_000_000, 0).unwrap(),
         1
     );
 
-    let search_all = execute_search(&mut conn, Some(&fast), "*", 1_800_000_000, 1).unwrap();
+    let search_all = execute_search(&mut conn, Some(&fast), "*", 1_800_000_000, 0, 1).unwrap();
     let p1 = read_thread_page(&conn, &search_all, 1).unwrap();
     assert_eq!(p1.len(), 1);
     assert_eq!(p1[0].subject, "Huge Mail");
@@ -387,6 +385,7 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
         &["flagged".into()],
         &["unread".into()],
         1_800_000_000,
+        0,
         true,
     )
     .unwrap();
@@ -400,6 +399,7 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
         &["replied".into()],
         &[],
         1_800_000_000,
+        0,
         false,
     )
     .unwrap();
@@ -418,8 +418,8 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
     let imp = import_notmuch_dump(&mut conn, Cursor::new(dump)).unwrap();
     assert_eq!(imp.messages_matched, 2);
     let fast2 = FastIndex::load(&conn).unwrap();
-    assert_eq!(execute_count(&conn, Some(&fast2), "*", 1_800_000_000).unwrap(), 1);
-    assert_eq!(execute_count(&conn, Some(&fast2), "tag:spam", 1_800_000_000).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast2), "*", 1_800_000_000, 0).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast2), "tag:spam", 1_800_000_000, 0).unwrap(), 1);
 
     // Incremental rescan picks up a newly added reply and merges it into the existing thread.
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -474,6 +474,7 @@ fn incremental_rescan_rename_preserves_message_id_and_user_tags() {
         &["custom-tag".into(), "project-x".into()],
         &[],
         1_800_000_000,
+        0,
         true,
     )
     .expect("add custom tags");
@@ -848,27 +849,26 @@ fn materialized_search_no_blind_eviction_replace_refresh_and_startup_clear() {
 
 #[test]
 fn local_timezone_dates_today_yesterday_and_calendar() {
-    // 2026-12-04 23:00:00 UTC is 2026-12-05 01:00:00 in UTC+2 (Europe/Athens winter).
+    // 2026-12-04 23:00:00 UTC is 2026-12-05 01:00:00 in UTC+2 (+7200).
     let now_utc = days_from_civil(2026, 12, 4) * 86_400 + 23 * 3600;
-    let utc_plus_2 = |_| 2 * 3600;
+    let utc_plus_2 = 2 * 3600;
 
-    let today = parse_date_range_with_offset("today", now_utc, utc_plus_2).expect("today");
-    let dec5_start_utc = days_from_civil(2026, 12, 5) * 86_400 - 2 * 3600;
-    let dec5_end_utc = days_from_civil(2026, 12, 6) * 86_400 - 2 * 3600 - 1;
+    let today = parse_date_range("today", now_utc, utc_plus_2).expect("today");
+    let dec5_start_utc = days_from_civil(2026, 12, 5) * 86_400 - utc_plus_2;
+    let dec5_end_utc = days_from_civil(2026, 12, 6) * 86_400 - utc_plus_2 - 1;
     assert_eq!(today.start, Some(dec5_start_utc));
     assert_eq!(today.end, Some(dec5_end_utc));
 
-    let yesterday =
-        parse_date_range_with_offset("yesterday", now_utc, utc_plus_2).expect("yesterday");
+    let yesterday = parse_date_range("yesterday", now_utc, utc_plus_2).expect("yesterday");
     assert_eq!(yesterday.start, Some(dec5_start_utc - 86_400));
     assert_eq!(yesterday.end, Some(dec5_start_utc - 1));
 
-    let cal = parse_date_range_with_offset("2026-12-05", now_utc, utc_plus_2).expect("cal");
+    let cal = parse_date_range("2026-12-05", now_utc, utc_plus_2).expect("cal");
     assert_eq!(cal, today);
 
-    // Host timezone lookup runs without error (and returns a valid offset in [-14h, +14h]).
-    let host_off = local_utc_offset(now_utc);
-    assert!((-14 * 3600..=14 * 3600).contains(&host_off));
+    assert_eq!(parse_utc_offset_hhmm("+0200\n"), Some(7200));
+    assert_eq!(parse_utc_offset_hhmm("-0530"), Some(-19_800));
+    assert_eq!(parse_utc_offset_hhmm("bad"), None);
 }
 
 #[test]
@@ -1042,9 +1042,9 @@ fn sent_copy_writes_atomic_cur_s_and_indexes_sent_only() {
     assert_eq!(changed.len(), 1);
 
     let fast = FastIndex::load(&conn).expect("fast");
-    assert_eq!(execute_count(&conn, Some(&fast), "tag:sent", 1_800_000_000).unwrap(), 1);
-    assert_eq!(execute_count(&conn, Some(&fast), "tag:inbox", 1_800_000_000).unwrap(), 0);
-    assert_eq!(execute_count(&conn, Some(&fast), "tag:unread", 1_800_000_000).unwrap(), 0);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:sent", 1_800_000_000, 0).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:inbox", 1_800_000_000, 0).unwrap(), 0);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:unread", 1_800_000_000, 0).unwrap(), 0);
 
     let msgs = show_thread(&conn, changed[0], &scratch_tmp).expect("show");
     assert_eq!(msgs.len(), 1);

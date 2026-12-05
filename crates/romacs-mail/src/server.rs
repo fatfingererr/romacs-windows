@@ -75,17 +75,12 @@ enum WriteCmd {
     MaterializeSearch {
         query: String,
         now_unix: i64,
+        utc_offset: i64,
         replace: Option<i64>,
         reply: Sender<Result<SearchReply, MailError>>,
     },
     DropSearch(i64),
-    Tag {
-        query: String,
-        add: Vec<String>,
-        remove: Vec<String>,
-        now_unix: i64,
-        reply: Sender<Result<u64, MailError>>,
-    },
+    Tag(TagCmd),
     IndexSentFile {
         path: PathBuf,
         folder: String,
@@ -93,6 +88,15 @@ enum WriteCmd {
     },
     TriggerIndex,
     Shutdown,
+}
+
+struct TagCmd {
+    query: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+    now_unix: i64,
+    utc_offset: i64,
+    reply: Sender<Result<u64, MailError>>,
 }
 
 struct SharedState {
@@ -449,8 +453,9 @@ fn handle_sent_copy(
 fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
     let query = req_str(params, "query")?;
     let replace = params.get("replace").and_then(Value::as_i64);
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
     let now = now_unix();
-    if let CompiledSearch::Direct(reply) = compile_search(query, now)? {
+    if let CompiledSearch::Direct(reply) = compile_search(query, now, utc_offset)? {
         if let Some(old) = replace {
             let _ = shared.writer_tx.send(WriteCmd::DropSearch(old));
         }
@@ -462,6 +467,7 @@ fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailErro
         .send(WriteCmd::MaterializeSearch {
             query: query.to_owned(),
             now_unix: now,
+            utc_offset,
             replace,
             reply: tx,
         })
@@ -478,14 +484,15 @@ fn handle_count(
     shared: &SharedState,
 ) -> Result<Value, MailError> {
     let query = req_str(params, "query")?;
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
     let owned;
     let conn = if let Some(c) = reader_conn { c } else {
         owned = open_reader(&shared.paths.index_path)?;
         &owned
     };
     let count = match shared.fast_index.read() {
-        Ok(fi) => execute_count(conn, Some(&fi), query, now_unix())?,
-        Err(_) => execute_count(conn, None, query, now_unix())?,
+        Ok(fi) => execute_count(conn, Some(&fi), query, now_unix(), utc_offset)?,
+        Err(_) => execute_count(conn, None, query, now_unix(), utc_offset)?,
     };
     Ok(json!({ "count": count }))
 }
@@ -527,16 +534,18 @@ fn handle_tag(params: &Value, shared: &SharedState) -> Result<Value, MailError> 
     let query = req_str(params, "query")?.to_owned();
     let add = opt_str_list(params, "add")?;
     let remove = opt_str_list(params, "remove")?;
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
     let (tx, rx) = bounded(1);
     shared
         .writer_tx
-        .send(WriteCmd::Tag {
+        .send(WriteCmd::Tag(TagCmd {
             query,
             add,
             remove,
             now_unix: now_unix(),
+            utc_offset,
             reply: tx,
-        })
+        }))
         .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
     let count = rx
         .recv()
@@ -578,6 +587,7 @@ fn handle_write_cmd(
         WriteCmd::MaterializeSearch {
             query,
             now_unix,
+            utc_offset,
             replace,
             reply,
         } => {
@@ -587,21 +597,15 @@ fn handle_write_cmd(
                 id
             });
             let res = match shared.fast_index.read() {
-                Ok(fi) => execute_search(conn, Some(&fi), &query, now_unix, sid),
-                Err(_) => execute_search(conn, None, &query, now_unix, sid),
+                Ok(fi) => execute_search(conn, Some(&fi), &query, now_unix, utc_offset, sid),
+                Err(_) => execute_search(conn, None, &query, now_unix, utc_offset, sid),
             };
             let _ = reply.send(res);
         }
         WriteCmd::DropSearch(id) => {
             let _ = drop_search_result(conn, id);
         }
-        WriteCmd::Tag {
-            query,
-            add,
-            remove,
-            now_unix,
-            reply,
-        } => write_tag(conn, &query, &add, &remove, now_unix, &reply, shared),
+        WriteCmd::Tag(cmd) => write_tag(conn, &cmd, shared),
         WriteCmd::IndexSentFile {
             path,
             folder,
@@ -634,30 +638,30 @@ fn write_configure(
     }
 }
 
-fn write_tag(
-    conn: &mut Connection,
-    query: &str,
-    add: &[String],
-    remove: &[String],
-    now_unix: i64,
-    reply: &Sender<Result<u64, MailError>>,
-    shared: &SharedState,
-) {
+fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
     let readonly = shared.config.lock().is_ok_and(|c| c.readonly);
-    match apply_tags(conn, query, add, remove, now_unix, readonly) {
+    match apply_tags(
+        conn,
+        &cmd.query,
+        &cmd.add,
+        &cmd.remove,
+        cmd.now_unix,
+        cmd.utc_offset,
+        readonly,
+    ) {
         Ok(tag_res) => {
             if !tag_res.changed_threads.is_empty()
                 && let Ok(mut fi) = shared.fast_index.write()
             {
                 let _ = fi.refresh_threads(conn, &tag_res.changed_threads);
             }
-            let _ = reply.send(Ok(tag_res.messages_changed));
+            let _ = cmd.reply.send(Ok(tag_res.messages_changed));
             if !tag_res.changed_threads.is_empty() {
                 shared.emit_changed(&tag_res.changed_threads, true);
             }
         }
         Err(e) => {
-            let _ = reply.send(Err(e));
+            let _ = cmd.reply.send(Err(e));
         }
     }
 }

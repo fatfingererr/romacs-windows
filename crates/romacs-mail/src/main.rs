@@ -10,6 +10,7 @@ use romacs_mail::db::schema::{
 };
 use romacs_mail::db::search::read_thread_page;
 use romacs_mail::model::{MailConfig, MailError, SearchReply};
+use romacs_mail::query::date::parse_utc_offset_hhmm;
 use romacs_mail::server::{ServerPaths, run_serve};
 use serde_json::json;
 use std::fs::File;
@@ -184,7 +185,10 @@ fn cmd_search(args: &[String]) -> Result<(), MailError> {
     }
     let query = terms.join(" ");
     let mut client = MailClient::connect(&socket_path)?;
-    let res = client.call("search", &json!({ "query": query }))?;
+    let res = client.call(
+        "search",
+        &json!({ "query": query, "utc_offset": cli_utc_offset() }),
+    )?;
     if raw_sql {
         println!("{res}");
         return Ok(());
@@ -200,7 +204,10 @@ fn cmd_count(args: &[String]) -> Result<(), MailError> {
     let (socket_path, rest) = split_socket_flag(args)?;
     let query = rest.join(" ");
     let mut client = MailClient::connect(&socket_path)?;
-    let res = client.call("count", &json!({ "query": query }))?;
+    let res = client.call(
+        "count",
+        &json!({ "query": query, "utc_offset": cli_utc_offset() }),
+    )?;
     println!("{res}");
     Ok(())
 }
@@ -264,7 +271,10 @@ fn cmd_tag(args: &[String]) -> Result<(), MailError> {
     }
     let query = query_parts.join(" ");
     let mut client = MailClient::connect(&socket_path)?;
-    let res = client.call("tag", &json!({ "query": query, "add": add, "remove": remove }))?;
+    let res = client.call(
+        "tag",
+        &json!({ "query": query, "add": add, "remove": remove, "utc_offset": cli_utc_offset() }),
+    )?;
     println!("{res}");
     Ok(())
 }
@@ -313,6 +323,17 @@ fn split_socket_flag(args: &[String]) -> Result<(PathBuf, Vec<&str>), MailError>
         i += 1;
     }
     Ok((socket_path, rest))
+}
+
+fn cli_utc_offset() -> i64 {
+    std::process::Command::new("date")
+        .arg("+%z")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|s| parse_utc_offset_hhmm(&s))
+        .unwrap_or(0)
 }
 
 fn next_arg<'a>(args: &'a [String], idx: &mut usize, flag: &str) -> Result<&'a str, MailError> {

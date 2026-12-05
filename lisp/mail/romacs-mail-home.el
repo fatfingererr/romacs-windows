@@ -147,7 +147,8 @@
     (dolist (entry romacs-mail-saved-searches)
       (let ((query (plist-get entry :query)))
         (romacs-mail-request
-         "count" (romacs-agent-rpc-object "query" query)
+         "count" (romacs-agent-rpc-object "query" query
+                                          "utc_offset" (or (car (current-time-zone)) 0))
          (lambda (result err)
            (when (and (not err) (hash-table-p result) (buffer-live-p buf))
              (with-current-buffer buf

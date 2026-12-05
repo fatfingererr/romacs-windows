@@ -50,9 +50,13 @@ pub enum CompiledSearch {
 ///
 /// # Errors
 /// Returns `MailError::Query` on invalid syntax or date/thread values.
-pub fn compile_search(query: &str, now_unix: i64) -> Result<CompiledSearch, MailError> {
+pub fn compile_search(
+    query: &str,
+    now_unix: i64,
+    utc_offset: i64,
+) -> Result<CompiledSearch, MailError> {
     let expr = parse_query(query)?;
-    compile_expr(&expr, now_unix, true)
+    compile_expr(&expr, now_unix, utc_offset, true)
 }
 
 /// Compile a query string to a message-level SQL predicate (used by `tag`).
@@ -62,10 +66,11 @@ pub fn compile_search(query: &str, now_unix: i64) -> Result<CompiledSearch, Mail
 pub fn compile_message_where(
     query: &str,
     now_unix: i64,
+    utc_offset: i64,
     exclude_defaults: bool,
 ) -> Result<(String, Vec<SqlParam>), MailError> {
     let expr = parse_query(query)?;
-    compile_to_message_sql(&expr, now_unix, exclude_defaults)
+    compile_to_message_sql(&expr, now_unix, utc_offset, exclude_defaults)
 }
 
 /// Compile a parsed `Expr` into a `CompiledSearch`.
@@ -75,6 +80,7 @@ pub fn compile_message_where(
 pub fn compile_expr(
     expr: &Expr,
     now_unix: i64,
+    utc_offset: i64,
     exclude_defaults: bool,
 ) -> Result<CompiledSearch, MailError> {
     if exclude_defaults
@@ -92,7 +98,7 @@ pub fn compile_expr(
             excl_mask,
         });
     }
-    let (msg_where, args) = compile_to_message_sql(expr, now_unix, exclude_defaults)?;
+    let (msg_where, args) = compile_to_message_sql(expr, now_unix, utc_offset, exclude_defaults)?;
     Ok(CompiledSearch::Materialize { msg_where, args })
 }
 
@@ -147,10 +153,12 @@ fn compute_excl_mask(expr: &Expr) -> u8 {
 fn compile_to_message_sql(
     expr: &Expr,
     now_unix: i64,
+    utc_offset: i64,
     exclude_defaults: bool,
 ) -> Result<(String, Vec<SqlParam>), MailError> {
     let mut ctx = EmitCtx {
         now_unix,
+        utc_offset,
         args: Vec::new(),
     };
     let core = emit_expr(expr, &mut ctx)?;
@@ -168,6 +176,7 @@ fn compile_to_message_sql(
 
 struct EmitCtx {
     now_unix: i64,
+    utc_offset: i64,
     args: Vec<SqlParam>,
 }
 
@@ -240,7 +249,7 @@ fn emit_term(term: &Term, ctx: &mut EmitCtx) -> Result<String, MailError> {
 }
 
 fn emit_date(spec: &str, ctx: &mut EmitCtx) -> Result<String, MailError> {
-    let bounds = parse_date_range(spec, ctx.now_unix)?;
+    let bounds = parse_date_range(spec, ctx.now_unix, ctx.utc_offset)?;
     match (bounds.start, bounds.end) {
         (Some(s), Some(e)) => {
             ctx.args.push(SqlParam::Int(s));

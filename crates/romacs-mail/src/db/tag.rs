@@ -34,9 +34,10 @@ pub fn apply_tags(
     add: &[String],
     remove: &[String],
     now_unix: i64,
+    utc_offset: i64,
     readonly: bool,
 ) -> Result<TagResult, MailError> {
-    let (msg_where, args) = compile_message_where(query, now_unix, false)?;
+    let (msg_where, args) = compile_message_where(query, now_unix, utc_offset, false)?;
     let targets = find_matching_messages(conn, &msg_where, &args)?;
     if targets.is_empty() || (add.is_empty() && remove.is_empty()) {
         return Ok(TagResult {

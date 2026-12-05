@@ -82,9 +82,11 @@ most once a second, so a long initial index does not keep redrawing lists.
 
 * Requests
 
-** search ={query, replace?}=
+** search ={query, replace?, utc_offset?}=
 → ={"from":S,"where":S,"args":[...],"search":N|null}=: pass =from=,
-=where= and =args= to =romacs-rows-sql=.  When the result is materialized
+=where= and =args= to =romacs-rows-sql=.  =utc_offset= (seconds east of
+UTC, default 0) anchors =date:today=, =date:yesterday= and calendar dates
+to the caller's local time.  When the result is materialized
 in =search_results=, =search= is its slot integer; for direct queries it
 is omitted or null.  Passing a prior slot in =replace= reuses or drops
 that slot (switching a materialized view to a direct query drops it);
@@ -102,8 +104,8 @@ messages does.  As in notmuch, messages tagged =spam=, =deleted= or =muted=
 match nothing unless the query names that tag: a thread shows when one of
 its other messages matches.
 
-** count ={query}=
-→ ={"count":N}=, threads.
+** count ={query, utc_offset?}=
+→ ={"count":N}=, threads.  =utc_offset= as in =search=.
 
 ** show ={thread}=
 → ={"messages":[M...]}=, oldest first.  Each M:

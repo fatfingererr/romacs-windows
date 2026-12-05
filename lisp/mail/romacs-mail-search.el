@@ -160,12 +160,15 @@ NOW is Unix seconds for relative date formatting (default current time)."
 
 (defun romacs-mail-search--run (query)
   "Run daemon `search' for QUERY in the current search buffer."
-  (let ((buf (current-buffer))
-        (gen (cl-incf romacs-mail-search--generation))
-        (params (if (integerp romacs-mail-search--search-id)
-                    (romacs-agent-rpc-object "query" query
-                                             "replace" romacs-mail-search--search-id)
-                  (romacs-agent-rpc-object "query" query))))
+  (let* ((buf (current-buffer))
+         (gen (cl-incf romacs-mail-search--generation))
+         (utc-offset (or (car (current-time-zone)) 0))
+         (params (if (integerp romacs-mail-search--search-id)
+                     (romacs-agent-rpc-object "query" query
+                                              "utc_offset" utc-offset
+                                              "replace" romacs-mail-search--search-id)
+                   (romacs-agent-rpc-object "query" query
+                                            "utc_offset" utc-offset))))
     (setq romacs-mail-search--query query
           header-line-format (romacs-mail-search--header-line))
     (romacs-mail-request
