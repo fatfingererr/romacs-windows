@@ -762,7 +762,7 @@ gutter, dimmer while the focus is in another window."
       ;; Typed in the minibuffer, the tree's windows keep their own points.
       (dolist (window (get-buffer-window-list nil nil t))
         (set-window-point window (point)))
-      (romacs-mail-tree--follow)
+      (romacs-mail-tree--mark-selection)
       (force-mode-line-update))))
 
 (defun romacs-mail-tree--set-filter (text)

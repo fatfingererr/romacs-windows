@@ -85,7 +85,7 @@ leaves free.  `h` is reserved: it opens every `keymap-popup` map's menu.
 | `z`           |                   | open as tree       |                     |                      |
 | `T`           |                   |                    | tree/flat view      | flat view            |
 | `H` `O`       |                   |                    |                     | fold replies, author |
-| `a` `x`       |                   | archive            | archive, next (/quit) | same               |
+| `a` `x`       |                   | archive (`x` quit) | archive, next (/quit) | same               |
 | `A` `X`       |                   |                    | archive thread (/quit) | same            |
 | `+` `-` `*`   |                   | tag, untag, all    | tag, untag, thread  | tag, untag, thread   |
 | `k`           |                   | tag menu           | tag menu            | tag menu             |
@@ -97,7 +97,7 @@ leaves free.  `h` is reserved: it opens every `keymap-popup` map's menu.
 | `m`           | compose           | compose            | compose             | compose              |
 | `=` `g`       | refresh           | refresh (`u` too)  | refresh             | refresh              |
 | `G`           | sync (`U` too)    | sync               | sync                | sync                 |
-| `q` `x`       | quit              | quit               | quit                | quit                 |
+| `q`           | quit              | quit (`x` too)     | quit                | quit                 |
 
 `k` (notmuch-tagging-keys): `a` archive, `u` unread, `f` flag, `s` spam,
 `S` not spam, `d` delete.  `c` (stash): `i` id, `f` from, `t` to, `s`
