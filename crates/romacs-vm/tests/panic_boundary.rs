@@ -15,6 +15,13 @@ use std::path::{Path, PathBuf};
 const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-display-runtime/src/presentation/pacing/tests.rs", 2,
      "tests of the present-mode choice failing closed, with no VM"),
+    ("crates/romacs-renderer-wgpu/src/image_cache.rs", 2,
+     "its import, and a decode worker's thread turning a decoder panic into a failed image, with no VM"),
+    ("crates/romacs-renderer-wgpu/src/model/gpu/tests.rs", 3, "tests of a model drawn on a lost GPU device, with no VM"),
+    ("crates/romacs-renderer-wgpu/src/renderer/root_picture/reach.rs", 1,
+     "a test of the reach collector after a panicking draw, with no VM"),
+    ("crates/romacs-renderer-wgpu/tests/support/child_result/tests.rs", 1,
+     "a test that the child result check panics on a rejected child, with no VM"),
     ("crates/romacs-vm-gui/src/main.rs", 2,
      "`main` holds no VM; the evaluator thread's top: the unwinding drops the VM, and the session ends"),
     ("crates/romacs-vm/src/gc.rs", 2,
