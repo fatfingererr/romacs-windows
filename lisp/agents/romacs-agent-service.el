@@ -1759,6 +1759,16 @@ whole units up to the budget, at least one, and a token continuing it."
                                                        :cursor (plist-get state :cursor) :units units))
               :null))))
 
+(defun romacs-agent-service--fold-line (scratch line from upto)
+  "Fold LINE, a record, into SCRATCH when its seq is FROM to UPTO; its seq,
+or nil when it is no record.  An old chat's journal is read from its
+seam on (`romacs-agent-events-pager'): those before FROM are folded already."
+  (when-let* ((record (ignore-errors (json-parse-string line :object-type 'hash-table
+                                                        :null-object :null :false-object :false)))
+              (seq (gethash "seq" record 0)))
+    (when (<= from seq upto) (romacs-agent-replay-record scratch record))
+    seq))
+
 (defun romacs-agent-service--replay (rpc session from upto after then fail)
   "Replay SESSION's records with FROM <= seq <= UPTO into a copy of it
 \(`romacs-agent-replay-copy', `romacs-agent-replay-record'),
@@ -1772,7 +1782,7 @@ RPC's connection or the service is gone."
   (let* ((scratch (romacs-agent-replay-copy session from))
          (pager (romacs-agent-events-pager session from))
          (place (cons (1- from) most-positive-fixnum)) (lines nil) (done nil)
-         (units nil) (unit nil) (bytes 0) (stopped nil) (read after) (step nil))
+         (units nil) (unit nil) (bytes 0) (stopped nil) (folded after) (step nil))
     (setq step
           (lambda ()
             (let ((scheduled nil))
@@ -1802,19 +1812,15 @@ RPC's connection or the service is gone."
                                 (`(,read . ,next) (setq lines read place next))
                                 (_ (setq place nil))))
                             (when-let* ((line (and (not done) (pop lines)))
-                                        (record (ignore-errors (json-parse-string line :object-type 'hash-table
-                                                                                  :null-object :null :false-object :false))))
-                              (let ((seq (gethash "seq" record 0)))
-                                (cond ((> seq upto) (setq done t stopped upto))
-                                      ;; Its journal's from its seam on: those before FROM folded already.
-                                      ((>= seq from) (setq read seq) (romacs-agent-replay-record scratch record)))))))
+                                        (seq (romacs-agent-service--fold-line scratch line from upto)))
+                              (if (> seq upto) (setq done t stopped upto) (setq folded (max folded seq))))))
                         (if (and (not done) (or lines place))
                             (progn (run-at-time 0 nil step) (setq scheduled t))
                           (setq done 'whole))))
                     (error (setq done (error-message-string err))))
                 (unless scheduled (funcall (cdr pager))))
               ;; Read to its end before UPTO: what it read is all it says.
-              (cond ((memq done '(whole t)) (funcall then (nreverse units) (or stopped (max read after))))
+              (cond ((memq done '(whole t)) (funcall then (nreverse units) (or stopped (max folded after))))
                     ((stringp done) (funcall fail done))))))
     (funcall step)))
 
