@@ -1,1 +1,3 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/emacs-lisp/bytecomp.el byte-compile-make-closure
+called: lisp/emacs-lisp/oclosure.el oclosure--copy

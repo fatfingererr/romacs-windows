@@ -1,1 +1,6 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/emacs-lisp/bytecomp.el byte-compile-lambda
+called: lisp/emacs-lisp/bytecomp.el byte-compile-make-closure
+called: lisp/emacs-lisp/cl-print.el cl-print-object (byte-code-function t)
+called: lisp/emacs-lisp/disass.el disassemble
+called: lisp/emacs-lisp/edebug.el edebug-unwrap*

@@ -1,1 +1,5 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/xwidget.el xwidget-webkit-back
+called: lisp/xwidget.el xwidget-webkit-forward
+called: lisp/xwidget.el xwidget-webkit-history-select-item
+called: lisp/xwidget.el xwidget-webkit-reload

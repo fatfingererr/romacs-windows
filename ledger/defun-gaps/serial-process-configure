@@ -1,1 +1,3 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/term.el serial-update-config-menu
+called: lisp/term.el serial-update-speed-menu

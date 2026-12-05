@@ -1,1 +1,2 @@
 platform: Android build only
+called: lisp/subr.el use-dialog-box-p

@@ -1,1 +1,8 @@
 terminal frames: Romacs has none (GUI and batch only)
+called: lisp/faces.el tty-run-terminal-initialization
+called: lisp/frame.el frame--current-background-mode
+called: lisp/info.el Info-mode
+called: lisp/mouse.el mouse-drag-frame-move
+called: lisp/mouse.el mouse-drag-frame-resize
+called: lisp/mouse.el mouse-drag-line
+called: lisp/server.el server-create-tty-frame

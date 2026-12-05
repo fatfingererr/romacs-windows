@@ -1,1 +1,18 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/emacs-lisp/bytecomp.el byte-compile--warning-source-offset
+called: lisp/emacs-lisp/bytecomp.el byte-compile-function-warn
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope--local-function-analyzer
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope--sym-pos
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-cl-macrolet
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-defmethod-1
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-interactive
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-lambda
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-loop-with
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-mode-line-construct-1
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-named-let
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-return-from
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-rx-1
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-rx-define
+called: lisp/emacs-lisp/elisp-scope.el elisp-scope-rx-let
+called: lisp/emacs-lisp/elisp-scope.el top-level
+called: lisp/emacs-lisp/macroexp.el macroexp-preserve-posification

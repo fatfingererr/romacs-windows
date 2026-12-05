@@ -1,1 +1,7 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/dired.el dired-dnd-popup-notice
+called: lisp/progmodes/gdb-mi.el gdb-edit-value-handler
+called: lisp/progmodes/gdb-mi.el gdb-get-location
+called: lisp/progmodes/gdb-mi.el gdb-var-create-handler
+called: lisp/progmodes/gdb-mi.el gdb-var-delete
+called: lisp/progmodes/gud.el gud-tooltip-tips

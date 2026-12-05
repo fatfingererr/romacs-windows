@@ -1,1 +1,5 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/xwidget.el xwidget-webkit--update-progress-timer-function
+called: lisp/xwidget.el xwidget-webkit-bookmark-jump-handler
+called: lisp/xwidget.el xwidget-webkit-callback
+called: lisp/xwidget.el xwidget-webkit-goto-url
