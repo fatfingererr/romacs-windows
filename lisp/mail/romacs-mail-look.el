@@ -93,6 +93,9 @@ them the red an error is shown in (about 30).")
 (defconst romacs-mail--chip-hues '(90 165 200 240 275 310)
   "Oklch hues, in degrees, of tag chips without a face of their own.")
 
+(defconst romacs-mail--unread-hue 255
+  "Oklch hue, in degrees, of the unread chip: a blue.")
+
 (defconst romacs-mail--amber-hue 75
   "Oklch hue, in degrees, of a flag: amber, never an error's red.")
 
@@ -167,19 +170,26 @@ else the one they prefer."
       (aref romacs-mail-author-faces (romacs-mail--author-slot (romacs-mail--author-key from)))))
 
 (defun romacs-mail--hue-colour (degrees)
-  "The colour at Oklch hue DEGREES that sits with the theme's text: the
-lightness of the default foreground, a little toward its background, at
-one chroma for every hue, so that hues alone tell colours apart; then
-kept readable on the background.  Nil when the theme has no colours."
+  "The colour at Oklch hue DEGREES that reads on the theme's background
+at 5.5:1, one chroma for every hue, so that hues alone tell colours
+apart.  It starts nearer the background than the text and moves toward
+the text only until it reads: a light theme's colours stay colours, not
+near-black.  Nil when the theme has no colours."
   (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
         (bg (romacs-color-hex (face-background 'default nil t))))
     (when (and fg bg)
       (let* ((fl (car (romacs-color-oklab fg)))
              (bl (car (romacs-color-oklab bg)))
-             (lightness (+ bl (* 0.8 (- fl bl))))
-             (colour (romacs-color-from-oklab
-                      (romacs-color--oklch lightness 0.13 (* degrees (/ float-pi 180))))))
-        (romacs-color-legible colour bg)))))
+             (step (if (> fl bl) 0.01 -0.01))
+             (hue (* degrees (/ float-pi 180)))
+             (lightness (+ bl (* 0.4 (- fl bl))))
+             (colour nil))
+        ;; Lightness alone moves, in Oklch, so the chroma that tells hues
+        ;; apart stays as far as the gamut allows.
+        (while (progn (setq colour (romacs-color-from-oklab (romacs-color--oklch lightness 0.13 hue)))
+                      (and (< (romacs-color-contrast colour bg) 5.5) (< 0 lightness 1)))
+          (setq lightness (+ lightness step)))
+        colour))))
 
 (defun romacs-mail--blend (amount &optional contrast)
   "The default foreground AMOUNT of the way to the background, readable at
@@ -214,6 +224,11 @@ A face not defined yet is left to its `defface'."
              do (romacs-mail--set-spec (intern (format "romacs-mail-tag-%d" i))
                                        (list :foreground (romacs-mail--hue-colour hue) :inherit 'romacs-mail-tag)
                                        '(:inherit romacs-mail-tag)))
+    ;; A theme's blue can be its accent, red on some: unread is a hue.
+    (romacs-mail--set-spec 'romacs-mail-tag-unread
+                           (list :foreground (romacs-mail--hue-colour romacs-mail--unread-hue)
+                                 :weight 'bold :inherit 'romacs-mail-tag)
+                           '(:inherit (romacs-icons-blue romacs-mail-tag) :weight bold))
     (let ((amber (romacs-mail--hue-colour romacs-mail--amber-hue)))
       (romacs-mail--set-spec 'romacs-mail-flag-mark (list :foreground amber) '(:inherit warning))
       (romacs-mail--set-spec 'romacs-mail-tag-flagged (list :foreground amber :inherit 'romacs-mail-tag)
