@@ -1217,3 +1217,25 @@ fn an_empty_popup_takes_the_location_its_opener_sets() {
     session.until("its end", |push| matches!(push, Push::Event { page: POPUP, event: PageEvent::LoadFinished, .. }));
     shut(child, session);
 }
+
+/// FedCM's native account-picker bubble dereferences NULL in windowless CEF
+/// (no Chrome browser window); `--disable-features=FedCm` keeps it off on
+/// secure origins such as localhost.
+#[test]
+fn fedcm_is_disabled_on_windowless_pages() {
+    let Some(runtime) = cef() else { return };
+    let dir = scratch("fedcm-off");
+    let staged = staged(&runtime, &dir.join("staged"));
+    let (url, _hits, stop) = http_server("<!doctype html><title>FedCM</title>");
+    let (child, mut session) = spawn(&staged, &dir.join("profile"));
+    session.until("Ready", |push| matches!(push, Push::Ready { .. }));
+    session.send(&Request::Open { page: 1, url, viewport: viewport(), hidden: false, load: 1 });
+    session.until("loaded", |push| matches!(push, Push::Event { page: 1, event: PageEvent::LoadFinished, load: 1, .. }));
+    assert_eq!(
+        session.evaluate(11, "isSecureContext && typeof window.IdentityCredential === 'undefined'"),
+        Some(serde_json::json!(true)),
+        "FedCM must be disabled in windowless CEF"
+    );
+    stop.store(true, Ordering::Release);
+    shut(child, session);
+}

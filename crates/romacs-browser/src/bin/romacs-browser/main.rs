@@ -187,6 +187,18 @@ impl CefArgs {
     fn get(&self) -> &MainArgs { &self.args }
 }
 
+/// Disable a Chromium feature without discarding any already listed in
+/// `--disable-features`.
+fn disable_feature(command_line: &CommandLine, feature: &str) {
+    let switch = CefString::from("disable-features");
+    let current = CefString::from(&command_line.switch_value(Some(&switch))).to_string();
+    if current.split(',').any(|entry| entry.trim() == feature) {
+        return;
+    }
+    let next = if current.is_empty() { feature.to_owned() } else { format!("{current},{feature}") };
+    command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(next.as_str())));
+}
+
 wrap_app! {
     struct HelperApp;
     impl App {
@@ -194,13 +206,16 @@ wrap_app! {
         /// that arrives as the last one's smooth-scroll animation ends, so
         /// End then Home lost the Home. HTTP credentials are the session's
         /// to ask (`dialogs.rs`): without its switch Chrome's own login
-        /// prompt takes them, which a windowless page cannot show.
+        /// prompt takes them, which a windowless page cannot show. FedCM's
+        /// native account-picker bubble assumes a Chrome browser window and
+        /// dereferences NULL in windowless mode, crashing the helper.
         fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
             let browser = process_type.is_none_or(|kind| kind.to_string().is_empty());
             if let (true, Some(command_line)) = (browser, command_line) {
                 for switch in ["disable-smooth-scrolling", "disable-chrome-login-prompt"] {
                     command_line.append_switch(Some(&CefString::from(switch)));
                 }
+                disable_feature(command_line, "FedCm");
             }
         }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> { Some(Process::new()) }
