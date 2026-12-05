@@ -38,17 +38,20 @@
   (eq 'gnosis-face-separator (get-text-property (line-beginning-position) 'face)))
 
 (ert-deftest gnosis-test-dashboard-home-sections-own-lines ()
-  "Each section starts on the line after its rule; no text shares a rule line."
+  "Dashboard has one rule under the title and blank lines between groups."
   (gnosis-test-with-db
     (gnosis-test-dashboard-home--weak-node)
     (with-temp-buffer
       (gnosis-test-dashboard-home--sections)
       (dolist (label '("Studied today: 0 attempts" "Due themata:"
-                       "Reviews per active day:" "Review streak:"
-                       "Inbox drafts: 2 i · Weak notes: 1 W" "r review"))
+                       "Reviews per active day:" "Review streak: 0 days"
+                       "Inbox drafts: 2 · Weak notes: 1"
+                       "r review   s study   p practice"))
         (goto-char (point-min))
         (should (search-forward label nil t))
         (should-not (gnosis-test-dashboard-home--rule-line-p)))
+      (should-not (string-search "Inbox drafts: 2 i" (buffer-string)))
+      (should-not (string-search "Weak notes: 1 W" (buffer-string)))
       (goto-char (point-min))
       (let ((rules 0))
         (while (not (eobp))
@@ -61,19 +64,25 @@
             (should-not (string-empty-p (string-trim (thing-at-point 'line t))))
             (forward-line 1))
           (forward-line 1))
-        (should (= rules (1- (length gnosis-dashboard-modules))))))))
+        (should (= rules 1))))))
 
 (ert-deftest gnosis-test-dashboard-home-semantic-faces ()
-  "Counts use the dashboard's faces; zero counts are dimmed."
+  "Counts use non-error accents for inbox/due, reserving error for overdue/severe."
+  (should-not (memq (face-attribute 'gnosis-dashboard-due :inherit) '(error warning)))
   (gnosis-test-with-db
     (with-temp-buffer
       (gnosis-test-dashboard-home--sections)
-      (dolist (case '(("Inbox drafts: " . gnosis-dashboard-due)
+      (dolist (case '(("Inbox drafts: " . gnosis-dashboard-value)
                       ("Weak notes: " . gnosis-dashboard-dim)
                       ("Due themata: " . gnosis-dashboard-dim)))
         (goto-char (point-min))
         (search-forward (car case))
-        (should (eq (cdr case) (get-text-property (point) 'face)))))))
+        (should (eq (cdr case) (get-text-property (point) 'face))))
+      ;; Key-hint action labels render in normal foreground (no shadow/dim face).
+      (goto-char (point-min))
+      (search-forward "r review")
+      (should (eq 'gnosis-dashboard-key (get-text-property (match-beginning 0) 'face)))
+      (should-not (get-text-property (+ (match-beginning 0) 2) 'face)))))
 
 (ert-deftest gnosis-test-dashboard-home-keys-and-menu ()
   "The home binds inbox, weak notes and the menu; it opens no menu by itself."

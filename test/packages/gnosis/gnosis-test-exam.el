@@ -770,25 +770,40 @@ Return (VALIDATOR TEXT POINT) as left by SUCCESSOR."
       (should (string-match-p "below target or unknown" (buffer-string))))))
 
 (ert-deftest gnosis-test-exam-hints-style-keys ()
-  "Keys in the hints are `help-key-binding', the prose under them dim."
+  "Keys in the hints are `help-key-binding', prose is dim, separated by a blank line."
   (let* ((hints (gnosis-exam--hints))
          (faces (lambda (pos) (ensure-list (get-text-property pos 'face hints))))
          (key (string-match "\\<d due\\>" hints))
          (prose (string-search "At risk" hints)))
     (should key)
+    (should (string-search "unknown.\n\n" hints))
     (should (memq 'help-key-binding (funcall faces key)))
     (should (memq 'shadow (funcall faces prose)))
     (should-not (memq 'help-key-binding (funcall faces prose)))))
 
-(ert-deftest gnosis-test-exam-bar-neighbours-differ ()
-  "Neighbouring bar segments differ in face and in shade."
+(ert-deftest gnosis-test-exam-bar-order-shades-and-faces ()
+  "Bar order matches legend order, urgent states are solid and non-urgent shades differ."
+  (should (equal '(:due :at-risk :scheduled :on-track :unseen)
+                 (mapcar #'car gnosis-exam--segments)))
+  (should (equal '(?█ ?█ ?▓ ?▒ ?░)
+                 (mapcar #'caddr gnosis-exam--segments)))
   (cl-loop for (a b) on gnosis-exam--segments while b
-           do (should-not (eq (nth 1 a) (nth 1 b)))
-           do (should-not (eq (nth 2 a) (nth 2 b))))
+           do (should-not (eq (nth 1 a) (nth 1 b))))
   (dolist (face '(gnosis-exam-due gnosis-exam-at-risk gnosis-exam-scheduled
                   gnosis-exam-on-track gnosis-exam-unseen))
     (should-not (memq (face-attribute face :inherit)
-                      '(font-lock-keyword-face font-lock-constant-face)))))
+                      '(font-lock-keyword-face font-lock-constant-face))))
+  ;; Legend text order matches bar segment order left-to-right.
+  (gnosis-test-exam--with-db
+    (gnosis-test-exam--thema 91 '("anat"))
+    (gnosis-exam-save "Order test" (gnosis-scheduler--add-days (gnosis--today-int) 20)
+                      '(("anat")))
+    (gnosis-test-exam--in-view
+      (let* ((text (buffer-string))
+             (positions (mapcar (lambda (seg) (string-search (nth 3 seg) text))
+                                gnosis-exam--segments)))
+        (should (cl-every #'integerp positions))
+        (should (equal positions (sort (copy-sequence positions) #'<)))))))
 
 (ert-deftest gnosis-test-exam-zero-counts-use-shadow-and-due-is-non-error ()
   "Zero counts render in `shadow'; only positive `at risk' uses bold `error';

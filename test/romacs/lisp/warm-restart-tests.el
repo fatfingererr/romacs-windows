@@ -1825,6 +1825,45 @@ and wait for it to end."
       (delete-directory gnosis-dir t)
       (delete-directory warm-restart-directory t))))
 
+(ert-deftest warm-restart-gnosis-weak-mode-saves-and-restores-passively ()
+  ;; Weak Notes (`gnosis-dashboard-weak-mode') is registered with the dashboard
+  ;; warm-restart handler and restores cleanly across a warm restart.
+  (require 'gnosis)
+  (require 'gnosis-dashboard)
+  (let* ((warm-restart-directory (make-temp-file "romacs-wr-gnosis-weak-" t))
+         (gnosis-dir (file-name-as-directory (make-temp-file "romacs-wr-gdir-weak-" t)))
+         (gnosis-db nil)
+         image)
+    (unwind-protect
+        (save-window-excursion
+          (gnosis--ensure-db)
+          (gnosis-dashboard-output-weak)
+          (with-current-buffer "*Gnosis Dashboard*"
+            (should (eq major-mode 'gnosis-dashboard-weak-mode))
+            (should (equal '(:view dashboard) (warm-restart--gnosis-view-descriptor))))
+          (let* ((plan (warm-restart-plan))
+                 (entry (cl-find "*Gnosis Dashboard*" (plist-get plan :buffers)
+                                 :key (lambda (e) (plist-get e :name)) :test #'equal)))
+            (should entry)
+            (should (eq 'handler (plist-get entry :strategy))))
+          (setq image (warm-restart-write))
+          (warm-restart--gnosis-close-db)
+          (when-let* ((b (get-buffer "*Gnosis Dashboard*"))) (kill-buffer b))
+          (warm-restart-restore-image image)
+          (should (sqlitep gnosis-db))
+          (with-current-buffer "*Gnosis Dashboard*"
+            (should (eq major-mode 'gnosis-dashboard-mode))
+            (should (eq gnosis-dashboard--buffer-owner 'dashboard))
+            (should (eq gnosis-dashboard--database gnosis-db))))
+      (when-let* ((b (get-buffer "*Gnosis Dashboard*")))
+        (with-current-buffer b
+          (when (and (boundp 'gnosis-dashboard--timer) (timerp gnosis-dashboard--timer))
+            (cancel-timer gnosis-dashboard--timer)))
+        (kill-buffer b))
+      (when gnosis-db (ignore-errors (gnosis-sqlite-close gnosis-db)))
+      (delete-directory gnosis-dir t)
+      (delete-directory warm-restart-directory t))))
+
 (ert-deftest warm-restart-gnosis-restore-preserves-occupied-buffer-and-guards-placeholder ()
   ;; Restoring a Gnosis view never overwrites an existing unrelated buffer
   ;; sharing its name, and deferred activation requires the exact placeholder

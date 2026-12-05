@@ -118,7 +118,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
          (funcall gnosis-dashboard-module-average-rev)
          (should (string-search "Studied today: 6 attempts" (buffer-string)))
          (should (string-search "Reviews per active day: 4.00" (buffer-string)))
-         (should (string-search "Review streak: 2 day(s)" (buffer-string))))
+         (should (string-search "Review streak: 2 days" (buffer-string))))
        (unwind-protect
            (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
              (gnosis-dashboard-history)
@@ -207,18 +207,21 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
         (should (equal (aref vec1 5) "New")))))))
 
 (ert-deftest gnosis-test-dashboard-output-themata-due ()
-  "Reviewed themata show their due date, marked once due."
+  "Reviewed themata distinguish overdue dates from due-today and future dates."
   (gnosis-test-with-db
    (gnosis-test-with-dashboard-state
     (let ((id (gnosis-test--add-basic-thema "Q?" "A")))
-      (dolist (offset '(-1 3))
-        (gnosis-sqlite-execute
-         gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
-         (list (gnosis--date-to-int (gnosis-date offset)) id))
-        (let ((due (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))
-          (should (equal due (apply #'format "%04d-%02d-%02d" (gnosis-date offset))))
-          (should (eq (and (< offset 0) 'gnosis-dashboard-due)
-                      (get-text-property 0 'face due)))))))))
+      (dolist (case '((-1 . gnosis-dashboard-overdue)
+                      (0 . gnosis-dashboard-due)
+                      (3 . nil)))
+        (let ((offset (car case))
+              (expected-face (cdr case)))
+          (gnosis-sqlite-execute
+           gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
+           (list (gnosis--date-to-int (gnosis-date offset)) id))
+          (let ((due (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))
+            (should (equal due (apply #'format "%04d-%02d-%02d" (gnosis-date offset))))
+            (should (eq expected-face (get-text-property 0 'face due))))))))))
 
 (ert-deftest gnosis-test-dashboard-output-themata-suspended ()
   "Suspended themata say so in the due column, every cell dimmed."

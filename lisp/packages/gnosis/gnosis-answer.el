@@ -51,14 +51,28 @@ Require a proper list of nonempty, single-line, non-whitespace strings."
     (user-error "Accepted aliases must be nonempty single-line strings"))
   aliases)
 
+(defconst gnosis-answer--fraction-chars
+  "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+  "Unicode vulgar fraction characters treated as exact numeric quantities.")
+
 (defconst gnosis-answer--number-regexp
-  "\\(?:[0-9]+\\(?:[.,][0-9]+\\)*\\|[.,][0-9]+\\)"
-  "A number in an answer: digits, optional separators, or a leading decimal.")
+  (concat "\\(?:"
+          "[0-9]+\\(?:[.,][0-9]+\\)*[" gnosis-answer--fraction-chars "]?"
+          "\\|[.,][0-9]+"
+          "\\|[" gnosis-answer--fraction-chars "]+"
+          "\\|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+          "\\|[₊₋]?[₀₁₂₃₄₅₆₇₈₉]+"
+          "\\)")
+  "A number in an answer: ASCII digits, fractions, superscripts or subscripts.")
 
 (defconst gnosis-answer--unit-regexp
-  (let ((atom "[[:alpha:]%°℃℉‰µμΩω][[:alnum:]°℃℉‰µμΩω^²³⁻]*"))
+  (let ((atom "[[:alpha:]%°℃℉‰µμΩω][[:alnum:]°℃℉‰µμΩω^⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉₊₋]*"))
     (concat atom "\\(?:[/·]" atom "\\)*"))
   "A unit token attached to or immediately following a numeric quantity.")
+
+(defconst gnosis-answer--liter-atom-regexp
+  "\\`\\(\\(?:da\\|[QRYZEPTGMkhdcmunpfazyqrμµ]\\)?\\)[Ll]\\'"
+  "A liter unit atom, with its optional SI prefix in group 1.")
 
 (defconst gnosis-answer--roman-upper-regexp
   "\\`M\\{0,3\\}\\(?:CM\\|CD\\|D?C\\{0,3\\}\\)\\(?:XC\\|XL\\|L?X\\{0,3\\}\\)\\(?:IX\\|IV\\|V?I\\{0,3\\}\\)\\'"
@@ -122,10 +136,24 @@ Examples include \"B12\" and \"COVID-19\", where a following word is prose."
            (eq (aref text (1- token-start)) ?-)
            (gnosis-answer--letter-p (aref text (- token-start 2))))))
 
+(defun gnosis-answer--normalize-unit-atom (atom)
+  "Normalize unit ATOM, preserving case except for liter `L'/`l'."
+  (let ((case-fold-search nil))
+    (if (string-match gnosis-answer--liter-atom-regexp atom)
+        (concat (match-string 1 atom) "L")
+      atom)))
+
+(defun gnosis-answer--normalize-unit (unit)
+  "Normalize compound UNIT, preserving case-sensitive SI prefixes."
+  (let ((case-fold-search nil))
+    (replace-regexp-in-string
+     "[^/·]+" #'gnosis-answer--normalize-unit-atom unit t t)))
+
 (defun gnosis-answer--read-unit (text num-end embedded)
   "Return (UNIT . END) for a unit after NUM-END in TEXT.
 When EMBEDDED is non-nil, only a directly attached suffix counts;
-otherwise optional horizontal whitespace may precede the unit."
+otherwise optional horizontal whitespace may precede the unit.
+Preserves case-sensitive SI unit prefixes while normalizing liter `L'/`l'."
   (let ((unit-start num-end)
         (case-fold-search nil))
     (unless embedded
@@ -135,7 +163,7 @@ otherwise optional horizontal whitespace may precede the unit."
     (if (and (< unit-start (length text))
              (string-match gnosis-answer--unit-regexp text unit-start)
              (= (match-beginning 0) unit-start))
-        (cons (downcase (match-string 0 text)) (match-end 0))
+        (cons (gnosis-answer--normalize-unit (match-string 0 text)) (match-end 0))
       (cons "" num-end))))
 
 (defun gnosis-answer--exact-tokens (text)
@@ -166,17 +194,18 @@ immediately following units, and standalone Roman numerals in prose."
 
 (defun gnosis-answer--close-p (expected typed tolerance)
   "Return non-nil if quote-trimmed TYPED matches EXPECTED within TOLERANCE.
-Strings no longer than TOLERANCE must be equal.  A typo is forgiven in
-alphabetic prose only: signed quantities, leading decimals, attached or
-immediately following units, and standalone Roman numerals must match
-exactly."
+Strings no longer than TOLERANCE must be equal.  Exact tokens (signed
+quantities, Unicode fractions, superscripts/subscripts, case-sensitive
+units and standalone Roman numerals) must match before case-folded
+equality or typo tolerance is accepted; typos are forgiven in alphabetic
+prose only."
   (let ((norm-expected (gnosis-answer--normalize expected))
         (norm-typed (gnosis-answer--normalize typed)))
-    (or (string= norm-expected norm-typed)
-        (and (> (max (length norm-expected) (length norm-typed)) tolerance)
-             (<= (string-distance norm-expected norm-typed) tolerance)
-             (equal (gnosis-answer--exact-tokens expected)
-                    (gnosis-answer--exact-tokens typed))))))
+    (and (equal (gnosis-answer--exact-tokens expected)
+                (gnosis-answer--exact-tokens typed))
+         (or (string= norm-expected norm-typed)
+             (and (> (max (length norm-expected) (length norm-typed)) tolerance)
+                  (<= (string-distance norm-expected norm-typed) tolerance))))))
 
 (defun gnosis-answer-match-p (canonical input aliases tolerance)
   "Match CANONICAL or explicit ALIASES against INPUT using TOLERANCE.

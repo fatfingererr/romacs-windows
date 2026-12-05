@@ -447,7 +447,7 @@ Moves cursor to the beginning of the buffer after sorting."
   :group "Study"
   "S" ("Topic study view" gnosis-dashboard-nodes-study)
   "r" ("Review due topics" gnosis-dashboard-nodes-due)
-  "p" ("Practise topics" gnosis-dashboard-nodes-practice)
+  "p" ("Practice topics" gnosis-dashboard-nodes-practice)
   :group "Review ahead"
   "a" ("Reschedule topic" gnosis-dashboard-nodes-review)
   "R" ("Reschedule with depth" gnosis-dashboard-nodes-review-with-depth))
@@ -497,12 +497,13 @@ backlink count, and themata links count."
   (let ((score (plist-get node :score)))
     (list (plist-get node :node)
           (vector (or (plist-get node :title) (plist-get node :node))
-                  (propertize (number-to-string (plist-get node :weak)) 'face 'gnosis-weak)
+                  (propertize (number-to-string (plist-get node :weak))
+                              'face 'gnosis-dashboard-value)
                   (number-to-string (plist-get node :themata))
                   (propertize (format "%d%%" (round (* 100 score)))
                               'face (if (>= score gnosis-weak-severe-threshold)
                                         'gnosis-weak-severe
-                                      'gnosis-weak))
+                                      'gnosis-dashboard-due))
                   (or (plist-get (car (plist-get node :items)) :keimenon) "")))))
 
 (defun gnosis-dashboard-weak--entries (&optional node-ids)
@@ -543,7 +544,7 @@ Weakest first, without rescheduling."
   "q" ("Back" gnosis-dashboard-nodes-back)
   "t" ("Show themata links" gnosis-dashboard-nodes-show-themata-links)
   :group "Study"
-  "p" ("Practise weak themata" gnosis-dashboard-weak-practice)
+  "p" ("Practice weak themata" gnosis-dashboard-weak-practice)
   "r" ("Review due weak themata" gnosis-dashboard-weak-review)
   "S" ("Topic study view" gnosis-dashboard-nodes-study))
 

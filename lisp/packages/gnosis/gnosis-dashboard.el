@@ -39,6 +39,7 @@
 (declare-function gnosis-practice-topic "gnosis-study"
                   (&optional nodes fwd back target validate))
 (declare-function gnosis-weak-nodes "gnosis-weak" (&optional node-ids threshold today))
+(defvar gnosis-weak-severe-threshold)
 (autoload 'gnosis-inbox "gnosis-inbox" "Review agent drafts waiting in the inbox." t)
 (autoload 'gnosis-inbox-count "gnosis-inbox")
 
@@ -64,17 +65,24 @@ Its keys show on the dashboard itself; \\`?' opens the menu."
     gnosis-dashboard-module-keys)
   "Variables holding the dashboard's sections, top to bottom.
 Each holds a function inserting its section at point, without a final
-newline.  The first shows at once, the rest once statistics load, each
-on its own lines after a rule.")
+newline.  The first shows at once; the rest follow a single rule under
+the title, separated from one another by blank lines.")
 
 (defun gnosis-dashboard--count (n face)
   "N as text in FACE, or dimmed when zero."
   (propertize (if (floatp n) (format "%.2f" n) (number-to-string n))
               'face (if (zerop n) 'gnosis-dashboard-dim face)))
 
+(defun gnosis-dashboard--center-line (line)
+  "Center single dashboard LINE in the current window, preserving spacing."
+  (if (string-blank-p line)
+      ""
+    (let ((padding (max 0 (/ (- (window-width) (string-width line)) 2))))
+      (concat (make-string padding ?\s) line))))
+
 (defun gnosis-dashboard--lines (&rest lines)
   "Insert LINES centered, one per line, without a final newline."
-  (insert (mapconcat #'gnosis-center-string lines "\n")))
+  (insert (mapconcat #'gnosis-dashboard--center-line lines "\n")))
 
 (defvar gnosis-dashboard-module-header
   (lambda ()
@@ -85,10 +93,12 @@ on its own lines after a rule.")
 
 (defvar gnosis-dashboard-module-today-stats
   (lambda ()
-    (let ((activity (gnosis-study-activity)))
+    (let* ((activity (gnosis-study-activity))
+           (total (plist-get activity :total)))
       (gnosis-dashboard--lines
-       (format "Studied today: %s attempts"
-               (gnosis-dashboard--count (plist-get activity :total) 'gnosis-dashboard-good))
+       (format "Studied today: %s %s"
+               (gnosis-dashboard--count total 'gnosis-dashboard-good)
+               (if (= total 1) "attempt" "attempts"))
        (format "Scheduled: %s (New: %s) · Practice: %s"
                (gnosis-dashboard--count (plist-get activity :scheduled) 'gnosis-dashboard-value)
                (gnosis-dashboard--count (plist-get activity :new) 'gnosis-dashboard-new)
@@ -101,15 +111,17 @@ on its own lines after a rule.")
 
 (defvar gnosis-dashboard-module-average-rev
   (lambda ()
-    (gnosis-dashboard--lines
-     (format "Reviews per active day: %s"
-             (gnosis-dashboard--count (float (gnosis-calculate-average-daily-reviews))
-                                      'gnosis-dashboard-value))
-     (format "Review streak: %s day(s)"
-             (propertize (gnosis-dashboard--streak
-                          (cl-loop for (date total) in (gnosis-review-activity)
-                                   when (> total 0) collect date))
-                         'face 'gnosis-dashboard-good))))
+    (let ((streak (string-to-number
+                   (gnosis-dashboard--streak
+                    (cl-loop for (date total) in (gnosis-review-activity)
+                             when (> total 0) collect date)))))
+      (gnosis-dashboard--lines
+       (format "Reviews per active day: %s"
+               (gnosis-dashboard--count (float (gnosis-calculate-average-daily-reviews))
+                                        'gnosis-dashboard-value))
+       (format "Review streak: %s %s"
+               (gnosis-dashboard--count streak 'gnosis-dashboard-good)
+               (if (= streak 1) "day" "days")))))
   "Review averages and the current streak.")
 
 (defun gnosis-dashboard--key-for (target)
@@ -132,17 +144,21 @@ Read live from the dashboard's active maps; nil when unbound."
 (defvar gnosis-dashboard-module-pending
   (lambda ()
     (require 'gnosis-weak)
-    (gnosis-dashboard--lines
-     (format "Inbox drafts: %s %s · Weak notes: %s %s"
-             (gnosis-dashboard--count (gnosis-inbox-count) 'gnosis-dashboard-due)
-             (or (gnosis-dashboard--key 'gnosis-inbox) "")
-             (gnosis-dashboard--count (length (gnosis-weak-nodes)) 'gnosis-weak)
-             (or (gnosis-dashboard--key 'gnosis-dashboard-output-weak) ""))))
+    (let* ((weak-nodes (gnosis-weak-nodes))
+           (severe-p (cl-some (lambda (node)
+                                (>= (plist-get node :score)
+                                    gnosis-weak-severe-threshold))
+                              weak-nodes)))
+      (gnosis-dashboard--lines
+       (format "Inbox drafts: %s · Weak notes: %s"
+               (gnosis-dashboard--count (gnosis-inbox-count) 'gnosis-dashboard-value)
+               (gnosis-dashboard--count (length weak-nodes)
+                                        (if severe-p 'gnosis-weak-severe 'gnosis-dashboard-due))))))
   "What waits for attention: agent drafts and weak notes.")
 
 (defconst gnosis-dashboard--hints
   '(((gnosis-review . "review") (gnosis-study-topic . "study")
-     (gnosis-practice-topic . "practise") (gnosis-dashboard-themata-map . "themata")
+     (gnosis-practice-topic . "practice") (gnosis-dashboard-themata-map . "themata")
      (gnosis-dashboard-nodes-map . "nodes"))
     ((gnosis-inbox . "inbox") (gnosis-dashboard-output-weak . "weak")
      (gnosis-dashboard-history . "history") (gnosis-dashboard-menu . "menu")))
@@ -154,8 +170,8 @@ Each shows with its key, read live; unbound ones are left out.")
   (mapconcat #'identity
              (cl-loop for (target . what) in hints
                       for key = (gnosis-dashboard--key target)
-                      when key collect (concat key " " (propertize what 'face 'gnosis-dashboard-dim)))
-             "  "))
+                      when key collect (concat key " " what))
+             "   "))
 
 (defvar gnosis-dashboard-module-keys
   (lambda ()
@@ -164,13 +180,19 @@ Each shows with its key, read live; unbound ones are left out.")
   "The dashboard's main keys.")
 
 (defun gnosis-dashboard--insert-modules (modules)
-  "Insert the sections of MODULES, each on fresh lines after a rule.
-A section starts at the beginning of a line and leaves point at its
-last line's end."
-  (dolist (module modules)
-    (gnosis-insert-separator)
-    (insert "\n")
-    (funcall (symbol-value module))))
+  "Insert the sections of MODULES below the title.
+Draws one rule before the first section and separates subsequent
+sections with a blank line.  Each section starts at the beginning of a
+line and leaves point at its last line's end."
+  (let ((first t))
+    (dolist (module modules)
+      (if first
+          (progn
+            (gnosis-insert-separator)
+            (insert "\n")
+            (setq first nil))
+        (insert "\n\n"))
+      (funcall (symbol-value module)))))
 
 (defun gnosis-dashboard--streak (dates)
   "Return current review streak number as a string.
@@ -363,7 +385,7 @@ Refuse to replace an unrelated buffer named *Gnosis History*."
   "SPC" ("Search" gnosis-dashboard-search-thema)
   :group "Study"
   "s" ("Study topic" gnosis-study-topic)
-  "p" ("Practise topics" gnosis-practice-topic)
+  "p" ("Practice topics" gnosis-practice-topic)
   "w" ("Repair questions" gnosis-study-repair)
   "e" ("Exams" gnosis-exam)
   "R" ("Resume batch" gnosis-review-resume)

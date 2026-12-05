@@ -137,11 +137,11 @@ This is set automatically based on buffer type:
   "Face for section separator: a dim rule in the theme's `shadow' colour.")
 
 (defface gnosis-face-directions
-  '((t :inherit underline))
+  '((t :inherit bold))
   "Face for gnosis directions.")
 
 (defface gnosis-face-correct
-  '((t :inherit match))
+  '((t :inherit (success bold)))
   "Face for user choice.")
 
 (defface gnosis-face-cloze

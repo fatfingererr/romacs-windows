@@ -74,13 +74,40 @@ The last column is drawn whole, unless right aligned: that needs its width."
   (let ((id (car entry)) (cols (cadr entry)))
     (vconcat (list id cols (list :id id :kind 'entry)) cols)))
 
+(defun gnosis-dashboard-table--trim-before-ellipsis (prefix)
+  "Trim trailing dots or ellipses from PREFIX before appending an ellipsis.
+Avoids stacked forms like \"foo....\", \"foo…...\" or \"foo…?...\".
+Preserves ordinary trailing punctuation when not following an ellipsis."
+  (let ((end (length prefix)))
+    (while (and (> end 0)
+                (let ((ch (aref prefix (1- end))))
+                  (or (memq ch '(?. ?\u2026))
+                      (and (memq ch '(?? ?!))
+                           (> end 1)
+                           (memq (aref prefix (- end 2)) '(?. ?\u2026))))))
+      (setq end (1- end)))
+    (substring prefix 0 end)))
+
+(defun gnosis-dashboard-table--truncate-clean (text width)
+  "Truncate TEXT to display WIDTH, avoiding stacked dots before the ellipsis."
+  (let* ((cut (romacs-truncate text width))
+         (ellipsis (truncate-string-ellipsis))
+         (elen (length ellipsis)))
+    (if (and (> elen 0) (string-suffix-p ellipsis cut))
+        (let* ((prefix (substring cut 0 (- (length cut) elen)))
+               (trimmed (gnosis-dashboard-table--trim-before-ellipsis prefix)))
+          (if (= (length trimmed) (length prefix))
+              cut
+            (concat trimmed ellipsis)))
+      cut)))
+
 (defun gnosis-dashboard-table--cell (cell width right name)
   "CELL drawn WIDTH wide, RIGHT aligned, as the primitive draws it.
 NAME is the column's name.  A nil WIDTH neither cuts nor pads."
   (let* ((text (cond ((stringp cell) cell) ((null cell) "") (t (format "%s" cell))))
          (text (string-replace "\t" " " (string-replace "\n" " " text)))
          (text (if (and width (> (string-width text) width))
-                   (romacs-truncate text width)
+                   (gnosis-dashboard-table--truncate-clean text width)
                  (copy-sequence text)))
          (pad (make-string (max 0 (- (or width 0) (string-width text))) ?\s)))
     (put-text-property 0 (length text) 'tabulated-list-column-name name text)
@@ -156,7 +183,12 @@ Return (SHOWN . PIXELS), measured with cell width CW and CACHE."
                       (when (<= next limit) (setq used next) t)))
           (setq i (1+ i)))
         (if elide
-            (cons (concat (substring text 0 i) ellipsis) (+ used ellipsis-px))
+            (let* ((prefix (substring text 0 i))
+                   (trimmed (gnosis-dashboard-table--trim-before-ellipsis prefix))
+                   (px (if (= (length trimmed) (length prefix))
+                           used
+                         (gnosis-dashboard-table--string-px trimmed cw cache))))
+              (cons (concat trimmed ellipsis) (+ px ellipsis-px)))
           (cons (substring text 0 i) used))))))
 
 (defun gnosis-dashboard-table--align-spec (target-px cw)
@@ -264,6 +296,70 @@ COLUMNS is the `romacs-insert-rows' column vector.  Return the new end."
           (set-marker end-marker nil)))
     end))
 
+(defun gnosis-dashboard-table--cell-truncated-p (bol col)
+  "Return non-nil when column COL on the row at BOL was truncated."
+  (let ((entry (get-text-property bol 'tabulated-list-entry))
+        (idx (tabulated-list--column-number col)))
+    (when (and entry idx (< idx (length entry)))
+      (let* ((width (nth 1 (aref tabulated-list-format idx)))
+             (cell (aref entry idx))
+             (raw (cond ((stringp cell) cell) ((null cell) "") (t (format "%s" cell)))))
+        (and width (> (string-width raw) width))))))
+
+(defun gnosis-dashboard-table--trim-ellipsis-at (bol e-start elen col)
+  "Trim stacked dots before the ellipsis at E-START in column COL on row BOL.
+ELEN is the ellipsis character length.  Replaces removed display width
+with spaces on the appropriate side of the cell."
+  (let ((trim e-start))
+    (while (and (> trim bol)
+                (equal (get-text-property (1- trim) 'tabulated-list-column-name) col)
+                (let ((ch (char-before trim)))
+                  (or (memq ch '(?. ?\u2026))
+                      (and (memq ch '(?? ?!))
+                           (> trim (1+ bol))
+                           (equal (get-text-property (- trim 2) 'tabulated-list-column-name) col)
+                           (memq (char-before (1- trim)) '(?. ?\u2026))))))
+      (setq trim (1- trim)))
+    (when (< trim e-start)
+      (let* ((dropped (string-width (buffer-substring-no-properties trim e-start)))
+             (pad (make-string dropped ?\s))
+             (idx (tabulated-list--column-number col))
+             (right (plist-get (nthcdr 3 (aref tabulated-list-format idx)) :right-align)))
+        (dolist (prop '(tabulated-list-id tabulated-list-entry romacs-list-row))
+          (put-text-property 0 dropped prop (get-text-property bol prop) pad))
+        (delete-region trim e-start)
+        (if right
+            (let ((cstart (previous-single-property-change
+                           trim 'tabulated-list-column-name nil bol)))
+              (goto-char (or cstart bol))
+              (insert pad)
+              (goto-char (+ trim elen dropped)))
+          (goto-char (+ trim elen))
+          (insert pad))))))
+
+(defun gnosis-dashboard-table--clean-ellipses (beg end)
+  "Remove stacked dots or ellipses immediately before `truncate-string-ellipsis'.
+Scans BEG..END and replaces any trimmed width with spaces so column stops
+stay intact; returns the adjusted end position."
+  (let* ((ellipsis (truncate-string-ellipsis))
+         (elen (length ellipsis))
+         (end-marker (copy-marker end t)))
+    (unwind-protect
+        (progn
+          (when (> elen 0)
+            (save-excursion
+              (goto-char beg)
+              (while (search-forward ellipsis end-marker t)
+                (let* ((e-start (- (point) elen))
+                       (bol (pos-bol))
+                       (col (get-text-property e-start 'tabulated-list-column-name)))
+                  (when (and col
+                             (not (equal (get-text-property (point) 'tabulated-list-column-name) col))
+                             (gnosis-dashboard-table--cell-truncated-p bol col))
+                    (gnosis-dashboard-table--trim-ellipsis-at bol e-start elen col))))))
+          (marker-position end-marker))
+      (set-marker end-marker nil))))
+
 ;;; Drawing
 
 (defun gnosis-dashboard-table-insert (entries)
@@ -286,7 +382,9 @@ buffer refuses twice in a row, the rest print in Lisp."
         (when (< at n)
           (insert (gnosis-dashboard-table--line (aref rows at) columns))
           (setq at (1+ at)))))
-    (goto-char (gnosis-dashboard-table--fix-wide-rows beg (point) columns))))
+    (let* ((end (gnosis-dashboard-table--fix-wide-rows beg (point) columns))
+           (end (gnosis-dashboard-table--clean-ellipses beg end)))
+      (goto-char end))))
 
 (defun gnosis-dashboard-table--drawn (beg end)
   "Run the after-insert hook for the rows drawn between BEG and END."
@@ -402,6 +500,22 @@ point stays on its row and column."
   "Move to the start of the Nth previous column."
   (interactive "p")
   (gnosis-dashboard-table-next-column (- (or n 1))))
+
+(defun gnosis-dashboard-table-resize-column (&optional n)
+  "Widen the column at point by N columns (narrow when N is negative).
+Uses `gnosis-dashboard-table-column-at-point' so truncated cells never
+misattribute the column, clamps width to at least 1, refreshes the
+header line and redraws through `gnosis-dashboard-table-print'."
+  (interactive "p")
+  (when-let* ((name (gnosis-dashboard-table-column-at-point))
+              (col-nb (tabulated-list--column-number name)))
+    (let* ((delta (or n 1))
+           (col-width (cadr (aref tabulated-list-format col-nb))))
+      (setq tabulated-list-format (copy-tree tabulated-list-format t))
+      (setf (cadr (aref tabulated-list-format col-nb))
+            (max 1 (+ col-width delta)))
+      (tabulated-list-init-header)
+      (gnosis-dashboard-table-print t))))
 
 ;;; Sorting
 

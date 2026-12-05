@@ -73,8 +73,10 @@ table entries for a nonempty list of them.")
   "Progress on the dashboard: attempts made today, a review streak."
   :group 'gnosis)
 
-(defface gnosis-dashboard-due '((t :inherit warning))
-  "Themata due now, their count and their dates."
+(defface gnosis-dashboard-due '((t :inherit completions-common-part :weight normal))
+  "Themata due now, their count and their dates.
+Uses a non-error accent face so routine due work never reads as an
+error even in themes where `warning' shares red with `error'."
   :group 'gnosis)
 
 (defface gnosis-dashboard-overdue '((t :inherit error))
@@ -344,7 +346,7 @@ keep the ordinary ungrouped table.  A row-printer check would be too late."
   "Widen the native column by COUNT after checking the view."
   (interactive "p")
   (gnosis-dashboard--check-rendering)
-  (tabulated-list-widen-current-column count))
+  (gnosis-dashboard-table-resize-column count))
 
 (defun gnosis-dashboard--narrow-column (count)
   "Narrow the native column by COUNT after checking the view."

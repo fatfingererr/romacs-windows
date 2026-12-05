@@ -366,8 +366,10 @@ themes whose `warning' shares red with `error'.")
 (defface gnosis-exam-scheduled '((t :inherit default))
   "Review-scheduled-before-exam bucket in the coverage view: nothing to
 do yet, so the theme's plain foreground.")
-(defface gnosis-exam-on-track '((t :inherit success))
-  "On-track bucket in the coverage view.")
+(defface gnosis-exam-on-track '((t :inherit font-lock-string-face))
+  "On-track bucket in the coverage view.
+Distinct in hue from `gnosis-exam-due' and `gnosis-exam-at-risk' across
+light, dark, high-contrast and monochrome-accent themes.")
 
 (defconst gnosis-exam-buffer-name "*Gnosis Exams*"
   "Name of the exam coverage buffer.")
@@ -384,12 +386,15 @@ mode reassociation retires the view permanently.")
   "Non-nil once this buffer stopped being an exam view.")
 
 (defconst gnosis-exam--segments
-  '((:on-track gnosis-exam-on-track ?█) (:scheduled gnosis-exam-scheduled ?▒)
-    (:due gnosis-exam-due ?▓) (:at-risk gnosis-exam-at-risk ?█)
-    (:unseen gnosis-exam-unseen ?░))
-  "Bar segments in display order: coverage key, face and character.
-Neighbours differ in shade as well as face, so they stay apart where a
-theme draws two faces alike.")
+  '((:due gnosis-exam-due ?█ "due")
+    (:at-risk gnosis-exam-at-risk ?█ "at risk")
+    (:scheduled gnosis-exam-scheduled ?▓ "scheduled before exam")
+    (:on-track gnosis-exam-on-track ?▒ "on track")
+    (:unseen gnosis-exam-unseen ?░ "unseen"))
+  "Bar segments and legend buckets in identical left-to-right order:
+coverage key, face, bar character and legend label.  Urgent buckets
+\(`:due' and `:at-risk') draw solid blocks; quieter buckets use lighter
+shades.")
 
 (defun gnosis-exam--bar (coverage width)
   "Return a bar of WIDTH cells for the partitioned COVERAGE."
@@ -397,7 +402,7 @@ theme draws two faces alike.")
         (used 0)
         (last (caar (last gnosis-exam--segments))))
     (mapconcat
-     (pcase-lambda (`(,key ,face ,char))
+     (pcase-lambda (`(,key ,face ,char ,_label))
        (let ((cells (if (eq key last)
                         (- width used)
                       (round (* width (/ (float (length (plist-get coverage key)))
@@ -441,12 +446,9 @@ theme draws two faces alike.")
             "\n  " (gnosis-exam--bar coverage 40) "\n  "
             (format "%d in scope: " (plist-get coverage :total))
             (string-join
-             (list (funcall count :due 'gnosis-exam-due "due")
-                   (funcall count :at-risk 'gnosis-exam-at-risk "at risk")
-                   (funcall count :scheduled 'gnosis-exam-scheduled
-                            "scheduled before exam")
-                   (funcall count :on-track 'gnosis-exam-on-track "on track")
-                   (funcall count :unseen 'gnosis-exam-unseen "unseen"))
+             (mapcar (pcase-lambda (`(,key ,face ,_char ,label))
+                       (funcall count key face label))
+                     gnosis-exam--segments)
              "   ")
             "\n")
     (put-text-property start (point) 'gnosis-exam exam)))
@@ -458,7 +460,7 @@ theme draws two faces alike.")
                (concat
                 "\\<gnosis-exam-mode-map>"
                 "At risk: no review before the exam, and recall there without one\n"
-                "is predicted below target or unknown.\n"
+                "is predicted below target or unknown.\n\n"
                 "\\[gnosis-exam-cram] due, then at risk (not today's)  "
                 "\\[gnosis-exam-review-due] due  \\[gnosis-exam-review-at-risk] at risk early  "
                 "\\[gnosis-exam-review-unseen] unseen  \\[gnosis-exam-add] add/edit  "

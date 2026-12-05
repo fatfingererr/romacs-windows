@@ -2401,6 +2401,7 @@ replaces a pending one.  Return `warm-restart-last-result'."
     (gnosis-dashboard-themata-mode . dashboard)
     (gnosis-dashboard-tags-mode . dashboard)
     (gnosis-dashboard-nodes-mode . dashboard)
+    (gnosis-dashboard-weak-mode . dashboard)
     (gnosis-exam-mode . exam)
     (gnosis-inbox-mode . inbox))
   "Gnosis view major modes restored passively across a warm restart.

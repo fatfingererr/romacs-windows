@@ -198,12 +198,14 @@ With prefix arg, prompt for count.  Default 0 (never reviewed)."
 
 (defun gnosis-dashboard--due-cell (suspended due-day reps today)
   "The Due cell of a thema: SUSPENDED, else new (no REPS), else DUE-DAY.
-Dates on or before TODAY are due now."
+Dates before TODAY are overdue; dates on TODAY are due now."
   (cond ((eql suspended 1) "Suspended")
         ((eql reps 0) (propertize "New" 'face 'gnosis-dashboard-new))
         ((not (integerp due-day)) "")
         (t (let ((date (apply #'format "%04d-%02d-%02d" (gnosis--int-to-date due-day))))
-             (if (<= due-day today) (propertize date 'face 'gnosis-dashboard-due) date)))))
+             (cond ((< due-day today) (propertize date 'face 'gnosis-dashboard-overdue))
+                   ((= due-day today) (propertize date 'face 'gnosis-dashboard-due))
+                   (t date))))))
 
 (defun gnosis-dashboard--format-entry (row &optional today)
   "Format database ROW as a table entry with single-line cells.

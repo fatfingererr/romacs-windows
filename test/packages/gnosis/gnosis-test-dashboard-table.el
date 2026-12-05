@@ -276,14 +276,15 @@
                          (get-text-property (+ (pos-bol) 45) 'display)))
           (should (= answer-col (save-excursion (search-forward "carotids") (- (current-column) 8))))
           (should (= due-col (save-excursion (search-forward "2026-12-01") (- (current-column) 10))))
-          ;; Row 4 (truncated with U+2026): truncated 1 char earlier to fit 470px.
+          ;; Row 4 (truncated with U+2026): trims stacked `…?' before `...'.
           (forward-line 1)
           (should (= 4 (tabulated-list-get-id)))
           (let ((line (buffer-substring-no-properties (pos-bol) (pos-eol))))
-            (should (string-prefix-p "  Murmur of aortic stenosis radiates to the…?..." line))
+            (should (string-prefix-p "  Murmur of aortic stenosis radiates to the..." line))
+            (should-not (string-search "…?..." line))
             (should-not (string-search "…? ..." line)))
           (should (equal '(space :align-to 50)
-                         (get-text-property (+ (pos-bol) 48) 'display)))
+                         (get-text-property (+ (pos-bol) 46) 'display)))
           (should (= answer-col (save-excursion (search-forward "carotids") (- (current-column) 8))))
           (should (= due-col (save-excursion (search-forward "2027-02-13") (- (current-column) 10)))))
         ;; Replace and append also align wide-glyph rows.
@@ -311,6 +312,63 @@
           ;; Leading pad aligns to pixel 20 + 60 - 30 = 50 (column 5); gap aligns to 9.
           (should (equal '(space :align-to 5) (get-text-property (+ (pos-bol) 2) 'display)))
           (should (= tail-col (save-excursion (search-forward "TAIL") (- (current-column) 4)))))))))
+
+(ert-deftest gnosis-test-dashboard-table-no-stacked-ellipses ()
+  "Truncated cells trim trailing dots/ellipses before appending the ellipsis."
+  (let ((truncate-string-ellipsis "..."))
+    (with-temp-buffer
+      (tabulated-list-mode)
+      (gnosis-dashboard-table-setup)
+      (setq tabulated-list-format [("Keimenon" 24 t) ("Tail" 4 t)]
+            tabulated-list-padding 2
+            tabulated-list-entries
+            (list (list 1 (vector "Radiates to the...? [v1]" "TAIL"))
+                  (list 2 (vector "Ends with dot. and more text" "TAIL"))
+                  (list 3 (vector "Already fits..." "TAIL"))))
+      (gnosis-dashboard-table-print)
+      (goto-char (point-min))
+      (let ((tail-col (save-excursion (search-forward "TAIL") (- (current-column) 4))))
+        (should-not (string-search "...?..." (buffer-substring-no-properties (pos-bol) (pos-eol))))
+        (should (string-prefix-p "  Radiates to the..." (buffer-substring-no-properties (pos-bol) (pos-eol))))
+        (forward-line 1)
+        (should-not (string-search "...." (buffer-substring-no-properties (pos-bol) (pos-eol))))
+        (should (= tail-col (save-excursion (search-forward "TAIL") (- (current-column) 4))))
+        ;; Untruncated cell keeps its literal ellipsis intact.
+        (forward-line 1)
+        (should (string-prefix-p "  Already fits..." (buffer-substring-no-properties (pos-bol) (pos-eol))))))))
+
+(ert-deftest gnosis-test-dashboard-table-resize-uses-displayed-column ()
+  "Widening or narrowing on Answer resizes Answer, even when Keimenon is truncated."
+  (gnosis-test-with-db
+    (let ((gnosis-dashboard-buffer-name "*Gnosis resize test*")
+          (gnosis-dashboard-render-chunk-size 100)
+          (gnosis-dashboard--history nil)
+          (truncate-string-ellipsis "..."))
+      (unwind-protect
+          (save-window-excursion
+            (gnosis-add-thema-fields
+             "basic"
+             (concat "A very long clinical vignette that far exceeds the displayed "
+                     "Keimenon column width so GNU tabulated-list-widen-current-column "
+                     "would misattribute Answer to Keimenon.")
+             '("HINT") '("pericardiocentesis") "" '("cardiology") 0 nil nil 9091)
+            (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 100)))
+              (gnosis-dashboard-output-themata '(9091)))
+            (with-current-buffer gnosis-dashboard-buffer-name
+              (goto-char (point-min))
+              (let ((keimenon-before (cadr (aref tabulated-list-format 0)))
+                    (answer-before (cadr (aref tabulated-list-format 2))))
+                (search-forward "pericardio")
+                (goto-char (match-beginning 0))
+                (should (equal "Answer" (gnosis-dashboard-table-column-at-point)))
+                (call-interactively (key-binding (kbd "}")))
+                (should (= keimenon-before (cadr (aref tabulated-list-format 0))))
+                (should (= (1+ answer-before) (cadr (aref tabulated-list-format 2))))
+                (call-interactively (key-binding (kbd "{")))
+                (should (= keimenon-before (cadr (aref tabulated-list-format 0))))
+                (should (= answer-before (cadr (aref tabulated-list-format 2)))))))
+        (when-let* ((buffer (get-buffer gnosis-dashboard-buffer-name)))
+          (kill-buffer buffer))))))
 
 (provide 'gnosis-test-dashboard-table)
 ;;; gnosis-test-dashboard-table.el ends here
