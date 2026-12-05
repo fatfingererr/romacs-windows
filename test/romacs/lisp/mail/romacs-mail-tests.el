@@ -1398,11 +1398,15 @@ page after page, not only those drawn."
       (let ((completion-styles '(romacs-mail-find--style)))
         (should (equal (completion-all-completions "tag:inbox from:stef" table nil 19)
                        (nconc (list "from:sx@example.org") 10))))
-      (should (equal (substring-no-properties
-                      (funcall (completion-metadata-get (completion-metadata "from:stef" table nil)
-                                                        'annotation-function)
-                               "from:sx@example.org"))
-                     "  Stefan Ex"))))
+      ;; Names lead, padded so the addresses line up; the typed text is marked.
+      (all-completions "from:stef" table nil)
+      (let ((rows (funcall (completion-metadata-get (completion-metadata "from:stef" table nil)
+                                                    'affixation-function)
+                           '("from:sx@example.org"))))
+        (should (equal (mapcar (lambda (r) (mapcar #'substring-no-properties r)) rows)
+                       '(("from:sx@example.org" "Stefan Ex  " ""))))
+        (should (memq (romacs-mail-find--match-face) (ensure-list (get-text-property 0 'face (nth 1 (car rows))))))
+        (should (memq 'completions-annotations (ensure-list (get-text-property 0 'face (caar rows))))))))
   (let ((hit (romacs-agent-rpc-object "snippet" "use dash here" "spans" [[4 8]])))
     (let ((text (romacs-mail-find-hit-text hit 'romacs-mail-snippet)))
       (should (equal text "use dash here"))
@@ -1440,12 +1444,16 @@ page after page, not only those drawn."
           (should (eq (window-buffer (selected-window)) before))
           (should-not (buffer-live-p preview))
           (should (equal (gethash "limit" (cadr (assoc "search" fake-requests))) romacs-mail-search-live-limit))
-          ;; RET keeps the list, renamed, and asks for all of it.
+          ;; RET keeps the list, renamed, and asks for all of it.  Another
+          ;; query: what the first list asked may still come in.
           (setq fake-requests nil)
           (cl-letf (((symbol-function 'romacs-mail-read-query)
-                     (lambda (_prompt _initial on-change) (funcall on-change "alpha") "alpha")))
+                     (lambda (_prompt _initial on-change) (funcall on-change "alpha plan") "alpha plan")))
             (romacs-mail-search (romacs-mail-search-read "Mail search: ")))
-          (let ((buf (get-buffer "*romacs-mail-search: alpha*")))
+          (let ((buf (get-buffer "*romacs-mail-search: alpha plan*"))
+                (asked (lambda () (cl-remove-if-not (lambda (r) (and (equal (car r) "hits")
+                                                                     (equal (gethash "query" (cadr r)) "alpha plan")))
+                                                    fake-requests))))
             (should (eq (window-buffer (selected-window)) buf))
             (should (romacs-mail-tests--wait
                      (lambda () (cl-some (lambda (r) (and (equal (car r) "search")
@@ -1459,8 +1467,8 @@ page after page, not only those drawn."
                        (lambda () (hash-table-p (gethash 1 romacs-mail-search--hits)))))
               (should (equal (gethash "snippet" (gethash 1 romacs-mail-search--hits)) "the alpha plan"))
               ;; Only rows shown are asked about, each once.
-              (should (= 1 (cl-count "hits" fake-requests :key #'car :test #'equal)))
-              (should (equal (sort (append (gethash "threads" (cadr (assoc "hits" fake-requests))) nil) #'<)
+              (should (= 1 (length (funcall asked))))
+              (should (equal (sort (append (gethash "threads" (cadr (car (funcall asked)))) nil) #'<)
                              '(1 2 3))))))))))
 
 (ert-deftest romacs-mail-search-row-fits-its-hit-or-gives-room-back ()
@@ -1469,9 +1477,22 @@ page after page, not only those drawn."
         (hit (romacs-agent-rpc-object "snippet" "settle the dash question" "spans" [[11 15]])))
     (let ((wide (aref (romacs-mail-search--format-row raw 1 nil nil 140 nil hit) 4)))
       (should (string-match-p "Which library for lists (12)  settle the dash question" wide)))
+    ;; Narrow, the hit line stays: the count and tags go first.
     (let ((narrow (aref (romacs-mail-search--format-row raw 1 nil nil 70 nil hit) 4)))
-      (should (string-match-p "Which library" narrow))
-      (should-not (string-match-p "dash" narrow)))))
+      (should (string-match-p "dash" narrow))
+      (should-not (string-match-p "(12)" narrow)))
+    ;; Narrower still, a line too short to read gives its room back.
+    (let ((tiny (aref (romacs-mail-search--format-row raw 1 nil nil 45 nil hit) 4)))
+      (should (string-match-p "Which" tiny))
+      (should-not (string-match-p "dash" tiny))))
+  ;; An excerpt is cut around its first match, wherever that is.
+  (let* ((text (concat (make-string 50 ?x) " the dash word " (make-string 30 ?y)))
+         (text (progn (add-face-text-property 55 59 'romacs-mail-match nil text) text))
+         (cut (romacs-mail-find-excerpt text 24)))
+    (should (= (string-width cut) 24))
+    (should (string-prefix-p "…" cut))
+    (should (string-match-p "dash" cut))
+    (should (memq 'romacs-mail-match (ensure-list (get-text-property (string-search "dash" cut) 'face cut))))))
 
 (ert-deftest romacs-mail-tree-from-a-search-and-filtered-by-the-daemon ()
   "A tree opened from a search dims what it does not match; a filter's
@@ -1506,7 +1527,7 @@ words go to the daemon and its lines replace the snippets."
         (should (equal (buffer-local-value 'romacs-mail-show-terms romacs-mail-tree--pane) '("reply")))
         (romacs-mail-tree-next-matching)
         (should (eql (romacs-mail-tree--id-at-point) 5))
-        (should (string-match-p "reply or last 2 of 5" (romacs-mail-tree--header-line)))
+        (should (string-match-p "reply or last 2 matches" (romacs-mail-tree--header-line)))
         (should (equal (romacs-mail-tree--marked-terms) '("reply")))
         ;; A filter asks the daemon and shows its line.
         (romacs-mail-tree--set-filter "dee")

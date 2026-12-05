@@ -25,6 +25,8 @@
 (declare-function romacs-mail-known-tags "romacs-mail-commands" ())
 (defvar romacs-mail--folders)
 (defvar romacs-complete-preselect)
+(defvar romacs-complete-position)
+(defvar romacs-complete-count-format)
 (defvar romacs-mail-query-history)
 
 (defconst romacs-mail-find-live-delay 0.12
@@ -123,10 +125,39 @@ then MINIBUFFER's completions are shown again."
 
 ;;; The completion table
 
+(defun romacs-mail-find--match-face ()
+  "The face completion marks typed text in."
+  (if (facep 'romacs-complete-match) 'romacs-complete-match 'completions-common-part))
+
+(defun romacs-mail-find--mark (text typed)
+  "TEXT with each place TYPED is in it, case folded, in the completion
+match face."
+  (let ((text (copy-sequence text)) (case-fold-search t) (start 0))
+    (unless (string-empty-p typed)
+      (while (string-match (regexp-quote typed) text start)
+        (add-face-text-property (match-beginning 0) (match-end 0) (romacs-mail-find--match-face) nil text)
+        (setq start (match-end 0))))
+    text))
+
+(defun romacs-mail-find--people-rows (cands names typed)
+  "CANDS as (CANDIDATE PREFIX SUFFIX) rows: a person's name first, in the
+text's face, padded so their addresses line up, then the candidate
+dimmed; TYPED marked in both.  NAMES maps a candidate to its name."
+  (let ((width (apply #'max 0 (mapcar (lambda (c) (string-width (gethash c names ""))) cands))))
+    (mapcar (lambda (cand)
+              (let ((name (gethash cand names "")))
+                (if (= width 0)
+                    (list cand "" "")
+                  (list (romacs-mail-find--mark (propertize cand 'face 'completions-annotations) typed)
+                        (concat (romacs-mail-find--mark name typed)
+                                (make-string (+ 2 (- width (string-width name))) ?\s))
+                        ""))))
+            cands)))
+
 (defun romacs-mail-find--table ()
   "A completion table over the last term of a query, in the minibuffer
 that asks it."
-  (let ((names (make-hash-table :test #'equal)))
+  (let ((names (make-hash-table :test #'equal)) (typed ""))
     (lambda (string pred action)
       (let* ((minibuffer (current-buffer))
              (start (romacs-mail-find--field-start string))
@@ -135,19 +166,17 @@ that asks it."
           ('metadata
            `(metadata (category . romacs-mail-query)
                       (display-sort-function . identity)
-                      (annotation-function . ,(lambda (c) (gethash c names)))))
+                      (affixation-function . ,(lambda (cands) (romacs-mail-find--people-rows cands names typed)))))
           (`(boundaries . ,suffix)
            `(boundaries ,start . ,(length (car (split-string suffix "[ \t]")))))
           (_
            (let* ((text (romacs-mail-find--people-text field))
                   (people (and text (romacs-mail-find--people text minibuffer)))
                   (all (romacs-mail-find--candidates field people)))
+             (setq typed (or text ""))
              (dolist (p people)
-               (let ((name (gethash "name" p)))
-                 (unless (string-empty-p name)
-                   (puthash (concat (substring field 0 (1+ (string-search ":" field))) (gethash "address" p))
-                            (propertize (concat "  " name) 'face 'completions-annotations)
-                            names))))
+               (puthash (concat (substring field 0 (1+ (string-search ":" field))) (gethash "address" p))
+                        (gethash "name" p) names))
              (pcase action
                ('nil (if (member field all) t field))
                ('t (if pred (seq-filter pred all) all))
@@ -181,6 +210,7 @@ query as typed; a completion is taken with the completion UI's insert."
     (minibuffer-with-setup-hook
         (lambda ()
           (setq-local romacs-complete-preselect 'prompt)
+          (romacs-mail-find-status "")
           (when on-change
             ;; As icomplete does: wait out the delay after each command,
             ;; given up at the next key, so no timer is involved.
@@ -192,8 +222,40 @@ query as typed; a completion is taken with the completion UI's insert."
                               (setq sent query)
                               (funcall on-change query)))))
                       90 t)))
-      (string-trim (completing-read prompt (romacs-mail-find--table)
-                                    nil nil initial 'romacs-mail-query-history)))))
+      (romacs-mail-find-over-window
+       (lambda () (string-trim (completing-read prompt (romacs-mail-find--table)
+                                                nil nil initial 'romacs-mail-query-history)))))))
+
+(defun romacs-mail-find-over-window (read)
+  "Call READ, a minibuffer read, with its prompt over the header line of
+the window it filters, none of its rows covered, and no candidate count:
+`romacs-mail-find-status' tells what the typed text finds."
+  (let ((romacs-complete-position 'window)
+        (romacs-complete-count-format nil))
+    (funcall read)))
+
+;;; What the text typed finds
+
+(defvar-local romacs-mail-find--status nil
+  "In a mail reader's minibuffer: the overlay telling what its text finds.")
+
+(defun romacs-mail-find-status (text &optional minibuffer)
+  "Show TEXT before MINIBUFFER's prompt (the current buffer's by default):
+what the query typed so far finds, as `romacs-mail-find-count' says it,
+or `…' while that is asked."
+  (let ((minibuffer (or minibuffer (current-buffer))))
+    (when (buffer-live-p minibuffer)
+      (with-current-buffer minibuffer
+        (unless (overlayp romacs-mail-find--status)
+          (setq romacs-mail-find--status (make-overlay (point-min) (point-min)))
+          (overlay-put romacs-mail-find--status 'priority 10))
+        (overlay-put romacs-mail-find--status 'before-string
+                     (if (string-empty-p text) ""
+                       (concat (propertize text 'face 'romacs-mail-count) "  ")))))))
+
+(defun romacs-mail-find-count (n one many)
+  "N things, ONE or MANY of them: \"1 thread\", \"12 threads\"."
+  (format "%d %s" n (if (= n 1) one many)))
 
 ;;; Hit lines
 
@@ -207,6 +269,44 @@ HIT is a hash table with \"snippet\" and \"spans\" (character offsets)."
           (when (<= 0 start end (length text))
             (add-face-text-property start end 'romacs-mail-match nil text))))
       text)))
+
+;;; Excerpts and the selected row
+
+(defun romacs-mail-find--first-match (text)
+  "Index in TEXT of its first character in `romacs-mail-match', or 0."
+  (let ((pos 0) (n (length text)))
+    (while (and (< pos n) (not (memq 'romacs-mail-match (ensure-list (get-text-property pos 'face text)))))
+      (setq pos (next-single-property-change pos 'face text n)))
+    (if (< pos n) pos 0)))
+
+(defun romacs-mail-find-excerpt (text width)
+  "TEXT in WIDTH columns, around its first word in `romacs-mail-match':
+cut a third of the way before it, `…' where cut, its faces kept."
+  (if (<= (string-width text) width)
+      text
+    (let* ((at (string-width (substring text 0 (romacs-mail-find--first-match text))))
+           (start (max 0 (min (- (string-width text) (1- width)) (- at (/ width 3)))))
+           (face (get-text-property 0 'face text)))
+      (if (= start 0)
+          (truncate-string-to-width text width nil nil (propertize "…" 'face face))
+        (concat (propertize "…" 'face face)
+                (truncate-string-to-width text (+ start (1- width)) start nil (propertize "…" 'face face)))))))
+
+(defun romacs-mail-find-lift-matches (start end old)
+  "Delete OLD overlays; return new ones over the text from START to END in
+`romacs-mail-match', above a selected row's band, which would hide their
+fill."
+  (mapc #'delete-overlay old)
+  (let ((pos start) (lifted nil))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'face nil end)))
+        (when (memq 'romacs-mail-match (ensure-list (get-text-property pos 'face)))
+          (let ((ov (make-overlay pos next)))
+            (overlay-put ov 'face 'romacs-mail-match)
+            (overlay-put ov 'priority 10)
+            (push ov lifted)))
+        (setq pos next)))
+    lifted))
 
 (provide 'romacs-mail-find)
 ;;; romacs-mail-find.el ends here
