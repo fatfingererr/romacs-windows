@@ -34,7 +34,9 @@
   :group "Remotes"
   "f" ("Fetch…" :keymap vc-ops-fetch-map)
   "F" ("Pull…" :keymap vc-ops-pull-map)
-  "P" ("Push…" :keymap vc-ops-push-map))
+  "P" ("Push…" :keymap vc-ops-push-map)
+  :group "Running"
+  "k" ("Stop it" vc-ops-cancel))
 
 ;;;###autoload
 (defun vc-ops-dispatch ()

@@ -311,9 +311,10 @@ and refreshing."
 ;;;; What the operations act on
 
 (defun vc-status--commit-at-point ()
-  "The commit point is on, a stash's too, or nil."
-  (when-let* ((section (romacs-sections-at)))
-    (plist-get (plist-get (romacs-section-data section) :commit) :id)))
+  "The commit point is on, or nil; a stash is none."
+  (when-let* ((section (romacs-sections-at))
+              (commit (plist-get (romacs-section-data section) :commit)))
+    (unless (plist-get commit :name) (plist-get commit :id))))
 
 (defun vc-status--stash-at-point ()
   "The name of the stash point is on, or nil."

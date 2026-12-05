@@ -517,6 +517,13 @@ the older to the other (`vc-log-graph--marked-range')."
   (let ((row (plist-get (romacs-list-row) :cells)))
     (and (vectorp row) (stringp (aref row 0)) (aref row 0))))
 
+(defun vc-log-graph--name-at-point ()
+  "A branch at the commit at point, local first, or nil."
+  (let* ((row (plist-get (romacs-list-row) :cells))
+         (refs (and (vectorp row) (plist-get (aref row 6) :refs))))
+    (cdr (or (seq-find (lambda (ref) (memq (car ref) '(current branch))) refs)
+             (assq 'remote refs)))))
+
 (defun vc-log-graph--range-at-point ()
   "The marked range around point's commit (`vc-log-graph--marked-range'),
 or nil with no commit marked."
@@ -600,7 +607,8 @@ without the rows between; any command meanwhile stays where it is."
               header-line-format '((:eval (vc-log-graph--header)))
               revert-buffer-function (lambda (&rest _) (vc-log-graph-refresh))
               vc-ops-revision-function #'vc-log-graph--commit-at-point
-              vc-ops-range-function #'vc-log-graph--range-at-point)
+              vc-ops-range-function #'vc-log-graph--range-at-point
+              vc-ops-name-function #'vc-log-graph--name-at-point)
   (add-hook 'romacs-list-highlight-hook #'vc-log-graph--show-mark nil t)
   (add-hook 'kill-buffer-hook #'vc-log-graph--stop nil t)
   (add-hook 'change-major-mode-hook #'vc-log-graph--stop nil t))

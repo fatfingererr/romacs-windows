@@ -36,8 +36,15 @@ point's, the change from BASE to TARGET, or nil when none are marked.")
 (defvar-local vc-ops-stash-function nil
   "Nil, or a function giving the stash at point's name, or nil.")
 
+(defvar-local vc-ops-name-function nil
+  "Nil, or a function giving a name for the commit at point a prompt
+offers first, as a branch there, or nil.")
+
 (defvar vc-ops--running (make-hash-table :test #'equal)
   "Repositories' keys to what runs there now.")
+
+(defvar vc-ops--stops (make-hash-table :test #'equal)
+  "Repositories' keys to the stopper of the backend call running there.")
 
 ;;;; The repository
 
@@ -63,8 +70,21 @@ worktrees ROOT is; nil when ROOT is gone."
   (gethash (vc-ops-repository root) vc-ops--running))
 
 (defun vc-ops-call (root fn &rest args)
-  "Call backend FN on ROOT with ARGS; return what it returns."
-  (apply #'vc-call-backend (vc-ops-backend root) fn root args))
+  "Call backend FN on ROOT with ARGS; return what it returns.  While an
+operation runs in ROOT's repository, a stopper returned is what
+`vc-ops-cancel' stops."
+  (let ((value (apply #'vc-call-backend (vc-ops-backend root) fn root args))
+        (key (vc-ops-repository root)))
+    (when (and (functionp value) (gethash key vc-ops--running))
+      (puthash key value vc-ops--stops))
+    value))
+
+(defun vc-ops-cancel ()
+  "Stop the operation running in this repository: it ends as failed."
+  (interactive)
+  (let ((key (vc-ops-repository (vc-ops-root))))
+    (unless (gethash key vc-ops--running) (user-error "Nothing runs here"))
+    (vc-change-cancel (gethash key vc-ops--stops))))
 
 ;;;; Running
 
@@ -88,6 +108,7 @@ DONE, or why not (in a buffer of its own when LONG), and refreshes."
       (unless over
         (setq over t)
         (remhash key vc-ops--running)
+        (remhash key vc-ops--stops)
         (cond ((eq error 'cancel) (message "Left alone"))
               ((and error long) (message "Not %s: its output says why" done)
                     (vc-ops--output root doing error))
@@ -153,6 +174,12 @@ cancels through FINISH, and a quit fails it."
 (defun vc-ops-read-revision (prompt)
   "The commit at point, else a revision read with PROMPT."
   (or (vc-ops-revision-at-point) (vc-change-read-revision prompt (vc-ops-root))))
+
+(defun vc-ops-ask-revision (prompt)
+  "A revision read with PROMPT, completing names; the name at point
+\(`vc-ops-name-function'), else the commit at point, by default."
+  (let ((default (or (and vc-ops-name-function (funcall vc-ops-name-function)) (vc-ops-revision-at-point))))
+    (vc-ops-read (format-prompt prompt default) 'change-revisions #'identity default)))
 
 (defun vc-ops-read (prompt fn extract &optional default)
   "Read a name with PROMPT, completing those that backend FN's value read

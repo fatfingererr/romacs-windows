@@ -434,7 +434,72 @@ Refuses to run anywhere but under the test's scratch directory."
           (while (and (or (vc-change-busy-p) (not vc-status--data)) (< (float-time) deadline)) (accept-process-output nil 0.05)))
         (goto-char (romacs-section-start (car (romacs-section-children (vc-status--find 'stashes)))))
         (should (equal (vc-ops--read-stash "Pop: ") "stash@{0}"))
-        (should (equal (vc-ops-revision-at-point) (vc-ops-tests--head root "stash@{0}")))))))
+        ;; A stash is no commit to merge, reset or rebase onto.
+        (should-not (vc-ops-revision-at-point))))))
+
+(defun vc-ops-tests--choose (choice)
+  "A `completing-read' answering CHOICE once the names offered, which
+come from the backend as the prompt shows, hold it."
+  (lambda (_prompt collection &optional _predicate _require-match _initial-input _hist _def _inherit-input-method)
+    (let ((deadline (+ (float-time) 20)))
+      (while (and (not (member choice (all-completions "" collection))) (< (float-time) deadline))
+        (accept-process-output nil 0.05)))
+    (should (member choice (all-completions "" collection)))
+    choice))
+
+(ert-deftest vc-ops-prompts-complete-names-as-they-come ()
+  (vc-ops-tests--with-repo
+    (vc-ops-tests--git root "branch" "gone")
+    (vc-ops-tests--git root "checkout" "-q" "-b" "feat")
+    (vc-ops-tests--commit root "b.txt" "b\n" "b")
+    (vc-ops-tests--git root "checkout" "-q" "main")
+    (cl-letf (((symbol-function 'completing-read) (vc-ops-tests--choose "gone")))
+      (should-not (vc-ops-tests--do t #'call-interactively #'vc-ops-branch-delete)))
+    (should-not (member "gone" (vc-ops-tests--branches root)))
+    (cl-letf (((symbol-function 'completing-read) (vc-ops-tests--choose "feat")))
+      (should-not (vc-ops-tests--do t #'call-interactively #'vc-ops-merge)))
+    (should (equal (vc-ops-tests--head root) (vc-ops-tests--head root "feat")))
+    (vc-ops-tests--write root "a.txt" "stashed\n")
+    (vc-ops-tests--git root "stash" "push" "-q")
+    (cl-letf (((symbol-function 'completing-read) (vc-ops-tests--choose "stash@{0}")))
+      (should-not (vc-ops-tests--do t #'call-interactively #'vc-ops-stash-pop)))
+    (should (equal (vc-ops-tests--read root "a.txt") "stashed\n"))))
+
+(ert-deftest vc-ops-merge-and-rebase-ask-offering-the-branch-at-point ()
+  (vc-ops-tests--with-repo
+    (with-temp-buffer
+      (setq default-directory root)
+      (setq-local vc-ops-revision-function (lambda () "abc1234")
+                  vc-ops-name-function (lambda () "feat"))
+      (let (offered)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt _collection &optional _predicate _require-match _initial-input _hist def _inherit)
+                     (setq offered def) def)))
+          (should (equal (vc-ops-ask-revision "Merge") "feat"))
+          (should (equal offered "feat"))
+          (setq-local vc-ops-name-function nil)
+          (should (equal (vc-ops-ask-revision "Rebase onto") "abc1234")))))))
+
+(ert-deftest vc-ops-cancel-stops-what-runs ()
+  (vc-ops-tests--with-repo
+    ;; A remote whose connection hangs.
+    (vc-ops-tests--git root "remote" "add" "slow" "ssh://example.invalid/x.git")
+    (let ((hang (expand-file-name "hang" scratch)))
+      (write-region "#!/bin/sh\nexec sleep 5\n" nil hang nil 'silent)
+      (set-file-modes hang #o755)
+      (vc-ops-tests--git root "config" "core.sshCommand" hang))
+    (should-error (vc-ops-cancel) :type 'user-error)
+    (let ((failed nil))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args)
+                   (when format (let ((text (apply #'format-message format args)))
+                                  (when (string-prefix-p "Not " text) (setq failed text)))))))
+        (vc-ops-act root "Fetching" "fetched" 'ops-fetch '("slow") nil t)
+        (accept-process-output nil 0.3)
+        (should (vc-ops-busy-p root))
+        (vc-ops-cancel)
+        (vc-ops-tests--wait root))
+      (should failed))))
 
 ;;;; Remotes
 

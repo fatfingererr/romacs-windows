@@ -30,13 +30,13 @@
 (defun vc-ops-merge (revision)
   "Merge REVISION into HEAD: a fast-forward when it can be, unless the
 popup's no-fast-forward switch is on."
-  (interactive (list (vc-ops-read-revision "Merge: ")))
+  (interactive (list (vc-ops-ask-revision "Merge")))
   (vc-ops-act (vc-ops-root) (format "Merging %s" revision) (format "merged %s" revision)
               'ops-merge (list revision) (and vc-ops-merge-no-ff '(:no-ff t)) t))
 
 (defun vc-ops-merge-squash (revision)
   "Stage REVISION's changes merged into HEAD, for one commit of them."
-  (interactive (list (vc-ops-read-revision "Squash merge: ")))
+  (interactive (list (vc-ops-ask-revision "Squash merge")))
   (vc-ops-act (vc-ops-root) (format "Squashing %s" revision) (format "squashed %s into the index" revision)
               'ops-merge (list revision) '(:squash t) t))
 
@@ -55,7 +55,7 @@ popup's no-fast-forward switch is on."
 
 (defun vc-ops-rebase (onto)
   "Rebase HEAD's commits onto ONTO."
-  (interactive (list (vc-ops-read-revision "Rebase onto: ")))
+  (interactive (list (vc-ops-ask-revision "Rebase onto")))
   (vc-ops-act (vc-ops-root) (format "Rebasing onto %s" onto) (format "rebased onto %s" onto)
               'ops-rebase (list onto) nil t))
 
@@ -67,7 +67,7 @@ popup's no-fast-forward switch is on."
 (defun vc-ops-rebase-autosquash (onto)
   "Rebase HEAD's commits since ONTO onto it, each fixup and squash commit
 folded into the commit it names."
-  (interactive (list (vc-ops-read-revision "Fold fixups made since: ")))
+  (interactive (list (vc-ops-ask-revision "Fold fixups made since")))
   (vc-ops-act (vc-ops-root) "Folding fixups" "folded fixups" 'ops-rebase (list onto) '(:autosquash t) t))
 
 ;;;; Cherry-pick and revert

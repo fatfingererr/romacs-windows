@@ -21,7 +21,9 @@
   :group "Fetch"
   "f" ("From the upstream's remote" vc-ops-fetch)
   "a" ("From every remote" vc-ops-fetch-all)
-  "p" ("Prune gone branches" :switch vc-ops-fetch-prune))
+  "p" ("Prune gone branches" :switch vc-ops-fetch-prune)
+  :group "Running"
+  "k" ("Stop it" vc-ops-cancel))
 
 (defun vc-ops-fetch ()
   "Fetch from the remote of the current branch's upstream, else the
@@ -39,7 +41,9 @@ says so."
 (keymap-popup-define vc-ops-pull-map
   "Pull"
   :group "Pull"
-  "F" ("From the upstream" vc-ops-pull))
+  "F" ("From the upstream" vc-ops-pull)
+  :group "Running"
+  "k" ("Stop it" vc-ops-cancel))
 
 (defun vc-ops-pull ()
   "Pull the upstream into the current branch, rebasing or merging as the
@@ -54,7 +58,9 @@ repository is configured to."
   :group "Push"
   "P" ("To the upstream, set on first push" vc-ops-push)
   "t" ("Tags" vc-ops-push-tags)
-  "f" ("Force with lease" :switch vc-ops-push-force))
+  "f" ("Force with lease" :switch vc-ops-push-force)
+  :group "Running"
+  "k" ("Stop it" vc-ops-cancel))
 
 (defun vc-ops--push-remote (remotes)
   "The remote a branch with no upstream goes to: the only one of REMOTES,
