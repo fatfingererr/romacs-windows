@@ -411,6 +411,86 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
 }
 
 #[test]
+fn incremental_rescan_rename_preserves_message_id_and_user_tags() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    let scratch_tmp = tmp.path().join("tmp");
+
+    let orig = write_msg(
+        &mail_root,
+        "Inbox/new",
+        "2000.1,U=10",
+        "Message-ID: <rename-keep@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Keep Tags On Rename\r\n\
+         Date: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nBody.\r\n",
+    );
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: false,
+        accounts: Vec::new(),
+        extra: serde_json::Map::new(),
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+
+    apply_tags(
+        &mut conn,
+        "id:rename-keep@example.test",
+        &["custom-tag".into(), "project-x".into()],
+        &[],
+        1_800_000_000,
+        true,
+    )
+    .expect("add custom tags");
+    let orig_id: i64 = conn
+        .query_row(
+            "SELECT id FROM messages WHERE message_id = 'rename-keep@example.test'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("orig id");
+    let orig_tid: i64 = conn
+        .query_row(
+            "SELECT thread_id FROM messages WHERE id = ?1",
+            [orig_id],
+            |r| r.get(0),
+        )
+        .expect("orig tid");
+
+    // Simulate sync/client moving new/ -> cur/ and setting S+F flags.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let cur_dir = mail_root.join("Inbox/cur");
+    std::fs::create_dir_all(&cur_dir).unwrap();
+    let moved = cur_dir.join("2000.1,U=10:2,FS");
+    std::fs::rename(&orig, &moved).unwrap();
+
+    let stats = index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan");
+    assert_eq!(stats.messages_added, 0);
+    assert_eq!(stats.files_removed, 1);
+
+    let after_id: i64 = conn
+        .query_row(
+            "SELECT id FROM messages WHERE message_id = 'rename-keep@example.test'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("id after rename");
+    assert_eq!(after_id, orig_id, "message id must be preserved across rename");
+
+    let msgs = show_thread(&conn, orig_tid, &scratch_tmp).expect("show");
+    assert_eq!(msgs.len(), 1);
+    assert!(msgs[0].tags.contains(&"custom-tag".to_owned()));
+    assert!(msgs[0].tags.contains(&"project-x".to_owned()));
+    assert!(msgs[0].tags.contains(&"flagged".to_owned()));
+    assert!(!msgs[0].tags.contains(&"unread".to_owned()));
+    assert_eq!(msgs[0].path, moved.to_string_lossy());
+}
+
+#[test]
 fn daemon_socket_protocol_single_instance_and_error_resilience() {
     let tmp = TempDir::new().expect("tempdir");
     let mail_root = tmp.path().join("Mail");

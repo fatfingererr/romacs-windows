@@ -345,16 +345,18 @@ fn apply_incremental_changes(
     let mut affected_threads: FxHashSet<i64> = FxHashSet::default();
     let tx = conn.transaction()?;
 
+    // Insert new/renamed paths before removing old ones so a renamed file matches
+    // its existing message_id and preserves messages.id and all non-flag user tags.
+    for item in parsed {
+        stats.files_scanned += 1;
+        let tids = insert_incremental_file(&tx, &item, own_addrs, stats)?;
+        affected_threads.extend(tids);
+    }
     for path in removed_paths {
         if let Some(tid) = remove_file_entry(&tx, path)? {
             affected_threads.insert(tid);
         }
         stats.files_removed += 1;
-    }
-    for item in parsed {
-        stats.files_scanned += 1;
-        let tids = insert_incremental_file(&tx, &item, own_addrs, stats)?;
-        affected_threads.extend(tids);
     }
 
     let mut changed: Vec<i64> = affected_threads.into_iter().collect();
