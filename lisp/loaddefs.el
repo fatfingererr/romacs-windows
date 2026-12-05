@@ -30144,6 +30144,11 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 (register-definition-prefixes "vc-git-change" '("vc-git-"))
 
 
+;;; Generated autoloads from vc/vc-git-log.el
+
+(register-definition-prefixes "vc-git-log" '("vc-git-"))
+
+
 ;;; Generated autoloads from vc/vc-git-review.el
 
 (register-definition-prefixes "vc-git-review" '("vc-git-"))
