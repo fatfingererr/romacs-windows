@@ -109,7 +109,8 @@ leaves free.  `h` is reserved: it opens every `keymap-popup` map's menu.
 `S` not spam, `d` delete.  `c` (stash): `i` id, `f` from, `t` to, `s`
 subject, `F` file, `T` tags, `q` query.  `s` completes `tag:`, `folder:`
 and saved search names; `+`/`-` complete over the index's tags.  On home,
-saved searches with their own `:key` shadow these.
+saved searches with their own `:key` shadow these.  In the tree, `s` and
+`j` read first and close the pane only then: `C-g` leaves both as they were.
 
 Deviations from notmuch: `TAB` in show moves to the next button and `RET`
 folds (notmuch: `RET` opens a part); the tree's fold is `H` and only-author
