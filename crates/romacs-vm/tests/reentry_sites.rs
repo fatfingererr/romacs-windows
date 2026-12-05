@@ -34,6 +34,122 @@ const ENTRIES: &[&str] = &[
 
 const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "collector"];
 
+fn punct(toks: &[Token], i: usize, c: char) -> bool {
+    toks.get(i) == Some(&Token::Punct(c))
+}
+
+fn ident(toks: &[Token], i: usize) -> Option<&str> {
+    if let Some(Token::Ident(name)) = toks.get(i) { Some(name) } else { None }
+}
+
+/// Whether `#[cfg(test)]` starts at I.
+fn cfg_test(toks: &[Token], i: usize) -> bool {
+    punct(toks, i, '#') && punct(toks, i + 1, '[') && ident(toks, i + 2) == Some("cfg") && punct(toks, i + 3, '(')
+        && ident(toks, i + 4) == Some("test") && punct(toks, i + 5, ')') && punct(toks, i + 6, ']')
+}
+
+/// Past the `#[..]` attributes from I, brackets balanced.
+fn past_attributes(toks: &[Token], mut i: usize) -> usize {
+    while punct(toks, i, '#') && punct(toks, i + 1, '[') {
+        let mut brackets = 0usize;
+        while i < toks.len() {
+            if punct(toks, i, '[') { brackets += 1; }
+            if punct(toks, i, ']') { brackets -= 1; if brackets == 0 { break; } }
+            i += 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Strict keywords that start a declaration: an item, or a `let` statement.
+const DECLARES: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "mod", "use", "static", "const",
+                            "extern", "unsafe", "async", "let"];
+
+/// Whether a declaration starts at I, past its visibility: only its `;` or
+/// body ends one, while a `,` also ends a field, arm or expression.
+/// `union` and `macro_rules` are contextual keywords, and declare only as
+/// `union NAME {`, `<` or `where`, and `macro_rules!`.
+fn declaration(toks: &[Token], mut i: usize) -> bool {
+    if ident(toks, i) == Some("pub") {
+        i += 1;
+        if punct(toks, i, '(') { while i < toks.len() && !punct(toks, i, ')') { i += 1; } i += 1; }
+    }
+    match ident(toks, i) {
+        Some("macro_rules") => punct(toks, i + 1, '!'),
+        Some("union") => union_declares(toks, i),
+        word => word.is_some_and(|word| DECLARES.contains(&word)),
+    }
+}
+
+/// Rust's strict and reserved keywords, which no plain identifier spells.
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn",
+    "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
+    "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become",
+    "box", "do", "final", "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+/// Whether the `union` at I declares one: its name, an identifier that is
+/// no keyword or a raw `r#NAME`, then `{`, `<` or `where`.
+fn union_declares(toks: &[Token], i: usize) -> bool {
+    let raw = ident(toks, i + 1) == Some("r") && punct(toks, i + 2, '#');
+    let name = if raw { i + 3 } else { i + 1 };
+    ident(toks, name).is_some_and(|word| raw || !KEYWORDS.contains(&word))
+        && (punct(toks, name + 1, '{') || punct(toks, name + 1, '<') || ident(toks, name + 1) == Some("where"))
+}
+
+/// Past the declaration, field, arm or expression from I: through its first
+/// body, or past the `;`, or for all but a declaration the `,`, that ends
+/// it, with `()`, `[]` and `{}` balanced. An enclosing closer ends it before
+/// itself.
+fn past_item(toks: &[Token], mut i: usize) -> usize {
+    let commas_end = !declaration(toks, i);
+    let mut nested = 0usize;
+    while i < toks.len() {
+        let opens = punct(toks, i, '(') || punct(toks, i, '[') || punct(toks, i, '{');
+        let closes = punct(toks, i, ')') || punct(toks, i, ']') || punct(toks, i, '}');
+        if closes && nested == 0 { return i; }
+        if opens { nested += 1; }
+        if closes {
+            nested -= 1;
+            if nested == 0 && punct(toks, i, '}') { return i + 1; }
+        }
+        if nested == 0 && (punct(toks, i, ';') || (commas_end && punct(toks, i, ','))) { return i + 1; }
+        i += 1;
+    }
+    i
+}
+
+/// Past `::<..>` explicit generic arguments at I, balanced; `->` inside
+/// them does not close one.
+fn past_turbofish(toks: &[Token], i: usize) -> usize {
+    if !(punct(toks, i, ':') && punct(toks, i + 1, ':') && punct(toks, i + 2, '<')) { return i; }
+    let mut angles = 0usize;
+    for j in i + 2..toks.len() {
+        if punct(toks, j, '<') { angles += 1; }
+        if punct(toks, j, '>') && !punct(toks, j - 1, '-') {
+            angles -= 1;
+            if angles == 0 { return j + 1; }
+        }
+    }
+    toks.len()
+}
+
+/// Past the parameter list of the `fn` at I, whose `;` (`defsubr!` syntax)
+/// does not end a body-less declaration.
+fn past_signature(toks: &[Token], i: usize) -> usize {
+    let mut j = i + 2;
+    while j < toks.len() && !punct(toks, j, '(') && !punct(toks, j, '{') && !punct(toks, j, ';') { j += 1; }
+    let mut parens = 0usize;
+    while j < toks.len() && (punct(toks, j, '(') || parens > 0) {
+        if punct(toks, j, '(') { parens += 1; }
+        if punct(toks, j, ')') { parens -= 1; }
+        j += 1;
+    }
+    j
+}
+
 /// Calls of ENTRIES in SOURCE as (enclosing function, callee, line): a name
 /// followed by `(` that is not being declared, and `.collect(&`, a
 /// collection rather than an iterator's. Items under `#[cfg(test)]` are
@@ -41,61 +157,20 @@ const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "
 fn calls(source: &str) -> Vec<(String, String, usize)> {
     use Token::{Ident, Punct};
     let (toks, lines): (Vec<_>, Vec<_>) = tokens_at(source).into_iter().unzip();
-    let ident = |i: usize| match toks.get(i) { Some(Ident(name)) => Some(name.as_str()), _ => None };
-    let punct = |i: usize, c: char| toks.get(i) == Some(&Punct(c));
-    // Past `::<..>' explicit generic arguments at I, balanced; `->' inside
-    // them does not close one.
-    let after_generics = |i: usize| {
-        if !(punct(i, ':') && punct(i + 1, ':') && punct(i + 2, '<')) {
-            return i;
-        }
-        let mut j = i + 2;
-        let mut angles = 0usize;
-        while j < toks.len() {
-            if punct(j, '<') { angles += 1; }
-            if punct(j, '>') && !punct(j - 1, '-') {
-                angles -= 1;
-                if angles == 0 { return j + 1; }
-            }
-            j += 1;
-        }
-        j
-    };
     let mut found = vec![];
     let mut functions: Vec<(String, usize)> = vec![];
     let mut pending: Option<String> = None;
     let mut depth = 0usize;
     let mut i = 0;
     while i < toks.len() {
-        // #[cfg(test)] ITEM: skip through its body, or to the `;' or `,'
-        // ending it; a field or arm may instead end at its enclosing `}'.
-        if punct(i, '#') && punct(i + 1, '[') && ident(i + 2) == Some("cfg") && punct(i + 3, '(') && ident(i + 4) == Some("test") && punct(i + 5, ')') && punct(i + 6, ']') {
-            let mut j = i + 7;
-            let mut inner = 0usize;
-            while j < toks.len() {
-                if punct(j, '}') && inner == 0 { j -= 1; break; }
-                if punct(j, '{') { inner += 1; }
-                if punct(j, '}') { inner -= 1; if inner == 0 { break; } }
-                if (punct(j, ';') || punct(j, ',')) && inner == 0 { break; }
-                j += 1;
-            }
-            i = j + 1;
+        if cfg_test(&toks, i) {
+            i = past_item(&toks, past_attributes(&toks, i));
             continue;
         }
         match &toks[i] {
             Ident(word) if word == "fn" => {
-                pending = ident(i + 1).map(str::to_owned);
-                // Past the parameter list, whose `;' (defsubr! syntax) does
-                // not end a body-less declaration.
-                let mut j = i + 2;
-                while j < toks.len() && !punct(j, '(') && !punct(j, '{') && !punct(j, ';') { j += 1; }
-                let mut parens = 0usize;
-                while j < toks.len() && (punct(j, '(') || parens > 0) {
-                    if punct(j, '(') { parens += 1; }
-                    if punct(j, ')') { parens -= 1; }
-                    j += 1;
-                }
-                i = j;
+                pending = ident(&toks, i + 1).map(str::to_owned);
+                i = past_signature(&toks, i);
                 continue;
             }
             Punct('{') => {
@@ -107,8 +182,8 @@ fn calls(source: &str) -> Vec<(String, String, usize)> {
                 depth = depth.saturating_sub(1);
             }
             Punct(';') => { pending = None; }
-            Ident(name) if punct(after_generics(i + 1), '(') => {
-                let callee = if name == "collect" && i > 0 && punct(i - 1, '.') && punct(i + 2, '&') { Some("collect") }
+            Ident(name) if punct(&toks, past_turbofish(&toks, i + 1), '(') => {
+                let callee = if name == "collect" && punct(&toks, i.wrapping_sub(1), '.') && punct(&toks, i + 2, '&') { Some("collect") }
                     else { ENTRIES.iter().copied().find(|entry| entry == name) };
                 if let Some(callee) = callee {
                     let function = functions.last().map_or("<top>", |(name, _)| name.as_str());
@@ -185,12 +260,34 @@ fn the_scanner_finds_calls_a_line_matcher_missed() {
         fn collects(vm: &mut Vm) { let _: Vec<_> = it.collect(); vm.collect(&mut []); }
         #[cfg(test)]
         mod tests { fn t(vm: &mut Vm) { vm.reader_call(f, &[]); } }
+        #[cfg(test)]
+        #[expect(lint, reason = "a comma")]
+        mod more { fn t(vm: &mut Vm) { vm.reader_call(f, &[]); } }
+        #[cfg(test)]
+        fn with_params(vm: &mut Vm, f: u8) -> Result<u8, String> { vm.reader_call(f, &[]) }
+        #[cfg(test)]
+        #[doc = stringify!(cr#" " [ " "#, c"[", br"[", b"[", r"[")]
+        fn doc_strings(vm: &mut Vm) { vm.reader_call(f, &[]); }
+        fn production_after(vm: &mut Vm) { vm.reader_call(f, &[]); }
+        fn arms(vm: &mut Vm, n: u8) -> u8 {
+            match n {
+                #[cfg(test)]
+                n if n < 4 => 0,
+                #[cfg(test)]
+                union if union == 4 => 0,
+                #[cfg(test)]
+                macro_rules => 1,
+                #[cfg(test)]
+                union if <u8>::MAX == union => 0,
+                _ => vm.reader_call(f, &[]),
+            }
+        }
         fn after(vm: &mut Vm) { vm.finish_request(o); }
         fn in_a_leaf(m: &mut Mx) { m.leaf((), |vm, ()| vm.eval_form_raw(&form)); }
         fn in_a_lend(e: &mut Engine) { e.code_suspended(|vm| vm.reader_call(f, &[])); }
     "##);
     let expect = [("helper", "reader_call"), ("spaced", "reader_call"), ("spaced", "execute_raw"),
-        ("inner", "eval_form_raw"), ("outer", "load_file_raw"), ("generic", "reader_call"), ("generic", "execute_args"), ("subr", "safe_call"), ("collects", "collect"), ("after", "finish_request"),
+        ("inner", "eval_form_raw"), ("outer", "load_file_raw"), ("generic", "reader_call"), ("generic", "execute_args"), ("subr", "safe_call"), ("collects", "collect"), ("production_after", "reader_call"), ("arms", "reader_call"), ("after", "finish_request"),
         ("in_a_leaf", "eval_form_raw"), ("in_a_lend", "reader_call")];
     let found: Vec<_> = found.iter().map(|(f, c, _)| (f.as_str(), c.as_str())).collect();
     assert_eq!(found, expect);

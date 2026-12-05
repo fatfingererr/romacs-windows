@@ -49,12 +49,13 @@
   "The work in flight in a repository, for review."
   :group 'vc)
 
+;;;###autoload
+(put 'vc-review-trunk 'safe-local-variable #'stringp)
 (defcustom vc-review-trunk nil
   "The branch work is reviewed against, or nil to find it: the one the
 origin's HEAD names, else main, else master.  A directory may set it in
 its .dir-locals.el."
-  :type '(choice (const :tag "Find it" nil) string)
-  :safe #'stringp)
+  :type '(choice (const :tag "Find it" nil) string))
 
 (defcustom vc-review-probe-limit 8
   "How many worktrees are asked at once whether they have uncommitted changes."

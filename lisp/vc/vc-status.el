@@ -183,12 +183,16 @@ when git picked another to test."
                    (romacs-sections-insert (vc-status--commit-heading commit) :data (list :commit commit))))
                (insert "\n"))))))
 
+(defvar-local vc-status--header-end nil
+  "Where the text above the sections ends (`vc-status--header').")
+
 (defun vc-status--render ()
   "Lay the buffer out again from its status."
   (let ((inhibit-read-only t))
     (erase-buffer)
     (romacs-sections-reset)
     (insert (vc-status--header vc-status--data))
+    (setq vc-status--header-end (copy-marker (point)))
     (when vc-status--data
       (dolist (kind vc-status--sections) (vc-status--insert-section (car kind))))))
 
@@ -280,12 +284,12 @@ their change is in the index."
 new one comes, folds and point kept."
   (interactive nil vc-status-mode)
   ;; Asked for by hand: whatever write held the buffer ends with it.
-  (when (and vc-change--writing (called-interactively-p 'any)) (setq vc-change--writing 'done))
+  (when (called-interactively-p 'any) (vc-change-release-write))
   (let ((state (vc-status--state)) (slow vc-status--slow))
     (vc-change-stop)
     (vc-status--settled)
     ;; The notice was the read just stopped's.
-    (when slow (vc-status--rerender))
+    (when slow (vc-status--show-header))
     (setq vc-status--stale nil vc-change--refine-queue nil
           vc-change--refined (make-hash-table :test #'eq :weakness 'key))
     (let ((buffer (current-buffer)) (generation vc-change--generation))
@@ -296,7 +300,7 @@ new one comes, folds and point kept."
                         (list (lambda (names)
                                 (current (lambda ()
                                            (setq vc-status--waiting names)
-                                           (when vc-status--slow (vc-status--rerender))))))
+                                           (when vc-status--slow (vc-status--show-header))))))
                         (lambda (data error) (vc-status--arrived state data error)))
         ;; Only for a read that started.
         (when (vc-change-busy-p)
@@ -304,18 +308,24 @@ new one comes, folds and point kept."
                 (run-at-time vc-status-slow-after nil
                              (lambda () (current (lambda () (when (vc-change-busy-p)
                                                               (setq vc-status--slow t)
-                                                              (vc-status--rerender))))))))))))
+                                                              (vc-status--show-header))))))))))))
 
 (defun vc-status--settled ()
   "No read is under way to call slow."
   (when vc-status--slow-timer (cancel-timer vc-status--slow-timer))
   (setq vc-status--slow-timer nil vc-status--slow nil vc-status--waiting nil))
 
-(defun vc-status--rerender ()
-  "Lay the buffer out again, keeping folds and point."
-  (let ((state (vc-status--state)))
-    (vc-status--render)
-    (vc-status--restore state)))
+(defun vc-status--show-header ()
+  "Make the text above the sections say the buffer's state again, in
+place: the sections, their folds and patches stay as they are."
+  (if (not (markerp vc-status--header-end)) (vc-status--render)
+    (let ((inhibit-read-only t) (end (marker-position vc-status--header-end)))
+      (save-excursion
+        ;; The new text goes in first, before the old: never where a
+        ;; section starts, so no section's start moves over it.
+        (goto-char (point-min))
+        (insert (vc-status--header vc-status--data))
+        (delete-region (point) (+ (point) (- end (point-min))))))))
 
 (defun vc-status-stop ()
   "Stop reading the status; the buffer keeps showing the last one read.
@@ -327,7 +337,7 @@ A write under way is never stopped; the read after one is, ending it."
   (vc-change-end-write)
   (vc-status--settled)
   (unless vc-status--data (setq vc-status--error "Stopped reading the status"))
-  (vc-status--rerender)
+  (vc-status--show-header)
   (message "Stopped reading the status"))
 
 (defun vc-status--saved ()
@@ -388,7 +398,8 @@ and refreshing."
     (vc-change-write
      verb (lambda ()
             (apply #'vc-call-backend (vc-change-backend change) fn (vc-change-root change)
-                   (append args (list (lambda (error) (vc-change-applied view change verb error)))))))))
+                   (append args (list (vc-change-write-callback
+                                       view (lambda (error) (vc-change-applied view change verb error))))))))))
 
 ;;;; What the operations act on
 
@@ -541,6 +552,9 @@ still as the buffer listed it, and a hunk only where its lines are."
 (defvar-local vc-status--commit-status nil "The status buffer a message buffer commits for.")
 (defvar-local vc-status--commit-keys nil "The `commit' keys a message buffer commits with.")
 (defvar-local vc-status--commit-view nil "The staged change shown beside a message buffer.")
+(defvar-local vc-status--commit-windows nil
+  "The window layout of the frame a message buffer was opened from, as
+it was then: committing gives it back.")
 
 (defun vc-status--output (text)
   "Show TEXT, a failed operation's output, in a buffer of its own."
@@ -554,9 +568,14 @@ still as the buffer listed it, and a hunk only where its lines are."
 than MESSAGE, written since."
   (when (and (buffer-live-p message-buffer)
              (equal (with-current-buffer message-buffer (save-restriction (widen) (buffer-string))) message))
-    (let ((view (buffer-local-value 'vc-status--commit-view message-buffer)))
-      (when (buffer-live-p view) (quit-windows-on view t)))
-    (quit-windows-on message-buffer t)))
+    (let ((view (buffer-local-value 'vc-status--commit-view message-buffer))
+          (windows (buffer-local-value 'vc-status--commit-windows message-buffer)))
+      (if (and windows (frame-live-p (window-configuration-frame windows)))
+          (progn (set-window-configuration windows)
+                 (when (buffer-live-p view) (kill-buffer view))
+                 (kill-buffer message-buffer))
+        (when (buffer-live-p view) (quit-windows-on view t))
+        (quit-windows-on message-buffer t)))))
 
 (defun vc-status--committed (status message-buffer message error)
   "A commit for STATUS of MESSAGE ended with ERROR or nil: on success drop
@@ -570,7 +589,7 @@ the message again; then refresh STATUS, its write over."
     (vc-status--drop-draft message-buffer message))
   (when (buffer-live-p status)
     (with-current-buffer status
-      (setq vc-change--writing 'done)
+      (setq vc-change--writing 'done vc-change--write-calls 0)
       (vc-status-refresh))))
 
 (defun vc-status--run-commit (status message keys &optional message-buffer)
@@ -582,7 +601,8 @@ the message again; then refresh STATUS, its write over."
      (lambda ()
        (message "Committing…")
        (apply #'vc-call-backend (vc-change-backend vc-change--change) 'commit (vc-status--root) message
-              (lambda (error) (vc-status--committed status message-buffer message error))
+              (vc-change-write-callback
+               status (lambda (error) (vc-status--committed status message-buffer message error)))
               keys)))))
 
 (defun vc-status--head-keys ()
@@ -622,9 +642,9 @@ return its buffer."
 
 (defun vc-status--message-hints ()
   "The message buffer's header line: how to commit or give up."
-  (concat " " (romacs-key-hints '((log-edit-done . "commit") (log-edit-kill-buffer . "cancel")
-                                  (log-edit-show-diff . "staged change"))
-                                'shadow)))
+  (romacs-key-hints-after " " '((log-edit-done . "commit") (log-edit-kill-buffer . "cancel")
+                                (log-edit-show-diff . "staged change"))
+                          'shadow))
 
 (defun vc-status--compose (keys &optional prefill)
   "Write a commit message, the staged change below it, to commit with the
@@ -633,7 +653,8 @@ a revision, gives the message to start from."
   (let* ((status (current-buffer))
          (root (vc-status--root))
          (base (plist-get vc-status--data :oid))
-         (buffer (get-buffer-create (format "*commit message: %s*" (abbreviate-file-name (directory-file-name root))))))
+         (buffer (get-buffer-create (format "*commit message: %s*" (abbreviate-file-name (directory-file-name root)))))
+         (windows (current-window-configuration)))
     (when (and prefill (= (buffer-size buffer) 0)) (vc-status--prefill buffer prefill))
     (log-edit #'vc-status--message-done nil nil buffer 'log-edit-mode)
     (with-current-buffer buffer
@@ -641,6 +662,8 @@ a revision, gives the message to start from."
             header-line-format '(:eval (vc-status--message-hints))
             log-edit-diff-function (lambda () (vc-status--show-staged root base))
             vc-status--commit-status status vc-status--commit-keys keys
+            ;; A draft composed again keeps the layout it started from.
+            vc-status--commit-windows (or vc-status--commit-windows windows)
             vc-status--commit-view (vc-status--show-staged root base)))
     (message "%s" (romacs-key-hint "Commit with \\[log-edit-done]"))))
 
@@ -693,12 +716,14 @@ a revision, gives the message to start from."
      "committed"
      (lambda ()
        (vc-call-backend (vc-change-backend vc-change--change) 'change-resolve (vc-status--root) (list revision)
-                        (lambda (ids error)
-                          (when (buffer-live-p status)
-                            (with-current-buffer status (setq vc-change--writing nil))
-                            (cond (error (message "Not committed: %s" error))
-                                  ((null (car ids)) (message "No revision %s" revision))
-                                  (t (vc-status--run-commit status nil (append (list how (car ids)) keys)))))))))))
+                        (vc-change-write-callback
+                         status
+                         (lambda (ids error)
+                           (when (buffer-live-p status)
+                             (with-current-buffer status (setq vc-change--writing nil))
+                             (cond (error (message "Not committed: %s" error))
+                                   ((null (car ids)) (message "No revision %s" revision))
+                                   (t (vc-status--run-commit status nil (append (list how (car ids)) keys))))))))))))
 
 (keymap-popup-define vc-status-commit-map
   "Commit"
@@ -716,12 +741,11 @@ a revision, gives the message to start from."
 
 (defun vc-status--hints ()
   "The header line: the buffer's commands and the keys running them."
-  (concat " " (romacs-key-hints '((vc-status-stage . "stage") (vc-status-unstage . "unstage")
-                                  (vc-status-discard . "discard")
-                                  (vc-status-mode-map--enter-vc-status-commit-map . "commit")
-                                  (romacs-sections-toggle . "fold") (vc-status-visit . "visit")
-                                  (vc-status-refresh . "refresh"))
-                                'shadow)))
+  (romacs-key-hints-after " " '((vc-status-mode-map--enter-vc-status-commit-map . "commit")
+                                (vc-status-stage . "stage") (vc-status-unstage . "unstage")
+                                (vc-status-visit . "visit") (romacs-sections-toggle . "fold")
+                                (vc-status-discard . "discard") (vc-status-refresh . "refresh"))
+                          'shadow))
 
 (keymap-popup-define vc-status-mode-map
   "Status"

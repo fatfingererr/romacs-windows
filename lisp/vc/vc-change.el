@@ -121,7 +121,8 @@
   "Nil, or the name of the review list's row this view shows the change
 of: its files are recorded under it, for the row to count them.")
 (defvar-local vc-change-extra-hints nil
-  "More commands for the view's header line, as `romacs-key-hints' takes them.")
+  "More commands for the view's header line, as `romacs-key-hints' takes them.
+They lead the line: the view's own hints drop first in a narrow window.")
 (defvar-local vc-change--refined nil "Hunks refined, or `queued' for refining.")
 (defvar-local vc-change--refine-timer nil "The idle timer refining the queued hunks.")
 (defvar-local vc-change--refine-queue nil
@@ -131,6 +132,9 @@ of: its files are recorded under it, for the row to count them.")
 (defvar-local vc-change--writing nil
   "Non-nil while a write to the repository runs from this buffer: t, then
 `done' once it ended and the refresh it asked for is under way.")
+(defvar-local vc-change--write-calls 0
+  "The backend calls of the write under way not answered yet
+\(`vc-change-write-callback').")
 (defvar-local vc-change-unfold-limit nil
   "Nil, or a number: as the files come, unfold them all when at most that
 many, as a commit message's staged change does.")
@@ -835,6 +839,22 @@ names, so the buffer is never left busy."
   "The refresh a write asked for came: writes may start again."
   (when (eq vc-change--writing 'done) (setq vc-change--writing nil)))
 
+(defun vc-change-write-callback (view callback)
+  "CALLBACK for a backend call of VIEW's write, counted as running until
+it is called (`vc-change--write-calls')."
+  (with-current-buffer view (cl-incf vc-change--write-calls))
+  (lambda (&rest result)
+    (when (buffer-live-p view)
+      (with-current-buffer view (setq vc-change--write-calls (max 0 (1- vc-change--write-calls)))))
+    (apply callback result)))
+
+(defun vc-change-release-write ()
+  "A refresh asked for by hand: end a write that holds this buffer with
+none of its backend calls running, its git over or never started; one
+whose git still runs keeps the buffer."
+  (when (and (eq vc-change--writing t) (zerop vc-change--write-calls))
+    (setq vc-change--writing 'done)))
+
 (defun vc-change-applied (view change verb error)
   "An operation VERB names, as `reverted', ended with ERROR, or nil: say so,
 and refresh VIEW if it still shows CHANGE, its write over once that
@@ -844,6 +864,8 @@ refresh comes (`vc-change-end-write')."
     (message "%s" (capitalize verb)))
   (when (buffer-live-p view)
     (with-current-buffer view
+      ;; The write is over: a call it started and never heard from is not its.
+      (setq vc-change--write-calls 0)
       (if (not (vc-change--current-p view change))
           (setq vc-change--writing nil)
         (setq vc-change--writing 'done)
@@ -854,7 +876,7 @@ refresh comes (`vc-change-end-write')."
 backend's `apply-patch' (:reverse, :cached); then `vc-change-applied'."
   (let ((target (vc-change--entry-change entry)))
     (apply #'vc-call-backend (vc-change-backend target) 'apply-patch (vc-change-root target) patch
-           (lambda (error) (vc-change-applied view change verb error))
+           (vc-change-write-callback view (lambda (error) (vc-change-applied view change verb error)))
            keys)))
 
 (defun vc-change-apply-file (entry verb &rest keys)
@@ -870,12 +892,14 @@ dropped if the view was made again for another change meanwhile."
        (apply #'vc-call-backend (vc-change-backend target) 'change-patch (vc-change-root target)
               (append (vc-change--change-ends target)
                       (list entry
-                            (lambda (out error)
-                              (let ((error (or error (vc-change--moved-on entry out))))
-                                (if (or error (not (vc-change--current-p view change)))
-                                    (vc-change-applied view change verb error)
-                                  (condition-case err (vc-change--apply view change entry out verb keys)
-                                    (t (vc-change-applied view change verb (error-message-string err)))))))
+                            (vc-change-write-callback
+                             view
+                             (lambda (out error)
+                               (let ((error (or error (vc-change--moved-on entry out))))
+                                 (if (or error (not (vc-change--current-p view change)))
+                                     (vc-change-applied view change verb error)
+                                   (condition-case err (vc-change--apply view change entry out verb keys)
+                                     (t (vc-change-applied view change verb (error-message-string err))))))))
                             t)))))))
 
 (defun vc-change--oid-like-p (listed seen)
@@ -1071,8 +1095,8 @@ the whole refresh sees one state of the repository, however its refs move."
 (defun vc-change-refresh ()
   "List the change's files again, keeping the unfolded ones unfolded."
   (interactive nil vc-change-mode)
-  ;; Asked for by hand: whatever write held the buffer ends with it.
-  (when (and vc-change--writing (called-interactively-p 'any)) (setq vc-change--writing 'done))
+  ;; Asked for by hand: a write held with nothing of it running ends.
+  (when (called-interactively-p 'any) (vc-change-release-write))
   (let* ((change vc-change--change)
          (revisions (seq-filter #'stringp (list (vc-change-base change) (vc-change-target change)))))
     ;; While the files are still coming, what to restore is the last one.
@@ -1095,12 +1119,12 @@ display-only indentation (`buffer-substring--filter' with DELETE)."
 
 (defun vc-change--hints ()
   "The header line: the view's commands and the keys running them."
-  (concat " " (romacs-key-hints `((romacs-sections-toggle . "fold") (romacs-sections-toggle-all . "fold all")
-                                  (vc-change-visit . "visit") (vc-change-revert . "revert")
-                                  (vc-change-toggle-reviewed . "reviewed")
-                                  (vc-change-next-unreviewed . "next unreviewed") (vc-change-refresh . "refresh")
-                                  ,@vc-change-extra-hints)
-                                'shadow)))
+  (romacs-key-hints-after " " `(,@vc-change-extra-hints
+                                (vc-change-toggle-reviewed . "reviewed") (vc-change-next-unreviewed . "next unreviewed")
+                                (vc-change-visit . "visit") (romacs-sections-toggle . "fold")
+                                (vc-change-revert . "revert") (romacs-sections-toggle-all . "fold all")
+                                (vc-change-refresh . "refresh"))
+                          'shadow))
 
 (defvar-keymap vc-change-files-mode-map
   :doc "Keys of `vc-change-files-mode': fold, move and visit."

@@ -302,9 +302,9 @@ whose new message it is, and whether the plan is submitted after.")
 
 (defun vc-rebase--message-hints ()
   "A message buffer's header line: how to keep the message or give up."
-  (concat " " (romacs-key-hints '((log-edit-done . "keep message") (log-edit-kill-buffer . "cancel")
-                                  (log-edit-show-diff . "the commit's change"))
-                                'shadow)))
+  (romacs-key-hints-after " " '((log-edit-done . "keep message") (log-edit-kill-buffer . "cancel")
+                                (log-edit-show-diff . "the commit's change"))
+                          'shadow))
 
 (defun vc-rebase--compose (row submit)
   "Write the new message of ROW's commit in a buffer of its own, from its
@@ -382,12 +382,12 @@ written yet has it written first, then this goes on."
 
 (defun vc-rebase--hints ()
   "The plan's header line: its commands and the keys running them."
-  (concat " " (romacs-key-hints '((vc-rebase-pick . "pick") (vc-rebase-reword . "reword") (vc-rebase-edit . "edit")
-                                  (vc-rebase-squash . "squash") (vc-rebase-fixup . "fixup") (vc-rebase-drop . "drop")
-                                  (vc-rebase-move-up . "up") (vc-rebase-move-down . "down")
-                                  (vc-rebase-show . "show") (vc-rebase-message . "message")
-                                  (vc-rebase-submit . "rewrite") (vc-rebase-quit . "cancel"))
-                                'shadow)))
+  (romacs-key-hints-after " " '((vc-rebase-submit . "rewrite") (vc-rebase-quit . "cancel")
+                                (vc-rebase-pick . "pick") (vc-rebase-reword . "reword") (vc-rebase-squash . "squash")
+                                (vc-rebase-fixup . "fixup") (vc-rebase-drop . "drop") (vc-rebase-edit . "edit")
+                                (vc-rebase-move-up . "up") (vc-rebase-move-down . "down")
+                                (vc-rebase-show . "show") (vc-rebase-message . "message"))
+                          'shadow))
 
 (defvar-keymap vc-rebase-mode-map
   :doc "Keys of an interactive rebase's plan."

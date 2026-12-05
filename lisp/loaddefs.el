@@ -30276,6 +30276,7 @@ one read.
 
 ;;; Generated autoloads from vc/vc-review.el
 
+(put 'vc-review-trunk 'safe-local-variable #'stringp)
 (autoload 'vc-review "vc-review"
 "List the current repository's work in flight: its worktrees, and its
 branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
