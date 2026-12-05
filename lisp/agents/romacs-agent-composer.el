@@ -547,19 +547,6 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
 (defvar-local romacs-agent-composer--window nil
   "The window showing `romacs-agent-composer--chat' that anchors this floater.")
 
-(defun romacs-agent-composer--window-for (chat &optional window)
-  "The window showing CHAT that anchors its floater, or nil if none shows it.
-WINDOW if it shows CHAT, else the selected window if it does, else the
-window CHAT's composer is anchored to, else any window showing CHAT: a
-chat split across windows anchors to the split in use."
-  (let ((shows (lambda (w) (and (window-live-p w) (eq (window-buffer w) chat) w)))
-        (comp (buffer-local-value 'romacs-agent-log--composer chat)))
-    (or (funcall shows window)
-        (funcall shows (selected-window))
-        (and (buffer-live-p comp)
-             (funcall shows (buffer-local-value 'romacs-agent-composer--window comp)))
-        (get-buffer-window chat t))))
-
 (defvar-local romacs-agent-composer--last-geom nil
   "Last rendered geometry of this composer or pill frame to skip no-op resizes.")
 
@@ -599,6 +586,22 @@ their bottom pill reappears when the chat comes back into a window.")
 
 (defvar romacs-agent-composer--fx-chats nil
   "List of chat buffers currently running or settling a slash-command effect.")
+
+(defun romacs-agent-composer--window-for (chat &optional window)
+  "The window showing CHAT that anchors its floater, or nil if none shows it.
+WINDOW if it shows CHAT, else the selected window if it does, else the
+window CHAT's shown pill is anchored to, else the one its composer is,
+else any window showing CHAT: a chat split across windows anchors to the
+split in use, and a floater stays where it is when another is selected."
+  (let ((shows (lambda (w) (and (window-live-p w) (eq (window-buffer w) chat) w)))
+        (anchor (lambda (buffer) (and (buffer-live-p buffer)
+                                      (buffer-local-value 'romacs-agent-composer--window buffer))))
+        (pill (buffer-local-value 'romacs-agent-composer--pill chat)))
+    (or (funcall shows window)
+        (funcall shows (selected-window))
+        (and (memq pill romacs-agent-composer--pills) (funcall shows (funcall anchor pill)))
+        (funcall shows (funcall anchor (buffer-local-value 'romacs-agent-log--composer chat)))
+        (get-buffer-window chat t))))
 
 (defun romacs-agent-composer--any-tracked-p ()
   "Whether any floating composer, pill, saved draft, or slash fx needs tracking."
@@ -1145,13 +1148,11 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
   (dolist (chat (copy-sequence romacs-agent-composer--drafts))
     (if (not (buffer-live-p chat))
         (setq romacs-agent-composer--drafts (delq chat romacs-agent-composer--drafts))
-      (when-let* ((win (romacs-agent-composer--window-for chat)))
-        (romacs-agent-composer-sync-pill chat win))))
+      (romacs-agent-composer-sync-pill chat)))
   (dolist (chat (copy-sequence romacs-agent-composer--fx-chats))
     (if (not (buffer-live-p chat))
         (setq romacs-agent-composer--fx-chats (delq chat romacs-agent-composer--fx-chats))
-      (when-let* ((win (romacs-agent-composer--window-for chat)))
-        (romacs-agent-composer-sync-pill chat win))))
+      (romacs-agent-composer-sync-pill chat)))
   (unless (romacs-agent-composer--any-tracked-p)
     (romacs-agent-composer--hooks nil)))
 
