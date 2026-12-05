@@ -296,6 +296,14 @@ else KEY."
           ((cl-position id lines :end count :test #'equal :key (lambda (row) (and (vectorp row) (aref row 0)))))
           (t key))))
 
+(defun vc-log-graph--near (feed id key n)
+  "Where FEED's row named ID is, looked for within N lines of KEY, where it
+was, those lines read first; or nil.  A new listing moves a row by the
+commits added or gone above it: a page's worth, its cost."
+  (let ((from (max 0 (- key n))) (to (min (vc-log-graph--feed-count feed) (+ key n))))
+    (when (< from to) (vc-log-graph--feed-read feed from to))
+    (let ((at (vc-log-graph--find feed id -1))) (and (>= at 0) at))))
+
 (defun vc-log-graph--span (feed anchor n)
   "The lines of FEED a page of N rows at ANCHOR has, as (START . END)."
   (let ((count (vc-log-graph--feed-count feed)))
@@ -306,7 +314,8 @@ else KEY."
         ('last (span (- count n) count))
         (`(after ,_ . ,key) (span (1+ key) (+ 1 key n)))
         (`(before ,_ . ,key) (span (- key n) key))
-        (`(at ,id . ,key) (let ((at (vc-log-graph--find feed id key))) (span at (+ at n))))))))
+        (`(at ,id . ,key) (let ((at (or (and id (vc-log-graph--near feed id (or key 0) n)) key 0)))
+                            (span at (+ at n))))))))
 
 (defun vc-log-graph--page (feed anchor n)
   "FEED's page of N rows at ANCHOR, as romacs-rows.el gives one."
@@ -316,17 +325,26 @@ else KEY."
           :first start :last (1- end) :less (> start 0)
           :more (or (< end (vc-log-graph--feed-count feed)) (not (vc-log-graph--feed-done feed))))))
 
-(defun vc-log-graph--waits-p (feed anchor page)
-  "Whether PAGE at ANCHOR waits for FEED's lines still to come."
-  (and (= (plist-get page :n) 0) (not (vc-log-graph--feed-done feed))
-       (not (eq (car-safe anchor) 'before))))
+(defun vc-log-graph--waits-p (feed anchor n page)
+  "Whether PAGE, of N rows at ANCHOR, waits for FEED's lines still to come:
+none came for it yet; or, at a row named by id that has not come, its
+lines have not reached a page past where it was.  Its old line is no
+answer while it may still come: a new listing moves it down."
+  (and (not (vc-log-graph--feed-done feed))
+       (pcase anchor
+         (`(before . ,_) nil)
+         (`(at ,(and id (pred identity)) . ,key)
+          (or (= (plist-get page :n) 0)
+              (and (< (vc-log-graph--feed-count feed) (+ (or key 0) n))
+                   (not (vc-log-graph--near feed id (or key 0) n)))))
+         (_ (= (plist-get page :n) 0)))))
 
 (defun vc-log-graph--ask (feed view anchor n land)
   "FEED's page of N rows at ANCHOR in VIEW, or a ticket when its rows have
 not come yet: LAND gets the page when they do."
   (when (plist-get view :order) (signal 'romacs-rows-unsupported (list view)))
   (let ((page (vc-log-graph--page feed anchor n)))
-    (if (vc-log-graph--waits-p feed anchor page)
+    (if (vc-log-graph--waits-p feed anchor n page)
         (car (push (list anchor n land) (vc-log-graph--feed-pending feed)))
       page)))
 
@@ -338,7 +356,7 @@ not come yet: LAND gets the page when they do."
       ;; A ticket landing one before may have been given back.
       (when land
         (let ((page (vc-log-graph--page feed anchor n)))
-          (if (vc-log-graph--waits-p feed anchor page)
+          (if (vc-log-graph--waits-p feed anchor n page)
               (push ticket (vc-log-graph--feed-pending feed))
             (funcall land page)))))))
 

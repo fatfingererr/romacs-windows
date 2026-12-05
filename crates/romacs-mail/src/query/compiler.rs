@@ -109,24 +109,31 @@ fn try_direct_search(expr: &Expr) -> Option<SearchReply> {
             where_clause: "visible = 1".into(),
             args: Vec::new(),
             search: None,
+            total: None,
+            terms: Vec::new(),
         }),
         Expr::Term(Term::Tag(tag)) if !EXCLUDED_TAGS.contains(&tag.as_str()) => Some(SearchReply {
             from: "thread_tag_rows".into(),
             where_clause: "_tag = ? AND _visible = 1".into(),
             args: vec![serde_json::Value::from(tag.as_str())],
             search: None,
+            total: None,
+            terms: Vec::new(),
         }),
         _ => None,
     }
 }
 
-fn try_pure_fts_match(expr: &Expr) -> Option<String> {
+/// The one FTS5 `MATCH` expression `expr` is, when it is only text terms.
+pub(crate) fn try_pure_fts_match(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Term(t) => term_to_fts(t),
         Expr::And(items) => {
             let mut clauses = Vec::with_capacity(items.len());
+            // FTS5's AND binds tighter than OR: an OR among the children
+            // must stay one child.
             for item in items {
-                clauses.push(try_pure_fts_match(item)?);
+                clauses.push(format!("({})", try_pure_fts_match(item)?));
             }
             Some(clauses.join(" AND "))
         }
@@ -141,7 +148,8 @@ fn try_pure_fts_match(expr: &Expr) -> Option<String> {
     }
 }
 
-fn compute_excl_mask(expr: &Expr) -> u8 {
+/// The excluded tags (`spam`, `deleted`, `muted`) `expr` does not name, as a mask.
+pub(crate) fn compute_excl_mask(expr: &Expr) -> u8 {
     let mut named_tags = FxHashSet::default();
     collect_named_tags(expr, &mut named_tags);
     EXCLUDED_TAGS
@@ -285,14 +293,29 @@ fn as_fts_clause(expr: &Expr) -> Option<String> {
     }
 }
 
+/// Shortest `from:`/`to:` value matched as a prefix: shorter ones would
+/// expand to most of the index's words (`"m"*` reads 176K documents).
+const ADDRESS_PREFIX_MIN: usize = 3;
+
 fn term_to_fts(term: &Term) -> Option<String> {
     match term {
-        Term::From(v) => format_fts_column("from_addr", v),
-        Term::To(v) => format_fts_column("to_addr", v),
+        Term::From(v) => format_fts_column("from_addr", &address_prefix(v)),
+        Term::To(v) => format_fts_column("to_addr", &address_prefix(v)),
         Term::Subject(v) => format_fts_column("subject", v),
         Term::Text(v) => format_fts_text(v),
         Term::Phrase(v) => format_fts_phrase(v),
         Term::Tag(_) | Term::Date(_) | Term::Folder(_) | Term::Id(_) | Term::Thread(_) => None,
+    }
+}
+
+/// A `from:`/`to:` value as a prefix: a partial name or address finds
+/// the people it starts (`from:kamen` finds Kamens), as one types it.
+fn address_prefix(raw: &str) -> String {
+    let alnum = raw.chars().filter(|c| c.is_alphanumeric()).count();
+    if raw.ends_with('*') || alnum < ADDRESS_PREFIX_MIN {
+        raw.to_owned()
+    } else {
+        format!("{raw}*")
     }
 }
 

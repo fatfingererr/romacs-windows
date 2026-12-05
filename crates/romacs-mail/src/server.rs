@@ -1,5 +1,6 @@
 //! Unix-socket NDJSON daemon (`romacs-mail serve`), single-writer channel, and event broadcaster.
 
+use crate::db::eval::Clock;
 use crate::db::fast_index::FastIndex;
 use crate::db::index::{index_maildir, index_sent_file};
 use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
@@ -32,6 +33,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod find;
+
+/// A request handler.
+type Handler = fn(&Value, &SharedState) -> Result<Value, MailError>;
 
 const STATUS_THROTTLE: Duration = Duration::from_millis(250);
 const CHANGED_THROTTLE: Duration = Duration::from_secs(1);
@@ -86,6 +92,7 @@ enum WriteCmd {
         now_unix: i64,
         utc_offset: i64,
         replace: Option<i64>,
+        limit: Option<usize>,
         reply: Sender<Result<SearchReply, MailError>>,
     },
     DropSearch(i64),
@@ -131,6 +138,7 @@ struct SharedState {
     shutdown: Arc<AtomicBool>,
     spam_training: AtomicBool,
     sync: OnceLock<SyncManager>,
+    find: find::FindState,
 }
 
 impl SyncHost for SharedState {
@@ -177,6 +185,7 @@ impl SharedState {
             shutdown,
             spam_training: AtomicBool::new(false),
             sync: OnceLock::new(),
+            find: find::FindState::default(),
         }
     }
 
@@ -319,6 +328,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
     if let Some(sync) = shared.sync.get() {
         sync.configure(&initial_cfg);
     }
+    shared.find.refresh_book(&paths.index_path);
 
     if !initial_cfg.root.is_empty() {
         let _ = writer_tx.send(WriteCmd::TriggerIndex);
@@ -446,11 +456,19 @@ fn route_line(
     if req.method == "tree" {
         return route_tree(&req, reader_conn, shared, out_tx);
     }
-    if req.method == "send" {
+    // These wait on the network or read message files: their replies
+    // come when done, the connection serving others meanwhile.
+    let slow: Option<Handler> = match req.method.as_str() {
+        "send" => Some(handle_send),
+        "hits" => Some(find::handle_hits),
+        "filter" => Some(find::handle_filter),
+        _ => None,
+    };
+    if let Some(handler) = slow {
         let state = Arc::clone(shared);
         let tx = out_tx.clone();
         std::thread::spawn(move || {
-            let reply = match handle_send(&req.params, &state) {
+            let reply = match handler(&req.params, &state) {
                 Ok(val) => format_result_line(&req.id, &val),
                 Err(err) => format_error_line(&req.id, &err),
             };
@@ -482,6 +500,7 @@ fn dispatch_method(
         "tags" => handle_tags(params, reader_conn, shared),
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
+        "addresses" => find::handle_addresses(params, shared),
         "configure" => handle_configure(params, shared),
         "sync" => handle_sync(params, shared),
         other => Err(MailError::Unsupported(format!("unknown method: {other}"))),
@@ -542,6 +561,7 @@ fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailErro
     let query = req_str(params, "query")?;
     let replace = params.get("replace").and_then(Value::as_i64);
     let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
+    let limit = params.get("limit").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
     let now = now_unix();
     if let CompiledSearch::Direct(reply) = compile_search(query, now, utc_offset)? {
         if let Some(old) = replace {
@@ -557,6 +577,7 @@ fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailErro
             now_unix: now,
             utc_offset,
             replace,
+            limit,
             reply: tx,
         })
         .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
@@ -579,8 +600,8 @@ fn handle_count(
         &owned
     };
     let count = match shared.fast_index.read() {
-        Ok(fi) => execute_count(conn, Some(&fi), query, now_unix(), utc_offset)?,
-        Err(_) => execute_count(conn, None, query, now_unix(), utc_offset)?,
+        Ok(fi) => execute_count(conn, Some(&fi), query, Clock { now: now_unix(), utc_offset })?,
+        Err(_) => execute_count(conn, None, query, Clock { now: now_unix(), utc_offset })?,
     };
     Ok(json!({ "count": count }))
 }
@@ -608,7 +629,7 @@ fn handle_show(
 fn route_tree(
     req: &RpcRequest,
     reader_conn: Option<&Connection>,
-    shared: &SharedState,
+    shared: &Arc<SharedState>,
     out_tx: &Sender<String>,
 ) -> bool {
     let (reply, files) = match handle_tree(&req.params, reader_conn, shared) {
@@ -620,9 +641,14 @@ fn route_tree(
     }
     if let Some((thread, files)) = files {
         let tx = out_tx.clone();
+        let state = Arc::clone(shared);
         std::thread::spawn(move || {
             let snippets = crate::db::tree::read_snippets(&files, MAX_LINE_BYTES - 4096);
             let _ = tx.send(format_event_line("snippets", &json!({ "thread": thread, "snippets": snippets })));
+            // Its words, for a filter's first keystroke.
+            if let Ok(conn) = open_reader(&state.paths.index_path) {
+                let _ = find::thread_words(&conn, thread, &state);
+            }
         });
     }
     true
@@ -640,10 +666,16 @@ fn handle_tree(
         &owned
     };
     let mut tree = thread_tree(conn, thread_id)?;
-    // Room for the reply's envelope under the line limit.
-    let truncated = crate::db::tree::fit_reply(&mut tree.rows, MAX_LINE_BYTES - 4096);
+    let ids: Vec<i64> = tree.rows.iter().map(|r| r.id).collect();
+    let found = find::tree_query(params, conn, &ids, shared)?;
+    // Room for the reply's envelope, and the matches, under the line limit.
+    let truncated = crate::db::tree::fit_reply(&mut tree.rows, MAX_LINE_BYTES - 4096 - ids.len() * 12);
     tree.files.truncate(tree.rows.len());
-    Ok((thread_id, json!({ "rows": tree.rows, "truncated": truncated }), tree.files))
+    let mut reply = json!({ "rows": tree.rows, "truncated": truncated });
+    if let (Some(Value::Object(found)), Some(obj)) = (found, reply.as_object_mut()) {
+        obj.extend(found);
+    }
+    Ok((thread_id, reply, tree.files))
 }
 
 fn handle_tags(
@@ -756,6 +788,7 @@ fn handle_write_cmd(
             now_unix,
             utc_offset,
             replace,
+            limit,
             reply,
         } => {
             let sid = replace.unwrap_or_else(|| {
@@ -763,9 +796,10 @@ fn handle_write_cmd(
                 *next_search_id += 1;
                 id
             });
+            let clock = Clock { now: now_unix, utc_offset };
             let res = match shared.fast_index.read() {
-                Ok(fi) => execute_search(conn, Some(&fi), &query, now_unix, utc_offset, sid),
-                Err(_) => execute_search(conn, None, &query, now_unix, utc_offset, sid),
+                Ok(fi) => execute_search(conn, Some(&fi), &query, clock, sid, limit),
+                Err(_) => execute_search(conn, None, &query, clock, sid, limit),
             };
             let _ = reply.send(res);
         }
@@ -851,6 +885,9 @@ fn write_sync_commit(
 ) {
     let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
     let res = apply_commit(conn, &cfg, commit);
+    if res.is_ok() && !commit.new_files.is_empty() {
+        shared.find.refresh_book(&shared.paths.index_path);
+    }
     if let Ok(out) = &res
         && !out.changed_threads.is_empty()
     {
@@ -877,10 +914,11 @@ fn write_index_sent_file(
             let (msgs, threads) = read_counts(conn);
             shared.msg_count.store(msgs, Ordering::Relaxed);
             shared.thread_count.store(threads, Ordering::Relaxed);
-            if !changed_threads.is_empty()
-                && let Ok(mut fi) = shared.fast_index.write()
-            {
-                let _ = fi.refresh_threads(conn, &changed_threads);
+            if !changed_threads.is_empty() {
+                if let Ok(mut fi) = shared.fast_index.write() {
+                    let _ = fi.refresh_threads(conn, &changed_threads);
+                }
+                shared.find.refresh_book(&shared.paths.index_path);
             }
             let _ = reply.send(Ok(changed_threads.clone()));
             shared.emit_status(false);
@@ -907,12 +945,22 @@ fn run_index_pass(conn: &mut Connection, cfg: &MailConfig, shared: &SharedState)
     let (msgs, threads) = read_counts(conn);
     shared.msg_count.store(msgs, Ordering::Relaxed);
     shared.thread_count.store(threads, Ordering::Relaxed);
-    if let Ok(reloaded) = FastIndex::load(conn)
-        && let Ok(mut fi) = shared.fast_index.write() {
-            *fi = reloaded;
-        }
+    // A pass that found nothing new (every `configure` runs one) leaves
+    // the index as it is: reading it is seconds on a cold disk.
+    let unchanged = res
+        .as_ref()
+        .is_ok_and(|s| s.files_scanned == 0 && s.files_removed == 0 && s.changed_threads.is_empty());
+    if !unchanged
+        && let Ok(reloaded) = FastIndex::load(conn)
+        && let Ok(mut fi) = shared.fast_index.write()
+    {
+        *fi = reloaded;
+    }
     shared.emit_status(true);
     if let Ok(stats) = res {
+        if stats.messages_added > 0 {
+            shared.find.refresh_book(&shared.paths.index_path);
+        }
         if !stats.changed_threads.is_empty() {
             shared.emit_changed(&stats.changed_threads, true);
         } else if stats.messages_added > 0 {

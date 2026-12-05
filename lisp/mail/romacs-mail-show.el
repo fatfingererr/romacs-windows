@@ -27,7 +27,7 @@
 (declare-function romacs-mail-reply "romacs-mail-send" (message &optional all))
 (declare-function romacs-mail-forward "romacs-mail-send" (message))
 (declare-function romacs-mail-search "romacs-mail-search" (query))
-(declare-function romacs-mail-tree "romacs-mail-tree" (thread-id))
+(declare-function romacs-mail-tree "romacs-mail-tree" (thread-id &optional query))
 (declare-function romacs-mail-tree-pane-step "romacs-mail-tree" (tree n))
 (declare-function romacs-mail-tree-message-read "romacs-mail-tree" (tree id))
 (declare-function romacs-mail-tree-selected-target "romacs-mail-tree" (tree))
@@ -296,9 +296,8 @@ line already, so the strip keeps the address, and the tree's dates."
          (tags (romacs-mail-show--msg-tags msg))
          (atts (gethash "attachments" msg))
          (att-count (if (vectorp atts) (length atts) 0))
-         (disclosure (concat (if (buffer-live-p romacs-mail-show--tree)
-                                 (romacs-mail-glyph 'selected 'romacs-mail-selected-mark)
-                               " ")
+         ;; One bar marks the selected message: the tree's, on its row.
+         (disclosure (concat " "
                              (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count)
                              " "))
          (prefix (if one disclosure (concat disclosure (romacs-mail-sender-chip from) " ")))
@@ -484,7 +483,7 @@ view however far the message scrolls."
          (subject (if (<= (+ whole 3 24) avail)
                       subject
                     (romacs-mail-truncate-width subject (max 8 (floor (* 0.6 avail) 1.1)))))
-         (subj-str (concat sender (propertize subject 'face 'romacs-mail-header-subject)))
+         (subj-str (concat sender (romacs-mail-show--subject-heading subject)))
          (room (- avail (ceiling (* 1.1 (string-width subject))) 3))
          (hints (if (> room 6)
                     (romacs-key-hints romacs-mail-show--header-hints 'romacs-mail-muted room)
@@ -492,6 +491,39 @@ view however far the message scrolls."
     (if (string-empty-p hints)
         (concat " " subj-str)
       (concat " " subj-str "   " hints))))
+
+(defun romacs-mail-show--subject-heading (subject)
+  "SUBJECT for a header line: its text plain, a `Re:' or `Fwd:' before it muted."
+  (let ((case-fold-search t))
+    (if (string-match "\\`\\(?:\\(?:re\\|fwd?\\|aw\\)\\(?:\\[[0-9]+\\]\\)?:\\s-*\\)+" subject)
+        (concat (propertize (substring subject 0 (match-end 0)) 'face 'romacs-mail-muted)
+                (propertize (substring subject (match-end 0)) 'face 'romacs-mail-header-subject))
+      (propertize subject 'face 'romacs-mail-header-subject))))
+
+(defvar-local romacs-mail-show-terms nil
+  "Words this buffer's messages were found by (a search's, a filter's),
+marked where they show; a trailing `*' marks a prefix.")
+
+(defconst romacs-mail-show--most-marks 500
+  "Most places one word is marked: a one-letter filter is not worth more.")
+
+(defun romacs-mail-show-mark-terms (terms)
+  "Mark TERMS, words, where this buffer shows them, as `romacs-mail-show-terms'."
+  (setq romacs-mail-show-terms terms)
+  (remove-overlays (point-min) (point-max) 'romacs-mail-term t)
+  (let ((case-fold-search t))
+    (dolist (term terms)
+      (let ((word (string-trim-right term "\\*"))
+            (left romacs-mail-show--most-marks))
+        (unless (string-empty-p word)
+          (save-excursion
+            (goto-char (point-min))
+            (while (and (> left 0) (search-forward word nil t))
+              (setq left (1- left))
+              (let ((ov (make-overlay (match-beginning 0) (match-end 0))))
+                (overlay-put ov 'romacs-mail-term t)
+                (overlay-put ov 'evaporate t)
+                (overlay-put ov 'face 'romacs-mail-match)))))))))
 
 (defun romacs-mail-show--render (&optional keep-id)
   "Render all messages in `romacs-mail-show--messages', keeping point on KEEP-ID.
@@ -538,7 +570,9 @@ render ends."
                (target-id
                 (when-let* ((pos (text-property-any (point-min) (point-max)
                                                     'romacs-mail-message-id target-id)))
-                  (goto-char pos))))))
+                  (goto-char pos))))
+              (when romacs-mail-show-terms
+                (romacs-mail-show-mark-terms romacs-mail-show-terms))))
         (romacs-mail-show--flush-pending buf)))))
 
 ;;; Loading and live refresh
@@ -908,13 +942,14 @@ way does not yet show."
               revert-buffer-function (lambda (&rest _) (romacs-mail-show-refresh))))
 
 ;;;###autoload
-(defun romacs-mail-show (thread-id)
-  "Display mail thread THREAD-ID as `romacs-mail-thread-view' says."
+(defun romacs-mail-show (thread-id &optional query)
+  "Display mail thread THREAD-ID as `romacs-mail-thread-view' says.
+QUERY, the search it was found by, marks the messages it matches in a tree."
   (interactive "nThread ID: ")
   (if (eq romacs-mail-thread-view 'flat)
       (romacs-mail-show-flat thread-id)
     (require 'romacs-mail-tree)
-    (romacs-mail-tree thread-id)))
+    (romacs-mail-tree thread-id query)))
 
 (defun romacs-mail-show-flat (thread-id &optional keep-unread)
   "Display every message of thread THREAD-ID in `romacs-mail-show-mode'.
@@ -931,13 +966,14 @@ With KEEP-UNREAD, as when switching views, leave unread messages unread."
       (romacs-mail-show--fetch thread-id (not keep-unread)))
     (pop-to-buffer-same-window buf)))
 
-(defun romacs-mail-show-message-in (buffer thread-id message-id tree)
-  "Show message MESSAGE-ID of THREAD-ID alone in BUFFER, the pane of TREE.
-Marks it read once it shows."
+(defun romacs-mail-show-message-in (buffer thread-id message-id tree &optional terms)
+  "Show message MESSAGE-ID of THREAD-ID alone in BUFFER, the pane of TREE,
+TERMS marked (`romacs-mail-show-terms').  Marks it read once it shows."
   (with-current-buffer buffer
     (unless (derived-mode-p 'romacs-mail-show-mode)
       (romacs-mail-show-mode))
-    (setq romacs-mail-show--tree tree)
+    (setq romacs-mail-show--tree tree
+          romacs-mail-show-terms terms)
     (unless (eql romacs-mail-show--message-id message-id)
       (setq romacs-mail-show--message-id message-id
             romacs-mail-show--expanded nil))
