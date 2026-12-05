@@ -35,7 +35,6 @@ pub(super) fn render_frame_root_glyphs(
 ) {
     frame_stats::count(&frame_stats::ROOT_GLYPH_PASSES);
     if frame.status_bar.is_some() { frame_stats::count(&frame_stats::CHROME_BAR_BANDS); }
-    let pointer_selection = render.pointer_selection_for(frame);
     let hovered_scroll_bar = render.hovered_scroll_bar(frame);
     if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
         atlas.set_current_frame_fonts(frame.font_bindings());
@@ -44,7 +43,7 @@ pub(super) fn render_frame_root_glyphs(
     // child frame drawn after the root reads it too.
     renderer.cursor_focused = render.cursor.focused();
     let size = romacs_renderer_wgpu::SnapshotSize::new(renderer.width(), renderer.height())
-        .filter(|_| pictured(render, frame, pointer_selection.is_some(), hovered_scroll_bar.is_some()));
+        .filter(|_| pictured(render, frame, hovered_scroll_bar.is_some()));
     if let Some(size) = size
         && render.compositor.root_picture.as_ref().is_none_or(|picture| !picture.fits(size))
     {
@@ -71,7 +70,6 @@ pub(super) fn render_frame_root_glyphs(
                 present_mapping,
                 cursor_visible,
                 hovered_scroll_bar,
-                pointer_selection,
             ),
         }
     });
@@ -81,8 +79,7 @@ pub(super) fn render_frame_root_glyphs(
 
 /// Whether FRAME's root pass is drawn through the root picture: whether its
 /// pixels, cursors apart, are a function of its glyphs, tables and settings
-/// alone. Not under a pointer's highlight (a POINTER selection, a HOVERED
-/// scroll bar), a box border that animates, or with media glyphs, whose textures
+/// alone. Not under a pointer's highlight (a HOVERED scroll bar), a box border that animates, or with media glyphs, whose textures
 /// change under the frame; nor under `ROMACS_DISABLE_RETAINED_ROOT`.  A
 /// translucent frame is pictured too: through the picture it holds the same
 /// pixels, alpha and all, as its whole pass draws (root_picture_test,
@@ -90,7 +87,6 @@ pub(super) fn render_frame_root_glyphs(
 fn pictured(
     render: &GuiFrameRenderState,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    pointer: bool,
     hovered: bool,
 ) -> bool {
     use romacs_display_protocol::frame_glyphs::FrameGlyph;
@@ -105,8 +101,7 @@ fn pictured(
                 | FrameGlyph::ScrollBar { .. }
         )
     };
-    !pointer
-        && !hovered
+    !hovered
         && !render.compositor.renderer_effects.needs_redraw()
         && !frame.faces.values().any(|face| face.box_corner_radius > 0 && face.box_border_style.is_fancy())
         && frame.glyphs.iter().all(plain)
@@ -124,7 +119,6 @@ pub(super) fn render_frame_content_overlays(
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
-    let pointer_appearance = render.pointer_appearance;
     let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
         let order = render.compositor.child_frames.sorted_for_rendering().to_vec();
         for child_id in order {
@@ -160,7 +154,6 @@ pub(super) fn render_frame_content_overlays(
                 tracing::error!(?error, child_id, "child preparation rejected; retrying without present");
                 super::surface::FrameRenderFailure::WindowNotReady
             })?;
-            let pointer_selection = pointer_appearance.selection_for(child_frame);
             if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
                 atlas.set_current_frame_fonts(child_frame.font_bindings());
             }
@@ -188,7 +181,6 @@ pub(super) fn render_frame_content_overlays(
                 child_frame_style.shadow_layers,
                 child_frame_style.shadow_offset,
                 child_frame_style.shadow_opacity,
-                pointer_selection,
             );
             tracing::debug!(
                 parent_frame_id = render.emacs_frame_id,

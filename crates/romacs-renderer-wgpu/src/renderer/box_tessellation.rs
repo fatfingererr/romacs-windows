@@ -82,7 +82,7 @@ impl WgpuRenderer {
             span.height,
             background,
         );
-        super::pointer_override::clip_new_rect_vertices(
+        super::clip::clip_new_rect_vertices(
             vertices,
             start,
             offset_clip(span.clip, offset_x, offset_y).as_ref(),
@@ -118,7 +118,7 @@ impl WgpuRenderer {
             background,
             span.box_vertical_edges,
         );
-        super::pointer_override::clip_new_rounded_vertices(
+        super::clip::clip_new_rounded_vertices(
             vertices,
             start,
             offset_clip(span.clip, offset_x, offset_y).as_ref(),
@@ -170,7 +170,7 @@ impl WgpuRenderer {
                 color2,
                 span.box_vertical_edges,
             );
-            super::pointer_override::clip_new_rounded_vertices(rounded, start, clip.as_ref());
+            super::clip::clip_new_rounded_vertices(rounded, start, clip.as_ref());
             return face.box_border_style.is_fancy();
         }
 
@@ -198,7 +198,7 @@ impl WgpuRenderer {
                 &bottom_right,
             );
         }
-        super::pointer_override::clip_new_rect_vertices(sharp, start, clip.as_ref());
+        super::clip::clip_new_rect_vertices(sharp, start, clip.as_ref());
         false
     }
 }

@@ -949,9 +949,6 @@ pub struct FrameGlyphBuffer {
     /// Authoritative frame-level chrome bands and interaction geometry.
     pub frame_chrome: crate::frame_chrome::FrameChrome,
 
-    /// Validated pointer hit regions and transient paint overrides.
-    presented_pointer: crate::presented_pointer::PresentedPointerMap,
-
     /// Presentation-qualified semantic regions and exact text positions.
     presented_hit_index: crate::presented_pointer::PresentedHitIndex,
 
@@ -1099,7 +1096,6 @@ impl FrameGlyphBuffer {
             presentation_id: _,
             frame_placement: _,
             layout_identity: _,
-            presented_pointer: _,
             presented_hit_index: _,
             scroll_input_policy: _,
             status_bar_places: _,
@@ -1200,17 +1196,15 @@ impl FrameGlyphBuffer {
         self.shaped_clusters.clone_from(&source.shaped_clusters);
     }
 
-    /// Resolve semantic ownership and interaction/appearance from one point.
-    /// Interactive paint without semantic ownership is rejected as a producer
-    /// coherence violation instead of allowing independent maps to disagree.
+    /// Resolve the semantic region, and text or string position, at one point.
     pub fn resolve_presented_hit(
         &self,
         query: crate::presented_pointer::PresentedHitQuery,
     ) -> Result<
-        Option<crate::presented_pointer::PresentedUnifiedHit>,
+        Option<crate::presented_pointer::PresentedHit>,
         crate::presented_pointer::PresentedHitError,
     > {
-        self.presented_hit_index.resolve_unified(query)
+        self.presented_hit_index.resolve(query)
     }
 
     #[cfg(test)]
@@ -1221,7 +1215,7 @@ impl FrameGlyphBuffer {
 
     pub fn install_presented_hit_index(
         &mut self,
-        mut index: crate::presented_pointer::PresentedHitIndex,
+        index: crate::presented_pointer::PresentedHitIndex,
     ) -> Result<(), crate::presented_pointer::PresentedHitError> {
         if index.presentation() != self.presentation_id {
             return Err(
@@ -1231,59 +1225,17 @@ impl FrameGlyphBuffer {
                 },
             );
         }
-        if !self.presented_pointer.is_empty() {
-            index.bind_pointer_regions(self.presented_pointer.regions())?;
-        }
         self.presented_hit_index = index;
         Ok(())
     }
 
-    /// Validated pointer metadata installed for this exact frame snapshot.
-    /// Keep the glyphs KEEP says, in order, and the presented pointer's
-    /// paint spans on those that stay (`PresentedPointerMap::remap_glyphs'):
-    /// the one place glyphs leave a laid-out frame.
+    /// Keep the glyphs KEEP says, in order: the one place glyphs leave a
+    /// laid-out frame.  A frame that keeps every glyph is left unshared.
     pub fn retain_glyphs(&mut self, mut keep: impl FnMut(&FrameGlyph) -> bool) {
-        let mut next = 0u32;
-        let new_index: Vec<Option<u32>> = self.glyphs.iter().map(|glyph| keep(glyph).then(|| { next += 1; next - 1 })).collect();
-        if new_index.iter().all(Option::is_some) { return; }
+        let kept: Vec<bool> = self.glyphs.iter().map(&mut keep).collect();
+        if kept.iter().all(|kept| *kept) { return; }
         let mut at = 0;
-        self.glyphs.retain(|_| { at += 1; new_index[at - 1].is_some() });
-        self.presented_pointer.remap_glyphs(&new_index);
-    }
-
-    pub fn presented_pointer(&self) -> &crate::presented_pointer::PresentedPointerMap {
-        &self.presented_pointer
-    }
-
-    /// Validate and install pointer metadata after final glyph materialization.
-    pub fn install_presented_pointer(
-        &mut self,
-        regions: Vec<crate::presented_pointer::PresentedPointerRegion>,
-        appearances: Vec<crate::presented_pointer::PresentedPointerAppearance>,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let map = crate::presented_pointer::PresentedPointerMap::from_parts(regions, appearances)?;
-        self.install_presented_pointer_map(map)
-    }
-
-    /// Attach a transported pointer map after validating it against this frame.
-    ///
-    /// Deserialization establishes intrinsic map validity only; this operation
-    /// atomically establishes renderer-safe contextual validity before storing.
-    pub(crate) fn install_presented_pointer_map(
-        &mut self,
-        mut map: crate::presented_pointer::PresentedPointerMap,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let context =
-            crate::presented_pointer::PointerMapValidationContext::from_frame_buffer(self)?;
-        map.validate_against(context)?;
-        map.rebuild_damage_bounds();
-        let mut hit_index = self.presented_hit_index.clone();
-        if !hit_index.is_empty() {
-            hit_index.bind_pointer_regions(map.regions())?;
-        }
-        self.presented_hit_index = hit_index;
-        self.presented_pointer = map;
-        Ok(())
+        self.glyphs.retain(|_| { at += 1; kept[at - 1] });
     }
 
     fn synthesize_face(
@@ -1406,7 +1358,6 @@ impl FrameGlyphBuffer {
             layout_identity: 0,
             glyphs: Glyphs::default(),
             frame_chrome: crate::frame_chrome::FrameChrome::default(),
-            presented_pointer: crate::presented_pointer::PresentedPointerMap::empty(),
             presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
@@ -1450,7 +1401,6 @@ impl FrameGlyphBuffer {
     pub(crate) fn clear_all(&mut self) {
         self.glyphs.clear();
         self.frame_chrome = crate::frame_chrome::FrameChrome::default();
-        self.presented_pointer = crate::presented_pointer::PresentedPointerMap::empty();
         self.presented_hit_index =
             crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
         self.window_infos.clear();

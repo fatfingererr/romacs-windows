@@ -181,8 +181,8 @@ pub enum InputEvent {
     /// `make_lispy_position` (src/keyboard.c, `DRAG_N_DROP_EVENT`) — the same
     /// posn a mouse click gets, naming the window, the part of it, and the
     /// buffer position under the pointer — so the eventual target here is the
-    /// presentation-qualified route `PresentedPointer` already takes, not a
-    /// pair of surface coordinates. A pair sitting here would be the wrong
+    /// presentation-qualified `PointerTarget` that `PositionedPointer` carries,
+    /// not a pair of surface coordinates. A pair sitting here would be the wrong
     /// answer waiting to be used: it is the pointer's position on the root
     /// surface, while everything a drop has to be resolved against belongs to
     /// the presentation.
@@ -192,16 +192,6 @@ pub enum InputEvent {
     /// Toolbar button clicked (index into toolbar items)
     ToolBarClick {
         index: i32,
-        emacs_frame_id: u64,
-    },
-    /// Pointer observation resolved against an immutable displayed presentation.
-    PresentedPointer {
-        presentation: u64,
-        interaction: u32,
-        pressed: bool,
-        button: u8,
-        x: f32,
-        y: f32,
         emacs_frame_id: u64,
     },
     /// Renderer installed this presentation as its drawing and hit-test source.
@@ -340,7 +330,6 @@ pub fn is_discardable_user_input(event: &InputEvent) -> bool {
         InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
         InputEvent::Key { .. }
         | InputEvent::PositionedPointer(_)
-        | InputEvent::PresentedPointer { .. }
         | InputEvent::ToolBarClick { .. }
         | InputEvent::MenuBarClick { .. }
         | InputEvent::MenuSelection { .. }
@@ -795,7 +784,6 @@ impl RenderComms {
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",
             InputEvent::ToolBarClick { .. } => "toolbar-click",
-            InputEvent::PresentedPointer { .. } => "presented-pointer",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
             InputEvent::PresentationDiscarded { .. } => "presentation-discarded",
             InputEvent::PresentationRetired { .. } => "presentation-retired",

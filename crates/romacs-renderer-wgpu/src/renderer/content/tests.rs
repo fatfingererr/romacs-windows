@@ -20,7 +20,7 @@ fn child_subpixel_gradient_sampling_uses_face_paint_domain() {
     }));
     let domain = Rect::new(0.0, 0.0, 100.0, 10.0);
     let output_clip = Rect::new(50.0, 0.0, 50.0, 10.0);
-    let paint = super::super::pointer_override::FacePaint::new(face.id, domain, Some(output_clip));
+    let paint = super::super::clip::FacePaint::new(face.id, domain, Some(output_clip));
 
     let sampled =
         super::super::WgpuRenderer::sample_face_paint_background(Some(&face), None, paint);

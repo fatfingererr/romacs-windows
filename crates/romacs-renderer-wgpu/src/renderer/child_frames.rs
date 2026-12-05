@@ -5,7 +5,7 @@ use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_display_protocol::types::Color;
-use romacs_display_protocol::{PointerAppearanceSelection, RootSurfaceRect};
+use romacs_display_protocol::RootSurfaceRect;
 
 /// A child picture whose opacity and required composition resources were checked.
 /// Consumed by rendering; the borrowed leases stay live until that draw finishes.
@@ -218,7 +218,6 @@ impl WgpuRenderer {
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
-        pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
     ) -> Result<(), super::BudgetExceeded> {
         let size = super::SnapshotSize::new(surface_width, surface_height)
@@ -250,7 +249,6 @@ impl WgpuRenderer {
             shadow_layers,
             shadow_offset,
             shadow_opacity,
-            pointer_selection,
         );
         Ok(())
     }
@@ -272,7 +270,6 @@ impl WgpuRenderer {
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
-        pointer_selection: Option<PointerAppearanceSelection>,
     ) {
         let PreparedChildFrame {
             child,
@@ -302,7 +299,6 @@ impl WgpuRenderer {
                 shadow_layers,
                 shadow_offset,
                 shadow_opacity,
-                pointer_selection,
                 1.0,
             );
             self.draw_child_crossfade_quad(
@@ -334,7 +330,6 @@ impl WgpuRenderer {
             shadow_layers,
             shadow_offset,
             shadow_opacity,
-            pointer_selection,
             alpha,
         );
     }
@@ -383,7 +378,6 @@ impl WgpuRenderer {
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
-        pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
     ) {
         let logical_w = surface_width as f32 / self.scale_factor;
@@ -719,7 +713,6 @@ impl WgpuRenderer {
             offset_y,
             cursor_visible,
             corner_radius,
-            pointer_selection,
             Some(scissor),
             alpha,
         );

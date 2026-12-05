@@ -8,7 +8,6 @@ use super::cursor_presentation::{InverseVideoCell, PresentedCursorPaint, Resolve
 use super::frame_pass::{BoxSpan, FrameParams, FramePassCtx};
 use super::scissor::SurfaceScissor;
 use romacs_display_protocol::FrameFaceMap;
-use romacs_display_protocol::PointerAppearanceSelection;
 use romacs_display_protocol::face::Face;
 use romacs_display_protocol::frame_glyphs::{
     CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
@@ -1142,7 +1141,7 @@ impl WgpuRenderer {
     pub(super) fn sample_face_paint_background(
         face: Option<&Face>,
         fallback: Option<Color>,
-        paint: super::pointer_override::FacePaint,
+        paint: super::clip::FacePaint,
     ) -> Option<Color> {
         let domain = paint.domain();
         Self::sample_face_background(
@@ -1251,7 +1250,7 @@ impl WgpuRenderer {
         vertices: &mut Vec<RectVertex>,
         face: Option<&Face>,
         fallback: &Color,
-        paint: super::pointer_override::FacePaint,
+        paint: super::clip::FacePaint,
         offset_x: f32,
         offset_y: f32,
     ) {
@@ -1272,7 +1271,7 @@ impl WgpuRenderer {
             y: clip.y + offset_y,
             ..clip
         });
-        super::pointer_override::clip_new_rect_vertices(vertices, start, clip.as_ref());
+        super::clip::clip_new_rect_vertices(vertices, start, clip.as_ref());
     }
 
     pub(super) fn add_stipple_paint(
@@ -1280,7 +1279,7 @@ impl WgpuRenderer {
         vertices: &mut Vec<RectVertex>,
         fg: &Color,
         pattern: &romacs_display_protocol::StipplePattern,
-        paint: super::pointer_override::FacePaint,
+        paint: super::clip::FacePaint,
         offset_x: f32,
         offset_y: f32,
     ) {
@@ -1300,7 +1299,7 @@ impl WgpuRenderer {
             y: clip.y + offset_y,
             ..clip
         });
-        super::pointer_override::clip_new_rect_vertices(vertices, start, clip.as_ref());
+        super::clip::clip_new_rect_vertices(vertices, start, clip.as_ref());
     }
 
     /// Render frame glyphs to a texture view
@@ -1316,7 +1315,6 @@ impl WgpuRenderer {
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
-        pointer_selection: Option<PointerAppearanceSelection>,
     ) {
         self.render_frame_glyphs_impl(
             view,
@@ -1325,7 +1323,6 @@ impl WgpuRenderer {
             mapping,
             cursor_visible,
             hovered_scroll_bar,
-            pointer_selection,
             false,
             None,
         );
@@ -1340,7 +1337,6 @@ impl WgpuRenderer {
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
-        pointer_selection: Option<PointerAppearanceSelection>,
         load_existing: bool,
         scissor: Option<(u32, u32, u32, u32)>,
     ) {
@@ -1436,10 +1432,6 @@ impl WgpuRenderer {
 
         let params = FrameParams {
             frame_glyphs,
-            pointer_override: super::pointer_override::PointerOverrideResolver::new(
-                frame_glyphs,
-                pointer_selection,
-            ),
             faces,
             cursor_visible,
             cursor_inverse_video: self.active_cursor_inverse_video(frame_glyphs, cursor_visible),
@@ -1616,10 +1608,6 @@ impl WgpuRenderer {
         let (logical_w, _, draw) = self.prepare_frame_uniforms(mapping);
         let params = FrameParams {
             frame_glyphs,
-            pointer_override: super::pointer_override::PointerOverrideResolver::new(
-                frame_glyphs,
-                None,
-            ),
             faces: &frame_glyphs.faces,
             cursor_visible,
             cursor_inverse_video: None,

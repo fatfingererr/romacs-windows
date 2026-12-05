@@ -34,10 +34,7 @@ use romacs_display_protocol::{
     BoxType, DeviceScale, Face, FaceAttributes, FrameRect, GeometrySize, ImageColorContext,
     ImageFrameIndex, ImageId, ImageLoadAttempt, ImageLoadToken, ImageMaskPolicy, ImageRealization,
     ImageRotation, ImageSequenceId, ImageSizeSpec, ImageSourceRect, LogicalPixels,
-    PointerAppearanceId, PointerAppearancePhase, PointerAppearanceSelection, PointerDrawMode,
-    PointerImageRelief, PointerReliefCornerErase, PointerReliefEdges, PointerReliefMargins,
-    PresentMapping, PresentationExtent, PresentedPaintSpan, PresentedPointerAppearance,
-    PresentedPointerRegion, PresentedPrimitiveKind, SurfaceState,
+    PresentMapping, PresentationExtent, SurfaceState,
 };
 use romacs_renderer_wgpu::types::SubpixelRequest;
 use romacs_renderer_wgpu::{FilledRows, WgpuGlyphAtlas, WgpuRenderer};
@@ -170,7 +167,6 @@ fn gnu_box_line_width_is_one_device_pixel_at_two_x_scale() {
         mapping_for_scale(&frame, W, H, scale),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -202,7 +198,6 @@ fn child_frame_box_line_width_is_one_device_pixel_at_two_x_scale() {
         0.0,
         false,
         0.0,
-        None,
         None,
         1.0,
     );
@@ -499,7 +494,6 @@ fn renders_background_and_cursor(h: &mut Harness) {
         mapping_for(&frame, W, H),
         true,
         None,
-        None,
     );
     let buf = read_back(h);
     // A corner pixel is background (dark blue-ish), definitely not the red cursor.
@@ -600,7 +594,6 @@ fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let rendered = read_back(h);
     let sampled = px(&rendered, 24, 24);
@@ -694,7 +687,6 @@ fn unboxed_image_face_background_fills_the_glyph_box_extent() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let rendered = read_back(&h);
     let content = px(&rendered, 24, 24);
@@ -759,7 +751,6 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -790,7 +781,6 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     let base = read_back(&h);
@@ -883,7 +873,6 @@ fn negative_box_line_width_paints_an_inset_border() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
     let top = px(&buf, 40, 20);
@@ -947,7 +936,6 @@ fn negative_box_border_does_not_cover_a_one_cell_glyph() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
     assert!(
@@ -972,7 +960,6 @@ fn child_frame_negative_box_border_does_not_cover_a_one_cell_glyph() {
         0.0,
         false,
         0.0,
-        None,
         None,
         1.0,
     );
@@ -1052,7 +1039,6 @@ fn primary_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1074,7 +1060,6 @@ fn child_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         false,
         0.0,
         None,
-        None,
         1.0,
     );
     assert_open_ended_box(&read_back(&h));
@@ -1092,7 +1077,6 @@ fn primary_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     assert_open_ended_box(&read_back(&h));
@@ -1115,7 +1099,6 @@ fn child_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         false,
         0.0,
         None,
-        None,
         1.0,
     );
     assert_open_ended_box(&read_back(&h));
@@ -1134,7 +1117,6 @@ fn cursor_visible_false_suppresses_cursor() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
     let mut red = 0;
@@ -1149,140 +1131,6 @@ fn cursor_visible_false_suppresses_cursor() {
     eprintln!("cursor_visible=false red pixels: {}", red);
     assert_eq!(red, 0, "cursor_visible=false must draw no cursor");
 }
-
-fn presented_pointer_integration_relief(pressed: bool, background: Color) -> PointerImageRelief {
-    let light = Color::rgb(0.95, 0.95, 0.95);
-    let dark = Color::rgb(0.08, 0.08, 0.08);
-    let (top_left, bottom_right) = if pressed {
-        (dark, light)
-    } else {
-        (light, dark)
-    };
-    PointerImageRelief::new(
-        top_left,
-        bottom_right,
-        2.0,
-        PointerReliefMargins::new(0.0, 0.0, 0.0, 0.0),
-        PointerReliefEdges::new(true, true, true, true),
-        PointerReliefCornerErase::new(background, 4.0, 1.0),
-    )
-}
-
-fn presented_pointer_integration_image_frame() -> FrameGlyphBuffer {
-    let background = Color::rgb(0.05, 0.06, 0.07);
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.presentation_id = PresentationId::new(502);
-    frame.background = background;
-    frame.add_image(
-        romacs_display_protocol::ImageId::new(77),
-        24.0,
-        20.0,
-        24.0,
-        24.0,
-    );
-    frame
-        .install_presented_pointer(
-            vec![PresentedPointerRegion::new(
-                FrameRect::new(20.0, 16.0, 32.0, 32.0).unwrap(),
-                Some(romacs_display_protocol::InteractionId::new(3)),
-                Some(PointerAppearanceId::try_from(0usize).unwrap()),
-            )],
-            vec![PresentedPointerAppearance::new(
-                vec![PresentedPaintSpan::new(
-                    PresentedPrimitiveKind::Image,
-                    0,
-                    1,
-                    FrameRect::new(24.0, 20.0, 24.0, 24.0).unwrap(),
-                )],
-                PointerDrawMode::ImageRelief(presented_pointer_integration_relief(
-                    false, background,
-                )),
-                PointerDrawMode::ImageRelief(presented_pointer_integration_relief(
-                    true, background,
-                )),
-            )],
-        )
-        .unwrap();
-    frame
-}
-
-fn pixel_luma(pixel: [u8; 4]) -> u16 {
-    u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])
-}
-
-#[test]
-fn presented_pointer_integration_image_relief_flips_edge_polarity_without_moving_content() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let pixels = [255_u8, 40, 180, 80].repeat(16 * 16);
-    let image = ImageId::new(77);
-    h.renderer
-        .load_image_argb32_with_id(test_image_load(77), &pixels, 16, 16, 16 * 4);
-    let decode_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < decode_deadline {
-        h.renderer.process_pending_images();
-        if h.renderer.is_image_ready(image) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-    assert!(h.renderer.is_image_ready(image), "test image must decode");
-    let frame = presented_pointer_integration_image_frame();
-    let render = |h: &mut Harness, selection| {
-        h.renderer.render_frame_glyphs(
-            &h.view,
-            &frame,
-            &mut h.atlas,
-            mapping_for(&frame, W, H),
-            false,
-            None,
-            selection,
-        );
-        read_back(h)
-    };
-    let selection = |phase| {
-        Some(PointerAppearanceSelection::new(
-            PointerAppearanceId::try_from(0usize).unwrap(),
-            phase,
-        ))
-    };
-
-    let base = render(&mut h, None);
-    let raised = render(&mut h, selection(PointerAppearancePhase::Hover));
-    let sunken = render(&mut h, selection(PointerAppearancePhase::Pressed));
-    let restored = render(&mut h, None);
-
-    // GNU's thick-edge correction paints the outermost top/left pixel with
-    // the opposite shade, so sample the inner pixel of each 2px edge.
-    let raised_top = pixel_luma(px(&raised, 36, 21));
-    let raised_bottom = pixel_luma(px(&raised, 36, 42));
-    let sunken_top = pixel_luma(px(&sunken, 36, 21));
-    let sunken_bottom = pixel_luma(px(&sunken, 36, 42));
-    assert!(
-        raised_top > raised_bottom,
-        "raised top edge must be lighter than bottom: {raised_top} <= {raised_bottom}"
-    );
-    assert!(
-        sunken_top < sunken_bottom,
-        "sunken top edge must be darker than bottom: {sunken_top} >= {sunken_bottom}"
-    );
-    assert_eq!(
-        px(&raised, 36, 32),
-        px(&base, 36, 32),
-        "relief must not move or recolor interior image content"
-    );
-    assert_eq!(px(&sunken, 36, 32), px(&base, 36, 32));
-    assert_eq!(
-        restored, base,
-        "leaving restores byte-identical base pixels"
-    );
-}
-
-// Stage 4 core invariant: compositing (static-scene-without-cursor) + blit +
-// cursor-only produces the same pixels as a single full render. This proves
-// the retained-scene fast path is correct by construction for a clean cursor.
 fn make_tex(r: &WgpuRenderer, label: &str) -> (wgpu::Texture, wgpu::TextureView) {
     make_tex_sized(r, label, W, H)
 }
@@ -1385,7 +1233,6 @@ fn composite_matches_full_render() {
         mapping_for(&frame, W, H),
         true,
         None,
-        None,
     );
     let full = read_tex(&h.renderer, &ta);
 
@@ -1397,7 +1244,6 @@ fn composite_matches_full_render() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     let (tc, vc) = make_tex(&h.renderer, "composite");
@@ -1452,7 +1298,7 @@ fn composite_cursor_colors(h: &mut Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let frame_b = frame_with_cursor(Color::rgb(0.0, 0.4, 1.0)); // blue cursor
 
     let (_ts, vs) = make_tex(&h.renderer, "static");
-    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None, None);
+    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None);
     let bg = h.renderer.create_texture_bind_group(&vs);
 
     let composite = |h: &mut Harness, frame: Option<&FrameGlyphBuffer>, label: &str| {
@@ -2075,7 +1921,6 @@ fn a_frame_drawn_mid_decode_shows_only_the_rows_that_have_arrived() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     let rendered = read_back(&h);

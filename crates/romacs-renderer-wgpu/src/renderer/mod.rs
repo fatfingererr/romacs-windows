@@ -43,7 +43,7 @@ mod layer_media;
 mod layer_text;
 mod media;
 mod models;
-mod pointer_override;
+mod clip;
 mod resources;
 mod root_picture;
 pub use root_picture::{Painted, PaintTarget, RootPicture};

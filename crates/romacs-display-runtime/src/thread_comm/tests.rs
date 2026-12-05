@@ -425,7 +425,7 @@ fn input_event_menu_selection_construction() {
 #[test]
 fn a_file_drop_reports_the_dropped_paths_and_nothing_that_stands_in_for_a_posn() {
     // A drop's position is GNU's `make_lispy_position` posn, resolved against
-    // the presentation the way `PresentedPointer` resolves a click. If this
+    // the presentation the way `PositionedPointer`'s target resolves a click. If this
     // variant regained a bare coordinate pair, the day drops are wired to a
     // window position the nearest thing to hand would be the pointer's raw
     // surface coordinates, which name no presentation.

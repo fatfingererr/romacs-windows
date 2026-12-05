@@ -78,12 +78,10 @@ impl RenderApp {
                         emacs_frame_id: frame_id.get(),
                     },
                 );
-                if let Some(presentation) = transition.replaced.and_then(|replaced| {
-                    primary_frame.route_presentation_retirement(replaced.get())
-                }) {
+                if let Some(replaced) = transition.replaced {
                     self.comms.send_input(
                         crate::thread_comm::InputEvent::PresentationRetired {
-                            presentation,
+                            presentation: replaced.get(),
                         },
                     );
                 }
@@ -123,14 +121,10 @@ impl RenderApp {
                             emacs_frame_id: frame_id.get(),
                         },
                     );
-                    if let Some(presentation) =
-                        transition.replaced.and_then(|replaced| {
-                            ws.render.route_presentation_retirement(replaced.get())
-                        })
-                    {
+                    if let Some(replaced) = transition.replaced {
                         self.comms.send_input(
                             crate::thread_comm::InputEvent::PresentationRetired {
-                                presentation,
+                                presentation: replaced.get(),
                             },
                         );
                     }
@@ -170,9 +164,6 @@ impl RenderApp {
             .is_none()
         {
             render.chrome.interaction.clear_compact_bar();
-        }
-        if frame.frame_chrome.band(FrameChromeKind::TabBar).is_none() {
-            render.chrome.interaction.clear_tab_bar();
         }
         let presentation = render.set_current_frame(Some(frame));
         Self::sync_render_cursor(render);
