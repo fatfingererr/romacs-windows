@@ -410,6 +410,26 @@ mod tests {
             (defun al-q-caller () (condition-case nil (eval '(al-q-twice 7)) (quit 'quit-caught)))").unwrap();
         let shown = vm.eval_source_raw("(list (al-q-caller) al-q-loads)").unwrap();
         assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)");
+        // The same quit, taken at a safepoint inside the form that asked for
+        // it rather than between forms.
+        std::fs::write(d.join("al-q-inner.el"), "(setq al-q-loads (1+ al-q-loads))\n\
+            (when al-q-inner-once (setq al-q-inner-once nil) (setq quit-flag t) (dotimes (_ 20000) (ignore)))\n\
+            (defmacro al-q-inner (x) `(list ,x ,x))\n").unwrap();
+        vm.eval_source_raw("(defvar al-q-inner-once t) (setq al-q-loads 0) \
+            (autoload 'al-q-inner \"al-q-inner\" nil nil 'macro) \
+            (defun al-q-inner-caller () (condition-case nil (eval '(al-q-inner 7)) (quit 'quit-caught)))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-q-inner-caller) al-q-loads)").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)", "a quit inside a loaded form");
+        // A load's other error is the expansion's failure, as before: at the
+        // reach the macro is loaded again and signals there.
+        std::fs::write(d.join("al-q-error.el"), "(error \"al-q-error fails\")\n").unwrap();
+        vm.eval_source_raw("(autoload 'al-q-error \"al-q-error\" nil nil 'macro) \
+            (defun al-q-error-caller () (condition-case e (eval '(al-q-error 7)) (error (car (cdr e)))))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-q-error-caller) (al-q-error-caller))").unwrap();
+        let shown = vm.display(shown).unwrap();
+        let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", d.display());
+        assert_eq!(shown, format!("(\"{wanted}\" \"{wanted}\")"), "a load's error stays its text");
+        assert!(vm.mutator.propagated_escape.is_none(), "no escape is left behind");
     }
     /// `eval` near `max-lisp-eval-depth` expands its form at its caller's
     /// depth: an expander that needs more levels than are left signals
