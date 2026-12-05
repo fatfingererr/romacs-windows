@@ -3,7 +3,8 @@
 
 ;;; Commentary:
 ;; The `romacs-mail' home buffer: saved searches with semantic icons,
-;; key pills, live async thread counts updated in place, per-account
+;; key pills, live async thread counts updated in place, every tag with
+;; its thread count (RET searches it), per-account
 ;; `romacs-working' sync indicators, and a `keymap-popup' help menu.
 
 ;;; Code:
@@ -13,6 +14,7 @@
 (require 'keymap-popup)
 (require 'romacs-key-hint)
 (require 'romacs-mail)
+(require 'romacs-mail-commands)
 (require 'romacs-working)
 
 (declare-function romacs-mail-search "romacs-mail-search" (query))
@@ -130,6 +132,66 @@
                          (list 'romacs-mail-search-query query
                                'mouse-face 'highlight))))
 
+(defun romacs-mail-home--short-count (n)
+  "Return N in at most four columns: `987', `5.9k', `54k'."
+  (cond ((< n 1000) (number-to-string n))
+        ((< n 10000) (format "%.1fk" (/ n 1000.0)))
+        (t (format "%dk" (round n 1000)))))
+
+(defun romacs-mail-home--tags-section (counts width)
+  "Return the Tags section's lines for COUNTS, ((TAG . THREADS) ...), WIDTH wide.
+Each tag is a chip and its count; RET on one searches `tag:TAG'."
+  (let ((lines nil) (line nil) (col 0))
+    (pcase-dolist (`(,tag . ,threads) counts)
+      (when (and (integerp threads) (> threads 0))
+        (let* ((item (propertize (concat (romacs-mail-format-tag tag)
+                                         (propertize (concat " " (romacs-mail-home--short-count threads))
+                                                     'face 'romacs-mail-count))
+                                 'romacs-mail-search-query (concat "tag:" tag)
+                                 'mouse-face 'highlight
+                                 'help-echo (format "%s: %d threads" tag threads)))
+               (w (+ 2 (string-width item))))
+          (when (and line (> (+ col w) width))
+            (push (apply #'concat (nreverse line)) lines)
+            (setq line nil col 0))
+          (push (concat "  " item) line)
+          (setq col (+ col w)))))
+    (when line (push (apply #'concat (nreverse line)) lines))
+    (mapconcat (lambda (l) (concat l "\n")) (nreverse lines) "")))
+
+(defun romacs-mail-home--insert-tags ()
+  "Insert the Tags section, marked so it is redrawn in place."
+  (let ((start (point))
+        (win (get-buffer-window (current-buffer))))
+    (insert (propertize "Tags" 'face 'romacs-mail-section) "\n"
+            (if romacs-mail--tag-counts
+                (romacs-mail-home--tags-section romacs-mail--tag-counts
+                                                (- (if win (window-body-width win) (frame-width)) 2))
+              (concat "  " (propertize "…" 'face 'romacs-mail-muted) "\n")))
+    (put-text-property start (point) 'romacs-mail-home-tags t)))
+
+(defun romacs-mail-home--update-tags ()
+  "Redraw the Tags section of a live home buffer in place."
+  (when-let* ((buf (get-buffer romacs-mail-home-buffer-name)))
+    (with-current-buffer buf
+      (when (derived-mode-p 'romacs-mail-home-mode)
+        (when-let* ((span (romacs-mail-home--find-span 'romacs-mail-home-tags t)))
+          (let ((inhibit-read-only t)
+                (keep (get-text-property (point) 'romacs-mail-search-query))
+                (line (line-number-at-pos)))
+            (with-silent-modifications
+              (save-excursion
+                (delete-region (car span) (cdr span))
+                (goto-char (car span))
+                (romacs-mail-home--insert-tags)))
+            (if-let* ((at (and keep (romacs-mail-home--find-span 'romacs-mail-search-query keep))))
+                (goto-char (car at))
+              (goto-char (point-min))
+              (forward-line (1- line)))
+            (romacs-mail-home--sync-highlight)))))))
+
+(add-hook 'romacs-mail-tags-functions #'romacs-mail-home--update-tags)
+
 (defun romacs-mail-home--insert-account-row (acc)
   "Insert one account status row for ACC.
 Syncing accounts place `romacs-working' at column 0; idle and failed accounts
@@ -221,6 +283,8 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
          (and romacs-mail-home--counts
               (gethash (plist-get entry :query) romacs-mail-home--counts))
          indexing-p))
+      (insert "\n")
+      (romacs-mail-home--insert-tags)
       (insert "\n" (propertize "Accounts" 'face 'romacs-mail-section) "\n")
       (if accounts
           (dolist (acc accounts) (romacs-mail-home--insert-account-row acc))
@@ -229,7 +293,7 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
                 "\n"))
       (insert "\n"
               (romacs-key-hint
-               "\\<romacs-mail-home-mode-map>\\[romacs-mail-search] search · \\[romacs-mail-compose] compose · \\[romacs-mail-home-refresh] refresh · \\[romacs-mail-home-sync] sync · \\[romacs-mail-home-help] help · \\[quit-window] quit"
+               "\\<romacs-mail-home-mode-map>\\[romacs-mail-search] search · \\[romacs-mail-jump] saved · \\[romacs-mail-compose] compose · \\[romacs-mail-home-refresh] refresh · \\[romacs-mail-sync] sync · \\[romacs-mail-home-help] help · \\[quit-window] quit"
                'romacs-mail-muted)
               "\n"))
     (if-let* ((span (and keep-query (romacs-mail-home--find-span 'romacs-mail-search-query keep-query))))
@@ -356,7 +420,8 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
     (when (and (buffer-live-p buf) (get-buffer-window buf 'visible))
       (with-current-buffer buf
         (when (derived-mode-p 'romacs-mail-home-mode)
-          (romacs-mail-home--fetch-counts))))))
+          (romacs-mail-home--fetch-counts)
+          (romacs-mail-tags-refresh))))))
 
 (defun romacs-mail-home--on-reconnect ()
   "Refresh any live home buffer after the daemon reconnects."
@@ -375,60 +440,82 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
 (defun romacs-mail-home-open-at-point ()
   "Open the saved search on the current line."
   (interactive nil romacs-mail-home-mode)
-  (if-let* ((query (get-text-property (pos-bol) 'romacs-mail-search-query)))
+  (if-let* ((query (or (get-text-property (point) 'romacs-mail-search-query)
+                       (get-text-property (pos-bol) 'romacs-mail-search-query)
+                       (let ((at (next-single-property-change (pos-bol) 'romacs-mail-search-query nil (pos-eol))))
+                         (and (< at (pos-eol)) (get-text-property at 'romacs-mail-search-query))))))
       (romacs-mail-search query)
-    (user-error "No saved search on this line")))
+    (user-error "No saved search or tag on this line")))
+
+(defun romacs-mail-home--item-on-line ()
+  "Return where the line's first saved search or tag starts, or nil."
+  (text-property-not-all (pos-bol) (pos-eol) 'romacs-mail-search-query nil))
+
+(defun romacs-mail-home--line-step (step)
+  "Move STEP lines at a time to the next line with a saved search or tag."
+  (let ((start (point)) (found nil))
+    (while (and (not found) (= (forward-line step) 0) (not (eobp)))
+      (setq found (romacs-mail-home--item-on-line)))
+    (goto-char (or found start))))
 
 (defun romacs-mail-home-next ()
-  "Move to the next saved search line."
+  "Move to the next line with a saved search or tag."
   (interactive nil romacs-mail-home-mode)
-  (let ((start (point)))
-    (forward-line 1)
-    (while (and (not (eobp)) (not (get-text-property (pos-bol) 'romacs-mail-search-query)))
-      (forward-line 1))
-    (unless (get-text-property (pos-bol) 'romacs-mail-search-query)
-      (goto-char start))))
+  (romacs-mail-home--line-step 1))
 
 (defun romacs-mail-home-previous ()
-  "Move to the previous saved search line."
+  "Move to the previous line with a saved search or tag."
   (interactive nil romacs-mail-home-mode)
-  (let ((start (point)))
-    (forward-line -1)
-    (while (and (not (bobp)) (not (get-text-property (pos-bol) 'romacs-mail-search-query)))
-      (forward-line -1))
-    (unless (get-text-property (pos-bol) 'romacs-mail-search-query)
-      (goto-char start))))
+  (romacs-mail-home--line-step -1))
 
 (defun romacs-mail-home-refresh ()
-  "Refresh saved-search counts and daemon sync status."
+  "Refresh saved-search counts, the tags and daemon sync status."
   (interactive nil romacs-mail-home-mode)
   (romacs-mail-home--fetch-status)
-  (romacs-mail-home--fetch-counts))
+  (romacs-mail-home--fetch-counts)
+  (romacs-mail-tags-refresh))
 
-(defun romacs-mail-home-sync ()
-  "Ask the daemon to sync all configured accounts in the background."
+(defun romacs-mail-home-next-item ()
+  "Move to the next saved search or tag."
   (interactive nil romacs-mail-home-mode)
-  (romacs-mail--notify "Syncing mail…" nil 'mail-inbox 'romacs-working-running)
-  (romacs-mail-request
-   "sync" (romacs-agent-rpc-object)
-   (lambda (_res err)
-     (when err
-       (romacs-mail--notify
-        (format "Sync failed: %s" (or (gethash "message" err) "error"))
-        'error)))))
+  (let* ((here (or (and (get-text-property (point) 'romacs-mail-search-query)
+                        (next-single-property-change (point) 'romacs-mail-search-query))
+                   (point)))
+         (next (text-property-not-all here (point-max) 'romacs-mail-search-query nil)))
+    (if next (goto-char next) (romacs-mail-home--goto-first-search))))
+
+(defun romacs-mail-home-previous-item ()
+  "Move to the start of the saved search or tag before point."
+  (interactive nil romacs-mail-home-mode)
+  (let ((pos (point-min)) (found nil))
+    (while (< pos (point))
+      (when (and (get-text-property pos 'romacs-mail-search-query)
+                 (or (= pos (point-min))
+                     (not (equal (get-text-property (1- pos) 'romacs-mail-search-query)
+                                 (get-text-property pos 'romacs-mail-search-query)))))
+        (setq found pos))
+      (setq pos (next-single-property-change pos 'romacs-mail-search-query nil (point-max))))
+    (when found (goto-char found))))
 
 (keymap-popup-define romacs-mail-home-mode-map
   "Mail"
   :parent special-mode-map
   :group "Navigate"
-  "RET" ("Open search" romacs-mail-home-open-at-point)
-  "n" ("Next search" romacs-mail-home-next)
-  "p" ("Previous search" romacs-mail-home-previous)
+  "RET" ("Open search or tag" romacs-mail-home-open-at-point)
+  "TAB" ("Next search or tag" romacs-mail-home-next-item)
+  "<backtab>" ("Previous search or tag" romacs-mail-home-previous-item)
+  "n" ("Next line" romacs-mail-home-next)
+  "p" ("Previous line" romacs-mail-home-previous)
+  :group "Search"
   "s" ("New search" romacs-mail-search)
+  "j" ("Saved search" romacs-mail-jump)
+  "t" ("Search by tag" romacs-mail-search-by-tag)
   :group "Actions"
-  "c" ("Compose" romacs-mail-compose)
+  "m" ("Compose" romacs-mail-compose)
+  "=" ("Refresh" romacs-mail-home-refresh)
   "g" ("Refresh" romacs-mail-home-refresh)
-  "G" ("Sync all accounts" romacs-mail-home-sync)
+  "G" ("Sync all accounts" romacs-mail-sync)
+  "U" ("Sync all accounts" romacs-mail-sync)
   "?" ("Help" romacs-mail-home-help)
   "q" ("Quit" quit-window))
 

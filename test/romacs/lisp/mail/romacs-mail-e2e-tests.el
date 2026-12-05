@@ -195,7 +195,7 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                                    (= (length romacs-mail-tree--visible) 2)))
                                5.0))
                       (with-current-buffer tree-buf
-                        (should (equal (mapcar (lambda (r) (gethash "graph" r)) romacs-mail-tree--visible)
+                        (should (equal (append (romacs-mail-tree--graphs romacs-mail-tree--visible 12) nil)
                                        '("" "╰─")))
                         (should (string-match-p "Reply in Alpha Thread" (buffer-string))))
                       (should (romacs-mail-e2e--wait
@@ -209,7 +209,7 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                   (pop-to-buffer-same-window search-buf)
                   (goto-char (point-min))
                   (setq e2e-changed-events nil)
-                  (call-interactively #'romacs-mail-search-archive)
+                  (call-interactively #'romacs-mail-archive)
                   (should (romacs-mail-e2e--wait (lambda () e2e-changed-events) 5.0))
                   (should romacs-list-rows--due)
                   (should romacs-list-rows--timer)

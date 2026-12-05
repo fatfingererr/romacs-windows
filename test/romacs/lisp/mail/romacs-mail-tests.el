@@ -434,7 +434,7 @@ and `fake-toasts'."
           (should (string-match-p "Alpha Subject" (buffer-string)))
           (should (string-match-p "(2)" (buffer-string)))
           ;; Archive key sends `-inbox -unread +archived' on `thread:1'.
-          (call-interactively #'romacs-mail-search-archive)
+          (call-interactively #'romacs-mail-archive)
           (should (romacs-mail-tests--wait
                    (lambda ()
                      (cl-some (lambda (r)
@@ -690,7 +690,7 @@ and `fake-toasts'."
   (let ((hdr (substring-no-properties
               (romacs-mail-show--header-line
                "[PATCH] Emacs hermes chat: open the command menu with /" 78))))
-    (should (string-match-p "TAB toggle" hdr))
+    (should (string-match-p "RET toggle" hdr))
     (should-not (string-match-p "· r\\'" hdr))
     (should-not (string-match-p "reply" hdr)))
   ;; L2 + Round 3 #1: state cell starts with space, authors truncated with …, subject anchored via :align-to.
@@ -773,13 +773,13 @@ and `fake-toasts'."
         (should-not (string-match-p " 1\\b" hdr)))
       (romacs-mail-show--render)
       (should-not (string-match-p "────" (buffer-string)))
-      ;; Collapsed m1 occupies strictly line 1; expanded m2 starts on line 2 with ▼ + open strip.
+      ;; Collapsed m1 occupies strictly line 1; expanded m2 starts on line 2 with ▾ + open strip.
       (goto-char (point-min))
       (should (eql (get-text-property (point) 'romacs-mail-message-id) 1))
       (should (string-match-p "▸" (buffer-substring-no-properties (pos-bol) (pos-eol))))
       (forward-line 1)
       (should (eql (get-text-property (point) 'romacs-mail-message-id) 2))
-      (should (string-match-p "▼" (buffer-substring-no-properties (pos-bol) (pos-eol))))
+      (should (string-match-p "▾" (buffer-substring-no-properties (pos-bol) (pos-eol))))
       (should (memq 'romacs-mail-header-strip-open
                     (let ((f (get-text-property (point) 'face))) (if (listp f) f (list f)))))))
   ;; B1: reentrant `changed' during EPG decode is deferred; all messages render intact.
@@ -830,10 +830,10 @@ and `fake-toasts'."
 
 ;;; Thread tree
 
-(defun romacs-mail-tests--tree-row (id parent depth graph from tags snippet subject changed)
+(defun romacs-mail-tests--tree-row (id parent depth from tags snippet subject changed)
   "A `tree' reply row hash table for ID under PARENT."
   (romacs-agent-rpc-object
-   "id" id "parent" (or parent :null) "depth" depth "graph" graph
+   "id" id "message_id" (format "m%d@example.org" id) "parent" (or parent :null) "depth" depth
    "name" (car (split-string from " <")) "from" from "date" (+ 1764900000 id)
    "tags" (vconcat tags) "snippet" snippet "subject" subject
    "subject_changed" (if changed t :false)))
@@ -841,20 +841,52 @@ and `fake-toasts'."
 (defun romacs-mail-tests--tree-rows ()
   "A five-message thread: 1 ← (2 ← 4) (3 ← 5)."
   (vector
-   (romacs-mail-tests--tree-row 1 nil 0 "" "Ann <ann@example.org>" '("inbox") "Start here." "Topic" t)
-   (romacs-mail-tests--tree-row 2 1 1 "├─" "Bo <bo@example.org>" '("inbox") "First reply." "Re: Topic" nil)
-   (romacs-mail-tests--tree-row 4 2 2 "│ ╰─" "Ann <ann@example.org>" '("inbox" "unread") "Deeper." "Re: Topic" nil)
-   (romacs-mail-tests--tree-row 3 1 1 "╰─" "Cy <cy@example.org>" '("inbox" "unread") "Side." "Side topic" t)
-   (romacs-mail-tests--tree-row 5 3 2 "  ╰─" "Bo <bo@example.org>" '("inbox") "Last." "Re: Side topic" nil)))
+   (romacs-mail-tests--tree-row 1 nil 0 "Ann <ann@example.org>" '("inbox") "Start here." "Topic" t)
+   (romacs-mail-tests--tree-row 2 1 1 "Bo <bo@example.org>" '("inbox") "First reply." "Re: Topic" nil)
+   (romacs-mail-tests--tree-row 4 2 2 "Ann <ann@example.org>" '("inbox" "unread") "Deeper." "Re: Topic" nil)
+   (romacs-mail-tests--tree-row 3 1 1 "Cy <cy@example.org>" '("inbox" "unread" "project") "Side." "Side topic" t)
+   (romacs-mail-tests--tree-row 5 3 2 "Bo <bo@example.org>" '("inbox") "Last." "Re: Side topic" nil)))
+
+(defun romacs-mail-tests--by-id (rows)
+  "ROWS by id."
+  (let ((by-id (make-hash-table)))
+    (seq-doseq (row rows) (puthash (gethash "id" row) row by-id))
+    by-id))
+
+(defun romacs-mail-tests--shown (rows &optional collapsed filter only)
+  "(IDS GRAPHS CONTEXT-IDS) of ROWS shown under COLLAPSED, FILTER and ONLY."
+  (pcase-let ((`(,shown . ,context)
+               (romacs-mail-tree--shown rows (romacs-mail-tests--by-id rows) collapsed
+                                        (romacs-mail-tree--matcher filter only))))
+    (list (mapcar (lambda (r) (gethash "id" r)) shown)
+          (append (romacs-mail-tree--graphs shown 12) nil)
+          (sort (hash-table-keys context) #'<))))
 
 (ert-deftest romacs-mail-tree-rows-navigation-and-summary ()
   (let* ((rows (romacs-mail-tests--tree-rows))
-         (ids (lambda (v) (mapcar (lambda (r) (gethash "id" r)) v)))
          (collapsed (make-hash-table)))
-    (should (equal (funcall ids (romacs-mail-tree--visible-rows rows nil nil)) '(1 2 4 3 5)))
+    (should (equal (romacs-mail-tests--shown rows)
+                   '((1 2 4 3 5) ("" "├─" "│ ╰─" "╰─" "  ╰─") nil)))
     (puthash 2 t collapsed)
-    (should (equal (funcall ids (romacs-mail-tree--visible-rows rows collapsed nil)) '(1 2 3 5)))
-    (should (equal (funcall ids (romacs-mail-tree--visible-rows rows nil "Bo <bo@example.org>")) '(2 5)))
+    (should (equal (car (romacs-mail-tests--shown rows collapsed)) '(1 2 3 5)))
+    ;; A filter keeps its matches' ancestors as context, and the graph
+    ;; is drawn for what shows: no rail to a sibling that is gone.
+    (should (equal (romacs-mail-tests--shown rows nil "deeper")
+                   '((1 2 4) ("" "╰─" "  ╰─") (1 2))))
+    (should (equal (romacs-mail-tests--shown rows nil nil "Bo <bo@example.org>")
+                   '((1 2 3 5) ("" "├─" "╰─" "  ╰─") (1 3))))
+    (should (equal (romacs-mail-tests--shown rows nil "tag:project")
+                   '((1 3) ("" "╰─") (1))))
+    (should (equal (car (romacs-mail-tests--shown rows nil "SIDE tag:unread")) '(1 3)))
+    ;; Deep replies keep their last levels behind the `deep' glyph.
+    (should (equal (append (romacs-mail-tree--graphs rows 1) nil)
+                   '("" "├─" "┄╰─" "╰─" "┄╰─")))
+    ;; A match deep in a long thread shows, however few rows were drawn.
+    (let* ((long (vconcat (cl-loop for i from 1 to 300
+                                   collect (romacs-mail-tests--tree-row
+                                            i (and (> i 1) 1) (if (> i 1) 1 0) "Ann <ann@example.org>"
+                                            nil (if (= i 250) "needle" "hay") "T" (= i 1))))))
+      (should (equal (car (romacs-mail-tests--shown long nil "needle")) '(1 250))))
     (should (= (romacs-mail-tree--descendants rows 0) 4))
     (should (= (romacs-mail-tree--descendants rows 1) 1))
     (should (= (romacs-mail-tree--find-unread rows 0 1) 2))
@@ -867,44 +899,128 @@ and `fake-toasts'."
     (should (= (romacs-mail-tree--parent-index rows 2) 1))
     (should (= (romacs-mail-tree--parent-index rows 4) 3))
     (should-not (romacs-mail-tree--parent-index rows 0))
-    (let ((sum (romacs-mail-tree--summary rows)))
+    (let* ((sum (romacs-mail-tree--summary rows))
+           (parts (romacs-mail-tree--summary-parts sum)))
       (should (= (plist-get sum :count) 5))
       (should (= (plist-get sum :unread) 2))
       (should (equal (plist-get sum :authors) '("Ann" "Bo" "Cy")))
       (should (= (plist-get sum :others) 0))
-      (should (string-match-p "5 messages · Ann, Bo, Cy" (romacs-mail-tree--summary-string sum))))))
+      (should (equal (substring-no-properties (car parts)) "5 messages · 2 unread"))
+      (should (string-prefix-p "Ann, Bo, Cy" (cdr parts))))
+    (should (equal (substring-no-properties
+                    (car (romacs-mail-tree--summary-parts (romacs-mail-tree--summary (vector (aref rows 0))))))
+                   "1 message"))))
+
+(ert-deftest romacs-mail-compact-dates ()
+  (let ((now (float-time (encode-time 0 0 12 15 6 2026))))
+    (should (equal (romacs-mail-compact-date (- now 30) now) "now"))
+    (should (equal (romacs-mail-compact-date (- now 720) now) "12m"))
+    (should (equal (romacs-mail-compact-date (- now (* 3 3600)) now) "3h"))
+    (should (equal (romacs-mail-compact-date (- now (* 2 86400)) now) "2d"))
+    (should (equal (romacs-mail-compact-date (float-time (encode-time 0 0 9 24 3 2026)) now) "Mar 24"))
+    (should (equal (romacs-mail-compact-date (float-time (encode-time 0 0 9 24 3 2024)) now) "2024"))
+    (should (<= (apply #'max (mapcar (lambda (d) (length (romacs-mail-compact-date d now)))
+                                     (list (- now 3000) (- now 90000) (- now 9e6) 1e9)))
+                6))))
 
 (ert-deftest romacs-mail-tree-format-row-subject-only-where-it-changes ()
   (let* ((rows (romacs-mail-tests--tree-rows))
-         (ctx (romacs-mail-date-context 1764990000))
-         (root (romacs-mail-tree--format-row (aref rows 0) ctx))
-         (reply (romacs-mail-tree--format-row (aref rows 2) ctx))
-         (side (romacs-mail-tree--format-row (aref rows 3) ctx 1)))
+         (ctx (list :now 1764990000 :common '("inbox") :root 1))
+         (root (romacs-mail-tree--format-row (aref rows 0) ctx ""))
+         (reply (romacs-mail-tree--format-row (aref rows 2) ctx "│ ╰─"))
+         (side (romacs-mail-tree--format-row (aref rows 3) (plist-put (copy-sequence ctx) :terms '("side")) "╰─" 1))
+         (context (romacs-mail-tree--format-row (aref rows 1) ctx "├─" nil t))
+         (narrow (romacs-mail-tree--format-row (aref rows 2) (plist-put (copy-sequence ctx) :narrow t) "")))
     (should (= (aref root 0) 1))
-    (should (string-match-p "Topic  Start here\\." (aref root 4)))
+    ;; The root's subject is the header's: not repeated on its row.
+    (should (equal (substring-no-properties (aref root 4)) " Start here."))
     (should (string-match-p "Ann" (aref root 3)))
     (should (string-match-p "\\`│ ╰─ Deeper\\.\\'" (aref reply 4)))
-    (should (eq (get-text-property (- (length (aref reply 4)) 1) 'face (aref reply 4))
-                'romacs-mail-snippet-unread))
-    (should (string-match-p "▸ 1 Side topic  Side\\." (aref side 4)))
-    (should (equal (romacs-mail-tree--fit-graph "│ │ │ │ ╰─" 7) "┄│ │ ╰─"))
-    (should (equal (romacs-mail-tree--fit-graph "│ ╰─" 7) "│ ╰─"))
+    (should (eq (get-text-property (- (length (aref reply 4)) 1) 'face (aref reply 4)) 'romacs-mail-snippet))
+    (should (string-match-p (concat (romacs-mail-glyph 'unread)) (aref reply 1)))
+    ;; Tags not on every message chip; state tags and common ones do not.
+    (should (string-match-p "▸ \\+1 Side topic   project   Side\\." (substring-no-properties (aref side 4))))
+    (should-not (string-match-p "inbox\\|unread" (substring-no-properties (aref side 4))))
+    (let ((at (string-search "Side topic" (aref side 4))))
+      (should (memq 'romacs-mail-match (ensure-list (get-text-property at 'face (aref side 4))))))
+    (should (eq (get-text-property (- (length (aref context 4)) 1) 'face (aref context 4)) 'romacs-mail-context))
+    ;; Narrow: a badge without the name.
+    (should (= (string-width (aref narrow 3)) 3))
+    (should (= (string-width (aref narrow 1)) 3))
     ;; Same sender, same colour, wherever it shows.
     (should (equal (romacs-mail-author-face "Ann <ann@example.org>")
-                   (romacs-mail-author-face "Ann <ann@example.org>")))))
+                   (romacs-mail-author-face "Ann <ann@example.org>")))
+    (should (memq (romacs-mail-author-face "Ann <ann@example.org>") (append romacs-mail-author-faces nil)))))
+
+(ert-deftest romacs-mail-tag-chips-pass-over-only-what-does-not-fit ()
+  (let ((chips (substring-no-properties
+                (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") nil 20))))
+    (should (string-match-p "short" chips))
+    (should (string-match-p "\\+1" chips))
+    (should (<= (string-width chips) 20)))
+  (let ((chips (substring-no-properties
+                (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") '("inbox") 40))))
+    (should (string-match-p "a-very-long-lis…" chips))
+    (should (string-match-p "short" chips))))
 
 (ert-deftest romacs-mail-show-folds-long-quotes ()
   (should (equal (romacs-mail-show--body-blocks "Hi\r\n> a\r\n> b\nok")
                  '((text . "Hi") (quote "> a" "> b") (text . "ok"))))
-  (with-temp-buffer
-    (romacs-mail-show--insert-body "Ann writes:\n> 1\n> 2\n> 3\n> 4\n> 5\nMine.\n> short" 7)
-    (should (string-match-p "› 5 quoted lines" (buffer-string)))
-    (should-not (string-match-p "> 3" (buffer-string)))
-    (should (string-match-p "> short" (buffer-string)))
-    (goto-char (point-min))
-    (should (equal (get-text-property (text-property-not-all (point-min) (point-max) 'romacs-mail-fold nil)
-                                      'romacs-mail-fold)
-                   '(7 . 0)))))
+  (let ((body "Ann writes:\n> 1\n> 2\n> 3\n> 4\n> 5\nMine.\n> short"))
+    (with-temp-buffer
+      (romacs-mail-show--insert-body body 7)
+      (should (string-match-p "▸ 5 quoted lines" (buffer-string)))
+      (should-not (string-match-p "> 3" (buffer-string)))
+      (should (string-match-p "> short" (buffer-string)))
+      (should (equal (get-text-property (text-property-not-all (point-min) (point-max) 'romacs-mail-fold nil)
+                                        'romacs-mail-fold)
+                     '(7 . 0))))
+    ;; Open, it keeps a line that folds it again, and its lines fold it too.
+    (with-temp-buffer
+      (setq-local romacs-mail-show--open-folds (make-hash-table :test #'equal))
+      (puthash '(7 . 0) t romacs-mail-show--open-folds)
+      (romacs-mail-show--insert-body body 7)
+      (should (string-match-p "▾ 5 quoted lines\n> 1" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "> 3")
+      (should (equal (get-text-property (1- (point)) 'romacs-mail-fold) '(7 . 0))))))
+
+(ert-deftest romacs-mail-keys-follow-notmuch ()
+  (pcase-dolist (`(,map . ,keys)
+                 `((,romacs-mail-search-mode-map
+                    ("RET" . romacs-mail-search-show-thread) ("*" . romacs-mail-tag-all)
+                    ("=" . romacs-mail-search-refresh) ("u" . romacs-mail-search-refresh)
+                    ("l" . romacs-mail-search-filter) ("t" . romacs-mail-search-filter-by-tag)
+                    ("k" . romacs-mail-tag-jump) ("j" . romacs-mail-jump) ("z" . romacs-mail-search-tree)
+                    ("G" . romacs-mail-sync) ("m" . romacs-mail-compose) ("S" . romacs-mail-search-save)
+                    ("+" . romacs-mail-add-tag) ("-" . romacs-mail-remove-tag) ("a" . romacs-mail-archive))
+                   (,romacs-mail-show-mode-map
+                    ("a" . romacs-mail-show-archive-then-next) ("x" . romacs-mail-show-archive-then-next-or-exit)
+                    ("A" . romacs-mail-show-archive-thread) ("X" . romacs-mail-show-archive-thread-then-exit)
+                    ("+" . romacs-mail-add-tag) ("-" . romacs-mail-remove-tag) ("V" . romacs-mail-view-raw)
+                    ("w" . romacs-mail-save-attachment) ("|" . romacs-mail-pipe-message)
+                    ("r" . romacs-mail-show-reply) ("R" . romacs-mail-show-reply-all) ("f" . romacs-mail-show-forward)
+                    ("T" . romacs-mail-show-toggle-view) ("TAB" . romacs-mail-show-next-button))
+                   (,romacs-mail-tree-mode-map
+                    ("n" . romacs-mail-tree-next-matching) ("N" . romacs-list-next)
+                    ("l" . romacs-mail-tree-filter) ("t" . romacs-mail-tree-filter-by-tag)
+                    ("*" . romacs-mail-tag-all) ("T" . romacs-mail-tree-toggle-view)
+                    ("TAB" . romacs-mail-tree-next-button) ("}" . romacs-mail-tree-next-unread))
+                   (,romacs-mail-home-mode-map
+                    ("s" . romacs-mail-search) ("G" . romacs-mail-sync) ("U" . romacs-mail-sync)
+                    ("=" . romacs-mail-home-refresh) ("j" . romacs-mail-jump) ("m" . romacs-mail-compose))))
+    (pcase-dolist (`(,key . ,command) keys)
+      (should (equal (list key (keymap-lookup map key)) (list key command)))))
+  (should (commandp (keymap-lookup romacs-mail-tree-mode-map "c"))))
+
+(ert-deftest romacs-mail-home-tags-section ()
+  (let ((text (romacs-mail-home--tags-section '(("alpha" . 3) ("beta" . 12500) ("empty" . 0)) 80)))
+    (should (string-match-p "alpha +3" (substring-no-properties text)))
+    (should (string-match-p "beta +12k" (substring-no-properties text)))
+    (should-not (string-match-p "empty" text))
+    (should (equal (get-text-property (string-search "beta" text) 'romacs-mail-search-query text) "tag:beta")))
+  ;; Narrow: one chip a line.
+  (should (= (length (split-string (romacs-mail-home--tags-section '(("alpha" . 3) ("beta" . 4)) 12) "\n" t)) 2)))
 
 (ert-deftest romacs-mail-tree-opens-by-default-pane-follows-and-marks-read ()
   (let ((rows (romacs-mail-tests--tree-rows)))
@@ -937,7 +1053,8 @@ and `fake-toasts'."
                    (lambda () (with-current-buffer pane
                                 (string-match-p "Body of 4\\." (buffer-string))))))
           (with-current-buffer pane
-            (should (string-match-p "› 5 quoted lines" (buffer-string))))
+            (should (string-match-p "▸ 5 quoted lines" (buffer-string)))
+            (should (string-match-p "Tags: " (buffer-string))))
           (should (romacs-mail-tests--wait
                    (lambda ()
                      (cl-some (lambda (r)
@@ -965,9 +1082,37 @@ and `fake-toasts'."
           (romacs-mail-tree-parent)
           (should (eql (romacs-mail-tree--id-at-point) 1))
           (romacs-mail-tree-only-author)
-          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1)))
+          ;; Ann's reply under the folded message stays folded; its parent is context.
+          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 2)))
+          (should (gethash 2 romacs-mail-tree--context))
           (romacs-mail-tree-only-author)
-          ;; `v' shows the thread flat, the pane gone.
+          ;; The filter keeps context and moves point to a match; n skips context.
+          (romacs-mail-tree--set-filter "side")
+          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 3 5)))
+          (should (eql (romacs-mail-tree--id-at-point) 3))
+          (romacs-mail-tree-next-matching)
+          (should (eql (romacs-mail-tree--id-at-point) 5))
+          (romacs-mail-tree-previous-matching)
+          (romacs-mail-tree-previous-matching)
+          (should (eql (romacs-mail-tree--id-at-point) 3))
+          (should (string-match-p "/ side" (romacs-mail-tree--header-line)))
+          (romacs-mail-tree--set-filter nil)
+          (should (= (length romacs-mail-tree--visible) 4))
+          ;; Tags at point go to the message, `*' to the thread.
+          (romacs-mail-tree--goto 3)
+          (romacs-mail-toggle-flag)
+          (romacs-mail-tag-all '(("seen-all") . nil))
+          (should (romacs-mail-tests--wait
+                   (lambda ()
+                     (and (cl-some (lambda (r) (and (equal (car r) "tag")
+                                                    (equal (gethash "query" (cadr r)) "id:\"m3@example.org\"")
+                                                    (equal (gethash "add" (cadr r)) ["flagged"])))
+                                   fake-requests)
+                          (cl-some (lambda (r) (and (equal (car r) "tag")
+                                                    (equal (gethash "query" (cadr r)) "thread:7")
+                                                    (equal (gethash "add" (cadr r)) ["seen-all"])))
+                                   fake-requests)))))
+          ;; `T' shows the thread flat, the pane gone.
           (romacs-mail-tree-toggle-view)
           (should (derived-mode-p 'romacs-mail-show-mode))
           (should-not (get-buffer-window pane)))))))

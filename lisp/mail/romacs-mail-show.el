@@ -17,6 +17,7 @@
 (require 'keymap-popup)
 (require 'romacs-key-hint)
 (require 'romacs-mail)
+(require 'romacs-mail-commands)
 
 (declare-function mm-dissect-buffer "mm-decode" (&optional no-strict-mime loose-mime from))
 (declare-function mm-destroy-parts "mm-decode" (handles))
@@ -287,9 +288,11 @@ never wrap."
          (tags (romacs-mail-show--msg-tags msg))
          (atts (gethash "attachments" msg))
          (att-count (if (vectorp atts) (length atts) 0))
-         (disclosure (if expanded
-                         (propertize " ▼ " 'face 'romacs-icons-blue)
-                       (propertize " ▸ " 'face 'romacs-mail-muted)))
+         (disclosure (concat (if (buffer-live-p romacs-mail-show--tree)
+                                 (romacs-mail-glyph 'selected 'romacs-mail-selected-mark)
+                               " ")
+                             (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count)
+                             " "))
          (prefix (concat disclosure (romacs-mail-sender-chip from) " "))
          (meta (concat "  "
                        (propertize date 'face 'romacs-mail-date)
@@ -331,6 +334,12 @@ never wrap."
             (propertize value 'face 'romacs-mail-header-value)
             "\n")))
 
+(defun romacs-mail-show--insert-tags (msg)
+  "Insert a line of MSG's tags as chips, when it has any."
+  (when-let* ((tags (romacs-mail-show--msg-tags msg)))
+    (insert "  " (propertize "Tags: " 'face 'romacs-mail-header-label)
+            (romacs-mail-format-tags tags) "\n")))
+
 (defun romacs-mail-show--insert-attachments (msg)
   "Insert interactive attachment rows for MSG."
   (let ((atts (gethash "attachments" msg))
@@ -371,12 +380,16 @@ CRLF line ends count as LF."
     (when quote (push (cons 'quote (nreverse quote)) blocks))
     (nreverse blocks)))
 
-(defun romacs-mail-show--fold-line (key count)
-  "Return the one line standing for a fold KEY of COUNT quoted lines."
-  (propertize (concat (propertize (format "› %d quoted lines" count) 'face 'romacs-mail-quoted) "\n")
+(defun romacs-mail-show--fold-line (key count open)
+  "Return the line leading a fold KEY of COUNT quoted lines, OPEN or not."
+  (propertize (concat (romacs-mail-glyph (if open 'open 'closed) 'romacs-mail-count)
+                      (propertize (format " %d quoted lines" count) 'face 'romacs-mail-quoted)
+                      "\n")
               'romacs-mail-fold key
               'mouse-face 'highlight
-              'help-echo "RET or TAB: show the quote"))
+              'help-echo (substitute-command-keys
+                          (if open "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle]: fold the quote"
+                            "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle]: show the quote"))))
 
 (defun romacs-mail-show--insert-body (text &optional msg-id)
   "Insert message body TEXT of MSG-ID, quotes dimmed, long ones folded."
@@ -387,12 +400,15 @@ CRLF line ends count as LF."
         (`(quote . ,lines)
          (let ((key (cons msg-id index)))
            (setq index (1+ index))
-           (if (and (> (length lines) romacs-mail-show-fold-lines)
-                    (not (and romacs-mail-show--open-folds
+           (if (<= (length lines) romacs-mail-show-fold-lines)
+               (dolist (line lines)
+                 (insert (propertize line 'face 'romacs-mail-quoted) "\n"))
+             (let ((open (and romacs-mail-show--open-folds
                               (gethash key romacs-mail-show--open-folds))))
-               (insert (romacs-mail-show--fold-line key (length lines)))
-             (dolist (line lines)
-               (insert (propertize line 'face 'romacs-mail-quoted) "\n")))))))))
+               (insert (romacs-mail-show--fold-line key (length lines) open))
+               (when open
+                 (dolist (line lines)
+                   (insert (propertize line 'face 'romacs-mail-quoted 'romacs-mail-fold key) "\n")))))))))))
 
 (defun romacs-mail-show--insert-message (msg max-w)
   "Insert MSG into the thread buffer according to its expanded state."
@@ -406,6 +422,7 @@ CRLF line ends count as LF."
     (when expanded
       (romacs-mail-show--insert-field "To" (gethash "to" msg))
       (romacs-mail-show--insert-field "Cc" (gethash "cc" msg))
+      (romacs-mail-show--insert-tags msg)
       (romacs-mail-show--insert-attachments msg)
       (insert "\n")
       (romacs-mail-show--insert-body (or (plist-get data :text) "") id)
@@ -433,11 +450,11 @@ CRLF line ends count as LF."
                          (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))))
 
 (defconst romacs-mail-show--header-hints
-  '("\\<romacs-mail-show-mode-map>\\[romacs-mail-show-toggle] toggle"
+  '("\\<romacs-mail-show-mode-map>\\[romacs-mail-show-open-or-toggle] toggle"
     "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply] reply"
     "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-reply-all] reply-all"
     "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-forward] forward"
-    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-archive] archive"
+    "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-archive-then-next] archive"
     "\\<romacs-mail-show-mode-map>\\[romacs-mail-show-help] help")
   "Whole key-hint pairs shown in the thread header line as space permits.")
 
@@ -615,10 +632,10 @@ In a tree's message pane, select the tree's previous message."
       (goto-char pos))))
 
 (defun romacs-mail-show-toggle ()
-  "Unfold the quote at point, or toggle collapsed/expanded state of the message."
+  "Fold or unfold the quote at point, or collapse or expand the message."
   (interactive nil romacs-mail-show-mode)
   (if-let* ((fold (get-text-property (point) 'romacs-mail-fold)))
-      (romacs-mail-show--unfold fold)
+      (romacs-mail-show--toggle-fold fold)
     (let* ((msg (romacs-mail-show--current-message))
            (id (gethash "id" msg)))
       (unless romacs-mail-show--expanded
@@ -626,12 +643,13 @@ In a tree's message pane, select the tree's previous message."
       (puthash id (not (gethash id romacs-mail-show--expanded)) romacs-mail-show--expanded)
       (romacs-mail-show--render id))))
 
-(defun romacs-mail-show--unfold (key)
-  "Show the quote folded under KEY, point and window staying where they are."
+(defun romacs-mail-show--toggle-fold (key)
+  "Show the quote folded under KEY, or fold it, the window staying put.
+Point goes to the fold's first line."
   (unless romacs-mail-show--open-folds
     (setq romacs-mail-show--open-folds (make-hash-table :test #'equal)))
-  (puthash key t romacs-mail-show--open-folds)
-  (let ((pos (point))
+  (puthash key (not (gethash key romacs-mail-show--open-folds)) romacs-mail-show--open-folds)
+  (let ((pos (or (text-property-any (point-min) (point-max) 'romacs-mail-fold key) (point)))
         (win (get-buffer-window (current-buffer)))
         (start nil))
     (when win (setq start (window-start win)))
@@ -641,9 +659,22 @@ In a tree's message pane, select the tree's previous message."
       (set-window-start win (min start (point-max)) t)
       (set-window-point win (point)))))
 
+(defun romacs-mail-show-next-button ()
+  "Move to the next fold or attachment line."
+  (interactive nil romacs-mail-show-mode)
+  (let ((pos (pos-eol)) (found nil))
+    (while (and (not found) (< pos (point-max)))
+      (setq pos (min (point-max) (1+ pos)))
+      (when (or (get-text-property pos 'romacs-mail-attachment)
+                (and (get-text-property pos 'romacs-mail-fold)
+                     (not (eq (get-text-property pos 'face) 'romacs-mail-quoted))))
+        (setq found pos))
+      (setq pos (save-excursion (goto-char pos) (pos-eol))))
+    (if found (goto-char found) (message "No more buttons"))))
+
 (defun romacs-mail-show-open-or-toggle ()
-  "Open the attachment at point via daemon `part', or unfold or toggle.
-Unfolds the quote at point, else toggles the message at point."
+  "Open the attachment at point via daemon `part', or fold or toggle.
+Folds or unfolds the quote at point, else toggles the message at point."
   (interactive nil romacs-mail-show-mode)
   (if-let* ((att (get-text-property (point) 'romacs-mail-attachment)))
       (romacs-mail-request
@@ -659,40 +690,47 @@ Unfolds the quote at point, else toggles the message at point."
              (find-file path)))))
     (romacs-mail-show-toggle)))
 
-(defun romacs-mail-show--tag (add remove)
-  "Apply ADD and REMOVE tag lists to the current thread."
-  (unless romacs-mail-show--thread-id
-    (user-error "No thread loaded"))
-  (romacs-mail-tag-thread romacs-mail-show--thread-id add remove))
-
-(defun romacs-mail-show-archive ()
-  "Archive the current thread (`-inbox -unread +archived')."
-  (interactive nil romacs-mail-show-mode)
-  (romacs-mail-show--tag '("archived") '("inbox" "unread")))
-
-(defun romacs-mail-show-delete ()
-  "Mark the current thread as deleted (`+deleted')."
-  (interactive nil romacs-mail-show-mode)
-  (romacs-mail-show--tag '("deleted") nil))
-
-(defun romacs-mail-show-spam ()
-  "Mark the current thread as spam (`+spam -inbox')."
-  (interactive nil romacs-mail-show-mode)
-  (romacs-mail-show--tag '("spam") '("inbox")))
-
-(defun romacs-mail-show-not-spam ()
-  "Remove the `spam' tag from the current thread (`-spam')."
-  (interactive nil romacs-mail-show-mode)
-  (romacs-mail-show--tag nil '("spam")))
-
-(defun romacs-mail-show-toggle-flag ()
-  "Toggle the `flagged' tag on the current thread."
-  (interactive nil romacs-mail-show-mode)
+(defun romacs-mail-show--target ()
+  "What the shared mail commands act on: the message at point."
   (let* ((msg (romacs-mail-show--current-message))
-         (tags (romacs-mail-show--msg-tags msg)))
-    (if (member "flagged" tags)
-        (romacs-mail-show--tag nil '("flagged"))
-      (romacs-mail-show--tag '("flagged") nil))))
+         (thread (format "thread:%d" (or romacs-mail-show--thread-id (user-error "No thread loaded")))))
+    (list :query (format "id:%S" (gethash "message_id" msg))
+          :tags (romacs-mail-show--msg-tags msg)
+          :all thread
+          :with-message (lambda (fn) (funcall fn msg))
+          :stash (list :id (gethash "message_id" msg) :from (gethash "from" msg)
+                       :to (gethash "to" msg) :subject (gethash "subject" msg)
+                       :path (gethash "path" msg) :tags (romacs-mail-show--msg-tags msg)
+                       :query thread))))
+
+(defun romacs-mail-show--last-message-p ()
+  "Return non-nil when the message at point is the last one shown."
+  (eq (romacs-mail-show--current-message) (car (last romacs-mail-show--messages))))
+
+(defun romacs-mail-show-archive-then-next ()
+  "Archive the message at point, then move to the next one."
+  (interactive nil romacs-mail-show-mode)
+  (romacs-mail-archive)
+  (romacs-mail-show-next))
+
+(defun romacs-mail-show-archive-then-next-or-exit ()
+  "Archive the message at point, then move to the next one, or quit after the last."
+  (interactive nil romacs-mail-show-mode)
+  (let ((last (and (not (buffer-live-p romacs-mail-show--tree)) (romacs-mail-show--last-message-p))))
+    (romacs-mail-archive)
+    (if last (romacs-mail-show-quit) (romacs-mail-show-next))))
+
+(defun romacs-mail-show-archive-thread ()
+  "Archive every message of the thread."
+  (interactive nil romacs-mail-show-mode)
+  (romacs-mail-tag-thread (or romacs-mail-show--thread-id (user-error "No thread loaded"))
+                          '("archived") '("inbox" "unread")))
+
+(defun romacs-mail-show-archive-thread-then-exit ()
+  "Archive every message of the thread, then quit."
+  (interactive nil romacs-mail-show-mode)
+  (romacs-mail-show-archive-thread)
+  (romacs-mail-show-quit))
 
 (defun romacs-mail-show-reply ()
   "Reply to the message at point."
@@ -763,23 +801,37 @@ Unfolds the quote at point, else toggles the message at point."
   :group "Read"
   "n" ("Next message" romacs-mail-show-next)
   "p" ("Previous message" romacs-mail-show-previous)
-  "TAB" ("Toggle collapse" romacs-mail-show-toggle)
-  "RET" ("Open attachment / toggle" romacs-mail-show-open-or-toggle)
-  "v" ("Tree / flat view" romacs-mail-show-toggle-view)
-  "V" ("Signature details" romacs-mail-show-signature)
+  "N" ("Next message" romacs-mail-show-next)
+  "P" ("Previous message" romacs-mail-show-previous)
+  "RET" ("Fold / open / toggle" romacs-mail-show-open-or-toggle)
+  "TAB" ("Next button" romacs-mail-show-next-button)
+  "T" ("Tree / flat view" romacs-mail-show-toggle-view)
+  "$" ("Signature details" romacs-mail-show-signature)
+  "V" ("Raw message" romacs-mail-view-raw)
+  "w" ("Save attachment" romacs-mail-save-attachment)
+  "|" ("Pipe message" romacs-mail-pipe-message)
+  :group "Tag"
+  "a" ("Archive, next" romacs-mail-show-archive-then-next)
+  "x" ("Archive, next or quit" romacs-mail-show-archive-then-next-or-exit)
+  "A" ("Archive thread" romacs-mail-show-archive-thread)
+  "X" ("Archive thread, quit" romacs-mail-show-archive-thread-then-exit)
+  "+" ("Add tags" romacs-mail-add-tag)
+  "-" ("Remove tags" romacs-mail-remove-tag)
+  "*" ("Tag thread" romacs-mail-tag-all)
+  "k" ("Tag menu…" romacs-mail-tag-jump)
+  "d" ("Delete" romacs-mail-delete)
+  "c" ("Copy…" :keymap romacs-mail-stash-map)
   :group "Compose"
-  "r" ("Reply" romacs-mail-show-reply)
+  "r" ("Reply to sender" romacs-mail-show-reply)
   "R" ("Reply all" romacs-mail-show-reply-all)
   "f" ("Forward" romacs-mail-show-forward)
-  "c" ("New message" romacs-mail-compose)
-  :group "Tag"
-  "a" ("Archive" romacs-mail-show-archive)
-  "d" ("Delete" romacs-mail-show-delete)
-  "!" ("Spam" romacs-mail-show-spam)
-  "=" ("Not spam" romacs-mail-show-not-spam)
-  "*" ("Toggle flag" romacs-mail-show-toggle-flag)
-  :group "View"
+  "m" ("New message" romacs-mail-compose)
+  :group "Mail"
   "s" ("Search" romacs-mail-search)
+  "t" ("Search by tag" romacs-mail-search-by-tag)
+  "j" ("Saved search" romacs-mail-jump)
+  "G" ("Sync" romacs-mail-sync)
+  "=" ("Refresh" romacs-mail-show-refresh)
   "g" ("Refresh" romacs-mail-show-refresh)
   "?" ("Help" romacs-mail-show-help)
   "q" ("Quit" romacs-mail-show-quit))
@@ -795,6 +847,7 @@ Unfolds the quote at point, else toggles the message at point."
   :interactive nil
   (setq-local word-wrap t
               truncate-lines nil
+              romacs-mail-target-function #'romacs-mail-show--target
               romacs-mail-show--body-cache (make-hash-table :test #'eql)
               revert-buffer-function (lambda (&rest _) (romacs-mail-show-refresh))))
 

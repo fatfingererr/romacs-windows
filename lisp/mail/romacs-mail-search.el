@@ -13,11 +13,14 @@
 (require 'keymap-popup)
 (require 'romacs-key-hint)
 (require 'romacs-mail)
+(require 'romacs-mail-commands)
 (require 'romacs-working)
 (require 'romacs-rows)
 (require 'romacs-list-rows)
 
 (declare-function romacs-mail-show "romacs-mail-show" (thread-id))
+(declare-function romacs-mail-tree "romacs-mail-tree" (thread-id))
+(declare-function romacs-option-save "romacs-option" (symbol value))
 (declare-function romacs-mail-compose "romacs-mail-send" (&optional to subject other-headers continue switch-function yank-action send-actions return-action))
 (declare-function romacs-mail-reply "romacs-mail-send" (message &optional all))
 (declare-function romacs-mail-forward "romacs-mail-send" (message))
@@ -37,9 +40,9 @@
 
 (defconst romacs-mail-search--header-hints
   '("\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-archive] archive"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-delete] delete"
-    "\\<romacs-mail-search-mode-map>\\[romacs-list-rows-filter] filter"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-archive] archive"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-filter] filter"
+    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-filter-by-tag] tag"
     "\\<romacs-mail-search-mode-map>\\[romacs-mail-search] search"
     "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-help] help")
   "Whole key-hint pairs shown in the search header line as space permits.")
@@ -137,7 +140,7 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
          (avail (max 24 (- (or width 100) romacs-mail-search--subject-col)))
          (tags-str (romacs-mail-format-tags-bounded
                     tags (or hidden romacs-mail-search--state-tags)
-                    (min 28 (max 10 (/ avail 3)))))
+                    (min 40 (max 12 (/ avail 2)))))
          (tags-w (string-width tags-str))
          (subj-budget (max 10 (- avail (if (> tags-w 0) (+ tags-w 3) 1))))
          (count-str (if (and (integerp total) (> total 1))
@@ -325,67 +328,59 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
       (user-error "No thread on this line"))
     (aref cells 6)))
 
-(defun romacs-mail-search--tag-thread (add remove)
-  "Apply ADD and REMOVE tag lists to the thread at point."
-  (romacs-mail-tag-thread (plist-get (romacs-mail-search--current-meta) :id) add remove))
+(defun romacs-mail-search--target ()
+  "What the shared mail commands act on: the thread at point."
+  (let* ((meta (romacs-mail-search--current-meta))
+         (thread (format "thread:%d" (plist-get meta :id))))
+    (list :query thread
+          :tags (plist-get meta :tags)
+          :all romacs-mail-search--query
+          :with-message #'romacs-mail-search--with-last-message
+          :stash (list :id thread :from (plist-get meta :authors) :subject (plist-get meta :subject)
+                       :tags (plist-get meta :tags) :query romacs-mail-search--query))))
 
 (defun romacs-mail-search-show-thread ()
-  "Open the thread at point in `romacs-mail-show-mode'."
+  "Open the thread at point as `romacs-mail-thread-view' says."
   (interactive nil romacs-mail-search-mode)
   (romacs-mail-show (plist-get (romacs-mail-search--current-meta) :id)))
 
-(defun romacs-mail-search-archive ()
-  "Archive the thread at point (`-inbox -unread +archived')."
+(defun romacs-mail-search-tree ()
+  "Open the thread at point as a tree."
   (interactive nil romacs-mail-search-mode)
-  (romacs-mail-search--tag-thread '("archived") '("inbox" "unread")))
+  (require 'romacs-mail-tree)
+  (romacs-mail-tree (plist-get (romacs-mail-search--current-meta) :id)))
 
-(defun romacs-mail-search-delete ()
-  "Mark the thread at point as deleted (`+deleted')."
-  (interactive nil romacs-mail-search-mode)
-  (romacs-mail-search--tag-thread '("deleted") nil))
+(defun romacs-mail-search-filter (filter)
+  "Search this query narrowed by FILTER, another query."
+  (interactive (list (romacs-mail-read-query "Filter: ")) romacs-mail-search-mode)
+  (romacs-mail-search (format "(%s) and (%s)" romacs-mail-search--query filter)))
 
-(defun romacs-mail-search-spam ()
-  "Mark the thread at point as spam (`+spam -inbox')."
-  (interactive nil romacs-mail-search-mode)
-  (romacs-mail-search--tag-thread '("spam") '("inbox")))
+(defun romacs-mail-search-filter-by-tag (tag)
+  "Search this query narrowed to threads tagged TAG."
+  (interactive (list (completing-read "Filter by tag: " (romacs-mail-known-tags) nil nil nil
+                                      'romacs-mail-tag-history))
+               romacs-mail-search-mode)
+  (romacs-mail-search (format "(%s) and tag:%s" romacs-mail-search--query tag)))
 
-(defun romacs-mail-search-not-spam ()
-  "Remove the `spam' tag from the thread at point (`-spam')."
-  (interactive nil romacs-mail-search-mode)
-  (romacs-mail-search--tag-thread nil '("spam")))
+(defun romacs-mail-search-edit (query)
+  "Search QUERY, read starting from this one."
+  (interactive (list (romacs-mail-read-query "Edit search: " romacs-mail-search--query))
+               romacs-mail-search-mode)
+  (romacs-mail-search query))
 
-(defun romacs-mail-search-toggle-unread ()
-  "Toggle the `unread' tag on the thread at point."
-  (interactive nil romacs-mail-search-mode)
-  (let* ((meta (romacs-mail-search--current-meta))
-         (unread-p (or (> (or (plist-get meta :unread) 0) 0)
-                       (member "unread" (plist-get meta :tags)))))
-    (if unread-p
-        (romacs-mail-search--tag-thread nil '("unread"))
-      (romacs-mail-search--tag-thread '("unread") nil))))
-
-(defun romacs-mail-search-toggle-flag ()
-  "Toggle the `flagged' tag on the thread at point."
-  (interactive nil romacs-mail-search-mode)
-  (let ((tags (plist-get (romacs-mail-search--current-meta) :tags)))
-    (if (member "flagged" tags)
-        (romacs-mail-search--tag-thread nil '("flagged"))
-      (romacs-mail-search--tag-thread '("flagged") nil))))
-
-(defun romacs-mail-search-add-tag (tag)
-  "Prompt for TAG and add it to the thread at point."
-  (interactive "sAdd tag: " romacs-mail-search-mode)
-  (let ((clean (string-trim tag)))
-    (when (string-empty-p clean) (user-error "Tag cannot be empty"))
-    (romacs-mail-search--tag-thread (list (string-remove-prefix "+" clean)) nil)))
-
-(defun romacs-mail-search-remove-tag ()
-  "Prompt for an existing tag and remove it from the thread at point."
-  (interactive nil romacs-mail-search-mode)
-  (let* ((tags (plist-get (romacs-mail-search--current-meta) :tags))
-         (tag (completing-read "Remove tag: " tags nil nil)))
-    (when (string-empty-p (string-trim tag)) (user-error "Tag cannot be empty"))
-    (romacs-mail-search--tag-thread nil (list (string-remove-prefix "-" (string-trim tag))))))
+(defun romacs-mail-search-save (name key)
+  "Save this query as a saved search NAME on home KEY (none when empty).
+It persists in the image, as `romacs-option-save' does."
+  (interactive (list (read-string "Name: " romacs-mail-search--query)
+                     (read-string "Key on the home (empty for none): "))
+               romacs-mail-search-mode)
+  (require 'romacs-option)
+  (romacs-option-save
+   'romacs-mail-saved-searches
+   (append romacs-mail-saved-searches
+           (list (append (list :name name :query romacs-mail-search--query)
+                         (and (not (string-empty-p key)) (list :key key))))))
+  (message "Saved search %s" name))
 
 (defun romacs-mail-search-refresh ()
   "Re-run the current search query."
@@ -430,25 +425,40 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
   :parent romacs-list-rows-mode-map
   :group "Read"
   "RET" ("Open thread" romacs-mail-search-show-thread)
-  "s" ("New search" romacs-mail-search)
+  "z" ("Open as tree" romacs-mail-search-tree)
+  "SPC" ("Scroll down" scroll-up-command)
+  "b" ("Scroll up" scroll-down-command)
+  "DEL" ("Scroll up" scroll-down-command)
+  "<" ("First thread" romacs-list-rows-first)
+  ">" ("Last thread" romacs-list-rows-last)
   "/" ("Filter rows" romacs-list-rows-filter)
+  :group "Query"
+  "s" ("New search" romacs-mail-search)
+  "l" ("Filter (and query)" romacs-mail-search-filter)
+  "t" ("Filter by tag" romacs-mail-search-filter-by-tag)
+  "E" ("Edit search" romacs-mail-search-edit)
+  "j" ("Saved search" romacs-mail-jump)
+  "S" ("Save this search" romacs-mail-search-save)
+  "=" ("Refresh" romacs-mail-search-refresh)
   "g" ("Refresh" romacs-mail-search-refresh)
+  "u" ("Refresh" romacs-mail-search-refresh)
+  "G" ("Sync" romacs-mail-sync)
   :group "Tag"
-  "a" ("Archive" romacs-mail-search-archive)
-  "d" ("Delete" romacs-mail-search-delete)
-  "!" ("Spam" romacs-mail-search-spam)
-  "=" ("Not spam" romacs-mail-search-not-spam)
-  "u" ("Toggle unread" romacs-mail-search-toggle-unread)
-  "*" ("Toggle flag" romacs-mail-search-toggle-flag)
-  "+" ("Add tag" romacs-mail-search-add-tag)
-  "-" ("Remove tag" romacs-mail-search-remove-tag)
+  "a" ("Archive" romacs-mail-archive)
+  "+" ("Add tags" romacs-mail-add-tag)
+  "-" ("Remove tags" romacs-mail-remove-tag)
+  "*" ("Tag all matching" romacs-mail-tag-all)
+  "k" ("Tag menu…" romacs-mail-tag-jump)
+  "d" ("Delete" romacs-mail-delete)
+  "c" ("Copy…" :keymap romacs-mail-stash-map)
   :group "Compose"
-  "c" ("New message" romacs-mail-compose)
-  "r" ("Reply" romacs-mail-search-reply)
+  "m" ("New message" romacs-mail-compose)
+  "r" ("Reply to sender" romacs-mail-search-reply)
   "R" ("Reply all" romacs-mail-search-reply-all)
   "f" ("Forward" romacs-mail-search-forward)
   :group "View"
   "?" ("Help" romacs-mail-search-help)
+  "x" ("Quit" quit-window)
   "q" ("Quit" quit-window))
 
 (defun romacs-mail-search-help ()
@@ -462,14 +472,15 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
   :interactive nil
   (setq-local romacs-list-rows-columns romacs-mail-search--columns
               truncate-string-ellipsis "…"
+              romacs-mail-target-function #'romacs-mail-search--target
               header-line-format '(:eval (romacs-mail-search--header-line))
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh))))
 
 ;;;###autoload
 (defun romacs-mail-search (query)
-  "Search mail threads matching QUERY."
-  (interactive "sMail search: ")
+  "Search mail threads matching QUERY, read completing tags and folders."
+  (interactive (list (romacs-mail-read-query "Mail search: ")))
   (let* ((q (string-trim query))
          (q (if (string-empty-p q) "*" q))
          (buf (get-buffer-create (format "*romacs-mail-search: %s*" q))))
