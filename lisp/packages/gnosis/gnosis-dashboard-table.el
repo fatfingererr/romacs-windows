@@ -100,6 +100,170 @@ NAME is the column's name.  A nil WIDTH neither cuts nor pads."
       (put-text-property 0 (length line) property (aref row index) line))
     line))
 
+;;; Pixel alignment for glyphs wider than `char-width'
+
+;; `romacs-insert-rows' aligns columns with plain spaces counted by
+;; `char-width'.  Some Unicode glyphs (such as U+2026 HORIZONTAL ELLIPSIS in
+;; Iosevka) report `char-width' 1 yet render wider than one frame cell,
+;; shifting every following column right.  After native insertion, a single
+;; fast ASCII skip finds only rows with such glyphs and redraws them with
+;; pixel-aware truncation and `:align-to' stops matching the header line.
+
+(defvar gnosis-dashboard-table--pixel-width-cache nil
+  "Cache of non-ASCII character pixel widths: (KEY . HASH-TABLE).
+KEY identifies the frame's font and character width.")
+
+(defun gnosis-dashboard-table--char-pixels (char)
+  "Rendered width of CHAR in pixels in the current graphical frame."
+  (string-pixel-width (char-to-string char)))
+
+(defun gnosis-dashboard-table--measure-context ()
+  "Return (CHAR-WIDTH . CACHE) when graphical pixel alignment applies."
+  (when (display-graphic-p)
+    (let ((cw (frame-char-width)))
+      (when (> cw 0)
+        (let ((key (cons cw (frame-parameter nil 'font))))
+          (unless (equal (car gnosis-dashboard-table--pixel-width-cache) key)
+            (setq gnosis-dashboard-table--pixel-width-cache
+                  (cons key (make-hash-table :test 'eql))))
+          (cons cw (cdr gnosis-dashboard-table--pixel-width-cache)))))))
+
+(defun gnosis-dashboard-table--char-px (char cw cache)
+  "Cached pixel width of CHAR, given cell width CW and CACHE."
+  (if (< char 128)
+      (* (char-width char) cw)
+    (or (gethash char cache)
+        (let ((px (gnosis-dashboard-table--char-pixels char)))
+          (puthash char (if (> px 0) px (* (char-width char) cw)) cache)))))
+
+(defun gnosis-dashboard-table--string-px (text cw cache)
+  "Rendered width of TEXT in pixels, using CW and CACHE."
+  (cl-loop for ch across text
+           sum (gnosis-dashboard-table--char-px ch cw cache)))
+
+(defun gnosis-dashboard-table--fit-pixels (text max-px ellipsis ellipsis-px cw cache)
+  "Cut TEXT to fit within MAX-PX pixels, ending in ELLIPSIS when cut.
+Return (SHOWN . PIXELS), measured with cell width CW and CACHE."
+  (let ((total (gnosis-dashboard-table--string-px text cw cache)))
+    (if (<= total max-px)
+        (cons (copy-sequence text) total)
+      (let* ((elide (> max-px ellipsis-px))
+             (limit (if elide (- max-px ellipsis-px) max-px))
+             (len (length text)) (i 0) (used 0))
+        (while (and (< i len)
+                    (let ((next (+ used (gnosis-dashboard-table--char-px
+                                         (aref text i) cw cache))))
+                      (when (<= next limit) (setq used next) t)))
+          (setq i (1+ i)))
+        (if elide
+            (cons (concat (substring text 0 i) ellipsis) (+ used ellipsis-px))
+          (cons (substring text 0 i) used))))))
+
+(defun gnosis-dashboard-table--align-spec (target-px cw)
+  "An `:align-to' target for TARGET-PX pixels with cell width CW."
+  (if (zerop (% target-px cw)) (/ target-px cw) (list target-px)))
+
+(defun gnosis-dashboard-table--pad-aligned (shown px width right name x next-x last-p cw)
+  "Pad SHOWN (PX wide) into WIDTH at X..NEXT-X, preserving logical columns.
+RIGHT, NAME, LAST-P and CW describe the column and cell width."
+  (let ((logical-pad (max 0 (- width (string-width shown)))))
+    (cond
+     (right
+      (let* ((target-px (max (* x cw) (- (* (+ x width) cw) px)))
+             (has-lead (> target-px (* x cw)))
+             (lead (if has-lead
+                       (propertize (make-string (max 1 logical-pad) ?\s)
+                                   'display `(space :align-to
+                                                    ,(gnosis-dashboard-table--align-spec
+                                                      target-px cw)))
+                     ""))
+             (gap-spaces (if has-lead 1 (max 1 (+ logical-pad 1))))
+             (gap (if last-p ""
+                    (propertize (make-string gap-spaces ?\s)
+                                'display `(space :align-to ,next-x)))))
+        (concat lead shown gap)))
+     (last-p shown)
+     ((not name) (concat shown (make-string (+ logical-pad 1) ?\s)))
+     (t (concat shown
+                (propertize (make-string (max 1 (+ logical-pad 1)) ?\s)
+                            'display `(space :align-to ,next-x)))))))
+
+(defun gnosis-dashboard-table--aligned-cell (cell column x last-p ellipsis ellipsis-px cw cache)
+  "Draw CELL of COLUMN at display column X with pixel-aware alignment.
+LAST-P, ELLIPSIS, ELLIPSIS-PX, CW and CACHE govern truncation.
+Return (STRING . NEXT-X)."
+  (let* ((width (aref column 1))
+         (right (aref column 2))
+         (name (plist-get (aref column 3) 'tabulated-list-column-name))
+         (raw (cond ((stringp cell) cell) ((null cell) "") (t (format "%s" cell))))
+         (text (string-replace "\t" " " (string-replace "\n" " " raw))))
+    (if (not width)
+        (let ((shown (copy-sequence text)))
+          (when name
+            (put-text-property 0 (length shown) 'tabulated-list-column-name name shown))
+          (cons (if last-p shown (concat shown " ")) x))
+      (let* ((fit (gnosis-dashboard-table--fit-pixels
+                   text (* width cw) ellipsis ellipsis-px cw cache))
+             (shown (car fit))
+             (px (cdr fit))
+             (next-x (+ x width (if last-p 0 1))))
+        (when name
+          (put-text-property 0 (length shown) 'tabulated-list-column-name name shown))
+        (cons (gnosis-dashboard-table--pad-aligned
+               shown px width right name x next-x last-p cw)
+              next-x)))))
+
+(defun gnosis-dashboard-table--aligned-line (row columns cw cache)
+  "ROW drawn with pixel-aware truncation and `:align-to' column stops.
+COLUMNS, CW and CACHE describe the table format and glyph widths."
+  (let* ((ellipsis (truncate-string-ellipsis))
+         (ellipsis-px (gnosis-dashboard-table--string-px ellipsis cw cache))
+         (n (length columns))
+         (x 0)
+         (parts nil))
+    (dotimes (i n)
+      (let* ((column (aref columns i))
+             (cell (and (< (aref column 0) (length row)) (aref row (aref column 0))))
+             (drawn (gnosis-dashboard-table--aligned-cell
+                     cell column x (= i (1- n)) ellipsis ellipsis-px cw cache)))
+        (push (car drawn) parts)
+        (setq x (cdr drawn))))
+    (let ((line (concat (apply #'concat (nreverse parts)) "\n")))
+      (pcase-dolist (`(,property . ,index) gnosis-dashboard-table--properties)
+        (put-text-property 0 (length line) property (aref row index) line))
+      line)))
+
+(defun gnosis-dashboard-table--fix-wide-rows (beg end columns)
+  "Redraw rows in BEG..END whose displayed glyphs disagree with `char-width'.
+COLUMNS is the `romacs-insert-rows' column vector.  Return the new end."
+  (if-let* ((ctx (gnosis-dashboard-table--measure-context)))
+      (let ((cw (car ctx))
+            (cache (cdr ctx))
+            (end-marker (copy-marker end t)))
+        (unwind-protect
+            (progn
+              (save-excursion
+                (goto-char beg)
+                (while (< (point) end-marker)
+                  (skip-chars-forward "\000-\177" end-marker)
+                  (when (< (point) end-marker)
+                    (let ((ch (char-after)))
+                      (if (= (gnosis-dashboard-table--char-px ch cw cache)
+                             (* (char-width ch) cw))
+                          (forward-char 1)
+                        (let* ((bol (pos-bol))
+                               (eol (min (marker-position end-marker) (1+ (pos-eol))))
+                               (id (get-text-property bol 'tabulated-list-id))
+                               (cols (get-text-property bol 'tabulated-list-entry)))
+                          (delete-region bol eol)
+                          (goto-char bol)
+                          (insert (gnosis-dashboard-table--aligned-line
+                                   (gnosis-dashboard-table--row (list id cols))
+                                   columns cw cache))))))))
+              (marker-position end-marker))
+          (set-marker end-marker nil)))
+    end))
+
 ;;; Drawing
 
 (defun gnosis-dashboard-table-insert (entries)
@@ -109,6 +273,7 @@ buffer refuses twice in a row, the rest print in Lisp."
   (let* ((columns (gnosis-dashboard-table--columns))
          (rows (vconcat (mapcar #'gnosis-dashboard-table--row entries)))
          (n (length rows)) (at 0) (misses 0)
+         (beg (point))
          (inhibit-read-only t)
          (inhibit-modification-hooks t))
     (while (< at n)
@@ -121,7 +286,7 @@ buffer refuses twice in a row, the rest print in Lisp."
         (when (< at n)
           (insert (gnosis-dashboard-table--line (aref rows at) columns))
           (setq at (1+ at)))))
-    (point)))
+    (goto-char (gnosis-dashboard-table--fix-wide-rows beg (point) columns))))
 
 (defun gnosis-dashboard-table--drawn (beg end)
   "Run the after-insert hook for the rows drawn between BEG and END."

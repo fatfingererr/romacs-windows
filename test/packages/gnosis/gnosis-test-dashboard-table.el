@@ -234,5 +234,83 @@
                                            (gnosis-dashboard-table--sorter)))))
         (should (equal before rows))))))
 
+(ert-deftest gnosis-test-dashboard-table-wide-glyph-alignment ()
+  "Rows with glyphs wider than `char-width' keep exact column alignment."
+  (let ((truncate-string-ellipsis "...")
+        (gnosis-dashboard-table--pixel-width-cache nil))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'frame-char-width) (lambda (&rest _) 10))
+              ((symbol-function 'gnosis-dashboard-table--char-pixels)
+               (lambda (ch) (if (eql ch ?\u2026) 20 (* (char-width ch) 10)))))
+      (with-temp-buffer
+        (tabulated-list-mode)
+        (gnosis-dashboard-table-setup)
+        (setq tabulated-list-format
+              [("Keimenon" 47 t) ("Hypothesis" 22 t) ("Answer" 24 t) ("Due" 10 t)]
+              tabulated-list-padding 2
+              tabulated-list-entries
+              (list
+               (list 1 (vector "Plain ASCII row with normal characters" "" "Lasix" "2026-12-01"))
+               (list 2 (vector "Greek α and β match cell width" "" "μ" "2026-12-02"))
+               (list 3 (vector (propertize "Murmur of aortic stenosis radiates to the…?"
+                                           'face 'gnosis-dashboard-dim)
+                               "" "carotids" "2026-12-01"))
+               (list 4 (vector "Murmur of aortic stenosis radiates to the…? [variant 1]"
+                               "" "carotids" "2027-02-13"))))
+        (gnosis-dashboard-table-print)
+        (goto-char (point-min))
+        ;; Row 1 & Row 2 stay on the fast native path (no `:align-to' display).
+        (should-not (get-text-property (pos-bol) 'display))
+        (should (= (pos-eol) (next-single-property-change (pos-bol) 'display nil (pos-eol))))
+        (let ((answer-col (save-excursion (search-forward "Lasix") (- (current-column) 5)))
+              (due-col (save-excursion (search-forward "2026-12-01") (- (current-column) 10))))
+          ;; Row 2 (normal-width non-ASCII) also has no display rewrite.
+          (forward-line 1)
+          (should-not (get-text-property (pos-bol) 'display))
+          (should (= (pos-eol) (next-single-property-change (pos-bol) 'display nil (pos-eol))))
+          ;; Row 3 (untruncated with U+2026): aligned to exact header stops, face kept.
+          (forward-line 1)
+          (should (= 3 (tabulated-list-get-id)))
+          (should (eq 'gnosis-dashboard-dim (get-text-property (+ (pos-bol) 2) 'face)))
+          (should (equal '(space :align-to 50)
+                         (get-text-property (+ (pos-bol) 45) 'display)))
+          (should (= answer-col (save-excursion (search-forward "carotids") (- (current-column) 8))))
+          (should (= due-col (save-excursion (search-forward "2026-12-01") (- (current-column) 10))))
+          ;; Row 4 (truncated with U+2026): truncated 1 char earlier to fit 470px.
+          (forward-line 1)
+          (should (= 4 (tabulated-list-get-id)))
+          (let ((line (buffer-substring-no-properties (pos-bol) (pos-eol))))
+            (should (string-prefix-p "  Murmur of aortic stenosis radiates to the…?..." line))
+            (should-not (string-search "…? ..." line)))
+          (should (equal '(space :align-to 50)
+                         (get-text-property (+ (pos-bol) 48) 'display)))
+          (should (= answer-col (save-excursion (search-forward "carotids") (- (current-column) 8))))
+          (should (= due-col (save-excursion (search-forward "2027-02-13") (- (current-column) 10)))))
+        ;; Replace and append also align wide-glyph rows.
+        (gnosis-dashboard-table-replace
+         1 (vector "Murmur of aortic stenosis radiates to the…?" "" "replaced" "2026-12-09"))
+        (goto-char (point-min))
+        (should (equal '(space :align-to 50) (get-text-property (+ (pos-bol) 45) 'display)))
+        (gnosis-dashboard-table-append
+         (list (list 5 (vector "Appended with …?" "" "appended" "2026-12-10"))))
+        (goto-char (point-max))
+        (forward-line -1)
+        (should (equal '(space :align-to 50) (get-text-property (+ (pos-bol) 18) 'display))))
+      ;; Right-aligned column with wide glyph aligns its right edge to x + width.
+      (with-temp-buffer
+        (tabulated-list-mode)
+        (gnosis-dashboard-table-setup)
+        (setq tabulated-list-format [("Count" 6 t :right-align t) ("Tail" 4 t)]
+              tabulated-list-padding 2
+              tabulated-list-entries (list (list 1 (vector "12" "TAIL"))
+                                           (list 2 (vector "a…" "TAIL"))))
+        (gnosis-dashboard-table-print)
+        (goto-char (point-min))
+        (let ((tail-col (save-excursion (search-forward "TAIL") (- (current-column) 4))))
+          (forward-line 1)
+          ;; Leading pad aligns to pixel 20 + 60 - 30 = 50 (column 5); gap aligns to 9.
+          (should (equal '(space :align-to 5) (get-text-property (+ (pos-bol) 2) 'display)))
+          (should (= tail-col (save-excursion (search-forward "TAIL") (- (current-column) 4)))))))))
+
 (provide 'gnosis-test-dashboard-table)
 ;;; gnosis-test-dashboard-table.el ends here
