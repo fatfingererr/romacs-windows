@@ -257,7 +257,8 @@ HOME and global config, signing off."
                   (kill-buffer log)))
               ;; RET through the real backend reaches the change view.
               (let (shown)
-                (cl-letf (((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+                (cl-letf (((symbol-function 'vc-change-show)
+                           (lambda (&rest args) (setq shown args) (get-buffer-create " *vc-review-tests view*"))))
                   (with-current-buffer buffer
                     (should (romacs-list-goto (list 'worktree (directory-file-name (file-truename tree)))))
                     (vc-review-show))
@@ -373,7 +374,8 @@ dirty, an even one clean."
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)
                (lambda (root a b callback) (funcall callback (format "base:%s:%s:%s" root a b) nil)))
               ((symbol-function 'vc-change-show)
-               (lambda (&rest args) (setq shown args))))
+               ;; As the real one, it returns the view it shows.
+               (lambda (&rest args) (setq shown args) (get-buffer-create " *vc-review-tests view*"))))
       (vc-review-tests--with-list
         (goto-char (point-min))
         (romacs-list-goto '(branch "lone"))
@@ -484,7 +486,8 @@ dirty, an even one clean."
   (let (shown answers)
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)
                (lambda (_root _a b callback) (push (cons b callback) answers) nil))
-              ((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+              ((symbol-function 'vc-change-show)
+               (lambda (&rest args) (setq shown args) (get-buffer-create " *vc-review-tests view*"))))
       (vc-review-tests--with-list
         (romacs-list-goto '(branch "lone"))
         (vc-review-show)

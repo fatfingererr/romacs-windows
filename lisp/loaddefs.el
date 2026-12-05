@@ -30027,6 +30027,11 @@ Interactively, the revision at point in a log, else one read.
 (register-definition-prefixes "vc-change" '("vc-change-"))
 
 
+;;; Generated autoloads from vc/vc-change-marks.el
+
+(register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
+
+
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"

@@ -26,6 +26,11 @@
 ;; entry naming its change, so one buffer may hold files of several, as
 ;; a status buffer does.  Hunks and the region's lines in them become
 ;; patches `vc-change-apply-hunk' applies.
+;;
+;; A change view's reviewed marks are kept in the file the backend's
+;; `change-state-file' names for the repository (vc-change-marks.el),
+;; read as the files come, written as a mark changes; a backend naming
+;; none keeps them in the view.
 
 ;;; Code:
 
@@ -35,6 +40,7 @@
 (require 'romacs-sections)
 (require 'romacs-icons)
 (require 'romacs-key-hint)
+(require 'vc-change-marks)
 
 (declare-function log-view-current-tag "log-view" (&optional pos))
 
@@ -111,6 +117,11 @@
 (defvar-local vc-change--pending 0 "Backend calls of this generation not answered yet.")
 (defvar-local vc-change--stops nil "Functions stopping the backend calls under way.")
 (defvar-local vc-change--reviewed nil "Files marked reviewed: `vc-change--review-key' keys to t.")
+(defvar-local vc-change-progress-name nil
+  "Nil, or the name of the review list's row this view shows the change
+of: its files are recorded under it, for the row to count them.")
+(defvar-local vc-change-extra-hints nil
+  "More commands for the view's header line, as `romacs-key-hints' takes them.")
 (defvar-local vc-change--refined nil "Hunks refined, or `queued' for refining.")
 (defvar-local vc-change--refine-timer nil "The idle timer refining the queued hunks.")
 (defvar-local vc-change--refine-queue nil
@@ -943,7 +954,7 @@ reviewed; on a file marked reviewed, take the mark away."
   (let* ((section (vc-change--entry-at-point))
          (entry (romacs-section-data section))
          (key (vc-change--review-key entry)))
-    (if (gethash key vc-change--reviewed) (remhash key vc-change--reviewed) (puthash key t vc-change--reviewed))
+    (vc-change--mark key (not (gethash key vc-change--reviewed)))
     (romacs-sections-set-heading section (vc-change--file-heading entry (vc-change--width vc-change--files) (vc-change--largest vc-change--files)))
     (vc-change--replace-header)
     (when (gethash key vc-change--reviewed)
@@ -951,6 +962,47 @@ reviewed; on a file marked reviewed, take the mark away."
       (if-let* ((next (vc-change--next-unreviewed section)))
           (goto-char (romacs-section-start next))
         (goto-char (romacs-section-start section))))))
+
+(defun vc-change--marks-file ()
+  "The file this view's repository keeps its reviewed marks in, or nil
+when its backend names none."
+  (vc-change-marks-file (vc-change-backend vc-change--change) (vc-change-root vc-change--change)))
+
+(defun vc-change--mark (key reviewed)
+  "Mark KEY reviewed, or with REVIEWED nil take its mark away: in the
+repository's marks file, read anew first, else in this view."
+  (if-let* ((file (vc-change--marks-file)))
+      (setq vc-change--reviewed
+            (plist-get (vc-change-marks-update file (lambda (marks) (vc-change-marks-set marks key reviewed)))
+                       :reviewed))
+    (if reviewed (puthash key t vc-change--reviewed) (remhash key vc-change--reviewed))))
+
+(defun vc-change--read-marks ()
+  "Take this view's reviewed marks from its repository's marks file."
+  (when-let* ((file (vc-change--marks-file)))
+    (setq vc-change--reviewed (plist-get (vc-change-marks-read file) :reviewed))))
+
+(defun vc-change-target-id ()
+  "This view's target as this refresh resolved it: an object name, or the
+endpoint itself when it is no revision."
+  (vc-change--resolved (vc-change-target vc-change--change)))
+
+(defun vc-change-review-counts ()
+  "(REVIEWED . TOTAL): how many of this view's files are marked reviewed."
+  (cons (seq-count #'vc-change--reviewed-p vc-change--files) (length vc-change--files)))
+
+(defun vc-change-record-progress ()
+  "Record this view's files under `vc-change-progress-name' in the marks
+file, for the review list's row to count; a record that holds them
+already is left as it is."
+  (when-let* ((name vc-change-progress-name)
+              ((and vc-change--files (not vc-change--error) (not (vc-change-busy-p))))
+              (file (vc-change--marks-file))
+              (id (vc-change-target-id))
+              ((stringp id))
+              (keys (mapcar #'vc-change--review-key vc-change--files)))
+    (unless (equal (assoc name (plist-get (vc-change-marks-read file) :changes)) (cons name (cons id keys)))
+      (vc-change-marks-update file (lambda (marks) (vc-change-marks-record marks name id keys))))))
 
 (defun vc-change--open-files ()
   "The files whose sections are unfolded."
@@ -976,6 +1028,9 @@ point was on (`vc-change--keep')."
   (let ((root (vc-change-root vc-change--change)))
     (setq vc-change--files (mapcar (lambda (entry) (vc-change-fingerprint entry root)) files)
           vc-change--error error))
+  (when (derived-mode-p 'vc-change-mode)
+    (vc-change--read-marks)
+    (with-demoted-errors "Recording the change's files: %S" (vc-change-record-progress)))
   (vc-change--render)
   (pcase-let ((`(,open . ,at) vc-change--keep)
               (sections (romacs-sections-roots)))
@@ -1029,10 +1084,11 @@ display-only indentation (`buffer-substring--filter' with DELETE)."
 
 (defun vc-change--hints ()
   "The header line: the view's commands and the keys running them."
-  (concat " " (romacs-key-hints '((romacs-sections-toggle . "fold") (romacs-sections-toggle-all . "fold all")
+  (concat " " (romacs-key-hints `((romacs-sections-toggle . "fold") (romacs-sections-toggle-all . "fold all")
                                   (vc-change-visit . "visit") (vc-change-revert . "revert")
                                   (vc-change-toggle-reviewed . "reviewed")
-                                  (vc-change-next-unreviewed . "next unreviewed") (vc-change-refresh . "refresh"))
+                                  (vc-change-next-unreviewed . "next unreviewed") (vc-change-refresh . "refresh")
+                                  ,@vc-change-extra-hints)
                                 'shadow)))
 
 (defvar-keymap vc-change-files-mode-map

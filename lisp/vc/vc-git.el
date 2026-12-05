@@ -4238,6 +4238,24 @@ CALLBACK gets nil or git's error.  Return a stopper."
 Return a stopper."
   (vc-git--ops-run root (list "tag" "--delete" name) callback))
 
+;;; Review marks and interactive rebase
+
+;; Where vc-change-marks.el keeps a repository's reviewed marks, and the
+;; backend of vc-rebase.el: the commits an interactive rebase rewrites,
+;; and the rebase itself, its plan written by us, never by an editor.
+
+(defun vc-git--common-dir (root)
+  "The git directory ROOT's worktrees share: its own (`vc-git--status-git-dir'),
+or the one its commondir file names.  Read from files, no process."
+  (let* ((own (vc-git--status-git-dir root))
+         (common (vc-git--review-file (expand-file-name "commondir" own))))
+    (file-name-as-directory (if common (expand-file-name common own) own))))
+
+(defun vc-git-change-state-file (root)
+  "The file ROOT's repository keeps its change views' reviewed marks in:
+romacs/reviewed under the git directory its worktrees share."
+  (expand-file-name "romacs/reviewed" (vc-git--common-dir root)))
+
 (provide 'vc-git)
 
 ;;; vc-git.el ends here
