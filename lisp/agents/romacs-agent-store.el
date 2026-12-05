@@ -66,10 +66,10 @@ Nothing makes or writes it now."
         (set-buffer-multibyte nil)
         (insert-file-contents-literally journal nil (max 0 (- size 65536)) size)
         (goto-char (point-max))
-        ;; A record's line ends with its seq and time, or starts with its seq.
-        (and (or (re-search-backward "\"seq\":\\([0-9]+\\),\"t\":[-+.0-9eE]+}$" nil t)
-                 (re-search-backward "^{\"seq\":\\([0-9]+\\)," nil t))
-             (string-to-number (match-string 1)))))))
+        ;; A record's line ends with its seq and time, or starts with its
+        ;; seq: whichever the last line does.
+        (and (re-search-backward "\"seq\":\\([0-9]+\\),\"t\":[-+.0-9eE]+}$\\|^{\"seq\":\\([0-9]+\\)," nil t)
+             (string-to-number (or (match-string 1) (match-string 2))))))))
 
 ;;; Pure 23-element session row projection helpers
 
