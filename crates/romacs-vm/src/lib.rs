@@ -23,6 +23,8 @@ mod keymap_tests;
 #[cfg(test)]
 mod lazy_tests;
 #[cfg(test)]
+mod alone_tests;
+#[cfg(test)]
 mod locals_ownership_tests;
 #[cfg(test)]
 mod plist_tests;

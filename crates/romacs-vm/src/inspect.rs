@@ -359,6 +359,7 @@ pub(crate) mod tests {
     /// objects via `funcall`).
     #[test]
     fn a_stall_sample_blames_the_loop_a_poll_would_miss() {
+        if !crate::alone_tests::in_child() { return; }
         let _turn = inspection();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
@@ -421,6 +422,7 @@ pub(crate) mod tests {
     fn a_resumed_step_continuation_publishes_its_primitive() {
         use std::io::Read as _;
         use std::os::unix::fs::OpenOptionsExt as _;
+        if !crate::alone_tests::in_child() { return; }
         let _turn = inspection();
         let dir = std::env::temp_dir().join(format!("romacs-s1-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -466,7 +468,10 @@ pub(crate) mod tests {
             "(let ((write-region-inhibit-fsync t))
                (defun lock-file (_f)
                  (make-directory-internal {:?})
-                 (let ((end (+ (float-time) 0.12))) (while (< (float-time) end)))
+                 ;; Lisp, not `float-time' (a leaf that publishes itself
+                 ;; while it runs), takes the callback's time.
+                 (let ((end (+ (float-time) 0.12)))
+                   (while (< (float-time) end) (let ((i 0)) (while (< i 2000) (setq i (1+ i))))))
                  (delete-directory-internal {:?})
                  nil)
                (defun unlock-file (_f) nil)
