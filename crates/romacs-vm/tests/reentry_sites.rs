@@ -62,18 +62,25 @@ fn past_attributes(toks: &[Token], mut i: usize) -> usize {
     i
 }
 
-/// Keywords that start a declaration: an item, or a `let` statement.
-const DECLARES: &[&str] = &["fn", "struct", "enum", "union", "trait", "impl", "type", "mod", "use", "static",
-                            "const", "extern", "unsafe", "async", "macro_rules", "let"];
+/// Strict keywords that start a declaration: an item, or a `let` statement.
+const DECLARES: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "mod", "use", "static", "const",
+                            "extern", "unsafe", "async", "let"];
 
 /// Whether a declaration starts at I, past its visibility: only its `;` or
 /// body ends one, while a `,` also ends a field, arm or expression.
+/// `union` and `macro_rules` are contextual keywords, and declare only as
+/// `union NAME {`, `<` or `where`, and `macro_rules!`.
 fn declaration(toks: &[Token], mut i: usize) -> bool {
     if ident(toks, i) == Some("pub") {
         i += 1;
         if punct(toks, i, '(') { while i < toks.len() && !punct(toks, i, ')') { i += 1; } i += 1; }
     }
-    ident(toks, i).is_some_and(|word| DECLARES.contains(&word))
+    match ident(toks, i) {
+        Some("macro_rules") => punct(toks, i + 1, '!'),
+        Some("union") => ident(toks, i + 1).is_some()
+            && (punct(toks, i + 2, '{') || punct(toks, i + 2, '<') || ident(toks, i + 2) == Some("where")),
+        word => word.is_some_and(|word| DECLARES.contains(&word)),
+    }
 }
 
 /// Past the declaration, field, arm or expression from I: through its first
@@ -250,6 +257,10 @@ fn the_scanner_finds_calls_a_line_matcher_missed() {
             match n {
                 #[cfg(test)]
                 n if n < 4 => 0,
+                #[cfg(test)]
+                union if union == 4 => 0,
+                #[cfg(test)]
+                macro_rules => 1,
                 _ => vm.reader_call(f, &[]),
             }
         }
