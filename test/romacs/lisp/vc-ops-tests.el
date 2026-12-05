@@ -761,6 +761,47 @@ come from the backend as the prompt shows, hold it."
         (should-not (member "other" (vc-ops-tests--branches root)))
         (should (member "feat" (vc-ops-tests--branches root)))))))
 
+(ert-deftest vc-ops-drop-deletes-a-branch-only-from-the-commit-chosen ()
+  (vc-ops-tests--with-repo
+    (let ((first (vc-ops-tests--head root)))
+      (vc-ops-tests--git root "checkout" "-q" "-b" "feat")
+      (vc-ops-tests--commit root "b.txt" "b\n" "feature")
+      (vc-ops-tests--git root "push" "-q" "-u" "origin" "feat")
+      (let ((chosen (vc-ops-tests--head root)))
+        (vc-ops-tests--git root "checkout" "-q" "main")
+        ;; Moved since it was chosen: refused, kept.
+        (vc-ops-tests--git root "branch" "-f" "feat" first)
+        (should (string-match-p "but expected" (vc-ops-tests--do t #'vc-ops-drop root nil "feat" chosen 1)))
+        (should (member "feat" (vc-ops-tests--branches root)))
+        ;; Checked out somewhere: refused before git is asked.
+        (vc-ops-tests--git root "branch" "-f" "feat" chosen)
+        (vc-ops-tests--git root "checkout" "-q" "feat")
+        (should (string-match-p "is checked out in" (vc-ops-tests--do t #'vc-ops-drop root nil "feat" chosen 1)))
+        (vc-ops-tests--git root "checkout" "-q" "main")
+        ;; As chosen: gone, its upstream setting too.
+        (should-not (vc-ops-tests--do t #'vc-ops-drop root nil "feat" chosen 1))
+        (should-not (member "feat" (vc-ops-tests--branches root)))
+        (should (equal (with-temp-buffer
+                         (let ((default-directory root)) (call-process "git" nil t nil "config" "branch.feat.remote"))
+                         (buffer-string))
+                       ""))))))
+
+(ert-deftest vc-ops-review-never-removes-the-worktree-it-was-opened-from ()
+  (vc-ops-tests--with-repo
+    (let* ((tree (expand-file-name "tree" scratch)) (sub (expand-file-name "sub/" tree)))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "feat" tree)
+      (vc-ops-tests--commit tree "b.txt" "b\n" "feature")
+      (make-directory sub)
+      (with-current-buffer (vc-ops-tests--review sub)
+        (setq-local vc-review-trunk "main")
+        (should (equal (vc-ops-root) root))
+        (should (romacs-list-goto (list 'worktree tree)))
+        (should (string-match-p "is the worktree this runs in" (vc-ops-tests--do t #'vc-review-drop)))
+        (should (string-match-p "is the worktree this runs in" (vc-ops-tests--do t #'vc-review-remove-worktree)))
+        (should-not vc-ops-tests--questions)
+        (should (file-exists-p tree))
+        (should (member "feat" (vc-ops-tests--branches root)))))))
+
 (ert-deftest vc-ops-review-lands-the-commit-it-shows-by-id ()
   (vc-ops-tests--with-repo
     (let ((tree (expand-file-name "tree" scratch)) (first (vc-ops-tests--head root)))

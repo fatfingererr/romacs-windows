@@ -833,10 +833,13 @@ branches with commits the trunk (`vc-review-trunk') lacks, for review."
          (main (or (ignore-error vc-not-supported (vc-call-backend backend 'review-main-root root)) root))
          ;; The trunk the invoking directory names, else the main worktree's.
          (trunk (or (vc-review--dir-trunk default-directory) (vc-review--dir-trunk main)))
-         (buffer (vc-review--buffer main backend)))
+         (buffer (vc-review--buffer main backend))
+         (from default-directory))
     (pop-to-buffer buffer)
     (with-current-buffer buffer
-      (setq-local vc-review-trunk trunk)
+      (setq-local vc-review-trunk trunk
+                  ;; It runs from the main worktree: the one it was opened in is in use.
+                  vc-ops-opened-from from)
       (vc-review-refresh))))
 
 (provide 'vc-review)

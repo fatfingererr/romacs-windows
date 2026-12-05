@@ -47,6 +47,10 @@ offers first, as a branch there, or nil.")
 (defvar-local vc-ops-shows-function nil
   "Nil, or a function of a commit's id: whether this view still shows it.")
 
+(defvar-local vc-ops-opened-from nil
+  "Nil, or the directory this view was opened from when it runs from
+another: a worktree holding it is in use, never removed.")
+
 (defvar-local vc-ops--target nil
   "What was at point as the last popup opened here: a plist of :revision
 :range :name and :stash, as the functions above gave them.")
@@ -76,6 +80,10 @@ worktrees ROOT is; nil when ROOT is gone."
    (expand-file-name (or (ignore-error vc-not-supported
                            (vc-call-backend (vc-ops-backend root) 'review-main-root root))
                          root)))))
+
+(defun vc-ops-in-use ()
+  "The directories this buffer works from: no worktree holding one is removed."
+  (delq nil (list default-directory vc-ops-opened-from)))
 
 (defun vc-ops-busy-p (root)
   "What runs in ROOT's repository now, or nil."
