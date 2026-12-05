@@ -38,9 +38,9 @@
   :prefix "vc-change-")
 
 (defcustom vc-change-status-glyphs
-  '((added "A" diff-indicator-added) (modified "M" diff-indicator-changed)
-    (deleted "D" diff-indicator-removed) (renamed "R" font-lock-keyword-face)
-    (copied "C" font-lock-keyword-face) (typechange "T" warning)
+  '((added "A" vc-change-added) (modified "M" vc-change-modified)
+    (deleted "D" vc-change-removed) (renamed "R" vc-change-moved)
+    (copied "C" vc-change-moved) (typechange "T" vc-change-modified)
     (unmerged "U" error) (untracked "?" shadow))
   "Each file status's glyph in a change view: (STATUS GLYPH FACE)."
   :type '(repeat (list symbol string face)))
@@ -48,6 +48,14 @@
 (defcustom vc-change-bar-glyph "■"
   "The glyph diffstat bars are drawn with."
   :type 'string)
+
+(defcustom vc-change-hunk-indent 4
+  "How many columns hunks show indented under their file's line."
+  :type 'natnum)
+
+(defcustom vc-change-syntax t
+  "Non-nil to color each hunk's code as its file's mode does, as it shows."
+  :type 'boolean)
 
 (defcustom vc-change-refine t
   "Non-nil to refine each hunk word by word as it shows (`diff-refine-hunk')."
@@ -64,6 +72,24 @@
 
 (defface vc-change-reviewed '((t :inherit shadow))
   "The line of a file marked reviewed.")
+
+(defface vc-change-added '((t :inherit success :weight normal))
+  "Added: a status glyph, a count, a bar's part.")
+
+(defface vc-change-removed '((t :inherit error :weight normal))
+  "Removed: a status glyph, a count, a bar's part.")
+
+(defface vc-change-modified '((t :inherit warning :weight normal))
+  "A modified file's status glyph.")
+
+(defface vc-change-moved '((t :inherit font-lock-keyword-face))
+  "A renamed or copied file's status glyph.")
+
+(defface vc-change-hunk-heading '((t :inherit diff-hunk-header :extend t))
+  "A hunk's @@ line, across the window.")
+
+(defface vc-change-hunk-context '((t :inherit (font-lock-function-name-face vc-change-hunk-heading)))
+  "The function or section a hunk's @@ line names.")
 
 (cl-defstruct (vc-change (:constructor vc-change--make) (:copier nil))
   "What a change view compares: BASE with TARGET in ROOT, through BACKEND."
@@ -150,13 +176,13 @@ CALLBACK runs in this buffer, unless it died or was refreshed since."
   "A bar of WIDTH glyphs, as much added as ADDED is of ADDED and DELETED."
   (let* ((total (+ added deleted))
          (plus (if (zerop total) 0 (round (* width (/ added (float total)))))))
-    (concat (propertize (apply #'concat (make-list plus vc-change-bar-glyph)) 'face 'diff-indicator-added)
-            (propertize (apply #'concat (make-list (- width plus) vc-change-bar-glyph)) 'face 'diff-indicator-removed))))
+    (concat (propertize (apply #'concat (make-list plus vc-change-bar-glyph)) 'face 'vc-change-added)
+            (propertize (apply #'concat (make-list (- width plus) vc-change-bar-glyph)) 'face 'vc-change-removed))))
 
 (defun vc-change--counts (added deleted)
   "ADDED and DELETED as `+N −M' in diff faces."
-  (concat (propertize (format "+%d" added) 'face 'diff-indicator-added) " "
-          (propertize (format "−%d" deleted) 'face 'diff-indicator-removed)))
+  (concat (propertize (format "+%d" added) 'face 'vc-change-added) " "
+          (propertize (format "−%d" deleted) 'face 'vc-change-removed)))
 
 (defun vc-change--totals (files)
   "The added and deleted lines of FILES, as (ADDED . DELETED)."
@@ -286,21 +312,46 @@ file's or a mode change's, its diff, index and file name lines left out."
         (forward-line 1))
       (nreverse notes))))
 
+(defun vc-change--hunk-heading (header)
+  "HEADER, a hunk's @@ line, in its faces: the function it names apart."
+  (let ((heading (propertize header 'face 'vc-change-hunk-heading)))
+    (when (string-match "\\`@@ [^@]* @@ ?" heading)
+      (put-text-property (match-end 0) (length heading) 'face 'vc-change-hunk-context heading))
+    heading))
+
+(defun vc-change--indent (start end)
+  "Show the text between START and END indented under its file's line: a
+prefix that is display only, so the text and its patch stay exact."
+  (let ((prefix (make-string vc-change-hunk-indent ?\s)))
+    (add-text-properties start end (list 'line-prefix prefix 'wrap-prefix prefix))))
+
+(defun vc-change--insert-hunk (out hunk)
+  "Insert HUNK, (HEADER BODY-START . BODY-END) of buffer OUT, as a section."
+  (let ((start (point)))
+    (romacs-sections-insert
+     (vc-change--hunk-heading (car hunk))
+     :data (vc-change--hunk-data (car hunk))
+     :body (lambda ()
+             (insert-buffer-substring out (cadr hunk) (cddr hunk))
+             (unless (bolp) (insert "\n"))))
+    ;; The @@ line's newline too, for its shade to reach across the window.
+    (let ((eol (save-excursion (goto-char start) (line-end-position))))
+      (put-text-property eol (1+ eol) 'face 'vc-change-hunk-heading))
+    (vc-change--indent start (point))))
+
 (defun vc-change--insert-patch (section out start end)
-  "Make SECTION's body the patch between START and END of buffer OUT."
+  "Make SECTION's body the patch between START and END of buffer OUT, and a
+blank line after it, which folds with it, outside every hunk."
   (let* ((hunks (with-current-buffer out (vc-change--hunks start end)))
          (notes (unless hunks (with-current-buffer out (vc-change--patch-notes start end)))))
     (romacs-sections-fill
      section
      (lambda ()
-       (dolist (note notes) (insert (propertize note 'face 'shadow) "\n"))
-       (dolist (hunk hunks)
-         (romacs-sections-insert
-          (propertize (car hunk) 'face 'diff-hunk-header)
-          :data (vc-change--hunk-data (car hunk))
-          :body (lambda ()
-                  (insert-buffer-substring out (cadr hunk) (cddr hunk))
-                  (unless (bolp) (insert "\n")))))))))
+       (let ((start (point)))
+         (dolist (note notes) (insert (propertize note 'face 'shadow) "\n"))
+         (vc-change--indent start (point)))
+       (dolist (hunk hunks) (vc-change--insert-hunk out hunk))
+       (insert "\n")))))
 
 (defun vc-change--insert-error (section error)
   "Make SECTION's body ERROR."
@@ -352,7 +403,7 @@ A file the call has no patch of, as an untracked one, is fetched alone."
 
 (defun vc-change--queue-refine (hunk)
   "Refine HUNK word by word when Emacs is next idle, unless done or queued."
-  (when (and vc-change-refine (not (gethash hunk vc-change--refined)))
+  (when (and (or vc-change-refine vc-change-syntax) (not (gethash hunk vc-change--refined)))
     (puthash hunk 'queued vc-change--refined)
     (push hunk vc-change--refine-queue)
     (vc-change--refine-later)))
@@ -362,13 +413,78 @@ A file the call has no patch of, as an untracked one, is fetched alone."
   (unless vc-change--refine-timer
     (setq vc-change--refine-timer (run-with-idle-timer 0.1 nil #'vc-change--refine (current-buffer)))))
 
+(defvar vc-change--modes (make-hash-table :test #'equal)
+  "File names to the major modes their names ask for.")
+
+(defun vc-change--syntax-mode (file)
+  "The major mode FILE's name asks for, found once."
+  (with-memoization (gethash file vc-change--modes)
+    (with-temp-buffer
+      (let ((buffer-file-name file) (enable-local-variables nil))
+        (delay-mode-hooks (set-auto-mode)))
+      major-mode)))
+
+(defun vc-change--side (hunk marker)
+  "HUNK's lines on the side whose lines start with MARKER (+ or -): each
+\(POS TEXT OWN), POS where TEXT starts, OWN whether the line is MARKER's."
+  (save-excursion
+    (goto-char (romacs-section-body hunk))
+    (let ((lines nil))
+      (while (< (point) (romacs-section-end hunk))
+        (when (memq (char-after) (list ?\s marker))
+          (push (list (1+ (point)) (buffer-substring-no-properties (1+ (point)) (line-end-position))
+                      (eq (char-after) marker))
+                lines))
+        (forward-line 1))
+      (nreverse lines))))
+
+(defun vc-change--syntax-runs (mode texts)
+  "The faces MODE colors TEXTS with, joined as lines: for each text, its
+runs (FROM TO FACE), FROM and TO within the text."
+  (with-temp-buffer
+    (insert (string-join texts "\n"))
+    ;; A mode's own chatter (an indent it cannot guess) is not the view's.
+    (let ((enable-local-variables nil) (inhibit-message t) (message-log-max nil))
+      (delay-mode-hooks (funcall mode))
+      (font-lock-ensure))
+    (goto-char (point-min))
+    (mapcar (lambda (_)
+              (let ((bol (point)) (eol (line-end-position)) (runs nil))
+                (while (< (point) eol)
+                  (let ((next (next-single-property-change (point) 'face nil eol)))
+                    (when-let* ((face (get-text-property (point) 'face)))
+                      (push (list (- (point) bol) (- next bol) face) runs))
+                    (goto-char next)))
+                (forward-line 1)
+                (nreverse runs)))
+            texts)))
+
+(defun vc-change--syntax-hunk (hunk)
+  "Color HUNK's code as its file's mode does: each side's lines parsed with
+their context, the colors over the patch faces."
+  (let ((mode (vc-change--syntax-mode (plist-get (romacs-section-data (romacs-sections-top hunk)) :file))))
+    (unless (memq mode '(fundamental-mode nil))
+      (with-silent-modifications
+        (dolist (marker '(?+ ?-))
+          (let ((lines (vc-change--side hunk marker)))
+            (when (seq-some (lambda (line) (nth 2 line)) lines)
+              (cl-loop for line in lines
+                       for runs in (vc-change--syntax-runs mode (mapcar #'cadr lines))
+                       when (or (nth 2 line) (eq marker ?+))
+                       do (dolist (run runs)
+                            (add-face-text-property (+ (car line) (car run)) (+ (car line) (cadr run))
+                                                    (nth 2 run)))))))))))
+
 (defun vc-change--refine-hunk (hunk)
-  "Refine HUNK word by word, if it is still in its view."
+  "Refine HUNK word by word and color its code, if it is still in its view."
   (puthash hunk t vc-change--refined)
   (when (romacs-sections-live-p hunk)
     (let ((inhibit-read-only t))
       (save-excursion
-        (diff--refine-hunk (romacs-section-start hunk) (romacs-section-end hunk) t)))))
+        (when vc-change-refine
+          (diff--refine-hunk (romacs-section-start hunk) (romacs-section-end hunk) t))
+        (when vc-change-syntax
+          (with-demoted-errors "vc-change syntax: %S" (vc-change--syntax-hunk hunk)))))))
 
 (defun vc-change--refine (buffer)
   "Refine BUFFER's queued hunks, the last shown first, until a key is typed;
@@ -661,6 +777,13 @@ the whole refresh sees one state of the repository, however its refs move."
     (if revisions (vc-change--resolve revisions) (vc-change--list-files))
     (vc-change--render)))
 
+(defun vc-change--filter-substring (beg end &optional delete)
+  "The text between BEG and END, as copying takes it: without the view's
+display-only indentation (`buffer-substring--filter' with DELETE)."
+  (let ((text (buffer-substring--filter beg end delete)))
+    (remove-list-of-text-properties 0 (length text) '(line-prefix wrap-prefix) text)
+    text))
+
 (defun vc-change--hints ()
   "The header line: the view's commands and the keys running them."
   (concat " " (romacs-key-hints '((romacs-sections-toggle . "fold") (romacs-sections-toggle-all . "fold all")
@@ -683,6 +806,7 @@ the whole refresh sees one state of the repository, however its refs move."
 \\{vc-change-mode-map}"
   (setq-local romacs-sections-fill-many-function #'vc-change--fetch-patches)
   (setq-local revert-buffer-function (lambda (&rest _) (vc-change-refresh)))
+  (setq-local filter-buffer-substring-function #'vc-change--filter-substring)
   (setq vc-change--reviewed (make-hash-table :test #'equal)
         vc-change--refined (make-hash-table :test #'eq :weakness 'key))
   (setq header-line-format '(:eval (vc-change--hints)))

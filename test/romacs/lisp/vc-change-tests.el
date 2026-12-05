@@ -19,8 +19,8 @@
 
 (ert-deftest vc-change-bars-and-totals ()
   (should (equal (substring-no-properties (vc-change--bar 3 1 4)) "■■■■"))
-  (should (eq (get-text-property 2 'face (vc-change--bar 3 1 4)) 'diff-indicator-added))
-  (should (eq (get-text-property 3 'face (vc-change--bar 3 1 4)) 'diff-indicator-removed))
+  (should (eq (get-text-property 2 'face (vc-change--bar 3 1 4)) 'vc-change-added))
+  (should (eq (get-text-property 3 'face (vc-change--bar 3 1 4)) 'vc-change-removed))
   (should (equal (vc-change--totals '((:added 2 :deleted 1) (:added nil :deleted nil) (:added 3 :deleted 0)))
                  '(5 . 1))))
 
@@ -550,6 +550,78 @@ the refusal."
         (b (vc-change--make :root "/w/two/romacs/" :base "HEAD" :target :worktree)))
     (should-not (equal (vc-change--buffer-name a) (vc-change--buffer-name b)))
     (should (string-match-p "/w/one/romacs" (vc-change--buffer-name a)))))
+
+;;;; How it shows
+
+(ert-deftest vc-change-hunks-indented-and-set-apart ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--edit root)
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (let ((folded (vc-change-tests--shown)))
+        (should (string-match-p "a.txt.*\n.*c.txt" folded)))
+      (romacs-sections-expand (vc-change-tests--file "a.txt"))
+      (vc-change-tests--settle)
+      ;; A blank line after the open file's patch; the folded one stays dense.
+      (should (string-match-p "^\\+three\n 4\n 5\n\n.*c.txt" (vc-change-tests--shown)))
+      (goto-char (point-min))
+      (re-search-forward "^@@ .*@@")
+      (should (equal (get-text-property (line-beginning-position) 'line-prefix) "    "))
+      (should (eq (get-text-property (line-end-position) 'face) 'vc-change-hunk-heading))
+      (re-search-forward "^\\+three$")
+      (should (equal (get-text-property (point) 'line-prefix) "    "))
+      (should (equal (get-text-property (point) 'wrap-prefix) "    "))
+      (should-not (get-text-property (romacs-section-start (vc-change-tests--file "a.txt")) 'line-prefix))
+      (should-not (get-text-property (romacs-section-start (vc-change-tests--file "c.txt")) 'line-prefix))
+      ;; Display only: copied text, and a hunk's patch, are exact.
+      (let ((copied (filter-buffer-substring (line-beginning-position) (line-beginning-position 2))))
+        (should (equal copied "+three\n"))
+        (should-not (text-property-not-all 0 (length copied) 'line-prefix nil copied))
+        (should-not (text-property-not-all 0 (length copied) 'wrap-prefix nil copied)))
+      (let ((patch (vc-change--patch-of (romacs-section-data (vc-change-tests--file "a.txt"))
+                                        (car (romacs-section-children (vc-change-tests--file "a.txt"))))))
+        (unwind-protect
+            (with-current-buffer patch
+              (should (string-match-p "^@@ -1,5 \\+1,5 @@\n 1\n" (buffer-string))))
+          (kill-buffer patch))))))
+
+(ert-deftest vc-change-hunk-heading-names-its-function ()
+  (let ((heading (vc-change--hunk-heading "@@ -1,2 +1,3 @@ fn main() {")))
+    (should (eq (get-text-property 0 'face heading) 'vc-change-hunk-heading))
+    (should (eq (get-text-property (string-search "fn" heading) 'face heading) 'vc-change-hunk-context)))
+  (should (eq (get-text-property 0 'face (vc-change--hunk-heading "@@ -1 +1 @@")) 'vc-change-hunk-heading)))
+
+(ert-deftest vc-change-file-icons-by-name ()
+  (cl-letf (((symbol-function 'romacs-icons-font-p) (lambda () t)))
+    (let ((rust (vc-change--file-heading '(:file "crates/x/src/lib.rs" :status modified :added 1 :deleted 0) 30 1))
+          (lisp (vc-change--file-heading '(:file "lisp/vc/vc-change.el" :status modified :added 1 :deleted 0) 30 1)))
+      (should (romacs-icons-for-file "lib.rs"))
+      (should (string-search (romacs-icons-for-file "lib.rs") rust))
+      (should (string-search (romacs-icons-for-file "vc-change.el") lisp))
+      (should-not (equal (romacs-icons-for-file "lib.rs") (romacs-icons-for-file "vc-change.el")))
+      ;; The status glyph is colored, with no box behind it.
+      (let ((at (string-search "M " rust)))
+        (should (eq (get-text-property at 'face rust) 'vc-change-modified))))))
+
+(ert-deftest vc-change-colors-code-as-its-mode ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--write root "x.el" "(setq a 1)\n")
+    (vc-change-tests--git root "add" "x.el")
+    (vc-change-tests--git root "commit" "-q" "-m" "two")
+    (vc-change-tests--write root "x.el" "(setq a 1)\n(defun b () \"doc\")\n")
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (romacs-sections-expand (vc-change-tests--file "x.el"))
+      (vc-change-tests--settle)
+      (vc-change--fontify (point-min) (point-max))
+      (vc-change--refine (current-buffer))
+      (goto-char (point-min))
+      (re-search-forward "^\\+(defun")
+      (let ((faces (ensure-list (get-text-property (- (point) 3) 'face))))
+        (should (memq 'font-lock-keyword-face faces))
+        (should (memq 'diff-added faces)))
+      (search-forward "\"doc")
+      (should (memq 'font-lock-doc-face (ensure-list (get-text-property (1- (point)) 'face)))))))
 
 (ert-deftest vc-change-patch-headers ()
   (should (equal (vc-change--patch-header '(:file "a b" :status modified)) "--- a/a b\t\n+++ b/a b\t\n"))
