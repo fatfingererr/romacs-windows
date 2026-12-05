@@ -117,7 +117,7 @@ fn line_continued_matches_pinned_gnu_in_batch() {
         rows(r#"(insert "hidden\n" (make-string 200 ?s) "\nb\n") (put-text-property 1 8 'invisible t)"#, "(1 10 100 200 209)"),
         rows(r#"(insert "* head\n" (make-string 100 ?s) "\n* next\n") (put-text-property 7 108 'invisible t)"#, "(3 110)"),
         rows(r#"(insert (make-string 60 ?h) "\n" (make-string 60 ?k) "\nz\n") (put-text-property 61 62 'invisible t)"#, "(3 100 123)"),
-        "(progn (insert (make-string 200 ?a)) (goto-char 5) (list (with-temp-buffer (insert (make-string 300 ?y)) (goto-char 1) (list (display--line-is-continued-p) (point) (buffer-name))) (point) (progn (goto-char 190) (with-temp-buffer (list (display--line-is-continued-p) (point)))) (point)))".to_owned(),
+        "(progn (insert (make-string 200 ?a)) (goto-char 5) (list (with-temp-buffer (insert \"short\") (list (display--line-is-continued-p) (point) (buffer-name))) (point) (progn (goto-char 190) (with-temp-buffer (insert (make-string 300 ?y)) (goto-char 1) (list (display--line-is-continued-p) (point)))) (point)))".to_owned(),
     ];
     let failures = differ_from_gnu(&mut batch_vm(), &cases);
     assert!(failures.is_empty(), "{}", failures.join("\n"));

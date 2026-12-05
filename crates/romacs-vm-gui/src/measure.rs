@@ -2027,7 +2027,7 @@ mod tests {
             (r#"(setq word-wrap t) (insert "the quick brown fox jumps over the lazy dog and keeps running far away\nb")"#, "3 (- (point-max) 4)".into(), "(t nil)"),
             (r#"(insert "hidden\n" (make-string 200 ?s) "\nb\n") (put-text-property 1 8 'invisible t)"#, "1 10 206 209".into(), "(t t nil nil)"),
             (r#"(insert "* head" (propertize "\nbody text\nmore" 'invisible t) "\n* next\n")"#, "3 (- (point-max) 3)".into(), "(nil nil)"),
-            (r#"(insert (make-string 40 ?h) (propertize "\nbody" 'invisible t) (make-string 40 ?k) "\nz")"#, "3".into(), "(t)"),
+            (r#"(insert (make-string 40 ?h) (propertize "\nbody" 'invisible t) (make-string 40 ?k) "\nz")"#, format!("3 {middle} (- (point-max) 3)"), "(t t nil)"),
         ] {
             assert_eq!(continued_at(&mut h, setup, &points), answer, "{setup}");
         }
@@ -2046,8 +2046,8 @@ mod tests {
         assert_eq!(h.eval("(with-temp-buffer (insert (make-string 300 ?y)) (goto-char 1) (list (display--line-is-continued-p) (point)))"), "(nil 1)");
     }
 
-    /// C-n near the window's bottom over tall headings, wrapped lines
-    /// and folded bodies goes through `line-move-partial`, which asks
+    /// C-n near the window's bottom in an Org buffer, over tall headings,
+    /// wrapped lines and folded subtrees, goes through `line-move-partial`, which asks
     /// `display--line-is-continued-p`, and signals nothing; under
     /// `visual-line-mode` a word-wrapped row continues.
     #[test]
@@ -2060,13 +2060,16 @@ mod tests {
             crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
             let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
             vm.set_layout_host(Some(Box::new(Host { engine })));
-            vm.eval_source(r#"(progn (switch-to-buffer (get-buffer-create "outline"))
+            vm.eval_source(r#"(progn (switch-to-buffer (get-buffer-create "notes.org"))
               (setq noninteractive nil truncate-partial-width-windows nil)
-              (setq-local buffer-invisibility-spec '((outline . t)))
+              (org-mode)
+              (face-remap-add-relative 'org-level-1 :height 1.6)
               (dotimes (i 40)
-                (insert (propertize (format "* Heading %d\n" i) 'face '(:height 1.6)))
-                (insert "A body line long enough to wrap " (make-string (* 9 (1+ (% i 5))) ?w) " onto the next screen rows\n")
-                (insert (propertize "folded body\nmore folded body\n" 'invisible 'outline)))
+                (insert (format "* Heading %d\n" i) "A body line long enough to wrap " (make-string (* 9 (1+ (% i 5))) ?w) " onto the next screen rows\n"
+                        "** Folded\nfolded body\nmore folded body\n"))
+              (font-lock-ensure)
+              (goto-char 1)
+              (while (re-search-forward "^\\*\\* Folded" nil t) (org-fold-subtree t))
               (goto-char 1) (set-window-start nil 1)
               (defvar line-continued-asked 0)
               (advice-add 'display--line-is-continued-p :before (lambda () (setq line-continued-asked (1+ line-continued-asked)))))"#).unwrap();
