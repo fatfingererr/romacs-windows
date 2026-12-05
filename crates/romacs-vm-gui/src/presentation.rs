@@ -21,6 +21,54 @@ pub fn admit(
     queue.extend(incoming.take(available));
 }
 
+/// Maximum Lisp unread-queue turns run in one inner input pass before
+/// yielding to the outer loop so painting, signals, and host input (`C-g`,
+/// window close) cannot be starved by a command re-queuing unread events.
+pub const UNREAD_PER_PASS: usize = 64;
+
+/// What the inner input loop runs next in a pass.
+#[derive(Debug)]
+pub enum PassInput {
+    /// A Lisp unread queue holds the next event.
+    Unread,
+    /// A host event from the loop's queue or a pending quit key.
+    Host(InputEvent),
+    /// End this pass and return to the outer loop.
+    Yield,
+}
+
+/// Choose the next input for one pass of the GUI command loop.
+/// A pending out-of-band quit (`C-g`), or a queued `C-g` or window-close ahead
+/// of a spinning unread queue, takes precedence; on `C-g` the unread queues
+/// are cleared as GNU's `command_loop_1` replaces `unread-command-events`.
+pub fn next_pass_input(
+    vm: &mut romacs_vm::Vm,
+    live: bool,
+    queue: &mut std::collections::VecDeque<InputEvent>,
+    unread_budget: &mut usize,
+) -> PassInput {
+    if live && vm.take_quit_key() {
+        vm.clear_unread_events();
+        return PassInput::Host(crate::quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME));
+    }
+    if live && vm.unread_pending() {
+        if let Some(pos) = queue.iter().position(crate::quit::is_quit_char) {
+            vm.clear_unread_events();
+            queue.drain(..pos);
+            return queue.pop_front().map_or(PassInput::Yield, PassInput::Host);
+        }
+        if let Some(pos) = queue.iter().position(|e| matches!(e, InputEvent::WindowClose { .. })) {
+            return queue.remove(pos).map_or(PassInput::Yield, PassInput::Host);
+        }
+        if *unread_budget == 0 {
+            return PassInput::Yield;
+        }
+        *unread_budget -= 1;
+        return PassInput::Unread;
+    }
+    queue.pop_front().map_or(PassInput::Yield, PassInput::Host)
+}
+
 /// How long a submitted paint may go undrawn before the render counts as
 /// stalled: a window the compositor does not draw (another workspace,
 /// minimized) gets no frame callbacks, so its paint waits until it shows.
@@ -449,5 +497,62 @@ mod tests {
         presentation.submitted(2, now);
         presentation.completed(2);
         assert!(!presentation.ready());
+    }
+
+    #[test]
+    fn unread_pass_yields_when_budget_is_spent_without_dropping_queues() {
+        let mut vm = workspace();
+        vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
+        let mut queue = std::collections::VecDeque::from([InputEvent::Key {
+            key: romacs_display_runtime::host_types::FrontendKey::Character('b'),
+            modifiers: 0,
+            pressed: true,
+            emacs_frame_id: 1,
+        }]);
+        let mut budget = 2;
+        assert!(matches!(next_pass_input(&mut vm, true, &mut queue, &mut budget), PassInput::Unread));
+        assert!(matches!(next_pass_input(&mut vm, true, &mut queue, &mut budget), PassInput::Unread));
+        assert!(matches!(next_pass_input(&mut vm, true, &mut queue, &mut budget), PassInput::Yield));
+        assert_eq!(budget, 0);
+        assert!(vm.unread_pending());
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn quit_key_clears_unread_queues_and_breaks_unread_priority() {
+        let mut vm = workspace();
+        vm.eval_source("(setq unread-command-events (list ?a) unread-post-input-method-events (list ?b) unread-input-method-events (list ?c))").unwrap();
+        let signal = vm.quit_signal();
+        vm.enter_busy();
+        assert!(signal.interrupt());
+        vm.leave_busy();
+        let mut queue = std::collections::VecDeque::new();
+        let mut budget = UNREAD_PER_PASS;
+        let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
+        assert!(matches!(got, PassInput::Host(ref ev) if crate::quit::is_quit_char(ev)));
+        assert!(!vm.unread_pending());
+    }
+
+    #[test]
+    fn queued_quit_and_window_close_preempt_unread_spin() {
+        let mut vm = workspace();
+        vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
+        let other = InputEvent::Key {
+            key: romacs_display_runtime::host_types::FrontendKey::Character('x'),
+            modifiers: 0,
+            pressed: true,
+            emacs_frame_id: 1,
+        };
+        let mut queue = std::collections::VecDeque::from([other, crate::quit::quit_key(1)]);
+        let mut budget = UNREAD_PER_PASS;
+        let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
+        assert!(matches!(got, PassInput::Host(ref ev) if crate::quit::is_quit_char(ev)));
+        assert!(!vm.unread_pending());
+        assert!(queue.is_empty());
+
+        vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
+        let mut queue = std::collections::VecDeque::from([InputEvent::WindowClose { emacs_frame_id: 1 }]);
+        let got = next_pass_input(&mut vm, true, &mut queue, &mut budget);
+        assert!(matches!(got, PassInput::Host(InputEvent::WindowClose { emacs_frame_id: 1 })));
     }
 }

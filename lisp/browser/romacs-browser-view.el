@@ -9,10 +9,14 @@
 ;; page follows the windows that show the buffer, from the window hooks
 ;; alone (nothing runs per frame):
 ;;
-;; - its size is the body of the window showing it, the selected one
-;;   when several do, in device pixels at the frame's scale;
+;; - its size is the body of the window showing it, in device pixels at
+;;   the frame's scale: the window the user works in when it shows the
+;;   buffer (the one a prompt was entered from while the minibuffer is
+;;   selected), else the window whose size it took last while that still
+;;   shows it, so a prompt or a move to another window resizes nothing;
 ;; - it is hidden (and paints nothing) while no window shows it;
-;; - it has the keyboard focus while the selected window shows it.
+;; - it has the keyboard focus while the selected window shows it, so
+;;   not while a prompt reads in the minibuffer.
 ;;
 ;; A page that dies (its renderer crashed, or the helper ended) frees its
 ;; surface, and its buffer shows one line saying so.
@@ -44,6 +48,9 @@
 FOCUSED), SIZE (WIDTH . HEIGHT) in the frame's units, PIXELS the device
 pixels in one (X . Y), SCALE the page's device pixels per CSS pixel.")
 
+(defvar-local romacs-browser--owner nil
+  "The window whose size this buffer's page took last, or nil.")
+
 (defvar-local romacs-browser--headless nil
   "Why this buffer's page paints nothing its window shows, the line the
 buffer shows in its place; nil when it paints.")
@@ -73,21 +80,33 @@ graphic frame, `romacs-browser-text-cell' on one with no display."
       (let ((scale (romacs-browser--scale window))) (cons scale scale))
     romacs-browser-text-cell))
 
+(defun romacs-browser--active-window ()
+  "The window the user works in: while the minibuffer is selected and
+active, the window its prompt was entered from, else the selected one."
+  (let ((selected (selected-window)))
+    (or (and (minibuffer-window-active-p selected) (minibuffer-selected-window)) selected)))
+
 (defun romacs-browser--view-window (buffer)
-  "The window whose size BUFFER's page takes: the selected window when it
-shows BUFFER, else the first window on any frame that does, else nil."
-  (if (eq (window-buffer (selected-window)) buffer) (selected-window) (get-buffer-window buffer t)))
+  "The window whose size BUFFER's page takes: the window the user works in
+\(`romacs-browser--active-window') when it shows BUFFER, else the window
+whose size the page took last while it still shows BUFFER, else the
+first window on any frame that does, else nil."
+  (let ((active (romacs-browser--active-window))
+        (owner (buffer-local-value 'romacs-browser--owner buffer)))
+    (cond ((and (window-live-p active) (eq (window-buffer active) buffer)) active)
+          ((and (window-live-p owner) (eq (window-buffer owner) buffer)) owner)
+          (t (get-buffer-window buffer t)))))
 
 (defun romacs-browser--window-size (window)
   "WINDOW's body, (WIDTH . HEIGHT) in its frame's pixels, at least 32 each."
   (cons (max 32 (window-body-width window t)) (max 32 (window-body-height window t))))
 
-(defun romacs-browser--want-view (buffer)
-  "What BUFFER's page should be told now, as `romacs-browser--view' says
-it: the size and scale of its window (the last ones while none shows
-it), whether it is hidden, and whether it has the focus."
-  (let ((window (romacs-browser--view-window buffer))
-        (last (buffer-local-value 'romacs-browser--view buffer)))
+(defun romacs-browser--want-view (window)
+  "What this buffer's page should be told now it takes WINDOW's size, as
+`romacs-browser--view' says it: WINDOW's size and scale (the last ones
+when WINDOW is nil, no window showing the buffer), whether it is hidden,
+and whether it has the focus: only while WINDOW is the selected one."
+  (let ((last romacs-browser--view))
     (list (if window (romacs-browser--window-size window) (nth 0 last))
           (if window (romacs-browser--pixels window) (nth 1 last))
           (if window (romacs-browser--scale window) (nth 2 last))
@@ -147,7 +166,9 @@ going on with the other pages."
                  (when (and romacs-browser--view (eq page romacs-browser-page))
                    (with-demoted-errors "Browser view: %S"
                      (unless (plist-get (romacs-browser-page-state page) :dead)
-                       (romacs-browser--tell-view page (romacs-browser--want-view buffer))))))))
+                       (let ((window (romacs-browser--view-window buffer)))
+                         (romacs-browser--tell-view page (romacs-browser--want-view window))
+                         (setq romacs-browser--owner window))))))))
            romacs-browser--buffers))
 
 (defun romacs-browser--free-surface ()
@@ -158,11 +179,11 @@ going on with the other pages."
 
 (defun romacs-browser-view-open (url)
   "Open URL as this buffer's page, sized to the window that will show it
-\(the selected one), bind its surface and draw it, after freeing the
+\(the one the user works in), bind its surface and draw it, after freeing the
 surface of the page it showed (a dead one whose death has not been
 handled yet).  Returns the page."
   (romacs-browser--free-surface)
-  (let* ((window (selected-window))
+  (let* ((window (romacs-browser--active-window))
          (size (romacs-browser--window-size window))
          (pixels (romacs-browser--pixels window))
          (scale (romacs-browser--scale window))
@@ -171,7 +192,8 @@ handled yet).  Returns the page."
     (setq romacs-browser--surface (romacs-browser--bind-surface page)
           romacs-browser--view (list size pixels scale nil nil))
     (romacs-browser--draw)
-    (romacs-browser--tell-view page (list size pixels scale nil t))
+    (romacs-browser--tell-view page (list size pixels scale nil (eq window (selected-window))))
+    (setq romacs-browser--owner window)
     page))
 
 (defun romacs-browser-view-attach (page)
@@ -183,7 +205,8 @@ Returns PAGE."
   (romacs-browser--free-surface)
   (romacs-browser-own-page page (current-buffer))
   (setq romacs-browser--surface (romacs-browser--bind-surface page)
-        romacs-browser--view (list nil nil nil t nil))
+        romacs-browser--view (list nil nil nil t nil)
+        romacs-browser--owner nil)
   page)
 
 (defun romacs-browser-view-gone (line)
@@ -191,7 +214,7 @@ Returns PAGE."
 windows, and make LINE, in `romacs-browser-gone' under its own faces,
 the buffer's text."
   (romacs-browser--free-surface)
-  (setq romacs-browser--view nil)
+  (setq romacs-browser--view nil romacs-browser--owner nil)
   (let ((line (copy-sequence line)) (inhibit-read-only t))
     (add-face-text-property 0 (length line) 'romacs-browser-gone t line)
     (with-silent-modifications
@@ -200,8 +223,9 @@ the buffer's text."
       (goto-char (point-min)))))
 
 (defun romacs-browser-view-close ()
-  "Free this buffer's surface and close its page."
+  "Free this buffer's surface, forget its window and close its page."
   (romacs-browser--free-surface)
+  (setq romacs-browser--owner nil)
   (when romacs-browser-page (romacs-browser-close-page romacs-browser-page)))
 
 (provide 'romacs-browser-view)
