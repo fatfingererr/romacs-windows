@@ -361,7 +361,7 @@ def transcript(run):
     """The largest transcript's chat opened, against a new chat's."""
     staged = staged_install(run)
     cache = fixture_cache(run, 'transcript')
-    fixtures = transcript_fixture.ensure(cache, run.args.journal_mb, agent_host(run), staged)
+    fixtures = transcript_fixture.ensure(cache, run.args.journal_mb, agent_host(run))
     run.meta['transcript_fixtures'] = {name: json.loads((home / '.done').read_text()) for name, home in fixtures.items()}
     rows = []
     for name, fixture in fixtures.items():
@@ -384,7 +384,7 @@ def transcript_live(run):
     staged = staged_install(run)
     cache = fixture_cache(run, 'transcript')
     host = agent_host(run)
-    fixtures = transcript_fixture.ensure(cache, run.args.journal_mb, host, staged)
+    fixtures = transcript_fixture.ensure(cache, run.args.journal_mb, host)
     run.meta['transcript_live_fixtures'] = {name: json.loads((home / '.done').read_text()) for name, home in fixtures.items()}
     rows = []
     for name, fixture in fixtures.items():

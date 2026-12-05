@@ -203,59 +203,38 @@ whatever TMPDIR is); `delivered' collects wakes."
                            '("--socket" "/route" "--reconnect" "--session" "r")))))
       (delete-directory root t))))
 
-(ert-deftest romacs-agent-launch-a-start-waits-for-its-records-place ()
-  ;; A session whose records' place is not known yet (early in a fresh
-  ;; start, the writer still to make the store) launches once it is, never
-  ;; before: a supervisor launched before writes a journal the editor no
-  ;; longer reads once the session is marked imported.
+(ert-deftest romacs-agent-launch-a-start-launches-at-once ()
+  ;; A start launches its supervisor at once; one whose launch fails ends
+  ;; the session unstarted and failed, as a supervisor that never came up,
+  ;; and its caller has the error too.
   (let* ((root (make-temp-file "romacs-start-" t))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent--children (make-hash-table :test #'equal))
-         (romacs-agent-events--waiting (make-hash-table :test #'equal))
          (romacs-agent-providers (list (cons "claude" root)))
          (launched nil))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent--check-companions) #'ignore)
                   ((symbol-function 'romacs-agent--state-root) (lambda () root))
-                  ((symbol-function 'romacs-agent-events-own) (lambda (_) 'queued))
                   ((symbol-function 'romacs-agent--argv) (lambda (&rest _) '("harness")))
                   ((symbol-function 'romacs-agent--launch) (lambda (session &rest _) (push (romacs-agent-id session) launched)))
                   ((symbol-function 'romacs-agent--attach) #'ignore)
-                  ((symbol-function 'romacs-agent--when-attached) #'ignore))
-          (let ((session (romacs-agent-start root nil nil "claude")))
-            (should-not launched)
-            (romacs-agent-events--waited (romacs-agent-id session))
-            (should (equal launched (list (romacs-agent-id session))))))
-      (delete-directory root t))))
-
-(ert-deftest romacs-agent-launch-a-start-that-fails-later-ends-unstarted ()
-  ;; Launched later (its records' place known only then), a launch that
-  ;; fails ends the session unstarted and failed, as a supervisor that
-  ;; never came up: what waits for its start is not left waiting.
-  (let* ((root (make-temp-file "romacs-start-" t))
-         (romacs-agent--sessions (make-hash-table :test #'equal))
-         (romacs-agent--children (make-hash-table :test #'equal))
-         (romacs-agent-events--waiting (make-hash-table :test #'equal))
-         (romacs-agent-providers (list (cons "claude" root))))
-    (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent--check-companions) #'ignore)
-                  ((symbol-function 'romacs-agent--state-root) (lambda () root))
-                  ((symbol-function 'romacs-agent-events-own) (lambda (_) 'queued))
-                  ((symbol-function 'romacs-agent--argv) (lambda (&rest _) '("harness")))
-                  ((symbol-function 'romacs-agent--launch) (lambda (&rest _) (error "No such directory")))
+                  ((symbol-function 'romacs-agent--when-attached) #'ignore)
                   ((symbol-function 'romacs-agent--no-supervisor) #'ignore))
           (let ((session (romacs-agent-start root nil nil "claude")))
-            (romacs-agent-events--waited (romacs-agent-id session))
-            (should (eq (romacs-agent-state session) 'unstarted))
-            (should (romacs-agent-failed session))
-            (should (string-match-p "No such directory" (romacs-agent-reply session)))))
+            (should (equal launched (list (romacs-agent-id session)))))
+          (cl-letf (((symbol-function 'romacs-agent--launch) (lambda (&rest _) (error "No such directory"))))
+            (should-error (romacs-agent-start root nil nil "claude"))
+            (let ((session (cl-find-if (lambda (s) (not (member (romacs-agent-id s) launched)))
+                                       (hash-table-values romacs-agent--sessions))))
+              (should (eq (romacs-agent-state session) 'unstarted))
+              (should (romacs-agent-failed session))
+              (should (string-match-p "No such directory" (romacs-agent-reply session))))))
       (delete-directory root t))))
 
 (defun romacs-agent-launch-tests--resuming (body)
   "Call BODY with an ended session that can be resumed, with no supervisor,
-and three functions: PLACED gives the launch waiting for its records'
-place, FIRE calls its launch attempt's last deadline, DUE returns the
-timers armed, each (FUNCTION . ARGS)."
+and two functions: FIRE calls its launch attempt's last deadline, DUE
+returns the timers armed, each (FUNCTION . ARGS)."
   (let* ((root (make-temp-file "romacs-launch-" t))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent--children (make-hash-table :test #'equal))
@@ -265,55 +244,44 @@ timers armed, each (FUNCTION . ARGS)."
                                       :dir (expand-file-name "child" root) :cwd root :state 'ended :input-seq 4
                                       ;; Never listened at: its launch and attach are the test's.
                                       :host-socket (expand-file-name "host.sock" root)))
-         (thens nil) (due nil))
+         (due nil))
     (make-directory (romacs-agent-dir session) t)
     (puthash (romacs-agent-id session) session romacs-agent--sessions)
     (cl-letf (((symbol-function 'romacs-agent--check-companions) #'ignore)
               ((symbol-function 'romacs-agent--attach) #'ignore)
-              ((symbol-function 'romacs-agent-events-then) (lambda (_session then) (push then thens)))
               ((symbol-function 'run-at-time) (lambda (_time _repeat function &rest args) (push (cons function args) due) nil)))
       (unwind-protect
           (funcall body session
-                   (lambda () (funcall (pop thens)))
                    (lambda () (let ((entry (cl-find 'romacs-agent--attempt-due due :key #'car)))
                                 (apply (car entry) (cdr entry))))
                    (lambda () due))
         (delete-directory root t)))))
 
 (ert-deftest romacs-agent-launch-a-resume-that-fails-or-is-quit-ends-failed ()
-  "romacs#271: a resume whose launch fails or is quit, once its records'
-place is known (from a sentinel or a timer, which would swallow it) or at
-once, ends the session failed, saying why: never `starting' for ever."
+  "romacs#271: a resume whose launch fails or is quit ends the session
+failed, saying why, and its caller has the error: never `starting' for
+ever."
   (dolist (raised '((error "argv broke") (quit)))
     (romacs-agent-launch-tests--resuming
-     (lambda (session placed _fire _due)
+     (lambda (session _fire _due)
        (cl-letf (((symbol-function 'romacs-agent--argv) (lambda (&rest _) (signal (car raised) (cdr raised)))))
-         (romacs-agent-resume session)
-         (should (eq (romacs-agent-state session) 'starting))
-         (funcall placed)
+         (should (eq (car raised) (car (condition-case err (romacs-agent-resume session) ((error quit) err)))))
          (should (eq (romacs-agent-state session) 'unstarted))
          (should (romacs-agent-failed session))
          (should (string-match-p (if (eq (car raised) 'quit) "Quit" "argv broke") (romacs-agent-reply session)))
-         (should-not (gethash (romacs-agent-id session) romacs-agent--resuming))
-         ;; At once, the caller has it too.
-         (cl-letf (((symbol-function 'romacs-agent-events-then) (lambda (_session then) (funcall then))))
-           (setf (romacs-agent-state session) 'ended)
-           (should (eq (car raised) (car (condition-case err (romacs-agent-resume session) ((error quit) err)))))
-           (should (eq (romacs-agent-state session) 'unstarted))))))))
+         (should-not (gethash (romacs-agent-id session) romacs-agent--resuming)))))))
 
 (ert-deftest romacs-agent-launch-a-resume-with-no-run-ends-failed-at-its-deadline ()
   "romacs#271: a launch no run of its harness follows within
 `romacs-agent-start-deadline' of its launch, or whose run never comes
-up, ends the session failed, saying so; a run that comes up disarms it,
-and a move before the launch is not counted."
+up, ends the session failed, saying so; a run that comes up disarms it."
   (romacs-agent-launch-tests--resuming
-   (lambda (session placed fire due)
+   (lambda (session fire _due)
      (let ((launched 0))
        (cl-letf (((symbol-function 'romacs-agent--argv) (lambda (&rest _) '("harness")))
                  ((symbol-function 'romacs-agent--launch) (lambda (&rest _) (cl-incf launched))))
          ;; Launched, no run: failed at the deadline.
          (romacs-agent-resume session)
-         (funcall placed)
          (should (= launched 1))
          (funcall fire)
          (should (eq (romacs-agent-state session) 'unstarted))
@@ -321,7 +289,6 @@ and a move before the launch is not counted."
          ;; Its new supervisor never attached, the session taken for
          ;; detached by its earlier run's records: failed all the same.
          (romacs-agent-resume session)
-         (funcall placed)
          (setf (romacs-agent-state session) 'detached)
          (funcall fire)
          (should (eq (romacs-agent-state session) 'unstarted))
@@ -330,7 +297,6 @@ and a move before the launch is not counted."
          (dolist (state '(idle detached))
            (setf (romacs-agent-state session) 'ended)
            (romacs-agent-resume session)
-           (funcall placed)
            (romacs-agent--raise session (list :type 'run :seq (1+ (romacs-agent-seq session))))
            (setf (romacs-agent-state session) state)
            (funcall fire)
@@ -340,7 +306,6 @@ and a move before the launch is not counted."
          ;; stopped, the queue would resume it at once.
          (setf (romacs-agent-state session) 'ended)
          (romacs-agent-resume session)
-         (funcall placed)
          (romacs-agent--raise session (list :type 'run :seq (1+ (romacs-agent-seq session))))
          (setf (romacs-agent-state session) 'starting)
          (let ((touched 0))
@@ -350,21 +315,14 @@ and a move before the launch is not counted."
            (should (= touched 0)))
          (should (eq (romacs-agent-state session) 'unstarted))
          (should (string-match-p "did not come up" (romacs-agent-reply session)))
-         ;; Its records still moving: no deadline runs until its launch.
-         (setf (romacs-agent-state session) 'ended)
-         (let ((armed (cl-count 'romacs-agent--attempt-due (funcall due) :key #'car)))
-           (romacs-agent-resume session)
-           (should (= (cl-count 'romacs-agent--attempt-due (funcall due) :key #'car) armed))
-           (funcall placed)
-           (should (= (cl-count 'romacs-agent--attempt-due (funcall due) :key #'car) (1+ armed))))
-         (should (= launched 6)))))))
+         (should (= launched 5)))))))
 
 (ert-deftest romacs-agent-launch-a-renewal-whose-resume-failed-waits-for-the-next ()
   "romacs#271: a renewal whose new run failed to launch is finished by the
 next resume, and its session says so."
   (require 'romacs-agent-renew)
   (romacs-agent-launch-tests--resuming
-   (lambda (session placed _fire _due)
+   (lambda (session _fire _due)
      (let* ((said nil)
             (romacs-agent-event-functions (cons (lambda (_ event) (when (eq (plist-get event :type) 'error)
                                                                      (push (plist-get event :text) said)))
@@ -372,8 +330,7 @@ next resume, and its session says so."
        (setf (romacs-agent-renewing session) t)
        (puthash session t romacs-agent-renew--finishing)
        (cl-letf (((symbol-function 'romacs-agent--argv) (lambda (&rest _) (error "argv broke"))))
-         (romacs-agent-resume session)
-         (funcall placed))
+         (ignore-errors (romacs-agent-resume session)))
        (should-not (gethash session romacs-agent-renew--finishing))
        (should (cl-some (lambda (text) (string-match-p "Renewal not finished" text)) said))))))
 
@@ -382,7 +339,7 @@ next resume, and its session says so."
 records read on hold the exit of the run before it: only an exit after
 the launched run's own `run' note ends it."
   (romacs-agent-launch-tests--resuming
-   (lambda (session _placed _fire _due)
+   (lambda (session _fire _due)
      (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
            (romacs-agent--launched (make-hash-table :test #'equal)))
        (cl-flet ((write (&rest records)

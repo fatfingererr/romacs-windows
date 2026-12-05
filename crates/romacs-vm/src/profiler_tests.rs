@@ -31,9 +31,11 @@ fn lifecycle_matches_gnus_profiler_tests() {
 /// vectors of `profiler-max-stack-depth' innermost-first frames. The loop
 /// runs for CPU time: a sample counts only on a CPU, so wall time on a
 /// loaded host would take too few. A second of it outlasts a spell of the
-/// sampler sharing the thread's CPU, when it sees nothing.
+/// sampler sharing the thread's CPU, when it sees nothing. That CPU time
+/// is the process's (`get-internal-run-time'), so the test runs alone.
 #[test]
 fn cpu_log_records_the_running_backtrace() {
+    if !crate::alone_tests::in_child() { return; }
     let mut vm = Vm::new();
     let source = r#"
       (progn

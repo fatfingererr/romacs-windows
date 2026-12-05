@@ -27,6 +27,7 @@ impl InputInterrupt for QuitHook {
 /// Whether EVENT is the quit character as typed: its key with its control
 /// folded in (make_ctrl_char) and no other modifier, before
 /// `keyboard-translate-table' or any key map, as GNU compares it.
+#[must_use]
 pub fn is_quit_char(event: &InputEvent) -> bool {
     matches!(event, InputEvent::Key { pressed: true, .. })
         && crate::native::translate(event.clone()) == Some(CommandEvent::Character(QUIT_CHAR))
@@ -34,6 +35,7 @@ pub fn is_quit_char(event: &InputEvent) -> bool {
 
 /// The quit character as a key event typed in FRAME: what read_char
 /// returns for a quit that is pending when it reads.
+#[must_use]
 pub fn quit_key(frame: u64) -> InputEvent {
     InputEvent::Key { key: FrontendKey::Character('g'), modifiers: ROMACS_CTRL_MASK, pressed: true, emacs_frame_id: frame }
 }

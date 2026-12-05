@@ -17,6 +17,20 @@ fn custom_locality(name: Form, expression: Form) -> Form {
 }
 
 impl Vm {
+    /// A `defvar-keymap` key's characters, as `aref` reads them, however the
+    /// reader carried the string: a loaded file's literal can be a string
+    /// object (`Form::Object`), whose `Debug` names no contents. Multibyte
+    /// "é" and unibyte "\303\251" share their bytes but not their
+    /// characters. None for a key that is no string, which `kbd` refuses.
+    fn keymap_key_chars(&self, form: &Form) -> Option<Vec<u32>> {
+        match form {
+            Form::String(text) => Some(text.chars().map(u32::from).collect()),
+            Form::Bytes(bytes) => Some(bytes.iter().copied().map(u32::from).collect()),
+            Form::Object(object) => object.value(self).ok().and_then(|value| self.str_view(value)).map(|view| view.chars().collect()),
+            _ => None,
+        }
+    }
+
     pub(super) fn variable_definition(&mut self, b: &mut Builder, head: &str, rest: &[Form]) -> Result<usize> {
         if rest.is_empty() { return Err("variable definition requires a symbol".into()); }
         rest[0].sym()?;
@@ -101,7 +115,7 @@ impl Vm {
                 let mut props = vec![];
                 let mut keys = NameSet::default();
                 for pair in rest[at..].chunks_exact(2) {
-                    if !keys.insert(format!("{:?}", pair[0])) { return Err("duplicate key definition".into()); }
+                    if let Some(key) = self.keymap_key_chars(&pair[0]) && !keys.insert(key) { return Err("duplicate key definition".into()); }
                     body.push(call("define-key", vec![map.clone(), call("kbd", vec![pair[0].clone()]), pair[1].clone()]));
                     if repeat && matches!(&pair[1], Form::List(v) if v.len()==2 && matches!(v[0].sym(), Ok("quote" | "function"))) {
                         let Form::List(def) = &pair[1] else { unreachable!() };

@@ -20,6 +20,7 @@
 (require 'romacs-agent-history)
 (require 'romacs-agent-board)
 (require 'romacs-agent-store)
+(require 'romacs-agent-test-stored)
 (require 'romacs-agent-events)
 (require 'romacs-test-socket)
 
@@ -264,8 +265,7 @@ while True:
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
          (romacs-agent-approval-policy 'ask)
-         (romacs-agent-events-store nil)
-         (romacs-agent-writer-queued nil)
+
          (romacs-agent-store--db nil)
          (romacs-agent-approval-policy 'ask)
          (romacs-agent-board-source romacs-agent-log-local)
@@ -304,7 +304,7 @@ while True:
       (delete-directory root t)
       (delete-directory run t))))
 
-(ert-deftest romacs-agent-ring-launch-uses-ring-for-claude-and-store-for-codex ()
+(ert-deftest romacs-agent-ring-launch-uses-ring-for-claude-and-codex ()
   "Claude and Codex launch with `--ring'; agy writes `journal.jsonl'."
   (let* ((root (make-temp-file "romacs-ring-cmd-" t))
          (process-environment (cons (concat "HOME=" root) process-environment)))
@@ -321,7 +321,7 @@ while True:
                                         :harness 'agy :provider "agy" :cwd "/tmp/proj"
                                         :dir root :seq 9
                                         :host-socket (expand-file-name "a.sock" root)))
-               (romacs-agent-events-store t)
+
                (romacs-agent-events--imported (let ((ht (make-hash-table :test #'equal)))
                                                 (puthash (romacs-agent-id claude) t ht)
                                                 (puthash (romacs-agent-id codex) t ht)
@@ -341,7 +341,9 @@ while True:
           (should-not (member "--ring" agy-cmd))
           (should-not (member "--store" agy-cmd))
           (should-not (member "--ring" non-ring-cmd))
-          (should (member "--store" non-ring-cmd)))
+          ;; Imported, its records go on in its journal past SQLite's.
+          (should-not (member "--store" non-ring-cmd))
+          (should (equal (cadr (member "--seq-floor" non-ring-cmd)) "5")))
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-ring-chat-joins-log-and-live-stream-without-duplicates ()
@@ -584,7 +586,7 @@ while True:
   (romacs-agent-ring-tests--with-live
    nil
    (lambda (ctx)
-     (let ((romacs-agent-events-store t)
+     (let (
            (romacs-agent-events--imported (make-hash-table :test #'equal))
            (romacs-agent--quiet (make-hash-table :test #'equal))
            (romacs-agent--quiet-timer nil)
@@ -592,8 +594,8 @@ while True:
            (dir (plist-get ctx :dir))
            (id (plist-get ctx :id)))
        (unwind-protect
-           (let ((db (romacs-agent-events--db)))
-             (sqlite-execute db "insert into imported values (?, 1.0)" (list id))
+           (progn
+             (romacs-agent-test-old-records session nil)
              (setf (romacs-agent-state session) 'idle)
              (romacs-agent-ring-tests--wait
               (lambda () (integerp (romacs-agent-index-quiet-p dir))) 5 "quiet idle")
@@ -621,7 +623,6 @@ while True:
            (id (plist-get ctx :id)))
        (romacs-agent-ring-tests--send-prompt session "first")
        (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-first")) 5 "wire reply")
-       (should (romacs-agent-store--made))
        (should (romacs-agent-index-session id))
        (romacs-agent-ring-tests--drop session)
        (remhash id romacs-agent--sessions)
@@ -767,8 +768,7 @@ while True:
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
-         (romacs-agent-events-store nil)
-         (romacs-agent-writer-queued nil)
+
          (romacs-agent-board-source romacs-agent-log-local)
          (dir (expand-file-name id (romacs-agent--state-root)))
          (sock (romacs-agent--host-socket id))
@@ -852,8 +852,6 @@ while True:
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
-         (romacs-agent-events-store nil)
-         (romacs-agent-fold-bytes 64)
          (romacs-agent-board-source romacs-agent-log-local)
          (id "a6179999-1111-4111-8111-111111111111")
          (dir (expand-file-name id (romacs-agent--state-root)))
@@ -1123,8 +1121,7 @@ large unevidenced, tool/approval, split JSONL, and interrupted-stream turns.")
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
          (romacs-agent-approval-policy 'ask)
-         (romacs-agent-events-store nil)
-         (romacs-agent-writer-queued nil)
+
          (romacs-agent-board-source romacs-agent-log-local)
          (dir (expand-file-name id (romacs-agent--state-root)))
          (sock (romacs-agent--host-socket id))

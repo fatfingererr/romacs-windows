@@ -36,6 +36,8 @@ let
     "romacs-vm"
     "-p"
     "romacs-mcp"
+    "-p"
+    "romacs-mail"
   ];
   cargoBuildArgs = lib.concatStringsSep " " ([ "--locked" ] ++ cargoPackages);
   runtimeLibs = dependencies.productionBuildInputs productionCapabilities;
@@ -156,6 +158,7 @@ craneLib.buildPackage (
     postInstall = ''
       # The protocol-blind relay is independent of editor wrappers/runtime state.
       install -m 0755 target/release/romacs-mcp "$out/bin/romacs-mcp"
+      install -m 0755 target/release/romacs-mail "$out/bin/romacs-mail"
 
       mkdir -p "$out/share/romacs"
       cp -r lisp "$out/share/romacs/"

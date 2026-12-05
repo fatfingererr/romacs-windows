@@ -10,6 +10,8 @@
 //! names the buffer position the block starts at and the frame carries
 //! the row for the start it was frozen with; a block out of view holds
 //! its motion.
+#[path = "support/cells.rs"]
+mod cells;
 use romacs_vm::Vm;
 
 /// (TOP MOVING) of the one animation of the next frame.
@@ -27,6 +29,7 @@ fn the_block_s_row_follows_the_start_redisplay_chooses() {
     let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
     let (width, height) = (column * 80, line * 24);
     vm.set_frame_geometry(width, height, line, column).unwrap();
+    cells::attach(&mut vm);
     // A 10-row block starting the buffer, then 200 lines below it.
     vm.eval_source(&format!(
         r#"(progn (set-buffer (get-buffer-create "landing")) (insert {:?} {:?})

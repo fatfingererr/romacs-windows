@@ -7,7 +7,7 @@
 (defun romacs-agent-relay-kept-tests--with-runtime (body)
   "Call BODY in a private runtime with a fresh launch table."
   (let ((romacs-agent--launched (make-hash-table :test #'equal))
-        (romacs-agent-events-store nil))
+)
     (romacs-agent-relay-tests--with-runtime body)))
 
 (defun romacs-agent-relay-kept-tests--promote (root)

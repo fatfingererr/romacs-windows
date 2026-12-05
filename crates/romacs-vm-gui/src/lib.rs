@@ -20,6 +20,7 @@ mod browser_prompts;
 pub mod browser_service;
 mod browser_start;
 pub mod presentation;
+pub mod quit;
 pub mod startup;
 pub mod stderr;
 mod terminal_commands;
