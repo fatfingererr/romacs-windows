@@ -356,7 +356,7 @@ impl RenderApp {
             .as_ref()?;
         match frame_chrome_hit(frame, x, y)?.0 {
             ChromeAction::InvokeToolBarItem { index } => Some(*index),
-            _ => None,
+            ChromeAction::OpenMenu { .. } => None,
         }
     }
 
@@ -366,13 +366,6 @@ impl RenderApp {
             romacs_display_protocol::frame_chrome::FrameChromeKind::ToolBar,
         )
         .map_or(0.0, |bounds| bounds.y())
-    }
-
-    /// Hit-test a tab-bar presentation target.
-    #[cfg(test)]
-    pub(super) fn tab_bar_hit_test(&self, x: f32, y: f32) -> Option<(u64, u32)> {
-        Self::frame_window_tab_bar_hit_test(self.frame_windows.primary_window()?, x, y)
-            .map(|target| (target.presentation().get(), target.interaction().get()))
     }
 
     /// Hit-test menu bar items. Returns the item under (x, y), or None.

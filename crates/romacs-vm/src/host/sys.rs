@@ -334,13 +334,10 @@ pub(super) fn fork() -> io::Result<i32> {
 }
 
 /// End this process now with CODE: no destructor, atexit handler or
-/// buffered output of it runs.
+/// buffered output of it runs. `_exit(2)`, async-signal-safe, so a forked
+/// child may call it.
 pub(super) fn exit_at_once(code: i32) -> ! {
-    // UNSAFE(std has no exit that skips atexit handlers; rustix's exit_group is in its runtime module, a feature romacs-vm leaves off as meant for C runtimes that replace the C library; signal-hook's safe low_level::exit is in the lock only as another crate's dependency, not romacs-vm's)
-    // SAFETY: `_exit' takes only a status; it ends the process at once, and
-    // nothing of this process (destructor, atexit handler, other thread) runs
-    // after it. No safe std call exits without running atexit handlers.
-    unsafe { libc::_exit(code) }
+    signal_hook::low_level::exit(code)
 }
 
 // Signals.

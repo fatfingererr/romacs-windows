@@ -322,7 +322,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
             mapping,
             visible,
             None,
-            None,
         );
         let whole = read_tex(&h.renderer, &whole_texture);
         let (texture, view) = make_tex(&h.renderer, "through-picture");
@@ -481,7 +480,6 @@ fn a_filled_box_matches_whole_over_adjacent_ink() {
                 mapping,
                 visible,
                 None,
-                None,
             );
             let expected = read_tex(&h.renderer, &expected_texture);
             let painted = picture.paint(
@@ -595,7 +593,7 @@ fn typing_through_the_root_picture_equals_whole_frames() {
         let mapping = mapping_for(&frame, W, H);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         h.renderer.render_frame_glyphs(
-            &h.view, &frame, &mut h.atlas, mapping, true, None, None,
+            &h.view, &frame, &mut h.atlas, mapping, true, None,
         );
         let whole = read_back(&h);
         let target = PaintTarget { view: &h.view, mapping, cursor_visible: true };

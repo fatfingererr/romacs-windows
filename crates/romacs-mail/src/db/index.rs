@@ -2,7 +2,8 @@
 
 use crate::mime::normalize_address;
 use crate::db::schema::{SECONDARY_INDEXES, expand_tilde};
-use crate::db::threads::{rebuild_all_threads, refresh_one_thread, resolve_incremental_thread};
+use crate::db::authors::{drop_authors, drop_stored_authors};
+use crate::db::threads::{rebuild_all_threads_in, refresh_one_thread, resolve_incremental_thread};
 use crate::maildir::{
     IgnoreSet, MaildirSubdir, discover_maildir_dirs, list_maildir_files, tags_from_maildir_flags,
 };
@@ -117,7 +118,10 @@ where
 
     save_dir_mtimes(conn, &subdirs)?;
     conn.execute_batch(SECONDARY_INDEXES)?;
-    rebuild_all_threads(conn)?;
+    let tx = conn.transaction()?;
+    drop_stored_authors(&tx)?;
+    rebuild_all_threads_in(&tx)?;
+    tx.commit()?;
     on_progress(total, total);
     Ok(stats)
 }
@@ -433,9 +437,9 @@ fn apply_incremental_changes(
 
     // Insert new/renamed paths before removing old ones so a renamed file matches
     // its existing message_id and preserves messages.id and all non-flag user tags.
-    for item in parsed {
+    for mut item in parsed {
         stats.files_scanned += 1;
-        let tids = insert_incremental_file(&tx, &item, tagger, stats)?;
+        let tids = insert_incremental_file(&tx, &mut item, tagger, stats)?;
         affected_threads.extend(tids);
     }
     for path in removed_paths {
@@ -479,7 +483,7 @@ fn remove_file_entry(tx: &Connection, path: &str) -> Result<Option<i64>, MailErr
 
 fn insert_incremental_file(
     tx: &Connection,
-    item: &ParsedFile,
+    item: &mut ParsedFile,
     tagger: &Tagger,
     stats: &mut IndexStats,
 ) -> Result<Vec<i64>, MailError> {
@@ -496,6 +500,7 @@ fn insert_incremental_file(
         sync_maildir_flag_tags(tx, msg_id, &item.flag_tags)?;
         return Ok(vec![thread_id]);
     }
+    drop_authors(tx, &mut item.parsed)?;
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
     let tags = arrival_tags(tx, item, tagger)?;
@@ -525,14 +530,14 @@ pub fn index_sent_file(
     path: &Path,
     folder: &str,
 ) -> Result<Vec<i64>, MailError> {
-    let Some(item) = parse_one_file(folder, path) else {
+    let Some(mut item) = parse_one_file(folder, path) else {
         return Err(MailError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!("cannot read sent message {}", path.display()),
         )));
     };
     let tx = conn.transaction()?;
-    let mut changed = insert_sent_file_tx(&tx, &item)?;
+    let mut changed = insert_sent_file_tx(&tx, &mut item)?;
     changed.sort_unstable();
     changed.dedup();
     for &tid in &changed {
@@ -542,7 +547,7 @@ pub fn index_sent_file(
     Ok(changed)
 }
 
-fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, MailError> {
+fn insert_sent_file_tx(tx: &Connection, item: &mut ParsedFile) -> Result<Vec<i64>, MailError> {
     let mid = effective_message_id(item);
     let existing: Option<(i64, i64)> = tx
         .query_row(
@@ -564,6 +569,7 @@ fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, M
         update_message_excluded_mask(tx, msg_id)?;
         return Ok(vec![thread_id]);
     }
+    drop_authors(tx, &mut item.parsed)?;
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
     insert_message_with_tags(tx, next_id, &mid, item, &["sent"])?;

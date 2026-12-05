@@ -55,8 +55,8 @@ impl Default for FontCatalogGeneration {
     }
 }
 
-/// Snapshot-local id referencing an entry in a frame state's resolved
-/// font table (`FrameDisplayState::fonts`).
+/// Snapshot-local id referencing an entry in a frame's resolved font table
+/// (`FrameGlyphBuffer::fonts`).
 ///
 /// Ids are allocated from the complete realized instance (durable identity,
 /// replay method/strike, and size) and are stable for the lifetime of that
@@ -897,7 +897,7 @@ pub struct ResolvedGlyph {
 /// shaped glyphs`.
 ///
 /// For grapheme clusters the layout side shapes (emoji ZWJ sequences,
-/// combining marks, contextual scripts emitted as `GlyphType::Composite`),
+/// combining marks, contextual scripts emitted as composite glyphs),
 /// this publishes the exact shaped output — glyph ids in exact fonts — so
 /// the render thread rasterizes those glyphs instead of re-shaping the
 /// cluster text and risking a different font or cluster segmentation.

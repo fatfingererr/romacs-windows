@@ -4,8 +4,8 @@
 //! presentation they were resolved against, so an `(x, y)` with nothing
 //! beside it cannot be interpreted correctly by whoever receives it.
 //!
-//! `InputEvent::PresentedPointer` gets this right: it carries `presentation`
-//! alongside the pair. `InputEvent::FileDrop` did not — it carried the
+//! `InputEvent::PositionedPointer` gets this right: its `PointerTarget` names
+//! the presentation beside the pair. `InputEvent::FileDrop` did not — it carried the
 //! window's raw `mouse_pos`, which nothing read, which is the only reason it
 //! was not already wrong. This test is what stops the next variant from
 //! quietly acquiring a bare pair.
@@ -116,26 +116,23 @@ fn every_transported_position_names_the_presentation_it_was_resolved_against() {
         unexplained.is_empty(),
         "these InputEvent variants carry a raw coordinate pair with no presentation: \
          {unexplained:?}. Resolve the position against the displayed presentation the way \
-         PresentedPointer does, drop the pair, or add an entry to this test's allowlist.",
+         PositionedPointer does, drop the pair, or add an entry to this test's allowlist.",
     );
 }
 
 #[test]
-fn the_guard_still_finds_the_positions_that_do_name_a_presentation() {
+fn the_guard_still_reads_the_variants_fields() {
     // Without this the scan above is indistinguishable from one that fails to
     // parse the enum at all and therefore inspects nothing.
     let source = input_event_source();
     let variants = input_event_variants(&source);
 
-    let positioned: Vec<&String> = variants
+    let toolbar = variants
         .iter()
-        .filter(|(_, fields)| fields.contains("x: f32") && fields.contains("y: f32"))
-        .map(|(name, _)| name)
-        .collect();
-    assert_eq!(
-        positioned,
-        vec!["PresentedPointer"],
-        "PresentedPointer is the transport's one positioned event; if that changed, \
-         the new one has to be checked too"
+        .find(|(name, _)| name == "ToolBarClick")
+        .map(|(_, fields)| fields.as_str());
+    assert!(
+        toolbar.is_some_and(|fields| fields.contains("index: i32")),
+        "the scan no longer reads `ToolBarClick`'s fields: {toolbar:?}"
     );
 }

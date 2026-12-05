@@ -23,7 +23,7 @@ fn bar(id: i64, x: f32, active: bool) -> WindowCursor {
 
 fn draw(h: &mut Harness, frame: &FrameGlyphBuffer, label: &str) -> Vec<u8> {
     let (texture, view) = make_tex(&h.renderer, label);
-    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping_for(frame, W, H), true, None, None);
+    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping_for(frame, W, H), true, None);
     read_tex(&h.renderer, &texture)
 }
 

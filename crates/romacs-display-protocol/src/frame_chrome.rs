@@ -7,9 +7,7 @@
 mod menu_heading;
 pub use menu_heading::{MenuHeadingText, PositionedMenuHeading, ResolvedMenuLabel};
 
-use crate::frame_glyphs::GlyphRowRole;
 use crate::geometry::{BandSpace, FrameSpace, LayoutRect, SpaceTranslation};
-use crate::glyph_matrix::GlyphRow;
 use crate::types::{Color, Rect};
 use crate::ui_types::ToolBarItem;
 
@@ -161,28 +159,10 @@ impl PresentationId {
     }
 }
 
-/// Opaque evaluator-owned meaning for one interactive region in a presentation.
-#[derive(
-    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize,
-)]
-#[serde(transparent)]
-pub struct InteractionId(u32);
-
-impl InteractionId {
-    pub const fn new(value: u32) -> Self {
-        Self(value)
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ChromeAction {
     OpenMenu { index: u32, key: String },
     InvokeToolBarItem { index: u32 },
-    Presented { interaction: InteractionId },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -439,26 +419,6 @@ impl CompactBarContent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ChromeDisplayRow {
-    row: GlyphRow,
-}
-
-impl ChromeDisplayRow {
-    pub fn new(mut row: GlyphRow) -> Self {
-        row.pixel_y = 0.0;
-        Self { row }
-    }
-
-    pub fn empty_tab_bar() -> Self {
-        Self::new(GlyphRow::new(GlyphRowRole::TabBar))
-    }
-
-    pub fn row(&self) -> &GlyphRow {
-        &self.row
-    }
-}
-
 impl ChromeHitRegion {
     pub fn new(local_bounds: BandRect, action: ChromeAction) -> Self {
         Self {
@@ -478,7 +438,8 @@ impl ChromeHitRegion {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FrameChromeContent {
-    DisplayRow(ChromeDisplayRow),
+    /// The tab bar's band: its row is drawn and hit-tested as glyphs.
+    TabBar,
     MenuBar(MenuBarContent),
     ToolBar(ToolBarContent),
     CompactBar(CompactBarContent),
@@ -487,7 +448,7 @@ pub enum FrameChromeContent {
 impl FrameChromeContent {
     pub fn kind(&self) -> FrameChromeKind {
         match self {
-            Self::DisplayRow(_) => FrameChromeKind::TabBar,
+            Self::TabBar => FrameChromeKind::TabBar,
             Self::MenuBar(_) => FrameChromeKind::MenuBar,
             Self::ToolBar(_) => FrameChromeKind::ToolBar,
             Self::CompactBar(_) => FrameChromeKind::CompactBar,
@@ -496,7 +457,7 @@ impl FrameChromeContent {
 
     fn validate_in(&self, bounds: FrameRect) -> Result<(), ChromeLayoutError> {
         match self {
-            Self::DisplayRow(_) => {}
+            Self::TabBar => {}
             Self::MenuBar(content) => {
                 for item in content.items() {
                     bounds.place(item.local_bounds())?;
@@ -526,7 +487,7 @@ impl FrameChromeContent {
                 .map(|action| ChromeHitRegion::new(bounds, action))
         };
         match self {
-            Self::DisplayRow(_) => Vec::new(),
+            Self::TabBar => Vec::new(),
             Self::MenuBar(content) => content
                 .items()
                 .iter()
@@ -568,9 +529,7 @@ impl ChromeBandRequest {
             FrameChromeKind::CompactBar => {
                 FrameChromeContent::CompactBar(CompactBarContent::empty())
             }
-            FrameChromeKind::TabBar => {
-                FrameChromeContent::DisplayRow(ChromeDisplayRow::empty_tab_bar())
-            }
+            FrameChromeKind::TabBar => FrameChromeContent::TabBar,
         };
         Self::new(kind, height, content)
     }
@@ -611,11 +570,6 @@ impl FrameChromeBand {
 
     pub fn bounds(&self) -> FrameRect {
         self.bounds
-    }
-
-    /// Canonical grid-row identity used by materialized chrome primitives and source maps.
-    pub(crate) fn canonical_row(&self, char_height: f32) -> u32 {
-        (self.bounds.y() / char_height.max(1.0)).round().max(0.0) as u32
     }
 
     pub fn content(&self) -> &FrameChromeContent {

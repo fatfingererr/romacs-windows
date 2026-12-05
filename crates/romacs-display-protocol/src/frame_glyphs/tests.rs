@@ -1416,7 +1416,7 @@ fn border_glyph_is_not_overlay() {
 }
 
 // =======================================================================
-// add_image() / add_video() / add_xwidget()
+// add_image()
 // =======================================================================
 
 #[test]
@@ -1455,16 +1455,6 @@ fn add_image_appends_image_glyph() {
     }
 }
 
-#[test]
-fn add_video_appends_video_glyph() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_video(VideoId::new(7), 0.0, 0.0, 640.0, 480.0);
-
-    match &buf.glyphs[0] {
-        FrameGlyph::Video { video_id, .. } => assert_eq!(video_id.get(), 7),
-        other => panic!("Expected Video glyph, got {:?}", other),
-    }
-}
 
 #[test]
 fn slot_glyph_matches_media_slots() {

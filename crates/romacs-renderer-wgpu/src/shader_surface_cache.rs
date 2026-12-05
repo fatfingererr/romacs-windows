@@ -126,8 +126,8 @@ pub struct CachedShaderSurface {
     /// User render pipeline; `None` for pixel-upload surfaces.
     pipeline: Option<wgpu::RenderPipeline>,
     uniform_buffer: Option<wgpu::Buffer>,
-    /// Media sampled as `iChannel0` (resolved per pass so late creation,
-    /// decode completion, and per-frame video uploads are picked up).
+    /// Media sampled as `iChannel0` (resolved per pass so late creation and
+    /// decode completion are picked up).
     channel0: Option<SurfaceChannelSource>,
     /// name -> (slot, components) for `set_uniform` by Lisp name.
     uniform_slots: HashMap<String, (usize, u8)>,
@@ -915,9 +915,9 @@ impl ShaderSurfaceCache {
         max_cap
     }
 
-    /// Cache ids of every image/video channel referenced by a shader surface
+    /// Cache ids of every image channel referenced by a shader surface
     /// (surface-to-surface channels resolve internally). The caller resolves
-    /// these against the image/video caches and passes the views into
+    /// these against the image cache and passes the views into
     /// [`Self::render_pending`].
     pub(crate) fn external_channel_sources(&self) -> Vec<SurfaceChannelSource> {
         let mut sources: Vec<SurfaceChannelSource> = self
@@ -935,7 +935,7 @@ impl ShaderSurfaceCache {
     /// recently composited). One encoder for all passes, submitted before the
     /// main frame pass samples the textures. Returns how many passes ran.
     ///
-    /// `external` maps image/video channel sources (from
+    /// `external` maps image channel sources (from
     /// [`Self::external_channel_sources`]) to their current texture views;
     /// missing entries sample the transparent-black fallback.
     ///
@@ -1032,7 +1032,7 @@ impl ShaderSurfaceCache {
                         .surfaces
                         .get(&source_id)
                         .map(|source| source.view.clone()),
-                    external_source => external.get(&external_source).cloned(),
+                    external_source @ SurfaceChannelSource::Image(_) => external.get(&external_source).cloned(),
                 })
                 .unwrap_or_else(|| self.fallback_channel_view.clone());
             let Some(surface) = self.surfaces.get(id) else {

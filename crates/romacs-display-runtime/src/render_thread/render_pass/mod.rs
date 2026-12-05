@@ -364,7 +364,6 @@ fn render_frame_window_contents_reserved(
                 mouse_pos,
             );
         }
-        render.finish_pointer_paint_render();
         if let Some(placement) = native_placement {
             renderer.place_native_content_with_opacity(
                 placement,
@@ -414,7 +413,6 @@ fn render_frame_window_contents_reserved(
             mouse_pos,
         );
     }
-    render.finish_pointer_paint_render();
     if let Some(placement) = native_placement {
         renderer.place_native_content_with_opacity(
             placement,

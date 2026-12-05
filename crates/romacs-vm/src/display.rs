@@ -1320,7 +1320,9 @@ impl Vm {
     /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus' and
     /// `romacs-pane-border' faces' foregrounds: the window with the focus edge
     /// is the one the status bar shows (`status_bar_owner'), whether or
-    /// not the frame shows one (VM2-PANE-CHROME).
+    /// not the frame shows one (VM2-PANE-CHROME), while the frame's panes
+    /// hold the input focus (`panes_focused'); otherwise none has it (0, no
+    /// window's id), and the focus colour stays for the bar and the logo.
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
             .and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
@@ -1336,10 +1338,22 @@ impl Vm {
         } else { (None, None) };
         let cursor = self.frame_colour_parameter(frame, "cursor-color")?;
         let style = self.frame_style(frame)?;
-        let selected = self.status_bar_owner(frame)?.0;
-        let selected = self.window(selected)?.id;
+        let selected = match self.panes_focused(frame)? {
+            Some(owner) => self.window(owner)?.id,
+            None => 0,
+        };
         let minibuffer = self.window(self.frame(frame)?.minibuffer)?.id;
         Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer, style, ..Default::default() })
+    }
+    /// The window of top-level frame FRAME holding the input focus, None when
+    /// the focus is elsewhere: in another frame, a child frame (an agent
+    /// composer) or the minibuffer a child frame hosts. A passive layer (a
+    /// toast) leaves it on the status bar's window.
+    fn panes_focused(&mut self, frame: Value) -> Result<Option<Value>> {
+        let (owner, focused) = self.status_bar_owner(frame)?;
+        let selected = self.selected_window_value()?;
+        let hosted = self.window(selected)?.mini && self.minibuffer_host(frame).is_some_and(|host| self.frame_shown(host));
+        Ok((focused && !hosted).then_some(owner))
     }
     /// FRAME's parameter NAME, if it has one.
     pub(crate) fn frame_parameter_of(&mut self, frame: Value, name: &str) -> Result<Option<Value>> {

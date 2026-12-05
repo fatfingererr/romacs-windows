@@ -400,12 +400,6 @@ impl RenderApp {
         // while work is pending so decoded image metadata and pixels become visible.
         self.process_pending_images();
 
-        // Decoder workers wake this loop only after publishing a control
-        // event or replacing their bounded latest-frame slot. Service after
-        // frame ingestion so visibility routing sees the newest accepted
-        // root/child presentation.
-        self.process_video_frames(now);
-
         self.update_busy_toast(now);
         self.frame_windows.mark_active_top_level_visuals_dirty();
 
@@ -425,24 +419,7 @@ impl RenderApp {
         // finish_frame arms after a present produces nothing -- have no other
         // path from deadline to frame, and arming an elapsed WaitUntil returns
         // immediately, so the loop would spin at zero wait forever.
-        let mut service = self.frame_coordinator.service_deadlines(now);
-        if service.video_service_due {
-            // A media deadline may become ripe after the unconditional video
-            // service pass near the start of this event-loop iteration. Run
-            // the producer again before sleeping so the deadline cannot be
-            // consumed without selecting its newly due frame. Servicing at
-            // the same scheduler timestamp guarantees that the replacement
-            // deadline is either absent or in the future.
-            self.process_video_frames(now);
-            let reconciled = self.frame_coordinator.service_deadlines(now);
-            debug_assert!(
-                !reconciled.video_service_due,
-                "video service must return no deadline at or before its service time"
-            );
-            service.redraw.extend(reconciled.redraw);
-            service.video_service_due = reconciled.video_service_due;
-            service.wake = reconciled.wake;
-        }
+        let service = self.frame_coordinator.service_deadlines(now);
         for id in &service.redraw {
             super::frame_stats::count(&super::frame_stats::DEADLINE_SERVICED_REDRAWS);
             if let Some(window_state) = self.frame_windows.get(id.0) {

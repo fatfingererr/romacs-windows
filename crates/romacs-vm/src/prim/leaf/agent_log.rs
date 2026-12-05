@@ -48,7 +48,7 @@ impl Leaf<'_> {
         entries.into_iter().map(|entry| {
             let (file, end) = self.pair(entry).unwrap_or((entry, Value::NIL));
             let end = if end == Value::NIL { None } else {
-                Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or(Fault::Wrong("natnump", end))?)
+                Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or_else(|| Fault::Wrong("natnump", end))?)
             };
             Ok(Log { path: PathBuf::from(OsString::from_vec(self.file_name_bytes(file)?)), end })
         }).collect()
@@ -306,7 +306,7 @@ impl Leaf<'_> {
         if place == Value::NIL {
             return Ok(None);
         }
-        let (sec_v, rest) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
+        let (sec_v, rest) = self.pair(place).ok_or_else(|| Fault::Wrong("consp", place))?;
         let sec = sec_v.as_integer().map_err(|_| Fault::Wrong("integerp", sec_v))?;
         if let Some((nsec_v, mut cursor)) = self.pair(rest) {
             let nsec = nsec_v.as_integer().map_err(|_| Fault::Wrong("integerp", nsec_v))?;

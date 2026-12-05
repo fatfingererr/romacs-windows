@@ -49,11 +49,22 @@ impl DisjointSet {
 /// # Errors
 /// Returns `MailError::Db` on `SQLite` failure.
 pub fn rebuild_all_threads(conn: &mut Connection) -> Result<(), MailError> {
-    let rows = load_thread_edges(conn)?;
+    let tx = conn.transaction()?;
+    rebuild_all_threads_in(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `rebuild_all_threads` inside the caller's open transaction.
+///
+/// # Errors
+/// Returns `MailError::Db` on `SQLite` failure.
+pub fn rebuild_all_threads_in(tx: &Connection) -> Result<(), MailError> {
+    let rows = load_thread_edges(tx)?;
     let built = compute_thread_assignments(&rows);
-    apply_thread_assignments(conn, &built.updates)?;
-    save_dangling_refs(conn, &built.dangling)?;
-    rebuild_thread_rollups(conn)
+    apply_thread_assignments(tx, &built.updates)?;
+    save_dangling_refs(tx, &built.dangling)?;
+    rebuild_thread_rollups_in(tx)
 }
 
 struct EdgeRow {
@@ -152,8 +163,7 @@ fn resolve_min_thread_ids(rows: &[EdgeRow], dsu: &mut DisjointSet) -> Vec<(i64, 
         .collect()
 }
 
-fn save_dangling_refs(conn: &mut Connection, dangling: &[(String, i64)]) -> Result<(), MailError> {
-    let tx = conn.transaction()?;
+fn save_dangling_refs(tx: &Connection, dangling: &[(String, i64)]) -> Result<(), MailError> {
     tx.execute("DELETE FROM message_refs", [])?;
     {
         let mut stmt = tx.prepare_cached(
@@ -163,19 +173,14 @@ fn save_dangling_refs(conn: &mut Connection, dangling: &[(String, i64)]) -> Resu
             stmt.execute(params![ref_mid, msg_id])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
-fn apply_thread_assignments(conn: &mut Connection, updates: &[(i64, i64)]) -> Result<(), MailError> {
-    let tx = conn.transaction()?;
-    {
-        let mut stmt = tx.prepare_cached("UPDATE messages SET thread_id = ?1 WHERE id = ?2")?;
-        for &(msg_id, thread_id) in updates {
-            stmt.execute(params![thread_id, msg_id])?;
-        }
+fn apply_thread_assignments(tx: &Connection, updates: &[(i64, i64)]) -> Result<(), MailError> {
+    let mut stmt = tx.prepare_cached("UPDATE messages SET thread_id = ?1 WHERE id = ?2 AND thread_id IS NOT ?1")?;
+    for &(msg_id, thread_id) in updates {
+        stmt.execute(params![thread_id, msg_id])?;
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -193,9 +198,15 @@ struct MsgSummary {
 /// # Errors
 /// Returns `MailError::Db` on `SQLite` failure.
 pub fn rebuild_thread_rollups(conn: &mut Connection) -> Result<(), MailError> {
-    let tags_by_msg = load_all_tags(conn)?;
-    let msgs = load_all_summaries(conn)?;
     let tx = conn.transaction()?;
+    rebuild_thread_rollups_in(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn rebuild_thread_rollups_in(tx: &Connection) -> Result<(), MailError> {
+    let tags_by_msg = load_all_tags(tx)?;
+    let msgs = load_all_summaries(tx)?;
     tx.execute("DELETE FROM threads", [])?;
     tx.execute("DELETE FROM thread_tags", [])?;
     {
@@ -218,7 +229,6 @@ pub fn rebuild_thread_rollups(conn: &mut Connection) -> Result<(), MailError> {
             start = end;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 

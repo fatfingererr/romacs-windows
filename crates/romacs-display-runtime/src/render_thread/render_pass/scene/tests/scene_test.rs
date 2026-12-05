@@ -46,7 +46,6 @@ fn draw_root(
         mapping(root, W, H),
         false,
         None,
-        None,
     );
 }
 #[test]

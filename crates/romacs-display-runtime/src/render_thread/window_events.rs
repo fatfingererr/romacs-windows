@@ -414,26 +414,20 @@ impl RenderApp {
                     // to GNU's "use the left value" rule.
                     self.modifier_sides.reset();
                 }
-                let retirements = if focused {
-                    Vec::new()
-                } else {
+                if !focused {
                     let menu_owns_focus = self.menu_bar.owns_parent(window_id);
-                    self.frame_windows
-                        .get_by_winit_mut(window_id)
-                        .map(|window| {
-                            let active = window.render.chrome.interaction.menu_bar_active;
-                            let compact = window.render.chrome.interaction.compact_bar_menu_active;
-                            let retirements = window.render.cancel_pointer_interaction().1;
-                            if menu_owns_focus {
-                                // A native menu's keyboard grab must not erase
-                                // the heading used for hover/click switching.
-                                window.render.chrome.interaction.menu_bar_active = active;
-                                window.render.chrome.interaction.compact_bar_menu_active = compact;
-                            }
-                            retirements
-                        })
-                        .unwrap_or_default()
-                };
+                    if let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
+                        let active = window.render.chrome.interaction.menu_bar_active;
+                        let compact = window.render.chrome.interaction.compact_bar_menu_active;
+                        window.render.cancel_pointer_interaction();
+                        if menu_owns_focus {
+                            // A native menu's keyboard grab must not erase
+                            // the heading used for hover/click switching.
+                            window.render.chrome.interaction.menu_bar_active = active;
+                            window.render.chrome.interaction.compact_bar_menu_active = compact;
+                        }
+                    }
+                }
                 // GNU whole-frame active/inactive alpha follows native focus,
                 // including a loss with no evaluator content change.
                 self.frame_opacity.focus(emacs_fid, focused);
@@ -442,10 +436,6 @@ impl RenderApp {
                     focused,
                     emacs_frame_id: emacs_fid,
                 });
-                for presentation in retirements {
-                    self.comms
-                        .send_input(InputEvent::PresentationRetired { presentation });
-                }
             }
 
             WindowEvent::Occluded(occluded) => {

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::seam::{BufferId, Busy, TurnId};
+use crate::turn::{BufferId, Busy, TurnId};
 
 /// The holder of each claimed buffer and the turns queued behind it.
 #[derive(Debug, Default)]

@@ -14,6 +14,7 @@
 (require 'romacs-agent-rpc)
 (require 'romacs-icons)
 (require 'romacs-key-hint)
+(require 'romacs-mail-look)
 
 (declare-function romacs-layer-notify "romacs-layer" (text &optional kind))
 (declare-function sqlite-open "sqlite.c")
@@ -75,6 +76,14 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   :type '(repeat (plist :key-type symbol :value-type sexp))
   :group 'romacs-mail)
 
+(defcustom romacs-mail-thread-view 'tree
+  "How opening a thread shows it.
+`tree': a tree of its messages over a pane showing the selected one.
+`flat': every message in one buffer, oldest first."
+  :type '(choice (const :tag "Tree and message pane" tree)
+                 (const :tag "All messages in one buffer" flat))
+  :group 'romacs-mail)
+
 ;;; Faces
 
 (defface romacs-mail-muted '((t :inherit font-lock-doc-face))
@@ -97,7 +106,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for a read thread's authors."
   :group 'romacs-mail)
 
-(defface romacs-mail-date '((t :inherit romacs-mail-muted))
+(defface romacs-mail-date '((t :inherit romacs-mail-snippet))
   "Face for dates in mail views."
   :group 'romacs-mail)
 
@@ -133,7 +142,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for clickable attachment lines."
   :group 'romacs-mail)
 
-(defface romacs-mail-quoted '((t :inherit romacs-mail-muted))
+(defface romacs-mail-quoted '((t :inherit romacs-mail-snippet))
   "Face for quoted reply lines in message bodies."
   :group 'romacs-mail)
 
@@ -141,7 +150,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for the unread indicator icon."
   :group 'romacs-mail)
 
-(defface romacs-mail-flag-mark '((t :inherit romacs-icons-green :weight bold))
+(defface romacs-mail-flag-mark '((t :inherit warning))
   "Face for the flagged indicator icon."
   :group 'romacs-mail)
 
@@ -170,7 +179,7 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Tag chip face for `unread'."
   :group 'romacs-mail)
 
-(defface romacs-mail-tag-flagged '((t :inherit (romacs-icons-green romacs-mail-tag) :weight bold))
+(defface romacs-mail-tag-flagged '((t :inherit (warning romacs-mail-tag)))
   "Tag chip face for `flagged'."
   :group 'romacs-mail)
 
@@ -244,10 +253,6 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
    romacs-mail-tag-3 romacs-mail-tag-4 romacs-mail-tag-5]
   "Theme-derived faces cycled for custom tags.")
 
-(defconst romacs-mail--avatar-faces
-  [romacs-icons-blue romacs-icons-cyan romacs-icons-green
-   font-lock-constant-face font-lock-type-face romacs-working-waiting]
-  "Theme-derived non-error faces cycled for sender initial chips.")
 
 ;;; Account configuration (pure expansion)
 
@@ -412,9 +417,16 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
       (aref romacs-mail--palette-faces
             (mod (sxhash-equal tag) (length romacs-mail--palette-faces)))))
 
-(defun romacs-mail-format-tag (tag)
-  "Format TAG as a coloured chip string."
-  (propertize (concat " " tag " ") 'face (romacs-mail-tag-face tag)))
+(defconst romacs-mail-tag-chip-cols 18
+  "Widest a tag chip is: a longer tag's name ends in `…'.")
+
+(defun romacs-mail-format-tag (tag &optional cols)
+  "Format TAG as a coloured chip string, at most COLS wide (by default
+`romacs-mail-tag-chip-cols'; t for its whole name)."
+  (let* ((cols (or cols romacs-mail-tag-chip-cols))
+         (name (if (eq cols t) tag (romacs-mail-truncate-width tag (- cols 2)))))
+    (propertize (concat " " name " ") 'face (romacs-mail-tag-face tag)
+                'help-echo (and (not (equal name tag)) tag))))
 
 (defun romacs-mail-format-tags (tags)
   "Format TAGS (a list or vector of strings) as space-separated chips."
@@ -429,29 +441,46 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
         (push tag kept)))
     (sort kept #'string<)))
 
+(defconst romacs-mail--chip-least 6
+  "Fewest columns a cut chip takes: a space, two letters, `…' (two cells
+wide), a space.")
+
 (defun romacs-mail-format-tags-bounded (tags hidden max-cols)
-  "Format visible TAGS (excluding HIDDEN) whole within MAX-COLS columns.
-Tags are sorted stably; any that do not fit whole collapse into a `+N' chip."
-  (let ((vis (romacs-mail-visible-tags tags hidden))
-        (parts nil)
-        (used 0)
-        (left 0))
-    (while vis
-      (let* ((chip (romacs-mail-format-tag (car vis)))
-             (cw (string-width chip))
-             (sep (if parts 1 0))
-             (more (cdr vis))
-             (reserve (if more (+ 1 (length (format " +%d " (length more)))) 0)))
-        (if (<= (+ used sep cw reserve) max-cols)
-            (progn (push chip parts)
-                   (setq used (+ used sep cw)
-                         vis more))
-          (setq left (length vis) vis nil))))
-    (when (> left 0)
-      (let ((overflow (propertize (format " +%d " left) 'face 'romacs-mail-tag)))
-        (when (<= (+ used (if parts 1 0) (string-width overflow)) max-cols)
-          (push overflow parts))))
-    (mapconcat #'identity (nreverse parts) " ")))
+  "Format visible TAGS (excluding HIDDEN), sorted, within MAX-COLS columns.
+Chips keep their order at every width: whole ones while they fit, then
+the next takes the room left, cut with `…', and a `+N' chip counts any
+more.  A whole chip gives way when what follows it could not show."
+  (let* ((tags (romacs-mail-visible-tags tags hidden))
+         (chips (mapcar #'romacs-mail-format-tag tags))
+         (whole 0) (used 0) (line nil))
+    (while (and (< whole (length chips))
+                (<= (+ used (if (> whole 0) 1 0) (string-width (nth whole chips))) max-cols))
+      (setq used (+ used (if (> whole 0) 1 0) (string-width (nth whole chips)))
+            whole (1+ whole)))
+    (while (not (setq line (romacs-mail--chips-ending chips tags whole max-cols)))
+      (setq whole (1- whole)))
+    line))
+
+(defun romacs-mail--chips-ending (chips tags whole max-cols)
+  "The first WHOLE of CHIPS, then the next of TAGS cut to the room left and
+a `+N' for the rest, in MAX-COLS; nil when what follows the whole chips
+cannot show, unless there are none."
+  (let* ((more (lambda (n) (propertize (format " +%d " n) 'face 'romacs-mail-tag)))
+         (line (mapconcat #'identity (take whole chips) " "))
+         (rest (nthcdr whole tags))
+         (sep (if (> whole 0) 1 0))
+         (reserve (if (cdr rest) (1+ (string-width (funcall more (length (cdr rest))))) 0))
+         (room (- max-cols (string-width line) sep reserve)))
+    (when (and rest (>= room romacs-mail--chip-least))
+      (setq line (concat line (make-string sep ?\s)
+                         (romacs-mail-format-tag (car rest) (min room romacs-mail-tag-chip-cols)))
+            sep 1 rest (cdr rest)))
+    (if (null rest)
+        line
+      (let ((tail (funcall more (length rest))))
+        (cond ((<= (+ (string-width line) (if (string-empty-p line) 0 1) (string-width tail)) max-cols)
+               (concat line (if (string-empty-p line) "" " ") tail))
+              ((= whole 0) (if (string-empty-p line) "" line)))))))
 
 (defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
   "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.
@@ -471,13 +500,14 @@ Each element of PAIRS is passed to `romacs-key-hint' with LABEL-FACE."
     (mapconcat #'identity (nreverse kept) (propertize " · " 'face face))))
 
 (defun romacs-mail-truncate-width (text max-cols)
-  "Truncate TEXT to at most MAX-COLS display columns using `…'."
+  "Truncate TEXT to at most MAX-COLS display columns using `…'.
+The mail fonts draw `…' two cells wide, though `string-width' counts one,
+so a cut leaves it two."
   (let ((s (or text "")))
     (cond
-     ((<= max-cols 0) "")
      ((<= (string-width s) max-cols) s)
-     ((= max-cols 1) "…")
-     (t (concat (truncate-string-to-width s (1- max-cols)) "…")))))
+     ((< max-cols 2) "")
+     (t (concat (truncate-string-to-width s (- max-cols 2)) "…")))))
 
 (defun romacs-mail-relative-ago (unix-seconds &optional now)
   "Format elapsed time since UNIX-SECONDS relative to NOW as e.g. `2m' or `1h'."
@@ -540,14 +570,12 @@ or nil for a minute-cached current context."
         (format-time-string "%b %d" (seconds-to-time unix-seconds)))
        (t (format-time-string "%Y-%m-%d" (seconds-to-time unix-seconds)))))))
 
-(defun romacs-mail-sender-chip (from)
-  "Return a single-initial coloured badge string for sender FROM."
+(defun romacs-mail-sender-chip (from &optional face)
+  "Return a single-initial badge for sender FROM, in their colour or FACE."
   (let* ((clean (string-trim (replace-regexp-in-string "[\"'<>]" "" (or from ""))))
-         (letter (if (string-empty-p clean) "?" (upcase (substring clean 0 1))))
-         (hue (aref romacs-mail--avatar-faces
-                    (mod (sxhash-equal (downcase (or from "")))
-                         (length romacs-mail--avatar-faces)))))
-    (propertize (concat " " letter " ") 'face (list hue 'romacs-mail-avatar))))
+         (letter (if (string-empty-p clean) "?" (upcase (substring clean 0 1)))))
+    (propertize (concat " " letter " ")
+                'face (list (or face (romacs-mail-author-face from)) 'romacs-mail-avatar))))
 
 (defun romacs-mail-icon (role &optional face)
   "Return the icon string for ROLE in FACE, or empty string."
@@ -571,9 +599,20 @@ an error icon), prefix TEXT with that icon in ICON-FACE."
 
 (defun romacs-mail-tag-thread (thread-id add remove)
   "Apply ADD and REMOVE tag lists to THREAD-ID via the daemon."
+  (romacs-mail-tag-query (format "thread:%d" thread-id) add remove))
+
+(defun romacs-mail-tag-message (message-id add remove)
+  "Apply ADD and REMOVE tag lists to the message whose Message-ID is MESSAGE-ID."
+  (romacs-mail-tag-query (format "id:\"%s\"" message-id) add remove))
+
+(defun romacs-mail-tag-query (query add remove &optional shown)
+  "Apply ADD and REMOVE tag lists to the messages QUERY matches.
+SHOWN leaves out what a search does not show: spam, deleted and muted
+mail QUERY does not name."
   (romacs-mail-request
    "tag" (romacs-agent-rpc-object
-          "query" (format "thread:%d" thread-id)
+          "query" query
+          "shown" (if shown t :false)
           "add" (vconcat add)
           "remove" (vconcat remove))
    (lambda (_res err)
@@ -589,6 +628,10 @@ an error icon), prefix TEXT with that icon in ICON-FACE."
 
 (defvar romacs-mail-changed-functions nil
   "Functions called with `changed' event params (a hash table).")
+
+(defvar romacs-mail-snippets-functions nil
+  "Functions called with `snippets' event params (a hash table): a
+thread's snippets by message id, read after its `tree' reply.")
 
 (defvar romacs-mail-reconnect-functions nil
   "Functions called with no arguments after reconnecting to the daemon.")
@@ -844,6 +887,8 @@ Connects and queues the request if the handshake has not finished yet."
      (run-hook-with-args 'romacs-mail-status-functions params))
     ("changed"
      (run-hook-with-args 'romacs-mail-changed-functions params))
+    ("snippets"
+     (run-hook-with-args 'romacs-mail-snippets-functions params))
     ("arrived"
      (romacs-mail--notify-arrived params))))
 
@@ -902,6 +947,8 @@ Connects and queues the request if the handshake has not finished yet."
 
 (add-hook 'emacs-startup-hook #'romacs-mail--schedule-autostart)
 ;;;###autoload (add-hook 'emacs-startup-hook (lambda () (when (and (bound-and-true-p romacs-mail-accounts) (or (not (boundp 'romacs-mail-autostart)) romacs-mail-autostart) (not noninteractive)) (romacs-mail--schedule-autostart))))
+
+(romacs-mail--derive-faces)             ; now the chip and quote faces exist
 
 (provide 'romacs-mail)
 ;;; romacs-mail.el ends here

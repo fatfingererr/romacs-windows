@@ -37,16 +37,10 @@ fn display_ids_preserve_raw_values_without_sharing_types() {
     let frame_id = DisplayFrameId::new(0x1000_0001);
     let window_id = DisplayWindowId::new(42);
     let image_id = ImageId::new(7);
-    let video_id = VideoId::new(8);
-    let webview_id = WebViewId::new(9);
-    let xwidget_id = XwidgetId::new(11);
 
     assert_eq!(frame_id.get(), 0x1000_0001);
     assert_eq!(window_id.get(), 42);
     assert_eq!(image_id.get(), 7);
-    assert_eq!(video_id.get(), 8);
-    assert_eq!(webview_id.get(), 9);
-    assert_eq!(xwidget_id.get(), 11);
 }
 
 #[test]
@@ -383,51 +377,6 @@ fn test_rect_zero_constant() {
 #[test]
 fn test_rect_default_is_zero() {
     assert_eq!(Rect::default(), Rect::ZERO);
-}
-
-// ---------------------------------------------------------------
-// Transform tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_transform_identity() {
-    let t = Transform::IDENTITY;
-    assert_eq!(t.matrix, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-}
-
-#[test]
-fn test_transform_default_is_identity() {
-    assert_eq!(Transform::default(), Transform::IDENTITY);
-}
-
-#[test]
-fn test_transform_translate() {
-    let t = Transform::translate(10.0, 20.0);
-    assert_eq!(t.matrix[0], 1.0); // a (scale x)
-    assert_eq!(t.matrix[3], 1.0); // d (scale y)
-    assert_eq!(t.matrix[4], 10.0); // tx
-    assert_eq!(t.matrix[5], 20.0); // ty
-}
-
-#[test]
-fn test_transform_scale() {
-    let t = Transform::scale(2.0, 3.0);
-    assert_eq!(t.matrix[0], 2.0); // a (scale x)
-    assert_eq!(t.matrix[3], 3.0); // d (scale y)
-    assert_eq!(t.matrix[4], 0.0); // tx
-    assert_eq!(t.matrix[5], 0.0); // ty
-}
-
-#[test]
-fn test_transform_scale_identity() {
-    let t = Transform::scale(1.0, 1.0);
-    assert_eq!(t, Transform::IDENTITY);
-}
-
-#[test]
-fn test_transform_translate_zero() {
-    let t = Transform::translate(0.0, 0.0);
-    assert_eq!(t, Transform::IDENTITY);
 }
 
 // ---------------------------------------------------------------

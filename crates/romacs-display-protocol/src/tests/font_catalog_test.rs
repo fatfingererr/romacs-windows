@@ -15,22 +15,6 @@ fn font_catalog_generation_advances_and_wraps_to_initial() {
 }
 
 #[test]
-fn frame_materialization_preserves_font_catalog_generation() {
-    let mut state = crate::FrameDisplayState::new(80, 24, 8.0, 16.0);
-    state.font_catalog_generation = FontCatalogGeneration::default().next();
-
-    let materialized = state.materialize();
-    assert_eq!(
-        materialized.font_catalog_generation,
-        state.font_catalog_generation
-    );
-    assert_eq!(
-        crate::FrameDisplayState::from_frame_glyph_buffer(&materialized).font_catalog_generation,
-        state.font_catalog_generation
-    );
-}
-
-#[test]
 fn mini_frame_clones_the_complete_font_binding_snapshot() {
     use crate::font::{ResolvedCharGlyph, ResolvedFontId, ResolvedGlyphId};
     use crate::types::FaceId;

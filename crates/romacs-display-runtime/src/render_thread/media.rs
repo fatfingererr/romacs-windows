@@ -64,18 +64,6 @@ impl RenderApp {
         self.image_metadata.publish_cache_usage(usage);
     }
 
-    /// Service native decoder events once. A due frame is mapped through the
-    /// presentation-owned video index to exactly the native windows whose
-    /// accepted root/child snapshots reference it. The scheduler consumes
-    /// those one-shot targets; the decoder's next PTS becomes a coordinator-
-    /// owned service wake rather than parallel lifecycle state.
-
-    pub(super) fn process_video_frames(
-        &mut self,
-        _now: romacs_display_protocol::frame_time::EventTime,
-    ) {
-    }
-
     /// Render pending shader-surface passes (call each frame before the main
     /// pass samples the surface textures).
     pub(super) fn process_shader_surfaces(&mut self) {

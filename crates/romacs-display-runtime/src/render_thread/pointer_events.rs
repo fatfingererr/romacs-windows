@@ -4,7 +4,6 @@ use super::RenderApp;
 use super::frame_windows::{ChromePress, GuiFrameWindowState};
 use super::input::{MenuBarHit, frame_chrome_hit, frame_chrome_owns_pointer};
 use super::state::PointerCursorIntent;
-use super::state::PresentedInteractionKey;
 use crate::thread_comm::{
     InputEvent, PointerAction, PointerPosition, PointerTarget, PositionedPointerInput,
 };
@@ -584,154 +583,6 @@ impl RenderApp {
         Self::frame_window_tool_hit_test(window_state, x, y)
     }
 
-    pub(super) fn frame_window_tab_bar_hit_test(
-        window_state: &GuiFrameWindowState,
-        x: f32,
-        y: f32,
-    ) -> Option<PresentedInteractionKey> {
-        if let Ok(Some(hit)) =
-            window_state
-                .render
-                .presented_pointer_hit(window_state.render.emacs_frame_id, x, y)
-            && let Some(interaction) = hit.interaction()
-        {
-            return Some(PresentedInteractionKey::new(
-                hit.presentation(),
-                interaction,
-            ));
-        }
-        None
-    }
-
-    fn presented_pointer_input_event(
-        render: &super::frame_windows::GuiFrameRenderState,
-        target: PresentedInteractionKey,
-        pressed: bool,
-        x: f32,
-        y: f32,
-    ) -> InputEvent {
-        InputEvent::PresentedPointer {
-            presentation: target.presentation().get(),
-            interaction: target.interaction().get(),
-            pressed,
-            button: 1,
-            x,
-            y,
-            emacs_frame_id: if target.frame_id() == 0 {
-                render.emacs_frame_id
-            } else {
-                target.frame_id()
-            },
-        }
-    }
-
-    fn presented_interaction_for_owner(
-        window_state: &GuiFrameWindowState,
-        owner: PointerOwner,
-    ) -> Result<Option<PresentedInteractionKey>, romacs_display_protocol::PresentedHitError> {
-        let Some((x, y, frame_id)) = owner.target() else {
-            return Ok(None);
-        };
-        let Some((presentation, semantic)) = window_state
-            .render
-            .presented_region_observation(frame_id, x, y)?
-        else {
-            return Ok(None);
-        };
-        if semantic.is_none() {
-            return Ok(None);
-        }
-        let Some(hit) = window_state.render.presented_pointer_hit(frame_id, x, y)? else {
-            return Ok(None);
-        };
-        if hit.presentation() != presentation {
-            return Err(
-                romacs_display_protocol::PresentedHitError::StalePresentation {
-                    expected: presentation,
-                    requested: hit.presentation(),
-                },
-            );
-        }
-        let Some(interaction) = hit.interaction() else {
-            return Ok(None);
-        };
-        Ok(Some(PresentedInteractionKey::for_frame(
-            frame_id,
-            hit.presentation(),
-            interaction,
-        )))
-    }
-
-    pub(super) fn capture_presented_pointer_press(
-        window_state: &mut GuiFrameWindowState,
-        owner: PointerOwner,
-        x: f32,
-        y: f32,
-    ) -> Result<Option<InputEvent>, romacs_display_protocol::PresentedHitError> {
-        let Some((local_x, local_y, _)) = owner.target() else {
-            return Ok(None);
-        };
-        let Some(target) = Self::presented_interaction_for_owner(window_state, owner)? else {
-            return Ok(None);
-        };
-        window_state
-            .render
-            .capture_presented_at(target, (x - local_x, y - local_y));
-        Ok(Some(Self::presented_pointer_input_event(
-            &window_state.render,
-            target,
-            true,
-            local_x,
-            local_y,
-        )))
-    }
-
-    pub(super) fn capture_tab_band_press(
-        window_state: &mut GuiFrameWindowState,
-        x: f32,
-        y: f32,
-    ) -> Option<InputEvent> {
-        let (frame_x, frame_y) = window_state.render.root_frame_point_from_surface(x, y)?;
-        let target = Self::frame_window_tab_bar_hit_test(window_state, frame_x, frame_y);
-        if let Some(target) = target {
-            window_state
-                .render
-                .capture_presented_at(target, (x - frame_x, y - frame_y));
-        }
-        target.map(|target| {
-            Self::presented_pointer_input_event(
-                &window_state.render,
-                target,
-                true,
-                frame_x,
-                frame_y,
-            )
-        })
-    }
-
-    pub(super) fn take_presented_release_events(
-        render: &mut super::frame_windows::GuiFrameRenderState,
-        x: f32,
-        y: f32,
-    ) -> Vec<InputEvent> {
-        let release = render.take_presented_capture().and_then(|capture| {
-            let target = capture.target()?;
-            let (local_x, local_y) = capture.local_coordinates(x, y);
-            Some(Self::presented_pointer_input_event(
-                render, target, false, local_x, local_y,
-            ))
-        });
-        release
-            .into_iter()
-            .chain(
-                render
-                    .take_deferred_pointer_retirements()
-                    .into_iter()
-                    .map(|presentation| InputEvent::PresentationRetired { presentation }),
-            )
-            .collect()
-    }
-
     fn frame_window_tool_hit_test(
         window_state: &GuiFrameWindowState,
         x: f32,
@@ -741,7 +592,7 @@ impl RenderApp {
         let frame = window_state.render.compositor.current_frame.as_ref()?;
         match frame_chrome_hit(frame, x, y)?.0 {
             ChromeAction::InvokeToolBarItem { index } => Some(*index),
-            _ => None,
+            ChromeAction::OpenMenu { .. } => None,
         }
     }
 
@@ -906,24 +757,11 @@ impl RenderApp {
         }
         if self.frame_windows.get_by_winit(window_id).is_some() {
             let mut event = None;
-            let mut captured_events = Vec::new();
             let mut handled_chrome = false;
             if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
                 let x = window_state.render.mouse_pos.0;
                 let y = window_state.render.mouse_pos.1;
                 let pointer_owner = Self::pointer_owner(window_state, x, y);
-                if button == MouseButton::Left {
-                    let target = if window_state.render.pointer_inside {
-                        pointer_owner
-                            .target()
-                            .map(|(x, y, frame_id)| (frame_id, x, y))
-                    } else {
-                        None
-                    };
-                    window_state
-                        .render
-                        .update_presented_pointer_button(target, state == ElementState::Pressed);
-                }
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     if window_state.drag_resize_for_current_edge() {
                         handled_chrome = true;
@@ -957,24 +795,6 @@ impl RenderApp {
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     let x = window_state.render.mouse_pos.0;
                     let y = window_state.render.mouse_pos.1;
-                    if !handled_chrome {
-                        match Self::capture_presented_pointer_press(
-                            window_state,
-                            pointer_owner,
-                            x,
-                            y,
-                        ) {
-                            Ok(Some(presented)) => {
-                                event = Some(presented);
-                                handled_chrome = true;
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                tracing::error!(?error, "rejecting incoherent pointer press");
-                                handled_chrome = true;
-                            }
-                        }
-                    }
                     if !handled_chrome
                         && pointer_owner.permits_root_chrome()
                         && Self::frame_window_point_in_band(
@@ -1032,20 +852,6 @@ impl RenderApp {
                         && pointer_owner.permits_root_chrome()
                         && Self::frame_window_point_in_band(
                             window_state,
-                            FrameChromeKind::TabBar,
-                            x,
-                            y,
-                        )
-                    {
-                        event = Self::capture_tab_band_press(window_state, x, y);
-                        if event.is_some() {
-                            window_state.render.mark_dirty();
-                        }
-                        handled_chrome = true;
-                    } else if !handled_chrome
-                        && pointer_owner.permits_root_chrome()
-                        && Self::frame_window_point_in_band(
-                            window_state,
                             FrameChromeKind::ToolBar,
                             x,
                             y,
@@ -1071,8 +877,7 @@ impl RenderApp {
                     }
                 } else if state == ElementState::Released
                     && button == MouseButton::Left
-                    && (window_state.render.presented_capture().is_some()
-                        || window_state
+                    && (window_state
                             .render
                             .chrome
                             .interaction
@@ -1090,10 +895,6 @@ impl RenderApp {
                             .toolbar_pressed
                             .is_some())
                 {
-                    if window_state.render.presented_capture().is_some() {
-                        captured_events =
-                            Self::take_presented_release_events(&mut window_state.render, x, y);
-                    }
                     window_state.render.clear_all_chrome_pressed();
                     handled_chrome = true;
                 }
@@ -1132,8 +933,7 @@ impl RenderApp {
                         });
                     // iMouse click state (docs/display-engine/SHADER_SURFACES.md):
                     // a press over a shader-surface glyph routes the press
-                    // position into that surface's iMouse.zw — the Surface
-                    // mirror of the Xwidget search above. Render-thread
+                    // position into that surface's iMouse.zw. Render-thread
                     // internal, like hover; the Lisp event below is unchanged.
                     if state == ElementState::Pressed
                         && let Some((surface_id, u, v)) = Self::surface_target_for_frame_window(
@@ -1165,7 +965,6 @@ impl RenderApp {
                         Ok(input) => {
                             event = Some(input);
                             if state == ElementState::Pressed {
-                                window_state.render.clear_presented_capture();
                                 window_state
                                     .render
                                     .chrome
@@ -1184,9 +983,6 @@ impl RenderApp {
                         }
                     }
                 }
-            }
-            for event in captured_events {
-                self.comms.send_input(event);
             }
             if let Some(event) = event {
                 self.dispatch_pointer_input(event, window_id);
@@ -1376,12 +1172,6 @@ impl RenderApp {
                 &mut self.model_wheel,
                 self.renderer.as_mut(),
             );
-            let appearance_target = pointer_owner
-                .target()
-                .map(|(x, y, frame_id)| (frame_id, x, y));
-            dirty |= window_state
-                .render
-                .update_presented_pointer_motion(appearance_target);
             if dirty {
                 window_state.render.mark_dirty();
             }

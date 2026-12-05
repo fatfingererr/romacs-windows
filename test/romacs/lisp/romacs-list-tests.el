@@ -251,6 +251,15 @@ level, that colour's alone."
       (romacs-list-tests-mode)
       (should-not hl-line-mode))))
 
+(ert-deftest romacs-list-highlight-runs-its-hook-in-the-list ()
+  "A list that marks its row itself is told after each draw."
+  (with-temp-buffer
+    (romacs-list-tests-mode)
+    (let* ((buffer (current-buffer)) (seen nil))
+      (add-hook 'romacs-list-highlight-hook (lambda () (push (current-buffer) seen)) nil t)
+      (romacs-list-highlight)
+      (should (equal seen (list buffer))))))
+
 (ert-deftest romacs-list-tests-hl-line-loaded-under-a-local-face-keeps-its-default ()
   "hl-line loaded first from a list, whose face is buffer-local, still gives
 `hl-line-face' its default: other buffers' highlight never reads it void."

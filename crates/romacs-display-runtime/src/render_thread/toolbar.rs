@@ -73,7 +73,7 @@ fn extend_required(
         let (items, style) = match band.content() {
             FrameChromeContent::ToolBar(content) => (content.items(), content.icon_style()),
             FrameChromeContent::CompactBar(content) => (content.tool_items(), content.icon_style()),
-            FrameChromeContent::MenuBar(_) | FrameChromeContent::DisplayRow(_) => continue,
+            FrameChromeContent::MenuBar(_) | FrameChromeContent::TabBar => continue,
         };
         required.extend(items.iter().filter_map(|positioned| {
             let item = positioned.item();

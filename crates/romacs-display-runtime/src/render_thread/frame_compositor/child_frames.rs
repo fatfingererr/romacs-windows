@@ -10,13 +10,7 @@ use crate::render_thread::frame_windows::GuiFrameRenderState;
 
 impl GuiFrameRenderState {
     pub(in crate::render_thread) fn remove_child_frame(&mut self, frame_id: u64) -> bool {
-        let before = self.active_pointer_damage();
         let removed_ids = self.compositor.child_frames.subtree_frame_ids(frame_id);
-        let removed_presentations = removed_ids
-            .iter()
-            .filter_map(|id| self.compositor.child_frames.frames.get(id))
-            .map(|entry| entry.frame.presentation_id)
-            .collect::<Vec<_>>();
         self.compositor.hidden_child_frames.insert(frame_id);
         let removed = self.compositor.child_frames.remove_frame(frame_id);
         tracing::info!(frame_id, removed, "child_frame_lifecycle: compositor_remove");
@@ -30,11 +24,6 @@ impl GuiFrameRenderState {
                 .pending_child_frame_removals_to_present
                 .push(frame_id);
             self.compositor.dirty = true;
-            for presentation in removed_presentations {
-                if self.pointer_appearance.retire(presentation) {
-                    self.record_pointer_paint_transition(before);
-                }
-            }
         }
         if self
             .cursor
@@ -92,7 +81,6 @@ impl GuiFrameRenderState {
     }
 
     pub(in crate::render_thread) fn update_child_frame(&mut self, frame: FrameGlyphBuffer) -> bool {
-        let before = self.active_pointer_damage();
         let frame_id = frame.frame_placement.frame().get();
         if self.compositor.hidden_child_frames.contains(&frame_id) {
             tracing::debug!(
@@ -101,22 +89,9 @@ impl GuiFrameRenderState {
             );
             return false;
         }
-        let previous_presentation = self
-            .compositor
-            .child_frames
-            .frames
-            .get(&frame_id)
-            .map(|entry| entry.frame.presentation_id);
-        let next_presentation = frame.presentation_id;
         let changed = self.compositor.child_frames.update_frame(frame);
         if changed {
             self.compositor.dirty = true;
-            if let Some(previous) = previous_presentation
-                && previous != next_presentation
-                && self.pointer_appearance.retire(previous)
-            {
-                self.record_pointer_paint_transition(before);
-            }
         }
         changed
     }

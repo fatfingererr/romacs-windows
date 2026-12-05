@@ -9,11 +9,8 @@ use crate::face::{
     BoxBorderStyle, BoxType, BoxVerticalEdges, Face, FaceAttributes, UnderlineStyle,
 };
 use crate::types::{
-    Color, DisplayFrameId, DisplayWindowId, FaceId, ImageId, Px, Rect, SurfaceId, VideoId,
-    WebViewId, XwidgetId,
+    Color, DisplayFrameId, DisplayWindowId, FaceId, ImageId, Px, Rect, SurfaceId,
 };
-use crate::xwidget_extent::XwidgetPresentationGeometry;
-use crate::FrameSpace;
 use rustc_hash::FxHashMap as HashMap;
 
 pub use crate::cursor::{CursorKind, CursorSpec, CursorStyle};
@@ -110,9 +107,8 @@ impl Default for DisplaySlotId {
 ///
 /// These fields were previously inlined on every character glyph as pure
 /// denormalization of the glyph's `face_id`. They are now resolved on demand
-/// from the frame face table by [`FrameGlyphBuffer::resolved_face`] (and the
-/// identical layout-side [`crate::glyph_matrix::FrameDisplayState`] resolver),
-/// keeping the per-glyph payload small.
+/// from the frame face table by [`FrameGlyphBuffer::resolved_face`], keeping
+/// the per-glyph payload small.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterializedFaceData {
     pub fg: Color,
@@ -198,10 +194,10 @@ pub enum FrameGlyph {
         /// Foreground/background colors, font weight/size, italic, and the
         /// underline/strike-through/overline/overstrike decorations are NOT
         /// stored per glyph; they are resolved from the frame face table by
-        /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. Both
-        /// build paths (`materialize` and `set_face`/`set_face_with_font`)
-        /// populate `FrameGlyphBuffer::faces` for every emitted `face_id`, so
-        /// the lookup is always valid.
+        /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. The
+        /// build path (`set_face`/`set_face_with_font`) populates
+        /// `FrameGlyphBuffer::faces` for every emitted `face_id`, so the
+        /// lookup is always valid.
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
         ///
@@ -258,39 +254,7 @@ pub enum FrameGlyph {
         box_vertical_edges: BoxVerticalEdges,
     },
 
-    /// Video glyph (inline in buffer)
-    Video {
-        window_id: DisplayWindowId,
-        row_role: GlyphRowRole,
-        clip_rect: Option<Rect>,
-        slot_id: Option<DisplaySlotId>,
-        video_id: VideoId,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        /// Compositor alpha in the closed interval 0..=1.
-        opacity: f32,
-        face_id: FaceId,
-        box_vertical_edges: BoxVerticalEdges,
-    },
 
-    /// Xwidget glyph (inline in buffer).
-    ///
-    /// [`XwidgetPresentationGeometry`] keeps GNU's three distinct geometries
-    /// together: intrinsic widget content, possibly cropped glyph advance,
-    /// and the window clip.  Native placement, Linux composition, cursor
-    /// geometry, and hit-testing all consume that one typed contract.
-    Xwidget {
-        window_id: DisplayWindowId,
-        row_role: GlyphRowRole,
-        slot_id: Option<DisplaySlotId>,
-        xwidget_id: XwidgetId,
-        webview_id: WebViewId,
-        presentation: XwidgetPresentationGeometry<FrameSpace>,
-        face_id: FaceId,
-        box_vertical_edges: BoxVerticalEdges,
-    },
 
     /// Shader-surface glyph (inline in buffer): a texture the compositor
     /// renders from a user-supplied WGSL shader or uploaded pixels
@@ -400,8 +364,6 @@ impl FrameGlyph {
             FrameGlyph::Char { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Stretch { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Image { row_role, .. } => row_role.is_chrome(),
-            FrameGlyph::Video { row_role, .. } => row_role.is_chrome(),
-            FrameGlyph::Xwidget { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Surface { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::FringeBitmap { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Border { row_role, .. } => row_role.is_chrome(),
@@ -422,8 +384,6 @@ impl FrameGlyph {
                 Some(*slot_id)
             }
             FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Video { slot_id, .. }
-            | FrameGlyph::Xwidget { slot_id, .. }
             | FrameGlyph::Surface { slot_id, .. } => *slot_id,
             _ => None,
         }
@@ -434,8 +394,6 @@ impl FrameGlyph {
         match self {
             FrameGlyph::Char { slot_id, .. } | FrameGlyph::Stretch { slot_id, .. } => Some(slot_id),
             FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Video { slot_id, .. }
-            | FrameGlyph::Xwidget { slot_id, .. }
             | FrameGlyph::Surface { slot_id, .. } => slot_id.as_mut(),
             _ => None,
         }
@@ -463,40 +421,10 @@ impl FrameGlyph {
             | FrameGlyph::Image {
                 box_vertical_edges, ..
             }
-            | FrameGlyph::Video {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Xwidget {
-                box_vertical_edges, ..
-            }
             | FrameGlyph::Surface {
                 box_vertical_edges, ..
             } => Some(*box_vertical_edges),
             _ => None,
-        }
-    }
-
-    pub(crate) fn set_box_vertical_edges(&mut self, edges: BoxVerticalEdges) {
-        match self {
-            FrameGlyph::Char {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Stretch {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Image {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Video {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Xwidget {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Surface {
-                box_vertical_edges, ..
-            } => *box_vertical_edges = edges,
-            _ => {}
         }
     }
 
@@ -522,13 +450,6 @@ impl FrameGlyph {
                 height,
                 ..
             }
-            | FrameGlyph::Video {
-                x,
-                y,
-                width,
-                height,
-                ..
-            }
             | FrameGlyph::Surface {
                 x,
                 y,
@@ -536,10 +457,6 @@ impl FrameGlyph {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            FrameGlyph::Xwidget { presentation, .. } => {
-                let slot = presentation.layout_slot_rect();
-                Some((slot.x(), slot.y(), slot.width(), slot.height()))
-            }
             FrameGlyph::Image { slot_rect, .. } => {
                 Some((slot_rect.x, slot_rect.y, slot_rect.width, slot_rect.height))
             }
@@ -595,13 +512,11 @@ impl FrameGlyph {
             FrameGlyph::Char { window_id, .. }
             | FrameGlyph::Stretch { window_id, .. }
             | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Video { window_id, .. }
-            | FrameGlyph::Xwidget { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
             | FrameGlyph::Border { window_id, .. }
             | FrameGlyph::ScrollBar { window_id, .. } => Some(*window_id),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -612,8 +527,6 @@ impl FrameGlyph {
             FrameGlyph::Char { window_id, .. }
             | FrameGlyph::Stretch { window_id, .. }
             | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Video { window_id, .. }
-            | FrameGlyph::Xwidget { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
             | FrameGlyph::Border { window_id, .. }
@@ -631,13 +544,11 @@ impl FrameGlyph {
             FrameGlyph::Char { row_role, .. }
             | FrameGlyph::Stretch { row_role, .. }
             | FrameGlyph::Image { row_role, .. }
-            | FrameGlyph::Video { row_role, .. }
-            | FrameGlyph::Xwidget { row_role, .. }
             | FrameGlyph::Surface { row_role, .. }
             | FrameGlyph::FringeBitmap { row_role, .. }
             | FrameGlyph::Border { row_role, .. }
             | FrameGlyph::ScrollBar { row_role, .. } => Some(*row_role),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -647,15 +558,11 @@ impl FrameGlyph {
             FrameGlyph::Char { clip_rect, .. }
             | FrameGlyph::Stretch { clip_rect, .. }
             | FrameGlyph::Image { clip_rect, .. }
-            | FrameGlyph::Video { clip_rect, .. }
             | FrameGlyph::Surface { clip_rect, .. }
             | FrameGlyph::FringeBitmap { clip_rect, .. }
             | FrameGlyph::Border { clip_rect, .. }
             | FrameGlyph::ScrollBar { clip_rect, .. } => *clip_rect,
-            FrameGlyph::Xwidget { presentation, .. } => presentation
-                .clip_rect()
-                .map(|clip| Rect::new(clip.x(), clip.y(), clip.width(), clip.height())),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -680,13 +587,6 @@ impl FrameGlyph {
                 ..
             }
             | FrameGlyph::Image {
-                x,
-                y,
-                width,
-                height,
-                ..
-            }
-            | FrameGlyph::Video {
                 x,
                 y,
                 width,
@@ -721,10 +621,6 @@ impl FrameGlyph {
                 height,
                 ..
             } => Some(Rect::new(*x, *y, *width, *height)),
-            FrameGlyph::Xwidget { presentation, .. } => {
-                let slot = presentation.layout_slot_rect();
-                Some(Rect::new(slot.x(), slot.y(), slot.width(), slot.height()))
-            }
             FrameGlyph::Background { bounds, .. } => Some(*bounds),
             #[cfg(feature = "romacs-term")]
             FrameGlyph::Terminal {
@@ -743,8 +639,6 @@ impl FrameGlyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
             | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Video { face_id, .. }
-            | FrameGlyph::Xwidget { face_id, .. }
             | FrameGlyph::Surface { face_id, .. } => Some(*face_id),
             _ => None,
         }
@@ -770,8 +664,6 @@ impl FrameGlyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
             | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Video { face_id, .. }
-            | FrameGlyph::Xwidget { face_id, .. }
             | FrameGlyph::Surface { face_id, .. } => Some(face_id),
             _ => None,
         }
@@ -1057,11 +949,6 @@ pub struct FrameGlyphBuffer {
     /// Authoritative frame-level chrome bands and interaction geometry.
     pub frame_chrome: crate::frame_chrome::FrameChrome,
 
-    /// Validated pointer hit regions and transient paint overrides.
-    presented_pointer: crate::presented_pointer::PresentedPointerMap,
-    /// Stable slot ownership used when compositor painting changes primitive indices.
-    presented_pointer_source: Option<std::sync::Arc<crate::PresentedPointerSourceMap>>,
-
     /// Presentation-qualified semantic regions and exact text positions.
     presented_hit_index: crate::presented_pointer::PresentedHitIndex,
 
@@ -1209,8 +1096,6 @@ impl FrameGlyphBuffer {
             presentation_id: _,
             frame_placement: _,
             layout_identity: _,
-            presented_pointer: _,
-            presented_pointer_source: _,
             presented_hit_index: _,
             scroll_input_policy: _,
             status_bar_places: _,
@@ -1311,17 +1196,15 @@ impl FrameGlyphBuffer {
         self.shaped_clusters.clone_from(&source.shaped_clusters);
     }
 
-    /// Resolve semantic ownership and interaction/appearance from one point.
-    /// Interactive paint without semantic ownership is rejected as a producer
-    /// coherence violation instead of allowing independent maps to disagree.
+    /// Resolve the semantic region, and text or string position, at one point.
     pub fn resolve_presented_hit(
         &self,
         query: crate::presented_pointer::PresentedHitQuery,
     ) -> Result<
-        Option<crate::presented_pointer::PresentedUnifiedHit>,
+        Option<crate::presented_pointer::PresentedHit>,
         crate::presented_pointer::PresentedHitError,
     > {
-        self.presented_hit_index.resolve_unified(query)
+        self.presented_hit_index.resolve(query)
     }
 
     #[cfg(test)]
@@ -1332,7 +1215,7 @@ impl FrameGlyphBuffer {
 
     pub fn install_presented_hit_index(
         &mut self,
-        mut index: crate::presented_pointer::PresentedHitIndex,
+        index: crate::presented_pointer::PresentedHitIndex,
     ) -> Result<(), crate::presented_pointer::PresentedHitError> {
         if index.presentation() != self.presentation_id {
             return Err(
@@ -1342,71 +1225,17 @@ impl FrameGlyphBuffer {
                 },
             );
         }
-        if !self.presented_pointer.is_empty() {
-            index.bind_pointer_regions(self.presented_pointer.regions())?;
-        }
         self.presented_hit_index = index;
         Ok(())
     }
 
-    /// Validated pointer metadata installed for this exact frame snapshot.
-    /// Keep the glyphs KEEP says, in order, and the presented pointer's
-    /// paint spans on those that stay (`PresentedPointerMap::remap_glyphs'):
-    /// the one place glyphs leave a laid-out frame.
+    /// Keep the glyphs KEEP says, in order: the one place glyphs leave a
+    /// laid-out frame.  A frame that keeps every glyph is left unshared.
     pub fn retain_glyphs(&mut self, mut keep: impl FnMut(&FrameGlyph) -> bool) {
-        let mut next = 0u32;
-        let new_index: Vec<Option<u32>> = self.glyphs.iter().map(|glyph| keep(glyph).then(|| { next += 1; next - 1 })).collect();
-        if new_index.iter().all(Option::is_some) { return; }
+        let kept: Vec<bool> = self.glyphs.iter().map(&mut keep).collect();
+        if kept.iter().all(|kept| *kept) { return; }
         let mut at = 0;
-        self.glyphs.retain(|_| { at += 1; new_index[at - 1].is_some() });
-        self.presented_pointer.remap_glyphs(&new_index);
-    }
-
-    pub fn presented_pointer(&self) -> &crate::presented_pointer::PresentedPointerMap {
-        &self.presented_pointer
-    }
-
-    /// Validate and install pointer metadata after final glyph materialization.
-    pub fn install_presented_pointer(
-        &mut self,
-        regions: Vec<crate::presented_pointer::PresentedPointerRegion>,
-        appearances: Vec<crate::presented_pointer::PresentedPointerAppearance>,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let map = crate::presented_pointer::PresentedPointerMap::from_parts(regions, appearances)?;
-        self.install_presented_pointer_map(map)
-    }
-
-    /// Attach a transported pointer map after validating it against this frame.
-    ///
-    /// Deserialization establishes intrinsic map validity only; this operation
-    /// atomically establishes renderer-safe contextual validity before storing.
-    pub(crate) fn install_presented_pointer_map(
-        &mut self,
-        mut map: crate::presented_pointer::PresentedPointerMap,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let context =
-            crate::presented_pointer::PointerMapValidationContext::from_frame_buffer(self)?;
-        map.validate_against(context)?;
-        map.rebuild_damage_bounds();
-        let mut hit_index = self.presented_hit_index.clone();
-        if !hit_index.is_empty() {
-            hit_index.bind_pointer_regions(map.regions())?;
-        }
-        self.presented_hit_index = hit_index;
-        self.presented_pointer = map;
-        self.presented_pointer_source = None;
-        Ok(())
-    }
-
-    /// Resolve source slots against this canonical primitive table and install.
-    pub(crate) fn install_presented_pointer_source_map(
-        &mut self,
-        source: &crate::presented_pointer::PresentedPointerSourceMap,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let (regions, appearances) = source.resolve_against(self)?;
-        self.install_presented_pointer(regions, appearances)?;
-        self.presented_pointer_source = Some(std::sync::Arc::new(source.clone()));
-        Ok(())
+        self.glyphs.retain(|_| { at += 1; kept[at - 1] });
     }
 
     fn synthesize_face(
@@ -1529,8 +1358,6 @@ impl FrameGlyphBuffer {
             layout_identity: 0,
             glyphs: Glyphs::default(),
             frame_chrome: crate::frame_chrome::FrameChrome::default(),
-            presented_pointer: crate::presented_pointer::PresentedPointerMap::empty(),
-            presented_pointer_source: None,
             presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
@@ -1574,8 +1401,6 @@ impl FrameGlyphBuffer {
     pub(crate) fn clear_all(&mut self) {
         self.glyphs.clear();
         self.frame_chrome = crate::frame_chrome::FrameChrome::default();
-        self.presented_pointer = crate::presented_pointer::PresentedPointerMap::empty();
-        self.presented_pointer_source = None;
         self.presented_hit_index =
             crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
         self.window_infos.clear();
@@ -1767,13 +1592,11 @@ impl FrameGlyphBuffer {
 
     /// Resolve the face-derived visual attributes for `face_id`.
     ///
-    /// Returns exactly what `materialize` previously inlined onto every
-    /// [`FrameGlyph::Char`]: foreground/background colors, font weight/size,
-    /// italic, and the decoration codes/colors. The body is identical to the
-    /// layout-side `FrameDisplayState::resolve_face_for_materialize`, but reads
-    /// from this buffer's own `faces`, `background`, and `font_pixel_size`. The
-    /// not-found fallback matches materialization: white fg, frame background,
-    /// font weight 400, the frame font pixel size, and no decorations.
+    /// Returns what every [`FrameGlyph::Char`] draws with: foreground/background colors, font weight/size,
+    /// italic, and the decoration codes/colors, read from this buffer's own
+    /// `faces`, `background`, and `font_pixel_size`. The not-found fallback is
+    /// white fg, frame background, font weight 400, the frame font pixel size,
+    /// and no decorations.
     pub fn resolved_face(&self, face_id: FaceId) -> MaterializedFaceData {
         if let Some(face) = self.faces.get(&face_id) {
             MaterializedFaceData {
@@ -1995,24 +1818,6 @@ impl FrameGlyphBuffer {
         self.glyphs.push(glyph);
     }
 
-    /// Add a video glyph
-    pub fn add_video(&mut self, video_id: VideoId, x: f32, y: f32, width: f32, height: f32) {
-        let glyph = FrameGlyph::Video {
-            window_id: self.current_window_id,
-            row_role: self.current_row_role,
-            clip_rect: self.current_clip_rect,
-            slot_id: Some(self.current_slot_id(x, y)),
-            video_id,
-            x,
-            y,
-            width,
-            height,
-            opacity: 1.0,
-            face_id: self.current_face_id,
-            box_vertical_edges: BoxVerticalEdges::Both,
-        };
-        self.glyphs.push(glyph);
-    }
 
     /// Add a shader-surface glyph.
     pub fn add_surface(&mut self, surface_id: SurfaceId, x: f32, y: f32, width: f32, height: f32) {
@@ -2158,8 +1963,6 @@ impl FrameGlyphBuffer {
     pub fn set_phys_cursor(&mut self, mut cursor: PhysCursor) {
         if let Some(
             FrameGlyph::Image { .. }
-            | FrameGlyph::Video { .. }
-            | FrameGlyph::Xwidget { .. }
             | FrameGlyph::Surface { .. },
         ) = self.slot_glyph(cursor.slot_id)
         {
@@ -2348,14 +2151,7 @@ impl FrameGlyphBuffer {
                         slot_rect.height.max(1.0),
                     );
                 }
-                FrameGlyph::Video {
-                    x: slot_x,
-                    y: slot_y,
-                    width: slot_width,
-                    height: slot_height,
-                    ..
-                }
-                | FrameGlyph::Surface {
+                FrameGlyph::Surface {
                     x: slot_x,
                     y: slot_y,
                     width: slot_width,
@@ -2363,15 +2159,6 @@ impl FrameGlyphBuffer {
                     ..
                 } => {
                     return (*slot_x, *slot_y, slot_width.max(1.0), slot_height.max(1.0));
-                }
-                FrameGlyph::Xwidget { presentation, .. } => {
-                    let slot = presentation.layout_slot_rect();
-                    return (
-                        slot.x(),
-                        slot.y(),
-                        slot.width().max(1.0),
-                        slot.height().max(1.0),
-                    );
                 }
                 _ => {}
             }
