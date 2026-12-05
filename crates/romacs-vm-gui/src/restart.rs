@@ -7,8 +7,9 @@
 //! target (its executable), shows a window, has run its init, its restore
 //! has not failed, and it answers within a second twice in a row (its
 //! restore goes on behind the progress bar), or a deadline passes. A
-//! target that fails is stopped and the old build started again with the
-//! image kept for it, judged the same way. Every phase is written to the plan's record,
+//! target that fails is asked what it is running (its inspect endpoint, the
+//! reply kept beside the record), stopped, and the old build started again
+//! with the image kept for it, judged the same way. Every phase is written to the plan's record,
 //! each change in what a starting session still lacks among them (`-waiting`), a
 //! JSON file the session that serves reads back (`romacs_restart_status`),
 //! and the serving session is told the verdict (`romacs-restart-verdict`).
@@ -264,7 +265,7 @@ fn judge(plan: &Plan, side: &Side, image: &Path, label: &str, record: &mut Recor
                 last = why;
                 // What up waits for, each time it changes.
                 if new_reason(noted.as_deref(), &last) {
-                    record.note(&format!("{label}-waiting"), json!({"reason": last, "took": took.as_secs_f64()}));
+                    record.note(&format!("{label}-waiting"), waiting(&last, took, health));
                     noted = Some(last.clone());
                 }
             }
@@ -289,6 +290,14 @@ fn assess(answer: Result<(i32, String), String>, took: Duration, side: &Side) ->
         Ok((code, out)) => (None, Some(format!("client: the client ended with {code}: {}", tail(&out)))),
         Err(why) => (None, Some(format!("no answer: {why}"))),
     }
+}
+
+/// A `-waiting` phase's detail: WHY the session is not up yet, how long
+/// its answer TOOK, and the answer, HEALTH, when it gave one.
+fn waiting(why: &str, took: Duration, health: Option<Json>) -> Json {
+    let mut detail = json!({"reason": why, "took": took.as_secs_f64()});
+    if let Some(health) = health { detail["health"] = health; }
+    detail
 }
 
 /// Whether WHY, a reason a session is not up yet, is a new one after
@@ -320,6 +329,52 @@ fn stop(server: &str, pid: Option<u32>) {
 /// The unit of the server is gone or inactive: a new one can start.
 fn settled(server: &str) -> bool {
     unit_state(server).is_none_or(|state| matches!(state.as_str(), "inactive" | "failed" | ""))
+}
+
+/// How long the supervisor waits for a session's inspect endpoint: its own
+/// waits for a safe point and for its client, and a margin.
+const INSPECT: Duration = Duration::from_secs(10);
+
+/// What the session serving SERVER is running, asked over its inspect
+/// endpoint, off its evaluator, by the client of the supervisor's own build
+/// (`romacs-mcp --inspect`, beside it): the reply kept whole at KEEP, and
+/// what it says (`inspection`), or why there is none.
+fn inspect(server: &str, keep: &Path) -> Json {
+    let client = match std::env::current_exe() {
+        Ok(exe) => exe.with_file_name("romacs-mcp"),
+        Err(error) => return json!({"error": format!("no client: {error}")}),
+    };
+    let mut command = romacs_vm::host::child(&client);
+    command.args(["--inspect", "--server", server]).stdin(std::process::Stdio::null());
+    match run(command, INSPECT) {
+        Ok((0, out)) => {
+            let mut said = inspection(&out);
+            if std::fs::write(keep, &out).is_ok() { said["file"] = json!(keep); }
+            said
+        }
+        Ok((code, out)) => json!({"error": format!("the client ended with {code}: {}", tail(&out))}),
+        Err(why) => json!({"error": why}),
+    }
+}
+
+/// The frames an inspect REPLY shows, innermost first, at most this many.
+const INSPECT_FRAMES: usize = 16;
+
+/// What an inspect REPLY says: its status (`ok`, or `busy` when the session
+/// reached no safe point, its snapshot then an older one), generation and
+/// age, and its stack's functions, innermost first.
+fn inspection(reply: &str) -> Json {
+    let Some(answer) = reply.lines().find_map(|line| serde_json::from_str::<Json>(line).ok()) else {
+        return json!({"error": format!("unreadable: {}", tail(reply))});
+    };
+    let frames: Vec<Json> = answer["snapshot"]["frames"].as_array().map(|frames| {
+        frames.iter().take(INSPECT_FRAMES).map(|frame| match &frame["fn"] {
+            Json::String(name) => json!(name),
+            other => json!(format!("<{}>", other["type"].as_str().unwrap_or("?"))),
+        }).collect()
+    }).unwrap_or_default();
+    json!({"status": answer["status"], "generation": answer["generation"], "age_ms": answer["age_ms"],
+           "depth": answer["snapshot"]["depth"], "frames": frames})
 }
 
 fn tell(side: &Side, server: &str, record: &Path) {
@@ -365,6 +420,8 @@ pub fn supervise(argv: &[String]) -> i32 {
     };
     record.json["failed"] = json!(why);
     record.note("target-failed", json!({"why": why}));
+    // What it was running, asked before it is stopped.
+    record.note("target-inspected", inspect(&plan.server, &plan.record.with_extension("inspect.json")));
     stop(&plan.server, pid);
     wait_until(Instant::now() + Duration::from_secs(30), || settled(&plan.server));
     let (failed, _) = attempt(&plan, &plan.old, &plan.keep, "rollback", &mut record);
@@ -465,6 +522,26 @@ mod tests {
         let kinds: Vec<&str> = notes.iter().map(|n| n.split_once(':').unwrap().0).collect();
         assert_eq!(kinds, ["no answer", "client", "window", "init", "answer"]);
         assert_eq!(notes[4], "answer: slower than 1 s: 1.5 s");
+        let slow = waiting(&notes[4], Duration::from_millis(1500), Some(up.clone()));
+        assert_eq!((slow["health"]["restore"].as_str(), slow["took"].as_f64()), (Some("running"), Some(1.5)), "a slow answer says what it answered");
+        assert!(waiting("no answer: no answer within 30s", Duration::from_secs(30), None).get("health").is_none());
+    }
+
+    /// A failed target's inspect reply, read: a fresh one names its stack;
+    /// a busy one says its snapshot is older; none says why.
+    #[test]
+    fn an_inspection_says_what_the_target_ran() {
+        let fresh = r#"{"v":1,"status":"ok","generation":7,"age_ms":3,"snapshot":{"frames":[{"fn":"romacs-agent--drain","args":"x"},{"fn":{"type":"function"}},{"fn":"timer-event-handler"}],"depth":3}}"#;
+        let said = inspection(&format!("{fresh}\n"));
+        assert_eq!(said["status"], "ok");
+        assert_eq!((said["generation"].as_u64(), said["age_ms"].as_u64(), said["depth"].as_u64()), (Some(7), Some(3), Some(3)));
+        assert_eq!(said["frames"], json!(["romacs-agent--drain", "<function>", "timer-event-handler"]));
+        let busy = r#"{"v":1,"status":"busy","detail":"no safe point","generation":2,"age_ms":290000,"snapshot":{"frames":[{"fn":"string-match"}],"depth":1}}"#;
+        let said = inspection(busy);
+        assert_eq!((said["status"].as_str(), said["age_ms"].as_u64()), (Some("busy"), Some(290_000)), "a busy reply's snapshot is an older one");
+        let deep = json!({"status": "ok", "snapshot": {"frames": vec![json!({"fn": "f"}); 40]}}).to_string();
+        assert_eq!(inspection(&deep)["frames"].as_array().unwrap().len(), INSPECT_FRAMES);
+        assert!(inspection("romacs-mcp: Connection refused").get("error").is_some());
     }
 
     #[test]
