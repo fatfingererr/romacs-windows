@@ -137,17 +137,18 @@
                      (romacs-mcp--arguments (plist-get tool :schema) arguments)
                      (json-parse-string (funcall (plist-get tool :handler) arguments)
                                         :object-type 'plist :false-object :false :null-object nil))))
-           (plan (funcall call "gnosis_model_card_preview" "resource" resource "type" "find"
-                          "target" "other" "tags" ["anatomy"])))
+           (plan (funcall call "gnosis_model" "action" "card_preview" "resource" resource
+                          "type" "find" "target" "other" "tags" ["anatomy"])))
       (should (equal (plist-get plan :question) "Click the other triangle."))
       (should-not (gnosis-select 'id 'themata nil t))
-      (let ((saved (funcall call "gnosis_model_card_save" "plan-token" (plist-get plan :plan-token))))
+      (let ((saved (funcall call "gnosis_model" "action" "card_save"
+                            "plan-token" (plist-get plan :plan-token))))
         (should (equal (plist-get (plist-get saved :item) :answers) ["other"]))
-        (should (equal (plist-get (funcall call "gnosis_model_card_save" "plan-token"
-                                           (plist-get plan :plan-token))
+        (should (equal (plist-get (funcall call "gnosis_model" "action" "card_save"
+                                           "plan-token" (plist-get plan :plan-token))
                                   :thema-id)
                        (plist-get saved :thema-id))))
-      (should (eq (plist-get (funcall call "gnosis_model_status") :available) :false)))))
+      (should (eq (plist-get (funcall call "gnosis_model" "action" "status") :available) :false)))))
 
 (provide 'gnosis-test-agent-model)
 ;;; gnosis-test-agent-model.el ends here

@@ -57,9 +57,34 @@
 (declare-function romacs-agent-mark "romacs-agent" (id kind on))
 (declare-function romacs-agent-id "romacs-agent" (session))
 (declare-function romacs-startup-progress "animate.rs" (stage &optional label state))
+(declare-function gnosis--ensure-db "gnosis-db" ())
+(declare-function gnosis-sqlite-close "gnosis-sqlite" (db))
+(declare-function gnosis-agent--release "gnosis-agent" (record))
+(declare-function gnosis-dashboard-mode "gnosis-dashboard" ())
+(declare-function gnosis-dashboard--cancel-load "gnosis-dashboard" (&optional keep-generation))
+(declare-function gnosis-dashboard--load-stats "gnosis-dashboard" (buffer marker generation))
+(declare-function gnosis-insert-separator "gnosis" ())
+(declare-function gnosis-center-string "gnosis" (str))
+(declare-function gnosis-exam-mode "gnosis-exam" ())
+(declare-function gnosis-exam-refresh "gnosis-exam" ())
+(declare-function gnosis-inbox--live-p "gnosis-inbox" (&optional occurrence))
+(declare-function gnosis-inbox--restore-buffer "gnosis-inbox" (buffer &optional file current))
 (defvar savehist-minibuffer-history-variables)
 (defvar savehist-additional-variables)
 (defvar uniquify-managed)
+(defvar gnosis-db)
+(defvar gnosis-sqlite--transaction-dbs)
+(defvar gnosis-agent--launches)
+(defvar gnosis-dashboard--buffer-owner)
+(defvar gnosis-dashboard--timer)
+(defvar gnosis-dashboard--history)
+(defvar gnosis-dashboard--database)
+(defvar gnosis-dashboard--load-generation)
+(defvar gnosis-dashboard-modules)
+(defvar gnosis-dashboard-timer-delay)
+(defvar gnosis-exam--retired)
+(defvar gnosis-inbox--file)
+(defvar gnosis-inbox--current)
 
 ;;;; The protocol packages use
 
@@ -308,7 +333,8 @@ aside), input typed and not yet sent, or when the mark is not placed."
 
 (defun warm-restart--handler ()
   "The desktop handler restoring the current buffer, or nil."
-  (and desktop-save-buffer (cdr (assq major-mode desktop-buffer-mode-handlers))))
+  (or (and desktop-save-buffer (cdr (assq major-mode desktop-buffer-mode-handlers)))
+      (and (warm-restart--gnosis-view-descriptor) #'warm-restart--gnosis-restore-view)))
 
 (defun warm-restart--regenerable ()
   "Why the current buffer is a view rebuilt by its package, or nil."
@@ -503,9 +529,10 @@ is not portable."
                          (list :strategy 'indirect
                                :base (with-current-buffer (buffer-base-buffer) (warm-restart--buffer-id)))))
       ('handler
-       (let ((misc (and (functionp desktop-save-buffer)
-                        (let ((desktop-dirname (warm-restart--directory)))
-                          (warm-restart--strip (funcall desktop-save-buffer desktop-dirname) t)))))
+       (let ((misc (cond ((functionp desktop-save-buffer)
+                          (let ((desktop-dirname (warm-restart--directory)))
+                            (warm-restart--strip (funcall desktop-save-buffer desktop-dirname) t)))
+                         ((warm-restart--gnosis-view-descriptor)))))
          (if (warm-restart--portable-p misc)
              (append (warm-restart--common) (list :strategy 'handler :misc misc :file buffer-file-name))
            (list :lost (buffer-name) :reason (format "%s data is not portable" major-mode))))))))
@@ -2364,6 +2391,116 @@ replaces a pending one.  Return `warm-restart-last-result'."
   "Cancel a pending `warm-restart-request'."
   (interactive)
   (when warm-restart--request (warm-restart--request-end (list :status 'cancelled))))
+
+;;;; Passive Gnosis integration
+
+(defconst warm-restart--gnosis-view-modes
+  '((gnosis-dashboard-mode . dashboard)
+    (gnosis-dashboard-themata-mode . dashboard)
+    (gnosis-dashboard-tags-mode . dashboard)
+    (gnosis-dashboard-nodes-mode . dashboard)
+    (gnosis-exam-mode . exam)
+    (gnosis-inbox-mode . inbox))
+  "Gnosis view major modes restored passively across a warm restart.
+Active review encounters (`gnosis-mode') are never snapshotted; they
+remain persisted in SQLite `study_session' for `gnosis-review-resume'.")
+
+(defun warm-restart--gnosis-view-descriptor ()
+  "Return a portable descriptor for the current Gnosis view buffer, or nil.
+Never opens or queries `gnosis-db' and ignores retired or file-visiting
+buffers as well as active review encounters."
+  (unless buffer-file-name
+    (pcase (cdr (assq major-mode warm-restart--gnosis-view-modes))
+      ('dashboard
+       (when (eq (bound-and-true-p gnosis-dashboard--buffer-owner) 'dashboard)
+         (list :view 'dashboard)))
+      ('exam
+       (unless (bound-and-true-p gnosis-exam--retired)
+         (list :view 'exam)))
+      ('inbox
+       (when (and (fboundp 'gnosis-inbox--live-p) (gnosis-inbox--live-p))
+         (list :view 'inbox
+               :file (bound-and-true-p gnosis-inbox--file)
+               :current (bound-and-true-p gnosis-inbox--current)))))))
+
+(defun warm-restart--gnosis-close-db ()
+  "Close `gnosis-db' cleanly before handover to release SQLite and WAL locks.
+Pending agent launch timers and dashboard timers for that handle are
+cancelled first; `gnosis--ensure-db' reopens the database lazily on demand."
+  (when (and (boundp 'gnosis-db) gnosis-db
+             (not (and (boundp 'gnosis-sqlite--transaction-dbs)
+                       (memq gnosis-db gnosis-sqlite--transaction-dbs))))
+    (when (and (boundp 'gnosis-agent--launches) (fboundp 'gnosis-agent--release))
+      (dolist (record (copy-sequence gnosis-agent--launches))
+        (when (eq (plist-get record :db) gnosis-db)
+          (gnosis-agent--release record))))
+    (when (fboundp 'gnosis-dashboard--cancel-load)
+      (dolist (buffer (buffer-list))
+        (with-current-buffer buffer
+          (when (and (boundp 'gnosis-dashboard--timer) (timerp gnosis-dashboard--timer))
+            (gnosis-dashboard--cancel-load)))))
+    (let ((db gnosis-db))
+      (setq gnosis-db nil)
+      (ignore-errors
+        (if (fboundp 'gnosis-sqlite-close)
+            (gnosis-sqlite-close db)
+          (sqlite-close db))))))
+
+(defun warm-restart--gnosis-activate-dashboard (buffer)
+  "Passively restore a Gnosis dashboard view in BUFFER without stealing focus."
+  (require 'gnosis-dashboard)
+  (with-current-buffer buffer
+    (let ((inhibit-read-only t)
+          (db (gnosis--ensure-db)))
+      (erase-buffer)
+      (gnosis-dashboard-mode)
+      (setq gnosis-dashboard--history nil
+            gnosis-dashboard--database db)
+      (funcall (symbol-value (car gnosis-dashboard-modules)))
+      (gnosis-insert-separator)
+      (let ((stats-start (point-marker))
+            (gen gnosis-dashboard--load-generation))
+        (insert (gnosis-center-string "Loading statistics..."))
+        (goto-char (point-min))
+        (setq gnosis-dashboard--timer
+              (run-with-timer gnosis-dashboard-timer-delay nil
+                              #'gnosis-dashboard--load-stats
+                              buffer stats-start gen))))))
+
+(defun warm-restart--gnosis-activate-view (buffer misc)
+  "Re-populate restored Gnosis BUFFER described by MISC."
+  (when (and (buffer-live-p buffer) (not (buffer-file-name buffer)))
+    (pcase (plist-get misc :view)
+      ('dashboard (warm-restart--gnosis-activate-dashboard buffer))
+      ('exam
+       (require 'gnosis-exam)
+       (with-current-buffer buffer
+         (gnosis-exam-mode)
+         (gnosis-exam-refresh)))
+      ('inbox
+       (require 'gnosis-inbox)
+       (gnosis-inbox--restore-buffer buffer (plist-get misc :file) (plist-get misc :current))))))
+
+(defun warm-restart--gnosis-restore-view (_file name misc)
+  "Restore Gnosis view buffer NAME from MISC, deferring DB work when passive."
+  (let* ((buffer (get-buffer-create name))
+         (activate (lambda () (warm-restart--gnosis-activate-view buffer misc))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert "Restoring Gnosis view...\n"))
+      (setq buffer-read-only t))
+    (if (bound-and-true-p warm-restart-passive)
+        (setq warm-restart-activate-functions
+              (append warm-restart-activate-functions (list activate)))
+      (funcall activate))
+    buffer))
+
+(dolist (entry warm-restart--gnosis-view-modes)
+  (unless (assq (car entry) desktop-buffer-mode-handlers)
+    (push (cons (car entry) #'warm-restart--gnosis-restore-view) desktop-buffer-mode-handlers)))
+
+(add-hook 'warm-restart-before-handover-functions #'warm-restart--gnosis-close-db)
 
 (provide 'warm-restart)
 ;;; warm-restart.el ends here

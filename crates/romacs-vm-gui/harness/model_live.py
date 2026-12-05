@@ -4,7 +4,7 @@ TMPDIR (server_live.py), on a synthetic scene and a private Gnosis database.
 Real pointer and key input; nothing reads or writes a user's data.
 
   journey  the scene imports; the agent tools see the renderer and the
-           scene; `gnosis_model_show' opens a viewer whose picture is
+           scene; `gnosis_model' opens a viewer whose picture is
            drawn (screenshot); a real click is observed as a pick on the
            left cube, never an answer; a drag orbits and the old pick is no
            longer current; the wheel zooms; a Find card previews, saves,
@@ -176,23 +176,23 @@ def journey(args, base):
         source = scene(s.root / 'work' / 'scene')
         resource = s.value(f'(setq model-live-resource (gnosis-model-import {json.dumps(str(source))}))')
         text_id = s.value('(gnosis-add-thema-fields "basic" "Capital of Greece?" nil (list "Athens") "" (list "geo") 0 nil)')
-        status = s.tool('gnosis_model_status')
+        status = s.tool('gnosis_model', action='status')
         checks['renderer available'] = status.get('available') is True
-        scenes = s.tool('gnosis_model_scenes')['scenes']
+        scenes = s.tool('gnosis_model', action='scenes')['scenes']
         checks['scene listed'] = [x['resource'] for x in scenes] == [resource]
-        described = s.tool('gnosis_model_describe', resource=resource)
+        described = s.tool('gnosis_model', action='describe', resource=resource)
         checks['targets described'] = [t['id'] for t in described['targets']] == ['left', 'right']
 
-        shown = s.tool('gnosis_model_show', resource=resource)
+        shown = s.tool('gnosis_model', action='show', resource=resource)
         viewer = shown['viewer']
-        until(lambda: s.tool('gnosis_model_observe', viewer=viewer)['ready'] is True, 30, 'the viewer ready')
+        until(lambda: s.tool('gnosis_model', action='observe', viewer=viewer)['ready'] is True, 30, 'the viewer ready')
         x, y, size = s.glyph()
         left, right = centres(x, y, size)
         checks['picture drawn'] = s.shot(shots / '1-shown.png')
 
         s.pointer.click(*left)
-        picked = until(lambda: ((s.tool('gnosis_model_observe', viewer=viewer).get('pick') or {}).get('mesh') and
-                                s.tool('gnosis_model_observe', viewer=viewer)['pick']), 15, 'a pick on a mesh')
+        picked = until(lambda: ((s.tool('gnosis_model', action='observe', viewer=viewer).get('pick') or {}).get('mesh') and
+                                s.tool('gnosis_model', action='observe', viewer=viewer)['pick']), 15, 'a pick on a mesh')
         checks['click observed on the left cube'] = (picked['mesh'] == 'left' and picked['kind'] == 'observation'
                                                     and [t['id'] for t in picked['targets']] == ['left']
                                                     and picked['current'] is True)
@@ -200,30 +200,30 @@ def journey(args, base):
 
         s.pointer.drag(x + size // 2, y + size - 20, x + size // 2 + 60, y + size - 20)
         orbited = until(lambda: (lambda o: o if o['view'][0] != 0 and o['ready'] is True else None)(
-            s.tool('gnosis_model_observe', viewer=viewer)), 15, 'an orbit')
+            s.tool('gnosis_model', action='observe', viewer=viewer)), 15, 'an orbit')
         checks['orbit moves the camera, old pick stale'] = orbited['pick']['current'] is False
         s.pointer.wheel(-2)
         zoomed = until(lambda: (lambda o: o if o['view'][2] > 1.0 else None)(
-            s.tool('gnosis_model_observe', viewer=viewer)), 15, 'a zoom')
+            s.tool('gnosis_model', action='observe', viewer=viewer)), 15, 'a zoom')
         checks['wheel zooms'] = zoomed['view'][2] > 1.0
         s.shot(shots / '3-orbited.png')
 
-        plan = s.tool('gnosis_model_card_preview', resource=resource, type='find', target='left',
+        plan = s.tool('gnosis_model', action='card_preview', resource=resource, type='find', target='left',
                       view=zoomed['view'], tags=['anatomy'])
         checks['preview writes nothing'] = s.value('(length (gnosis-select (quote id) (quote themata) nil t))') == 1
-        saved = s.tool('gnosis_model_card_save', plan_token=plan['plan-token'])
-        again = s.tool('gnosis_model_card_save', plan_token=plan['plan-token'])
+        saved = s.tool('gnosis_model', action='card_save', plan_token=plan['plan-token'])
+        again = s.tool('gnosis_model', action='card_save', plan_token=plan['plan-token'])
         find_id = saved['thema-id']
         checks['card saved and read back'] = (saved['item']['type'] == 'model' and saved['item']['answers'] == ['left']
                                               and saved['item']['question'] == 'Click the left cube.')
         checks['retry returns the first receipt'] = again['thema-id'] == find_id
-        refused = s.tool('gnosis_model_card_preview', resource=resource, type='name', target='left', cues=['right'])
+        refused = s.tool('gnosis_model', action='card_preview', resource=resource, type='name', target='left', cues=['right'])
         checks['invalid card refused'] = 'error' in refused
 
         surface = s.value('(with-current-buffer (gethash %s gnosis-model-explore--viewers)'
                           ' (romacs-model--id (gnosis-model-backend-get :owner)))' % json.dumps(viewer))
-        closed = s.tool('gnosis_model_close', viewer=viewer)
-        stale = s.tool('gnosis_model_observe', viewer=viewer)
+        closed = s.tool('gnosis_model', action='close', viewer=viewer)
+        stale = s.tool('gnosis_model', action='observe', viewer=viewer)
         checks['closed viewer refuses'] = closed['closed'] is True and 'closed or replaced' in stale.get('error', '')
         checks['closed viewer surface freed'] = s.value(f'(if (romacs-surface-destroy {surface}) "live" "freed")') == 'freed'
 

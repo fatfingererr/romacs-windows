@@ -350,8 +350,8 @@ romacs_eval (Emacs Lisp in the editor). Others: buffers and files \
 romacs_option_set/save); agents (romacs_delegate_task, \
 romacs_task_status/send/list/watch/switch/cancel/adopt, romacs_orchestrator_capabilities); restart \
 (romacs_restart, romacs_restart_status, romacs_call_outcome); development (romacs_dev_guide, \
-romacs_dev_check, romacs_live_update, romacs_live_test); gnosis_* (spaced-repetition practice and review). romacs_help \
-lists them all, one line each."
+romacs_dev_check, romacs_live_update, romacs_live_test); gnosis (gnosis_study, gnosis_tutor, \
+gnosis_content, gnosis_cards, gnosis_model). romacs_help lists them all, one line each."
   "What an MCP client is told at initialization: the entry points and the
 tools' groups, short, since every session pays for it.")
 
