@@ -38,5 +38,9 @@ fn a_region_is_checked_and_its_marks_follow_edits() {
     assert_eq!(eval(&mut vm, "(condition-case nil (romacs-spell-suggest \"zork\") (error 'failed))"), "failed");
     eval(&mut vm, "(romacs-spell-set-languages nil)");
     assert_eq!(eval(&mut vm, "(list (romacs-spell-languages) (romacs-spell-check-region (point-min) (point-max)))"), "(nil nil)");
+    // With checking off, words and strings are checked against languages given.
+    assert_eq!(eval(&mut vm, &format!("(romacs-spell-misspelled \"helo world qqq\" {language})")), "((0 . 4) (11 . 14))");
+    assert_eq!(eval(&mut vm, &format!("(romacs-spell-suggest \"helo\" {language})")), "(\"hello\")");
+    assert_eq!(eval(&mut vm, "(romacs-spell-misspelled \"helo\")"), "nil");
     std::fs::remove_dir_all(dir).expect("cleanup");
 }

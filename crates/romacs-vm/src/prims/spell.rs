@@ -37,11 +37,20 @@ fn romacs_spell_check_region(cx, beg: Value, end: Value) {
     cx.spell_check_region(beg, end)
 }}
 
-// (romacs-spell-suggest WORD): t when WORD is spelled right in the current
-// buffer's languages, else its suggestions, best first (C-g stops the wait).
+// (romacs-spell-suggest WORD &optional LANGUAGES): t when WORD is spelled
+// right in LANGUAGES (as `romacs-spell-set-languages' takes them; nil: the
+// current buffer's), else its suggestions, best first (C-g stops the wait).
 defsubr! { name = "romacs-spell-suggest", gnu = "romacs:spell", effect = Global,
-fn romacs_spell_suggest(cx, word: Value) {
-    cx.spell_suggest(word)
+fn romacs_spell_suggest(cx, word: Value; optional languages: Value) {
+    cx.spell_suggest(word, languages)
+}}
+
+// (romacs-spell-misspelled STRING &optional LANGUAGES): the misspelled
+// words of STRING in LANGUAGES (nil: the current buffer's), each (START
+// . END), character offsets from zero, in order (C-g stops the wait).
+defsubr! { name = "romacs-spell-misspelled", gnu = "romacs:spell", effect = Global,
+fn romacs_spell_misspelled(cx, string: Value; optional languages: Value) {
+    cx.spell_misspelled(string, languages)
 }}
 
 // (romacs-spell-accept WORD): accept WORD in every language of its script

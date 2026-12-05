@@ -42,10 +42,35 @@ impl Leaf<'_> {
         Ok(Language { name: self.spell_string(*name)?, aff: self.spell_string(*aff)?.into(), dic: self.spell_string(*dic)?.into(), personal })
     }
 
+    /// LANGUAGES, a list of what `spell_language` reads.
+    fn spell_language_list(&mut self, languages: Value) -> R<Vec<Language>> {
+        self.vm.list_values(languages).map_err(Fault::Error)?.into_iter().map(|l| self.spell_language(l)).collect()
+    }
+
+    /// LANGUAGES, or the current buffer's when nil.
+    fn spell_languages_or_buffers(&mut self, languages: Value) -> R<Vec<Language>> {
+        if languages != Value::NIL { return self.spell_language_list(languages); }
+        let buffer = self.current_buffer()?;
+        Ok(self.vm.spell_text(buffer).map(|t| t.spell.borrow().languages().to_vec()).unwrap_or_default())
+    }
+
+    /// TEXTS checked against LANGUAGES, waiting for the thread; an error
+    /// when their dictionaries failed to load.
+    fn spell_check_now(&mut self, languages: Vec<Language>, texts: Vec<String>) -> R<service::Checked> {
+        let slot = service::check(service::Job { languages, spans: texts }, None);
+        let checked = self.quittable(|cx| loop {
+            if let Some(checked) = service::take(&slot) { return Ok(checked); }
+            // The spell thread's answer, between polls for C-g.
+            std::thread::sleep(POLL);
+            cx.native_poll()?;
+        })?;
+        if checked.problems.is_empty() { Ok(checked) } else { Err(Fault::Error(checked.problems.join("; "))) }
+    }
+
     /// Check BUFFER against LANGUAGES from now on; nil turns checking off.
     pub(crate) fn spell_set_languages(&mut self, languages: Value, buffer: Value) -> R<Value> {
         let buffer = self.spell_buffer(buffer)?;
-        let languages = self.vm.list_values(languages).map_err(Fault::Error)?.into_iter().map(|l| self.spell_language(l)).collect::<R<Vec<_>>>()?;
+        let languages = self.spell_language_list(languages)?;
         let changed = self.spell_of(buffer)?.spell.borrow_mut().set_languages(languages);
         if changed { self.vm.spell_marks_changed(buffer); }
         Ok(Value::NIL)
@@ -106,27 +131,31 @@ impl Leaf<'_> {
         self.spell_errors(beg, end)
     }
 
-    /// WORD checked against the current buffer's languages: t when it is
-    /// spelled right, else its suggestions, best first.
-    pub(crate) fn spell_suggest(&mut self, word: Value) -> R<Value> {
+    /// WORD checked against LANGUAGES (nil: the current buffer's): t when
+    /// it is spelled right, else its suggestions, best first.
+    pub(crate) fn spell_suggest(&mut self, word: Value, languages: Value) -> R<Value> {
         let text = self.spell_string(word)?;
-        let buffer = self.current_buffer()?;
-        let languages = self.spell_of(buffer)?.spell.borrow().languages().to_vec();
-        let job = service::Job { languages: languages.clone(), spans: vec![text.clone()] };
-        let slot = service::check(job, None);
-        let checked = self.quittable(|cx| loop {
-            if let Some(checked) = service::take(&slot) { return Ok(checked); }
-            // The spell thread's answer, between polls for C-g.
-            std::thread::sleep(POLL);
-            cx.native_poll()?;
-        })?;
-        if !checked.problems.is_empty() { return Err(Fault::Error(checked.problems.join("; "))); }
+        let languages = self.spell_languages_or_buffers(languages)?;
+        let checked = self.spell_check_now(languages.clone(), vec![text.clone()])?;
         if checked.errors.iter().all(Vec::is_empty) { return Ok(Value::TRUE); }
         let found = self.spell_wait(&service::suggestions(languages, text))?.unwrap_or_default();
         Ok(found.into_iter().rev().fold(Value::NIL, |tail, s| {
             let s = self.make_string(s.into_bytes(), true);
             self.cons(s, tail)
         }))
+    }
+
+    /// The misspelled words of STRING in LANGUAGES (nil: the current
+    /// buffer's), each (START . END) in characters from zero.
+    pub(crate) fn spell_misspelled(&mut self, string: Value, languages: Value) -> R<Value> {
+        let text = self.spell_string(string)?;
+        let languages = self.spell_languages_or_buffers(languages)?;
+        if languages.is_empty() { return Ok(Value::NIL); }
+        let errors = self.spell_check_now(languages, vec![text])?.errors.into_iter().next().unwrap_or_default();
+        errors.into_iter().rev().try_fold(Value::NIL, |tail, r| {
+            let pair = self.cons(offset(r.start)?, offset(r.end)?);
+            Ok(self.cons(pair, tail))
+        })
     }
 
     /// Accept WORD for the session, everywhere: every text checks again.
@@ -151,6 +180,11 @@ impl Leaf<'_> {
 /// Buffer position P as a text offset.
 fn spell_offset(p: i64) -> usize {
     usize::try_from(p - 1).unwrap_or(0)
+}
+
+/// Character offset O as a Lisp integer.
+fn offset(o: usize) -> R<Value> {
+    Value::integer(i64::try_from(o).unwrap_or(i64::MAX)).map_err(Fault::Error)
 }
 
 /// Text offset O as a buffer position.
