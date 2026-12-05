@@ -525,7 +525,6 @@ views are told.  What is kept stays its records' state
 Reads the whole file when <= 256 KiB and only the last turn when larger.
 Signals on an unreadable journal; returns non-nil when handled."
   (when-let* ((dir (romacs-agent-dir session))
-              ((not (romacs-agent-events-p session)))
               (journal (expand-file-name "journal.jsonl" dir))
               ((file-exists-p journal)))
     (let* ((attrs (file-attributes journal))

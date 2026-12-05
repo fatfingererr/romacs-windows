@@ -1681,8 +1681,8 @@ on RET."
     ('compacted (romacs-agent-log--compacted event))
     ;; A harness transcript's line not going on from the one above it.
     ('seam (romacs-agent-log--note event "goes on from an earlier point"))
-    ('large (romacs-agent-log--note event (format "a record of %s, not shown"
-                                                  (file-size-human-readable (plist-get event :bytes)))))
+    ('large (romacs-agent-log--note event (format "a record of %s (%d bytes), not shown"
+                                                  (file-size-human-readable (plist-get event :bytes)) (plist-get event :bytes))))
     ('exit (romacs-agent-log--exit session event))
     ('renewed (romacs-agent-log--note event (if-let* ((provider (plist-get event :provider)))
                                                 (format "switched to %s: a new conversation, briefed on this one" provider)
@@ -2083,28 +2083,49 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
   "Rust pager budget `(LINES BYTES SCAN)' for tail-first `journal.jsonl' pages.")
 
 (defun romacs-agent-log--journal-records (items)
-  "Parse `journal.jsonl' Rust page ITEMS into a list of JSON record hash tables."
+  "`journal.jsonl' Rust page ITEMS as records for `romacs-agent-log--replay-ring':
+a line's JSON hash table, a record too long to read its `large' event."
   (delq nil (mapcar (lambda (item)
-                      (when (eq (car-safe item) 'line)
-                        (let ((rec (ignore-errors
-                                     (json-parse-string (nth 3 item) :object-type 'hash-table
-                                                        :null-object :null :false-object :false))))
-                          (and (hash-table-p rec) rec))))
+                      (pcase item
+                        (`(line ,_ ,_ ,text)
+                         (let ((rec (ignore-errors
+                                      (json-parse-string text :object-type 'hash-table
+                                                         :null-object :null :false-object :false))))
+                           (and (hash-table-p rec) rec)))
+                        (`(large ,seg ,off ,bytes) (list :type 'large :bytes bytes :at (cons seg off)))))
                     items)))
+
+(defun romacs-agent-log--sqlite-before (session items)
+  "The seq SESSION's SQLite records are drawn up to above `journal.jsonl''s
+first page ITEMS, or nil when none come before it: an imported session
+whose journal began anew goes on from them (`romacs-agent--host-command'),
+and one whose journal is kept as well holds them twice."
+  (when-let* (((romacs-agent-events-p session))
+              (line (cl-find 'line items :key #'car-safe))
+              (record (ignore-errors (json-parse-string (nth 3 line))))
+              (first (gethash "seq" record))
+              ((integerp first))
+              (end (min first (romacs-agent-events-end session)))
+              ((> end 1)))
+    end))
 
 (defun romacs-agent-log--journal-earlier (session handle)
   "Draw one earlier Rust-paged `journal.jsonl' page above the current chat."
   (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
          (more (plist-get page :hole))
-         (records (romacs-agent-log--journal-records (plist-get page :items)))
-         (imported (and (not more) (romacs-agent-imported session)))
-         (read (and imported (romacs-agent-log--read-imported session imported))))
-    (romacs-agent-log--draw-above
-     session (and (or more (cdr read)) 'transcript)
-     (lambda ()
-       (when read (funcall (car read)))
-       (when records (romacs-agent-log--replay-ring session records nil))))
-    (unless more (romacs-agent-log--close-handle))))
+         (items (plist-get page :items)))
+    (unless more (romacs-agent-log--close-handle))
+    (let* ((sqlite-end (and (not more) (romacs-agent-log--sqlite-before session items)))
+           (imported (and (not more) (not sqlite-end) (romacs-agent-imported session)))
+           (read (and imported (romacs-agent-log--read-imported session imported)))
+           (next-from (cond (more 'transcript)
+                            (sqlite-end sqlite-end)
+                            ((cdr read) 'transcript))))
+      (romacs-agent-log--draw-above
+       session next-from
+       (lambda ()
+         (when read (funcall (car read)))
+         (when items (romacs-agent-log--replay-ring session (romacs-agent-log--journal-records items) nil)))))))
 
 (defun romacs-agent-log--transcript-earlier (session)
   "Draw the page of SESSION's harness transcript above what the chat shows."
@@ -2237,7 +2258,8 @@ trailing missing placeholder for the active live ring segment."
       (nreverse out))))
 
 (defun romacs-agent-log--replay-ring (session records &optional keep-stream)
-  "Replay ring RECORDS into the current chat for SESSION.
+  "Replay ring RECORDS into the current chat for SESSION; one that is an
+event (a `large' record's) is drawn as it is.
 When KEEP-STREAM is non-nil, leave any open streaming block unclosed."
   (let ((scratch (romacs-agent-replay-copy session nil))
         (buffer (current-buffer)))
@@ -2250,7 +2272,10 @@ When KEEP-STREAM is non-nil, leave any open streaming block unclosed."
                      (when-let* ((seq (plist-get event :seq)))
                        (setq romacs-agent-log--seq (max romacs-agent-log--seq seq))))))))
       (dolist (record records)
-        (romacs-agent-replay-record scratch record)))
+        (if (hash-table-p record)
+            (romacs-agent-replay-record scratch record)
+          (romacs-agent-log--close-stream)
+          (romacs-agent-log-draw session record))))
     (unless keep-stream (romacs-agent-log--close-stream))))
 
 (defun romacs-agent-log--pos-anchor (pos)
@@ -2339,7 +2364,6 @@ Preserves the composer draft and each window's scroll position and point."
   "Fill the current chat tail-first from SESSION's `journal.jsonl' via Rust.
 Returns non-nil when `journal.jsonl' existed and was paged."
   (when-let* ((dir (romacs-agent-dir session))
-              ((not (romacs-agent-events-p session)))
               (journal (expand-file-name "journal.jsonl" dir))
               ((and (file-exists-p journal) (not (file-directory-p journal))))
               (handle (condition-case nil (romacs--harness-log-open (list journal) 'journal) (error nil))))
@@ -2347,20 +2371,26 @@ Returns non-nil when `journal.jsonl' existed and was paged."
       (unwind-protect
           (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
                  (more (plist-get page :hole))
-                 (records (romacs-agent-log--journal-records (plist-get page :items))))
-            (when more
+                 (items (plist-get page :items))
+                 (sqlite-end (and (not more) (romacs-agent-log--sqlite-before session items))))
+            (cond
+             (more
               (setq keep t)
               (let ((inhibit-quit t)) (romacs-agent-log--keep-transcript handle 'journal))
-              (setq romacs-agent-log--from 'transcript)
+              (setq romacs-agent-log--from 'transcript))
+             (sqlite-end
+              (setq romacs-agent-log--from sqlite-end)))
+            (when romacs-agent-log--from
               (romacs-agent-log--writing
                 (save-excursion
                   (goto-char (point-min))
-                  (insert (romacs-agent-log--earlier-line 'transcript)))))
-            (when (and (not more) (romacs-agent-imported session))
+                  (insert (romacs-agent-log--earlier-line romacs-agent-log--from)))))
+            (when (and (not more) (not sqlite-end) (romacs-agent-imported session))
               (romacs-agent-log-draw-imported session (romacs-agent-imported session)))
-            (when records
+            (when items
               (romacs-agent-log--replay-ring
-               session records (memq (romacs-agent-state session) '(running waiting-approval))))
+               session (romacs-agent-log--journal-records items)
+               (memq (romacs-agent-state session) '(running waiting-approval))))
             (romacs-agent-log--sync-asks session)
             t)
         (unless keep (romacs-agent-history-close handle))))))
