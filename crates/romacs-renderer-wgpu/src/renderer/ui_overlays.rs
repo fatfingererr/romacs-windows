@@ -997,4 +997,3 @@ impl WgpuRenderer {
         self.submit_commands(Some(encoder.finish()));
     }
 }
-
