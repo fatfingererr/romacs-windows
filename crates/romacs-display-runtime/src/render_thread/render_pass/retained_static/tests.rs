@@ -1,5 +1,5 @@
 use romacs_display_protocol::frame_glyphs::{
-    CursorStyle, DisplaySlotId, FrameGlyphBuffer, WindowCursor,
+    CursorStyle, FrameGlyphBuffer, WindowCursor,
 };
 use romacs_display_protocol::{Color, DisplayWindowId};
 
@@ -8,7 +8,6 @@ fn cursor_frame() -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(20.0, 20.0);
     frame.window_cursors.push(WindowCursor {
         window_id,
-        slot_id: DisplaySlotId::ZERO,
         x: 1.0,
         y: 2.0,
         width: 3.0,
@@ -16,8 +15,8 @@ fn cursor_frame() -> FrameGlyphBuffer {
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
-        ascent: 0.0,
         active: true,
+        char_cell: None,
     });
     frame
 }

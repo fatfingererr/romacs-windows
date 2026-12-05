@@ -6,8 +6,9 @@
 ;; The popups that rewrite or extend history: merge, rebase, cherry-pick,
 ;; revert, reset and tag.  Each acts on the commit at point in a log or
 ;; status buffer (or the marked range, for picks and reverts), else on
-;; one read.  Conflicts leave the operation in progress, which the status
-;; buffer's banner shows with its continue, skip and abort actions.  A
+;; one read; an interactive rebase is planned in vc-rebase.el.
+;; Conflicts leave the operation in progress, which the status buffer's
+;; banner shows with its continue, skip and abort actions.  A
 ;; hard reset names its target once by id and asks first, saying how
 ;; many changed files lose their changes and how many untracked files
 ;; the target tracks are overwritten.
@@ -49,6 +50,7 @@ popup's no-fast-forward switch is on."
   "u" ("Onto upstream" vc-ops-rebase-upstream)
   "e" ("Onto elsewhere" vc-ops-rebase)
   "f" ("Fold fixups" vc-ops-rebase-autosquash)
+  "i" ("Interactively…" vc-rebase-interactive)
   :group ("In progress" :inapt-if #'vc-ops-idle-p)
   "c" ("Continue" vc-ops-continue)
   "s" ("Skip" vc-ops-skip)
@@ -160,7 +162,7 @@ loses and overwrites, ask, and reset to that id; then FINISH."
     (lambda (ids)
       (if-let* ((id (car ids)))
           (vc-ops-step
-           finish root 'status
+           finish root 'status nil
            (vc-ops-then
             finish
             (lambda (status)

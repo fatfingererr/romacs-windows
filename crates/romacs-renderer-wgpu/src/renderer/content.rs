@@ -507,12 +507,7 @@ impl WgpuRenderer {
         // frame's looks as the root frame's does.
         let mut cursor_glow_vertices = Vec::new();
         for cursor in &frame.window_cursors {
-            let (x, y, width, height) = frame.cursor_draw_rect(
-                cursor.slot_id,
-                cursor.style,
-                cursor.ascent,
-                (cursor.x, cursor.y, cursor.width, cursor.height),
-            );
+            let (x, y, width, height) = cursor.rect();
             self.emit_cursor_visual(
                 (x + offset_x, y + offset_y, width, height),
                 cursor.style,
@@ -681,7 +676,7 @@ impl WgpuRenderer {
                             .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
                     if cursor_visible
                         && let Some(inverse) = cursor_inverse_video
-                        && glyph.slot_id().is_some_and(|slot| slot == inverse.slot_id)
+                        && inverse.covers(glyph)
                     {
                         effective_fg = inverse.paint.glyph_foreground;
                         effective_bg = inverse.paint.body_background;

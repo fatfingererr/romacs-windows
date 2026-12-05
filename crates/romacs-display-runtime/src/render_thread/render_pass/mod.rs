@@ -131,8 +131,6 @@ fn render_frame_window_contents_to_surface(
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    extra_line_spacing: f32,
-    extra_letter_spacing: f32,
     compositor_only_hint: bool,
     render_policy: &crate::render_thread::render_quality::RenderQualityPolicy,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
@@ -162,8 +160,6 @@ fn render_frame_window_contents_to_surface(
         window_state,
         child_frame_style,
         scroll_indicators_enabled,
-        extra_line_spacing,
-        extra_letter_spacing,
         compositor_only_hint,
         feature_plan,
         device_lost,
@@ -184,8 +180,6 @@ fn render_frame_window_contents_reserved(
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    extra_line_spacing: f32,
-    extra_letter_spacing: f32,
     compositor_only_hint: bool,
     feature_plan: crate::render_thread::render_quality::RenderFeaturePlan,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
@@ -241,7 +235,7 @@ fn render_frame_window_contents_reserved(
         })?
     };
 
-    let mut frame = render
+    let frame = render
         .take_current_frame_for_render(&acquired)
         .ok_or(FrameRenderFailure::AwaitingContent)?;
     romacs_display_protocol::present_trace::record(
@@ -250,17 +244,6 @@ fn render_frame_window_contents_reserved(
         frame.presentation_id,
     );
     render.begin_presentable_render();
-    if extra_line_spacing != 0.0 || extra_letter_spacing != 0.0 {
-        let frame = std::sync::Arc::make_mut(&mut frame);
-        // Moved glyphs are no longer the layout's (see `layout_identity`).
-        frame.layout_identity = 0;
-        RenderApp::apply_extra_spacing(
-            &mut frame.glyphs,
-            &mut frame.window_cursors,
-            extra_line_spacing,
-            extra_letter_spacing,
-        );
-    }
 
     let native_surface_view = output
         .texture

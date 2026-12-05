@@ -129,7 +129,7 @@ only there."
     (write-region "2\n" nil (expand-file-name "a.txt" root) nil 'silent)
     (write-region "n\n" nil (expand-file-name "n.txt" root) nil 'silent)
     ;; No upstream: the unpushed and unpulled parts come empty, not as an error.
-    (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root k)))))
+    (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root nil k)))))
       (should-not error)
       (should (equal (plist-get status :subject) "one"))
       (should (equal (plist-get status :branch) "main"))
@@ -164,6 +164,21 @@ only there."
       (should (string-match-p "HEAD moved" error)))
     (should (equal (vc-git-status-tests--git root "log" "-1" "--format=%s") "squash! two again\n"))))
 
+;; A session declares `values' special (romacs-editing.el, as GNU's
+;; simple.el does); a join binding that name lost its results and the
+;; status never came.
+(ert-deftest vc-git-status-with-values-special ()
+  (let ((was (special-variable-p 'values)))
+    (unwind-protect
+        (progn
+          (eval '(defvar values nil) t)
+          (should (special-variable-p 'values))
+          (vc-git-status-tests--with-repo
+            (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status root nil k)))))
+              (should-not error)
+              (should (equal (plist-get status :subject) "one")))))
+      (unless was (internal-make-var-non-special 'values)))))
+
 (ert-deftest vc-git-status-unborn-branch ()
   (let* ((scratch (make-temp-file "vc-git-status-" t))
          (process-environment (append (list (concat "HOME=" scratch)
@@ -174,7 +189,7 @@ only there."
           (vc-git-status-tests--git scratch "init" "-q")
           (write-region "x\n" nil (expand-file-name "x" scratch) nil 'silent)
           (vc-git-status-tests--git scratch "add" "x")
-          (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status scratch k)))))
+          (pcase-let ((`(,status ,error) (vc-git-status-tests--wait (lambda (k) (vc-git-status scratch nil k)))))
             (should-not error)
             (should-not (plist-get status :oid))
             (should-not (plist-get status :subject))

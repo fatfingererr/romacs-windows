@@ -5,7 +5,7 @@
 //! change; the render thread keeps the clock, the motion time and the
 //! frames.
 use crate::face::Face;
-use crate::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole};
+use crate::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer};
 use crate::types::{Color, FaceId};
 
 /// One animation over window WINDOW's text: its ROWS by COLS cells,
@@ -264,10 +264,10 @@ fn text_slot(glyph: &FrameGlyph, animation: &TextAnimation) -> Option<DisplaySlo
     match glyph {
         FrameGlyph::Char {
             slot_id,
-            row_role: GlyphRowRole::Text,
+            row_role,
             composed: None,
             ..
-        } if slot_id.window_id.get() as u64 == animation.window => Some(*slot_id),
+        } if row_role.is_text_row() && slot_id.window_id.get() as u64 == animation.window => Some(*slot_id),
         _ => None,
     }
 }
@@ -296,7 +296,8 @@ pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Te
     let mut rows: Vec<u32> = vec![];
     let mut owned = std::collections::HashSet::new();
     for glyph in &frame.glyphs {
-        if let FrameGlyph::Char { slot_id, char, y, row_role: GlyphRowRole::Text, composed: None, .. } = glyph
+        if let FrameGlyph::Char { slot_id, char, y, row_role, composed: None, .. } = glyph
+            && row_role.is_text_row()
             && slot_id.window_id.get() as u64 == animation.window
         {
             if *y > top - 0.5 && *y < top + height.max(1.0) { rows.push(slot_id.row); }

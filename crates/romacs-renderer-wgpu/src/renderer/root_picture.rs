@@ -35,9 +35,8 @@
 //! reset cannot stale it. It is valid for one device scale and raster
 //! policy, is recreated with its surface's size and format, and is dropped
 //! with its device.
-use std::collections::HashMap;
 
-use romacs_display_protocol::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer};
+use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, WindowCursor};
 use romacs_display_protocol::types::Rect;
 
 use super::super::glyph_atlas::WgpuGlyphAtlas;
@@ -106,9 +105,6 @@ struct Shown {
     scale_bits: u32,
     subpixel: bool,
     pictured: bool,
-    /// Per cursor slot: the glyph that places a cursor there and the box of
-    /// the glyphs in it (`slot_facts`), found once per shown frame.
-    slots: HashMap<DisplaySlotId, (Option<usize>, Option<Rect>)>,
 }
 
 impl RootPicture {
@@ -198,7 +194,6 @@ impl RootPicture {
             scale_bits,
             subpixel,
             pictured,
-            slots: HashMap::new(),
         };
         let (shown, painted) = match (plan, shown) {
             // A frame that needs a whole repaint is drawn as it comes: the
@@ -349,7 +344,7 @@ impl RootPicture {
         let picture = self.texture.view().clone();
         let (reach, rows) = patched(self.reach, |reach| {
             for (region, scissor) in pixel_regions(regions, reach, scale, device) {
-                let glyphs = region_glyphs(&shown.indexed, region, reach, &[]);
+                let glyphs = region_glyphs(&shown.indexed, region, reach);
                 with_glyphs(&mut shown.indexed.frame, glyphs, false, |sub| {
                     renderer.render_frame_glyphs_impl(
                         &picture,
@@ -407,41 +402,21 @@ impl RootPicture {
         renderer
             .begin_draw(RenderTarget::new(target, surface))
             .blit_retained(&self.bind_group);
-        // Per cursor, the glyph that places it (`FrameGlyphBuffer::cursor_anchor`),
-        // which goes into every cursor's patch so it places the cursors as the
-        // frame does, and the glyphs in its slot, which its patch covers.
-        let cursors = shown.indexed.frame.window_cursors.clone();
-        let facts: Vec<(Option<usize>, Option<Rect>)> = cursors
-            .iter()
-            .map(|cursor| {
-                *shown
-                    .slots
-                    .entry(cursor.slot_id)
-                    .or_insert_with(|| slot_facts(&shown.indexed.frame, cursor.slot_id))
-            })
-            .collect();
-        let anchors: Vec<usize> = facts.iter().filter_map(|fact| fact.0).collect();
-        // A cursor is placed from its anchor glyph alone (`cursor_draw_rect`
-        // reads nothing else), so its extent is found on a frame of anchors.
-        let mut held = anchors.clone();
-        held.sort_unstable();
-        held.dedup();
-        let anchor_glyphs: Vec<FrameGlyph> = held.iter().map(|&at| shown.indexed.frame.glyphs[at].clone()).collect();
-        let mut extents = Vec::new();
-        with_glyphs(&mut shown.indexed.frame, anchor_glyphs, true, |sub| {
-            extents = renderer.cursor_extents(sub, cursor_visible);
-        });
-        let extents: Vec<Rect> = extents
+        // Each cursor draws at its own rect; its patch also covers the
+        // characters its box shows in inverse video, which are drawn whole.
+        let frame = &shown.indexed.frame;
+        let extents: Vec<Rect> = renderer
+            .cursor_extents(frame, cursor_visible)
             .into_iter()
-            .zip(&facts)
-            .filter_map(|(extent, fact)| extent.map(|extent| fact.1.map_or(extent, |slot| damage::union(extent, slot))))
+            .zip(&frame.window_cursors)
+            .filter_map(|(extent, cursor)| extent.map(|extent| with_covered(&shown.indexed, cursor, extent)))
             .collect();
         let (reach, rows) = patched(self.reach, |reach| {
             for &extent in &extents {
                 let Some((region, scissor)) = pixel_region(reach.grow(extent), scale, device) else {
                     continue;
                 };
-                let glyphs = region_glyphs(&shown.indexed, region, reach, &anchors);
+                let glyphs = region_glyphs(&shown.indexed, region, reach);
                 with_glyphs(&mut shown.indexed.frame, glyphs, true, |sub| {
                     crate::cost::for_cursor(|| {
                         renderer.render_frame_glyphs_impl(
@@ -507,13 +482,21 @@ fn adopt_presentation(shown: &mut FrameGlyphBuffer, frame: &FrameGlyphBuffer) {
     shown.frame_placement = frame.frame_placement;
 }
 
-/// For a cursor on SLOT of FRAME: the glyph that places it, and the box of
-/// every glyph in the slot, which the pass draws in the cursor's inverse
-/// colours wherever it is (a row set shorter than the frame's cell can give
-/// two glyphs one slot).
-fn slot_facts(frame: &FrameGlyphBuffer, slot: DisplaySlotId) -> (Option<usize>, Option<Rect>) {
-    let (anchor, glyphs) = frame.cursor_anchor_and_slot(slot);
-    (anchor, glyphs.filter_map(FrameGlyph::geometry).reduce(damage::union))
+/// EXTENT, where CURSOR draws, grown over the cell of the character its
+/// box draws inverse (`WindowCursor::covers`): only the runs of SHOWN that
+/// touch where that character may be are read.
+fn with_covered(shown: &Indexed, cursor: &WindowCursor, extent: Rect) -> Rect {
+    let Some(bounds) = cursor.inverse_bounds() else {
+        return extent;
+    };
+    shown
+        .runs
+        .iter()
+        .filter(|run| damage::overlaps(run.bounds, bounds))
+        .flat_map(|run| shown.frame.glyphs.range(run.glyphs.clone()))
+        .filter(|glyph| cursor.covers(glyph))
+        .filter_map(FrameGlyph::geometry)
+        .fold(extent, damage::union)
 }
 
 /// Where A and B, both on whole device pixels at SCALE, overlap on a
@@ -560,8 +543,8 @@ fn device_band(m: &Move, scale: f32, size: SnapshotSize) -> Option<(wgpu::Origin
 /// glyphs of every run of SHOWN whose group touches it (bounds grown by
 /// REACH), with the whole visual rows they lie on (`damage::Run::row`, so
 /// underline and box runs that span runs of different heights lay out as in
-/// the whole frame), and ANCHORS, in frame order.
-fn region_glyphs(shown: &Indexed, region: Rect, reach: Reach, anchors: &[usize]) -> Vec<FrameGlyph> {
+/// the whole frame), in frame order.
+fn region_glyphs(shown: &Indexed, region: Rect, reach: Reach) -> Vec<FrameGlyph> {
     let (frame, runs) = (&shown.frame, &shown.runs);
     let mut keys: Vec<_> = runs
         .iter()
@@ -578,22 +561,13 @@ fn region_glyphs(shown: &Indexed, region: Rect, reach: Reach, anchors: &[usize])
         .collect();
     rows.sort_unstable();
     rows.dedup();
-    let picked: Vec<bool> = runs
-        .iter()
-        .map(|run| keys.binary_search(&run.key).is_ok() || rows.binary_search(&run.row).is_ok())
-        .collect();
     let mut glyphs = vec![FrameGlyph::Background {
         bounds: region,
         color: frame.background,
     }];
-    for (run, picked) in runs.iter().zip(picked) {
-        if picked {
+    for run in runs {
+        if keys.binary_search(&run.key).is_ok() || rows.binary_search(&run.row).is_ok() {
             glyphs.extend(frame.glyphs.range(run.glyphs.clone()).cloned());
-        } else {
-            let mut held: Vec<usize> = anchors.iter().copied().filter(|at| run.glyphs.contains(at)).collect();
-            held.sort_unstable();
-            held.dedup();
-            glyphs.extend(held.into_iter().map(|at| frame.glyphs[at].clone()));
         }
     }
     glyphs

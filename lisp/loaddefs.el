@@ -30004,6 +30004,15 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-blame.el
+
+(autoload 'vc-blame "vc-blame"
+"Show who last changed each line of this buffer's file, in the buffer
+(`vc-blame-mode'); turn it off when it shows.  Where the file's backend
+blames no files, annotate it (`vc-annotate')." t)
+(register-definition-prefixes "vc-blame" '("vc-blame-"))
+
+
 ;;; Generated autoloads from vc/vc-change.el
 
 (autoload 'vc-change-show "vc-change"
@@ -30014,10 +30023,11 @@ shown as it is; `vc-change-refresh' lists its files again.
 
 (fn ROOT BASE TARGET &optional TITLE)")
 (autoload 'vc-change-show-revision "vc-change"
-"Show what REVISION changed from its first parent.
+"Show what REVISION changed from its first parent, the view called TITLE
+(by default REVISION and its short id).
 Interactively, the revision at point in a log, else one read.
 
-(fn REVISION)" t)
+(fn REVISION &optional TITLE)" t)
 (autoload 'vc-change-show-range "vc-change"
 "Show the change from revision BASE to revision TARGET.
 
@@ -30025,6 +30035,11 @@ Interactively, the revision at point in a log, else one read.
 (autoload 'vc-change-show-worktree "vc-change"
 "Show the working tree's change from the revision it was checked out from." t)
 (register-definition-prefixes "vc-change" '("vc-change-"))
+
+
+;;; Generated autoloads from vc/vc-change-marks.el
+
+(register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
 
 
 ;;; Generated autoloads from vc/vc-dir.el
@@ -30124,6 +30139,51 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 (register-definition-prefixes "vc-git" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-git-bisect.el
+
+(register-definition-prefixes "vc-git-bisect" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-blame.el
+
+(register-definition-prefixes "vc-git-blame" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-change.el
+
+(register-definition-prefixes "vc-git-change" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-log.el
+
+(register-definition-prefixes "vc-git-log" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-ops.el
+
+(register-definition-prefixes "vc-git-ops" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-rebase.el
+
+(register-definition-prefixes "vc-git-rebase" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-reflog.el
+
+(register-definition-prefixes "vc-git-reflog" '("vc-git-reflog"))
+
+
+;;; Generated autoloads from vc/vc-git-review.el
+
+(register-definition-prefixes "vc-git-review" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-status.el
+
+(register-definition-prefixes "vc-git-status" '("vc-git-"))
+
+
 ;;; Generated autoloads from vc/vc-log-graph.el
 
 (autoload 'vc-log-graph-show "vc-log-graph"
@@ -30157,7 +30217,12 @@ show the log of the current fileset (`vc-print-log'), with its prompts.
 
 (autoload 'vc-ops-dispatch "vc-ops"
 "Show the popup of the current repository's operations: branches,
-merges, rebases, picks, resets, tags, stashes and remotes." t)
+merges, rebases, picks, resets, tags, bisects, stashes and remotes." t)
+
+
+;;; Generated autoloads from vc/vc-ops-bisect.el
+
+(register-definition-prefixes "vc-ops-bisect" '("vc-ops-"))
 
 
 ;;; Generated autoloads from vc/vc-ops-branch.el
@@ -30185,8 +30250,33 @@ merges, rebases, picks, resets, tags, stashes and remotes." t)
 (register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
 
 
+;;; Generated autoloads from vc/vc-rebase.el
+
+(autoload 'vc-rebase-interactive "vc-rebase"
+"Plan a rewrite of HEAD's commits after BASE in a buffer of its own:
+reorder, reword, edit, squash, fix up or drop each, then rewrite.  With
+TARGET, the newer end of a marked range, refused unless it is HEAD.
+Interactively, the marked range in a log, else the commit at point, else
+one read.
+
+(fn BASE &optional TARGET)" t)
+(register-definition-prefixes "vc-rebase" '("vc-rebase-"))
+
+
+;;; Generated autoloads from vc/vc-reflog.el
+
+(autoload 'vc-reflog "vc-reflog"
+"Show HEAD's reflog in the current worktree: where it has been." t)
+(autoload 'vc-reflog-branch "vc-reflog"
+"Show BRANCH's reflog: where it has pointed.
+
+(fn BRANCH)" t)
+(register-definition-prefixes "vc-reflog" '("vc-reflog-"))
+
+
 ;;; Generated autoloads from vc/vc-review.el
 
+(put 'vc-review-trunk 'safe-local-variable #'stringp)
 (autoload 'vc-review "vc-review"
 "List the current repository's work in flight: its worktrees, and its
 branches with commits the trunk (`vc-review-trunk') lacks, for review." t)

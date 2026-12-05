@@ -257,7 +257,8 @@ HOME and global config, signing off."
                   (kill-buffer log)))
               ;; RET through the real backend reaches the change view.
               (let (shown)
-                (cl-letf (((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+                (cl-letf (((symbol-function 'vc-change-show)
+                           (lambda (&rest args) (setq shown args) (get-buffer-create " *vc-review-tests view*"))))
                   (with-current-buffer buffer
                     (should (romacs-list-goto (list 'worktree (directory-file-name (file-truename tree)))))
                     (vc-review-show))
@@ -368,12 +369,27 @@ dirty, an even one clean."
       (should (string-match-p "changes" hint))
       (should (eq (get-text-property (string-match "RET" hint) 'face hint) 'help-key-binding)))))
 
+(ert-deftest vc-review-next-row-wraps-and-skips-settled-work ()
+  (let ((rows (list '(:id (group w) :kind group)
+                    '(:id (worktree "/a") :kind worktree)
+                    '(:id (worktree "/b") :kind worktree :settled t)
+                    '(:id (branch "c") :kind branch)
+                    '(:id (branch "d") :kind branch))))
+    (should (equal (plist-get (vc-review-next-row rows '(worktree "/a")) :id) '(branch "c")))
+    (should (equal (plist-get (vc-review-next-row rows '(branch "d")) :id) '(worktree "/a")))
+    ;; Settled since, as once landed: the next after where it is.
+    (should (equal (plist-get (vc-review-next-row rows '(worktree "/b")) :id) '(branch "c")))
+    ;; Gone: the first.
+    (should (equal (plist-get (vc-review-next-row rows '(branch "gone")) :id) '(worktree "/a")))
+    (should-not (vc-review-next-row (list '(:id (branch "c") :kind branch)) '(branch "c")))))
+
 (ert-deftest vc-review-show-opens-branch-change-from-merge-base ()
   (let (shown)
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)
                (lambda (root a b callback) (funcall callback (format "base:%s:%s:%s" root a b) nil)))
               ((symbol-function 'vc-change-show)
-               (lambda (&rest args) (setq shown args))))
+               ;; As the real one, it returns the view it shows.
+               (lambda (&rest args) (setq shown args) (get-buffer-create " *vc-review-tests view*"))))
       (vc-review-tests--with-list
         (goto-char (point-min))
         (romacs-list-goto '(branch "lone"))
@@ -484,7 +500,8 @@ dirty, an even one clean."
   (let (shown answers)
     (cl-letf (((symbol-function 'vc-fake-change-merge-base)
                (lambda (_root _a b callback) (push (cons b callback) answers) nil))
-              ((symbol-function 'vc-change-show) (lambda (&rest args) (setq shown args))))
+              ((symbol-function 'vc-change-show)
+               (lambda (&rest args) (setq shown args) (get-buffer-create " *vc-review-tests view*"))))
       (vc-review-tests--with-list
         (romacs-list-goto '(branch "lone"))
         (vc-review-show)

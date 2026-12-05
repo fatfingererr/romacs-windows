@@ -154,26 +154,17 @@ fn clear_all_resets_glyphs_and_metadata() {
         16.0,
         String::new(),
     );
-    buf.set_phys_cursor(PhysCursor {
+    buf.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 10,
-        row: 1,
-        col: 2,
-        slot_id: DisplaySlotId::from_pixels(
-            DisplayWindowId::new(1),
-            Px(10.0),
-            Px(20.0),
-            Px(buf.char_width),
-            Px(buf.char_height),
-        ),
         x: 10.0,
         y: 20.0,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
     assert!(!buf.glyphs.is_empty());
     assert!(!buf.window_infos.is_empty());
@@ -363,79 +354,6 @@ fn cell_rect_returns_glyph_cell_and_none_for_non_cells() {
 }
 
 #[test]
-fn cursor_cell_rect_resolves_slot_glyph_else_fallback() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    buf.add_char('A', 30.0, 40.0, 18.0, 33.0, 26.0, false);
-    let slot = buf.glyphs[0].slot_id().expect("char glyph has a slot");
-
-    // Slot occupied -> the glyph's actual cell, never the grid fallback.
-    assert_eq!(
-        buf.cursor_cell_rect(slot, (999.0, 999.0, 1.0, 1.0)),
-        (30.0, 40.0, 18.0, 33.0)
-    );
-
-    // No glyph on the slot -> the layout-supplied fallback rect.
-    let empty_slot = DisplaySlotId {
-        window_id: DisplayWindowId::new(7),
-        row: 9,
-        col: 9,
-    };
-    assert_eq!(
-        buf.cursor_cell_rect(empty_slot, (5.0, 6.0, 7.0, 8.0)),
-        (5.0, 6.0, 7.0, 8.0)
-    );
-}
-
-#[test]
-fn cursor_draw_rect_box_adopts_cell_while_bar_keeps_width() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    buf.add_char('A', 30.0, 40.0, 18.0, 33.0, 26.0, false);
-    let slot = buf.glyphs[0].slot_id().expect("char glyph has a slot");
-
-    // A box cursor adopts the glyph's actual cell x and full width, and derives
-    // its top y from the glyph baseline (40 + 26 = 66) minus the cursor ascent
-    // (26) = 40 -- so it lands on the glyph, not the grid-approximate fallback y.
-    // height still comes from the fallback (the layout's computed cursor height).
-    assert_eq!(
-        buf.cursor_draw_rect(slot, CursorStyle::FilledBox, 26.0, (5.0, 41.0, 2.0, 33.0)),
-        (30.0, 40.0, 18.0, 33.0)
-    );
-
-    // A bar cursor adopts the same derived cell x/y but keeps its thin fallback width.
-    assert_eq!(
-        buf.cursor_draw_rect(slot, CursorStyle::Bar(2.0), 26.0, (5.0, 41.0, 2.0, 33.0)),
-        (30.0, 40.0, 2.0, 33.0)
-    );
-}
-
-#[test]
-fn cursor_draw_rect_media_spans_whole_glyph_else_fallback() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_image(ImageId::new(9), 24.0, 48.0, 128.0, 96.0);
-    let slot = buf.glyphs[0].slot_id().expect("image glyph has a slot");
-
-    // A cursor over an image covers the whole image rect, ignoring the
-    // grid-derived fallback geometry entirely.
-    assert_eq!(
-        buf.cursor_draw_rect(slot, CursorStyle::Hollow, 0.0, (1.0, 2.0, 3.0, 4.0)),
-        (24.0, 48.0, 128.0, 96.0)
-    );
-
-    // An unoccupied slot falls back to the layout's grid geometry unchanged.
-    let empty = DisplaySlotId {
-        window_id: DisplayWindowId::new(7),
-        row: 9,
-        col: 9,
-    };
-    assert_eq!(
-        buf.cursor_draw_rect(empty, CursorStyle::FilledBox, 0.0, (5.0, 6.0, 7.0, 8.0)),
-        (5.0, 6.0, 7.0, 8.0)
-    );
-}
-
-#[test]
 fn frame_reports_the_distinct_image_assets_its_presentation_keeps_alive() {
     let mut frame = FrameGlyphBuffer::new();
     frame.add_image(ImageId::new(9), 0.0, 0.0, 16.0, 16.0);
@@ -449,84 +367,6 @@ fn frame_reports_the_distinct_image_assets_its_presentation_keeps_alive() {
     images.sort_unstable();
 
     assert_eq!(images, [ImageId::new(7), ImageId::new(9)]);
-}
-
-#[test]
-fn cursor_draw_rect_image_uses_margin_inclusive_slot() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_image(ImageId::new(9), 24.0, 48.0, 128.0, 96.0);
-    let slot = buf.glyphs[0].slot_id().expect("image glyph has a slot");
-    let FrameGlyph::Image {
-        slot_rect,
-        x,
-        y,
-        width,
-        height,
-        ..
-    } = &mut buf.glyphs[0]
-    else {
-        unreachable!("add_image emits an image")
-    };
-    *slot_rect = Rect::new(20.0, 44.0, 136.0, 104.0);
-    *x = 24.0;
-    *y = 48.0;
-    *width = 128.0;
-    *height = 96.0;
-
-    assert_eq!(
-        buf.cursor_draw_rect(slot, CursorStyle::FilledBox, 0.0, (1.0, 2.0, 3.0, 4.0)),
-        (20.0, 44.0, 136.0, 104.0)
-    );
-}
-
-#[test]
-fn cursor_draw_rect_rtl_bar_shifts_to_right_edge() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    buf.add_char('\u{0627}', 30.0, 40.0, 18.0, 33.0, 26.0, false);
-    // Mark the glyph right-to-left (odd bidi level); add_char defaults to 0.
-    if let FrameGlyph::Char { bidi_level, .. } = &mut buf.glyphs[0] {
-        *bidi_level = 1;
-    }
-    let slot = buf.glyphs[0].slot_id().expect("char glyph has a slot");
-
-    // A 2px bar on an 18px RTL cell sits at the cell's right edge:
-    // 30 + (18 - 2) = 46, so the caret leads the character as it should in RTL.
-    let (x, _y, w, _h) =
-        buf.cursor_draw_rect(slot, CursorStyle::Bar(2.0), 26.0, (30.0, 40.0, 2.0, 33.0));
-    assert_eq!((x, w), (46.0, 2.0));
-}
-
-#[test]
-fn cursor_draw_rect_empty_slot_snaps_to_preceding_glyph_right_edge() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    // A line-number gutter glyph; the cursor targets the empty text cell that
-    // begins where this glyph ends (a blank line has no glyph of its own there).
-    buf.add_char('2', 40.0, 10.0, 18.0, 33.0, 26.0, false); // right edge x = 58
-    let gutter = buf.glyphs[0].slot_id().expect("char slot");
-    let empty = DisplaySlotId {
-        window_id: gutter.window_id,
-        row: gutter.row,
-        col: gutter.col + 1,
-    };
-
-    // With no glyph on the slot, the cursor snaps to the gutter glyph's right
-    // edge (58) -- flush with the text column -- not the grid-approximate
-    // fallback x (5), which would land it back inside the line-number gutter.
-    let (x, _y, _w, _h) =
-        buf.cursor_draw_rect(empty, CursorStyle::FilledBox, 0.0, (5.0, 11.0, 9.0, 33.0));
-    assert_eq!(x, 58.0);
-
-    // A slot with nothing before it (no gutter) keeps the layout fallback x.
-    let lonely = DisplaySlotId {
-        window_id: DisplayWindowId::new(9),
-        row: 9,
-        col: 3,
-    };
-    let (lx, _, _, _) =
-        buf.cursor_draw_rect(lonely, CursorStyle::FilledBox, 0.0, (5.0, 6.0, 7.0, 8.0));
-    assert_eq!(lx, 5.0);
 }
 
 #[test]
@@ -693,16 +533,6 @@ fn add_cursor_appends_window_cursor_visual() {
     assert_eq!(buf.window_cursors.len(), 1);
     let cursor = &buf.window_cursors[0];
     assert_eq!(cursor.window_id.get(), 42);
-    assert_eq!(
-        cursor.slot_id,
-        DisplaySlotId::from_pixels(
-            DisplayWindowId::new(42),
-            Px(100.0),
-            Px(200.0),
-            Px(8.0),
-            Px(16.0)
-        )
-    );
     assert_eq!(cursor.x, 100.0);
     assert_eq!(cursor.y, 200.0);
     assert_eq!(cursor.width, 2.0);
@@ -824,31 +654,6 @@ fn add_stretch_overlay() {
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
     buf.add_stretch(0.0, 0.0, 800.0, 20.0, Color::BLUE, FaceId::new(0), true);
     assert!(buf.glyphs[0].is_overlay());
-}
-
-#[test]
-fn slot_glyph_returns_matching_stretch() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.set_draw_context(DisplayWindowId::new(3), GlyphRowRole::Text, None);
-    buf.add_stretch(8.0, 16.0, 24.0, 16.0, Color::BLACK, FaceId::new(7), false);
-
-    let slot_id = buf.glyphs[0].slot_id().expect("stretch slot id");
-    let glyph = buf.slot_glyph(slot_id).expect("slot glyph");
-
-    match glyph {
-        FrameGlyph::Stretch {
-            bidi_level,
-            width,
-            face_id,
-            ..
-        } => {
-            assert_eq!(*bidi_level, 0);
-            assert_eq!(*width, 24.0);
-            assert_eq!(*face_id, FaceId::new(7));
-            assert_eq!(glyph.bidi_level(), Some(0));
-        }
-        other => panic!("Expected Stretch glyph, got {:?}", other),
-    }
 }
 
 // =======================================================================
@@ -1209,116 +1014,129 @@ fn set_frame_identity_root_frame() {
 }
 
 // =======================================================================
-// set_phys_cursor()
+// WindowCursor::covers()
 // =======================================================================
 
-#[test]
-fn set_phys_cursor_normalizes_text_slot_geometry() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    buf.add_char('2', 8.0, 70.0, 8.108109, 18.0, 14.0, false);
-    buf.add_stretch(
-        16.108109,
-        70.0,
-        8.108109,
-        18.0,
-        Color::WHITE,
-        FaceId::new(0),
-        false,
-    );
-    buf.add_char('d', 24.216217, 70.0, 8.0, 18.0, 14.0, false);
-    let text_slot = buf.glyphs[2].slot_id().expect("text slot");
-
-    buf.set_phys_cursor(PhysCursor {
+/// A box cursor of window 1 at RECT.
+fn box_cursor((x, y, width, height): (f32, f32, f32, f32)) -> WindowCursor {
+    WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 5,
-        row: text_slot.row as usize,
-        col: text_slot.col,
-        slot_id: text_slot,
-        x: 16.86,
-        y: 70.0,
-        width: 8.0,
-        height: 18.0,
-        ascent: 14.0,
+        x,
+        y,
+        width,
+        height,
         style: CursorStyle::FilledBox,
-        color: Color::BLACK,
-        cursor_fg: Color::WHITE,
-    });
-
-    let stored = buf.active_cursor().expect("active cursor");
-    assert_eq!(stored.slot_id, text_slot);
-    assert_eq!(stored.x, 24.216217);
-    assert_eq!(stored.width, 8.0);
+        color: Color::WHITE,
+        cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: Some(CharCell { x, width, byte: None }),
+    }
 }
 
 #[test]
-fn set_phys_cursor_keeps_empty_row_text_origin_over_extend_stretch() {
-    let mut buf = FrameGlyphBuffer::new();
+fn covers_the_short_ascent_icon_under_a_tall_header_line() {
+    // The mail search buffer: a `:height 1.1' header line 29 px tall,
+    // text from y=35 in 26 px rows, and a column-0 icon whose short ascent
+    // settles it 4 px down. The cursor's y, 39, is 1.5 rows of 26: the
+    // grid row it rounds to holds the next row's glyph, not the icon.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.char_height = 26.0;
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::HeaderLine, None);
+    buf.add_char('H', 0.0, 0.0, 10.0, 29.0, 23.0, false);
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    buf.add_stretch(0.0, 52.0, 624.0, 558.0, Color::WHITE, FaceId::new(1), false);
-    let empty_row_slot = buf.glyphs[0]
-        .slot_id()
-        .expect("the extend stretch occupies the empty row's display slot");
-
-    buf.set_phys_cursor(PhysCursor {
-        window_id: DisplayWindowId::new(1),
-        charpos: 3,
-        row: empty_row_slot.row as usize,
-        col: empty_row_slot.col,
-        slot_id: empty_row_slot,
-        x: 8.0,
-        y: 106.0,
-        width: 7.8,
-        height: 18.0,
-        ascent: 14.0,
-        style: CursorStyle::FilledBox,
-        color: Color::BLACK,
-        cursor_fg: Color::WHITE,
-    });
-
-    let cursor = buf.active_cursor().expect("active cursor");
-    assert_eq!(cursor.x, 8.0);
+    buf.add_char('\u{f0e0}', 0.0, 39.0, 14.0, 22.0, 16.0, false);
+    buf.add_char('a', 14.0, 35.0, 10.0, 26.0, 20.0, false);
+    buf.add_char('b', 0.0, 61.0, 10.0, 26.0, 20.0, false);
+    let cursor = box_cursor((0.0, 39.0, 14.0, 22.0));
+    let covered: Vec<char> = buf
+        .glyphs
+        .iter()
+        .filter(|g| cursor.covers(g))
+        .filter_map(|g| match g {
+            FrameGlyph::Char { char, .. } => Some(*char),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(covered, vec!['\u{f0e0}'], "only the icon the box sits on");
 }
 
 #[test]
-fn set_phys_cursor_stores_info() {
-    let mut buf = FrameGlyphBuffer::new();
-    let cursor_fg = Color::rgb(0.0, 0.0, 0.0);
-    let cursor = PhysCursor {
-        window_id: DisplayWindowId::new(2),
-        charpos: 99,
-        row: 3,
-        col: 4,
-        slot_id: DisplaySlotId::from_pixels(
-            DisplayWindowId::new(2),
-            Px(50.0),
-            Px(100.0),
-            Px(buf.char_width),
-            Px(buf.char_height),
-        ),
-        x: 50.0,
-        y: 100.0,
-        width: 8.0,
-        height: 16.0,
-        ascent: 12.0,
-        style: CursorStyle::FilledBox,
-        color: Color::rgb(0.9, 0.9, 0.0),
-        cursor_fg,
-    };
-    buf.set_phys_cursor(cursor.clone());
+fn covers_no_neighbour_sharing_an_edge_or_another_window() {
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    buf.add_char('a', 10.0, 20.0, 8.0, 16.0, 12.0, false);
+    buf.add_char('b', 18.0, 20.0, 8.0, 16.0, 12.0, false);
+    buf.add_char('c', 18.0, 36.0, 8.0, 16.0, 12.0, false);
+    buf.set_draw_context(DisplayWindowId::new(2), GlyphRowRole::Text, None);
+    buf.add_char('d', 18.0, 20.0, 8.0, 16.0, 12.0, false);
+    // Float rounding puts the box a hair off its glyph's origin.
+    let cursor = box_cursor((18.000_002, 19.999_998, 8.0, 16.0));
+    let covered: Vec<bool> = buf.glyphs.iter().map(|g| cursor.covers(g)).collect();
+    assert_eq!(covered, vec![false, true, false, false]);
+}
 
-    let stored = buf.active_cursor().unwrap();
-    assert_eq!(stored.window_id, cursor.window_id);
-    assert_eq!(stored.slot_id, cursor.slot_id);
-    assert_eq!(stored.x, cursor.x);
-    assert_eq!(stored.y, cursor.y);
-    assert_eq!(stored.width, cursor.width);
-    assert_eq!(stored.height, cursor.height);
-    assert_eq!(stored.ascent, cursor.ascent);
-    assert_eq!(stored.style, cursor.style);
-    assert!(stored.active);
-    assert_color_eq(&stored.color, &cursor.color);
-    assert_color_eq(&stored.cursor_fg, &cursor.cursor_fg);
+/// Which of BUF's characters CURSOR draws inverse.
+fn covered(buf: &FrameGlyphBuffer, cursor: &WindowCursor) -> Vec<char> {
+    buf.glyphs
+        .iter()
+        .filter(|g| cursor.covers(g))
+        .filter_map(|g| match g {
+            FrameGlyph::Char { char, .. } => Some(*char),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn covers_the_partly_scrolled_out_character_its_clamped_box_shows_on() {
+    // A left fringe 8 wide and a row scrolled so its first character
+    // starts at 5: the cursor clamps to the text's edge, 8, but shows on
+    // that character, not the one after it at 15.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    buf.add_char('a', 5.0, 0.0, 10.0, 16.0, 12.0, false);
+    buf.add_char('b', 15.0, 0.0, 10.0, 16.0, 12.0, false);
+    let cursor = WindowCursor { char_cell: Some(CharCell { x: 5.0, width: 10.0, byte: None }), ..box_cursor((8.0, 0.0, 10.0, 16.0)) };
+    assert_eq!(covered(&buf, &cursor), vec!['a']);
+}
+
+#[test]
+fn covers_no_line_number_band_character_or_cell_less_point() {
+    // An oversized current line number's digit, and a header line's
+    // character settled down across the text's top, both at the body
+    // character's place.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::LineNumber, None);
+    buf.add_char('7', 20.0, 20.0, 12.0, 16.0, 12.0, false);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::HeaderLine, None);
+    buf.add_char('H', 20.0, 18.0, 8.0, 16.0, 12.0, false);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    buf.add_char('a', 20.0, 20.0, 8.0, 16.0, 12.0, false);
+    let cursor = box_cursor((20.0, 20.0, 8.0, 16.0));
+    assert_eq!(covered(&buf, &cursor), vec!['a'], "only the body character");
+    let at_eol = WindowCursor { char_cell: None, ..cursor };
+    assert!(covered(&buf, &at_eol).is_empty(), "a line's end shows on no character");
+}
+
+#[test]
+fn covers_one_of_a_zero_width_mark_and_the_character_at_its_place() {
+    // `a' U+0301 `B': the mark, zero wide, and B both at 20.
+    let mut buf = FrameGlyphBuffer::with_size(400.0, 200.0);
+    buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    for (at, (ch, x, width)) in [(0_u32, ('a', 10.0, 10.0)), (1, ('\u{301}', 20.0, 0.0)), (3, ('B', 20.0, 10.0))] {
+        buf.add_char(ch, x, 0.0, width, 16.0, 12.0, false);
+        buf.set_char_bytes(buf.glyphs.len() - 1, Some(at));
+    }
+    let on = |x: f32, width: f32, byte: u32| WindowCursor { char_cell: Some(CharCell { x, width, byte: Some(byte) }), ..box_cursor((x, 0.0, width.max(1.0), 16.0)) };
+    assert_eq!(covered(&buf, &on(20.0, 0.0, 1)), vec!['\u{301}']);
+    assert_eq!(covered(&buf, &on(20.0, 10.0, 3)), vec!['B']);
+}
+
+#[test]
+fn add_cursor_keeps_layout_rect_at_least_a_pixel() {
+    let mut buf = FrameGlyphBuffer::new();
+    buf.add_cursor(DisplayWindowId::new(1), 3.25, 39.0, 0.0, 22.0, CursorStyle::FilledBox, Color::WHITE);
+    assert_eq!(buf.window_cursors[0].rect(), (3.25, 39.0, 1.0, 22.0));
 }
 
 // =======================================================================
@@ -1456,46 +1274,6 @@ fn add_image_appends_image_glyph() {
 }
 
 
-#[test]
-fn slot_glyph_matches_media_slots() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_image(ImageId::new(42), 16.0, 32.0, 320.0, 240.0);
-
-    let slot_id = buf.glyphs[0].slot_id().expect("media slot id");
-    let slot = buf.slot_glyph(slot_id).expect("slot glyph");
-    assert!(matches!(slot, FrameGlyph::Image { image_id, .. } if image_id.get() == 42));
-}
-
-#[test]
-fn set_phys_cursor_normalizes_media_slots_to_hollow() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_image(ImageId::new(9), 24.0, 48.0, 128.0, 96.0);
-    let slot_id = buf.glyphs[0].slot_id().expect("image slot id");
-
-    buf.set_phys_cursor(PhysCursor {
-        window_id: DisplayWindowId::new(0),
-        charpos: 0,
-        row: slot_id.row as usize,
-        col: slot_id.col,
-        slot_id,
-        x: 24.0,
-        y: 48.0,
-        width: 8.0,
-        height: 16.0,
-        ascent: 12.0,
-        style: CursorStyle::FilledBox,
-        color: Color::WHITE,
-        cursor_fg: Color::BLACK,
-    });
-
-    let stored = buf.active_cursor().expect("active cursor");
-    assert_eq!(stored.style, CursorStyle::Hollow);
-    assert_eq!(stored.x, 24.0);
-    assert_eq!(stored.y, 48.0);
-    assert_eq!(stored.width, 128.0);
-    assert_eq!(stored.height, 96.0);
-}
-
 // =======================================================================
 // add_scroll_bar()
 // =======================================================================
@@ -1630,26 +1408,17 @@ fn full_frame_simulation() {
         CursorStyle::Bar(2.0),
         Color::WHITE,
     );
-    buf.set_phys_cursor(PhysCursor {
+    buf.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 15,
-        row: 0,
-        col: 15,
-        slot_id: DisplaySlotId::from_pixels(
-            DisplayWindowId::new(1),
-            Px(15.0 * 8.0),
-            Px(0.0),
-            Px(buf.char_width),
-            Px(buf.char_height),
-        ),
         x: 15.0 * 8.0,
         y: 0.0,
         width: 2.0,
         height: 16.0,
-        ascent: 12.0,
         style: CursorStyle::Bar(2.0),
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
 
     // Vertical border
@@ -1723,7 +1492,7 @@ fn full_frame_simulation() {
     );
     assert_eq!(buf.len(), 18);
     // One decorative cursor from add_cursor plus the active cursor from
-    // set_phys_cursor (both window 1) now live in the same unified list.
+    // an active one (both window 1) live in the same unified list.
     assert_eq!(buf.window_cursors.len(), 2);
     assert_eq!(buf.window_infos.len(), 2);
     assert!(buf.active_cursor().is_some());

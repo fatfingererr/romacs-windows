@@ -10,7 +10,7 @@ use crate::line::{LineText, LineView, Lines};
 use crate::rows::{Cache, drawn};
 use crate::faces::Faces;
 use crate::wrap::{Ask, Clip, Context, Fill, Ink, Mode, Op, Pointed, Restart, Row as Wrapped, Started, Walk, Walked, settled_cursor};
-use crate::{CursorRect, Metrics, ink, px};
+use crate::{CursorRect, Metrics, add_cursor, ink, px};
 use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
 use std::ops::Not;
@@ -361,6 +361,7 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     // A row starting a numbered line shows its label; any other, blanks,
     // in the face of line numbers.
     if let Some(numbers) = &snapshot.line_numbers {
+        frame.set_draw_context(window, GlyphRowRole::LineNumber, Some(area));
         for row in rows.iter().filter(|r| r.y < body_height && r.y + r.height > 0.0) {
             // A continuation row of point's line keeps its face, in blanks.
             let (x0, label, current) = gutter(snapshot.line_numbers.as_ref(), numbers_cell, row.start);
@@ -396,39 +397,6 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
     }
     Ok(view.end)
-}
-
-/// The window's cursor at RECT, CURSOR saying whether the window is
-/// selected and its colour, in a text area at OX, OY, BODY tall.
-fn add_cursor(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, (ox, oy, body_height): (f32, f32, f32), cursor: Option<(bool, Color)>, rect: Option<CursorRect>) {
-    let window = DisplayWindowId::new(snapshot.id.cast_signed());
-    if let (Some((active, color)), Some((x, y, width, height, ascent))) = (cursor, rect) {
-        // No cursor may bleed into the mode line or another window.
-        // With a right fringe, a cursor after a row that fills the text
-        // area shows in the fringe (`overflow-newline-into-fringe`).
-        let right = px::of(snapshot.width) + px::of(snapshot.chrome.right_fringe);
-        if x >= 0.0 && x < right && y >= 0.0 && y + height <= body_height {
-            use romacs_display_protocol::CursorStyle;
-            use romacs_layout_input::CursorKind;
-            let width = width.min(right - x);
-            // A bar no wider than its glyph, an hbar no taller than its row
-            // (GNU's draw_bar_cursor clamps both).
-            let style = match if active { snapshot.cursor.selected } else { snapshot.cursor.unselected } {
-                CursorKind::Box => Some(CursorStyle::FilledBox),
-                CursorKind::Hollow => Some(CursorStyle::Hollow),
-                CursorKind::Bar(thick) => Some(CursorStyle::Bar(px::of(thick).min(width))),
-                CursorKind::Hbar(thick) => Some(CursorStyle::Hbar(px::of(thick).min(height))),
-                CursorKind::None => None,
-            };
-            if let Some(style) = style {
-                frame.add_cursor(window, ox + x, oy + y, width, height, style, color);
-                if let Some(published) = frame.window_cursors.last_mut() {
-                    published.active = active;
-                    published.ascent = ascent;
-                }
-            }
-        }
-    }
 }
 
 /// The metrics the window gives the face at INDEX: PUBLISHED's when a
@@ -474,17 +442,17 @@ fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &
     let top = frame.slot_row(ey);
     for op in ops {
         match op {
-            Op::Char { ch, x, y, dy, width, height, ascent, ink, edges } => {
+            Op::Char { ch, x, y, dy, width, height, ascent, ink, edges, byte: shows } => {
                 let row = if *y == 0.0 { top } else { frame.slot_row(ey + y) };
                 frame.add_char_on_row(*ch, (ex + x, ey + y, row), (*width, *height, *ascent), ids.of(*ink, slots), *edges);
-                if *dy != 0.0 && let Some(FrameGlyph::Char { y, baseline, .. }) = frame.glyphs.last_mut() { *y += dy; *baseline += dy; }
+                if let Some(FrameGlyph::Char { y, baseline, byte, .. }) = frame.glyphs.last_mut() { *byte = *shows; if *dy != 0.0 { *y += dy; *baseline += dy; } }
             }
-            Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges } => {
+            Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges, byte: shows } => {
                 let id = ids.of(Ink::Face(*slot), slots);
                 if let Some(resolver) = fonts.resolver() { crate::publish_selected_glyph(frame, resolver, id, text); }
                 frame.add_composed_char(text, *ch, ex + x, ey, *width, *height, *ascent, false);
-                if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, .. }) = frame.glyphs.last_mut() {
-                    (*face_id, *box_vertical_edges) = (id, *edges);
+                if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, byte, .. }) = frame.glyphs.last_mut() {
+                    (*face_id, *box_vertical_edges, *byte) = (id, *edges, *shows);
                     if *dy != 0.0 { *y += dy; *baseline += dy; }
                 }
             }
@@ -794,11 +762,11 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, default: Metr
                 let marked = last && scrolled && left_mark(frame, shift) > 0.0 && y + default.1 > 0.0;
                 if let Some(pointed) = pointed {
                     let (dy, height) = row.settled.map_or((0.0, pointed.rect.2), |ascent| settled_cursor(pointed.rect, ascent, row.height));
-                    cursor = Some((pointed.rect.0, y + dy, pointed.rect.1, height, pointed.rect.3));
+                    cursor = Some((pointed.rect.0, y + dy, pointed.rect.1, height, pointed.rect.3, pointed.cell));
                 }
                 if paint { placed.push(Placed { seen, y, shift, x0: row.x0, left_mark: marked, row: row.clone() }); }
             } else if let Some(pointed) = pointed {
-                cursor = Some((pointed.rect.0, y, pointed.rect.1, pointed.rect.2, pointed.rect.3));
+                cursor = Some((pointed.rect.0, y, pointed.rect.1, pointed.rect.2, pointed.rect.3, pointed.cell));
             }
             y += row.height;
             if ends_text { count(kept, wrapped); break 'lines true; }

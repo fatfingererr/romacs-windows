@@ -6,7 +6,7 @@ use crate::host_types::GuiFrameGeometryHints;
 use crate::thread_comm::{ThreadComms, WindowCommand};
 use crate::thread_comm::FrameRef;
 use romacs_display_protocol::{
-    Color, CursorStyle, DisplaySlotId, PhysCursor,
+    Color, CursorStyle, WindowCursor,
 };
 use std::sync::{Arc, Mutex};
 use winit::keyboard::{Key, NamedKey};
@@ -132,20 +132,17 @@ fn reported_display_rate_is_a_hard_cap_even_below_30_hz() {
 fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
     let window_id = DisplayWindowId::new(7);
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id,
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId::ZERO,
         x: 0.0,
         y: 0.0,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: cursor_style,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
     frame
 }
@@ -153,20 +150,17 @@ fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
 /// A frame whose one cursor, a box, stands in WINDOW at X, Y.
 fn frame_with_cursor_at(window: i64, x: f32, y: f32) -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(window),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId::ZERO,
         x,
         y,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
     frame
 }

@@ -477,9 +477,6 @@ pub(super) struct RenderApp {
 
     pub(super) scroll_indicators_enabled: bool,
 
-    pub(super) extra_line_spacing: f32,
-    pub(super) extra_letter_spacing: f32,
-
     pub(super) shared_monitors: Option<SharedMonitorInfo>,
     pub(super) monitors_populated: bool,
     pub(super) last_monitor_snapshot: Vec<MonitorInfo>,
@@ -671,8 +668,6 @@ impl RenderApp {
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),
             scroll_indicators_enabled: false,
-            extra_line_spacing: 0.0,
-            extra_letter_spacing: 0.0,
             shared_monitors: Some(shared_monitors),
             monitors_populated: false,
             last_monitor_snapshot: Vec::new(),

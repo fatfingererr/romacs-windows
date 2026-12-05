@@ -89,6 +89,18 @@ them the lanes are cut, so a merge of many leaves its subject room."
 (defface vc-log-graph-ref '((t :inherit shadow :box (:line-width (-1 . -1))))
   "The chip of any other ref in a log.")
 
+(defface vc-log-graph-bisect-bad '((t :inherit error :box (:line-width (-1 . -1))))
+  "The chip of a commit a bisect marked bad, or found the first bad.")
+
+(defface vc-log-graph-bisect-good '((t :inherit success :box (:line-width (-1 . -1))))
+  "The chip of a commit a bisect marked good.")
+
+(defface vc-log-graph-bisect-skip '((t :inherit shadow :box (:line-width (-1 . -1))))
+  "The chip of a commit a bisect skipped.")
+
+(defface vc-log-graph-bisect-current '((t :inherit (bold warning) :box (:line-width (-1 . -1))))
+  "The chip of the commit a bisect picked to test.")
+
 (defface vc-log-graph-marked '((t :inherit secondary-selection :extend t))
   "The marked commit's line in a log.")
 
@@ -109,6 +121,9 @@ them the lanes are cut, so a merge of many leaves its subject room."
 
 (defconst vc-log-graph--chips
   '((current vc-log-graph-current branch) (head vc-log-graph-current commit)
+    (bisect-first vc-log-graph-bisect-bad nil) (bisect-current vc-log-graph-bisect-current nil)
+    (bisect-bad vc-log-graph-bisect-bad nil) (bisect-good vc-log-graph-bisect-good nil)
+    (bisect-skip vc-log-graph-bisect-skip nil)
     (branch vc-log-graph-branch branch) (remote vc-log-graph-remote branch)
     (tag vc-log-graph-tag tag) (other vc-log-graph-ref nil))
   "Each ref kind's chip, in the order chips show: (KIND FACE ICON-ROLE).")
@@ -218,6 +233,28 @@ ref's name, for filters, chips shown or not."
     ("Author" 3 ,vc-log-graph-author-width :face vc-log-graph-author)
     ("Age" 4 4 :align right :face vc-log-graph-age)))
 
+(defun vc-log-graph-bisect-refs (state)
+  "STATE, a bisect's (the backend's `ops-bisect-state'), as a table of
+commit ids to the chips a log adds them: a list of (KIND . NAME) each."
+  (let ((table (make-hash-table :test #'equal)))
+    (cl-flet ((add (id kind name) (when id (push (cons kind name) (gethash id table)))))
+      (add (car (plist-get state :first-bad)) 'bisect-first "first bad")
+      (add (plist-get state :expected) 'bisect-current "to test")
+      (add (car (plist-get state :bad)) 'bisect-bad "bad")
+      (dolist (good (plist-get state :good)) (add (car good) 'bisect-good "good"))
+      (dolist (skip (plist-get state :skip)) (add (car skip) 'bisect-skip "skip")))
+    table))
+
+(defun vc-log-graph--bisect-parse (parse refs)
+  "PARSE, a backend's line parser, its commits given their chips of REFS
+\(`vc-log-graph-bisect-refs') too; PARSE itself when REFS has none."
+  (if (zerop (hash-table-count refs)) parse
+    (lambda (line)
+      (let ((record (funcall parse line)))
+        (if-let* ((more (gethash (plist-get record :id) refs)))
+            (plist-put record :refs (append more (plist-get record :refs)))
+          record)))))
+
 ;;; The feed: a stream's lines, made rows as they are asked for
 
 (cl-defstruct (vc-log-graph--feed (:constructor vc-log-graph--feed-make) (:copier nil))
@@ -259,6 +296,14 @@ else KEY."
           ((cl-position id lines :end count :test #'equal :key (lambda (row) (and (vectorp row) (aref row 0)))))
           (t key))))
 
+(defun vc-log-graph--near (feed id key n)
+  "Where FEED's row named ID is, looked for within N lines of KEY, where it
+was, those lines read first; or nil.  A new listing moves a row by the
+commits added or gone above it: a page's worth, its cost."
+  (let ((from (max 0 (- key n))) (to (min (vc-log-graph--feed-count feed) (+ key n))))
+    (when (< from to) (vc-log-graph--feed-read feed from to))
+    (let ((at (vc-log-graph--find feed id -1))) (and (>= at 0) at))))
+
 (defun vc-log-graph--span (feed anchor n)
   "The lines of FEED a page of N rows at ANCHOR has, as (START . END)."
   (let ((count (vc-log-graph--feed-count feed)))
@@ -269,7 +314,8 @@ else KEY."
         ('last (span (- count n) count))
         (`(after ,_ . ,key) (span (1+ key) (+ 1 key n)))
         (`(before ,_ . ,key) (span (- key n) key))
-        (`(at ,id . ,key) (let ((at (vc-log-graph--find feed id key))) (span at (+ at n))))))))
+        (`(at ,id . ,key) (let ((at (or (and id (vc-log-graph--near feed id (or key 0) n)) key 0)))
+                            (span at (+ at n))))))))
 
 (defun vc-log-graph--page (feed anchor n)
   "FEED's page of N rows at ANCHOR, as romacs-rows.el gives one."
@@ -279,17 +325,26 @@ else KEY."
           :first start :last (1- end) :less (> start 0)
           :more (or (< end (vc-log-graph--feed-count feed)) (not (vc-log-graph--feed-done feed))))))
 
-(defun vc-log-graph--waits-p (feed anchor page)
-  "Whether PAGE at ANCHOR waits for FEED's lines still to come."
-  (and (= (plist-get page :n) 0) (not (vc-log-graph--feed-done feed))
-       (not (eq (car-safe anchor) 'before))))
+(defun vc-log-graph--waits-p (feed anchor n page)
+  "Whether PAGE, of N rows at ANCHOR, waits for FEED's lines still to come:
+none came for it yet; or, at a row named by id that has not come, its
+lines have not reached a page past where it was.  Its old line is no
+answer while it may still come: a new listing moves it down."
+  (and (not (vc-log-graph--feed-done feed))
+       (pcase anchor
+         (`(before . ,_) nil)
+         (`(at ,(and id (pred identity)) . ,key)
+          (or (= (plist-get page :n) 0)
+              (and (< (vc-log-graph--feed-count feed) (+ (or key 0) n))
+                   (not (vc-log-graph--near feed id (or key 0) n)))))
+         (_ (= (plist-get page :n) 0)))))
 
 (defun vc-log-graph--ask (feed view anchor n land)
   "FEED's page of N rows at ANCHOR in VIEW, or a ticket when its rows have
 not come yet: LAND gets the page when they do."
   (when (plist-get view :order) (signal 'romacs-rows-unsupported (list view)))
   (let ((page (vc-log-graph--page feed anchor n)))
-    (if (vc-log-graph--waits-p feed anchor page)
+    (if (vc-log-graph--waits-p feed anchor n page)
         (car (push (list anchor n land) (vc-log-graph--feed-pending feed)))
       page)))
 
@@ -301,7 +356,7 @@ not come yet: LAND gets the page when they do."
       ;; A ticket landing one before may have been given back.
       (when land
         (let ((page (vc-log-graph--page feed anchor n)))
-          (if (vc-log-graph--waits-p feed anchor page)
+          (if (vc-log-graph--waits-p feed anchor n page)
               (push ticket (vc-log-graph--feed-pending feed))
             (funcall land page)))))))
 
@@ -351,7 +406,7 @@ A filter matches the cells a view shows and every ref's name besides."
     (vc-ops-branch-map-popup . "branch") (vc-ops-cherry-pick-map-popup . "pick")
     (vc-ops-revert-map-popup . "revert") (vc-ops-reset-map-popup . "reset")
     (vc-ops-rebase-map-popup . "rebase") (vc-ops-merge-map-popup . "merge")
-    (vc-ops-tag-map-popup . "tag") (vc-ops-stash-map-popup . "stash")
+    (vc-ops-tag-map-popup . "tag") (vc-ops-bisect-map-popup . "bisect") (vc-ops-stash-map-popup . "stash")
     (vc-ops-fetch-map-popup . "fetch") (vc-ops-pull-map-popup . "pull") (vc-ops-push-map-popup . "push"))
   "The commands the header hints at.")
 
@@ -451,7 +506,8 @@ each window stays on its commit."
   (vc-log-graph--stay)
   (let* ((buffer (current-buffer))
          (feed (vc-log-graph--feed-make
-                :parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse)
+                :parse (vc-log-graph--bisect-parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse)
+                                                   (vc-log-graph-bisect-refs (ignore-errors (vc-ops-bisect-state vc-log-graph--root))))
                 :width (lambda () (and (buffer-live-p buffer) (with-current-buffer buffer (vc-log-graph--fill-width)))))))
     (setq vc-log-graph--feed feed vc-log-graph--fitted nil
           romacs-list-rows-columns (vc-log-graph--columns 9))
@@ -599,6 +655,7 @@ without the rows between; any command meanwhile stays where it is."
   "V" #'vc-ops-revert-map-popup
   "X" #'vc-ops-reset-map-popup
   "t" #'vc-ops-tag-map-popup
+  "B" #'vc-ops-bisect-map-popup
   "z" #'vc-ops-stash-map-popup
   "f" #'vc-ops-fetch-map-popup
   "F" #'vc-ops-pull-map-popup

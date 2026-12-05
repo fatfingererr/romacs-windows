@@ -90,8 +90,6 @@ fn text_face(frame: &mut FrameGlyphBuffer, id: u32, bg: Color) {
 /// EXTRAS.
 #[expect(
     clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
     clippy::too_many_lines,
     reason = "one view's whole frame, built in one place from a test's few rows and columns"
 )]
@@ -210,20 +208,17 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
         }
     }
     let (row, col) = view.cursor;
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: window,
-        charpos: 0,
-        row,
-        col: col as u16,
-        slot_id: DisplaySlotId { window_id: window, row: (cursor_y / ROW).round() as u32, col: col as u16 },
         x: 2.0 + col as f32 * CELL,
         y: cursor_y,
         width: CELL,
         height: height(view.first + row),
-        ascent: 6.0,
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + col as f32 * CELL, width: CELL, byte: None }),
     });
     frame
 }

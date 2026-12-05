@@ -22,6 +22,7 @@ use crate::font::{
     ResolvedFontId, ResolvedFontIdentity,
     ResolvedFontTable, ResolvedGlyph, ResolvedGlyphId, ShapedClusterTable,
 };
+use crate::frame_glyphs::CharCell;
 use crate::pane_picture::{
     ImageIdSpace, PaneFrame, PaneHead, PanePicture, PictureError, PANE_BOX_LIMIT, PANE_PICTURE_FORMAT,
 };
@@ -84,7 +85,6 @@ fn font(id: u32, file: &str) -> ResolvedFont {
 fn cursor(window: DisplayWindowId) -> WindowCursor {
     WindowCursor {
         window_id: window,
-        slot_id: slot(window, 0, 0),
         x: 0.0,
         y: 0.0,
         width: 8.0,
@@ -92,8 +92,8 @@ fn cursor(window: DisplayWindowId) -> WindowCursor {
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
-        ascent: 12.0,
         active: true,
+        char_cell: Some(CharCell { x: 0.0, width: 8.0, byte: Some(0) }),
     }
 }
 
@@ -122,13 +122,13 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
         FrameGlyph::Char {
             window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 0),
             bidi_level: 0, char: 'a', composed: None, x: 0.0, y: 0.0, baseline: 12.0,
-            width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges,
+            width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges, byte: Some(0),
         },
         FrameGlyph::Char {
             window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 1),
             bidi_level: 1, char: '\u{2764}', composed: Some(HEART.into()), x: 8.0, y: 0.0,
             baseline: 12.0, width: 16.0, height: 16.0, ascent: 12.0, face_id: EMOJI,
-            box_vertical_edges: BoxVerticalEdges::Both,
+            box_vertical_edges: BoxVerticalEdges::Both, byte: Some(1),
         },
         FrameGlyph::Stretch {
             window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 3),
@@ -274,6 +274,16 @@ fn an_unknown_format_word_is_refused() {
     bytes[..2].copy_from_slice(&other.to_le_bytes());
     let result = PanePicture::decode(&bytes, SLOT);
     assert!(matches!(result, Err(PictureError::UnknownFormat(word)) if word == other), "{result:?}");
+}
+
+#[test]
+fn a_version_1_picture_with_a_cursor_is_refused() {
+    // Version 1's cursor carried a slot and an ascent, and no character cell.
+    let mut bytes = picture().encode().unwrap();
+    assert_eq!(PANE_PICTURE_FORMAT, 2);
+    bytes[..2].copy_from_slice(&1_u16.to_le_bytes());
+    let result = PanePicture::decode(&bytes, SLOT);
+    assert!(matches!(result, Err(PictureError::UnknownFormat(1))), "{result:?}");
 }
 
 #[test]

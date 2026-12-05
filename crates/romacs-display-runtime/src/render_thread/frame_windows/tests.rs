@@ -302,24 +302,17 @@ fn make_test_device() -> Option<wgpu::Device> {
 #[test]
 fn secondary_frame_cursor_target_uses_top_level_frame_identity() {
     let mut frame = make_frame(0x42, 0);
-    frame.set_phys_cursor(romacs_display_protocol::frame_glyphs::PhysCursor {
+    frame.window_cursors.push(romacs_display_protocol::frame_glyphs::WindowCursor {
         window_id: romacs_display_protocol::types::DisplayWindowId::new(7),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: romacs_display_protocol::frame_glyphs::DisplaySlotId {
-            window_id: romacs_display_protocol::types::DisplayWindowId::new(7),
-            row: 0,
-            col: 0,
-        },
         x: 10.0,
         y: 20.0,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: CursorStyle::Bar(2.0),
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
 
     let target = GuiFrameWindowManager::cursor_target_for_frame(0x42, &frame).expect("cursor");
