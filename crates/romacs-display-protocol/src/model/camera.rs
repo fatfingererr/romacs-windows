@@ -30,6 +30,50 @@ pub const CAMERA_OFFSETS: [[f64; 3]; 8] = [
 
 const GRID_DIM_U16: u16 = 16;
 const GRID_DIM: usize = GRID_DIM_U16 as usize;
+/// Triangles scanned between cancellation polls in occluder/visibility passes.
+const CANCEL_POLL_STRIDE: usize = 256;
+
+/// Returned when a cancellable camera scan observes cancellation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CameraCancelled;
+
+fn check_cancel(
+    counter: &mut usize,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), CameraCancelled> {
+    *counter += 1;
+    if (*counter).is_multiple_of(CANCEL_POLL_STRIDE) && cancelled() {
+        return Err(CameraCancelled);
+    }
+    Ok(())
+}
+
+enum MeshMask {
+    SkipAll,
+    SkipFaces(Vec<bool>),
+    KeepAll,
+}
+
+fn mesh_skip_mask(
+    mesh_idx: usize,
+    target_mesh: usize,
+    target_faces: Option<&[u32]>,
+    tri_len: usize,
+) -> MeshMask {
+    if mesh_idx != target_mesh {
+        return MeshMask::KeepAll;
+    }
+    let Some(faces) = target_faces else {
+        return MeshMask::SkipAll;
+    };
+    let mut mask = vec![false; tri_len];
+    for &face in faces {
+        if let Some(slot) = mask.get_mut(face as usize) {
+            *slot = true;
+        }
+    }
+    MeshMask::SkipFaces(mask)
+}
 
 fn clean_zero(v: f64) -> f64 {
     if v == 0.0 { 0.0 } else { v }
@@ -198,10 +242,12 @@ impl SightCone {
     }
 }
 
-/// Normalized triangles from `meshes` that may hide `points` from any of `views`.
-/// Unlike the legacy Elisp implementation, there is no 20k occluder bailout.
-#[must_use]
-pub fn camera_occluders(
+/// Normalized triangles from `meshes` that may hide `points` from any of `views`,
+/// polling `cancelled` at bounded intervals.
+///
+/// # Errors
+/// Returns [`CameraCancelled`] if `cancelled` returns `true`.
+pub fn camera_occluders_cancellable(
     meshes: &[&ObjMesh],
     target_mesh: usize,
     target_faces: Option<&[u32]>,
@@ -209,30 +255,25 @@ pub fn camera_occluders(
     radius: f64,
     points: &[[f64; 3]],
     views: &[[f64; 3]],
-) -> Vec<[[f64; 3]; 3]> {
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Vec<[[f64; 3]; 3]>, CameraCancelled> {
+    if cancelled() {
+        return Err(CameraCancelled);
+    }
     if points.is_empty() || views.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let cone = SightCone::new(centre, radius, points, views);
     let mut kept = Vec::new();
+    let mut scanned = 0usize;
     for (mesh_idx, mesh) in meshes.iter().enumerate() {
-        let skip_mask = if mesh_idx == target_mesh {
-            match target_faces {
-                None => continue,
-                Some(faces) => {
-                    let mut mask = vec![false; mesh.triangles.len()];
-                    for &face in faces {
-                        if let Some(slot) = mask.get_mut(face as usize) {
-                            *slot = true;
-                        }
-                    }
-                    Some(mask)
-                }
-            }
-        } else {
-            None
+        let skip_mask = match mesh_skip_mask(mesh_idx, target_mesh, target_faces, mesh.triangles.len()) {
+            MeshMask::SkipAll => continue,
+            MeshMask::SkipFaces(mask) => Some(mask),
+            MeshMask::KeepAll => None,
         };
         for (face_idx, tri) in mesh.triangles.iter().enumerate() {
+            check_cancel(&mut scanned, cancelled)?;
             if skip_mask.as_ref().is_some_and(|m| m[face_idx]) {
                 continue;
             }
@@ -248,7 +289,32 @@ pub fn camera_occluders(
             }
         }
     }
-    kept
+    Ok(kept)
+}
+
+/// Normalized triangles from `meshes` that may hide `points` from any of `views`.
+/// Unlike the legacy Elisp implementation, there is no 20k occluder bailout.
+#[must_use]
+pub fn camera_occluders(
+    meshes: &[&ObjMesh],
+    target_mesh: usize,
+    target_faces: Option<&[u32]>,
+    centre: [f64; 3],
+    radius: f64,
+    points: &[[f64; 3]],
+    views: &[[f64; 3]],
+) -> Vec<[[f64; 3]; 3]> {
+    camera_occluders_cancellable(
+        meshes,
+        target_mesh,
+        target_faces,
+        centre,
+        radius,
+        points,
+        views,
+        &mut || false,
+    )
+    .unwrap_or_default()
 }
 
 struct ProjectedGrid {
@@ -395,6 +461,35 @@ fn grid_bin(v: f64, low: f64, step: f64) -> usize {
     raw.clamp(0.0, f64::from(GRID_DIM_U16 - 1)) as usize
 }
 
+/// Return `(visible, framed)` counts of normalized `points` seen from `view`,
+/// polling `cancelled` at bounded intervals.
+///
+/// # Errors
+/// Returns [`CameraCancelled`] if `cancelled` returns `true`.
+pub fn camera_visibility_cancellable(
+    occluders: &[[[f64; 3]; 3]],
+    view: [f64; 3],
+    points: &[[f64; 3]],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(usize, usize), CameraCancelled> {
+    if cancelled() {
+        return Err(CameraCancelled);
+    }
+    let r = view_rotation(view);
+    let scale = 0.8 * view[2];
+    let Some(mut grid) = ProjectedGrid::from_points(r, scale, points) else {
+        return Ok((0, 0));
+    };
+    let mut scanned = 0usize;
+    for &tri in occluders {
+        check_cancel(&mut scanned, cancelled)?;
+        grid.apply_occluder(r, scale, tri);
+    }
+    let count = grid.hidden.len();
+    let hidden = grid.hidden.iter().filter(|&&h| h).count();
+    Ok((count - hidden, count))
+}
+
 /// Return `(visible, framed)` counts of normalized `points` seen from `view`.
 #[must_use]
 pub fn camera_visibility(
@@ -402,17 +497,63 @@ pub fn camera_visibility(
     view: [f64; 3],
     points: &[[f64; 3]],
 ) -> (usize, usize) {
-    let r = view_rotation(view);
-    let scale = 0.8 * view[2];
-    let Some(mut grid) = ProjectedGrid::from_points(r, scale, points) else {
-        return (0, 0);
-    };
-    for &tri in occluders {
-        grid.apply_occluder(r, scale, tri);
+    camera_visibility_cancellable(occluders, view, points, &mut || false).unwrap_or((0, 0))
+}
+
+/// Return varied cameras within `bounds` of `view` keeping the target visible,
+/// polling `cancelled` across occluder and candidate visibility scans.
+///
+/// # Errors
+/// Returns [`CameraCancelled`] if `cancelled` returns `true`.
+#[expect(clippy::too_many_arguments, reason = "matches camera_views geometry parameters")]
+pub fn camera_views_cancellable(
+    meshes: &[&ObjMesh],
+    target_mesh: usize,
+    target_faces: Option<&[u32]>,
+    centre: [f64; 3],
+    radius: f64,
+    view: [f64; 3],
+    bounds: [f64; 3],
+    points: &[[f64; 3]],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Vec<[f64; 3]>, CameraCancelled> {
+    if cancelled() {
+        return Err(CameraCancelled);
     }
-    let count = grid.hidden.len();
-    let hidden = grid.hidden.iter().filter(|&&h| h).count();
-    (count - hidden, count)
+    let candidates = camera_candidates(view, bounds);
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut all_views = Vec::with_capacity(candidates.len() + 1);
+    all_views.push(view);
+    all_views.extend_from_slice(&candidates);
+    let occluders = camera_occluders_cancellable(
+        meshes,
+        target_mesh,
+        target_faces,
+        centre,
+        radius,
+        points,
+        &all_views,
+        cancelled,
+    )?;
+    let (base_vis, base_framed) = camera_visibility_cancellable(&occluders, view, points, cancelled)?;
+    if base_vis == 0 {
+        return Ok(Vec::new());
+    }
+    #[expect(clippy::cast_precision_loss, reason = "point counts are at most ~512")]
+    let min_vis = CAMERA_KEEP * (base_vis as f64);
+    #[expect(clippy::cast_precision_loss, reason = "point counts are at most ~512")]
+    let min_framed = CAMERA_KEEP * (base_framed as f64);
+    let mut kept = Vec::new();
+    for candidate in candidates {
+        let (vis, framed) = camera_visibility_cancellable(&occluders, candidate, points, cancelled)?;
+        #[expect(clippy::cast_precision_loss, reason = "point counts are at most ~512")]
+        if vis > 0 && (vis as f64) >= min_vis && (framed as f64) >= min_framed {
+            kept.push(candidate);
+        }
+    }
+    Ok(kept)
 }
 
 /// Return varied cameras within `bounds` of `view` keeping the target visible.
@@ -427,38 +568,16 @@ pub fn camera_views(
     bounds: [f64; 3],
     points: &[[f64; 3]],
 ) -> Vec<[f64; 3]> {
-    let candidates = camera_candidates(view, bounds);
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let mut all_views = Vec::with_capacity(candidates.len() + 1);
-    all_views.push(view);
-    all_views.extend_from_slice(&candidates);
-    let occluders = camera_occluders(
+    camera_views_cancellable(
         meshes,
         target_mesh,
         target_faces,
         centre,
         radius,
+        view,
+        bounds,
         points,
-        &all_views,
-    );
-    let (base_vis, base_framed) = camera_visibility(&occluders, view, points);
-    if base_vis == 0 {
-        return Vec::new();
-    }
-    #[expect(clippy::cast_precision_loss, reason = "point counts are at most ~512")]
-    let min_vis = CAMERA_KEEP * (base_vis as f64);
-    #[expect(clippy::cast_precision_loss, reason = "point counts are at most ~512")]
-    let min_framed = CAMERA_KEEP * (base_framed as f64);
-    candidates
-        .into_iter()
-        .filter(|&candidate| {
-            let (vis, framed) = camera_visibility(&occluders, candidate, points);
-            #[expect(clippy::cast_precision_loss, reason = "point counts are at most ~512")]
-            {
-                vis > 0 && (vis as f64) >= min_vis && (framed as f64) >= min_framed
-            }
-        })
-        .collect()
+        &mut || false,
+    )
+    .unwrap_or_default()
 }

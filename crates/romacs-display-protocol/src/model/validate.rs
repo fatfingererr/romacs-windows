@@ -11,7 +11,7 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::ModelView;
-use super::camera::{camera_target_points, camera_views, normalize_point};
+use super::camera::{camera_target_points, camera_views_cancellable, normalize_point};
 use super::obj::{ObjLimits, ObjMesh};
 use super::scene::{
     MAX_MODEL_MESHES, MAX_MODEL_TRIANGLES, MAX_MODEL_VERTICES, SceneError, compute_scene_frame,
@@ -522,15 +522,16 @@ fn compute_target_views(
     centre: [f64; 3],
     radius: f64,
     request: CameraRequest<'_>,
-) -> Result<Vec<[f64; 3]>, String> {
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Vec<[f64; 3]>, SceneValidationError> {
     let target = targets
         .iter()
         .find(|t| t.id == request.target_id)
-        .ok_or_else(|| "Model target is absent from its pinned scene".to_owned())?;
+        .ok_or_else(|| SceneValidationError::Invalid("Model target is absent from its pinned scene".to_owned()))?;
     let mesh_idx = objects
         .iter()
         .position(|o| o.id == target.mesh)
-        .ok_or_else(|| "Invalid model target identity".to_owned())?;
+        .ok_or_else(|| SceneValidationError::Invalid("Invalid model target identity".to_owned()))?;
     let mesh = meshes[mesh_idx];
     let (faces, points) = match &target.kind {
         SceneTargetKind::Object => (None, camera_target_points(mesh, centre, radius, None)),
@@ -538,7 +539,7 @@ fn compute_target_views(
             face, barycentric, ..
         } => {
             let world = mesh_point_on(mesh, *face, *barycentric)
-                .ok_or_else(|| "Invalid surface point or tolerance".to_owned())?;
+                .ok_or_else(|| SceneValidationError::Invalid("Invalid surface point or tolerance".to_owned()))?;
             (
                 Some(vec![*face]),
                 vec![normalize_point(world, centre, radius)],
@@ -549,7 +550,7 @@ fn compute_target_views(
             camera_target_points(mesh, centre, radius, Some(faces)),
         ),
     };
-    Ok(camera_views(
+    camera_views_cancellable(
         meshes,
         mesh_idx,
         faces.as_deref(),
@@ -558,7 +559,9 @@ fn compute_target_views(
         request.view,
         request.bounds,
         &points,
-    ))
+        cancelled,
+    )
+    .map_err(|_| SceneValidationError::Cancelled)
 }
 
 fn collect_point_coords(
@@ -683,8 +686,18 @@ pub fn validate_scene_geometry_cancellable(
     }
     let views = match camera {
         None => Vec::new(),
-        Some(req) => compute_target_views(meshes, &manifest.objects, &targets, centre, radius, req)
-            .map_err(SceneValidationError::Invalid)?,
+        Some(req) => {
+            let mut is_cancelled = || cancelled();
+            compute_target_views(
+                meshes,
+                &manifest.objects,
+                &targets,
+                centre,
+                radius,
+                req,
+                &mut is_cancelled,
+            )?
+        }
     };
     Ok(build_validated_scene(manifest, meshes, &targets, centre, radius, views))
 }

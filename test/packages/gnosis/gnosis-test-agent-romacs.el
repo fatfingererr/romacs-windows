@@ -193,5 +193,189 @@
                     (quit 'quit))))
       (should-not dispatched))))
 
+(ert-deftest gnosis-test-agent-romacs-select-provider-sets-and-clears-options ()
+  "Interactive and programmatic provider selection updates Gnosis agent options."
+  (let ((gnosis-agent-romacs-provider nil)
+        (gnosis-agent-romacs-model nil)
+        (gnosis-agent-romacs-effort nil)
+        (romacs-agent-default-provider "claude")
+        (original-require (symbol-function 'require))
+        (answers '("codex" "o3" "high"))
+        prompts)
+    (cl-letf (((symbol-function 'require)
+               (lambda (feature &rest args)
+                 (if (eq feature 'romacs-agent) t
+                   (apply original-require feature args))))
+              ((symbol-function 'romacs-agent-instances)
+               (lambda (&optional _)
+                 '((:name "claude" :enabled t)
+                   (:name "codex" :enabled t)
+                   (:name "disabled" :enabled nil))))
+              ((symbol-function 'romacs-agent--models)
+               (lambda (_inst) '(("o3" :efforts ("low" "medium" "high")))))
+              ((symbol-function 'romacs-agent--efforts-of)
+               (lambda (_inst _model) '("low" "medium" "high")))
+              ((symbol-function 'completing-read)
+               (lambda (prompt collection &rest _)
+                 (push (list prompt collection) prompts)
+                 (pop answers))))
+      (call-interactively #'gnosis-agent-romacs-select-provider)
+      (should (equal gnosis-agent-romacs-provider "codex"))
+      (should (equal gnosis-agent-romacs-model "o3"))
+      (should (equal gnosis-agent-romacs-effort "high"))
+      ;; Disabled provider is excluded from choices.
+      (let ((provider-choices (nth 1 (car (last prompts)))))
+        (should (member "claude" provider-choices))
+        (should (member "codex" provider-choices))
+        (should-not (member "disabled" provider-choices)))
+      ;; Selecting "Default" / empty clears back to nil.
+      (gnosis-agent-romacs-select-provider "Default" "" nil)
+      (should-not gnosis-agent-romacs-provider)
+      (should-not gnosis-agent-romacs-model)
+      (should-not gnosis-agent-romacs-effort))))
+
+(ert-deftest gnosis-test-agent-romacs-draft-from-node-current-and-chosen ()
+  "`gnosis-agent-draft-from-node' briefs `romacs-agent-start' from current or chosen node."
+  (let* ((dir (make-temp-file "gnosis-node-workflow-" t))
+         (file (expand-file-name "heme.org" dir))
+         (gnosis-agent-romacs-provider "claude")
+         (gnosis-agent-romacs-model "opus")
+         (gnosis-agent-romacs-effort "medium")
+         (gnosis-nodes-dir dir)
+         (original-require (symbol-function 'require))
+         started shown)
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert ":PROPERTIES:\n:ID: node-heme-1\n:END:\n#+title: Heme Synthesis\n\nBody.\n"))
+          (cl-letf (((symbol-function 'require)
+                     (lambda (feature &rest args)
+                       (if (memq feature '(romacs-agent romacs-agent-log)) t
+                         (apply original-require feature args))))
+                    ((symbol-function 'romacs-agent-start)
+                     (lambda (cwd prompt title provider options &optional _known)
+                       (setq started (list :cwd cwd :prompt prompt :title title
+                                           :provider provider :options options))
+                       'fake-session))
+                    ((symbol-function 'romacs-agent-show)
+                     (lambda (session &rest _) (setq shown session))))
+            ;; 1. From visiting Org node buffer.
+            (with-current-buffer (find-file-noselect file)
+              (unwind-protect
+                  (progn
+                    (should (eq 'fake-session (gnosis-agent-draft-from-node)))
+                    (should (eq 'fake-session shown))
+                    (should (equal (plist-get started :provider) "claude"))
+                    (should (equal (plist-get started :options) '(:model "opus" :effort "medium")))
+                    (should (equal (plist-get started :cwd) (file-name-as-directory dir)))
+                    (should (string-match-p "Heme Synthesis" (plist-get started :prompt)))
+                    (should (string-match-p "node-heme-1" (plist-get started :prompt)))
+                    (should (string-match-p (regexp-quote file) (plist-get started :prompt)))
+                    (should (string-match-p "gnosis_cards" (plist-get started :prompt)))
+                    (should (string-match-p "propose" (plist-get started :prompt))))
+                (kill-buffer (current-buffer))))
+            ;; 2. From non-Org buffer, chooses an indexed node.
+            (setq started nil shown nil)
+            (cl-letf (((symbol-function 'gnosis-nodes-select)
+                       (lambda (&rest _) '(("node-heme-1" "Heme Synthesis" "heme.org" nil))))
+                      ((symbol-function 'gnosis-nodes--read-node)
+                       (lambda (_prompt rows _req) (car rows))))
+              (with-temp-buffer
+                (should (eq 'fake-session (gnosis-agent-draft-from-node)))
+                (should (string-match-p "node-heme-1" (plist-get started :prompt)))
+                (should (string-match-p "Heme Synthesis" (plist-get started :prompt)))))))
+      (delete-directory dir t))))
+
+(ert-deftest gnosis-test-agent-romacs-draft-from-document ()
+  "`gnosis-agent-draft-from-document' briefs `romacs-agent-start' with path and current page."
+  (let* ((dir (make-temp-file "gnosis-doc-workflow-" t))
+         (pdf (expand-file-name "lecture.pdf" dir))
+         (gnosis-agent-romacs-provider "codex")
+         (gnosis-agent-romacs-model nil)
+         (gnosis-agent-romacs-effort "low")
+         (original-require (symbol-function 'require))
+         started shown)
+    (unwind-protect
+        (progn
+          (write-region "%PDF-1.4\n" nil pdf nil 'silent)
+          ;; Outside documents-mode -> user-error.
+          (with-temp-buffer
+            (should-error (gnosis-agent-draft-from-document) :type 'user-error))
+          (cl-letf (((symbol-function 'require)
+                     (lambda (feature &rest args)
+                       (if (memq feature '(romacs-agent romacs-agent-log)) t
+                         (apply original-require feature args))))
+                    ((symbol-function 'derived-mode-p)
+                     (lambda (&rest modes) (memq 'documents-mode modes)))
+                    ((symbol-function 'documents-current-page)
+                     (lambda () 17))
+                    ((symbol-function 'romacs-agent-start)
+                     (lambda (cwd prompt title provider options &optional _known)
+                       (setq started (list :cwd cwd :prompt prompt :title title
+                                           :provider provider :options options))
+                       'doc-session))
+                    ((symbol-function 'romacs-agent-show)
+                     (lambda (session &rest _) (setq shown session))))
+            (with-temp-buffer
+              (setq buffer-file-name pdf)
+              (should (eq 'doc-session (gnosis-agent-draft-from-document)))
+              (should (eq 'doc-session shown))
+              (should (equal (plist-get started :provider) "codex"))
+              (should (equal (plist-get started :options) '(:effort "low")))
+              (should (equal (plist-get started :cwd) (file-name-as-directory dir)))
+              (should (string-match-p (regexp-quote pdf) (plist-get started :prompt)))
+              (should (string-match-p "17" (plist-get started :prompt)))
+              (should (string-match-p "gnosis_cards" (plist-get started :prompt)))
+              (should (string-match-p "propose" (plist-get started :prompt))))))
+      (delete-directory dir t))))
+
+(ert-deftest gnosis-test-agent-romacs-process-rework ()
+  "`gnosis-agent-process-rework' briefs `romacs-agent-start' on pending requested leeches."
+  (let* ((dir (make-temp-file "gnosis-rework-workflow-" t))
+         (gnosis-dir (file-name-as-directory dir))
+         (gnosis-agent-romacs-provider "claude")
+         (gnosis-agent-romacs-model nil)
+         (gnosis-agent-romacs-effort nil)
+         (original-require (symbol-function 'require))
+         started shown)
+    (unwind-protect
+        (progn
+          ;; Refuses cleanly when no pending rework requests exist.
+          (should-error (gnosis-agent-process-rework) :type 'user-error)
+          ;; Write a requested leech entry into inbox.org.
+          (require 'gnosis-inbox)
+          (with-temp-file (gnosis-inbox-file)
+            (insert "* Rework request #42\n:PROPERTIES:\n"
+                    ":GNOSIS_STATE: requested\n"
+                    ":GNOSIS_PROPOSAL: leech\n"
+                    ":GNOSIS_SOURCE: thema:42\n"
+                    ":GNOSIS_TARGET: 42\n"
+                    ":GNOSIS_TARGET_REVISION: rev-abc\n"
+                    ":GNOSIS_AGENT: learner\n"
+                    ":GNOSIS_REASON: 5 lapses\n"
+                    ":GNOSIS_KEY: req-42\n"
+                    ":END:\n"))
+          (cl-letf (((symbol-function 'require)
+                     (lambda (feature &rest args)
+                       (if (memq feature '(romacs-agent romacs-agent-log)) t
+                         (apply original-require feature args))))
+                    ((symbol-function 'romacs-agent-start)
+                     (lambda (cwd prompt title provider options &optional _known)
+                       (setq started (list :cwd cwd :prompt prompt :title title
+                                           :provider provider :options options))
+                       'rework-session))
+                    ((symbol-function 'romacs-agent-show)
+                     (lambda (session &rest _) (setq shown session))))
+            (should (eq 'rework-session (gnosis-agent-process-rework)))
+            (should (eq 'rework-session shown))
+            (should (equal (plist-get started :provider) "claude"))
+            (should (equal (plist-get started :cwd) gnosis-dir))
+            (should (string-match-p "#42" (plist-get started :prompt)))
+            (should (string-match-p "rev-abc" (plist-get started :prompt)))
+            (should (string-match-p "5 lapses" (plist-get started :prompt)))
+            (should (string-match-p "gnosis_cards" (plist-get started :prompt)))
+            (should (string-match-p "rework-replace" (plist-get started :prompt)))))
+      (delete-directory dir t))))
+
 (provide 'gnosis-test-agent-romacs)
 ;;; gnosis-test-agent-romacs.el ends here

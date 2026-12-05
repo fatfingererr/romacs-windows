@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::camera::{
-    camera_candidates, camera_occluders, camera_project, camera_target_points, camera_views,
-    camera_visibility,
+    CameraCancelled, camera_candidates, camera_occluders, camera_project, camera_target_points,
+    camera_views, camera_visibility, camera_visibility_cancellable,
 };
 use super::obj::{ObjError, ObjLimits, ObjMesh, parse_number, parse_obj};
 use super::scene::{
@@ -255,4 +256,62 @@ fn scene_budget_and_validate_geometry_enforce_cumulative_vertex_and_triangle_cap
         validate_scene_geometry_cancellable(parsed_cancel, &[&simple], None, &|| true).unwrap_err(),
         SceneValidationError::Cancelled
     );
+}
+
+#[test]
+fn camera_visibility_and_scene_validation_abort_promptly_inside_camera_scan() {
+    let target = mesh("v -0.01 -0.01 0\nv 0.01 -0.01 0\nv 0 0.01 0\nf 1 2 3\n");
+    let wall = ObjMesh {
+        vertices: vec![[0.05, -0.5, 0.5], [0.8, -0.5, 0.5], [0.05, 0.5, 0.5]],
+        triangles: vec![[0, 1, 2]; 2_048],
+    };
+    let points = camera_target_points(&target, [0.0; 3], 1.0, None);
+    let occ = camera_occluders(
+        &[&target, &wall],
+        0,
+        None,
+        [0.0; 3],
+        1.0,
+        &points,
+        &[[0.0, 0.0, 1.0]],
+    );
+    assert_eq!(occ.len(), 2_048);
+
+    // Cancel after 3 polls inside camera_visibility_cancellable (entry + 512 triangles),
+    // well before scanning all 2,048 occluders.
+    let mut vis_polls = 0usize;
+    let vis_res = camera_visibility_cancellable(&occ, [0.0, 0.0, 1.0], &points, &mut || {
+        vis_polls += 1;
+        vis_polls >= 3
+    });
+    assert_eq!(vis_res, Err(CameraCancelled));
+    assert_eq!(vis_polls, 3);
+
+    // Through validate_scene_geometry_cancellable with CameraRequest: let framing and
+    // occluder collection start finish (first 12 polls return false), then cancel inside
+    // the camera visibility scan.
+    let two_objects = br#"{
+        "objects": [
+            {"id": "target", "label": "Target", "path": "target.obj"},
+            {"id": "wall", "label": "Wall", "path": "wall.obj"}
+        ],
+        "initial_view": [0, 0, 1],
+        "license": "CC0",
+        "source": "Camera cancel test"
+    }"#;
+    let parsed = parse_manifest(two_objects, None, None).unwrap();
+    let polls = AtomicUsize::new(0);
+    let err = validate_scene_geometry_cancellable(
+        parsed,
+        &[&target, &wall],
+        Some(CameraRequest {
+            target_id: "target",
+            view: [0.0, 0.0, 1.0],
+            bounds: [25.0, 15.0, 0.1],
+        }),
+        &|| polls.fetch_add(1, Ordering::Relaxed) >= 12,
+    )
+    .unwrap_err();
+    assert_eq!(err, SceneValidationError::Cancelled);
+    assert_eq!(polls.load(Ordering::Relaxed), 13);
 }

@@ -883,5 +883,67 @@ renamed back only so `gnosis-test-inbox--ui' can clean it up."
             (should-error (gnosis-inbox-entries 'bogus) :type 'user-error)))
       (delete-directory dir t))))
 
+(ert-deftest gnosis-inbox-refuses-open-db-mismatching-gnosis-dir ()
+  "Opening or restoring inbox refuses when live `gnosis-db' belongs to another `gnosis-dir'."
+  (gnosis-test-with-db
+    (let* ((dir-a gnosis-dir)
+           (db-a (gnosis--ensure-db))
+           (dir-b (file-name-as-directory (make-temp-file "gnosis-inbox-b-" t))))
+      (unwind-protect
+          (progn
+            ;; Stage a draft in collection B while collection A's DB handle stays open.
+            (let ((gnosis-dir dir-b))
+              (gnosis-inbox-add (list (gnosis-test-inbox--draft)))
+              (should-error (gnosis-inbox) :type 'user-error)
+              (should-not (get-buffer "*Gnosis Inbox*"))
+              ;; Passive restore also detects live DB mismatch and leaves buffer unbound.
+              (let ((buf (generate-new-buffer " *gnosis-restore-mismatch*")))
+                (unwind-protect
+                    (progn
+                      (gnosis-inbox--restore-buffer
+                       buf (gnosis-inbox-file) nil (gnosis-inbox--canonical-db-path dir-b))
+                      (with-current-buffer buf
+                        (should-not (gnosis-inbox--live-p))
+                        (should (string-match-p "not restored" (buffer-string)))))
+                  (kill-buffer buf))))
+            ;; Collection A's DB received zero writes from collection B.
+            (should (eq gnosis-db db-a))
+            (should (equal dir-a gnosis-dir))
+            (should-not (gnosis-select 'id 'themata nil t)))
+        (delete-directory dir-b t)))))
+
+(ert-deftest gnosis-inbox-rework-annotate-crash-reconciles-as-applied ()
+  "A `rework-annotate' whose DB edit committed before inbox rewrite settles as `applied'."
+  (gnosis-test-with-db
+    (let* ((target (gnosis-test--add-basic-thema "Rate-limiting enzyme of heme synthesis?"
+                                                "ALA synthase" '("test") "Base note."))
+           (rev (gnosis-inbox--revision target))
+           (draft (list :type "basic"
+                        :keimenon "Rate-limiting enzyme of heme synthesis?"
+                        :answer '("ALA synthase")
+                        :parathema "Base note.\n\nMnemonic: ALA leads the way."
+                        :tags '("test")
+                        :target-revision rev)))
+      (gnosis-inbox-propose-rework
+       target (list draft) :kind "rework-annotate" :agent "claude/tutor" :reason "mnemonic")
+      (let* ((entry (car (gnosis-test-inbox--entries)))
+             (ids (gnosis-inbox-apply entry)))
+        ;; DB updated and durable receipt recorded, while inbox.org is still pending.
+        (should (equal ids (list target)))
+        (should (= 1 (gnosis-inbox-count)))
+        (should (string-match-p "Mnemonic: ALA leads the way\\."
+                                (gnosis-get 'parathema 'extras `(= id ,target))))
+        (let ((rows (gnosis-test-inbox--rows)))
+          ;; Retrying accept in UI reconciles the committed receipt as `applied', not `duplicate'.
+          (gnosis-test-inbox--ui
+            (gnosis-inbox-accept))
+          (should (equal rows (gnosis-test-inbox--rows)))
+          (let ((closed (car (gnosis-test-inbox--entries))))
+            (should (eq 'applied (plist-get closed :state)))
+            (should (equal (list target) (plist-get closed :themata)))
+            (should (equal (plist-get entry :key) (plist-get closed :key))))
+          (should (= 1 (plist-get (gnosis-inbox-entries 'applied) :total)))
+          (should (= 0 (plist-get (gnosis-inbox-entries 'duplicate) :total))))))))
+
 (provide 'gnosis-test-inbox)
 ;;; gnosis-test-inbox.el ends here
