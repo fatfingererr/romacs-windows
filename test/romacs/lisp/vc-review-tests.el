@@ -110,15 +110,24 @@
   (let ((romacs-icons-surfaces nil)
         (row (list :kind 'worktree :path "/w/new" :branch "b" :ahead 1 :behind 3 :time 0 :now 7200
                    :subject "newer" :dirty 'modified)))
-    (let ((line (vc-review--worktree-line row 120 nil)))
-      (should (string-match-p "↑1 ↓3" line))
+    (let ((line (vc-review--worktree-line row 120 nil '(3 . 3))))
+      (should (string-match-p "\\+1 +-3" line))
       (should (string-match-p "2h" line))
       (should (string-match-p "newer" line))
       (should (string-match-p "\\*" line)))
-    (should (string-match-p "≡" (vc-review--counts '(:ahead 0 :behind 0))))
+    (should (string-match-p "≡" (vc-review--counts '(:ahead 0 :behind 0) '(2 . 0))))
     (let ((romacs-icons-mode t) (romacs-icons-ascii t) (romacs-icons-surfaces '(vc)))
       (should (string-match-p "W" (vc-review--head row 'worktree))))
-    (should (equal (vc-review--counts '(:head "ccc")) ""))))
+    (should (equal (vc-review--counts '(:head "ccc") '(2 . 0)) ""))))
+
+(ert-deftest vc-review-counts-cells-share-one-width ()
+  (let* ((rows '((:ahead 13 :behind 1013) (:ahead 1104 :behind 0) (:ahead 0 :behind 0) (:head "ccc")))
+         (widths (vc-review-count-widths rows))
+         (cells (mapcar (lambda (row) (vc-review--counts row widths)) (butlast rows))))
+    (should (equal widths '(5 . 5)))
+    ;; Every cell as wide, each part right-aligned, behind in one column.
+    (should (equal (mapcar #'string-width cells) '(11 11 11)))
+    (should (equal (mapcar #'substring-no-properties cells) '("  +13 -1013" "+1104      " "    ≡      ")))))
 
 ;;; Temp repositories
 
@@ -332,7 +341,7 @@ dirty, an even one clean."
     (vc-review-tests--with-list
       (should vc-review--owners-p)
       (let ((row (seq-find (lambda (r) (equal (plist-get r :path) "/w/03")) (romacs-list-shown-rows))))
-        (should (string-match-p "Agent three" (vc-review--worktree-line row 160 t)))))))
+        (should (string-match-p "Agent three" (vc-review--worktree-line row 160 t '(2 . 0))))))))
 
 (ert-deftest vc-review-list-hints-name-commands-only ()
   (vc-review-tests--with-list
@@ -357,6 +366,43 @@ dirty, an even one clean."
         (romacs-list-goto '(branch "lone"))
         (should-error (vc-review-show-uncommitted) :type 'user-error)))))
 
+(ert-deftest vc-review-trunk-from-the-invoking-directory-first ()
+  (vc-review-tests--with-repo
+    (let ((tree (expand-file-name "tree" scratch)))
+      (vc-review-tests--git repo "worktree" "add" "-q" "-b" "feat" tree)
+      (write-region "((nil . ((vc-review-trunk . \"main\"))))\n" nil (expand-file-name ".dir-locals.el" repo)
+                    nil 'silent)
+      (write-region "((nil . ((vc-review-trunk . \"dev\"))))\n" nil (expand-file-name ".dir-locals.el" tree)
+                    nil 'silent)
+      (let ((buffer nil))
+        (unwind-protect
+            (progn
+              (let ((default-directory (file-name-as-directory tree)))
+                (setq buffer (progn (vc-review) (current-buffer))))
+              (should (equal (buffer-local-value 'vc-review-trunk buffer) "dev"))
+              (let ((default-directory repo)) (vc-review))
+              (should (equal (buffer-local-value 'vc-review-trunk buffer) "main"))
+              ;; Neither names one: the backend's, origin/HEAD else main.
+              (delete-file (expand-file-name ".dir-locals.el" repo))
+              (let ((default-directory repo)) (vc-review))
+              (should-not (buffer-local-value 'vc-review-trunk buffer))
+              (let ((end (+ (float-time) 20)))
+                (while (and (buffer-local-value 'vc-review--loading buffer) (< (float-time) end))
+                  (accept-process-output nil 0.05)))
+              (should (equal (buffer-local-value 'vc-review--trunk buffer) "main")))
+          (when buffer (kill-buffer buffer)))))))
+
+(ert-deftest vc-review-header-tallies-and-point-lands-on-a-row ()
+  (vc-review-tests--with-list
+    (should (equal vc-review--tally '(60 1 nil)))
+    (should (string-match-p "60 worktrees · 1 branches" (vc-review--header)))
+    (should (eq (get-text-property (string-match " beta " (vc-review--header)) 'face (vc-review--header))
+                'vc-review-chip))
+    (should (romacs-list-row))
+    (vc-review--probe-shown (current-buffer))
+    (vc-review--draw)
+    (should (string-match-p "· [0-9]+ dirty" (vc-review--header)))))
+
 (ert-deftest vc-review-trunk-from-dir-locals ()
   (vc-review-tests--with-repo
     (write-region "((nil . ((vc-review-trunk . \"beta\"))))\n" nil (expand-file-name ".dir-locals.el" repo) nil 'silent)
@@ -370,11 +416,11 @@ dirty, an even one clean."
              (lambda (_root _trunk callback)
                (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
     (vc-review-tests--with-list
-      (should-not (string-match-p "↑1" (buffer-string)))
+      (should-not (string-match-p "\\+1" (buffer-string)))
       (vc-review--probe-shown (current-buffer))
       (should (member '("beta" "ccc") vc-review-tests--asked))
       (vc-review--draw)
-      (should (string-match-p "↑1 ↓2" (buffer-string))))))
+      (should (string-match-p "\\+1 -2" (buffer-string))))))
 
 (ert-deftest vc-review-dropped-counts-probe-is-asked-when-shown-again ()
   (cl-letf (((symbol-function 'vc-fake-review-work)
@@ -469,7 +515,7 @@ dirty, an even one clean."
          (row (list :kind 'worktree :path "/home/someone/Worktrees/project/agent-0123456789"
                     :branch "agent/a-rather-long-branch-name" :ahead 12 :behind 340 :time 0 :now 7200
                     :subject "Subject first words" :owner "Some agent session"))
-         (line (vc-review--worktree-line row 77 t)))
+         (line (vc-review--worktree-line row 77 t '(3 . 4))))
     (should (<= (string-width line) 77))
     (should (string-match-p "Subject first" line))
     ;; A cut path keeps its end, the part that names it.
@@ -477,7 +523,7 @@ dirty, an even one clean."
     (should (string-match-p "Subject first"
                             (vc-review--branch-line (list :kind 'branch :name (make-string 50 ?b) :ahead 1 :behind 0
                                                           :time 0 :now 60 :subject "Subject first words")
-                                                    77)))))
+                                                    77 '(2 . 0))))))
 
 (provide 'vc-review-tests)
 ;;; vc-review-tests.el ends here

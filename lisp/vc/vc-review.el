@@ -80,6 +80,9 @@ nil; the first string wins.  Called once per worktree per refresh.")
   "The mark of a worktree with uncommitted changes.")
 (defface vc-review-untracked '((t :inherit vc-locally-added-state))
   "The mark of a worktree whose only changes are new files.")
+(defface vc-review-chip '((t :inherit (vc-review-branch romacs-layer-glass) :weight bold))
+  "A ref set off as a chip, the trunk in the header: bold in the branch
+colour on the glass background.")
 (defface vc-review-owner '((t :inherit font-lock-keyword-face))
   "Who works in a worktree.")
 (defface vc-review-merged '((t :inherit shadow))
@@ -140,10 +143,12 @@ of it as it showed (`vc-review--probes').  Nil while there is no WORK."
            (branches (if show-merged all (seq-remove #'vc-review--merged-p all))))
       (append
        (when worktrees
-         (cons (list :id '(group worktrees) :kind 'group :title "Worktrees" :count (length worktrees))
+         (cons (list :id '(group worktrees) :kind 'group :title "Worktrees" :icon 'worktree
+                     :count (length worktrees))
                (mapcar (lambda (w) (vc-review--worktree-row w probes)) worktrees)))
        (when all
-         (cons (list :id '(group branches) :kind 'group :title "Branches" :count (length branches)
+         (cons (list :id '(group branches) :kind 'group :title "Branches" :icon 'vc-branch
+                     :count (length branches)
                      :hidden (- (length all) (length branches)))
                (mapcar #'vc-review--branch-row branches)))))))
 
@@ -164,21 +169,48 @@ of it as it showed (`vc-review--probes').  Nil while there is no WORK."
   "FACE for a cell of ROW, the merged face for a merged ROW."
   (if (plist-get row :merged) 'vc-review-merged face))
 
-(defun vc-review--counts (row)
-  "ROW's commits ahead of and behind the trunk, as ↑N ↓M."
+(defun vc-review-count-widths (rows)
+  "The widths (AHEAD . BEHIND) of the ahead and behind parts of ROWS' counts
+cells: each its widest, at least one column for the ahead part."
+  (let ((ahead 1) (behind 0))
+    (dolist (row rows (cons ahead behind))
+      (when (and (numberp (plist-get row :ahead)) (> (plist-get row :ahead) 0))
+        (setq ahead (max ahead (1+ (length (number-to-string (plist-get row :ahead)))))))
+      (when (and (numberp (plist-get row :behind)) (> (plist-get row :behind) 0))
+        (setq behind (max behind (1+ (length (number-to-string (plist-get row :behind))))))))))
+
+(defun vc-review--count-width (widths)
+  "The columns a counts cell of WIDTHS (`vc-review-count-widths') takes."
+  (+ (car widths) (if (> (cdr widths) 0) (1+ (cdr widths)) 0)))
+
+(defun vc-review--count-part (row count role mark face width)
+  "COUNT of ROW after ROLE's icon (MARK without icons) in FACE, right
+aligned in WIDTH columns; blank when COUNT is zero."
+  (let* ((face (vc-review--face row face))
+         (text (if (> count 0)
+                   (concat (or (vc-review--icon role face) (propertize mark 'face face))
+                           (propertize (number-to-string count) 'face face))
+                 "")))
+    (concat (make-string (max 0 (- width (string-width text))) ?\s) text)))
+
+(defun vc-review--counts (row widths)
+  "ROW's commits ahead of and behind the trunk, each part right aligned in
+its width of WIDTHS, so the columns after stay put; ≡ when even."
   (let ((ahead (plist-get row :ahead)) (behind (plist-get row :behind)))
     (cond ((not (numberp ahead)) "")
-          ((and (zerop ahead) (zerop behind)) (propertize "≡" 'face (vc-review--face row 'vc-review-age)))
-          (t (string-join
-              (delq nil (list (and (> ahead 0) (propertize (format "↑%d" ahead) 'face (vc-review--face row 'vc-review-ahead)))
-                              (and (> behind 0) (propertize (format "↓%d" behind) 'face (vc-review--face row 'vc-review-behind)))))
-              " ")))))
+          ((and (zerop ahead) (zerop behind))
+           (concat (make-string (1- (car widths)) ?\s) (propertize "≡" 'face (vc-review--face row 'vc-review-age))
+                   (make-string (if (> (cdr widths) 0) (1+ (cdr widths)) 0) ?\s)))
+          (t (concat (vc-review--count-part row ahead 'vc-ahead "+" 'vc-review-ahead (car widths))
+                     (and (> (cdr widths) 0)
+                          (concat " " (vc-review--count-part row behind 'vc-behind "-" 'vc-review-behind
+                                                             (cdr widths)))))))))
 
 (defun vc-review--dirty-mark (row)
   "ROW's mark of uncommitted changes: one for changed files, another for
 new files alone, a question when that could not be told."
   (pcase (plist-get row :dirty)
-    ('modified (or (vc-review--icon 'vc-edited 'vc-review-dirty) (propertize "*" 'face 'vc-review-dirty)))
+    ('modified (or (vc-review--icon 'vc-modified 'vc-review-dirty) (propertize "*" 'face 'vc-review-dirty)))
     ('untracked (or (vc-review--icon 'vc-untracked 'vc-review-untracked)
                     (propertize "+" 'face 'vc-review-untracked)))
     ('unknown (propertize "?" 'face 'vc-review-age))
@@ -192,9 +224,9 @@ new files alone, a question when that could not be told."
                 'face 'vc-review-detached)))
 
 (defun vc-review--owner (row)
-  "Who works in ROW's worktree, with the agent icon."
+  "Who works in ROW's worktree: its line's icon marks it."
   (when-let* ((owner (plist-get row :owner)))
-    (concat (vc-review--icon-space 'agent 'vc-review-owner) (propertize owner 'face 'vc-review-owner))))
+    (propertize owner 'face 'vc-review-owner)))
 
 (defun vc-review--subject (row)
   "ROW's last commit's subject."
@@ -205,8 +237,12 @@ new files alone, a question when that could not be told."
   (propertize (vc-review-age (plist-get row :time) (plist-get row :now)) 'face 'vc-review-age))
 
 (defun vc-review--head (row role)
-  "The start of ROW's line: its ROLE icon, two columns, or indent alone."
-  (concat "  " (romacs-list-cell (vc-review--icon-space role (vc-review--face row nil)) 2)))
+  "The start of ROW's line: its ROLE icon, two columns, or indent alone.
+A worktree an agent works in shows the agent's icon instead."
+  (concat "  " (romacs-list-cell (vc-review--icon-space (if (plist-get row :owner) 'vc-agent role)
+                                                         (if (plist-get row :owner) 'vc-review-owner
+                                                           (vc-review--face row nil)))
+                                 2)))
 
 (defconst vc-review--subject-room 24
   "The columns a line keeps for its subject before the others shrink.")
@@ -215,11 +251,11 @@ new files alone, a question when that could not be told."
   "FRACTION of ROOM columns, within LOW and HIGH."
   (max low (min high (floor (* room fraction)))))
 
-(defun vc-review-worktree-widths (width owners)
+(defun vc-review-worktree-widths (width owners counts)
   "The widths (PATH BRANCH OWNER) of a worktree line WIDTH wide, OWNERS
-whether it has an owner column: they shrink first, the subject keeping
-`vc-review--subject-room'."
-  (let ((room (max 0 (- width 4 1 10 4 (if owners 6 5) vc-review--subject-room))))
+whether it has an owner column, COUNTS the counts cell's width: they
+shrink first, the subject keeping `vc-review--subject-room'."
+  (let ((room (max 0 (- width 4 1 counts 4 (if owners 6 5) vc-review--subject-room))))
     (list (vc-review--share room (if owners 0.4 0.55) 10 30)
           (vc-review--share room (if owners 0.35 0.45) 8 22)
           (and owners (vc-review--share room 0.25 6 16)))))
@@ -231,33 +267,38 @@ whether it has an owner column: they shrink first, the subject keeping
                   (concat "…" (substring path (- (length path) (max 0 (1- width))))))
                 'face (vc-review--face row 'vc-review-path))))
 
-(defun vc-review--worktree-line (row width owners)
-  "ROW, a worktree's, WIDTH wide; OWNERS, whether there is an owner column."
-  (pcase-let ((`(,path ,branch ,owner) (vc-review-worktree-widths width owners)))
+(defun vc-review--worktree-line (row width owners counts)
+  "ROW, a worktree's, WIDTH wide; OWNERS, whether there is an owner column;
+COUNTS, the counts cells' widths (`vc-review-count-widths')."
+  (pcase-let* ((columns (vc-review--count-width counts))
+               (`(,path ,branch ,owner) (vc-review-worktree-widths width owners columns)))
     (romacs-list-cells
      (append (list (cons #'vc-review--dirty-mark 1)
                    (cons (lambda (r) (vc-review--path-cell r path)) path)
                    (cons #'vc-review--where branch)
-                   (cons #'vc-review--counts 10)
+                   (cons (lambda (r) (vc-review--counts r counts)) columns)
                    (cons #'vc-review--age-cell 4))
              (and owners (list (cons #'vc-review--owner owner)))
              (list (cons #'vc-review--subject 'fill)))
      row width (vc-review--head row 'worktree))))
 
-(defun vc-review--branch-line (row width)
-  "ROW, a branch's, WIDTH wide: its name shrinks before its subject."
-  (romacs-list-cells
-   (list (cons #'vc-review--where
-               (vc-review--share (- width 4 10 4 3 vc-review--subject-room) 0.6 10 36))
-         (cons #'vc-review--counts 10)
-         (cons #'vc-review--age-cell 4)
-         (cons #'vc-review--subject 'fill))
-   row width (vc-review--head row 'branch)))
+(defun vc-review--branch-line (row width counts)
+  "ROW, a branch's, WIDTH wide: its name shrinks before its subject.
+COUNTS, the counts cells' widths (`vc-review-count-widths')."
+  (let ((columns (vc-review--count-width counts)))
+    (romacs-list-cells
+     (list (cons #'vc-review--where
+                 (vc-review--share (- width 4 columns 4 3 vc-review--subject-room) 0.6 10 36))
+           (cons (lambda (r) (vc-review--counts r counts)) columns)
+           (cons #'vc-review--age-cell 4)
+           (cons #'vc-review--subject 'fill))
+     row width (vc-review--head row 'vc-branch))))
 
 (defun vc-review--group-line (row width)
   "ROW, a group's title and count, WIDTH wide."
   (romacs-list-cell
-   (concat (propertize (plist-get row :title) 'face 'vc-review-group)
+   (concat (vc-review--icon-space (plist-get row :icon) 'vc-review-group)
+           (propertize (plist-get row :title) 'face 'vc-review-group)
            (propertize (format "  %d" (plist-get row :count)) 'face 'vc-review-hint)
            (when (> (or (plist-get row :hidden) 0) 0)
              (propertize (format " · %d merged hidden" (plist-get row :hidden)) 'face 'vc-review-hint)))
@@ -268,6 +309,9 @@ whether it has an owner column: they shrink first, the subject keeping
 (defvar-local vc-review--root nil "The repository directory the list is of.")
 (defvar-local vc-review--backend nil "The backend answering the list's queries.")
 (defvar-local vc-review--trunk nil "The trunk the list compares with, once known.")
+(defvar-local vc-review--found-trunk nil "The trunk the backend found, kept for when none is set.")
+(defvar-local vc-review--count-widths nil "The counts cells' widths of the rows drawn.")
+(defvar-local vc-review--tally nil "What the rows drawn hold: (WORKTREES BRANCHES DIRTY), DIRTY nil until known.")
 (defvar-local vc-review--work nil "What `review-work' gave last, or nil before its first answer.")
 (defvar-local vc-review--loading nil "Whether a refresh waits on its answer: the rows drawn are the last ones.")
 (defvar-local vc-review--action 0 "The latest action waiting on the backend: an older one's answer is dropped.")
@@ -296,18 +340,30 @@ probe whose key is missing is not asked yet.")
 
 (defun vc-review--line (row width)
   "ROW as a line WIDTH wide."
-  (pcase (plist-get row :kind)
-    ('group (vc-review--group-line row width))
-    ('worktree (vc-review--worktree-line row width vc-review--owners-p))
-    ('branch (vc-review--branch-line row width))))
+  (let ((counts (or vc-review--count-widths (vc-review-count-widths (list row)))))
+    (pcase (plist-get row :kind)
+      ('group (vc-review--group-line row width))
+      ('worktree (vc-review--worktree-line row width vc-review--owners-p counts))
+      ('branch (vc-review--branch-line row width counts)))))
+
+(defun vc-review-tally (rows)
+  "What ROWS hold: (WORKTREES BRANCHES DIRTY), DIRTY the worktrees known
+to have uncommitted changes, nil while none was asked."
+  (let ((worktrees (seq-filter (lambda (r) (eq (plist-get r :kind) 'worktree)) rows)))
+    (list (length worktrees)
+          (cl-count 'branch rows :key (lambda (r) (plist-get r :kind)))
+          (and (seq-some (lambda (r) (memq (plist-get r :dirty) '(modified untracked clean))) worktrees)
+               (cl-count-if (lambda (r) (memq (plist-get r :dirty) '(modified untracked))) worktrees)))))
 
 (defun vc-review--draw ()
   "Draw the list from what is known now."
-  (let ((now (float-time)))
-    (romacs-list-render (current-buffer)
-                        (mapcar (lambda (row) (if (eq (plist-get row :kind) 'group) row (append (list :now now) row)))
-                                (vc-review-rows vc-review--work vc-review--trunk vc-review--show-merged
-                                                vc-review--probes)))))
+  (let* ((now (float-time))
+         (rows (mapcar (lambda (row) (if (eq (plist-get row :kind) 'group) row (append (list :now now) row)))
+                       (vc-review-rows vc-review--work vc-review--trunk vc-review--show-merged
+                                       vc-review--probes))))
+    (setq vc-review--count-widths (vc-review-count-widths rows)
+          vc-review--tally (vc-review-tally rows))
+    (romacs-list-render (current-buffer) rows)))
 
 (defun vc-review--redraw (&optional fresh)
   "Draw the list again; FRESH, ask its data anew first."
@@ -342,12 +398,19 @@ nothing is in flight."
                                  'vc-review-hint width)))
 
 (defun vc-review--header ()
-  "The header line: the repository and its trunk."
-  (concat " " (vc-review--icon-space 'branch)
-          (propertize (abbreviate-file-name (or vc-review--root "")) 'face 'vc-review-path)
-          (propertize "  against " 'face 'vc-review-hint)
-          (propertize (or vc-review--trunk "…") 'face 'vc-review-branch)
-          (and vc-review--show-merged (propertize "  · merged shown" 'face 'vc-review-hint))))
+  "The header line: the repository, its trunk as a chip, and what the
+rows hold: worktrees, branches, and those with changes once known."
+  (pcase-let ((`(,worktrees ,branches ,dirty) vc-review--tally))
+    (concat " " (vc-review--icon-space 'worktree 'vc-review-path)
+            (propertize (abbreviate-file-name (or vc-review--root "")) 'face 'vc-review-path)
+            (propertize "  against " 'face 'vc-review-hint)
+            (vc-review--icon-space 'vc-branch 'vc-review-chip)
+            (propertize (format " %s " (or vc-review--trunk "…")) 'face 'vc-review-chip)
+            (when worktrees
+              (propertize (concat (format "  %d worktrees · %d branches" worktrees branches)
+                                  (and dirty (format " · %d dirty" dirty)))
+                          'face 'vc-review-hint))
+            (and vc-review--show-merged (propertize " · merged shown" 'face 'vc-review-hint)))))
 
 (defun vc-review--live-p (_rows)
   "Whether the banner moves: while the work is read or worktrees asked."
@@ -401,13 +464,24 @@ the shown worktrees' state anew."
         vc-review--probes (make-hash-table :test #'equal)
         vc-review--queue nil)
   (vc-review--draw)
+  (vc-review--onto-row)
   (vc-review--probe-soon (current-buffer)))
+
+(defun vc-review--onto-row ()
+  "Put point on the first row in the buffer and its windows where it is
+on none: the banner or the reading line held it before the rows came."
+  (unless (romacs-list-row)
+    (goto-char (point-min))
+    (romacs-list-next 1))
+  (dolist (window (romacs-list-windows (current-buffer)))
+    (unless (save-excursion (goto-char (window-point window)) (romacs-list-row))
+      (set-window-point window (point)))))
 
 (defun vc-review--with-trunk (generation then)
   "Call THEN with the trunk, found by the backend unless `vc-review-trunk'
 names it; GENERATION drops an answer a newer refresh made stale."
   (cond (vc-review-trunk (funcall then (setq vc-review--trunk vc-review-trunk)))
-        (vc-review--trunk (funcall then vc-review--trunk))
+        (vc-review--found-trunk (funcall then (setq vc-review--trunk vc-review--found-trunk)))
         (t (vc-review--track
             (vc-call-backend vc-review--backend 'review-trunk vc-review--root
                             (vc-review--landing
@@ -415,7 +489,7 @@ names it; GENERATION drops an answer a newer refresh made stale."
                              (lambda (trunk)
                                (if (not trunk)
                                    (vc-review--landed '(:error "No trunk found: set `vc-review-trunk'"))
-                                 (funcall then (setq vc-review--trunk trunk))))))))))
+                                 (funcall then (setq vc-review--trunk trunk vc-review--found-trunk trunk))))))))))
 
 (defun vc-review-refresh ()
   "Read the repository's work in flight anew and draw it, the worktrees'
@@ -629,6 +703,13 @@ graph."
   (add-hook 'window-scroll-functions #'vc-review--scrolled nil t)
   (add-hook 'kill-buffer-hook #'vc-review--stop nil t))
 
+(defun vc-review--dir-trunk (directory)
+  "The `vc-review-trunk' DIRECTORY's directory-local variables set, or nil."
+  (with-temp-buffer
+    (setq default-directory (file-name-as-directory directory))
+    (hack-dir-local-variables-non-file-buffer)
+    (and (local-variable-p 'vc-review-trunk) vc-review-trunk)))
+
 (defun vc-review--buffer (root backend)
   "The review list of ROOT, a BACKEND repository's main worktree, made
 once: its directory-local variables are ROOT's."
@@ -652,9 +733,13 @@ branches with commits the trunk (`vc-review-trunk') lacks, for review."
          (root (vc-call-backend backend 'root default-directory))
          ;; One list per repository, from whichever of its worktrees.
          (main (or (ignore-error vc-not-supported (vc-call-backend backend 'review-main-root root)) root))
+         ;; The trunk the invoking directory names, else the main worktree's.
+         (trunk (or (vc-review--dir-trunk default-directory) (vc-review--dir-trunk main)))
          (buffer (vc-review--buffer main backend)))
     (pop-to-buffer buffer)
-    (with-current-buffer buffer (vc-review-refresh))))
+    (with-current-buffer buffer
+      (setq-local vc-review-trunk trunk)
+      (vc-review-refresh))))
 
 (provide 'vc-review)
 ;;; vc-review.el ends here
