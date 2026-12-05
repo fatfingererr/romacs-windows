@@ -17,6 +17,11 @@ host side.
   time. Each gap has a reason in a file named for the symbol in
   `ledger/defun-gaps` or `ledger/defvar-gaps`. Remove the file when the
   symbol becomes available.
+- A missing DEFUN's fragment lists, after its reason, each place under
+  `lisp/` that calls it unguarded (`called: FILE FUNCTION`); such a call
+  signals `void-function` when it runs. `tools/lib/gap_callers.py` (run by
+  `tools/check-derived`) fails on an unlisted call and on a listed one that
+  is gone; `python3 -B tools/lib/gap_callers.py report` prints them all.
 
 ## Traps
 - A key a test types is the event `native::translate` makes of a host key,

@@ -1,1 +1,2 @@
 Pending compatibility work: lane A (editing, windows, frames, minibuffer readers, display)
+called: lisp/progmodes/gdb-mi.el gdb-mouse-set-clear-breakpoint

@@ -1,1 +1,3 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
+called: lisp/xwidget.el xwidget-get
+called: lisp/xwidget.el xwidget-put

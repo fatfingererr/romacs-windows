@@ -8,7 +8,7 @@ use crate::known::Known;
 use crate::layout_view::{QueryOpts, px_f32};
 use crate::text::Newlines;
 use crate::{Result, Value, Vm};
-use romacs_layout_input::{Goal, LineWrap, Query, Reply, Visibility};
+use romacs_layout_input::{Goal, LineWrap, MotionRows, Query, Reply, Visibility};
 
 /// The rows a motion goes between quit polls, at most.
 const MOTION_STEP: i64 = 1024;
@@ -432,20 +432,38 @@ impl Vm {
     /// GNU's line-pixel-height: height of the row holding point in WINDOW.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row is whole pixels tall")]
     pub(crate) fn rows_line_height(&mut self, window: Value) -> Result<Option<u32>> {
+        Ok(self.row_at_point(window)?.map(|r| r.height.round() as u32))
+    }
+
+    /// GNU's display--line-is-continued-p: whether paint continues the row
+    /// holding point in WINDOW's buffer onto the next. Never at ZV or with
+    /// no layout host.
+    pub(crate) fn rows_line_continued(&mut self, window: Value) -> Result<bool> {
+        let buffer = self.window(window)?.buffer;
+        let before_zv = self.shown_text(buffer).is_ok_and(|b| b.point.0 < b.accessible().end.0);
+        Ok(before_zv && self.row_at_point(window)?.is_some_and(|r| r.continued))
+    }
+
+    /// The row holding point in WINDOW's buffer as paint lays it out, from
+    /// point's visible line start, or from the window's start where that
+    /// lies in the line before point. None with no layout host.
+    fn row_at_point(&mut self, window: Value) -> Result<Option<MotionRows>> {
         if !self.has_layout_host() { return Ok(None); }
         self.with_window_buffer(window, |vm, buffer| {
             let Ok(pt) = vm.shown_text(buffer).map(|b| b.point.0) else { return Ok(None) };
+            let start = vm.motion_bounds(window, buffer)?.1;
             let reply = if vm.is_plain_for_query(window, buffer)? {
-                vm.query_plain(window, buffer, ZERO_VSCROLL, Query::Rows { from: pt, n: 0, anchor: None, row_start: false })?
+                vm.query_plain(window, buffer, ZERO_VSCROLL, Query::Rows { from: pt, n: 0, anchor: Some(start), row_start: false })?
             } else {
                 let line = vm.visible_line_start(window, buffer, pt)?;
+                let from = if line < start && start <= pt { start } else { line };
                 let zv = vm.shown_text(buffer)?.accessible().end.0;
                 let to = vm.shown_text(buffer)?.newline_after(pt, zv).map_or(zv, |nl| nl + 1);
                 let to = vm.visible_line_end(window, buffer, to, zv)?;
-                let shown = vm.window_text_kept(window, 0, Some(line..to), true, Some(pt))?;
+                let shown = vm.window_text_kept(window, 0, Some(from..to), true, Some(pt))?;
                 vm.query_shown(window, buffer, &shown, ZERO_VSCROLL, Query::Rows { from: shown.point_byte, n: 0, anchor: None, row_start: false })?
             };
-            Ok(match reply { Some(Reply::Rows(r)) => Some(r.height.round() as u32), _ => None })
+            Ok(match reply { Some(Reply::Rows(r)) => Some(r), _ => None })
         })
     }
 }
