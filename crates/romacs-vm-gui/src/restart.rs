@@ -173,56 +173,89 @@ fn command(side: &Side, server: &str, args: &[&str]) -> std::process::Command {
 }
 
 /// The most of a child's stream kept; the rest is read and dropped.
-const OUTPUT_KEPT: u64 = 8 << 20;
-/// How long a child's streams may stay open once it ended: a descendant
-/// holding them is not waited for.
-const DRAIN_GRACE: Duration = Duration::from_secs(1);
+const OUTPUT_KEPT: usize = 8 << 20;
+/// How long a wait for a child sleeps at most without a process descriptor
+/// to wake it at its exit.
+const EXIT_POLL: Duration = Duration::from_millis(20);
 
-/// Read STREAM on a thread of its own, so a child never waits on a full
-/// pipe: its first [`OUTPUT_KEPT`] bytes, sent as they are read.
-fn drain(mut stream: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
-    let (send, chunks) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new().name("romacs-restart-drain".into()).spawn(move || {
-        let (mut buffer, mut left) = (vec![0; 64 << 10], OUTPUT_KEPT);
-        while let Ok(read @ 1..) = std::io::Read::read(&mut stream, &mut buffer) {
-            let kept = read.min(usize::try_from(left).unwrap_or(usize::MAX));
-            left -= kept as u64;
-            if kept > 0 && send.send(buffer[..kept].to_vec()).is_err() { break; }
-        }
-    });
-    chunks
+/// A child's stream, read without blocking on this thread: what it kept,
+/// and whether it is still open.
+struct Stream {
+    file: std::fs::File,
+    kept: Vec<u8>,
+    open: bool,
 }
 
-/// What CHUNKS sent until their stream closed, or until DEADLINE.
-fn drained(chunks: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> String {
-    let mut text = Vec::new();
-    while let Ok(chunk) = chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        text.extend(chunk);
+impl Stream {
+    fn new(fd: impl Into<std::os::fd::OwnedFd>) -> std::io::Result<Self> {
+        let fd = fd.into();
+        rustix::io::ioctl_fionbio(&fd, true)?;
+        Ok(Self { file: fd.into(), kept: Vec::new(), open: true })
     }
-    String::from_utf8_lossy(&text).into_owned()
+
+    /// Read what the stream holds now, keeping its first [`OUTPUT_KEPT`]
+    /// bytes, never waiting for more.
+    fn take(&mut self) {
+        let mut buffer = [0; 16 << 10];
+        while self.open {
+            match std::io::Read::read(&mut self.file, &mut buffer) {
+                Ok(0) => self.open = false,
+                Ok(read) => {
+                    let room = OUTPUT_KEPT.saturating_sub(self.kept.len());
+                    self.kept.extend_from_slice(&buffer[..read.min(room)]);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+                Err(_) => self.open = false,
+            }
+        }
+    }
 }
 
-/// Run COMMAND for at most LIMIT, its output read meanwhile: its status
-/// and its output, or why not.  Past LIMIT it is killed and reaped.
+/// Wait until one of STREAMS holds more, the child's EXITED descriptor
+/// says it ended, or DEADLINE ([`EXIT_POLL`] at most without one).
+fn ready(streams: &[Stream], exited: Option<&std::os::fd::OwnedFd>, deadline: Instant) {
+    use rustix::event::{PollFd, PollFlags};
+    let mut fds: Vec<PollFd<'_>> = streams.iter().filter(|stream| stream.open)
+        .map(|stream| PollFd::new(&stream.file, PollFlags::IN)).collect();
+    fds.extend(exited.map(|fd| PollFd::new(fd, PollFlags::IN)));
+    let mut left = deadline.saturating_duration_since(Instant::now());
+    if exited.is_none() { left = left.min(EXIT_POLL); }
+    let timeout = rustix::event::Timespec::try_from(left).ok();
+    let _ = rustix::event::poll(&mut fds, timeout.as_ref());
+}
+
+/// Run COMMAND for at most LIMIT, its output read meanwhile on this thread:
+/// its status and its output, or why not.  Once it ends, what its streams
+/// hold then is its output: a descendant holding them open is not waited
+/// for.  Past LIMIT it is killed and reaped.
 fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, String), String> {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
-    let streams = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
+    let streams = [child.stdout.take().map(Stream::new), child.stderr.take().map(Stream::new)];
+    let exited = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
+        .and_then(|pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok());
     let deadline = Instant::now() + limit;
-    let status = loop {
+    let mut streams: Vec<Stream> = match streams.into_iter().flatten().collect() {
+        Ok(streams) => streams,
+        Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(error.to_string()); }
+    };
+    loop {
+        streams.iter_mut().for_each(Stream::take);
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(status)) => {
+                streams.iter_mut().for_each(Stream::take);
+                let text: String = streams.iter().map(|stream| String::from_utf8_lossy(&stream.kept).into_owned()).collect();
+                return Ok((status.code().unwrap_or(-1), text));
+            }
+            Ok(None) if Instant::now() < deadline => ready(&streams, exited.as_ref(), deadline),
             ended => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(ended.err().map_or_else(|| format!("no answer within {}s", limit.as_secs()), |e| e.to_string()));
+                return Err(ended.err().map_or_else(|| format!("no answer within {}s", limit.as_secs()), |e| e.to_string()));
             }
         }
-    }?;
-    let deadline = Instant::now() + DRAIN_GRACE;
-    let text: String = streams.iter().flatten().map(|chunks| drained(chunks, deadline)).collect();
-    Ok((status.code().unwrap_or(-1), text))
+    }
 }
 
 /// A Lisp string as the client prints it, read back.
@@ -617,7 +650,8 @@ mod tests {
     }
 
     /// A client that never answers is killed and reaped at its limit; one
-    /// whose descendant holds its streams open is not waited for past them.
+    /// whose descendant holds its streams open is done when it ends, its
+    /// output what it wrote by then.
     #[test]
     fn a_hung_client_is_killed_at_its_limit() {
         let mut hung = std::process::Command::new("sh");
@@ -629,7 +663,7 @@ mod tests {
         held.args(["-c", "sleep 3 & echo done"]);
         let begun = Instant::now();
         assert_eq!(run(held, Duration::from_secs(10)), Ok((0, "done\n".into())), "what it wrote, kept");
-        assert!(begun.elapsed() < Duration::from_millis(2500), "took {:?}", begun.elapsed());
+        assert!(begun.elapsed() < Duration::from_millis(200), "took {:?}", begun.elapsed());
     }
 
     /// A reply is kept whole and private, over a link without following it.
