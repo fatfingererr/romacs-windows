@@ -33,6 +33,9 @@ pub(super) struct Turns {
     pub(super) window_lost: bool,
     /// Waits a host turn blocked on in place, by site (`Vm::turn_blocks`).
     blocks: std::collections::BTreeMap<&'static str, u64>,
+    /// The same, by the turn that blocked, until it takes them
+    /// (`Vm::take_turn_blocks`) or ends.
+    by_turn: std::collections::BTreeMap<romacs_core::TurnId, std::collections::BTreeMap<&'static str, u64>>,
     /// Waiting turns resumed after a fallback block saw them ready: how many,
     /// and the total and longest time from ready to resumed.
     buried: (u64, std::time::Duration, std::time::Duration),
@@ -202,7 +205,22 @@ impl Vm {
     /// A host turn blocks on a wait at SITE in place, where it could not
     /// park: a fallback block, which no other turn runs beside.
     pub(crate) fn count_turn_block(&mut self, site: &'static str) {
-        if self.owner_turns.host_parks { *self.owner_turns.blocks.entry(site).or_default() += 1; }
+        if !self.owner_turns.host_parks { return; }
+        *self.owner_turns.blocks.entry(site).or_default() += 1;
+        if let Some(turn) = self.running_turn() {
+            *self.owner_turns.by_turn.entry(turn).or_default().entry(site).or_default() += 1;
+        }
+    }
+
+    /// The running turn's fallback blocks since it last took them, by site.
+    pub(crate) fn take_turn_blocks(&mut self) -> Vec<(&'static str, u64)> {
+        let Some(turn) = self.running_turn() else { return Vec::new() };
+        self.owner_turns.by_turn.remove(&turn).map(|sites| sites.into_iter().collect()).unwrap_or_default()
+    }
+
+    /// Turn ID ended: its blocks no one took go.
+    pub(crate) fn end_turn_blocks(&mut self, id: romacs_core::TurnId) {
+        self.owner_turns.by_turn.remove(&id);
     }
 
     /// The turns parked now, each with the live buffer whose claim it waits

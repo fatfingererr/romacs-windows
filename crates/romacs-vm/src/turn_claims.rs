@@ -170,6 +170,11 @@ impl Vm {
     }
 
     /// Turn ID runs: its writes claim.
+    /// The host turn running now, if any.
+    pub(crate) fn running_turn(&self) -> Option<TurnId> {
+        self.turn_claims.running
+    }
+
     pub(crate) fn claims_run(&mut self, id: TurnId) {
         self.turn_claims.running = Some(id);
         self.turn_claims.granted = None;

@@ -420,6 +420,18 @@ fn excursion_blocks_in_place(wait: &str) {
         "(t t t)", "parked: {parked}");
 }
 
+/// A turn takes its own fallback blocks once (`(romacs-turn-blocks t)`),
+/// which a usage log charges to the command ending; every turn's stay.
+#[test]
+fn a_turn_takes_its_own_blocks_once() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("(save-window-excursion (sleep-for 0.01)) (setq t-taken (list (romacs-turn-blocks t) (romacs-turn-blocks t)))");
+    keys.press(CommandEvent::Named("f12".into()));
+    assert!(matches!(vm.run_command_turn(TurnId(1)).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(list t-taken (assq 'window-excursion (romacs-turn-blocks)))"),
+        "((((window-excursion . 1)) nil) (window-excursion . 1))");
+}
+
 /// The selection another turn makes while one is parked is the user's: the
 /// parked turn resumes under it and parks again at its next wait.
 #[test]

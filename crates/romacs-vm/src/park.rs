@@ -272,6 +272,7 @@ impl Vm {
         self.owner_turns.window_lost = false;
         let Some(parked) = &self.mutator_rest.parked_engine else {
             self.swap_out_selection();
+            self.end_turn_blocks(id);
             self.claims_end(id);
             return Ok(None);
         };
