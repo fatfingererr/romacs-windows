@@ -237,10 +237,12 @@ YANK-ACTION, SEND-ACTIONS and RETURN-ACTION follow `compose-mail'."
 
 (defun romacs-mail-send--write-spool (mailbuf spool-path)
   "Write RFC 5322 encoded MAILBUF to SPOOL-PATH without Fcc or header separator."
-  (let ((coding (if enable-multibyte-characters
-                    (select-message-coding-system)
-                  'no-conversion)))
+  (let* ((multibyte (with-current-buffer mailbuf enable-multibyte-characters))
+         (coding (if multibyte
+                     (with-current-buffer mailbuf (select-message-coding-system))
+                   'no-conversion)))
     (with-temp-buffer
+      (set-buffer-multibyte multibyte)
       (insert-buffer-substring mailbuf)
       (goto-char (point-max))
       (unless (eq (preceding-char) ?\n) (insert ?\n))

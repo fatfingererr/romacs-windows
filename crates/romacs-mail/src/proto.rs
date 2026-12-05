@@ -13,6 +13,7 @@ pub const CAPABILITIES: &[&str] = &[
     "show",
     "part",
     "tag",
+    "send",
     "configure",
     "status",
     "sync",

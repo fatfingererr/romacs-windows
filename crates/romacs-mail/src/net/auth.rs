@@ -1,10 +1,16 @@
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::config::SecretString;
 use super::{ErrorKind, NetError};
+
+const CREDENTIAL_TIMEOUT: Duration = Duration::from_mins(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Resolve a password from an explicit password-store entry or auth-source lookup.
 ///
@@ -36,19 +42,19 @@ pub fn resolve_password(
 ///
 /// # Errors
 ///
-/// Returns `ErrorKind::Auth` if `pass` cannot be executed, exits non-zero, or outputs no password.
+/// Returns `ErrorKind::Auth` if `pass` cannot be executed, times out waiting on a locked
+/// password store, exits non-zero, or outputs no password.
 pub fn pass_show(entry: &str) -> Result<SecretString, NetError> {
-    let output = Command::new("pass")
-        .args(["show", entry])
-        .output()
-        .map_err(|e| NetError::new(ErrorKind::Auth, format!("failed to run pass: {e}")))?;
-    if !output.status.success() {
+    let mut cmd = Command::new("pass");
+    cmd.args(["show", entry]);
+    let (status, stdout) = run_with_deadline(&mut cmd, "pass", CREDENTIAL_TIMEOUT)?;
+    if !status.success() {
         return Err(NetError::new(
             ErrorKind::Auth,
-            format!("pass show failed for entry {entry:?} (status {})", output.status),
+            format!("pass show failed for entry {entry:?} (status {status})"),
         ));
     }
-    first_line_secret(&output.stdout).ok_or_else(|| {
+    first_line_secret(&stdout).ok_or_else(|| {
         NetError::new(ErrorKind::Auth, format!("empty password entry {entry:?}"))
     })
 }
@@ -330,18 +336,79 @@ fn lookup_gpg_authinfo(
     port: u16,
     user: &str,
 ) -> Result<Option<String>, NetError> {
-    let output = Command::new("gpg")
-        .args(["--quiet", "--batch", "--decrypt"])
-        .arg(path)
-        .output()
-        .map_err(|e| NetError::new(ErrorKind::Auth, format!("failed to run gpg: {e}")))?;
-    if !output.status.success() {
+    let mut cmd = Command::new("gpg");
+    cmd.args(["--quiet", "--batch", "--decrypt"]).arg(path);
+    let (status, stdout) = run_with_deadline(&mut cmd, "gpg", CREDENTIAL_TIMEOUT)?;
+    if !status.success() {
         return Ok(None);
     }
-    let Ok(text) = String::from_utf8(output.stdout) else {
+    let Ok(text) = String::from_utf8(stdout) else {
         return Ok(None);
     };
     Ok(lookup_netrc(&text, host, port, user))
+}
+
+fn run_with_deadline(
+    cmd: &mut Command,
+    label: &str,
+    timeout: Duration,
+) -> Result<(ExitStatus, Vec<u8>), NetError> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| NetError::new(ErrorKind::Auth, format!("failed to run {label}: {e}")))?;
+    let stdout_reader = child.stdout.take().map(spawn_stdout_reader);
+    let status = wait_child_with_deadline(&mut child, label, timeout)?;
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok((status, stdout))
+}
+
+fn spawn_stdout_reader(mut pipe: ChildStdout) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    })
+}
+
+fn wait_child_with_deadline(
+    child: &mut Child,
+    label: &str,
+    timeout: Duration,
+) -> Result<ExitStatus, NetError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(NetError::new(
+                        ErrorKind::Auth,
+                        format!(
+                            "password store is locked ({label} timed out after {}s)",
+                            timeout.as_secs()
+                        ),
+                    ));
+                }
+                thread::sleep(POLL_INTERVAL.min(remaining));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(NetError::new(
+                    ErrorKind::Auth,
+                    format!("waiting for {label} failed: {e}"),
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -430,5 +497,24 @@ machine imap.example.org login alice@example.org port imaps password imappass
         let secret = first_line_secret(b"my-pass-123\r\nuser: alice\n").expect("secret");
         assert_eq!(secret.expose_secret(), "my-pass-123");
         assert!(first_line_secret(b"\nsecond").is_none());
+    }
+
+    #[test]
+    fn run_with_deadline_collects_stdout_and_kills_on_expiry() {
+        let mut ok_cmd = Command::new("sh");
+        ok_cmd.args(["-c", "printf 'tok\\n'"]);
+        let (status, out) =
+            run_with_deadline(&mut ok_cmd, "test", Duration::from_secs(2)).expect("ok");
+        assert!(status.success());
+        assert_eq!(out, b"tok\n");
+
+        let mut hang_cmd = Command::new("sleep");
+        hang_cmd.arg("5");
+        let start = Instant::now();
+        let err = run_with_deadline(&mut hang_cmd, "pass", Duration::from_millis(80))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Auth);
+        assert!(err.message.contains("password store is locked"));
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

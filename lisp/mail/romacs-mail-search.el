@@ -146,7 +146,7 @@ NOW is Unix seconds for relative date formatting (default current time)."
                                         :from from
                                         :columns romacs-mail-search--sql-columns
                                         :id "id"
-                                        :order '(("newest" . desc))
+                                        :order '(("newest" . desc) ("id" . asc))
                                         :where where
                                         :args args))
            (source (romacs-mail-search--wrap-source sql-source)))

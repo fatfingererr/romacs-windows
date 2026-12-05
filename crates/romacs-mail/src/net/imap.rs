@@ -547,8 +547,11 @@ impl<S: Read + Write + TimeoutControl> ImapClient<S> {
         let outcome = self.wait_idle_event(timeout);
         let _ = self.reader.get_ref().set_read_timeout(Some(self.read_timeout));
         let event = outcome?;
-        self.finish_idle(&tag)?;
-        Ok(event)
+        let late = self.finish_idle(&tag)?;
+        Ok(match (event, late) {
+            (IdleEvent::Event(ev), _) | (IdleEvent::Timeout, Some(ev)) => IdleEvent::Event(ev),
+            (IdleEvent::Timeout, None) => IdleEvent::Timeout,
+        })
     }
 
     fn wait_idle_continuation(&mut self, tag: &str) -> Result<Option<UntaggedEvent>, NetError> {
@@ -621,10 +624,10 @@ impl<S: Read + Write + TimeoutControl> ImapClient<S> {
         }
     }
 
-    fn finish_idle(&mut self, tag: &str) -> Result<(), NetError> {
+    fn finish_idle(&mut self, tag: &str) -> Result<Option<UntaggedEvent>, NetError> {
         self.write_all(b"DONE\r\n")?;
-        self.read_until_tagged(tag, ErrorKind::Imap, "IDLE")?;
-        Ok(())
+        let (untagged, _) = self.read_until_tagged(tag, ErrorKind::Imap, "IDLE")?;
+        Ok(untagged.iter().find_map(untagged_to_event))
     }
 }
 
@@ -831,6 +834,25 @@ mod tests {
             ImapClient::from_connected_stream(stream, Duration::from_secs(5)).expect("greeting");
         let ev = client.idle(Duration::from_millis(80)).expect("idle timeout");
         assert_eq!(ev, IdleEvent::Timeout);
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn imap_idle_returns_event_arriving_before_done_ok() {
+        let (port, server) = spawn_mock_imap(|mut r| {
+            send(&mut r, "* OK Ready\r\n");
+            let idle = read_cmd(&mut r);
+            assert_eq!(idle, "A0001 IDLE");
+            send(&mut r, "+ idling\r\n");
+            let done = read_cmd(&mut r);
+            assert_eq!(done, "DONE");
+            send(&mut r, "* 4 EXISTS\r\nA0001 OK IDLE done\r\n");
+        });
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let (mut client, _) =
+            ImapClient::from_connected_stream(stream, Duration::from_secs(5)).expect("greeting");
+        let ev = client.idle(Duration::from_millis(50)).expect("idle late event");
+        assert_eq!(ev, IdleEvent::Event(UntaggedEvent::Exists(4)));
         server.join().expect("server");
     }
 }

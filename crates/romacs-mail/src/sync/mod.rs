@@ -213,9 +213,8 @@ pub fn dry_run_accounts(
 ) -> Result<Vec<AccountReport>, MailError> {
     let root = expand_tilde(&cfg.root);
     let ctxs: Vec<AccountCtx> = cfg
-        .accounts
-        .iter()
-        .filter_map(|raw| serde_json::from_value::<AccountConfig>(raw.clone()).ok())
+        .parsed_accounts()
+        .into_iter()
         .filter(|a| account.is_none_or(|n| n == a.name))
         .filter_map(|a| AccountCtx::new(&a, root.clone(), index_path.to_path_buf()))
         .collect();
