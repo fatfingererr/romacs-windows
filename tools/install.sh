@@ -263,7 +263,7 @@ install_command() {
     elif command -v sudo >/dev/null 2>&1; then
         printf 'sudo %s\n' "${command//; /; sudo }"
     else
-        printf "su -c '%s'\n" "$command"
+        printf 'su -c "%s"\n' "$command"
     fi
 }
 
@@ -298,6 +298,16 @@ pacman_install() {
     run_sudo pacman "${flags[@]}" "$@"
 }
 
+# One broken third-party repository fails `apt-get update' (apt's error
+# status, 100); the lists it did fetch still serve the install.  Any other
+# failure (sudo refused, Ctrl-C at its prompt) stops.
+apt_update() {
+    local status=0
+    run_sudo apt-get update || status=$?
+    [ "$status" -ne 100 ] && return "$status"
+    warn "apt-get update failed; installing from the package lists apt has."
+}
+
 run_install_packages() {
     local family=$1 pkgs=$2
     local -a pkg_list=()
@@ -305,10 +315,8 @@ run_install_packages() {
     read -r -a pkg_list <<<"$pkgs"
     case $family in
         arch)     pacman_install "${pkg_list[@]}" ;;
-        # One broken third-party repository fails `update'; the lists it
-        # did fetch still serve the install.
         debian)
-            run_sudo apt-get update || warn "apt-get update failed; installing from the package lists apt has."
+            apt_update || return 1
             run_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkg_list[@]}"
             ;;
         fedora)   run_sudo dnf install -y "${pkg_list[@]}" ;;
@@ -730,6 +738,8 @@ setup_cef() {
 }
 
 # True when a Vulkan driver other than Mesa's CPU one (lavapipe) is installed.
+# Installed, not usable: an X220's Sandy Bridge has intel_icd.json and no
+# Vulkan device but llvmpipe.
 gpu_vulkan_driver() {
     local icd
     if [ -n "${ROMACS_VULKAN_ICD_DIR:-}" ]; then
@@ -763,7 +773,7 @@ print_summary() {
     printf '    %sPlatform:%s x86_64 Linux (glibc %s)\n' "$c_bold" "$c_reset" "$detected_glibc"
     printf '    %sDistro:%s   %s\n' "$c_bold" "$c_reset" "$distro_name"
     if gpu_vulkan_driver; then
-        printf '    %sGPU:%s      %s✓%s Vulkan GPU driver detected\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
+        printf '    %sGPU:%s      %s✓%s Vulkan GPU driver installed\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
     else
         printf '    %sGPU:%s      %s!%s no hardware Vulkan ICD found\n' "$c_bold" "$c_reset" "$c_yellow" "$c_reset"
     fi

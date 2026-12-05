@@ -1012,7 +1012,7 @@ class InstallTests(unittest.TestCase):
         run = self.missing_libs_run('ID=debian\n', path=path_without(self.root, 'sudo'), tty='y\n')
         self.assertEqual(run.returncode, 1)
         self.assertNotIn(b'[y/N]', run.stderr)
-        self.assertIn(b"run 'su -c 'apt-get update; apt-get install -y libfontconfig1", run.stderr)
+        self.assertIn(b"""run 'su -c "apt-get update; apt-get install -y libfontconfig1""", run.stderr)
 
     def test_as_root_packages_install_without_sudo(self):
         stubs = self.root / 'root'
@@ -1037,6 +1037,15 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn(b'apt-get update failed', run.stderr)
         self.assertEqual(len(log.read_text().splitlines()), 2)
+
+    def test_a_refused_sudo_stops_before_apt_get_install(self):
+        stubs = self.root / 'sudo-refused'
+        log = self.root / 'refused-calls'
+        stub(stubs, 'sudo', f'printf "%s\\n" "$*" >>"{log}"\nexit 1\n')
+        run = self.missing_libs_run('ID=debian\n', path=f'{stubs}{os.pathsep}{os.environ["PATH"]}', tty='y\n')
+        self.assertEqual(run.returncode, 1)
+        self.assertNotIn(b'apt-get update failed', run.stderr)
+        self.assertEqual(log.read_text().splitlines(), ['apt-get update'])
 
     def test_a_failed_pacman_suggests_a_full_upgrade(self):
         stubs = self.root / 'pacman-fail'
