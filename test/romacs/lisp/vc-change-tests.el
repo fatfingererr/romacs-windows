@@ -623,6 +623,36 @@ the refusal."
       (search-forward "\"doc")
       (should (memq 'font-lock-doc-face (ensure-list (get-text-property (1- (point)) 'face)))))))
 
+(ert-deftest vc-change-colors-code-a-slice-at-a-time ()
+  (vc-change-tests--with-repo
+    (vc-change-tests--write root "x.el" "(setq a 1)\n")
+    (vc-change-tests--git root "add" "x.el")
+    (vc-change-tests--git root "commit" "-q" "-m" "two")
+    (vc-change-tests--write root "x.el" (concat "(setq a 1)\n" (mapconcat (lambda (n) (format "(defun f%d ())\n" n))
+                                                                         (number-sequence 1 6))))
+    (with-current-buffer (vc-change-show root "HEAD" :worktree)
+      (vc-change-tests--settle)
+      (romacs-sections-expand (vc-change-tests--file "x.el"))
+      (vc-change-tests--settle)
+      (let* ((vc-change--syntax-slice 2)
+             (vc-change-refine nil)
+             (keyword-p (lambda (n)
+                          (save-excursion
+                            (goto-char (point-min))
+                            (re-search-forward (format "^\\+(defun f%d" n))
+                            (memq 'font-lock-keyword-face
+                                  (ensure-list (get-text-property (- (point) 4) 'face))))))
+             (job (vc-change--refine-hunk (car (romacs-section-children (vc-change-tests--file "x.el"))))))
+        (should (eq (car job) 'syntax))
+        ;; One step colors one slice and hands back the rest.
+        (setq job (save-excursion (vc-change--syntax-step job)))
+        (should (funcall keyword-p 1))
+        (should-not (funcall keyword-p 6))
+        (while job (setq job (save-excursion (vc-change--syntax-step job))))
+        (should (funcall keyword-p 6))
+        ;; One hidden buffer per mode, its mode set once.
+        (should (eq (vc-change--syntax-buffer 'emacs-lisp-mode) (vc-change--syntax-buffer 'emacs-lisp-mode)))))))
+
 (ert-deftest vc-change-patch-headers ()
   (should (equal (vc-change--patch-header '(:file "a b" :status modified)) "--- a/a b\t\n+++ b/a b\t\n"))
   (should (equal (vc-change--patch-header '(:file "n" :status untracked)) "--- /dev/null\n+++ b/n\n"))
