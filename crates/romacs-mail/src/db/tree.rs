@@ -3,19 +3,16 @@
 //! it alone knows which rows show.  Each body's one-line snippet needs its
 //! file read, so snippets come after the rows (`read_snippets`).
 
+use crate::db::files::{head, par_map};
 use crate::mime::msgid::plausible;
 use crate::mime::parse_snippet;
 use crate::model::MailError;
 use rusqlite::Connection;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
-use std::io::Read;
 
 /// Bytes of a message file read for its snippet.
 const SNIPPET_HEAD_BYTES: u64 = 16 * 1024;
-
-/// Threads reading snippets of one tree.
-const SNIPPET_READERS: usize = 16;
 
 /// A message of a thread, as the tree is built from it.
 #[derive(Debug, Clone)]
@@ -202,21 +199,14 @@ pub fn thread_tree(conn: &Connection, thread_id: i64) -> Result<Tree, MailError>
     Ok(Tree { rows, files })
 }
 
-/// The snippets of `files`, by message id, in their order, read by
-/// `SNIPPET_READERS` threads (a cold page cache waits on the disk once per
-/// file), until their JSON passes `budget` bytes.  Empty ones are left out.
+/// The snippets of `files`, by message id, in their order, read in
+/// parallel (`files::par_map`), until their JSON passes `budget` bytes.
+/// Empty ones are left out.
 #[must_use]
 pub fn read_snippets(files: &[(i64, String)], budget: usize) -> serde_json::Map<String, serde_json::Value> {
-    let per = files.len().div_ceil(SNIPPET_READERS).max(1);
-    let snippets: Vec<String> = std::thread::scope(|scope| {
-        let chunks: Vec<_> = files
-            .chunks(per)
-            .map(|chunk| (chunk.len(), scope.spawn(move || chunk.iter().map(|(_, path)| read_snippet(path)).collect())))
-            .collect();
-        chunks
-            .into_iter()
-            .flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![String::new(); len]))
-            .collect()
+    let snippets = par_map(files, |(_, path)| {
+        let head = head(path, SNIPPET_HEAD_BYTES);
+        if head.is_empty() { String::new() } else { parse_snippet(&head) }
     });
     let mut out = serde_json::Map::new();
     let mut used = 0;
@@ -233,15 +223,6 @@ pub fn read_snippets(files: &[(i64, String)], budget: usize) -> serde_json::Map<
         out.insert(key, serde_json::Value::String(snippet));
     }
     out
-}
-
-fn read_snippet(path: &str) -> String {
-    if path.is_empty() {
-        return String::new();
-    }
-    let mut head = Vec::with_capacity(4096);
-    let read = std::fs::File::open(path).and_then(|f| f.take(SNIPPET_HEAD_BYTES).read_to_end(&mut head));
-    if read.is_ok() { parse_snippet(&head) } else { String::new() }
 }
 
 fn load_rows(conn: &Connection, thread_id: i64) -> Result<Vec<DbRow>, MailError> {

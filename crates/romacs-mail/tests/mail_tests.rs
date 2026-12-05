@@ -7,6 +7,7 @@ use romacs_mail::db::fast_index::FastIndex;
 use romacs_mail::db::index::{index_maildir, index_sent_file};
 use romacs_mail::db::notmuch::{import_notmuch_dump, parse_notmuch_dump_line};
 use romacs_mail::db::schema::open_writer;
+use romacs_mail::db::eval::Clock;
 use romacs_mail::db::search::{execute_count, execute_search, read_thread_page, read_thread_page_after};
 use romacs_mail::db::show::{extract_message_part, show_thread};
 use romacs_mail::db::tag::{apply_tags, apply_tags_shown};
@@ -311,13 +312,13 @@ fn index_threading_show_spill_and_parts() {
     assert_eq!(stats.messages_added, 3);
 
     let fast = FastIndex::load(&conn).expect("fast index");
-    assert_eq!(execute_count(&conn, Some(&fast), "*", 1_800_000_000, 0).unwrap(), 2);
+    assert_eq!(execute_count(&conn, Some(&fast), "*", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 2);
     assert_eq!(
-        execute_count(&conn, Some(&fast), "unique_keyword_alpha", 1_800_000_000, 0).unwrap(),
+        execute_count(&conn, Some(&fast), "unique_keyword_alpha", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(),
         1
     );
 
-    let search_all = execute_search(&mut conn, Some(&fast), "*", 1_800_000_000, 0, 1).unwrap();
+    let search_all = execute_search(&mut conn, Some(&fast), "*", Clock { now: 1_800_000_000, utc_offset: 0 }, 1, None).unwrap();
     let p1 = read_thread_page(&conn, &search_all, 1).unwrap();
     assert_eq!(p1.len(), 1);
     assert_eq!(p1[0].subject, "Huge Mail");
@@ -422,8 +423,8 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
     let imp = import_notmuch_dump(&mut conn, Cursor::new(dump)).unwrap();
     assert_eq!(imp.messages_matched, 2);
     let fast2 = FastIndex::load(&conn).unwrap();
-    assert_eq!(execute_count(&conn, Some(&fast2), "*", 1_800_000_000, 0).unwrap(), 1);
-    assert_eq!(execute_count(&conn, Some(&fast2), "tag:spam", 1_800_000_000, 0).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast2), "*", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast2), "tag:spam", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 1);
 
     // Incremental rescan picks up a newly added reply and merges it into the existing thread.
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1048,9 +1049,9 @@ fn sent_copy_writes_atomic_cur_s_and_indexes_sent_only() {
     assert_eq!(changed.len(), 1);
 
     let fast = FastIndex::load(&conn).expect("fast");
-    assert_eq!(execute_count(&conn, Some(&fast), "tag:sent", 1_800_000_000, 0).unwrap(), 1);
-    assert_eq!(execute_count(&conn, Some(&fast), "tag:inbox", 1_800_000_000, 0).unwrap(), 0);
-    assert_eq!(execute_count(&conn, Some(&fast), "tag:unread", 1_800_000_000, 0).unwrap(), 0);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:sent", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 1);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:inbox", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 0);
+    assert_eq!(execute_count(&conn, Some(&fast), "tag:unread", Clock { now: 1_800_000_000, utc_offset: 0 }).unwrap(), 0);
 
     let msgs = show_thread(&conn, changed[0], &scratch_tmp).expect("show");
     assert_eq!(msgs.len(), 1);

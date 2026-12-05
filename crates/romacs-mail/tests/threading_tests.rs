@@ -237,6 +237,7 @@ fn tree_rows_depths_snippets_and_single_message_show() {
 
 #[test]
 fn tag_counts_agree_with_count() {
+    use romacs_mail::db::eval::Clock;
     use romacs_mail::db::search::execute_count;
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path().join("Mail");
@@ -256,7 +257,7 @@ fn tag_counts_agree_with_count() {
     let counts = romacs_mail::db::tags::tag_counts(&conn, None, 0, 0).expect("tags");
     assert!(counts.iter().any(|c| c.tag == "project"));
     for c in &counts {
-        let want = execute_count(&conn, None, &format!("tag:{}", c.tag), 0, 0).expect("count");
+        let want = execute_count(&conn, None, &format!("tag:{}", c.tag), Clock { now: 0, utc_offset: 0 }).expect("count");
         assert_eq!(c.threads, want, "tag {}", c.tag);
     }
     assert_eq!(romacs_mail::db::tags::folders(&conn).expect("folders"), ["Inbox"]);

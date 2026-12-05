@@ -60,9 +60,12 @@ on the full index.  Per-query list path (measured in the slice 0 spike on
   =thread_tags= index, zero writes, compile ~0.4-0.8 ms, ~0.28 ms/page).
 - FTS5 (=from:=, =to:=, =subject:=, free text) and composite queries
   materialize matching thread ids into =search_results= off the main loop
-  (=xapian= 0.6 ms, =from:eli= 75 ms, =emacs= 558K hits / 81K threads
-  232 ms warm, vs 350-1,480 ms/page unmaterialized) and Lisp pages
-  =search_result_rows= (=_search_id = ?=, ~0.15-0.28 ms/page).
+  and Lisp pages =search_result_rows= (=_search_id = ?=, ~0.15-0.28
+  ms/page).  Only full text reads SQLite: the daemon keeps every
+  message's thread, date, tags and folders in memory, so the rest of a
+  query is set operations (=from:X to:Y tag:Z= 32 ms, =from:eli= 27 ms,
+  =emacs= 81K threads 126-155 ms of which most is writing the rows, 50 ms
+  with =limit= 200, on 712K messages / 105K threads).
 
 The relation Lisp reads, whatever =from= the daemon names, has these
 columns, one row per thread:
@@ -85,9 +88,14 @@ most once a second, so a long initial index does not keep redrawing lists.
 
 * Requests
 
-** search ={query, replace?, utc_offset?}=
-→ ={"from":S,"where":S,"args":[...],"search":N|null}=: pass =from=,
-=where= and =args= to =romacs-rows-sql=.  =utc_offset= (seconds east of
+** search ={query, replace?, utc_offset?, limit?}=
+→ ={"from":S,"where":S,"args":[...],"search":N|null,"total":N?,"terms":[S...]?}=:
+pass =from=, =where= and =args= to =romacs-rows-sql=.  With =limit=,
+a materialized result holds only the newest =limit= threads and =total=
+says how many match: a search shown as it is typed.  =terms= are the
+query's text terms (free words, phrases, =subject:= values, outside
+=not=, lowercased, a trailing =*= a prefix), for showing why rows
+matched (=hits=).  =utc_offset= (seconds east of
 UTC, default 0) anchors =date:today=, =date:yesterday= and calendar dates
 to the caller's local time.  When the result is materialized
 in =search_results=, =search= is its slot integer; for direct queries it
@@ -101,14 +109,48 @@ Query language, the notmuch subset: =tag:T= =from:A= =to:A= =subject:W=
 =date:R= (=today=, =yesterday=, =7d..=, =7d..today=, =2026-11-01..2026-12-01=)
 =folder:F= (Maildir folder relative to the mail root, e.g. =MUSofia/Inbox=)
 =id:MESSAGE-ID= =thread:N=, free words (full text over subject, from, to
-and body), =and= =or= =not= (=and= implied between terms), parentheses,
+and body; whole words, =word*= a prefix), =and= =or= =not= (=and= implied between terms), parentheses,
 "quoted phrases" and =*= (everything).  A thread matches when one of its
 messages does.  As in notmuch, messages tagged =spam=, =deleted= or =muted=
 match nothing unless the query names that tag: a thread shows when one of
-its other messages matches.
+its other messages matches.  =from:= and =to:= match the name or the
+address, word by word, and a value of three letters or more is a prefix:
+=from:kamen= finds Kamensky as it is typed (shorter ones would read most
+of the index).
 
 ** count ={query, utc_offset?}=
 → ={"count":N}=, threads.  =utc_offset= as in =search=.
+
+** hits ={query, threads, utc_offset?}=
+→ ={"hits":[{"thread":N,"message":N,"snippet":S,"spans":[[START,END]...]}...]}=:
+for each of =threads= (a list's shown rows), the newest message the
+query matches there and the line of its body that holds its =terms=:
+first a line its author wrote, else a quoted one, whitespace collapsed,
+cut to 160 characters around the first word (=…= where cut).  =spans=
+are character offsets of the words in =snippet=, matched as full text
+matches them (case and accents folded, whole words).  A thread whose
+match is in no body line (a header, the subject), and every thread of a
+query without text terms, is left out.  The reply comes when its files
+are read; the connection serves others meanwhile.
+
+** filter ={thread, words}=
+→ ={"thread":N,"matches":[{"id":N,"snippet":S?,"spans":[...]?}...]}=:
+the messages of =thread= holding every one of =words=, each anywhere in
+a word (what is typed so far) of the author, the subject or the lines
+the author wrote (quotes left out: who said it, not who quoted it).
+=snippet= and =spans= as in =hits=, from the first own line holding a
+word; absent when the words are only in the author or subject.  The
+thread's words are read once (after its =tree= reply, ahead of the first
+keystroke) and kept for its next ones: a keystroke costs 3-9 ms on a
+784-message thread.
+
+** addresses ={text, limit?}=
+→ ={"addresses":[{"name":S,"address":S,"count":N}...]}=, at most =limit=
+(default and most 50): the people whose name or address holds =text=
+(case and accents folded), most messages first.  People are every
+sender and everyone written to from a =sent= message, each address once
+with the name it goes by most (a list's =Ann via List= relay name is
+dropped).  The daemon reads them at start and again after new mail.
 
 ** tags ={}=
 → ={"tags":[{"tag":T,"threads":N}...],"folders":[F...]}=, sorted by name:
@@ -134,8 +176,8 @@ folder =folder:F= takes.
 and EPG, GNU's crypto path); =body= is then whatever plain text the daemon
 found, possibly empty.
 
-** tree ={thread}=
-→ ={"rows":[R...]}=, one per message in reply order: each root (by date)
+** tree ={thread, query?, utc_offset?}=
+→ ={"rows":[R...],"matches":[N...]?,"terms":[S...]?}=, one row per message in reply order: each root (by date)
 then its replies depth first, siblings by date.  Each R:
 
 #+begin_src json
@@ -162,6 +204,9 @@ line the author wrote: quotes, attributions (=X writes:=, =On ... wrote:=),
 greetings and blank lines skipped, from the first 16 KiB of the file, at
 most 160 characters.  =subject_changed= is true for roots and when the
 subject, =Re:=/=Fwd:=/=[list]= stripped, differs from the parent's.
+With =query= (a tree opened from a search), =matches= are the ids of
+the messages it matches, as =search= would match them, and =terms= its
+text terms.
 
 ** part ={message, part}=
 → ={"path":S}=, a temporary file holding the decoded part, for Lisp to open.
