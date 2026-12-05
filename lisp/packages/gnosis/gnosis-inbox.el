@@ -654,27 +654,49 @@ inbox update did not, so accepting again only closes the entry."
   (when (and (stringp key) (not (string-empty-p key)))
     (concat "inbox:key:" key)))
 
+(defun gnosis-inbox--ensure-receipts-table (db)
+  "Create the durable `inbox_receipts' table on DB if absent."
+  (sqlite-execute
+   db
+   "CREATE TABLE IF NOT EXISTS inbox_receipts (
+      proposal_key TEXT NOT NULL,
+      thema_id INTEGER NOT NULL,
+      PRIMARY KEY (proposal_key, thema_id))"))
+
+(defun gnosis-inbox--receipt-ids (db key)
+  "Return sorted thema IDs recorded in `inbox_receipts' for KEY on DB, or nil."
+  (when (and (stringp key) (not (string-empty-p key))
+             (sqlite-select db "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inbox_receipts'"))
+    (mapcar #'car
+            (sqlite-select db
+                           "SELECT thema_id FROM inbox_receipts WHERE proposal_key = ? ORDER BY thema_id"
+                           (list key)))))
+
 (defun gnosis-inbox--committed-ids (entry)
   "Return saved thema IDs already committed for ENTRY's proposal key, or nil.
-Annotations edit an existing target rather than stamping a new `source_guid'."
-  (unless (equal (plist-get entry :kind) "rework-annotate")
-    (when-let* ((guid (gnosis-inbox--proposal-guid (plist-get entry :key))))
-      (mapcar #'car
-              (sqlite-select (gnosis--ensure-db)
-                             "SELECT id FROM themata WHERE source_guid = ? ORDER BY id"
-                             (list guid))))))
+Check `inbox_receipts' (covering both new cards and `rework-annotate'
+edits), then fall back to `themata.source_guid' for non-annotations."
+  (when-let* ((key (plist-get entry :key)))
+    (let ((db (gnosis--ensure-db)))
+      (or (gnosis-inbox--receipt-ids db key)
+          (unless (equal (plist-get entry :kind) "rework-annotate")
+            (when-let* ((guid (gnosis-inbox--proposal-guid key)))
+              (mapcar #'car
+                      (sqlite-select db
+                                     "SELECT id FROM themata WHERE source_guid = ? ORDER BY id"
+                                     (list guid)))))))))
 
 (defun gnosis-inbox--entry-existing-ids (entry thema)
   "Return stored thema IDs already satisfying ENTRY's effective THEMA, or nil.
-For non-annotations, check ENTRY's durable `inbox:key:' receipt first (which
-recognizes even edited or split commits after a crash before rewriting
+Check ENTRY's durable proposal-key receipt first (which recognizes even
+edited, split or annotated commits after a crash before rewriting
 `inbox.org'), then fall back to exact content matching."
-  (if (equal (plist-get entry :kind) "rework-annotate")
-      (let ((target (plist-get entry :target)))
-        (when (and (memql target (gnosis-inbox--candidates thema))
-                   (gnosis-inbox--stores-p target thema))
-          (list target)))
-    (or (gnosis-inbox--committed-ids entry)
+  (or (gnosis-inbox--committed-ids entry)
+      (if (equal (plist-get entry :kind) "rework-annotate")
+          (let ((target (plist-get entry :target)))
+            (when (and (memql target (gnosis-inbox--candidates thema))
+                       (gnosis-inbox--stores-p target thema))
+              (list target)))
         (when-let* ((id (gnosis-inbox--existing-id thema)))
           (list id)))))
 
@@ -718,8 +740,8 @@ not extend TARGET's explanation."
   (unless (equal (gnosis-inbox--revision target) expected-revision)
     (user-error "Rework target #%s changed since the proposal; reject it" target)))
 
-(defun gnosis-inbox--save-themata (db themata target annotate guid)
-  "Write THEMATA into DB, stamping GUID on new rows; return saved IDs."
+(defun gnosis-inbox--save-themata (db themata target annotate guid &optional key)
+  "Write THEMATA into DB, stamping GUID and recording KEY receipts; return IDs."
   (let (ids)
     (dolist (thema themata)
       (let ((result (gnosis-save-thema
@@ -732,13 +754,19 @@ not extend TARGET's explanation."
         (setq ids (append ids result))))
     (when (and target (not annotate))
       (gnosis-toggle-suspend-themata (list target) 1 t))
+    (when (and (stringp key) (not (string-empty-p key)) ids)
+      (gnosis-inbox--ensure-receipts-table db)
+      (dolist (id ids)
+        (sqlite-execute
+         db "INSERT OR IGNORE INTO inbox_receipts (proposal_key, thema_id) VALUES (?, ?)"
+         (list key id))))
     ids))
 
 (defun gnosis-inbox--commit (entry themata &optional validate)
   "Save THEMATA for pending ENTRY in one transaction; return their IDs.
 Call VALIDATE, if non-nil, inside the transaction before writing.  If
-ENTRY's proposal key is already committed in `themata.source_guid',
-return those IDs without creating duplicates."
+ENTRY's proposal key already has a durable receipt in `inbox_receipts'
+or `themata.source_guid', return those IDs without repeating the write."
   (when-let* ((error (plist-get entry :error))) (user-error "Invalid draft: %s" error))
   (gnosis-inbox--check-provenance
    (gnosis-inbox--thema-draft (or (plist-get entry :thema) (user-error "Not a pending draft")) entry))
@@ -746,15 +774,16 @@ return those IDs without creating duplicates."
   (let ((db (gnosis--ensure-db))
         (target (plist-get entry :target))
         (annotate (equal (plist-get entry :kind) "rework-annotate"))
+        (key (plist-get entry :key))
         (guid (gnosis-inbox--proposal-guid (plist-get entry :key)))
         ids)
     (when (and annotate (cdr themata)) (user-error "An annotation holds exactly one thema"))
     (gnosis-sqlite-with-transaction db
       (when validate (funcall validate))
-      (setq ids (or (and (not annotate) (gnosis-inbox--committed-ids entry))
+      (setq ids (or (gnosis-inbox--committed-ids entry)
                     (progn
                       (when target (gnosis-inbox--check-target target (plist-get entry :target-revision)))
-                      (gnosis-inbox--save-themata db themata target annotate guid)))))
+                      (gnosis-inbox--save-themata db themata target annotate guid key)))))
     ids))
 
 (defun gnosis-inbox-apply (entry &optional thema)
@@ -1438,15 +1467,36 @@ Fill prose to WIDTH columns."
     (when (stringp base)
       (gnosis-inbox--canonical-path (expand-file-name "gnosis.db" base)))))
 
+(defun gnosis-inbox--db-file (db)
+  "Return canonical main file path of SQLite connection DB, or nil."
+  (when db
+    (let ((file (nth 2 (seq-find (lambda (row) (equal (nth 1 row) "main"))
+                                 (sqlite-select db "PRAGMA database_list")))))
+      (when (and (stringp file) (not (string-empty-p file)))
+        (gnosis-inbox--canonical-path file)))))
+
+(defun gnosis-inbox--require-matching-db ()
+  "Return the active `gnosis-db' after verifying its file matches `gnosis-dir'.
+Signal `user-error' if the open database handle belongs to another directory."
+  (let* ((expected (gnosis-inbox--canonical-db-path))
+         (db (gnosis--ensure-db))
+         (actual (gnosis-inbox--db-file db)))
+    (unless (and expected actual (equal actual expected))
+      (user-error "Open Gnosis database (%s) does not match `gnosis-dir' (%s); close or switch database first"
+                  (or actual "in-memory") (or expected "unset")))
+    db))
+
 (defun gnosis-inbox--restore-mismatch-p (file db-path)
-  "Return non-nil if saved FILE or DB-PATH differs from current `gnosis-dir'."
-  (let ((current-db (gnosis-inbox--canonical-db-path)))
-    (cond
-     (db-path (not (and current-db
-                        (equal (gnosis-inbox--canonical-path db-path) current-db))))
-     (file (not (equal (gnosis-inbox--canonical-path file)
-                       (gnosis-inbox--canonical-path (gnosis-inbox-file)))))
-     (t nil))))
+  "Return non-nil if FILE, DB-PATH or live `gnosis-db' differs from `gnosis-dir'."
+  (let ((current-db (gnosis-inbox--canonical-db-path))
+        (live-db (and gnosis-db (gnosis-inbox--db-file gnosis-db))))
+    (or (and live-db (not (and current-db (equal live-db current-db))))
+        (cond
+         (db-path (not (and current-db
+                            (equal (gnosis-inbox--canonical-path db-path) current-db))))
+         (file (not (equal (gnosis-inbox--canonical-path file)
+                           (gnosis-inbox--canonical-path (gnosis-inbox-file)))))
+         (t nil)))))
 
 (defun gnosis-inbox--render-restore-mismatch (buffer saved-db current-db)
   "Show a read-only database mismatch notice in BUFFER without binding an inbox."
@@ -1472,7 +1522,7 @@ Fill prose to WIDTH columns."
 (defun gnosis-inbox ()
   "Review agent drafts waiting in the inbox."
   (interactive)
-  (let ((db (gnosis--ensure-db))
+  (let ((db (gnosis-inbox--require-matching-db))
         (db-path (gnosis-inbox--canonical-db-path))
         (file (gnosis-inbox-file))
         (buffer (get-buffer "*Gnosis Inbox*")))
@@ -1492,15 +1542,17 @@ Fill prose to WIDTH columns."
 
 (defun gnosis-inbox--restore-buffer (buffer &optional file current db-path)
   "Passively restore a Gnosis inbox view in BUFFER without stealing focus.
-Verify that DB-PATH (canonical `gnosis.db' path) matches the current
-`gnosis-dir' before opening `gnosis-db' and binding FILE (default
-`gnosis-inbox-file') and CURRENT proposal key.  When mismatched, display
-a read-only notice and leave the buffer unbound."
+Verify that DB-PATH (canonical `gnosis.db' path) and any live `gnosis-db'
+match the current `gnosis-dir' before opening `gnosis-db' and binding FILE
+\(default `gnosis-inbox-file') and CURRENT proposal key.  When mismatched,
+display a read-only notice and leave the buffer unbound."
   (when (and (buffer-live-p buffer) (not (buffer-file-name buffer)))
     (if (gnosis-inbox--restore-mismatch-p file db-path)
         (gnosis-inbox--render-restore-mismatch
-         buffer (or db-path file) (gnosis-inbox--canonical-db-path))
-      (let ((db (gnosis--ensure-db))
+         buffer (or db-path file)
+         (or (and gnosis-db (gnosis-inbox--db-file gnosis-db))
+             (gnosis-inbox--canonical-db-path)))
+      (let ((db (gnosis-inbox--require-matching-db))
             (owner-db-path (gnosis-inbox--canonical-db-path))
             (path (or file (gnosis-inbox-file))))
         (with-current-buffer buffer

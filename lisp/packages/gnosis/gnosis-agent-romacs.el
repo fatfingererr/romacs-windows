@@ -13,14 +13,33 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'json)
 (require 'seq)
 (require 'subr-x)
 (require 'gnosis-agent-review-data)
 
 (declare-function romacs-agent-ask "romacs-agent" (prompt resolve reject &rest options))
+(declare-function romacs-agent-start "romacs-agent" (cwd &optional prompt title provider options known))
+(declare-function romacs-agent-instances "romacs-agent" (&optional constraints))
+(declare-function romacs-agent--models "romacs-agent" (instance))
+(declare-function romacs-agent--efforts-of "romacs-agent" (instance model))
 (declare-function romacs-agent--read-provider "romacs-agent" ())
+(declare-function romacs-agent-show "romacs-agent-log" (session &optional action source))
+(declare-function documents-current-page "documents" ())
+(declare-function gnosis-org-get-id "gnosis-org" ())
+(declare-function gnosis-org-get-data--topic "gnosis-org" (&optional parsed-data))
+(declare-function gnosis-nodes-select "gnosis-nodes" (value table &optional restrictions flatten))
+(declare-function gnosis-nodes--read-node "gnosis-nodes" (prompt rows &optional require-match))
+(declare-function gnosis-inbox-file "gnosis-inbox" ())
+(declare-function gnosis-leech-requests "gnosis-leech" ())
+(declare-function org-before-first-heading-p "org" ())
+(declare-function org-get-heading "org" (&optional no-tags no-todo no-priority no-comment))
+(declare-function org-id-get "org-id" (&optional epom create prefix inherit))
 (defvar romacs-agent-default-provider)
+(defvar romacs-agent-providers)
+(defvar gnosis-dir)
+(defvar gnosis-nodes-dir)
 
 (defgroup gnosis-agent-romacs nil
   "Gnosis evaluation and tutoring through Romacs agent sessions."
@@ -198,12 +217,92 @@ Reject malformed, oversized or ambiguous output instead of guessing a grade."
         (gnosis-agent-review--json data)
         data))))
 
+(defun gnosis-agent-romacs--normalize-choice (value &optional default-label)
+  "Normalize selection VALUE, returning nil for empty or DEFAULT-LABEL."
+  (when (stringp value)
+    (let ((trimmed (string-trim value)))
+      (unless (or (string-empty-p trimmed)
+                  (and default-label (equal trimmed default-label)))
+        trimmed))))
+
+(defun gnosis-agent-romacs--providers ()
+  "Return enabled Romacs agent providers as an alist of (NAME . INSTANCE)."
+  (require 'romacs-agent)
+  (or (and (fboundp 'romacs-agent-instances)
+           (cl-loop for inst in (romacs-agent-instances)
+                    when (plist-get inst :enabled)
+                    collect (cons (plist-get inst :name) inst)))
+      (and (boundp 'romacs-agent-providers)
+           (cl-loop for entry in romacs-agent-providers
+                    when (and (consp entry) (stringp (car entry)))
+                    collect (cons (car entry) (list :name (car entry) :enabled t))))))
+
+(defun gnosis-agent-romacs--read-provider-selection ()
+  "Prompt for provider, optional model, and optional effort for Gnosis agents."
+  (let* ((providers (or (gnosis-agent-romacs--providers)
+                        (user-error "No enabled providers configured in `romacs-agent-providers'")))
+         (default-label "Default")
+         (names (mapcar #'car providers))
+         (cur-provider (or gnosis-agent-romacs-provider default-label))
+         (picked (completing-read (format-prompt "Gnosis agent provider" cur-provider)
+                                  (cons default-label names) nil t nil nil cur-provider))
+         (provider (gnosis-agent-romacs--normalize-choice picked default-label))
+         (instance (cdr (assoc (or provider
+                                   (bound-and-true-p romacs-agent-default-provider)
+                                   (car names))
+                               providers)))
+         (models (and instance (fboundp 'romacs-agent--models)
+                      (mapcar #'car (romacs-agent--models instance))))
+         (cur-model (or gnosis-agent-romacs-model default-label))
+         (model (gnosis-agent-romacs--normalize-choice
+                 (completing-read (format-prompt "Gnosis agent model" cur-model)
+                                  (cons default-label models) nil nil nil nil cur-model)
+                 default-label))
+         (efforts (or (and instance (fboundp 'romacs-agent--efforts-of)
+                           (romacs-agent--efforts-of instance model))
+                      '("low" "medium" "high")))
+         (cur-effort (or gnosis-agent-romacs-effort default-label))
+         (effort (gnosis-agent-romacs--normalize-choice
+                  (completing-read (format-prompt "Gnosis agent effort" cur-effort)
+                                   (cons default-label efforts) nil nil nil nil cur-effort)
+                  default-label)))
+    (list provider model effort)))
+
+(defun gnosis-agent-romacs--resolve-provider ()
+  "Return the configured provider name, or prompt the user to select one."
+  (or gnosis-agent-romacs-provider
+      (bound-and-true-p romacs-agent-default-provider)
+      (if (fboundp 'romacs-agent--read-provider)
+          (romacs-agent--read-provider)
+        (car (gnosis-agent-romacs--read-provider-selection)))))
+
+;;;###autoload
+(defun gnosis-agent-romacs-select-provider (provider &optional model effort)
+  "Select PROVIDER, optional MODEL, and optional EFFORT for Gnosis agents.
+Set `gnosis-agent-romacs-provider', `gnosis-agent-romacs-model', and
+`gnosis-agent-romacs-effort' for this session.  Empty strings or nil
+restore the corresponding provider or harness default."
+  (interactive (gnosis-agent-romacs--read-provider-selection))
+  (setq gnosis-agent-romacs-provider (gnosis-agent-romacs--normalize-choice provider "Default")
+        gnosis-agent-romacs-model (gnosis-agent-romacs--normalize-choice model "Default")
+        gnosis-agent-romacs-effort (gnosis-agent-romacs--normalize-choice effort "Default"))
+  (when (called-interactively-p 'interactive)
+    (message "Gnosis agent: %s%s%s"
+             (or gnosis-agent-romacs-provider "default")
+             (if gnosis-agent-romacs-model
+                 (format " · model %s" gnosis-agent-romacs-model)
+               "")
+             (if gnosis-agent-romacs-effort
+                 (format " · effort %s" gnosis-agent-romacs-effort)
+               "")))
+  (list :provider gnosis-agent-romacs-provider
+        :model gnosis-agent-romacs-model
+        :effort gnosis-agent-romacs-effort))
+
 (defun gnosis-agent-romacs--ask (prompt parse resolve reject title)
   "Ask PROMPT once, validating with PARSE before RESOLVE or REJECT."
   (require 'romacs-agent)
-  (let* ((provider (or gnosis-agent-romacs-provider
-                       romacs-agent-default-provider
-                       (romacs-agent--read-provider)))
+  (let* ((provider (gnosis-agent-romacs--resolve-provider))
          settled
          (cancel
           (romacs-agent-ask
@@ -242,6 +341,139 @@ Return an idempotent cancellation function.  No grade is recorded."
   (gnosis-agent-romacs--ask
    (gnosis-agent-romacs--review-prompt request)
    #'gnosis-agent-romacs--parse-review resolve reject "gnosis tutor"))
+
+;;; Direct Gnosis -> romacs-agent workflow commands
+
+(defun gnosis-agent-romacs--start-workflow (cwd prompt title)
+  "Start and display a Romacs agent session in CWD with PROMPT and TITLE.
+Honors `gnosis-agent-romacs-provider', `-model', and `-effort'."
+  (require 'romacs-agent)
+  (let* ((provider (gnosis-agent-romacs--resolve-provider))
+         (options (append (and gnosis-agent-romacs-model
+                               (list :model gnosis-agent-romacs-model))
+                          (and gnosis-agent-romacs-effort
+                               (list :effort gnosis-agent-romacs-effort))))
+         (session (romacs-agent-start (expand-file-name cwd) prompt title provider options)))
+    (when (require 'romacs-agent-log nil t)
+      (romacs-agent-show session))
+    session))
+
+(defun gnosis-agent-romacs--current-node ()
+  "Return (:id ID :title TITLE :file FILE) for the current Org node, or nil."
+  (when (and (derived-mode-p 'org-mode) buffer-file-name)
+    (require 'gnosis-org)
+    (when-let* ((id (gnosis-org-get-id)))
+      (let* ((heading (and (not (org-before-first-heading-p))
+                           (org-id-get)
+                           (org-get-heading t t t t)))
+             (title (or heading
+                        (ignore-errors (car (gnosis-org-get-data--topic)))
+                        (file-name-base buffer-file-name))))
+        (list :id id :title title :file (expand-file-name buffer-file-name))))))
+
+(defun gnosis-agent-romacs--choose-node ()
+  "Prompt the user to pick an indexed Gnosis node; return its plist."
+  (require 'gnosis-nodes)
+  (let ((rows (gnosis-nodes-select '[id title file tags] 'nodes)))
+    (unless rows
+      (user-error "No indexed Gnosis nodes available"))
+    (pcase-let ((`(,id ,title ,file . ,_)
+                 (gnosis-nodes--read-node "Draft cards from node: " rows t)))
+      (list :id id :title title :file (expand-file-name file gnosis-nodes-dir)))))
+
+(defun gnosis-agent-romacs--node-prompt (node)
+  "Build the drafting brief for Org NODE plist (:id :title :file)."
+  (let ((id (plist-get node :id))
+        (title (plist-get node :title))
+        (file (plist-get node :file)))
+    (concat
+     (format "Draft atomic Gnosis flashcards from the Org node below.\n\n- Title: %s\n- Node ID: %s\n- File: %s\n\n"
+             title id file)
+     "Read the node file, identify its core testable facts and concepts, and stage "
+     "drafts into inbox.org using the `gnosis_cards` tool with `action: \"propose\"` "
+     "(never `create`; the learner reviews drafts in `M-x gnosis-inbox`).\n"
+     (format "Use `kind: \"contrast\"`, `source: \"%s\"`, include `[[id:%s][%s]]` in "
+             file id title)
+     "`parathema` so each card links back to this node, and provide concise `agent` "
+     "and `reason` provenance fields.")))
+
+;;;###autoload
+(defun gnosis-agent-draft-from-node (&optional choose)
+  "Start a Romacs agent session to draft flashcards from a Gnosis Org node.
+Use the current Org node buffer when visiting one; with prefix argument
+CHOOSE (or outside a node buffer), prompt for an indexed node.  The agent
+proposes drafts into `inbox.org' via `gnosis_cards' (`action: \"propose\"')."
+  (interactive "P")
+  (let* ((node (or (and (not choose) (gnosis-agent-romacs--current-node))
+                   (gnosis-agent-romacs--choose-node)))
+         (file (plist-get node :file))
+         (title (plist-get node :title)))
+    (gnosis-agent-romacs--start-workflow
+     (file-name-directory file)
+     (gnosis-agent-romacs--node-prompt node)
+     (format "gnosis draft: %s" title))))
+
+(defun gnosis-agent-romacs--document-prompt (file page)
+  "Build the drafting brief for document FILE starting at physical PAGE."
+  (concat
+   (format "Draft atomic Gnosis flashcards from the document below.\n\n- File: %s\n- Current page: %d\n\n"
+           file page)
+   (format "Inspect page %d (and immediate surrounding context if needed) using the document tools, " page)
+   "then stage draft flashcards into inbox.org using `gnosis_cards` with `action: \"propose\"` "
+   "(never `create`; the learner reviews drafts in `M-x gnosis-inbox`).\n"
+   (format "Set `kind: \"lecture\"`, `source: \"%s\"`, positive integer `page` (starting at %d), "
+           file page)
+   "and concise `agent` and `reason` provenance on every draft."))
+
+;;;###autoload
+(defun gnosis-agent-draft-from-document ()
+  "Start a Romacs agent session to draft flashcards from the open document.
+Must be called in a `documents-mode' buffer; briefs the agent with the
+document path and `documents-current-page' so it proposes drafts via
+`gnosis_cards' (`action: \"propose\"') into `inbox.org'."
+  (interactive nil documents-mode)
+  (unless (and (derived-mode-p 'documents-mode) buffer-file-name)
+    (user-error "Run `gnosis-agent-draft-from-document' from a `documents-mode' buffer"))
+  (let* ((file (expand-file-name buffer-file-name))
+         (page (documents-current-page)))
+    (gnosis-agent-romacs--start-workflow
+     (file-name-directory file)
+     (gnosis-agent-romacs--document-prompt file page)
+     (format "gnosis draft: %s p.%d" (file-name-nondirectory file) page))))
+
+(defun gnosis-agent-romacs--rework-prompt (requests inbox)
+  "Build the leech rework brief for pending REQUESTS in INBOX."
+  (concat
+   (format "Process the pending leech rework requests in %s.\n\nPending requests:\n" inbox)
+   (mapconcat (lambda (req)
+                (format "- Target #%s (revision: %s, reason: %s)"
+                        (plist-get req :target)
+                        (or (plist-get req :revision) "unknown")
+                        (or (plist-get req :reason) "leech")))
+              requests "\n")
+   "\n\nInspect each target card's content and lapse context, then stage proposals "
+   "into inbox.org using `gnosis_cards` with `action: \"propose\"` (never `create`).\n"
+   "Choose one of `kind: \"rework-replace\"`, `\"rework-split\"`, or `\"rework-annotate\"` "
+   "per target, setting `target` (integer ID), `target-revision`, `source` (`thema:ID`), "
+   "`agent`, and `reason`."))
+
+;;;###autoload
+(defun gnosis-agent-process-rework ()
+  "Start a Romacs agent session to process pending leech rework requests.
+Reads `GNOSIS_STATE requested' entries from `inbox.org' and briefs the
+agent to propose replacements, splits, or annotations via `gnosis_cards'
+\(`action: \"propose\"')."
+  (interactive)
+  (require 'gnosis-leech)
+  (require 'gnosis-inbox)
+  (let* ((inbox (gnosis-inbox-file))
+         (requests (gnosis-leech-requests)))
+    (unless requests
+      (user-error "No pending rework requests in %s" inbox))
+    (gnosis-agent-romacs--start-workflow
+     (expand-file-name gnosis-dir)
+     (gnosis-agent-romacs--rework-prompt requests inbox)
+     (format "gnosis rework (%d)" (length requests)))))
 
 (provide 'gnosis-agent-romacs)
 ;;; gnosis-agent-romacs.el ends here

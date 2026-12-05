@@ -699,5 +699,55 @@ attributed to a historical source commit."
         (should (= 1 (length opened-handles)))
         (should-error (sqlite-select (car opened-handles) "SELECT 1"))))))
 
+(ert-deftest gnosis-db-safety-failed-integrity-blocks-ordinary-reopen-until-verified ()
+  "A DB path that failed integrity stays blocked on ordinary open until verified healthy."
+  (gnosis-test-safety
+    (let ((gnosis-db--failed-integrity (make-hash-table :test 'equal))
+          (file (expand-file-name "gnosis.db" gnosis-dir))
+          (backup (expand-file-name "healthy.db" gnosis-dir))
+          (payload (make-string 16384 ?x))
+          callback)
+      (gnosis--ensure-db)
+      (gnosis--insert-into 'themata `([1 "basic" ,payload ("") ("A") nil]))
+      ;; Keep a clean backup before simulating a corrupt git pull.
+      (sqlite-close gnosis-db)
+      (setq gnosis-db nil)
+      (copy-file file backup t)
+      (gnosis--ensure-db)
+      (cl-letf (((symbol-function 'gnosis--git-cmd)
+                 (lambda (_args sentinel) (setq callback sentinel))))
+        (gnosis-vc-pull))
+      ;; Corrupt the last overflow page on disk.
+      (let* ((size (file-attribute-size (file-attributes file)))
+             (corrupt-pos (max 4096 (- size 4096)))
+             (garbage (make-string (- size corrupt-pos) ?\377)))
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert-file-contents-literally file)
+          (goto-char (1+ corrupt-pos))
+          (delete-region (point) (point-max))
+          (insert garbage)
+          (let ((coding-system-for-write 'binary))
+            (write-region (point-min) (point-max) file nil 'silent))))
+      ;; Post-pull reopen rejects the damaged file and records its canonical path.
+      (gnosis-test-safety-finish-pull callback)
+      (should-not gnosis-db)
+      (should (gethash (gnosis-db--canonical-path file) gnosis-db--failed-integrity))
+      ;; Ordinary reopen (without explicit verify) MUST still run quick_check and refuse!
+      (should-error (gnosis--ensure-db))
+      (should-not gnosis-db)
+      (should (gethash (gnosis-db--canonical-path file) gnosis-db--failed-integrity))
+      ;; Once the healthy DB is restored, ordinary open verifies it, clears the record, and publishes.
+      (copy-file backup file t)
+      (let ((integrity-checks 0)
+            (orig-integrity (symbol-function 'gnosis-db--check-integrity)))
+        (cl-letf (((symbol-function 'gnosis-db--check-integrity)
+                   (lambda (db)
+                     (cl-incf integrity-checks)
+                     (funcall orig-integrity db))))
+          (should (gnosis--ensure-db)))
+        (should (>= integrity-checks 1))
+        (should-not (gethash (gnosis-db--canonical-path file) gnosis-db--failed-integrity))))))
+
 (provide 'gnosis-test-db-safety)
 ;;; gnosis-test-db-safety.el ends here

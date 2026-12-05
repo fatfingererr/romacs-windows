@@ -60,29 +60,67 @@ asynchronous insertion.  Reservations do not establish stored content.")
 
 ;;; Connection
 
+(defvar gnosis-db--failed-integrity (make-hash-table :test 'equal)
+  "Canonical database paths that failed integrity verification.
+Any path present here must pass `gnosis-db-verify' on subsequent opens
+before its entry is cleared and its connection is published.")
+
+(defvar gnosis-db--opening-path nil
+  "Canonical path of the database currently being opened by `gnosis-db--open'.")
+
+(defun gnosis-db--canonical-path (path)
+  "Return canonical file path for PATH."
+  (let ((expanded (expand-file-name path)))
+    (or (ignore-errors (file-truename expanded)) expanded)))
+
+(defun gnosis-db--file-path (db)
+  "Return canonical main file path of SQLite connection DB, or nil."
+  (when db
+    (let ((file (ignore-errors
+                  (nth 2 (seq-find (lambda (row) (equal (nth 1 row) "main"))
+                                   (sqlite-select db "PRAGMA database_list"))))))
+      (when (and (stringp file) (not (string-empty-p file)))
+        (gnosis-db--canonical-path file)))))
+
+(defun gnosis-db--record-integrity-failure (path)
+  "Record canonical database PATH as requiring integrity verification."
+  (when (and (stringp path) (not (string-empty-p path)))
+    (puthash (gnosis-db--canonical-path path) t gnosis-db--failed-integrity)))
+
 (defun gnosis-db--open (directory &optional verify)
   "Return a validated database connection for DIRECTORY without publishing it.
-Create DIRECTORY if needed.  When VERIFY is non-nil, run `gnosis-db-verify'
-(schema, foreign-key, and `PRAGMA quick_check' checks) before returning.
-Close the candidate on any nonlocal exit."
+Create DIRECTORY if needed.  When VERIFY is non-nil, or when DIRECTORY's
+canonical database path previously failed integrity verification, run
+`gnosis-db-verify' (schema, foreign-key, and `PRAGMA quick_check' checks)
+before clearing the failure record and returning.  Close the candidate on
+any nonlocal exit."
   (let ((gnosis-dir (expand-file-name directory)))
     (unless (file-directory-p gnosis-dir)
       (make-directory gnosis-dir t))
-    (let ((candidate (gnosis-sqlite-open
-                      (expand-file-name "gnosis.db" gnosis-dir)))
-          ready)
+    (let* ((db-file (expand-file-name "gnosis.db" gnosis-dir))
+           (canon (gnosis-db--canonical-path db-file))
+           (must-verify (or verify (gethash canon gnosis-db--failed-integrity)))
+           (gnosis-db--opening-path canon)
+           (candidate nil)
+           ready)
       (unwind-protect
           (progn
+            (setq candidate (gnosis-sqlite-open db-file))
             ;; Recursive query helpers see the candidate only during init.
             (let ((gnosis-db candidate))
-              (when (and verify (gnosis--db-has-tables-p))
+              (when (and must-verify (gnosis--db-has-tables-p))
                 (gnosis-db--check-integrity candidate))
               (gnosis-db-init)
-              (when verify
+              (when must-verify
                 (gnosis-db-verify candidate)))
+            (when must-verify
+              (remhash canon gnosis-db--failed-integrity))
             (setq ready t)
             candidate)
-        (unless ready (gnosis-sqlite-close candidate))))))
+        (unless ready
+          (when must-verify
+            (gnosis-db--record-integrity-failure canon))
+          (when candidate (gnosis-sqlite-close candidate)))))))
 
 (defun gnosis--ensure-db ()
   "Return the gnosis database connection, opening it if necessary.
@@ -936,9 +974,17 @@ not a general SQL equivalence test: unknown guard definitions are refused."
       (error "Gnosis database must have one active scheduler configuration"))))
 
 (defun gnosis-db--check-integrity (db)
-  "Run SQLite B-tree integrity check (`PRAGMA quick_check') on DB."
-  (unless (equal '(("ok")) (sqlite-select db "PRAGMA quick_check"))
-    (error "Gnosis database integrity check failed")))
+  "Run SQLite B-tree integrity check (`PRAGMA quick_check') on DB.
+Record DB's canonical file path in `gnosis-db--failed-integrity' on failure."
+  (let ((path (or gnosis-db--opening-path (gnosis-db--file-path db)))
+        ok)
+    (unwind-protect
+        (progn
+          (unless (equal '(("ok")) (sqlite-select db "PRAGMA quick_check"))
+            (error "Gnosis database integrity check failed"))
+          (setq ok t))
+      (unless ok
+        (gnosis-db--record-integrity-failure path)))))
 
 (defun gnosis-db--ensure-practice-indexes (db)
   "Create missing `practice_events' indexes on DB without a schema bump."
@@ -974,6 +1020,8 @@ the active Gnosis database).  Return t when all checks pass."
          (version (caar (gnosis-sqlite-select db "PRAGMA user_version"))))
     (gnosis-db--check-schema db version)
     (gnosis-db--check-integrity db)
+    (when-let* ((path (gnosis-db--file-path db)))
+      (remhash path gnosis-db--failed-integrity))
     (when (called-interactively-p 'interactive)
       (message "Gnosis database v%d passed schema and integrity checks" version))
     t))
