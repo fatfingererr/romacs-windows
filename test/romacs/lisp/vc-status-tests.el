@@ -272,56 +272,122 @@ refusal's text, or nil."
 
 ;; Stopping never kills a write, and stopping the read after one ends
 ;; the write: the next stage is not refused as busy.
+;; A core.fsmonitor hook holding the git whose command line has a word:
+;; how a test makes git slow, as a real hook can.
+(defmacro vc-status-tests--with-holding-hook (&rest body)
+  "BODY in `vc-status-tests--with-repo''s ROOT, its git calling a hook
+that holds the git whose command line has the word `hold' names, until
+`release' is called; with `held', the word the hook holds now, and
+`wait', a function waiting for a predicate to hold, and failing if not."
+  (declare (indent 0))
+  `(let* ((release-file (expand-file-name "release" scratch))
+          (hold-file (expand-file-name "hold" scratch))
+          (held-file (expand-file-name "held" scratch))
+          (hook (expand-file-name "fsmonitor-hook" scratch)))
+     (cl-flet ((hold (word) (write-region word nil hold-file nil 'silent))
+               (held () (ignore-errors (string-trim (vc-status-tests--read scratch "held"))))
+               (release () (write-region "" nil release-file nil 'silent))
+               (wait (pred)
+                 (let ((deadline (+ (float-time) 10)))
+                   (while (and (not (funcall pred)) (< (float-time) deadline))
+                     (accept-process-output nil 0.05)))
+                 (should (funcall pred))))
+       (unwind-protect
+           (progn
+             (write-region (format "#!/bin/sh\nword=$(cat '%s' 2>/dev/null)\n[ -n \"$word\" ] && tr '\\0' ' ' < /proc/$PPID/cmdline | grep -qw \"$word\" || exit 1\necho \"$word\" > '%s'\nn=0\nwhile [ ! -e '%s' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\nexit 1\n"
+                                   hold-file held-file release-file)
+                           nil hook nil 'silent)
+             (set-file-modes hook #o755)
+             (vc-status-tests--git root "config" "core.fsmonitor" hook)
+             ,@body)
+         (release)))))
+
 (ert-deftest vc-status-stop-and-the-write-lock ()
   (vc-status-tests--with-repo
-    (let* ((release (expand-file-name "release" scratch))
-           (hold (expand-file-name "hold" scratch))
-           (held (expand-file-name "held" scratch))
-           (hook (expand-file-name "fsmonitor-hook" scratch))
-           (vc-status-slow-after 0.2)
-           (wait (lambda (pred)
-                   (let ((deadline (+ (float-time) 10)))
-                     (while (and (not (funcall pred)) (< (float-time) deadline))
-                       (accept-process-output nil 0.05)))
-                   (should (funcall pred)))))
-      (unwind-protect
-          (progn
-            ;; Holds the git whose command line has the word in HOLD.
-            (write-region (format "#!/bin/sh\nword=$(cat '%s' 2>/dev/null)\n[ -n \"$word\" ] && tr '\\0' ' ' < /proc/$PPID/cmdline | grep -qw \"$word\" || exit 1\necho \"$word\" > '%s'\nn=0\nwhile [ ! -e '%s' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\nexit 1\n"
-                                  hold held release)
-                          nil hook nil 'silent)
-            (set-file-modes hook #o755)
-            (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
-            (vc-status-tests--write root "b.txt" "BEE\n")
-            (vc-status-tests--open root)
-            (vc-status-tests--git root "config" "core.fsmonitor" hook)
-            ;; The read after a stage held: stopping it ends the write.
-            (write-region "status" nil hold nil 'silent)
-            (goto-char (romacs-section-start (vc-status-tests--file 'unstaged "a.txt")))
-            (call-interactively #'vc-status-stage)
-            (funcall wait (lambda () (and (eq vc-change--writing 'done) vc-status--slow)))
-            (call-interactively #'vc-status-stop)
-            (should-not vc-change--writing)
-            ;; The read stopped answers from inside its stopper: dropped, no error shown.
-            (should-not vc-status--error)
-            (should-not (vc-change-busy-p))
-            (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\n"))
-            ;; The write itself held: stopping refuses, the write goes on.
-            (write-region "add" nil hold nil 'silent)
-            (goto-char (romacs-section-start (vc-status-tests--file 'unstaged "b.txt")))
-            (call-interactively #'vc-status-stage)
-            (funcall wait (lambda () (equal (ignore-errors (vc-status-tests--read scratch "held")) "add\n")))
-            (should (eq vc-change--writing t))
-            (should-error (call-interactively #'vc-status-stop) :type 'user-error)
-            (should (eq vc-change--writing t))
-            (write-region "" nil release nil 'silent)
-            (funcall wait (lambda () (not (or vc-change--writing (vc-change-busy-p)))))
-            (should-not vc-change--writing)
-            (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\nb.txt\n")))
-        (write-region "" nil release nil 'silent)))))
+    (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+    (vc-status-tests--write root "b.txt" "BEE\n")
+    (vc-status-tests--open root)
+    (vc-status-tests--with-holding-hook
+      (let ((vc-status-slow-after 0.2))
+        ;; The read after a stage held: stopping it ends the write.
+        (hold "status")
+        (goto-char (romacs-section-start (vc-status-tests--file 'unstaged "a.txt")))
+        (call-interactively #'vc-status-stage)
+        (wait (lambda () (and (eq vc-change--writing 'done) vc-status--slow)))
+        (call-interactively #'vc-status-stop)
+        (should-not vc-change--writing)
+        ;; The read stopped answers from inside its stopper: dropped, no error shown.
+        (should-not vc-status--error)
+        (should-not (vc-change-busy-p))
+        (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\n"))
+        ;; The write itself held: stopping refuses, the write goes on.
+        (hold "add")
+        (goto-char (romacs-section-start (vc-status-tests--file 'unstaged "b.txt")))
+        (call-interactively #'vc-status-stage)
+        (wait (lambda () (equal (held) "add")))
+        (should (eq vc-change--writing t))
+        (should-error (call-interactively #'vc-status-stop) :type 'user-error)
+        (should (eq vc-change--writing t))
+        (release)
+        (wait (lambda () (not (or vc-change--writing (vc-change-busy-p)))))
+        (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\nb.txt\n"))))))
 
-;; A git of the read that cannot start fails the read at once: the gits
-;; started before it are stopped, nothing stays busy, no slow notice comes.
+;; A refresh by hand ends a write only once nothing of it runs: with the
+;; write's git held, the buffer stays held and a second write is refused.
+(ert-deftest vc-status-refresh-keeps-a-running-write ()
+  (vc-status-tests--with-repo
+    (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+    (vc-status-tests--write root "b.txt" "BEE\n")
+    (vc-status-tests--open root)
+    (vc-status-tests--with-holding-hook
+      (hold "add")
+      (goto-char (romacs-section-start (vc-status-tests--file 'unstaged "a.txt")))
+      (call-interactively #'vc-status-stage)
+      (wait (lambda () (equal (held) "add")))
+      (call-interactively #'vc-status-refresh)
+      (wait (lambda () (not (vc-change-busy-p))))
+      (should (eq vc-change--writing t))
+      (goto-char (romacs-section-start (vc-status-tests--file 'unstaged "b.txt")))
+      (should-error (call-interactively #'vc-status-stage) :type 'user-error)
+      (release)
+      (wait (lambda () (not (or vc-change--writing (vc-change-busy-p)))))
+      (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\n"))
+      (should-not (vc-status-tests--do #'vc-status-stage))
+      (should (equal (vc-status-tests--git root "diff" "--cached" "--name-only") "a.txt\nb.txt\n")))))
+
+;; The slow notice and a stop change the header text only: the sections,
+;; an unfolded patch too, stay, and no patch is read again.
+(ert-deftest vc-status-slow-notice-in-place ()
+  (vc-status-tests--with-repo
+    (vc-status-tests--write root "a.txt" "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+    (vc-status-tests--open root)
+    (let* ((file (vc-status-tests--expand 'unstaged "a.txt"))
+           (hunk (car (romacs-section-children file)))
+           (reads 0)
+           (patch (symbol-function 'vc-git-change-patch))
+           (patches (symbol-function 'vc-git-change-patches)))
+      (should hunk)
+      (vc-status-tests--with-holding-hook
+        (cl-letf (((symbol-function 'vc-git-change-patch)
+                   (lambda (root base target entry callback &optional full)
+                     (cl-incf reads) (funcall patch root base target entry callback full)))
+                  ((symbol-function 'vc-git-change-patches)
+                   (lambda (root base target callback)
+                     (cl-incf reads) (funcall patches root base target callback))))
+          (let ((vc-status-slow-after 0.2))
+            (hold "status")
+            (vc-status-refresh)
+            (wait (lambda () (and vc-status--slow (equal (held) "status"))))
+            (should (string-match-p "\\`.*Slow: still waiting on git status" (buffer-string)))
+            (should (eq (vc-status-tests--file 'unstaged "a.txt") file))
+            (should (romacs-sections-live-p hunk))
+            (call-interactively #'vc-status-stop)
+            (should-not (string-match-p "Slow:" (buffer-string)))
+            (should (eq (vc-status-tests--file 'unstaged "a.txt") file))
+            (should (romacs-sections-live-p hunk))
+            (vc-status-tests--goto-line file "+ONE")
+            (should (= reads 0))))))))
+
 (ert-deftest vc-status-read-that-cannot-start ()
   (vc-status-tests--with-repo
     (vc-status-tests--write root "a.txt" "ONE\n")
