@@ -16,11 +16,13 @@ none. A symbol's name is read as the reader reads it (`x\\-y` is `x-y`).
 A call is guarded where a test proves NAME bound before it runs: a test
 `(fboundp 'NAME)` or `(functionp 'NAME)` proves it when true; `(not T)` or
 `(null T)` swaps what T proves when true and when false; `(and T ...)` proves
-when true what each of its tests does. Nothing else proves anything, `or`
-included. The then-part of an `if` and the body of a `when` or `while` run
-when their test is true, the else-part of an `if` and the body of an `unless`
-when it is false; a later form of an `and` after its earlier tests are true;
-a `cond` clause's body when its test is true and every earlier test false.
+when true what each of its tests does, but what a test proved is lost after a
+later test that may change something (a call outside PURE). Nothing else
+proves anything, `or` included. The then-part of an `if` and the body of a
+`when` or `while` run when their test is true, the else-part of an `if` and
+the body of an `unless` when it is false; a later form of an `and` after its
+earlier tests are true; a `cond` clause's body when its test is true and every
+earlier test false.
 
 `check` fails on an unguarded call its gap does not list, on a listed call
 that is gone and on a line of a fragment that is neither; `report` prints
@@ -55,9 +57,19 @@ LOCAL_FUNCTIONS = ('cl-flet', 'cl-flet*', 'cl-labels', 'cl-macrolet')
 # Definers whose third element is no argument list.
 NO_ARGLIST = ('define-minor-mode', 'define-globalized-minor-mode', 'define-derived-mode')
 CLAUSES = ('cond', 'pcase', 'pcase-exhaustive', 'cl-case', 'cl-ecase', 'cl-typecase', 'cl-etypecase')
-# What may name a call: a symbol after `(', `#'' or `(function', blanks
-# allowed; a cheap test before a file is read.
-HEADS = re.compile(r"(?:\(|#')\s*(?:function\s+)?([^\s()\[\]\";'\\]*(?:\\.[^\s()\[\]\";'\\]*)*)")
+# What splits a file's text, its escapes dropped, into words that hold every
+# symbol the reader can make of it: a cheap test before a file is read.
+DELIMITERS = re.compile(r"[\s()\[\]\";'`,#]+")
+# Functions a test may call between a guard and the call it guards: each
+# reads and changes nothing, so it cannot unbind what the guard proved.
+PURE = frozenset(('fboundp', 'functionp', 'boundp', 'featurep', 'not', 'null', 'and', 'or', 'eq', 'eql',
+                  'equal', 'memq', 'member', 'stringp', 'symbolp', 'consp', 'listp', 'integerp', 'numberp',
+                  'display-graphic-p', 'window-system', 'framep', 'bufferp', 'windowp', 'quote', 'function',
+                  # and those real guards in lisp/ read between: arithmetic,
+                  # event and frame readers, `string-match' (match data only)
+                  'car', 'cdr', '<', '>', '<=', '>=', '=', '+', '-', 'abs', 'string-match',
+                  'gnutls-available-p', 'event-start', 'event-end', 'posn-window', 'posn-x-y',
+                  'frame-pixel-width', 'frame-pixel-height', 'mouse-absolute-pixel-position'))
 MARKS = re.compile(r"#'|,@|,|'|`")
 ESCAPE = re.compile(r'\\(.)', re.S)
 
@@ -72,8 +84,9 @@ def fragment(text):
     lines = text.splitlines()
     called, malformed = set(), []
     for number, line in enumerate(lines[1:], 2):
-        fields = line[len(CALLED):].split(' ') if line.startswith(CALLED) else []
-        if len(fields) == 2 and all(fields):
+        rest = line[len(CALLED):] if line.startswith(CALLED) else ''
+        fields = rest.split()
+        if len(fields) == 2 and rest == ' '.join(fields):
             called.add(tuple(fields))
         else:
             malformed.append((number, line))
@@ -130,19 +143,38 @@ def proves(test):
         true, false = proves(kids[1])
         return false, true
     if h == 'and':
-        return frozenset().union(*(proves(k)[0] for k in kids[1:])), EMPTY
+        return and_proofs(kids[1:])[1], EMPTY
     return EMPTY, EMPTY
+
+
+def pure(node):
+    """Whether evaluating NODE changes nothing: data, a variable, a call of
+    a PURE function whose arguments are pure, or a `let' of pure forms."""
+    if node.kind != 'list' or lf.literal(node):
+        return True
+    h, kids = head(node), node.kids
+    if h in ('let', 'let*') and len(kids) > 1 and kids[1].kind == 'list':
+        values = [v for b in kids[1].kids if b.kind == 'list' for v in b.kids[1:]]
+        return all(pure(k) for k in values + kids[2:])
+    return h in PURE and all(pure(k) for k in kids[1:])
+
+
+def and_proofs(tests):
+    """([names proved bound as each of TESTS, an `and''s, runs], names proved
+    once all were true).  A test that may change something drops what the
+    tests before it proved."""
+    names, before = EMPTY, []
+    for test in tests:
+        before.append(names)
+        names = (names if pure(test) else EMPTY) | proves(test)[0]
+    return before, names
 
 
 def guarded_kids(node):
     """[(kid, names proved bound where it runs)] of NODE, a list, by its tests."""
     h, kids = head(node), node.kids
     if h == 'and':
-        names, out = EMPTY, []
-        for kid in kids:
-            out.append((kid, names))
-            names = names | proves(kid)[0]
-        return out
+        return list(zip(kids, and_proofs(kids)[0]))
     if h in THEN_ONLY + WHEN_TRUE + ('unless',) and len(kids) > 2:
         true, false = proves(kids[1])
         if h in THEN_ONLY:
@@ -257,8 +289,7 @@ def tree_calls(root, names):
     """([Call] under ROOT's lisp/ to NAMES, [files that do not read])."""
     found, errors = [], []
     for path, text in sources(root):
-        heads = set(HEADS.findall(text))
-        if names.isdisjoint(map(symbol, heads) if '\\' in text else heads):
+        if names.isdisjoint(DELIMITERS.split(text.replace('\\', ''))):
             continue
         try:
             found += calls(path, text, names)

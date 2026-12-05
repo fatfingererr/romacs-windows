@@ -49,6 +49,13 @@ class CallsTest(unittest.TestCase):
   (when (my-pred (fboundp 'gone)) (gone)))"""
         self.assertEqual(sites(text), [('gone', 'f')] * 3)
 
+    def test_a_test_that_may_change_something_drops_what_earlier_tests_proved(self):
+        text = """(defun f ()
+  (when (and (fboundp 'gone) (fmakunbound 'gone)) (gone))
+  (and (fboundp 'gone) (fmakunbound 'gone) (gone))
+  (when (and (fboundp 'gone) (eq window-system 'pgtk) (memq x '(a b))) (gone)))"""
+        self.assertEqual(sites(text), [('gone', 'f')] * 2)
+
     def test_a_guard_s_evaluated_argument_is_code(self):
         self.assertEqual(sites("(defun f () (when (fboundp (gone)) 1))"), [('gone', 'f')])
 
@@ -77,9 +84,14 @@ class TreeTest(unittest.TestCase):
             (Path(root) / 'lisp/a.el').write_text('(defun f ()\n  (\n   gone))\n')
             (Path(root) / 'lisp/b.el').write_text('(defun g () (oth\\er))\n')
             (Path(root) / 'lisp/c.el').write_text('(defun h () (gonex))\n')
+            (Path(root) / 'lisp/d.el').write_text('(defun i () (; comment\ngone))\n')
+            (Path(root) / 'lisp/e.el').write_text("(mapc (function ; comment\n gone) l)\n")
+            (Path(root) / 'lisp/f.el').write_text("(mapc (functio\\n gone) l)\n")
             found, errors = gc.tree_calls(root, NAMES)
         self.assertEqual(errors, [])
-        self.assertEqual(sorted((c.file, c.name) for c in found), [('lisp/a.el', 'gone'), ('lisp/b.el', 'other')])
+        self.assertEqual(sorted((c.file, c.name) for c in found),
+                         [('lisp/a.el', 'gone'), ('lisp/b.el', 'other'), ('lisp/d.el', 'gone'),
+                          ('lisp/e.el', 'gone'), ('lisp/f.el', 'gone')])
 
 
 class ProblemsTest(unittest.TestCase):
@@ -104,8 +116,9 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(gap, gc.Gap('platform: X11 only', {('lisp/x.el', 'f'), ('lisp/y.el', 'g')}, []))
 
     def test_a_malformed_line_is_named_with_its_place(self):
-        gap = gc.fragment('pending\ncalled: lisp/x.el\ncalled: lisp/x.el f g\ncalled:  f\nstray\n')
-        self.assertEqual([n for n, _ in gap.malformed], [2, 3, 4, 5])
+        gap = gc.fragment('pending\ncalled: lisp/x.el\ncalled: lisp/x.el f g\ncalled:  f\nstray\n'
+                          'called: lisp/x.el f\tg\ncalled: lisp/x.el\tf\ncalled: lisp/x.el  f\n')
+        self.assertEqual([n for n, _ in gap.malformed], [2, 3, 4, 5, 6, 7, 8])
         lines = gc.problems([], {'gone': gap})
         self.assertTrue(lines[0].startswith("ledger/defun-gaps/gone:2: 'called: lisp/x.el' is no "
                                             "`called: FILE FUNCTION`"), lines[0])
