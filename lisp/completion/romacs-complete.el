@@ -826,16 +826,23 @@ When the prefix argument is 0, the group order is reset."
     (kill-new (substring-no-properties (romacs-complete--candidate)))))
 
 (defun romacs-complete-insert ()
-  "Insert current candidate in minibuffer."
+  "Insert current candidate in minibuffer.
+It takes the place of the field at point, as the completion table's
+boundaries end it; the input after that field stays."
   (interactive)
-  ;; XXX There is a small bug here, depending on interpretation. When completing
-  ;; "~/emacs/master/li|/calc" where "|" is the cursor, then the returned
-  ;; candidate only includes the prefix "~/emacs/master/lisp/", but not the
-  ;; suffix "/calc". Default completion has the same problem when selecting in
-  ;; the *Completions* buffer. See bug#48356.
   (when (> romacs-complete--total 0)
-    (let ((romacs-complete--index (max 0 romacs-complete--index)))
-      (insert (prog1 (romacs-complete--candidate) (delete-minibuffer-contents))))))
+    (let* ((romacs-complete--index (max 0 romacs-complete--index))
+           (cand (romacs-complete--candidate))
+           (at (max (point) (minibuffer-prompt-end)))
+           (before (buffer-substring-no-properties (minibuffer-prompt-end) at))
+           (after (buffer-substring-no-properties at (point-max)))
+           (end (cdr (completion-boundaries before minibuffer-completion-table
+                                            minibuffer-completion-predicate after))))
+      (delete-minibuffer-contents)
+      (insert cand)
+      ;; "~/a/li|/calc" to "~/a/lisp/" keeps "calc", as `completion-basic' does.
+      (save-excursion
+        (insert (completion--merge-suffix cand (length before) (substring after end)))))))
 
 ;;;; Sorting (vertico-sort.el)
 
