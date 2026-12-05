@@ -25,6 +25,16 @@ pub fn tokens_at(source: &str) -> Vec<(Token, usize)> {
     let mut out = vec![];
     let mut i = 0;
     let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
+    // A string literal at I, a token's start: `"`, `b"`, `c"`, or raw
+    // `r"`, `br"`, `cr"` with any `#`s, as where its body starts and, when
+    // raw, the `#`s that close it.
+    let string_start = |i: usize| {
+        let mut j = i + usize::from(matches!(at(i), 'b' | 'c'));
+        let raw = at(j) == 'r';
+        j += usize::from(raw);
+        let hashes = if raw { (j..chars.len()).take_while(|&k| chars[k] == '#').count() } else { 0 };
+        (at(j + hashes) == '"').then_some((j + hashes + 1, raw.then_some(hashes)))
+    };
     while i < chars.len() {
         let c = chars[i];
         if c.is_whitespace() {
@@ -39,25 +49,15 @@ pub fn tokens_at(source: &str) -> Vec<(Token, usize)> {
                 else if i >= chars.len() { break; }
                 else { i += 1; }
             }
-        } else if (c == 'r' || (c == 'b' && at(i + 1) == 'r')) && {
-            let j = i + if c == 'b' { 2 } else { 1 };
-            let mut k = j;
-            while at(k) == '#' { k += 1; }
-            at(k) == '"' && (k > j || at(j) == '"')
-        } {
-            // Raw string: r"..", r#".."#, br#".."#.
-            i += if c == 'b' { 2 } else { 1 };
-            let mut hashes = 0;
-            while at(i) == '#' { hashes += 1; i += 1; }
-            i += 1;
-            while i < chars.len() && !(chars[i] == '"' && (1..=hashes).all(|h| at(i + h) == '#')) { i += 1; }
-            i += 1 + hashes;
-        } else if c == '"' || (c == 'b' && at(i + 1) == '"') {
-            i += if c == 'b' { 2 } else { 1 };
-            while i < chars.len() && chars[i] != '"' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
+        } else if let Some((body, raw)) = string_start(i) {
+            i = body;
+            if let Some(hashes) = raw {
+                while i < chars.len() && !(chars[i] == '"' && (1..=hashes).all(|h| at(i + h) == '#')) { i += 1; }
+                i += 1 + hashes;
+            } else {
+                while i < chars.len() && chars[i] != '"' { i += if chars[i] == '\\' { 2 } else { 1 }; }
+                i += 1;
             }
-            i += 1;
         } else if c == '\'' || (c == 'b' && at(i + 1) == '\'') {
             // A character literal closes within a few characters; a lifetime
             // or label does not, and is skipped as a quote and an identifier.
