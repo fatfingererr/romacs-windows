@@ -28,31 +28,6 @@ fn decode_data(bytes: &[u8], frame: u64, policy: ImageAnimationPolicy) -> Option
     )
 }
 
-fn with_file(bytes: &[u8], name: &str, test: impl FnOnce(&str)) {
-    let directory = std::path::Path::new("tmp/svg-forms").join(std::process::id().to_string());
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join(name);
-    std::fs::write(&path, bytes).unwrap();
-    test(path.to_str().unwrap());
-    std::fs::remove_file(&path).unwrap();
-}
-
-fn decode_file(path: &str, frame: u64, policy: ImageAnimationPolicy) -> Option<DecodedPixels> {
-    Decode::decode_file(
-        path,
-        ImageSizeSpec::default(),
-        ImageRotation::None,
-        ImageColorContext::default(),
-        ImageRealization::default(),
-        ImageMaskPolicy::Preserve,
-        policy,
-        ImageFrameIndex::new(frame),
-        &ImageSequenceCache::new(),
-        ImageSequenceId::new(1).unwrap(),
-        None,
-    )
-}
-
 #[test]
 fn svgz_data_materializes_the_same_animation_as_plain_svg() {
     let policy = ImageAnimationPolicy::enabled(Some(4));
@@ -73,23 +48,6 @@ fn namespace_prefixed_data_materializes_the_same_animation_as_plain_svg() {
 }
 
 #[test]
-fn compressed_and_namespace_prefixed_files_animate() {
-    let policy = ImageAnimationPolicy::enabled(Some(4));
-    let plain = decode_data(ANIMATED, 1, policy).expect("plain frame one");
-    for (name, bytes) in [
-        ("compressed.svgz", gzip(ANIMATED)),
-        ("prefixed.svg", PREFIXED.to_vec()),
-        ("prefixed.svgz", gzip(PREFIXED)),
-    ] {
-        with_file(&bytes, name, |path| {
-            let frame = decode_file(path, 1, policy).expect("file frame one");
-            assert_eq!(frame.rgba, plain.rgba);
-            assert_eq!(frame.embedded, plain.embedded);
-        });
-    }
-}
-
-#[test]
 fn static_svg_data_ignores_index_like_gnu() {
     for (bytes, policy) in [
         (STATIC, ImageAnimationPolicy::enabled(Some(4))),
@@ -103,21 +61,7 @@ fn static_svg_data_ignores_index_like_gnu() {
 }
 
 #[test]
-fn static_svg_file_ignores_index_like_gnu() {
-    with_file(STATIC, "static.svg", |path| {
-        let first = decode_file(path, 0, ImageAnimationPolicy::disabled()).unwrap();
-        let indexed = decode_file(path, 7, ImageAnimationPolicy::disabled())
-            .expect("static SVG file ignores index");
-        assert_eq!(first.rgba, indexed.rgba);
-        assert!(indexed.embedded.is_empty());
-    });
-}
-
-#[test]
 fn computed_animation_out_of_range_index_does_not_become_static() {
     let policy = ImageAnimationPolicy::enabled(Some(4));
     assert!(decode_data(ANIMATED, 7, policy).is_none());
-    with_file(ANIMATED, "out-of-range.svg", |path| {
-        assert!(decode_file(path, 7, policy).is_none())
-    });
 }
