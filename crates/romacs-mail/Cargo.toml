@@ -1,0 +1,35 @@
+[package]
+name = "romacs-mail"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Built-in mail indexer, search engine, and NDJSON service daemon for Romacs"
+
+[lib]
+name = "romacs_mail"
+path = "src/lib.rs"
+
+[[bin]]
+name = "romacs-mail"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+crossbeam-channel.workspace = true
+encoding_rs = "0.8"
+memchr.workspace = true
+rayon = "1.12"
+rusqlite = { version = "0.40", features = ["bundled"] }
+rustc-hash.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+walkdir = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

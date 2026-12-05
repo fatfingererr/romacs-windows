@@ -1,0 +1,568 @@
+//! Parallel initial Maildir indexer and fast mtime-based incremental rescan.
+
+use crate::allowlist::normalize_address;
+use crate::db::schema::{SECONDARY_INDEXES, expand_tilde};
+use crate::db::threads::{rebuild_all_threads, refresh_one_thread, resolve_incremental_thread};
+use crate::maildir::{
+    IgnoreSet, MaildirSubdir, discover_maildir_dirs, list_maildir_files, tags_from_maildir_flags,
+};
+use crate::mime::{ParsedForIndex, parse_for_index};
+use crate::model::{MailConfig, MailError, excluded_mask_for_tags};
+use crossbeam_channel::bounded;
+use rayon::prelude::*;
+use rusqlite::{Connection, params};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+const PARSE_CHUNK_SIZE: usize = 1024;
+const COMMIT_BATCH_SIZE: usize = 4096;
+
+/// Summary returned by an index or rescan pass.
+#[derive(Debug, Clone, Default)]
+pub struct IndexStats {
+    /// Total files scanned.
+    pub files_scanned: u64,
+    /// New messages inserted.
+    pub messages_added: u64,
+    /// Removed file entries cleaned up.
+    pub files_removed: u64,
+    /// Thread ids affected (populated for incremental rescans).
+    pub changed_threads: Vec<i64>,
+}
+
+struct ParsedFile {
+    path: String,
+    folder: String,
+    mtime: i64,
+    size: i64,
+    flag_tags: Vec<&'static str>,
+    parsed: ParsedForIndex,
+}
+
+/// Index or incrementally rescan `config.root` into `conn`.
+///
+/// Calls `on_progress(done, total)` periodically while processing files.
+///
+/// # Errors
+/// Returns `MailError::Db` or `MailError::Io` on failure.
+pub fn index_maildir<F>(
+    conn: &mut Connection,
+    config: &MailConfig,
+    on_progress: F,
+) -> Result<IndexStats, MailError>
+where
+    F: Fn(u64, u64) + Sync,
+{
+    let root = expand_tilde(&config.root);
+    if !root.is_dir() {
+        return Ok(IndexStats::default());
+    }
+    let existing_msgs: i64 =
+        conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
+    if existing_msgs == 0 {
+        bulk_initial_index(conn, &root, config, &on_progress)
+    } else {
+        incremental_rescan(conn, &root, config, &on_progress)
+    }
+}
+
+fn bulk_initial_index<F>(
+    conn: &mut Connection,
+    root: &Path,
+    config: &MailConfig,
+    on_progress: &F,
+) -> Result<IndexStats, MailError>
+where
+    F: Fn(u64, u64) + Sync,
+{
+    let ignores = IgnoreSet::new(&config.ignore);
+    let subdirs = discover_maildir_dirs(root, &ignores);
+    let own_addrs = collect_own_addresses(config);
+
+    let file_jobs: Vec<(String, PathBuf)> = subdirs
+        .par_iter()
+        .flat_map(|sub| {
+            list_maildir_files(&sub.dir_path, &ignores)
+                .into_iter()
+                .map(|p| (sub.folder.clone(), p))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    let total = u64::try_from(file_jobs.len()).unwrap_or(0);
+    on_progress(0, total);
+    drop_secondary_indexes(conn)?;
+
+    let (tx_chan, rx_chan) = bounded::<Vec<ParsedFile>>(8);
+    let stats = std::thread::scope(|scope| -> Result<IndexStats, MailError> {
+        let producer = scope.spawn(|| {
+            for chunk in file_jobs.chunks(PARSE_CHUNK_SIZE) {
+                let parsed: Vec<ParsedFile> = chunk
+                    .par_iter()
+                    .filter_map(|(folder, path)| parse_one_file(folder, path))
+                    .collect();
+                if tx_chan.send(parsed).is_err() {
+                    break;
+                }
+            }
+            drop(tx_chan);
+        });
+        let result = write_bulk_batches(conn, rx_chan, &own_addrs, total, on_progress);
+        producer
+            .join()
+            .map_err(|_| MailError::Internal("indexer producer thread panicked".into()))?;
+        result
+    })?;
+
+    save_dir_mtimes(conn, &subdirs)?;
+    conn.execute_batch(SECONDARY_INDEXES)?;
+    rebuild_all_threads(conn)?;
+    on_progress(total, total);
+    Ok(stats)
+}
+
+fn write_bulk_batches<F>(
+    conn: &mut Connection,
+    rx: crossbeam_channel::Receiver<Vec<ParsedFile>>,
+    own_addrs: &FxHashSet<String>,
+    total: u64,
+    on_progress: &F,
+) -> Result<IndexStats, MailError>
+where
+    F: Fn(u64, u64),
+{
+    let mut stats = IndexStats::default();
+    let mut seen_mids: FxHashMap<String, i64> = FxHashMap::default();
+    let mut next_msg_id = 1i64;
+    let mut pending: Vec<ParsedFile> = Vec::with_capacity(COMMIT_BATCH_SIZE);
+
+    for batch in rx {
+        pending.extend(batch);
+        if pending.len() >= COMMIT_BATCH_SIZE {
+            flush_bulk_batch(conn, &mut pending, &mut seen_mids, &mut next_msg_id, own_addrs, &mut stats)?;
+            on_progress(stats.files_scanned, total);
+        }
+    }
+    if !pending.is_empty() {
+        flush_bulk_batch(conn, &mut pending, &mut seen_mids, &mut next_msg_id, own_addrs, &mut stats)?;
+    }
+    Ok(stats)
+}
+
+fn flush_bulk_batch(
+    conn: &mut Connection,
+    batch: &mut Vec<ParsedFile>,
+    seen_mids: &mut FxHashMap<String, i64>,
+    next_msg_id: &mut i64,
+    own_addrs: &FxHashSet<String>,
+    stats: &mut IndexStats,
+) -> Result<(), MailError> {
+    let tx = conn.transaction()?;
+    for item in batch.drain(..) {
+        stats.files_scanned += 1;
+        let mid = effective_message_id(&item);
+        if let Some(&existing_id) = seen_mids.get(&mid) {
+            insert_file_row(&tx, &item, existing_id)?;
+            continue;
+        }
+        let db_id = *next_msg_id;
+        *next_msg_id += 1;
+        seen_mids.insert(mid.clone(), db_id);
+        stats.messages_added += 1;
+        insert_new_message_rows(&tx, db_id, &mid, &item, own_addrs)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn insert_file_row(tx: &Connection, item: &ParsedFile, msg_id: i64) -> Result<(), MailError> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT OR REPLACE INTO files (path, message_id, folder, mtime, size)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    stmt.execute(params![item.path, msg_id, item.folder, item.mtime, item.size])?;
+    Ok(())
+}
+
+fn insert_new_message_rows(
+    tx: &Connection,
+    db_id: i64,
+    mid: &str,
+    item: &ParsedFile,
+    own_addrs: &FxHashSet<String>,
+) -> Result<(), MailError> {
+    let tags = initial_tags(item, own_addrs);
+    let excl_mask = i64::from(excluded_mask_for_tags(&tags));
+    let date = item.parsed.date.unwrap_or(item.mtime);
+    let irt = item.parsed.in_reply_to.join(" ");
+    let refs = item.parsed.references.join(" ");
+    let mut ins_msg = tx.prepare_cached(
+        "INSERT INTO messages
+         (id, message_id, thread_id, date, from_addr, from_name, to_addr, cc_addr,
+          subject, in_reply_to, references_ids, has_attach, encrypted, signed, size, excluded_mask)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+    )?;
+    ins_msg.execute(params![
+        db_id,
+        mid,
+        db_id,
+        date,
+        item.parsed.from_addr,
+        item.parsed.from_name,
+        item.parsed.to_addr,
+        item.parsed.cc_addr,
+        item.parsed.subject,
+        irt,
+        refs,
+        i64::from(item.parsed.has_attach),
+        i64::from(item.parsed.encrypted),
+        i64::from(item.parsed.signed),
+        item.size,
+        excl_mask
+    ])?;
+    insert_file_row(tx, item, db_id)?;
+    insert_fts_row(tx, db_id, &item.parsed)?;
+    let mut ins_tag =
+        tx.prepare_cached("INSERT OR IGNORE INTO tags (message_id, tag) VALUES (?1, ?2)")?;
+    for tag in tags {
+        ins_tag.execute(params![db_id, tag])?;
+    }
+    Ok(())
+}
+
+fn insert_fts_row(tx: &Connection, msg_id: i64, parsed: &ParsedForIndex) -> Result<(), MailError> {
+    let to_all = if parsed.cc_addr.is_empty() {
+        parsed.to_addr.as_str()
+    } else {
+        ""
+    };
+    let combined;
+    let to_indexed = if to_all.is_empty() && !parsed.cc_addr.is_empty() {
+        combined = format!("{} {}", parsed.to_addr, parsed.cc_addr);
+        combined.as_str()
+    } else {
+        to_all
+    };
+    let mut ins_fts = tx.prepare_cached(
+        "INSERT INTO fts (rowid, subject, from_addr, to_addr, body)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    ins_fts.execute(params![
+        msg_id,
+        parsed.subject,
+        parsed.from_addr,
+        to_indexed,
+        parsed.body_text
+    ])?;
+    Ok(())
+}
+
+fn incremental_rescan<F>(
+    conn: &mut Connection,
+    root: &Path,
+    config: &MailConfig,
+    on_progress: &F,
+) -> Result<IndexStats, MailError>
+where
+    F: Fn(u64, u64) + Sync,
+{
+    let ignores = IgnoreSet::new(&config.ignore);
+    let subdirs = discover_maildir_dirs(root, &ignores);
+    let own_addrs = collect_own_addresses(config);
+    let saved_dirs = load_dir_mtimes(conn)?;
+    let changed_dirs: Vec<&MaildirSubdir> = subdirs
+        .iter()
+        .filter(|d| {
+            let key = d.dir_path.to_string_lossy();
+            saved_dirs.get(key.as_ref()) != Some(&(d.mtime_sec, d.mtime_nsec))
+        })
+        .collect();
+    if changed_dirs.is_empty() {
+        return Ok(IndexStats::default());
+    }
+
+    let diff = diff_changed_dirs(conn, &changed_dirs, &ignores)?;
+    let total = u64::try_from(diff.new_files.len()).unwrap_or(0);
+    on_progress(0, total);
+    let parsed: Vec<ParsedFile> = diff
+        .new_files
+        .par_iter()
+        .filter_map(|(folder, path)| parse_one_file(folder, path))
+        .collect();
+
+    let mut stats = IndexStats::default();
+    let affected =
+        apply_incremental_changes(conn, parsed, &diff.removed_paths, &own_addrs, &mut stats)?;
+    save_dir_mtimes(conn, &subdirs)?;
+    stats.changed_threads = affected;
+    on_progress(total, total);
+    Ok(stats)
+}
+
+struct DirDiff {
+    new_files: Vec<(String, PathBuf)>,
+    removed_paths: Vec<String>,
+}
+
+fn diff_changed_dirs(
+    conn: &Connection,
+    changed_dirs: &[&MaildirSubdir],
+    ignores: &IgnoreSet,
+) -> Result<DirDiff, MailError> {
+    let mut new_files = Vec::new();
+    let mut removed_paths = Vec::new();
+    for sub in changed_dirs {
+        let on_disk: FxHashSet<String> = list_maildir_files(&sub.dir_path, ignores)
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let in_db = load_files_in_dir(conn, &sub.dir_path)?;
+        for path in &on_disk {
+            if !in_db.contains(path) {
+                new_files.push((sub.folder.clone(), PathBuf::from(path)));
+            }
+        }
+        for path in in_db {
+            if !on_disk.contains(&path) {
+                removed_paths.push(path);
+            }
+        }
+    }
+    Ok(DirDiff {
+        new_files,
+        removed_paths,
+    })
+}
+
+fn apply_incremental_changes(
+    conn: &mut Connection,
+    parsed: Vec<ParsedFile>,
+    removed_paths: &[String],
+    own_addrs: &FxHashSet<String>,
+    stats: &mut IndexStats,
+) -> Result<Vec<i64>, MailError> {
+    let mut affected_threads: FxHashSet<i64> = FxHashSet::default();
+    let tx = conn.transaction()?;
+
+    for path in removed_paths {
+        if let Some(tid) = remove_file_entry(&tx, path)? {
+            affected_threads.insert(tid);
+        }
+        stats.files_removed += 1;
+    }
+    for item in parsed {
+        stats.files_scanned += 1;
+        let tids = insert_incremental_file(&tx, &item, own_addrs, stats)?;
+        affected_threads.extend(tids);
+    }
+
+    let mut changed: Vec<i64> = affected_threads.into_iter().collect();
+    changed.sort_unstable();
+    for &tid in &changed {
+        refresh_one_thread(&tx, tid)?;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+fn remove_file_entry(tx: &Connection, path: &str) -> Result<Option<i64>, MailError> {
+    let msg_id: Option<i64> = tx
+        .query_row("SELECT message_id FROM files WHERE path = ?1", [path], |r| r.get(0))
+        .ok();
+    let Some(msg_id) = msg_id else {
+        return Ok(None);
+    };
+    let thread_id: Option<i64> = tx
+        .query_row("SELECT thread_id FROM messages WHERE id = ?1", [msg_id], |r| r.get(0))
+        .ok();
+    tx.execute("DELETE FROM files WHERE path = ?1", [path])?;
+    let remaining: i64 =
+        tx.query_row("SELECT COUNT(*) FROM files WHERE message_id = ?1", [msg_id], |r| r.get(0))?;
+    if remaining == 0 {
+        tx.execute("DELETE FROM tags WHERE message_id = ?1", [msg_id])?;
+        tx.execute("DELETE FROM fts WHERE rowid = ?1", [msg_id])?;
+        tx.execute("DELETE FROM messages WHERE id = ?1", [msg_id])?;
+    }
+    Ok(thread_id)
+}
+
+fn insert_incremental_file(
+    tx: &Connection,
+    item: &ParsedFile,
+    own_addrs: &FxHashSet<String>,
+    stats: &mut IndexStats,
+) -> Result<Vec<i64>, MailError> {
+    let mid = effective_message_id(item);
+    let existing: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT id, thread_id FROM messages WHERE message_id = ?1",
+            [&mid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((msg_id, thread_id)) = existing {
+        insert_file_row(tx, item, msg_id)?;
+        sync_maildir_flag_tags(tx, msg_id, &item.flag_tags)?;
+        return Ok(vec![thread_id]);
+    }
+    let next_id: i64 =
+        tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
+    insert_new_message_rows(tx, next_id, &mid, item, own_addrs)?;
+    stats.messages_added += 1;
+
+    let (winner, mut merged) = resolve_incremental_thread(
+        tx,
+        next_id,
+        &mid,
+        &item.parsed.in_reply_to,
+        &item.parsed.references,
+    )?;
+    merged.push(winner);
+    Ok(merged)
+}
+
+fn sync_maildir_flag_tags(
+    tx: &Connection,
+    msg_id: i64,
+    flag_tags: &[&'static str],
+) -> Result<(), MailError> {
+    for synced in ["unread", "flagged", "replied", "deleted"] {
+        if flag_tags.contains(&synced) {
+            tx.execute(
+                "INSERT OR IGNORE INTO tags (message_id, tag) VALUES (?1, ?2)",
+                params![msg_id, synced],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM tags WHERE message_id = ?1 AND tag = ?2",
+                params![msg_id, synced],
+            )?;
+        }
+    }
+    update_message_excluded_mask(tx, msg_id)
+}
+
+/// Recompute `messages.excluded_mask` for a single message from its current tags.
+///
+/// # Errors
+/// Returns `MailError::Db` on `SQLite` failure.
+pub fn update_message_excluded_mask(tx: &Connection, msg_id: i64) -> Result<(), MailError> {
+    let mut stmt = tx.prepare_cached("SELECT tag FROM tags WHERE message_id = ?1")?;
+    let rows = stmt.query_map([msg_id], |r| r.get::<_, String>(0))?;
+    let mut tags = Vec::new();
+    for t in rows {
+        tags.push(t?);
+    }
+    let mask = i64::from(excluded_mask_for_tags(&tags));
+    tx.execute(
+        "UPDATE messages SET excluded_mask = ?1 WHERE id = ?2",
+        params![mask, msg_id],
+    )?;
+    Ok(())
+}
+
+fn parse_one_file(folder: &str, path: &Path) -> Option<ParsedFile> {
+    let meta = std::fs::metadata(path).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0);
+    let size = i64::try_from(bytes.len()).unwrap_or(0);
+    let flag_tags = tags_from_maildir_flags(path);
+    let parsed = parse_for_index(&bytes);
+    Some(ParsedFile {
+        path: path.to_string_lossy().into_owned(),
+        folder: folder.to_owned(),
+        mtime,
+        size,
+        flag_tags,
+        parsed,
+    })
+}
+
+fn effective_message_id(item: &ParsedFile) -> String {
+    if !item.parsed.message_id.is_empty() {
+        return item.parsed.message_id.clone();
+    }
+    format!("romacs-path:{}", item.path)
+}
+
+fn collect_own_addresses(config: &MailConfig) -> FxHashSet<String> {
+    config
+        .accounts
+        .iter()
+        .filter_map(|a| normalize_address(&a.address))
+        .collect()
+}
+
+fn initial_tags(item: &ParsedFile, own_addrs: &FxHashSet<String>) -> Vec<&'static str> {
+    let mut tags = item.flag_tags.clone();
+    let from_own = normalize_address(&item.parsed.from_addr)
+        .is_some_and(|addr| own_addrs.contains(&addr));
+    let folder_lower = item.folder.to_ascii_lowercase();
+    if from_own || folder_lower.ends_with("sent") || folder_lower.ends_with("sent mail") {
+        tags.push("sent");
+    } else if folder_lower.contains("spam") || folder_lower.contains("junk") {
+        tags.push("spam");
+    } else if folder_lower.contains("draft") {
+        tags.push("draft");
+    } else if folder_lower.is_empty() || folder_lower.ends_with("inbox") {
+        tags.push("inbox");
+    }
+    tags
+}
+
+fn drop_secondary_indexes(conn: &Connection) -> Result<(), MailError> {
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_messages_thread;
+         DROP INDEX IF EXISTS idx_messages_date;
+         DROP INDEX IF EXISTS idx_files_message;
+         DROP INDEX IF EXISTS idx_files_folder;
+         DROP INDEX IF EXISTS idx_tags_tag_msg;",
+    )?;
+    Ok(())
+}
+
+fn load_dir_mtimes(conn: &Connection) -> Result<FxHashMap<String, (i64, i64)>, MailError> {
+    let mut map = FxHashMap::default();
+    let mut stmt = conn.prepare("SELECT path, mtime_sec, mtime_nsec FROM dirs")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        map.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+    }
+    Ok(map)
+}
+
+fn save_dir_mtimes(conn: &mut Connection, subdirs: &[MaildirSubdir]) -> Result<(), MailError> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR REPLACE INTO dirs (path, mtime_sec, mtime_nsec) VALUES (?1, ?2, ?3)",
+        )?;
+        for sub in subdirs {
+            stmt.execute(params![
+                sub.dir_path.to_string_lossy().as_ref(),
+                sub.mtime_sec,
+                sub.mtime_nsec
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn load_files_in_dir(conn: &Connection, dir: &Path) -> Result<FxHashSet<String>, MailError> {
+    let prefix = format!("{}/", dir.to_string_lossy());
+    let upper = format!("{}0", &prefix[..prefix.len() - 1]);
+    let mut stmt = conn.prepare("SELECT path FROM files WHERE path >= ?1 AND path < ?2")?;
+    let rows = stmt.query_map(params![prefix, upper], |r| r.get::<_, String>(0))?;
+    let mut set = FxHashSet::default();
+    for r in rows {
+        set.insert(r?);
+    }
+    Ok(set)
+}

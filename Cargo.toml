@@ -40,6 +40,7 @@ members = [
     "crates/romacs-dmabuf",
     "crates/romacs-store",
     "crates/romacs-core",
+    "crates/romacs-mail",
 ]
 default-members = [
     "crates/romacs-vm",
