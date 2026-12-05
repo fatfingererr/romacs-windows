@@ -1033,7 +1033,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "c l" #'vc-log-graph-range
   "c w" #'vc-change-show-worktree
   "d"   #'vc-status-or-dir
-  "g"   #'vc-annotate
+  "g"   #'vc-blame                        ; Romacs: blame in the buffer, vc-annotate without it.
   "G"   #'vc-ignore
   "h"   #'vc-region-history
   "i"   #'vc-register

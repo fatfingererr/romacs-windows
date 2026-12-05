@@ -3659,7 +3659,8 @@ CALLBACK gets a plist and nil, or nil and an error: the plist of
 `vc-git-status-parse', with :subject, HEAD's subject, :stashes
 \(`vc-git-status-parse-stashes'), :unpushed and :unpulled, the commits
 HEAD is ahead of and behind its upstream (`vc-git-status-parse-log'),
-and :operation (`vc-git-status-operation').  Five gits run at once; only
+and :operation (`vc-git-status-operation'), with :bisect, its state
+\(`vc-git-ops-bisect-state'), while bisecting.  Five gits run at once; only
 the status's failing fails it."
   (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
          (operation (vc-git-status-operation (vc-git--status-git-dir root)))
@@ -3669,7 +3670,9 @@ the status's failing fails it."
                              (and values
                                   (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) values))
                                     (append status (list :subject subject :stashes stashes :unpushed unpushed
-                                                         :unpulled unpulled :operation operation))))
+                                                         :unpulled unpulled :operation operation
+                                                         :bisect (and (eq operation 'bisect)
+                                                                      (vc-git-ops-bisect-state root))))))
                              error))))
          (stops
           (list (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
@@ -4237,6 +4240,184 @@ CALLBACK gets nil or git's error.  Return a stopper."
   "Start deleting tag NAME in ROOT; CALLBACK gets nil or git's error.
 Return a stopper."
   (vc-git--ops-run root (list "tag" "--delete" name) callback))
+
+;;; Blame
+
+;; The backend of vc-blame.el.  One `git blame --incremental' streams an
+;; entry per stretch of lines one commit gave, in the order git finds
+;; them, not the lines' order; an entry is read once it came whole
+;; (`vc-git-blame-parse').  A commit's author, time and summary come with
+;; its first entry only: the commits seen are kept across the stream.
+
+(defun vc-git--blame-path (text)
+  "TEXT, a path as git blame writes it, unquoted."
+  (if (string-prefix-p "\"" text) (car (read-from-string text)) text))
+
+(defun vc-git--blame-entry (lines commits)
+  "LINES, one whole --incremental entry, as a chunk plist (see
+`vc-git-blame-parse'); COMMITS, a table of ids to (:author :time
+:summary), learns the commit's first entry and gives later ones theirs."
+  (pcase-let* ((`(,id ,orig ,line ,count) (split-string (car lines) " "))
+               (info (gethash id commits)) (previous nil) (file nil))
+    (dolist (field (cdr lines))
+      (let* ((cut (string-search " " field))
+             (key (if cut (substring field 0 cut) field))
+             (value (if cut (substring field (1+ cut)) "")))
+        (pcase key
+          ("author" (setq info (plist-put info :author value)))
+          ("author-time" (setq info (plist-put info :time (string-to-number value))))
+          ("summary" (setq info (plist-put info :summary value)))
+          ("previous" (let ((space (string-search " " value)))
+                        (setq previous (cons (substring value 0 space) (vc-git--blame-path (substring value (1+ space)))))))
+          ("filename" (setq file (vc-git--blame-path value))))))
+    (puthash id info commits)
+    (let ((committed (vc-git--change-oid id)))
+      (list :id committed :line (string-to-number line) :count (string-to-number count)
+            :orig-line (string-to-number orig) :file file
+            :previous (car previous) :previous-file (cdr previous)
+            :author (and committed (plist-get info :author)) :time (and committed (plist-get info :time))
+            :summary (and committed (plist-get info :summary))))))
+
+(defun vc-git-blame-parse (text commits)
+  "TEXT, `git blame --incremental' output, as (CHUNKS . REST): a chunk
+plist per whole entry in it, in order, and the text after the last one,
+an entry still coming.  A chunk is (:id :line :count :orig-line :file
+:previous :previous-file :author :time :summary): COUNT lines from LINE
+\(from 1) came from commit ID (nil: not committed yet), as lines from
+ORIG-LINE of FILE there; PREVIOUS is the commit before ID and
+PREVIOUS-FILE the file's path in it, nil where the file begins.
+COMMITS, a hash table of ids, is what earlier output said of them."
+  (let ((cut 0) (chunks nil) (entry nil))
+    (while (string-match "^filename [^\n]*\n" text cut)
+      (setq cut (match-end 0)))
+    (dolist (line (split-string (substring text 0 cut) "\n" t))
+      (push line entry)
+      (when (string-prefix-p "filename " line)
+        (push (vc-git--blame-entry (nreverse entry) commits) chunks)
+        (setq entry nil)))
+    (cons (nreverse chunks) (substring text cut))))
+
+(cl-defun vc-git-blame (root file chunks done &key revision contents)
+  "Start blaming FILE of ROOT, relative to it; return a stopper.
+CHUNKS gets lists of chunks (`vc-git-blame-parse') as git finds them;
+DONE gets nil once all came, or git's error.  FILE is as it is on disk,
+at REVISION when given; or CONTENTS, a buffer, is its text (lines not
+committed yet have no id)."
+  (let ((rest "") (commits (make-hash-table :test #'equal)))
+    (vc-git--async root (append '("blame" "--incremental") (and contents '("--contents" "-"))
+                                (and revision (list revision)) (list "--" file))
+                   (lambda (_out error) (funcall done error))
+                   :input contents
+                   :filter (lambda (_process text)
+                             (pcase-let ((`(,found . ,left) (vc-git-blame-parse (concat rest text) commits)))
+                               (setq rest left)
+                               (when found (funcall chunks found)))))))
+
+;;; Reflog
+
+;; The backend of vc-reflog.el: one `git log --walk-reflogs' read whole.
+
+(defun vc-git-reflog-parse (text)
+  "TEXT, `git log --walk-reflogs --date=unix' lines of ID NUL SELECTOR NUL
+SUBJECT, as (:id :index :time :action :message) plists, newest first:
+INDEX the entry's place, 0 the newest; TIME when it was made; ACTION
+what made it (\"commit\", \"checkout\", \"reset\"...), MESSAGE the rest."
+  (let ((index -1))
+    (mapcar (lambda (line)
+              (pcase-let* ((`(,id ,selector . ,subject) (split-string line "\0"))
+                           (subject (string-join subject "\0"))
+                           (cut (string-search ": " subject)))
+                (list :id id :index (cl-incf index)
+                      :time (and (string-match "@{\\([0-9]+\\)}\\'" selector)
+                                 (string-to-number (match-string 1 selector)))
+                      :action (if cut (substring subject 0 cut) "")
+                      :message (if cut (substring subject (+ cut 2)) subject))))
+            (split-string text "\n" t))))
+
+(defun vc-git-reflog (root ref callback)
+  "Start reading REF's reflog in ROOT (\"HEAD\", a branch); return a
+stopper.  CALLBACK gets its entries (`vc-git-reflog-parse') and nil, or
+nil and an error."
+  (vc-git--async root (list "log" "--walk-reflogs" "--date=unix" "--no-show-signature"
+                            "--format=%H%x00%gd%x00%gs" "--end-of-options" ref "--")
+                 (vc-git--change-output callback #'vc-git-reflog-parse)))
+
+;;; Bisect
+
+;; The backend of vc-ops-bisect.el.  A bisect's state is read from the
+;; log git keeps of it (BISECT_LOG), no process; its steps run as the
+;; operations do, their output kept: it says what is left to test, or
+;; which commit is the first bad one.
+
+(defun vc-git-bisect-parse (text)
+  "TEXT, a BISECT_LOG, as a plist: :good and :skip, the commits marked
+so, oldest first; :bad, the commit last marked bad; :first-bad, the
+first bad commit once found.  Each commit is (ID . SUBJECT).  Commits
+marked with the terms new and old count as bad and good."
+  (let ((state (list :good nil :bad nil :skip nil :first-bad nil)))
+    (dolist (line (split-string text "\n" t))
+      (when (string-match "\\`# \\([a-z ]+\\): \\[\\([0-9a-f]+\\)\\] ?\\(.*\\)\\'" line)
+        (let ((commit (cons (match-string 2 line) (match-string 3 line))))
+          (pcase (match-string 1 line)
+            ((or "good" "old") (plist-put state :good (append (plist-get state :good) (list commit))))
+            ((or "bad" "new") (plist-put state :bad commit))
+            ("skip" (plist-put state :skip (append (plist-get state :skip) (list commit))))
+            ("first bad commit" (plist-put state :first-bad commit))))))
+    state))
+
+(defun vc-git-ops-bisect-state (root)
+  "The bisect in progress in ROOT as `vc-git-bisect-parse' reads its log,
+with :current, the commit checked out to test while the first bad one
+is not found; nil when none is in progress.  From files, no process."
+  (let* ((git-dir (vc-git--status-git-dir root))
+         (log (vc-git--review-file (expand-file-name "BISECT_LOG" git-dir))))
+    (when log
+      (let ((state (vc-git-bisect-parse log)))
+        (plist-put state :current
+                   (and (not (plist-get state :first-bad))
+                        (vc-git--review-file (expand-file-name "BISECT_EXPECTED_REV" git-dir))))))))
+
+(defun vc-git--bisect-run (root args callback &optional output)
+  "Run git ARGS in ROOT as an operation's git runs (`vc-git--ops-run');
+return a stopper.  CALLBACK gets git's output, both streams, and nil, or
+nil and that output when git failed.  OUTPUT, a function, gets the
+output as it comes too."
+  (let* ((default-directory (file-name-as-directory root))
+         (process-environment (append vc-git--ops-environment process-environment))
+         (out (generate-new-buffer " *vc-git-bisect*" t))
+         (process (make-process
+                   :name "vc-git-bisect" :buffer out :noquery t :connection-type 'pipe :coding 'utf-8-unix
+                   :command (append (list vc-git-program "--no-pager" "-c" "core.quotepath=false") args)
+                   :filter (lambda (_process text)
+                             (when (buffer-live-p out) (with-current-buffer out (goto-char (point-max)) (insert text)))
+                             (when output (funcall output text)))
+                   :sentinel (lambda (process _)
+                               (unless (process-live-p process)
+                                 (let ((text (string-trim (with-current-buffer out (buffer-string)))))
+                                   (let ((kill-buffer-query-functions nil)) (kill-buffer out))
+                                   (if (and (eq (process-status process) 'exit) (zerop (process-exit-status process)))
+                                       (funcall callback text nil)
+                                     (funcall callback nil (if (string-empty-p text)
+                                                               (format "git ended: %s %s" (process-status process)
+                                                                       (process-exit-status process))
+                                                             text)))))))))
+    (process-send-eof process)
+    (lambda () (when (process-live-p process) (delete-process process)))))
+
+(defun vc-git-ops-bisect (root action args callback)
+  "Start ACTION of a bisect in ROOT: `start' with ARGS (BAD GOOD...),
+`good', `bad' or `skip' of the commit checked out, or `reset', back to
+where it started.  CALLBACK gets git's output and nil, or nil and git's
+output when it failed.  Return a stopper."
+  (vc-git--bisect-run root (append (list "bisect" (symbol-name action)) args) callback))
+
+(defun vc-git-ops-bisect-run (root command output callback)
+  "Start bisecting ROOT's commits with shell COMMAND, run at each: exit
+status 0 good, 125 skip, other bad.  OUTPUT gets the output as it comes;
+CALLBACK nil, or the output when it failed.  Return a stopper."
+  (vc-git--bisect-run root (list "bisect" "run" shell-file-name shell-command-switch command)
+                      (lambda (_text error) (funcall callback error))
+                      output))
 
 (provide 'vc-git)
 

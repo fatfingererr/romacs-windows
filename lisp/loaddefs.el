@@ -30004,6 +30004,15 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-blame.el
+
+(autoload 'vc-blame "vc-blame"
+"Show who last changed each line of this buffer's file, in the buffer
+(`vc-blame-mode'); turn it off when it shows.  Where the file's backend
+blames no files, annotate it (`vc-annotate')." t)
+(register-definition-prefixes "vc-blame" '("vc-blame-"))
+
+
 ;;; Generated autoloads from vc/vc-change.el
 
 (autoload 'vc-change-show "vc-change"
