@@ -1336,6 +1336,7 @@ fn a_sqlite_error_with_a_press_waiting_is_itself() {
 #[test]
 fn a_sqlite_batch_is_not_copied_per_statement() {
     use crate::sqlite::{Connection, memory_highwater};
+    if !crate::alone_tests::in_child() { return; }
     let db = Connection::open(b":memory:", false, false, true).expect("an in-memory database");
     let batch = "SELECT 1;".repeat(20_000);
     memory_highwater();

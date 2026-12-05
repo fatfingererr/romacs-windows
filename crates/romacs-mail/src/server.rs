@@ -1,0 +1,858 @@
+//! Unix-socket NDJSON daemon (`romacs-mail serve`), single-writer channel, and event broadcaster.
+
+use crate::db::fast_index::FastIndex;
+use crate::db::index::{index_maildir, index_sent_file};
+use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
+use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
+use crate::db::show::{extract_message_part, show_thread};
+use crate::db::tag::apply_tags;
+use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
+use crate::model::{
+    AccountStatus, IndexStatus, IndexingProgress, MAX_LINE_BYTES, MailConfig, MailError,
+    SearchReply, StatusPayload,
+};
+use crate::net::{AccountConfig, send_message};
+use crate::proto::{
+    ReadLineResult, RpcRequest, format_arrived_event, format_error_line, format_event_line,
+    format_result_line,
+    make_hello, read_bounded_line,
+};
+use crate::query::compiler::{CompiledSearch, compile_search};
+use crate::sync::store::{CommitOutcome, SyncCommit, apply_commit};
+use crate::sync::{SyncHost, SyncManager, dry_run_accounts};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::io::{BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const STATUS_THROTTLE: Duration = Duration::from_millis(250);
+const CHANGED_THROTTLE: Duration = Duration::from_secs(1);
+
+/// Runtime paths for starting the daemon.
+#[derive(Debug, Clone)]
+pub struct ServerPaths {
+    /// Path to `index.sqlite`.
+    pub index_path: PathBuf,
+    /// Path to `mail.sock`.
+    pub socket_path: PathBuf,
+    /// Directory for large bodies and extracted parts.
+    pub tmp_dir: PathBuf,
+}
+
+/// Handle to a running server (used in tests for clean shutdown).
+pub struct ServerHandle {
+    shutdown: Arc<AtomicBool>,
+    socket_path: PathBuf,
+    accept_thread: Option<std::thread::JoinHandle<()>>,
+    writer_thread: Option<std::thread::JoinHandle<()>>,
+    writer_tx: Sender<WriteCmd>,
+    shared: Arc<SharedState>,
+}
+
+impl ServerHandle {
+    /// Signal shutdown and wait for the server threads to finish.
+    pub fn stop(mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(sync) = self.shared.sync.get() {
+            sync.stop_all();
+        }
+        let _ = UnixStream::connect(&self.socket_path);
+        let _ = self.writer_tx.send(WriteCmd::Shutdown);
+        if let Some(h) = self.accept_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.writer_thread.take() {
+            let _ = h.join();
+        }
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+enum WriteCmd {
+    Configure {
+        config: MailConfig,
+        reply: Sender<Result<(), MailError>>,
+    },
+    MaterializeSearch {
+        query: String,
+        now_unix: i64,
+        utc_offset: i64,
+        replace: Option<i64>,
+        reply: Sender<Result<SearchReply, MailError>>,
+    },
+    DropSearch(i64),
+    Tag(TagCmd),
+    IndexSentFile {
+        path: PathBuf,
+        folder: String,
+        reply: Sender<Result<Vec<i64>, MailError>>,
+    },
+    TriggerIndex,
+    SyncCommit {
+        commit: SyncCommit,
+        reply: Sender<Result<CommitOutcome, MailError>>,
+    },
+    Shutdown,
+}
+
+struct TagCmd {
+    query: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+    now_unix: i64,
+    utc_offset: i64,
+    reply: Sender<Result<u64, MailError>>,
+}
+
+struct SharedState {
+    paths: ServerPaths,
+    writer_tx: Sender<WriteCmd>,
+    clients: Mutex<Vec<(u64, Sender<String>)>>,
+    next_client_id: AtomicU64,
+    config: Mutex<MailConfig>,
+    indexing: Mutex<Option<IndexingProgress>>,
+    msg_count: AtomicI64,
+    thread_count: AtomicI64,
+    last_status_emit: Mutex<Option<Instant>>,
+    last_changed_emit: Mutex<Option<Instant>>,
+    pending_changed: Mutex<Vec<i64>>,
+    fast_index: RwLock<FastIndex>,
+    shutdown: Arc<AtomicBool>,
+    sync: OnceLock<SyncManager>,
+}
+
+impl SyncHost for SharedState {
+    fn commit(&self, commit: SyncCommit) -> Result<CommitOutcome, MailError> {
+        let (tx, rx) = bounded(1);
+        self.writer_tx
+            .send(WriteCmd::SyncCommit { commit, reply: tx })
+            .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+        rx.recv()
+            .map_err(|_| MailError::Internal("writer dropped reply".into()))?
+    }
+
+    fn set_status(&self, status: AccountStatus) {
+        if let Some(sync) = self.sync.get() {
+            sync.record(status);
+        }
+        self.emit_status(true);
+    }
+
+    fn arrived(&self, account: &str, folder: &str, count: usize, threads: &[i64]) {
+        self.broadcast(&format_arrived_event(account, folder, count, threads));
+    }
+}
+
+impl SharedState {
+    /// Sync `account` now (the `send` path pulls the server's sent copy this way).
+    pub fn request_sync(&self, account: &str) {
+        if let Some(sync) = self.sync.get() {
+            let _ = sync.request(Some(account));
+        }
+    }
+
+    fn snapshot_status(&self) -> StatusPayload {
+        let accounts = self
+            .config
+            .lock()
+            .map(|c| {
+                c.account_names()
+                    .into_iter()
+                    .map(|name| {
+                        self.sync.get().and_then(|s| s.status(&name)).unwrap_or(AccountStatus {
+                            name,
+                            state: "idle".into(),
+                            error: None,
+                            last: None,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let indexing = self.indexing.lock().ok().and_then(|g| g.clone());
+        StatusPayload {
+            accounts,
+            index: IndexStatus {
+                messages: self.msg_count.load(Ordering::Relaxed),
+                threads: self.thread_count.load(Ordering::Relaxed),
+                indexing,
+            },
+        }
+    }
+
+    fn broadcast(&self, line: &str) {
+        let Ok(mut guard) = self.clients.lock() else { return };
+        // Never drop a live client on a full event queue; drop the redundant event instead.
+        guard.retain(|(_, tx)| match tx.try_send(line.to_owned()) {
+            Ok(()) | Err(crossbeam_channel::TrySendError::Full(_)) => true,
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => false,
+        });
+    }
+
+    fn emit_status(&self, force: bool) {
+        let should_emit = self.last_status_emit.lock().is_ok_and(|mut last| {
+            let now = Instant::now();
+            if force || last.is_none_or(|t| now.duration_since(t) >= STATUS_THROTTLE) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        });
+        if should_emit {
+            let payload = self.snapshot_status();
+            if let Ok(val) = serde_json::to_value(payload) {
+                self.broadcast(&format_event_line("status", &val));
+            }
+        }
+    }
+
+    fn emit_changed(&self, threads: &[i64], force: bool) {
+        if let Ok(mut pending) = self.pending_changed.lock() {
+            pending.extend_from_slice(threads);
+            if pending.is_empty() {
+                return;
+            }
+            let can_emit = self.last_changed_emit.lock().is_ok_and(|mut last| {
+                let now = Instant::now();
+                if force || last.is_none_or(|t| now.duration_since(t) >= CHANGED_THROTTLE) {
+                    *last = Some(now);
+                    true
+                } else {
+                    false
+                }
+            });
+            if can_emit {
+                pending.sort_unstable();
+                pending.dedup();
+                let batch = std::mem::take(&mut *pending);
+                self.broadcast(&format_event_line("changed", &json!({ "threads": batch })));
+            }
+        }
+    }
+}
+
+/// Start the daemon in background threads (returns `None` if an existing daemon already answers).
+///
+/// # Errors
+/// Returns `MailError::Io` or `MailError::Db` if binding or DB setup fails.
+pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailError> {
+    if is_socket_alive(&paths.socket_path) {
+        return Ok(None);
+    }
+    ensure_socket_dir(&paths.socket_path)?;
+    if paths.socket_path.exists() {
+        let _ = std::fs::remove_file(&paths.socket_path);
+    }
+    let conn = open_writer(&paths.index_path)?;
+    clear_search_results(&conn)?;
+    let initial_cfg = load_config(&conn)?.unwrap_or_default();
+    let (msg_count, thread_count) = read_counts(&conn);
+    let fast_index = FastIndex::load(&conn)?;
+
+    let listener = UnixListener::bind(&paths.socket_path)?;
+    let (writer_tx, writer_rx) = unbounded::<WriteCmd>();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(SharedState {
+        paths: paths.clone(),
+        writer_tx: writer_tx.clone(),
+        clients: Mutex::new(Vec::new()),
+        next_client_id: AtomicU64::new(1),
+        config: Mutex::new(initial_cfg.clone()),
+        indexing: Mutex::new(None),
+        msg_count: AtomicI64::new(msg_count),
+        thread_count: AtomicI64::new(thread_count),
+        last_status_emit: Mutex::new(None),
+        last_changed_emit: Mutex::new(None),
+        pending_changed: Mutex::new(Vec::new()),
+        fast_index: RwLock::new(fast_index),
+        shutdown: Arc::clone(&shutdown),
+        sync: OnceLock::new(),
+    });
+    let host = Arc::clone(&shared) as Arc<dyn SyncHost>;
+    let _ = shared.sync.set(SyncManager::new(host, paths.index_path.clone()));
+    if let Some(sync) = shared.sync.get() {
+        sync.configure(&initial_cfg);
+    }
+
+    if !initial_cfg.root.is_empty() {
+        let _ = writer_tx.send(WriteCmd::TriggerIndex);
+    }
+
+    let writer_shared = Arc::clone(&shared);
+    let writer_thread = std::thread::spawn(move || writer_loop(conn, writer_rx, &writer_shared));
+
+    let accept_shared = Arc::clone(&shared);
+    let accept_thread = std::thread::spawn(move || accept_loop(&listener, &accept_shared));
+
+    Ok(Some(ServerHandle {
+        shutdown,
+        socket_path: paths.socket_path,
+        accept_thread: Some(accept_thread),
+        writer_thread: Some(writer_thread),
+        writer_tx,
+        shared,
+    }))
+}
+
+/// Run the daemon in the foreground until interrupted (exits `Ok(())` if already running).
+///
+/// # Errors
+/// Returns `MailError::Io` or `MailError::Db` on startup failure.
+pub fn run_serve(paths: ServerPaths) -> Result<(), MailError> {
+    let Some(mut handle) = start_server(paths)? else {
+        return Ok(());
+    };
+    if let Some(t) = handle.accept_thread.take() {
+        let _ = t.join();
+    }
+    if let Some(t) = handle.writer_thread.take() {
+        let _ = t.join();
+    }
+    Ok(())
+}
+
+fn is_socket_alive(socket_path: &Path) -> bool {
+    UnixStream::connect(socket_path).is_ok()
+}
+
+fn ensure_socket_dir(socket_path: &Path) -> Result<(), MailError> {
+    if let Some(parent) = socket_path.parent()
+        && !parent.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+    Ok(())
+}
+
+fn accept_loop(listener: &UnixListener, shared: &Arc<SharedState>) {
+    for stream in listener.incoming() {
+        if shared.shutdown.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(stream) = stream else { continue };
+        let state = Arc::clone(shared);
+        std::thread::spawn(move || handle_client(stream, &state));
+    }
+}
+
+fn handle_client(stream: UnixStream, shared: &Arc<SharedState>) {
+    let Ok(writer_stream) = stream.try_clone() else { return };
+    let (out_tx, out_rx) = bounded::<String>(256);
+    let client_id = shared.next_client_id.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut clients) = shared.clients.lock() {
+        clients.push((client_id, out_tx.clone()));
+    }
+
+    let writer_handle = std::thread::spawn(move || client_write_loop(writer_stream, &out_rx));
+    let hello = make_hello(&shared.paths.index_path.to_string_lossy());
+    if let Ok(mut banner) = serde_json::to_string(&hello) {
+        banner.push('\n');
+        let _ = out_tx.send(banner);
+    }
+
+    let reader_conn = open_reader(&shared.paths.index_path).ok();
+    let mut reader = BufReader::new(stream);
+    loop {
+        match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
+            Ok(ReadLineResult::Eof) | Err(_) => break,
+            Ok(ReadLineResult::TooLong) => {
+                let err = MailError::Invalid("request line exceeds 1 MiB limit".into());
+                let _ = out_tx.send(format_error_line(&Value::Null, &err));
+            }
+            Ok(ReadLineResult::Line(line)) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if !route_line(&line, reader_conn.as_ref(), shared, &out_tx) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Ok(mut clients) = shared.clients.lock() {
+        clients.retain(|(id, _)| *id != client_id);
+    }
+    drop(out_tx);
+    let _ = writer_handle.join();
+}
+
+fn client_write_loop(mut stream: UnixStream, rx: &Receiver<String>) {
+    for line in rx {
+        if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+            break;
+        }
+    }
+}
+
+fn route_line(
+    line: &str,
+    reader_conn: Option<&Connection>,
+    shared: &Arc<SharedState>,
+    out_tx: &Sender<String>,
+) -> bool {
+    let req: RpcRequest = match serde_json::from_str(line) {
+        Ok(r) => r,
+        Err(e) => return out_tx.send(format_error_line(&Value::Null, &MailError::Json(e))).is_ok(),
+    };
+    if req.method == "send" {
+        let state = Arc::clone(shared);
+        let tx = out_tx.clone();
+        std::thread::spawn(move || {
+            let reply = match handle_send(&req.params, &state) {
+                Ok(val) => format_result_line(&req.id, &val),
+                Err(err) => format_error_line(&req.id, &err),
+            };
+            let _ = tx.send(reply);
+        });
+        return true;
+    }
+    let reply = match dispatch_method(&req.method, &req.params, reader_conn, shared) {
+        Ok(val) => format_result_line(&req.id, &val),
+        Err(err) => format_error_line(&req.id, &err),
+    };
+    out_tx.send(reply).is_ok()
+}
+
+fn dispatch_method(
+    method: &str,
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
+    match method {
+        "hello" => Ok(serde_json::to_value(make_hello(
+            &shared.paths.index_path.to_string_lossy(),
+        ))?),
+        "status" => Ok(serde_json::to_value(shared.snapshot_status())?),
+        "search" => handle_search(params, shared),
+        "count" => handle_count(params, reader_conn, shared),
+        "show" => handle_show(params, reader_conn, shared),
+        "part" => handle_part(params, reader_conn, shared),
+        "tag" => handle_tag(params, shared),
+        "configure" => handle_configure(params, shared),
+        "sync" => handle_sync(params, shared),
+        other => Err(MailError::Unsupported(format!("unknown method: {other}"))),
+    }
+}
+
+fn handle_send(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let path_str = req_str(params, "path")?;
+    let from = req_str(params, "from")?;
+    let cfg = shared
+        .config
+        .lock()
+        .map_err(|_| MailError::Internal("config lock poisoned".into()))?
+        .clone();
+    let account = cfg.find_account_by_from(from)?;
+    let spool_path = Path::new(path_str);
+    let receipt = send_message(&account, spool_path)?;
+    handle_sent_copy(&cfg, &account, spool_path, shared)?;
+    let _ = std::fs::remove_file(spool_path);
+    Ok(json!({ "message_id": receipt.message_id.unwrap_or_default() }))
+}
+
+fn handle_sent_copy(
+    cfg: &MailConfig,
+    account: &AccountConfig,
+    spool_path: &Path,
+    shared: &SharedState,
+) -> Result<(), MailError> {
+    if cfg.readonly {
+        return Ok(());
+    }
+    if !account.saves_local_sent() {
+        shared.request_sync(&account.name);
+        return Ok(());
+    }
+    if cfg.root.is_empty() {
+        return Ok(());
+    }
+    let raw = std::fs::read(spool_path)?;
+    let root = expand_tilde(&cfg.root);
+    let (sent_dir, folder) = resolve_sent_folder(&root, &account.maildir, account.sent_folder());
+    let cur_path = write_sent_maildir_copy(&sent_dir, &raw)?;
+    let (tx, rx) = bounded(1);
+    shared
+        .writer_tx
+        .send(WriteCmd::IndexSentFile {
+            path: cur_path,
+            folder,
+            reply: tx,
+        })
+        .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+    rx.recv()
+        .map_err(|_| MailError::Internal("writer dropped reply".into()))??;
+    Ok(())
+}
+
+fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let query = req_str(params, "query")?;
+    let replace = params.get("replace").and_then(Value::as_i64);
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
+    let now = now_unix();
+    if let CompiledSearch::Direct(reply) = compile_search(query, now, utc_offset)? {
+        if let Some(old) = replace {
+            let _ = shared.writer_tx.send(WriteCmd::DropSearch(old));
+        }
+        return Ok(serde_json::to_value(reply)?);
+    }
+    let (tx, rx) = bounded(1);
+    shared
+        .writer_tx
+        .send(WriteCmd::MaterializeSearch {
+            query: query.to_owned(),
+            now_unix: now,
+            utc_offset,
+            replace,
+            reply: tx,
+        })
+        .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+    let reply = rx
+        .recv()
+        .map_err(|_| MailError::Internal("writer dropped reply".into()))??;
+    Ok(serde_json::to_value(reply)?)
+}
+
+fn handle_count(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
+    let query = req_str(params, "query")?;
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let count = match shared.fast_index.read() {
+        Ok(fi) => execute_count(conn, Some(&fi), query, now_unix(), utc_offset)?,
+        Err(_) => execute_count(conn, None, query, now_unix(), utc_offset)?,
+    };
+    Ok(json!({ "count": count }))
+}
+
+fn handle_show(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
+    let thread_id = req_i64(params, "thread")?;
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let messages = show_thread(conn, thread_id, &shared.paths.tmp_dir)?;
+    Ok(json!({ "messages": messages }))
+}
+
+fn handle_part(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
+    let message_id = req_i64(params, "message")?;
+    let part_i64 = req_i64(params, "part")?;
+    let part_no = usize::try_from(part_i64)
+        .map_err(|_| MailError::Invalid("part must be a positive integer".into()))?;
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let path = extract_message_part(conn, message_id, part_no, &shared.paths.tmp_dir)?;
+    Ok(json!({ "path": path.to_string_lossy() }))
+}
+
+fn handle_tag(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let query = req_str(params, "query")?.to_owned();
+    let add = opt_str_list(params, "add")?;
+    let remove = opt_str_list(params, "remove")?;
+    let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
+    let (tx, rx) = bounded(1);
+    shared
+        .writer_tx
+        .send(WriteCmd::Tag(TagCmd {
+            query,
+            add,
+            remove,
+            now_unix: now_unix(),
+            utc_offset,
+            reply: tx,
+        }))
+        .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+    let count = rx
+        .recv()
+        .map_err(|_| MailError::Internal("writer dropped reply".into()))??;
+    Ok(json!({ "messages": count }))
+}
+
+fn handle_configure(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let config: MailConfig = serde_json::from_value(params.clone())?;
+    let (tx, rx) = bounded(1);
+    shared
+        .writer_tx
+        .send(WriteCmd::Configure { config, reply: tx })
+        .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+    rx.recv()
+        .map_err(|_| MailError::Internal("writer dropped reply".into()))??;
+    Ok(json!({}))
+}
+
+fn handle_sync(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let account = params.get("account").and_then(Value::as_str);
+    if params.get("dry_run").and_then(Value::as_bool).unwrap_or(false) {
+        let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+        let reports = dry_run_accounts(&cfg, &shared.paths.index_path, account)?;
+        return Ok(json!({ "accounts": reports }));
+    }
+    if let Some(sync) = shared.sync.get() {
+        sync.request(account)?;
+    }
+    Ok(json!({}))
+}
+
+fn writer_loop(mut conn: Connection, rx: Receiver<WriteCmd>, shared: &SharedState) {
+    let mut next_search_id = 1i64;
+    for cmd in rx {
+        if matches!(cmd, WriteCmd::Shutdown) {
+            break;
+        }
+        handle_write_cmd(&mut conn, cmd, &mut next_search_id, shared);
+    }
+}
+
+fn handle_write_cmd(
+    conn: &mut Connection,
+    cmd: WriteCmd,
+    next_search_id: &mut i64,
+    shared: &SharedState,
+) {
+    match cmd {
+        WriteCmd::Shutdown => {}
+        WriteCmd::Configure { config, reply } => write_configure(conn, &config, &reply, shared),
+        WriteCmd::MaterializeSearch {
+            query,
+            now_unix,
+            utc_offset,
+            replace,
+            reply,
+        } => {
+            let sid = replace.unwrap_or_else(|| {
+                let id = *next_search_id;
+                *next_search_id += 1;
+                id
+            });
+            let res = match shared.fast_index.read() {
+                Ok(fi) => execute_search(conn, Some(&fi), &query, now_unix, utc_offset, sid),
+                Err(_) => execute_search(conn, None, &query, now_unix, utc_offset, sid),
+            };
+            let _ = reply.send(res);
+        }
+        WriteCmd::DropSearch(id) => {
+            let _ = drop_search_result(conn, id);
+        }
+        WriteCmd::Tag(cmd) => write_tag(conn, &cmd, shared),
+        WriteCmd::SyncCommit { commit, reply } => write_sync_commit(conn, &commit, &reply, shared),
+        WriteCmd::IndexSentFile {
+            path,
+            folder,
+            reply,
+        } => write_index_sent_file(conn, &path, &folder, &reply, shared),
+        WriteCmd::TriggerIndex => {
+            let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+            if !cfg.root.is_empty() {
+                run_index_pass(conn, &cfg, shared);
+            }
+        }
+    }
+}
+
+fn write_configure(
+    conn: &mut Connection,
+    config: &MailConfig,
+    reply: &Sender<Result<(), MailError>>,
+    shared: &SharedState,
+) {
+    let res = save_config(conn, config).inspect(|()| {
+        if let Ok(mut g) = shared.config.lock() {
+            *g = config.clone();
+        }
+    });
+    let trigger = res.is_ok() && !config.root.is_empty();
+    if res.is_ok()
+        && let Some(sync) = shared.sync.get()
+    {
+        sync.configure(config);
+    }
+    let _ = reply.send(res);
+    if trigger {
+        run_index_pass(conn, config, shared);
+    }
+}
+
+fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
+    let readonly = shared.config.lock().is_ok_and(|c| c.readonly);
+    match apply_tags(
+        conn,
+        &cmd.query,
+        &cmd.add,
+        &cmd.remove,
+        cmd.now_unix,
+        cmd.utc_offset,
+        readonly,
+    ) {
+        Ok(tag_res) => {
+            if !tag_res.changed_threads.is_empty()
+                && let Ok(mut fi) = shared.fast_index.write()
+            {
+                let _ = fi.refresh_threads(conn, &tag_res.changed_threads);
+            }
+            let _ = cmd.reply.send(Ok(tag_res.messages_changed));
+            if !tag_res.changed_threads.is_empty() {
+                shared.emit_changed(&tag_res.changed_threads, true);
+            }
+        }
+        Err(e) => {
+            let _ = cmd.reply.send(Err(e));
+        }
+    }
+}
+
+fn write_sync_commit(
+    conn: &mut Connection,
+    commit: &SyncCommit,
+    reply: &Sender<Result<CommitOutcome, MailError>>,
+    shared: &SharedState,
+) {
+    let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+    let res = apply_commit(conn, &cfg, commit);
+    if let Ok(out) = &res
+        && !out.changed_threads.is_empty()
+    {
+        if let Ok(mut fi) = shared.fast_index.write() {
+            let _ = fi.refresh_threads(conn, &out.changed_threads);
+        }
+        let (msgs, threads) = read_counts(conn);
+        shared.msg_count.store(msgs, Ordering::Relaxed);
+        shared.thread_count.store(threads, Ordering::Relaxed);
+        shared.emit_changed(&out.changed_threads, true);
+    }
+    let _ = reply.send(res);
+}
+
+fn write_index_sent_file(
+    conn: &mut Connection,
+    path: &Path,
+    folder: &str,
+    reply: &Sender<Result<Vec<i64>, MailError>>,
+    shared: &SharedState,
+) {
+    match index_sent_file(conn, path, folder) {
+        Ok(changed_threads) => {
+            let (msgs, threads) = read_counts(conn);
+            shared.msg_count.store(msgs, Ordering::Relaxed);
+            shared.thread_count.store(threads, Ordering::Relaxed);
+            if !changed_threads.is_empty()
+                && let Ok(mut fi) = shared.fast_index.write()
+            {
+                let _ = fi.refresh_threads(conn, &changed_threads);
+            }
+            let _ = reply.send(Ok(changed_threads.clone()));
+            shared.emit_status(false);
+            if !changed_threads.is_empty() {
+                shared.emit_changed(&changed_threads, true);
+            }
+        }
+        Err(e) => {
+            let _ = reply.send(Err(e));
+        }
+    }
+}
+
+fn run_index_pass(conn: &mut Connection, cfg: &MailConfig, shared: &SharedState) {
+    let res = index_maildir(conn, cfg, |done, total| {
+        if let Ok(mut g) = shared.indexing.lock() {
+            *g = Some(IndexingProgress { done, total });
+        }
+        shared.emit_status(false);
+    });
+    if let Ok(mut g) = shared.indexing.lock() {
+        *g = None;
+    }
+    let (msgs, threads) = read_counts(conn);
+    shared.msg_count.store(msgs, Ordering::Relaxed);
+    shared.thread_count.store(threads, Ordering::Relaxed);
+    if let Ok(reloaded) = FastIndex::load(conn)
+        && let Ok(mut fi) = shared.fast_index.write() {
+            *fi = reloaded;
+        }
+    shared.emit_status(true);
+    if let Ok(stats) = res {
+        if !stats.changed_threads.is_empty() {
+            shared.emit_changed(&stats.changed_threads, true);
+        } else if stats.messages_added > 0 {
+            shared.broadcast(&format_event_line("changed", &json!({ "threads": [] })));
+        }
+    }
+}
+
+fn read_counts(conn: &Connection) -> (i64, i64) {
+    let msgs = conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap_or(0);
+    let threads = conn
+        .query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
+        .unwrap_or(0);
+    (msgs, threads)
+}
+
+fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, MailError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| MailError::Invalid(format!("missing string parameter '{key}'")))
+}
+
+fn req_i64(params: &Value, key: &str) -> Result<i64, MailError> {
+    params
+        .get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| MailError::Invalid(format!("missing integer parameter '{key}'")))
+}
+
+fn opt_str_list(params: &Value, key: &str) -> Result<Vec<String>, MailError> {
+    let Some(val) = params.get(key) else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| MailError::Invalid(format!("parameter '{key}' must be an array")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| MailError::Invalid(format!("'{key}' items must be strings")))?;
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
