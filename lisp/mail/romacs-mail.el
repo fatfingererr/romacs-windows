@@ -121,8 +121,12 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for the thread subject banner."
   :group 'romacs-mail)
 
-(defface romacs-mail-header-strip '((t :inherit mode-line-inactive :extend t))
-  "Full-width surface strip for message headers in thread view."
+(defface romacs-mail-header-strip '((t :inherit mode-line-inactive :box nil :extend t))
+  "Full-width surface strip for collapsed message headers in thread view."
+  :group 'romacs-mail)
+
+(defface romacs-mail-header-strip-open '((t :inherit hl-line :box nil :extend t))
+  "Full-width surface strip for expanded message headers in thread view."
   :group 'romacs-mail)
 
 (defface romacs-mail-attachment '((t :inherit romacs-icons-blue :underline t))
@@ -218,8 +222,9 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Theme-derived palette chip face 5."
   :group 'romacs-mail)
 
-(defface romacs-mail-avatar '((t :weight bold :inverse-video t))
-  "Base face for sender initial chips."
+(defface romacs-mail-avatar
+  '((t :inherit romacs-layer-glass :weight bold :box (:line-width (-1 . -1) :style flat-button)))
+  "Base face for softened sender initial pills."
   :group 'romacs-mail)
 
 (defconst romacs-mail--tag-faces
@@ -442,7 +447,7 @@ Tags are sorted stably; any that do not fit whole collapse into a `+N' chip."
                    (setq used (+ used sep cw)
                          vis more))
           (setq left (length vis) vis nil))))
-    (when (and (> left 0) parts)
+    (when (> left 0)
       (let ((overflow (propertize (format " +%d " left) 'face 'romacs-mail-tag)))
         (when (<= (+ used (if parts 1 0) (string-width overflow)) max-cols)
           (push overflow parts))))
@@ -542,7 +547,7 @@ or nil for a minute-cached current context."
          (hue (aref romacs-mail--avatar-faces
                     (mod (sxhash-equal (downcase (or from "")))
                          (length romacs-mail--avatar-faces)))))
-    (propertize (concat " " letter " ") 'face (list hue 'romacs-mail-avatar 'default))))
+    (propertize (concat " " letter " ") 'face (list hue 'romacs-mail-avatar))))
 
 (defun romacs-mail-icon (role &optional face)
   "Return the icon string for ROLE in FACE, or empty string."

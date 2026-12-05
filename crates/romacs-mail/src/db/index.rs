@@ -649,7 +649,10 @@ fn parse_one_file(folder: &str, path: &Path) -> Option<ParsedFile> {
         .unwrap_or(0);
     let size = i64::try_from(bytes.len()).unwrap_or(0);
     let flag_tags = tags_from_maildir_flags(path);
-    let parsed = parse_for_index(&bytes);
+    let mut parsed = parse_for_index(&bytes);
+    if parsed.message_id.is_empty() {
+        parsed.message_id = content_message_id(&bytes);
+    }
     Some(ParsedFile {
         path: path.to_string_lossy().into_owned(),
         folder: folder.to_owned(),
@@ -661,10 +664,21 @@ fn parse_one_file(folder: &str, path: &Path) -> Option<ParsedFile> {
 }
 
 fn effective_message_id(item: &ParsedFile) -> String {
-    if !item.parsed.message_id.is_empty() {
-        return item.parsed.message_id.clone();
+    item.parsed.message_id.clone()
+}
+
+/// The id notmuch gives a message without a Message-ID: the SHA-1 of the file.
+/// Stable across flag renames, and it matches a notmuch dump.
+fn content_message_id(bytes: &[u8]) -> String {
+    use sha1::Digest;
+    use std::fmt::Write;
+    let digest = sha1::Sha1::digest(bytes);
+    let mut id = String::with_capacity(13 + 40);
+    id.push_str("notmuch-sha1-");
+    for b in digest {
+        let _ = write!(id, "{b:02x}");
     }
-    format!("romacs-path:{}", item.path)
+    id
 }
 
 fn collect_own_addresses(config: &MailConfig) -> FxHashSet<String> {
@@ -741,4 +755,15 @@ fn load_files_in_dir(conn: &Connection, dir: &Path) -> Result<FxHashSet<String>,
         set.insert(r?);
     }
     Ok(set)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn content_message_id_matches_notmuch() {
+        assert_eq!(
+            super::content_message_id(b"abc"),
+            "notmuch-sha1-a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+    }
 }

@@ -307,7 +307,7 @@ Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
                  (list :spool spool :from from :draft draft-text))
            (let ((inhibit-message t))
              (message "Send failed: %s" reason))
-           (romacs-mail--notify short 'error)
+           (romacs-mail--notify "Send failed · draft kept" 'error)
            (romacs-mail-send--reopen-draft draft-text spool short reason))
        (when (equal (plist-get romacs-mail-send--last-failed :spool) spool)
          (setq romacs-mail-send--last-failed nil))

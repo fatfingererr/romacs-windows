@@ -261,10 +261,13 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                      (lambda ()
                        (and (cl-some (lambda (x)
                                        (and (eq (cdr x) 'error)
-                                            (string-match-p "refused" (car x))))
+                                            (equal (car x) "Send failed · draft kept")))
                                      e2e-toasts)
                             (cl-some (lambda (b)
-                                       (string-prefix-p "*romacs-mail-failed-draft*" (buffer-name b)))
+                                       (and (string-prefix-p "*romacs-mail-failed-draft*" (buffer-name b))
+                                            (string-match-p
+                                             "refused"
+                                             (or (buffer-local-value 'header-line-format b) ""))))
                                      (buffer-list))))
                      5.0))))
       (delete-directory mail-root t))))
