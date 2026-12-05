@@ -13,7 +13,8 @@ const THREAD_IDS_VERSION: i64 = 1;
 /// Bring an index written by an older daemon up to date.  Files are read
 /// first; the rows, the threads and the version then change in one
 /// immediate transaction, which a second writer waits for and then finds
-/// done.  A file that could not be read leaves its row as it was and the
+/// done.  Every row then loses its authors' addresses (`authors`).  A file
+/// that could not be read leaves its row otherwise as it was and the
 /// version unset, so the next writer tries again.
 ///
 /// # Errors
