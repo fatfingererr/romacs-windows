@@ -1989,6 +1989,61 @@ mod tests {
         assert_eq!(h.eval("wsf-calls"), "1", "paint scroll hook calling redisplay must not recurse");
     }
 
+    /// Text faces and overlay faces read as the query asks (L3-3) answer as
+    /// the copied text does: every motion, visibility and position query
+    /// over text in taller, shorter, proportional, bold and colour faces,
+    /// as text properties, face lists and overlays, with the region shown,
+    /// matches the same queries once an overlay sends the window to
+    /// ShownText; the plain view copies nothing, and makes a face it met
+    /// for the first time once; a face overlay that comes to hide text
+    /// sends the window back to ShownText.
+    #[test]
+    fn read_time_faces_answer_as_the_copied_text_does() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil) (delete-other-windows-internal)
+          (dotimes (i 90)
+            (insert (propertize (format "w%d " i) 'face (nth (% i 7) '(hosted-big bold hosted-small hosted-sans font-lock-keyword-face (bold hosted-small) nil)))
+                    (make-string (* 7 (% i 11)) ?x) "\n"))
+          (dotimes (i 30) (overlay-put (make-overlay (+ 3 (* i 97)) (+ 9 (* i 97))) 'face (if (= (% i 2) 0) 'hosted-big 'italic)))
+          (setq transient-mark-mode t) (goto-char 200) (set-mark 400) (goto-char 1) (set-window-start nil 1)
+          (defun l3-probe ()
+            (let (out)
+              (dolist (p '(1 150 900 2000 3100))
+                (goto-char p) (set-window-start nil 1)
+                (push (list (vertical-motion 3) (point)) out)
+                (goto-char p) (push (list (vertical-motion '(4 . -5)) (point)) out)
+                (goto-char p) (recenter) (redisplay) (push (list (window-start) (window-end nil t)) out)
+                (push (pos-visible-in-window-p p nil t) out)
+                (push (nth 2 (posn-at-point p)) out)
+                (goto-char p) (recenter 2) (redisplay) (push (window-start) out)
+                (condition-case nil (scroll-up 4) (error nil)) (redisplay) (push (list (window-start) (point)) out))
+              (nreverse out)))
+          (defun l3-count (name) (or (nth 2 (assq name (romacs--host-calls))) 0)))"#);
+        h.paint();
+        let counts = |h: &mut Hosted| h.eval("(list (l3-count 'layout.shown-query) (l3-count 'layout.face-miss))");
+        let before = counts(&mut h);
+        let plain = h.eval("(l3-probe)");
+        let cold = counts(&mut h);
+        assert_eq!(h.eval("(l3-probe)"), plain, "a warm view answers as the cold one");
+        assert_eq!(counts(&mut h), cold, "a warm view copies nothing and misses no face");
+        let parse = |s: &str| s.trim_matches(|c| c == '(' || c == ')').split(' ').map(|n| n.parse::<u64>().unwrap()).collect::<Vec<_>>();
+        let (before, cold) = (parse(&before), parse(&cold));
+        assert_eq!(cold[0], before[0], "the plain view copied text");
+        assert!(cold[1] > before[1], "a cold view met no face to make: {cold:?}");
+        h.eval("(progn (setq l3-empty (make-overlay 1 2)) (overlay-put l3-empty 'before-string \"\"))");
+        let shown = h.eval("(l3-probe)");
+        assert!(parse(&counts(&mut h))[0] > cold[0], "the overlay did not send the window to ShownText");
+        assert_eq!(plain, shown);
+        // An overlay that came to hide text sends the window back.
+        h.eval("(delete-overlay l3-empty)");
+        let face_only = parse(&counts(&mut h));
+        h.eval("(l3-probe)");
+        assert_eq!(parse(&counts(&mut h))[0], face_only[0], "face overlays alone copied text");
+        h.eval("(overlay-put (car (overlays-in 3 4)) 'invisible t)");
+        h.eval("(l3-probe)");
+        assert!(parse(&counts(&mut h))[0] > face_only[0], "an overlay made invisible stayed on the plain view");
+    }
+
     #[test]
     fn non_plain_upward_jump_wrapped_boundary() {
         let mut h = hosted();
