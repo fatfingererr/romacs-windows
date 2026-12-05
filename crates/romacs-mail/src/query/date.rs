@@ -1,9 +1,39 @@
 //! Pure `date:` query range parser (`today`, `yesterday`, `7d..`, `2026-11-01..2026-12-01`).
 
-use crate::mime::date::{civil_from_days, days_from_civil};
 use crate::model::MailError;
 
 const SECS_PER_DAY: i64 = 86_400;
+
+/// Convert a Gregorian calendar date `(year, month 1..=12, day 1..=31)` to days since 1970-01-01.
+#[must_use]
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Convert days since 1970-01-01 to Gregorian `(year, month 1..=12, day 1..=31)`.
+#[must_use]
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    let month = u32::try_from(m).unwrap_or(1);
+    let day = u32::try_from(d).unwrap_or(1);
+    (year, month, day)
+}
 
 /// Inclusive Unix-second bounds `(min_inclusive, max_inclusive)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

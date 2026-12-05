@@ -15,7 +15,17 @@ pub fn html_to_text(html: &str) -> String {
                 skip_until = None;
                 continue;
             }
-            break;
+            // Recover from unclosed <head> if <body> appears; otherwise stop skipping
+            // rather than dropping the rest of the message.
+            if end_tag == "</head>"
+                && let Some(pos) = find_ascii_ci(&bytes[i..], b"<body")
+            {
+                i += pos;
+                skip_until = None;
+                continue;
+            }
+            skip_until = None;
+            continue;
         }
         match bytes[i] {
             b'<' => {
@@ -42,26 +52,36 @@ fn handle_tag(html: &str, start: usize, out: &mut String) -> (usize, Option<&'st
     let bytes = html.as_bytes();
     if bytes[start..].starts_with(b"<!--") {
         let next = find_subslice(&bytes[start + 4..], b"-->")
-            .map_or(bytes.len(), |p| start + 4 + p + 3);
+            .map_or(start + 4, |p| start + 4 + p + 3);
         return (next, None);
     }
+    let Some(first_after) = bytes.get(start + 1).copied() else {
+        out.push('<');
+        return (start + 1, None);
+    };
+    // Bare `<` (e.g. `a < b`) is literal text, not an HTML tag.
+    if !first_after.is_ascii_alphabetic() && first_after != b'/' && first_after != b'!' {
+        out.push('<');
+        return (start + 1, None);
+    }
     let Some(rel_end) = memchr::memchr(b'>', &bytes[start + 1..]) else {
-        return (bytes.len(), None);
+        out.push('<');
+        return (start + 1, None);
     };
     let tag_inner = &html[start + 1..start + 1 + rel_end];
     let next = start + 2 + rel_end;
     let trimmed = tag_inner.trim();
     let closing = trimmed.starts_with('/');
+    let self_closing = trimmed.ends_with('/');
     let name_part = trimmed.trim_start_matches('/');
     let name_end = name_part
         .find(|c: char| c.is_ascii_whitespace() || c == '/')
         .unwrap_or(name_part.len());
     let name = name_part[..name_end].to_ascii_lowercase();
 
-    if !closing
-        && let Some(end_marker) = skip_body_marker(&name) {
-            return (next, Some(end_marker));
-        }
+    if !closing && !self_closing && let Some(end_marker) = skip_body_marker(&name) {
+        return (next, Some(end_marker));
+    }
     emit_tag_break(&name, closing, out);
     (next, None)
 }
@@ -125,17 +145,42 @@ fn decode_numeric_entity(num: &str) -> Option<String> {
 fn decode_named_entity(name: &str) -> Option<String> {
     let s = match name {
         "amp" => "&",
-        "lt" => "<",
-        "gt" => ">",
-        "quot" | "ldquo" | "rdquo" => "\"",
-        "apos" | "rsquo" | "lsquo" => "'",
+        "lt" | "lsaquo" => "<",
+        "gt" | "rsaquo" => ">",
+        "quot" | "ldquo" | "rdquo" | "bdquo" => "\"",
+        "apos" | "rsquo" | "lsquo" | "sbquo" => "'",
         "nbsp" => " ",
+        "shy" | "zwj" | "zwnj" => "",
         "mdash" => "--",
         "ndash" => "-",
         "hellip" => "...",
         "copy" => "(c)",
+        "reg" => "(R)",
+        "trade" => "(TM)",
+        "euro" => "\u{20AC}",
+        "pound" => "\u{00A3}",
+        "yen" => "\u{00A5}",
+        "deg" => "\u{00B0}",
+        "plusmn" => "\u{00B1}",
+        "times" => "x",
+        "divide" => "/",
+        "rarr" => "->",
+        "larr" => "<-",
+        "harr" => "<->",
+        "bull" | "middot" => "*",
         "laquo" => "<<",
         "raquo" => ">>",
+        "eacute" => "\u{00E9}",
+        "egrave" => "\u{00E8}",
+        "aacute" => "\u{00E1}",
+        "oacute" => "\u{00F3}",
+        "uacute" => "\u{00FA}",
+        "auml" => "\u{00E4}",
+        "ouml" => "\u{00F6}",
+        "uuml" => "\u{00FC}",
+        "ntilde" => "\u{00F1}",
+        "ccedil" => "\u{00E7}",
+        "szlig" => "\u{00DF}",
         _ => return None,
     };
     Some(s.into())

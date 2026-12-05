@@ -1,7 +1,6 @@
 //! One-time `notmuch dump` tag importer (drops `jev-*` and `new`).
 
 use crate::db::threads::rebuild_thread_rollups;
-use crate::mime::decode::percent_decode;
 use crate::model::{MailError, excluded_mask_for_tags};
 use rusqlite::{Connection, params};
 use rustc_hash::FxHashMap;
@@ -115,6 +114,34 @@ pub fn parse_notmuch_dump_line(line: &str) -> Option<(String, Vec<String>)> {
 fn decode_notmuch_token(tok: &str) -> String {
     let bytes = percent_decode(tok);
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn load_message_id_map(conn: &Connection) -> Result<FxHashMap<String, i64>, MailError> {

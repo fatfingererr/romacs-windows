@@ -12,8 +12,6 @@ use romacs_mail::db::search::{execute_count, execute_search, read_thread_page, r
 use romacs_mail::db::show::{extract_message_part, show_thread};
 use romacs_mail::db::tag::apply_tags;
 use romacs_mail::maildir::{IgnoreSet, plan_flag_rename, tags_from_maildir_flags};
-use romacs_mail::mime::date::parse_rfc2822_date;
-use romacs_mail::mime::decode::{decode_quoted_printable, decode_rfc2047, decode_rfc2231};
 use romacs_mail::mime::html::html_to_text;
 use romacs_mail::mime::{extract_part, parse_for_index, parse_for_show};
 use romacs_mail::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailConfig};
@@ -59,39 +57,56 @@ fn allow_recipients_enforces_allowlist() {
 }
 
 #[test]
-fn mime_rfc2047_rfc2231_dates_and_html() {
-    assert_eq!(
-        decode_rfc2047("=?UTF-8?Q?Caf=C3=A9_?= =?UTF-8?B?VGVzdA==?="),
-        "Café Test"
-    );
-    assert_eq!(
-        decode_rfc2231("UTF-8''hello%20world%2Epdf"),
-        "hello world.pdf"
-    );
-    assert_eq!(
-        String::from_utf8(decode_quoted_printable(b"line1=\r\nline2=20ok", false)).unwrap(),
-        "line1line2 ok"
-    );
-
-    let ts = parse_rfc2822_date("Sat, 05 Dec 2026 06:30:00 +0200").expect("valid date");
-    let utc = parse_rfc2822_date("05 Dec 2026 04:30:00 +0000").expect("valid utc date");
-    assert_eq!(ts, utc);
-
+fn mime_html_rfc2047_greek_mixed_footer_and_boundary_prefixes() {
+    // HTML-to-text: entities, bare '<', self-closing <style/>, unclosed <head>, UTF-8 near '&'.
     let html = "<html><head><title>X</title><style>body{color:red}</style></head>\
-                <body><h1>Hello &amp; Welcome</h1><p>Line &lt;1&gt;<br>Line 2 &mdash; ok</p>\
+                <body><style/><h1>Hello &amp; Welcome &euro; &rarr; &reg;</h1>\
+                <p>Math: a < 5 and b < c<br>Line 2 &mdash; ok</p>\
                 <script>alert('no')</script><ul><li>Item A</li></ul></body></html>";
     let text = html_to_text(html);
-    assert!(text.contains("Hello & Welcome"));
-    assert!(text.contains("Line <1>"));
+    assert!(text.contains("Hello & Welcome \u{20AC} -> (R)"));
+    assert!(text.contains("Math: a < 5 and b < c"));
     assert!(text.contains("Line 2 -- ok"));
     assert!(text.contains("- Item A"));
     assert!(!text.contains("color:red"));
     assert!(!text.contains("alert"));
 
-    // Multi-byte UTF-8 right near '&' must never panic (regression for Spike 0 catch).
-    let tricky = "Caf&eacute; &óóóóóóóóóóóóó; end";
-    let stripped = html_to_text(tricky);
-    assert!(stripped.contains("end"));
+    // Unclosed <head> recovers at <body>, bare '<' at end never truncates, multi-byte near '&' safe.
+    assert!(html_to_text("<head><title>T<body>Keep me &óóóóóóóóóóóóó; <").contains("Keep me"));
+
+    // Review #7: multipart/mixed containing [text/html body, text/plain footer] keeps HTML body.
+    let mixed_html_footer = concat!(
+        "Message-ID: <mixed@example.test>\r\n",
+        "From: List <list@example.test>\r\n",
+        "Subject: =?UTF-8?B?zpHOu867?= =?UTF-8?B?zrHOs86u?=\r\n", // Greek "Αλλαγή"
+        "Date: Sat, 05 Dec 2026 06:30:00 +0200\r\n",
+        "Content-Type: multipart/mixed; boundary=\"=_Part_1\"\r\n\r\n",
+        "--=_Part_1\r\n",
+        "Content-Type: multipart/alternative; boundary=\"=_Part_1_2\"\r\n\r\n",
+        "--=_Part_1_2\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Main HTML content</p>\r\n",
+        "--=_Part_1_2--\r\n",
+        "--=_Part_1\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "--- Unsubscribe footer ---\r\n",
+        "--=_Part_1--\r\n"
+    );
+    let idx = parse_for_index(mixed_html_footer.as_bytes());
+    assert_eq!(idx.subject, "Αλλαγή");
+    assert!(idx.date.is_some());
+    assert!(idx.body_text.contains("Main HTML content"), "HTML body lost: {:?}", idx.body_text);
+    assert!(idx.body_text.contains("Unsubscribe footer"));
+
+    // Review #9a: Greek UTF-8 split mid-codepoint across adjacent RFC 2047 Q-encoded words.
+    // "Καλημέρα" first char 'Κ' = 0xCE 0x9A split across two words.
+    let split_greek = concat!(
+        "Message-ID: <greek@example.test>\r\n",
+        "Subject: =?UTF-8?Q?=CE?= =?UTF-8?Q?=9A=CE=B1=CE=BB=CE=B7=CE=BC=CE=AD=CF=81=CE=B1?=\r\n\r\n",
+        "hi\r\n"
+    );
+    let idx_greek = parse_for_index(split_greek.as_bytes());
+    assert_eq!(idx_greek.subject, "Καλημέρα");
 }
 
 #[test]
@@ -453,7 +468,7 @@ fn incremental_rescan_rename_preserves_message_id_and_user_tags() {
             |r| r.get(0),
         )
         .expect("orig id");
-    let orig_tid: i64 = conn
+    let orig_thread: i64 = conn
         .query_row(
             "SELECT thread_id FROM messages WHERE id = ?1",
             [orig_id],
@@ -481,7 +496,7 @@ fn incremental_rescan_rename_preserves_message_id_and_user_tags() {
         .expect("id after rename");
     assert_eq!(after_id, orig_id, "message id must be preserved across rename");
 
-    let msgs = show_thread(&conn, orig_tid, &scratch_tmp).expect("show");
+    let msgs = show_thread(&conn, orig_thread, &scratch_tmp).expect("show");
     assert_eq!(msgs.len(), 1);
     assert!(msgs[0].tags.contains(&"custom-tag".to_owned()));
     assert!(msgs[0].tags.contains(&"project-x".to_owned()));

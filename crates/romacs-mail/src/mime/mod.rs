@@ -1,20 +1,14 @@
-//! Pure RFC 5322 + MIME message parser for indexing, `show`, and `part`.
+//! RFC 5322 + MIME parsing via `mail-parser`, plus lightweight HTML-to-text conversion.
 
-pub mod date;
-pub mod decode;
-pub mod headers;
 pub mod html;
 
-use crate::mime::date::parse_rfc2822_date;
-use crate::mime::decode::{decode_charset, decode_transfer};
-use crate::mime::headers::{
-    Header, MimeHeaderValue, extract_display_name, extract_message_ids, get_decoded_header,
-    get_header, parse_mime_header, split_headers_body,
-};
 use crate::mime::html::html_to_text;
 use crate::model::{AttachmentMeta, MAX_FTS_BODY_BYTES};
-
-const MAX_MIME_DEPTH: usize = 16;
+use base64::Engine as _;
+use mail_parser::{
+    Address, DateTime, HeaderName, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders,
+    PartType,
+};
 
 /// Minimal parsed fields needed during Maildir indexing.
 #[derive(Debug, Clone)]
@@ -50,7 +44,7 @@ pub struct ParsedForIndex {
 /// Full parsed content for `show` and `part`.
 #[derive(Debug, Clone)]
 pub struct ParsedForShow {
-    /// Decoded body text (`text/plain` preferred, else HTML converted to text).
+    /// Decoded body text (`multipart/alternative` prefers plain; `multipart/mixed` keeps HTML + plain parts).
     pub body: String,
     /// True if encrypted.
     pub encrypted: bool,
@@ -69,30 +63,28 @@ pub struct ExtractedPart {
     pub data: Vec<u8>,
 }
 
-/// Parse an RFC 5322 message for indexing (skips decoding binary attachments).
+/// Parse an RFC 5322 message for indexing.
 #[must_use]
 pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {
-    let (hdrs, body) = split_headers_body(raw);
-    let message_id = get_header(&hdrs, "message-id")
-        .and_then(|v| extract_message_ids(v).into_iter().next())
-        .unwrap_or_default();
-    let in_reply_to = get_header(&hdrs, "in-reply-to")
-        .map_or_else(Vec::new, extract_message_ids);
-    let references = get_header(&hdrs, "references")
-        .map_or_else(Vec::new, extract_message_ids);
-    let date = get_header(&hdrs, "date").and_then(parse_rfc2822_date);
-    let from_addr = get_decoded_header(&hdrs, "from");
-    let from_name = extract_display_name(&from_addr);
-    let to_addr = get_decoded_header(&hdrs, "to");
-    let cc_addr = get_decoded_header(&hdrs, "cc");
-    let subject = get_decoded_header(&hdrs, "subject");
-
-    let mut state = WalkState::new(WalkMode::Index);
-    walk_entity(&hdrs, body, 0, &mut state);
-    let has_attach = state.has_attach;
-    let encrypted = state.encrypted;
-    let signed = state.signed;
-    let body_text = truncate_utf8(state.into_body(), MAX_FTS_BODY_BYTES);
+    let Some(msg) = MessageParser::default().parse(raw) else {
+        return empty_index();
+    };
+    let message_id = msg.message_id().map(str::trim).unwrap_or_default().to_owned();
+    let in_reply_to = extract_id_list(msg.in_reply_to());
+    let references = extract_id_list(msg.references());
+    let date = msg.date().map(DateTime::to_timestamp);
+    let from_addr = format_address(msg.from());
+    let from_name = extract_display_name(msg.from());
+    let to_addr = format_address(msg.to());
+    let cc_addr = format_address(msg.cc());
+    let subject = repair_if_split_utf8(
+        msg.subject().unwrap_or_default(),
+        msg.header_raw(HeaderName::Subject),
+    );
+    let body_full = extract_body_text(&msg);
+    let (encrypted, signed) = detect_crypto(&msg, &body_full);
+    let has_attach = real_attachments(&msg).next().is_some();
+    let body_text = truncate_utf8(body_full, MAX_FTS_BODY_BYTES);
 
     ParsedForIndex {
         message_id,
@@ -114,13 +106,25 @@ pub fn parse_for_index(raw: &[u8]) -> ParsedForIndex {
 /// Parse an RFC 5322 message for `show`.
 #[must_use]
 pub fn parse_for_show(raw: &[u8]) -> ParsedForShow {
-    let (hdrs, body) = split_headers_body(raw);
-    let mut state = WalkState::new(WalkMode::Show);
-    walk_entity(&hdrs, body, 0, &mut state);
-    let encrypted = state.encrypted;
-    let signed = state.signed;
-    let attachments = std::mem::take(&mut state.attachments);
-    let body = state.into_body();
+    let Some(msg) = MessageParser::default().parse(raw) else {
+        return ParsedForShow {
+            body: String::new(),
+            encrypted: false,
+            signed: false,
+            attachments: Vec::new(),
+        };
+    };
+    let body = extract_body_text(&msg);
+    let (encrypted, signed) = detect_crypto(&msg, &body);
+    let attachments = real_attachments(&msg)
+        .enumerate()
+        .map(|(idx, part)| AttachmentMeta {
+            part: idx + 1,
+            name: attachment_name(part, idx + 1),
+            mime_type: part_mime_type(part),
+            size: part.contents().len(),
+        })
+        .collect();
     ParsedForShow {
         body,
         encrypted,
@@ -135,238 +139,149 @@ pub fn extract_part(raw: &[u8], part_no: usize) -> Option<ExtractedPart> {
     if part_no == 0 {
         return None;
     }
-    let (hdrs, body) = split_headers_body(raw);
-    let mut state = WalkState::new(WalkMode::ExtractPart(part_no));
-    walk_entity(&hdrs, body, 0, &mut state);
-    state.extracted
+    let msg = MessageParser::default().parse(raw)?;
+    let part = real_attachments(&msg).nth(part_no - 1)?;
+    Some(ExtractedPart {
+        name: attachment_name(part, part_no),
+        data: part.contents().to_vec(),
+    })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WalkMode {
-    Index,
-    Show,
-    ExtractPart(usize),
-}
-
-struct WalkState {
-    mode: WalkMode,
-    part_counter: usize,
-    plain_parts: Vec<String>,
-    html_parts: Vec<String>,
-    has_attach: bool,
-    encrypted: bool,
-    signed: bool,
-    attachments: Vec<AttachmentMeta>,
-    extracted: Option<ExtractedPart>,
-}
-
-impl WalkState {
-    fn new(mode: WalkMode) -> Self {
-        Self {
-            mode,
-            part_counter: 0,
-            plain_parts: Vec::new(),
-            html_parts: Vec::new(),
-            has_attach: false,
-            encrypted: false,
-            signed: false,
-            attachments: Vec::new(),
-            extracted: None,
+fn extract_body_text(msg: &Message<'_>) -> String {
+    let mut chunks = Vec::new();
+    for part in msg.text_bodies() {
+        let piece = match &part.body {
+            PartType::Text(text) => text.as_ref().to_owned(),
+            PartType::Html(html) => html_to_text(html.as_ref()),
+            _ => continue,
+        };
+        if !piece.trim().is_empty() {
+            chunks.push(piece);
         }
     }
-
-    fn into_body(self) -> String {
-        let joined_plain = self.plain_parts.join("\n");
-        if !joined_plain.trim().is_empty() {
-            return joined_plain;
-        }
-        let joined_html = self.html_parts.join("\n");
-        if !joined_html.trim().is_empty() {
-            return html_to_text(&joined_html);
-        }
-        String::new()
-    }
-}
-
-fn walk_entity(hdrs: &[Header], body: &[u8], depth: usize, state: &mut WalkState) {
-    if depth > MAX_MIME_DEPTH || state.extracted.is_some() {
-        return;
-    }
-    let ct = get_header(hdrs, "content-type")
-        .map_or_else(default_text_plain, parse_mime_header);
-    let cd = get_header(hdrs, "content-disposition").map(parse_mime_header);
-
-    if ct.main == "multipart/encrypted" || ct.main == "application/pgp-encrypted" {
-        state.encrypted = true;
-    }
-    if ct.main == "multipart/signed" || ct.main == "application/pgp-signature" {
-        state.signed = true;
-    }
-    if ct.main.starts_with("multipart/")
-        && let Some(boundary) = ct.param("boundary") {
-            for part_bytes in split_multipart(body, &boundary) {
-                let (part_hdrs, part_body) = split_headers_body(part_bytes);
-                walk_entity(&part_hdrs, part_body, depth + 1, state);
+    if chunks.is_empty() {
+        for part in msg.html_bodies() {
+            if let PartType::Html(html) = &part.body {
+                let piece = html_to_text(html.as_ref());
+                if !piece.trim().is_empty() {
+                    chunks.push(piece);
+                }
             }
-            return;
         }
-    handle_leaf_part(hdrs, body, &ct, cd.as_ref(), state);
+    }
+    chunks.join("\n")
 }
 
-fn handle_leaf_part(
-    hdrs: &[Header],
-    body: &[u8],
-    ct: &MimeHeaderValue,
-    cd: Option<&MimeHeaderValue>,
-    state: &mut WalkState,
-) {
-    state.part_counter += 1;
-    let part_no = state.part_counter;
-    let cte = get_header(hdrs, "content-transfer-encoding").unwrap_or("7bit");
-    let filename = cd
-        .and_then(|d| d.param("filename"))
-        .or_else(|| ct.param("name"));
-    let is_attachment = is_attachment_part(&ct.main, cd, filename.as_deref());
-
-    if is_attachment {
-        state.has_attach = true;
-        handle_attachment(part_no, body, cte, &ct.main, filename, state);
-        return;
-    }
-    if state.mode == WalkMode::ExtractPart(part_no) {
-        let data = decode_transfer(body, cte);
-        let name = filename.unwrap_or_else(|| format!("part-{part_no}"));
-        state.extracted = Some(ExtractedPart { name, data });
-        return;
-    }
-    if matches!(state.mode, WalkMode::ExtractPart(_)) {
-        return;
-    }
-    if ct.main == "text/plain" || ct.main == "text/html" {
-        collect_text_part(body, cte, ct, state);
-    }
+fn real_attachments<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = &'a MessagePart<'a>> {
+    msg.attachments().filter(|part| {
+        let mt = part_mime_type(part);
+        !matches!(
+            mt.as_str(),
+            "application/pgp-signature"
+                | "application/pgp-encrypted"
+                | "application/pkcs7-signature"
+        )
+    })
 }
 
-fn handle_attachment(
-    part_no: usize,
-    body: &[u8],
-    cte: &str,
-    mime_type: &str,
-    filename: Option<String>,
-    state: &mut WalkState,
-) {
-    let name = filename.unwrap_or_else(|| format!("attachment-{part_no}"));
-    match state.mode {
-        WalkMode::Show => {
-            let decoded = decode_transfer(body, cte);
-            state.attachments.push(AttachmentMeta {
-                part: part_no,
-                name,
-                mime_type: mime_type.to_owned(),
-                size: decoded.len(),
-            });
+fn detect_crypto(msg: &Message<'_>, body: &str) -> (bool, bool) {
+    let mut encrypted = body.contains("-----BEGIN PGP MESSAGE-----");
+    let mut signed = body.contains("-----BEGIN PGP SIGNED MESSAGE-----");
+    for part in &msg.parts {
+        let mt = part_mime_type(part);
+        if mt == "multipart/encrypted" || mt == "application/pgp-encrypted" {
+            encrypted = true;
         }
-        WalkMode::ExtractPart(target) if target == part_no => {
-            let data = decode_transfer(body, cte);
-            state.extracted = Some(ExtractedPart { name, data });
+        if mt == "multipart/signed"
+            || mt == "application/pgp-signature"
+            || mt == "application/pkcs7-signature"
+        {
+            signed = true;
         }
-        WalkMode::Index | WalkMode::ExtractPart(_) => {}
     }
+    (encrypted, signed)
 }
 
-fn collect_text_part(
-    body: &[u8],
-    cte: &str,
-    ct: &MimeHeaderValue,
-    state: &mut WalkState,
-) {
-    // Cap decoding during index so huge multi-megabyte text logs stay fast.
-    let slice = if state.mode == WalkMode::Index && body.len() > MAX_FTS_BODY_BYTES * 2 {
-        &body[..MAX_FTS_BODY_BYTES * 2]
-    } else {
-        body
+fn part_mime_type(part: &MessagePart<'_>) -> String {
+    let Some(ct) = part.content_type() else {
+        return "application/octet-stream".into();
     };
-    let decoded = decode_transfer(slice, cte);
-    let charset = ct.param("charset");
-    let text = decode_charset(&decoded, charset.as_deref());
-    if text.contains("-----BEGIN PGP MESSAGE-----") {
-        state.encrypted = true;
-    }
-    if text.contains("-----BEGIN PGP SIGNED MESSAGE-----") {
-        state.signed = true;
-    }
-    if ct.main == "text/plain" {
-        state.plain_parts.push(text);
-    } else {
-        state.html_parts.push(text);
+    match ct.subtype() {
+        Some(sub) => format!("{}/{}", ct.ctype().to_ascii_lowercase(), sub.to_ascii_lowercase()),
+        None => ct.ctype().to_ascii_lowercase(),
     }
 }
 
-fn is_attachment_part(
-    mime_type: &str,
-    cd: Option<&MimeHeaderValue>,
-    filename: Option<&str>,
-) -> bool {
-    if matches!(
-        mime_type,
-        "application/pgp-signature" | "application/pgp-encrypted" | "application/pkcs7-signature"
-    ) {
-        return false;
-    }
-    if cd.is_some_and(|d| d.main == "attachment") {
-        return true;
-    }
-    if filename.is_some() && !matches!(mime_type, "text/plain" | "text/html") {
-        return true;
-    }
-    !mime_type.starts_with("text/") && !mime_type.starts_with("multipart/")
+fn attachment_name(part: &MessagePart<'_>, part_no: usize) -> String {
+    part.attachment_name()
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("attachment-{part_no}"), str::to_owned)
 }
 
-fn split_multipart<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
-    if boundary.is_empty() {
-        return Vec::new();
-    }
-    let delim = format!("--{boundary}");
-    let delim_bytes = delim.as_bytes();
-    let mut parts = Vec::new();
-    let mut pos = 0;
-    let mut part_start: Option<usize> = None;
-
-    while pos < body.len() {
-        let line_end = memchr::memchr(b'\n', &body[pos..]).map_or(body.len(), |p| pos + p);
-        let raw_line = &body[pos..line_end];
-        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        let next_pos = if line_end < body.len() { line_end + 1 } else { body.len() };
-
-        if let Some(after) = line.strip_prefix(delim_bytes) {
-            if let Some(start) = part_start {
-                let slice = trim_trailing_crlf(&body[start..pos]);
-                parts.push(slice);
+fn extract_id_list(val: &HeaderValue<'_>) -> Vec<String> {
+    match val {
+        HeaderValue::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_owned()]
             }
-            if after.starts_with(b"--") {
-                break;
-            }
-            part_start = Some(next_pos);
         }
-        pos = next_pos;
-    }
-    parts
-}
-
-fn trim_trailing_crlf(bytes: &[u8]) -> &[u8] {
-    if let Some(s) = bytes.strip_suffix(b"\r\n") {
-        s
-    } else if let Some(s) = bytes.strip_suffix(b"\n") {
-        s
-    } else {
-        bytes
+        HeaderValue::TextList(list) => list
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
-fn default_text_plain() -> MimeHeaderValue {
-    MimeHeaderValue {
-        main: "text/plain".into(),
-        params: Vec::new(),
+fn format_address(addr: Option<&Address<'_>>) -> String {
+    let Some(addr) = addr else {
+        return String::new();
+    };
+    let formatted: Vec<String> = addr
+        .iter()
+        .filter_map(|a| match (a.name(), a.address()) {
+            (Some(name), Some(email)) if !name.is_empty() => Some(format!("{name} <{email}>")),
+            (_, Some(email)) => Some(email.to_owned()),
+            (Some(name), None) if !name.is_empty() => Some(name.to_owned()),
+            _ => None,
+        })
+        .collect();
+    formatted.join(", ")
+}
+
+fn extract_display_name(addr: Option<&Address<'_>>) -> String {
+    let Some(first) = addr.and_then(Address::first) else {
+        return "Unknown".into();
+    };
+    if let Some(name) = first.name().filter(|n| !n.trim().is_empty()) {
+        return name.trim().to_owned();
+    }
+    if let Some(email) = first.address().filter(|e| !e.trim().is_empty()) {
+        return email.split('@').next().unwrap_or(email).trim().to_owned();
+    }
+    "Unknown".into()
+}
+
+fn empty_index() -> ParsedForIndex {
+    ParsedForIndex {
+        message_id: String::new(),
+        in_reply_to: Vec::new(),
+        references: Vec::new(),
+        date: None,
+        from_addr: String::new(),
+        from_name: "Unknown".into(),
+        to_addr: String::new(),
+        cc_addr: String::new(),
+        subject: String::new(),
+        body_text: String::new(),
+        has_attach: false,
+        encrypted: false,
+        signed: false,
     }
 }
 
@@ -380,4 +295,111 @@ fn truncate_utf8(mut s: String, max_bytes: usize) -> String {
     }
     s.truncate(idx);
     s
+}
+
+/// Repair adjacent `=?UTF-8?Q/B?...?=` encoded words that split a multibyte UTF-8 codepoint
+/// (e.g. Greek subjects from older mailers); only runs when `mail-parser` emitted U+FFFD.
+fn repair_if_split_utf8(decoded: &str, raw: Option<&str>) -> String {
+    if !decoded.contains('\u{FFFD}') {
+        return decoded.to_owned();
+    }
+    let Some(raw) = raw.filter(|r| r.contains("=?")) else {
+        return decoded.to_owned();
+    };
+    let repaired = coalesce_utf8_rfc2047(raw);
+    if repaired.contains('\u{FFFD}') {
+        decoded.to_owned()
+    } else {
+        repaired
+    }
+}
+
+fn coalesce_utf8_rfc2047(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending_utf8: Vec<u8> = Vec::new();
+    let mut rest = raw;
+
+    while let Some(pos) = rest.find("=?") {
+        let prefix = &rest[..pos];
+        let only_ws = prefix.chars().all(char::is_whitespace);
+        if let Some((bytes, consumed)) = decode_utf8_encoded_word(&rest[pos..]) {
+            if !pending_utf8.is_empty() && !only_ws {
+                out.push_str(&String::from_utf8_lossy(&pending_utf8));
+                pending_utf8.clear();
+                out.push_str(prefix);
+            } else if pending_utf8.is_empty() {
+                out.push_str(prefix);
+            }
+            pending_utf8.extend_from_slice(&bytes);
+            rest = &rest[pos + consumed..];
+        } else {
+            flush_utf8(&mut pending_utf8, &mut out);
+            out.push_str(prefix);
+            out.push_str("=?");
+            rest = &rest[pos + 2..];
+        }
+    }
+    flush_utf8(&mut pending_utf8, &mut out);
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+fn flush_utf8(pending: &mut Vec<u8>, out: &mut String) {
+    if !pending.is_empty() {
+        out.push_str(&String::from_utf8_lossy(pending));
+        pending.clear();
+    }
+}
+
+fn decode_utf8_encoded_word(s: &str) -> Option<(Vec<u8>, usize)> {
+    let after = s.strip_prefix("=?")?;
+    let q1 = after.find('?')?;
+    let charset = after[..q1].split('*').next().unwrap_or("");
+    if !charset.eq_ignore_ascii_case("utf-8") && !charset.eq_ignore_ascii_case("utf8") {
+        return None;
+    }
+    let after_q1 = &after[q1 + 1..];
+    let q2 = after_q1.find('?')?;
+    let enc = &after_q1[..q2];
+    let after_q2 = &after_q1[q2 + 1..];
+    let end = after_q2.find("?=")?;
+    let payload = &after_q2[..end];
+    let bytes = match enc.to_ascii_uppercase().as_str() {
+        "B" => base64::engine::general_purpose::STANDARD
+            .decode(payload.as_bytes())
+            .ok()?,
+        "Q" => decode_q_word(payload.as_bytes()),
+        _ => return None,
+    };
+    Some((bytes, 2 + q1 + 1 + q2 + 1 + end + 2))
+}
+
+fn decode_q_word(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'_' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'='
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }

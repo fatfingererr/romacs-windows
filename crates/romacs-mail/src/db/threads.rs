@@ -50,8 +50,9 @@ impl DisjointSet {
 /// Returns `MailError::Db` on `SQLite` failure.
 pub fn rebuild_all_threads(conn: &mut Connection) -> Result<(), MailError> {
     let rows = load_thread_edges(conn)?;
-    let updates = compute_thread_assignments(&rows);
-    apply_thread_assignments(conn, &updates)?;
+    let built = compute_thread_assignments(&rows);
+    apply_thread_assignments(conn, &built.updates)?;
+    save_dangling_refs(conn, &built.dangling)?;
     rebuild_thread_rollups(conn)
 }
 
@@ -81,7 +82,12 @@ fn load_thread_edges(conn: &Connection) -> Result<Vec<EdgeRow>, MailError> {
     Ok(out)
 }
 
-fn compute_thread_assignments(rows: &[EdgeRow]) -> Vec<(i64, i64)> {
+struct ThreadBuild {
+    updates: Vec<(i64, i64)>,
+    dangling: Vec<(String, i64)>,
+}
+
+fn compute_thread_assignments(rows: &[EdgeRow]) -> ThreadBuild {
     let mut dsu = DisjointSet::new(rows.len());
     let mut id_to_node: FxHashMap<&str, usize> = FxHashMap::default();
     id_to_node.reserve(rows.len() * 2);
@@ -93,6 +99,8 @@ fn compute_thread_assignments(rows: &[EdgeRow]) -> Vec<(i64, i64)> {
             id_to_node.insert(&row.message_id, idx);
         }
     }
+    let present_count = rows.len();
+    let mut dangling: FxHashMap<&str, i64> = FxHashMap::default();
     for (idx, row) in rows.iter().enumerate() {
         for linked in row
             .in_reply_to
@@ -104,6 +112,9 @@ fn compute_thread_assignments(rows: &[EdgeRow]) -> Vec<(i64, i64)> {
             }
             let target = *id_to_node.entry(linked).or_insert_with(|| dsu.push());
             dsu.union(idx, target);
+            if target >= present_count {
+                dangling.entry(linked).or_insert(row.id);
+            }
         }
     }
 
@@ -122,10 +133,35 @@ fn compute_thread_assignments(rows: &[EdgeRow]) -> Vec<(i64, i64)> {
             .or_insert(row.id);
     }
 
-    rows.iter()
+    let updates = rows
+        .iter()
         .zip(roots)
         .map(|(row, root)| (row.id, root_min_id[&root]))
-        .collect()
+        .collect();
+    let mut dangling_vec: Vec<(String, i64)> = dangling
+        .into_iter()
+        .map(|(mid, msg_id)| (mid.to_owned(), msg_id))
+        .collect();
+    dangling_vec.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    ThreadBuild {
+        updates,
+        dangling: dangling_vec,
+    }
+}
+
+fn save_dangling_refs(conn: &mut Connection, dangling: &[(String, i64)]) -> Result<(), MailError> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM message_refs", [])?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR IGNORE INTO message_refs (ref_mid, message_id) VALUES (?1, ?2)",
+        )?;
+        for (ref_mid, msg_id) in dangling {
+            stmt.execute(params![ref_mid, msg_id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn apply_thread_assignments(conn: &mut Connection, updates: &[(i64, i64)]) -> Result<(), MailError> {
@@ -387,19 +423,28 @@ pub fn resolve_incremental_thread(
          JOIN messages m ON m.id = r.message_id
          WHERE r.ref_mid = ?1 AND m.id != ?2",
     )?;
+    let mut ins_ref = tx.prepare_cached(
+        "INSERT OR IGNORE INTO message_refs (ref_mid, message_id) VALUES (?1, ?2)",
+    )?;
     for target in in_reply_to.iter().chain(references.iter()) {
+        if target.is_empty() {
+            continue;
+        }
         if let Ok(tid) = by_mid.query_row([target], |r| r.get::<_, i64>(0)) {
             linked_threads.push(tid);
-        }
-        let siblings = by_ref.query_map(params![target, msg_db_id], |r| r.get::<_, i64>(0))?;
-        for tid in siblings {
-            linked_threads.push(tid?);
+        } else {
+            let siblings = by_ref.query_map(params![target, msg_db_id], |r| r.get::<_, i64>(0))?;
+            for tid in siblings {
+                linked_threads.push(tid?);
+            }
+            ins_ref.execute(params![target, msg_db_id])?;
         }
     }
     let children = by_ref.query_map(params![message_id, msg_db_id], |r| r.get::<_, i64>(0))?;
     for tid in children {
         linked_threads.push(tid?);
     }
+    tx.execute("DELETE FROM message_refs WHERE ref_mid = ?1", [message_id])?;
 
     linked_threads.sort_unstable();
     linked_threads.dedup();

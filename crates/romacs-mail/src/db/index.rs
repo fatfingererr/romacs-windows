@@ -223,27 +223,10 @@ fn insert_new_message_rows(
     ])?;
     insert_file_row(tx, item, db_id)?;
     insert_fts_row(tx, db_id, &item.parsed)?;
-    insert_message_refs(tx, db_id, &item.parsed)?;
     let mut ins_tag =
         tx.prepare_cached("INSERT OR IGNORE INTO tags (message_id, tag) VALUES (?1, ?2)")?;
     for tag in tags {
         ins_tag.execute(params![db_id, tag])?;
-    }
-    Ok(())
-}
-
-fn insert_message_refs(
-    tx: &Connection,
-    msg_id: i64,
-    parsed: &ParsedForIndex,
-) -> Result<(), MailError> {
-    let mut stmt = tx.prepare_cached(
-        "INSERT OR IGNORE INTO message_refs (ref_mid, message_id) VALUES (?1, ?2)",
-    )?;
-    for ref_mid in parsed.in_reply_to.iter().chain(parsed.references.iter()) {
-        if !ref_mid.is_empty() {
-            stmt.execute(params![ref_mid, msg_id])?;
-        }
     }
     Ok(())
 }
