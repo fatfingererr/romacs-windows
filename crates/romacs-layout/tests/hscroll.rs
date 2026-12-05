@@ -291,3 +291,24 @@ fn point_scrolled_out_onto_the_left_mark_sits_where_the_mark_does() {
     assert_eq!(whole.active_cursor().unwrap().y, at(&whole, '$').1, "the cursor sits where `$` does");
     assert_eq!(inverted_both_ways(window, 3, 0), vec!['$']);
 }
+
+/// Without fringes, scrolled a column, point on `b` after a tall `a`
+/// shows on the left `$` over it: the cursor is that glyph's box, not
+/// `b`'s.
+#[test]
+fn point_under_the_left_mark_takes_the_marks_box() {
+    let insert = r#"(propertize "a" 'face '(:height 1.4)) "bcdef\n""#;
+    let probe = vm_window(insert, 0, 0, 1);
+    let color = romacs_display_protocol::Color::WHITE;
+    let box_of = |frame: &romacs_display_protocol::FrameGlyphBuffer, want: char| frame.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { char, x, y, width, height, row_role: GlyphRowRole::Text, .. } if *char == want => Some((*x, *y, *width, *height)),
+        _ => None,
+    }).unwrap();
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, color).unwrap();
+    let scroll = whole_px(box_of(&frame, 'b').2);
+    let window = |point| vm_window(insert, 0, scroll, point);
+    let (whole, _) = romacs_layout::layout_frame_with_cursors(&frame_of(window(1)), 1, probe.id, color).unwrap();
+    let cursor = whole.active_cursor().unwrap();
+    assert_eq!((cursor.x, cursor.y, cursor.width, cursor.height), box_of(&whole, '$'), "the cursor is the box of `$`");
+    assert_eq!(inverted_both_ways(window, 3, 1), vec!['$']);
+}

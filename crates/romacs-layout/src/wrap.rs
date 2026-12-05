@@ -676,12 +676,13 @@ impl Walk<'_> {
                 let at = cursor_x(x, x0, false, s.cut);
                 // Scrolled out on the left (a composed sequence's glyph
                 // wholly), it shows on the row's first glyph: the left
-                // truncation glyph, else the first in view.
+                // truncation glyph (its box), else the first in view.
                 let in_view = if inside { in_from_left(x, cursor) } else { in_from_left(s.x, advance_px) };
-                let mark_ascent = if in_view || left_mark == 0.0 { ascent } else { AT_ROW_TOP };
-                rect = Some((at, if at == x - shift { cursor } else { default.2 }, s.row_height, mark_ascent));
+                let on_mark = !in_view && left_mark > 0.0;
+                rect = Some(if on_mark { (x0, left_mark, default.1, AT_ROW_TOP) }
+                    else { (at, if at == x - shift { cursor } else { default.2 }, s.row_height, ascent) });
                 on = if in_view { crate::shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: cursor, byte: from }) }
-                    else if left_mark > 0.0 { Some(CharCell { x: x0, width: left_mark, byte: None }) }
+                    else if on_mark { Some(CharCell { x: x0, width: left_mark, byte: None }) }
                     else { first_in_view = true; None };
                 point = Some(PointPlace { x: at, line_x: x + s.continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: false, at_eol: false });
             }

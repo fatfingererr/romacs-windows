@@ -500,13 +500,13 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             let at = cursor_x(x, x0, shift, false, cut);
             // Scrolled out on the left (a composed sequence's glyph wholly),
             // it shows on the row's first glyph: the left truncation glyph,
-            // else the first in view.
+            // else the first in view; on the truncation glyph, its box.
             let in_view = if inside { in_from_left(x, cursor) } else { in_from_left(x, advance_px) };
-            let mark_ascent = if in_view || left_mark(shift) == 0.0 { ascent } else { AT_ROW_TOP };
+            let (on_mark, mark) = (!in_view && left_mark(shift) > 0.0, left_mark(shift));
             let cell = if in_view { shows_glyphs(&shown).then_some(CharCell { x: x - shift, width: cursor, byte: from }) }
-                else if left_mark(shift) > 0.0 { Some(CharCell { x: x0, width: left_mark(shift), byte: None }) }
-                else { first_in_view = Some(row_start); None };
-            point_rect = Some((at, y, if at == x - shift { cursor } else { metrics[0].2 }, row_height, mark_ascent, cell));
+                else if on_mark { Some(CharCell { x: x0, width: mark, byte: None }) } else { first_in_view = Some(row_start); None };
+            point_rect = Some(if on_mark { (x0, y, mark, metrics[0].1, AT_ROW_TOP, cell) }
+                else { (at, y, if at == x - shift { cursor } else { metrics[0].2 }, row_height, ascent, cell) });
             place = Some(PointPlace { x: at, line_x: x + continued, gutter: x0, truncated_left: shift > 0.0, truncated_right: false, at_eol: false });
         }
         if !matches!(shown, Shown::Stretch(_)) || advance_px > 0.0 { hpos += 1; }
