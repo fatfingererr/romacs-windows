@@ -49,6 +49,7 @@ esac
 cef_dir=$data_home/romacs/cef
 cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
+install_lock=$HOME/.local/.romacs-install.lock
 desktop_file=$share/applications/romacs.desktop
 icon_file=$share/icons/hicolor/scalable/apps/romacs.svg
 # The files outside $prefix a release writes; a rollback puts each back.
@@ -288,14 +289,18 @@ have_tty() {
 
 # Run "$@" as root, its input the terminal when there is one (stdin may be
 # the piped script).
+# A command ended by Ctrl-C (130) ends the install as one.
 run_sudo() {
+    local status=0
     local -a elevate=()
     is_root || elevate=(sudo)
     if [ -z "${ROMACS_TTY:-}" ] && have_tty; then
-        "${elevate[@]}" "$@" </dev/tty
+        "${elevate[@]}" "$@" </dev/tty || status=$?
     else
-        "${elevate[@]}" "$@"
+        "${elevate[@]}" "$@" || status=$?
     fi
+    [ "$status" -ne 130 ] || interrupted
+    return "$status"
 }
 
 # Install pacman packages "$@", unattended under --yes.
@@ -341,10 +346,7 @@ offer_install() {
     local family=$1 pkgs=$2 command=$3
     can_run_as_root || return 1
     confirm_no "Run '$command'?" || return 1
-    local status=0
-    run_install_packages "$family" "$pkgs" || status=$?
-    [ "$status" -eq 0 ] && return 0
-    [ "$status" -ne 130 ] || interrupted
+    run_install_packages "$family" "$pkgs" && return 0
     if [ "$family" = arch ]; then
         warn "pacman failed; if a mirror returned 404, run 'sudo pacman -Syu' first."
     fi
@@ -529,7 +531,8 @@ check_launcher() {
 
 # LAUNCHER as one Exec argument of a desktop entry (Desktop Entry spec, "The
 # Exec key"): quoted, with " ` $ \ escaped inside the quotes and % doubled,
-# then every backslash doubled again for the string value.
+# then every backslash doubled again and newline, return and tab escaped for
+# the string value.
 desktop_exec_arg() {
     local arg=$1
     arg=${arg//\\/\\\\}
@@ -538,11 +541,20 @@ desktop_exec_arg() {
     arg=${arg//\$/\\\$}
     arg=${arg//%/%%}
     arg=${arg//\\/\\\\}
+    arg=${arg//$'\n'/\\n}
+    arg=${arg//$'\r'/\\r}
+    arg=${arg//$'\t'/\\t}
     printf '"%s"' "$arg"
 }
 
-# The release's desktop entry, its Exec running the launcher by path: a
-# desktop session's PATH often lacks ~/.local/bin.
+# Put FILE.romacs-new in FILE's place by rename: a FILE that is a symlink is
+# replaced, never written through.
+publish() {
+    mv -T -- "$1.romacs-new" "$1"
+}
+
+# The release's desktop entry, its Exec running the launcher by path (a
+# desktop session's PATH often lacks ~/.local/bin), at DESKTOP_FILE.romacs-new.
 write_desktop_entry() {
     local line exec
     exec=$(desktop_exec_arg "$launcher")
@@ -551,17 +563,17 @@ write_desktop_entry() {
             'Exec=romacs' | 'Exec=romacs '*) line="Exec=$exec${line#Exec=romacs}" ;;
         esac
         printf '%s\n' "$line"
-    done <"$prefix/share/applications/romacs.desktop" >"$desktop_file"
+    done <"$prefix/share/applications/romacs.desktop" >"$desktop_file.romacs-new"
 }
 
-# Hold $opt for this installer until it exits, so that two installs, or an
-# install and an uninstall, never place or remove a release at once.
-lock_opt() {
-    mkdir -p -- "$opt"
-    exec 7<"$opt"
+# Hold the install lock until this installer exits, so that two installs,
+# or an install and an uninstall, never look at or change a release at once.
+lock_install() {
+    mkdir -p -- "${install_lock%/*}"
+    exec 7>>"$install_lock"
     flock -n 7 && return 0
     say "Waiting for another Romacs install to finish"
-    flock -w 600 7 || die "another Romacs install held $(tilde "$opt") for 10 minutes; nothing was changed."
+    flock -w 600 7 || die "another Romacs install held $(tilde "$install_lock") for 10 minutes; nothing was changed."
 }
 
 # Replace the installation with the tree in archive $1, so no file of an
@@ -569,8 +581,8 @@ lock_opt() {
 # failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
     local i
-    lock_opt
-    mkdir -p -- "$bin" "${desktop_file%/*}" "${icon_file%/*}"
+    lock_install
+    mkdir -p -- "$opt" "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
     tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
     [ -x "$staging/$name/bin/romacs" ] || die "the archive holds no bin/romacs; nothing was installed."
@@ -583,8 +595,11 @@ place_release() {
     placing=1
     mv -T -- "$staging/$name" "$prefix" || die "couldn't place the new release."
     ln -sfn -- "$prefix/bin/romacs" "$launcher"
-    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_file"
+    rm -f -- "$icon_file.romacs-new" "$desktop_file.romacs-new"
+    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_file.romacs-new"
+    publish "$icon_file"
     write_desktop_entry
+    publish "$desktop_file"
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q "${desktop_file%/*}" || true
     fi
@@ -593,33 +608,39 @@ place_release() {
 }
 
 # Undo an uncommitted `place_release': its release out, and the release
-# and launcher and desktop files it moved aside or replaced back.  False,
-# printing where it is, when the earlier release can't go back: the caller
-# then keeps $staging.
+# and launcher and desktop files it moved aside or replaced back.  Every step
+# is checked; when one fails, what it saved stays in $staging, each path
+# printed, and this is false so that the caller keeps $staging.
 rollback_release() {
-    local i restored=0
+    local i ok=1 restored=0
     [ -n "$staging" ] && [ "$release_committed" -eq 0 ] || return 0
+    rm -f -- "$icon_file.romacs-new" "$desktop_file.romacs-new" || ok=0
     if [ "$placing" -eq 1 ] && [ -e "$prefix" ]; then
-        if ! mv -T -- "$prefix" "$staging/failed"; then
-            [ ! -e "$staging/old" ] || warn "couldn't put the earlier installation back; it is at $staging/old"
-            return 1
-        fi
+        mv -T -- "$prefix" "$staging/failed" || ok=0
     fi
     if [ -e "$staging/old" ] && [ ! -e "$prefix" ]; then
-        if ! mv -T -- "$staging/old" "$prefix"; then
-            warn "couldn't put the earlier installation back; it is at $staging/old"
-            return 1
-        fi
-        restored=1
+        if mv -T -- "$staging/old" "$prefix"; then restored=1; else ok=0; fi
+    fi
+    if [ "$placing" -eq 1 ]; then
+        for i in "${!integration[@]}"; do
+            if [ -e "$staging/saved.$i" ] || [ -L "$staging/saved.$i" ]; then
+                mv -T -- "$staging/saved.$i" "${integration[i]}" || ok=0
+            else
+                rm -f -- "${integration[i]}" || ok=0
+            fi
+        done
+    fi
+    if [ "$ok" -eq 0 ]; then
+        warn "couldn't roll the install back fully."
+        [ ! -e "$staging/old" ] || warn "the earlier installation is at $staging/old"
+        for i in "${!integration[@]}"; do
+            if [ -e "$staging/saved.$i" ] || [ -L "$staging/saved.$i" ]; then
+                warn "the earlier ${integration[i]} is at $staging/saved.$i"
+            fi
+        done
+        return 1
     fi
     [ "$placing" -eq 1 ] || return 0
-    for i in "${!integration[@]}"; do
-        if [ -e "$staging/saved.$i" ] || [ -L "$staging/saved.$i" ]; then
-            mv -T -- "$staging/saved.$i" "${integration[i]}" || return 1
-        else
-            rm -f -- "${integration[i]}"
-        fi
-    done
     if [ "$restored" -eq 1 ]; then
         warn "rolled back; the earlier installation is as it was."
     else
@@ -907,11 +928,11 @@ print_cheatsheet() {
 }
 
 uninstall() {
+    lock_install
     if ! launcher_is_ours && [ ! -e "$prefix" ] && [ ! -f "$cef_dir/$cef_marker" ]; then
         ok "Romacs isn't installed in $(tilde "$opt"); nothing to remove."
         return 0
     fi
-    if [ -d "$opt" ]; then lock_opt; fi
     if launcher_is_ours; then rm -f -- "$launcher"; fi
     rm -rf -- "$prefix"
     rm -f -- "$desktop_file" "$icon_file"

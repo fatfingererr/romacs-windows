@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -1131,7 +1132,7 @@ class InstallTests(unittest.TestCase):
         run = self.run_script('--uninstall')
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn(b'nothing to remove', run.stdout)
-        self.assertFalse((self.home / '.local').exists())
+        self.assertEqual([p.name for p in (self.home / '.local').iterdir()], ['.romacs-install.lock'])
 
     def installed_state(self):
         """The release tree's marker, the launcher's target and the desktop
@@ -1142,7 +1143,8 @@ class InstallTests(unittest.TestCase):
             os.readlink(local / 'bin/romacs') if (local / 'bin/romacs').is_symlink() else None,
             (local / 'share/applications/romacs.desktop').read_text()
             if (local / 'share/applications/romacs.desktop').exists() else None,
-            (local / 'share/icons/hicolor/scalable/apps/romacs.svg').exists(),
+            (local / 'share/icons/hicolor/scalable/apps/romacs.svg').read_bytes()
+            if (local / 'share/icons/hicolor/scalable/apps/romacs.svg').exists() else None,
         )
 
     def test_a_failure_after_placing_rolls_everything_back(self):
@@ -1150,6 +1152,7 @@ class InstallTests(unittest.TestCase):
         (self.prefix / 'kept').write_text('still here\n')
         desktop = self.home / '.local/share/applications/romacs.desktop'
         desktop.write_text(desktop.read_text() + '# the earlier entry\n')
+        (self.home / '.local/share/icons/hicolor/scalable/apps/romacs.svg').write_bytes(b'<svg>earlier</svg>')
         before = self.installed_state()
         # The new release is in place; its launcher link fails.
         stubs = self.root / 'ln-fails'
@@ -1168,14 +1171,16 @@ class InstallTests(unittest.TestCase):
         run = self.run_script('--no-compile', path=path)
         self.assertEqual(run.returncode, 130, run.stderr)
         self.assertIn(b'rolled back; nothing was installed', run.stderr)
-        self.assertEqual(self.installed_state(), (None, None, None, False))
+        self.assertEqual(self.installed_state(), (None, None, None, None))
         self.assertEqual(list(self.prefix.parent.iterdir()), [])
         # An upgrade leaves the earlier one as it was.
         self.assertEqual(self.run_script('--no-compile').returncode, 0)
         (self.prefix / 'kept').write_text('still here\n')
         desktop = self.home / '.local/share/applications/romacs.desktop'
         desktop.write_text('# the earlier entry\n')
+        (self.home / '.local/share/icons/hicolor/scalable/apps/romacs.svg').write_bytes(b'<svg>earlier</svg>')
         before = self.installed_state()
+        self.assertEqual(before[3], b'<svg>earlier</svg>')
         run = self.run_script('--no-compile', path=path)
         self.assertEqual(run.returncode, 130, run.stderr)
         self.assertEqual(self.installed_state(), before)
@@ -1194,32 +1199,102 @@ class InstallTests(unittest.TestCase):
         kept = [p for p in self.prefix.parent.glob('.romacs-new.*/old')]
         self.assertEqual(len(kept), 1, run.stderr)
         self.assertEqual((kept[0] / 'kept').read_text(), 'still here\n')
-        self.assertIn(f"couldn't put the earlier installation back; it is at {kept[0]}".encode(), run.stderr)
+        self.assertIn(b"couldn't roll the install back fully", run.stderr)
+        self.assertIn(f'the earlier installation is at {kept[0]}'.encode(), run.stderr)
+
+    def hold_install_lock(self):
+        """Take the installers' lock as a running install would; return its fd."""
+        (self.home / '.local').mkdir(parents=True, exist_ok=True)
+        held = os.open(self.home / '.local/.romacs-install.lock', os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        return held
+
+    def start_waiting(self, *args):
+        """Start the installer with ARGS and return it once it waits for the lock."""
+        environment = {'HOME': str(self.home), 'PATH': self.base_path, 'TMPDIR': str(self.root),
+                       'ROMACS_RELEASES': f'file://{self.good}'}
+        proc = subprocess.Popen(['bash', str(SCRIPT), *args], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
+                                cwd=self.root, start_new_session=True)
+        for line in proc.stdout:
+            if b'Waiting for another Romacs install to finish' in line:
+                return proc
+        proc.wait(timeout=30)
+        self.fail(f'the installer did not wait: {proc.stderr.read()!r}')
+
+    def test_an_uninstall_waits_for_an_install_that_has_not_made_opt_yet(self):
+        held = self.hold_install_lock()
+        try:
+            proc = self.start_waiting('--uninstall')
+            # The install holding the lock places its release meanwhile.
+            self.assertFalse((self.home / '.local/opt').exists())
+            (self.prefix / 'bin').mkdir(parents=True)
+            (self.home / '.local/bin').mkdir(parents=True)
+            (self.home / '.local/bin/romacs').symlink_to(self.prefix / 'bin/romacs')
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+            os.close(held)
+        out = proc.stdout.read()
+        self.assertEqual(proc.wait(timeout=30), 0, proc.stderr.read())
+        self.assertIn(b'Removed Romacs', out)
+        self.assertFalse(self.prefix.exists())
+        self.assertFalse((self.home / '.local/bin/romacs').is_symlink())
 
     def test_a_second_install_waits_for_the_first(self):
         opt = self.home / '.local/opt'
-        opt.mkdir(parents=True)
-        held = os.open(opt, os.O_RDONLY)
-        fcntl.flock(held, fcntl.LOCK_EX)
-        environment = {'HOME': str(self.home), 'PATH': self.base_path, 'TMPDIR': str(self.root),
-                       'ROMACS_RELEASES': f'file://{self.good}'}
-        proc = subprocess.Popen(['bash', str(SCRIPT), '--no-compile'], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
-                                cwd=self.root, start_new_session=True)
+        held = self.hold_install_lock()
         try:
-            for line in proc.stdout:
-                if b'Waiting for another Romacs install to finish' in line:
-                    break
-            else:
-                self.fail('the second install did not wait')
+            proc = self.start_waiting('--no-compile')
             self.assertFalse(self.prefix.exists())
-            self.assertEqual([p.name for p in opt.glob('.romacs-new.*')], [])
+            self.assertFalse(opt.exists() and any(opt.glob('.romacs-new.*')))
         finally:
             fcntl.flock(held, fcntl.LOCK_UN)
             os.close(held)
         proc.stdout.read()
         self.assertEqual(proc.wait(timeout=30), 0, proc.stderr.read())
         self.assertTrue((self.prefix / 'bin/romacs').is_file())
+
+    def test_rollback_never_writes_through_a_symlinked_entry_or_icon(self):
+        self.assertEqual(self.run_script('--no-compile').returncode, 0)
+        local = self.home / '.local/share'
+        dotfiles = self.home / 'dotfiles'
+        dotfiles.mkdir()
+        (dotfiles / 'romacs.desktop').write_text('# my own entry\n')
+        (dotfiles / 'romacs.svg').write_bytes(b'<svg>mine</svg>')
+        links = {local / 'applications/romacs.desktop': dotfiles / 'romacs.desktop',
+                 local / 'icons/hicolor/scalable/apps/romacs.svg': dotfiles / 'romacs.svg'}
+        for link, target in links.items():
+            link.unlink()
+            link.symlink_to(target)
+        stubs = self.root / 'udd-interrupt'
+        stub(stubs, 'update-desktop-database', 'kill -INT $PPID\n')
+        run = self.run_script('--no-compile', path=f'{stubs}{os.pathsep}{self.base_path}')
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertEqual((dotfiles / 'romacs.desktop').read_text(), '# my own entry\n')
+        self.assertEqual((dotfiles / 'romacs.svg').read_bytes(), b'<svg>mine</svg>')
+        for link, target in links.items():
+            self.assertEqual(os.readlink(link), str(target))
+        self.assertEqual(sorted(p.name for p in local.rglob('*.romacs-new')), [])
+
+    def test_a_pacman_interrupted_installing_cef_ends_the_install(self):
+        ok = make_ldconfig_stub(self.root / 'ldconfig-ok', CORE_LIBS + CEF_LIBS)
+        stubs = self.root / 'pacman-130'
+        log = self.root / 'cef-downloads'
+        stub(stubs, 'pacman', '[ "$1" = -Si ] && exit 0\nexit 1\n')
+        stub(stubs, 'sudo', 'case $* in "pacman -S"*) exit 130 ;; esac\nexit 1\n')
+        stub(stubs, 'curl', f'case $* in *spotifycdn*) echo "$*" >>"{log}"; exit 1 ;; esac\n'
+                            f'exec {shutil.which("curl")} "$@"\n')
+        (self.root / 'tty').write_text('y\ny\n')
+        run = self.run_script(path=f'{stubs}{os.pathsep}{self.base_path}', env_extra={
+            'ROMACS_OS_RELEASE': str(make_os_release(self.root / 'os-arch', 'ID=arch\n')),
+            'ROMACS_LDCONFIG': str(ok),
+            'ROMACS_CEF_SEARCH_PATH': str(self.root / 'no-cef'),
+            'ROMACS_TTY': str(self.root / 'tty'),
+        })
+        self.assertEqual(run.returncode, 130, run.stderr)
+        self.assertIn(b'interrupted', run.stderr)
+        self.assertFalse(log.exists(), 'the installer went on to download CEF')
+        self.assertNotIn(b'falling back', run.stderr)
 
     def test_the_desktop_entry_quotes_any_home(self):
         self.home = self.root / 'a |&$`\\" home'
@@ -1235,6 +1310,31 @@ class InstallTests(unittest.TestCase):
                   .replace('`', '\\`').replace('$', '\\$').replace('\\', '\\\\'))
         self.assertEqual(entry, f'Exec="{quoted}" %F\n')
         self.assertEqual(entry, f'Exec="{self.root}/a |&\\\\$\\\\`\\\\\\\\\\\\" home/.local/bin/romacs" %F\n')
+
+    def test_glib_reads_the_exec_back_as_the_launcher_for_any_home(self):
+        try:
+            from gi.repository import GLib
+        except ImportError:
+            self.skipTest('no GLib (python3-gi) to parse the desktop entry')
+        self.home = self.root / 'a\nb\rc\td |&$`\\"% home'
+        self.home.mkdir()
+        self.prefix = self.home / '.local/opt' / NAME
+        run = self.run_script('--no-compile')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        entry = (self.home / '.local/share/applications/romacs.desktop').read_text()
+        self.assertEqual(entry.count('\n'), 1, entry)
+        full = self.root / 'full.desktop'
+        full.write_text(f'[Desktop Entry]\nType=Application\nName=Romacs\n{entry}')
+        if shutil.which('desktop-file-validate'):
+            check = subprocess.run(['desktop-file-validate', str(full)], capture_output=True)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        keys = GLib.KeyFile()
+        keys.load_from_file(str(full), GLib.KeyFileFlags.NONE)
+        _, argv = GLib.shell_parse_argv(keys.get_string('Desktop Entry', 'Exec'))
+        # Field codes expand after parsing, %% to % (GLib's
+        # expand_application_parameters).
+        self.assertEqual(argv[0].replace('%%', '%'), f'{self.home}/.local/bin/romacs')
+        self.assertEqual(argv[1:], ['%F'])
 
 if __name__ == '__main__':
     unittest.main()
