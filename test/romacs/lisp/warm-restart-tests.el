@@ -223,21 +223,18 @@
               (warm-restart--wake (current-buffer)))
             (should (equal asked '(inhibited)))
             (should (eq major-mode 'emacs-lisp-mode))))
-      (ignore-errors (kill-buffer (get-file-buffer file)))
+      (when-let* ((buffer (get-file-buffer file))) (kill-buffer buffer))
       (delete-directory dir t))))
 
 ;; A file in a fresh Git work tree, and a link to it from outside.
-(defun warm-restart-test--link-into-git ()
-  "Make a Git work tree with a tracked file, and a link to that file from
-a directory outside it.  The cons (LINK . DIRECTORIES)."
-  (let* ((repo (make-temp-file "romacs-wr-repo-" t)) (dir (make-temp-file "romacs-wr-link-" t))
-         (target (expand-file-name "real.el" repo)) (link (expand-file-name "link.el" dir)))
-    (write-region "(real)\n" nil target nil 'silent)
-    (let ((default-directory (file-name-as-directory repo)))
-      (should (zerop (call-process "git" nil nil nil "init" "-q")))
-      (should (zerop (call-process "git" nil nil nil "add" "real.el"))))
-    (make-symbolic-link target link)
-    (cons link (list dir repo))))
+(defun warm-restart-test--link-into-git (target link)
+  "Track TARGET in a new Git work tree in its directory, and make LINK, a
+file outside it, a symbolic link to TARGET."
+  (write-region "(real)\n" nil target nil 'silent)
+  (let ((default-directory (file-name-directory target)))
+    (should (zerop (call-process "git" nil nil nil "init" "-q")))
+    (should (zerop (call-process "git" nil nil nil "add" (file-name-nondirectory target)))))
+  (make-symbolic-link target link))
 
 (ert-deftest warm-restart-a-link-into-git-keeps-its-name ()
   ;; A link into a Git work tree, with `vc-follow-symlinks' at `ask',
@@ -247,12 +244,14 @@ a directory outside it.  The cons (LINK . DIRECTORIES)."
   ;; it stays the file its image names.
   (skip-unless (executable-find "git"))
   (dolist (defer '(nil t))
-    (let* ((made (warm-restart-test--link-into-git)) (link (car made))
+    (let* ((repo (make-temp-file "romacs-wr-repo-" t)) (dir (make-temp-file "romacs-wr-link-" t))
+           (target (expand-file-name "real.el" repo)) (link (expand-file-name "link.el" dir))
            (record (list :id "k" :name "link.el" :strategy 'file :file link :mode 'emacs-lisp-mode :point 1
-                         :directory (file-name-directory link)))
+                         :directory dir))
            (vc-follow-symlinks 'ask) (noninteractive nil) (asked nil))
       (unwind-protect
           (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) nil)))
+            (warm-restart-test--link-into-git target link)
             (let ((warm-restart--defer defer))
               (should-not (warm-restart--restore-one record [] (make-hash-table :test #'equal))))
             (let ((buffer (get-file-buffer link)))
@@ -264,8 +263,38 @@ a directory outside it.  The cons (LINK . DIRECTORIES)."
                 (should (equal buffer-file-name link))
                 (should (eq major-mode 'emacs-lisp-mode))
                 (should-not warm-restart--deferred))))
-        (ignore-errors (kill-buffer (get-file-buffer link)))
-        (dolist (dir (cdr made)) (delete-directory dir t))))))
+        (dolist (file (list link target))
+          (when-let* ((buffer (get-file-buffer file))) (kill-buffer buffer)))
+        (delete-directory dir t)
+        (delete-directory repo t)))))
+
+(ert-deftest warm-restart-a-woken-file-a-hook-replaces-leaves-the-other-alone ()
+  ;; A file hook that puts another buffer in the waking one's place, as
+  ;; `vc-follow-link' does with `vc-follow-symlinks' at t, leaves that other
+  ;; buffer's mode and modified flag alone, even when a later hook signals:
+  ;; the record's modes were the killed buffer's.
+  (let* ((dir (make-temp-file "romacs-wr-file-" t)) (file (expand-file-name "wake.txt" dir))
+         (other (generate-new-buffer " *warm-restart-other*"))
+         (find-file-hook (list (lambda () (let ((this (current-buffer))) (set-buffer other) (kill-buffer this)))
+                               (lambda () (error "A later hook"))))
+         (record (list :id "r" :name "wake.txt" :strategy 'file :file file :mode 'emacs-lisp-mode :point 1 :directory dir)))
+    (unwind-protect
+        (progn
+          (write-region "text\n" nil file nil 'silent)
+          (with-current-buffer other (text-mode) (insert "edited"))
+          (let ((warm-restart--defer t) (warm-restart--problems nil))
+            (warm-restart--restore-buffer record [] (make-hash-table :test #'equal)))
+          (let ((buffer (get-file-buffer file))
+                ;; ERT's own debugger would take the demoted error.
+                (debug-on-error nil))
+            (warm-restart--wake buffer)
+            (should-not (buffer-live-p buffer)))
+          (with-current-buffer other
+            (should (eq major-mode 'text-mode))
+            (should (buffer-modified-p))))
+      (when-let* ((buffer (get-file-buffer file))) (kill-buffer buffer))
+      (kill-buffer other)
+      (delete-directory dir t))))
 
 (ert-deftest warm-restart-an-unseen-file-wakes-whole-when-a-visit-finds-it ()
   ;; Found by a visit, as an agenda finds its files: woken first, its whole

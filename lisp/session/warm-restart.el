@@ -1256,18 +1256,17 @@ image names unless `vc-follow-symlinks' says to follow."
         (setq warm-restart--deferred nil)
         (let ((record (car deferred)) (modified (buffer-modified-p)) (inhibit-read-only t)
               (inhibit-interaction t) (vc-follow-symlinks (warm-restart--follow-symlinks)))
-          ;; Its modes read the whole text, as at a visit; its narrowing stays.
-          (save-excursion
-            (save-restriction
-              (widen)
-              (when (cdr deferred)
-                (with-demoted-errors "warm-restart: %S"
-                  (let ((enable-local-variables :safe)) (normal-mode t))
-                  (run-hooks 'find-file-hook)))
-              (with-demoted-errors "warm-restart: %S"
-                (warm-restart--set-mode record)
-                (warm-restart--apply-modes record))))
-          (set-buffer-modified-p modified)))))
+          (when (cdr deferred)
+            (warm-restart--on-whole-text buffer (lambda ()
+                                                  (let ((enable-local-variables :safe)) (normal-mode t))
+                                                  (run-hooks 'find-file-hook))))
+          ;; A file hook may have killed it for another buffer (a followed
+          ;; link): the record is this buffer's alone.
+          (warm-restart--on-whole-text buffer (lambda ()
+                                                (warm-restart--set-mode record)
+                                                (warm-restart--apply-modes record)))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer (set-buffer-modified-p modified)))))))
   (setq warm-restart--deferred-buffers
         (cl-remove-if-not (lambda (b) (and (buffer-live-p b) (buffer-local-value 'warm-restart--deferred b)))
                           warm-restart--deferred-buffers))
@@ -1275,6 +1274,16 @@ image names unless `vc-follow-symlinks' says to follow."
     (remove-hook 'window-buffer-change-functions #'warm-restart--wake-shown)
     (remove-hook 'before-save-hook #'warm-restart--wake-current)
     (advice-remove 'find-file-noselect #'warm-restart--wake-found)))
+
+(defun warm-restart--on-whole-text (buffer function)
+  "Call FUNCTION in BUFFER, when it is live, on its whole text, as at a
+visit, its errors demoted; its point and narrowing stay."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (save-excursion
+        (save-restriction
+          (widen)
+          (with-demoted-errors "warm-restart: %S" (funcall function)))))))
 
 (defun warm-restart--wake-found (buffer)
   "BUFFER, which `find-file-noselect' found, woken first."
@@ -1652,7 +1661,8 @@ windows show, with the buffers they are indirect to, and the rest."
 (defun warm-restart--follow-symlinks ()
   "`vc-follow-symlinks' for a buffer restored or woken with no one to ask:
 `ask' follows nothing, so the buffer stays the file its image names."
-  (unless (eq vc-follow-symlinks 'ask) vc-follow-symlinks))
+  (let ((follow (bound-and-true-p vc-follow-symlinks)))
+    (unless (eq follow 'ask) follow)))
 
 (defun warm-restart--restore-one (record blobs buffers)
   "Restore RECORD with BLOBS into BUFFERS: passively, locking nothing, and
