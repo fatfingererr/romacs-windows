@@ -30101,6 +30101,14 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 (register-definition-prefixes "vc-git" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-review.el
+
+(autoload 'vc-review "vc-review"
+"List the current repository's work in flight: its worktrees, and its
+branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
+(register-definition-prefixes "vc-review" '("vc-review-"))
+
+
 ;;; Generated autoloads from vcursor.el
 
 (register-definition-prefixes "vcursor" '("vcursor-"))
