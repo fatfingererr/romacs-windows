@@ -16,11 +16,6 @@
 (require 'romacs-agent-queue)
 (require 'romacs-agent-writer)
 
-(defcustom romacs-agent-fold-bytes 1048576
-  "Byte budget threshold for bounded event-store migration chunks."
-  :type '(choice (const :tag "Unbounded" nil) integer)
-  :group 'romacs-agent)
-
 (defvar romacs-agent--fold-drivers nil
   "The driver sources the editor gives a background worker.")
 

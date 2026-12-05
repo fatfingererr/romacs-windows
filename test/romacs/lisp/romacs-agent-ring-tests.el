@@ -854,8 +854,6 @@ while True:
                                       process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent-log--chats (make-hash-table :test #'equal))
-
-         (romacs-agent-fold-bytes 64)
          (romacs-agent-board-source romacs-agent-log-local)
          (id "a6179999-1111-4111-8111-111111111111")
          (dir (expand-file-name id (romacs-agent--state-root)))
