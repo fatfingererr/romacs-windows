@@ -22,6 +22,7 @@
 ;;; Code:
 
 (require 'romacs-animate)
+(require 'romacs-key-hint)
 
 
 (defvar romacs-landing-hook nil
@@ -115,19 +116,20 @@ the logo's motion.  The display places it wherever the window scrolls."
 startup screen, whose keymap becomes the parent of `romacs-landing-map';
 then run `romacs-landing-hook'."
   (buffer-disable-undo)
+  (use-local-map (make-composed-keymap romacs-landing-map (current-local-map)))
   (let ((inhibit-read-only t))
     (goto-char (point-min))
     (insert "\n\n"
-            (romacs-key-hint "\\`t' tutorial" 'romacs-landing-tutorial)
+            (romacs-key-hints '((help-with-tutorial . "tutorial")) 'romacs-landing-tutorial)
             "   "
-            (romacs-key-hint "\\<romacs-landing-map>\\[romacs-landing-pause] pause   \\[romacs-landing-restart] restart   \\`q' close"
-                             'shadow)
+            (romacs-key-hints '((romacs-landing-pause . "pause") (romacs-landing-restart . "restart")
+                                (romacs-startup-screen-close . "close"))
+                              'shadow nil "   ")
             "\n\n")
     ;; Empty until the first frame, which goes before it.
     (setq romacs-landing--end (copy-marker (point-min) t))
     (set-buffer-modified-p nil))
   (setq cursor-type nil)
-  (use-local-map (make-composed-keymap romacs-landing-map (current-local-map)))
   (romacs-animate-start 'romacs-landing (current-buffer) 25 #'romacs-landing--frame
                         #'romacs-landing--element)
   (run-hooks 'romacs-landing-hook))

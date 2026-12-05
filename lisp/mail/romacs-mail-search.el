@@ -39,13 +39,9 @@
   "Fixed display column where every row's subject is anchored via `:align-to'.")
 
 (defconst romacs-mail-search--header-hints
-  '("\\<romacs-mail-search-mode-map>\\[romacs-mail-search-show-thread] open"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-archive] archive"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-filter] filter"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-filter-by-tag] tag"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search] search"
-    "\\<romacs-mail-search-mode-map>\\[romacs-mail-search-help] help")
-  "Whole key-hint pairs shown in the search header line as space permits.")
+  '(romacs-mail-search-show-thread romacs-mail-search-help romacs-mail-archive
+    romacs-mail-search-filter romacs-mail-search)
+  "Commands the search header line names as space permits, in order.")
 
 (defconst romacs-mail-search--state-tags
   '("unread" "flagged" "replied" "attachment")
@@ -230,7 +226,7 @@ WIDTH is the target row width in columns, and CHAR-PX is the font cell width."
          (win (get-buffer-window (current-buffer)))
          (room (- (if win (window-body-width win) (frame-width)) (string-width lead) 5))
          (hints (if (> room 6)
-                    (romacs-mail-fit-key-hints romacs-mail-search--header-hints room 'romacs-mail-muted)
+                    (romacs-key-hints romacs-mail-search--header-hints 'romacs-mail-muted room)
                   "")))
     (if (string-empty-p hints) lead (concat lead "   " hints))))
 
@@ -401,10 +397,13 @@ after page from its source, now or as pages come."
   (romacs-mail-search query))
 
 (defun romacs-mail-search-save (name key)
-  "Save this query as a saved search NAME on home KEY (none when empty).
+  "Save this query as a saved search NAME, on KEY under the jump (none when empty).
 It persists in the image, as `romacs-option-save' does."
   (interactive (list (read-string "Name: " romacs-mail-search--query)
-                     (read-string "Key on the home (empty for none): "))
+                     (let ((key (read-string "Jump key (empty for none): ")))
+                       (unless (or (string-empty-p key) (key-valid-p key))
+                         (user-error "Not a key: %s" key))
+                       key))
                romacs-mail-search-mode)
   (require 'romacs-option)
   (romacs-option-save
@@ -459,18 +458,18 @@ It persists in the image, as `romacs-option-save' does."
   "RET" ("Open thread" romacs-mail-search-show-thread)
   "z" ("Open as tree" romacs-mail-search-tree)
   "SPC" ("Scroll down" scroll-up-command)
-  "DEL" ("Scroll up (b)" scroll-down-command)
+  "DEL" ("Scroll up" scroll-down-command)
   "<" ("First thread" romacs-list-rows-first)
   ">" ("Last thread" romacs-list-rows-last)
   "/" ("Filter rows" romacs-list-rows-filter)
   :group "Query"
   "s" ("New search" romacs-mail-search)
-  "l" ("Filter (and query)" romacs-mail-search-filter)
+  "l" ("Filter by query" romacs-mail-search-filter)
   "t" ("Filter by tag" romacs-mail-search-filter-by-tag)
   "E" ("Edit search" romacs-mail-search-edit)
   "j" ("Saved search" romacs-mail-jump)
   "S" ("Save this search" romacs-mail-search-save)
-  "=" ("Refresh (g u)" romacs-mail-search-refresh)
+  "=" ("Refresh" romacs-mail-search-refresh)
   "G" ("Sync" romacs-mail-sync)
   :group "Tag"
   "a" ("Archive" romacs-mail-archive)
@@ -483,12 +482,12 @@ It persists in the image, as `romacs-option-save' does."
   "c" ("Copy…" :keymap romacs-mail-stash-map)
   :group "Compose"
   "m" ("New message" romacs-mail-compose)
-  "r" ("Reply to sender" romacs-mail-search-reply)
+  "r" ("Reply" romacs-mail-search-reply)
   "R" ("Reply all" romacs-mail-search-reply-all)
   "f" ("Forward" romacs-mail-search-forward)
   :group "View"
   "?" ("Help" romacs-mail-search-help)
-  "q" ("Quit (x)" quit-window))
+  "q" ("Quit" quit-window))
 ;; Keys that repeat another's command: bound, not listed in the menu.
 (keymap-set romacs-mail-search-mode-map "b" #'scroll-down-command)
 (keymap-set romacs-mail-search-mode-map "g" #'romacs-mail-search-refresh)
