@@ -83,12 +83,18 @@ pub fn list_jobs<S: std::io::Read + std::io::Write>(
             })
         })
         .collect();
-    jobs.sort_by(|a, b| {
-        b.announce
-            .cmp(&a.announce)
-            .then_with(|| a.server.cmp(&b.server))
-    });
+    jobs.sort_by(|a, b| pass_order(a).cmp(&pass_order(b)));
     Ok(jobs)
+}
+
+/// INBOX first in every pass, then the IDLE folder, then by name: new mail
+/// is first seen in INBOX (and tagged `inbox`), not in Gmail's All Mail.
+fn pass_order(job: &FolderJob) -> (bool, bool, &str) {
+    (
+        !job.server.eq_ignore_ascii_case("INBOX"),
+        !job.announce,
+        &job.server,
+    )
 }
 
 /// One account's dry-run report.
@@ -303,8 +309,32 @@ fn now_unix() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::backoff;
+    use super::{FolderJob, backoff, pass_order};
     use std::time::Duration;
+
+    #[test]
+    fn inbox_syncs_first() {
+        let job = |server: &str, announce: bool| FolderJob {
+            account: "A".into(),
+            server: server.into(),
+            local_rel: String::new(),
+            dir: std::path::PathBuf::new(),
+            mode: crate::net::SyncMode::TwoWay,
+            announce,
+        };
+        let mut jobs = [
+            job("[Gmail]/All Mail", false),
+            job("Archive", true),
+            job("INBOX", false),
+            job("[Gmail]/Spam", false),
+        ];
+        jobs.sort_by(|a, b| pass_order(a).cmp(&pass_order(b)));
+        let order: Vec<&str> = jobs.iter().map(|j| j.server.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["INBOX", "Archive", "[Gmail]/All Mail", "[Gmail]/Spam"]
+        );
+    }
 
     #[test]
     fn backoff_grows_and_caps() {

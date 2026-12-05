@@ -78,7 +78,7 @@ where
 {
     let ignores = IgnoreSet::new(&config.ignore);
     let subdirs = discover_maildir_dirs(root, &ignores);
-    let own_addrs = collect_own_addresses(config);
+    let tagger = Tagger::new(config, indexer_tags);
 
     let file_jobs: Vec<(String, PathBuf)> = subdirs
         .par_iter()
@@ -108,7 +108,7 @@ where
             }
             drop(tx_chan);
         });
-        let result = write_bulk_batches(conn, rx_chan, &own_addrs, total, on_progress);
+        let result = write_bulk_batches(conn, rx_chan, &tagger, total, on_progress);
         producer
             .join()
             .map_err(|_| MailError::Internal("indexer producer thread panicked".into()))?;
@@ -125,7 +125,7 @@ where
 fn write_bulk_batches<F>(
     conn: &mut Connection,
     rx: crossbeam_channel::Receiver<Vec<ParsedFile>>,
-    own_addrs: &FxHashSet<String>,
+    tagger: &Tagger,
     total: u64,
     on_progress: &F,
 ) -> Result<IndexStats, MailError>
@@ -140,12 +140,12 @@ where
     for batch in rx {
         pending.extend(batch);
         if pending.len() >= COMMIT_BATCH_SIZE {
-            flush_bulk_batch(conn, &mut pending, &mut seen_mids, &mut next_msg_id, own_addrs, &mut stats)?;
+            flush_bulk_batch(conn, &mut pending, &mut seen_mids, &mut next_msg_id, tagger, &mut stats)?;
             on_progress(stats.files_scanned, total);
         }
     }
     if !pending.is_empty() {
-        flush_bulk_batch(conn, &mut pending, &mut seen_mids, &mut next_msg_id, own_addrs, &mut stats)?;
+        flush_bulk_batch(conn, &mut pending, &mut seen_mids, &mut next_msg_id, tagger, &mut stats)?;
     }
     Ok(stats)
 }
@@ -155,7 +155,7 @@ fn flush_bulk_batch(
     batch: &mut Vec<ParsedFile>,
     seen_mids: &mut FxHashMap<String, i64>,
     next_msg_id: &mut i64,
-    own_addrs: &FxHashSet<String>,
+    tagger: &Tagger,
     stats: &mut IndexStats,
 ) -> Result<(), MailError> {
     let tx = conn.transaction()?;
@@ -170,7 +170,7 @@ fn flush_bulk_batch(
         *next_msg_id += 1;
         seen_mids.insert(mid.clone(), db_id);
         stats.messages_added += 1;
-        insert_new_message_rows(&tx, db_id, &mid, &item, own_addrs)?;
+        insert_new_message_rows(&tx, db_id, &mid, &item, tagger)?;
     }
     tx.commit()?;
     Ok(())
@@ -190,9 +190,9 @@ fn insert_new_message_rows(
     db_id: i64,
     mid: &str,
     item: &ParsedFile,
-    own_addrs: &FxHashSet<String>,
+    tagger: &Tagger,
 ) -> Result<(), MailError> {
-    let tags = initial_tags(item, own_addrs);
+    let tags = tagger.tags(item);
     insert_message_with_tags(tx, db_id, mid, item, &tags)
 }
 
@@ -279,7 +279,7 @@ where
 {
     let ignores = IgnoreSet::new(&config.ignore);
     let subdirs = discover_maildir_dirs(root, &ignores);
-    let own_addrs = collect_own_addresses(config);
+    let tagger = Tagger::new(config, indexer_tags);
     let saved_dirs = load_dir_mtimes(conn)?;
     let changed_dirs: Vec<&MaildirSubdir> = subdirs
         .iter()
@@ -303,15 +303,41 @@ where
 
     let mut stats = IndexStats::default();
     let affected =
-        apply_incremental_changes(conn, parsed, &diff.removed_paths, &own_addrs, &mut stats)?;
+        apply_incremental_changes(conn, parsed, &diff.removed_paths, &tagger, &mut stats)?;
     save_dir_mtimes(conn, &subdirs)?;
     stats.changed_threads = affected;
     on_progress(total, total);
     Ok(stats)
 }
 
+/// How a new message's first tags are chosen: from its folder (relative to
+/// the root), whether it is from one of the accounts' addresses, and the
+/// tags its Maildir flags imply.
+pub type TagRule = fn(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'static str>;
+
+/// The accounts' addresses and the rule that tags new messages.
+pub struct Tagger {
+    own_addrs: FxHashSet<String>,
+    rule: TagRule,
+}
+
+impl Tagger {
+    fn new(config: &MailConfig, rule: TagRule) -> Self {
+        Self {
+            own_addrs: collect_own_addresses(config),
+            rule,
+        }
+    }
+
+    fn tags(&self, item: &ParsedFile) -> Vec<&'static str> {
+        let from_own = normalize_address(&item.parsed.from_addr)
+            .is_some_and(|addr| self.own_addrs.contains(&addr));
+        (self.rule)(&item.folder, from_own, &item.flag_tags)
+    }
+}
+
 /// Index exactly these `(folder, path)` files (sync's downloads), skipping
-/// paths the index already has.
+/// paths the index already has; new messages are tagged by `rule`.
 ///
 /// # Errors
 /// Returns `MailError::Db` on failure.
@@ -319,8 +345,9 @@ pub fn index_files(
     conn: &mut Connection,
     config: &MailConfig,
     files: &[(String, PathBuf)],
+    rule: TagRule,
 ) -> Result<IndexStats, MailError> {
-    let own_addrs = collect_own_addresses(config);
+    let tagger = Tagger::new(config, rule);
     let mut fresh = Vec::with_capacity(files.len());
     for (folder, path) in files {
         let key = path.to_string_lossy();
@@ -336,7 +363,7 @@ pub fn index_files(
         .filter_map(|(folder, path)| parse_one_file(folder, path))
         .collect();
     let mut stats = IndexStats::default();
-    stats.changed_threads = apply_incremental_changes(conn, parsed, &[], &own_addrs, &mut stats)?;
+    stats.changed_threads = apply_incremental_changes(conn, parsed, &[], &tagger, &mut stats)?;
     Ok(stats)
 }
 
@@ -379,7 +406,7 @@ fn apply_incremental_changes(
     conn: &mut Connection,
     parsed: Vec<ParsedFile>,
     removed_paths: &[String],
-    own_addrs: &FxHashSet<String>,
+    tagger: &Tagger,
     stats: &mut IndexStats,
 ) -> Result<Vec<i64>, MailError> {
     let mut affected_threads: FxHashSet<i64> = FxHashSet::default();
@@ -393,7 +420,7 @@ fn apply_incremental_changes(
     }
     for item in parsed {
         stats.files_scanned += 1;
-        let tids = insert_incremental_file(&tx, &item, own_addrs, stats)?;
+        let tids = insert_incremental_file(&tx, &item, tagger, stats)?;
         affected_threads.extend(tids);
     }
 
@@ -430,7 +457,7 @@ fn remove_file_entry(tx: &Connection, path: &str) -> Result<Option<i64>, MailErr
 fn insert_incremental_file(
     tx: &Connection,
     item: &ParsedFile,
-    own_addrs: &FxHashSet<String>,
+    tagger: &Tagger,
     stats: &mut IndexStats,
 ) -> Result<Vec<i64>, MailError> {
     let mid = effective_message_id(item);
@@ -448,7 +475,7 @@ fn insert_incremental_file(
     }
     let next_id: i64 =
         tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
-    insert_new_message_rows(tx, next_id, &mid, item, own_addrs)?;
+    insert_new_message_rows(tx, next_id, &mid, item, tagger)?;
     stats.messages_added += 1;
 
     let (winner, mut merged) = resolve_incremental_thread(
@@ -601,11 +628,10 @@ fn collect_own_addresses(config: &MailConfig) -> FxHashSet<String> {
         .collect()
 }
 
-fn initial_tags(item: &ParsedFile, own_addrs: &FxHashSet<String>) -> Vec<&'static str> {
-    let mut tags = item.flag_tags.clone();
-    let from_own = normalize_address(&item.parsed.from_addr)
-        .is_some_and(|addr| own_addrs.contains(&addr));
-    let folder_lower = item.folder.to_ascii_lowercase();
+/// The indexer's rule for messages it finds on disk.
+fn indexer_tags(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'static str> {
+    let mut tags = flag_tags.to_vec();
+    let folder_lower = folder.to_ascii_lowercase();
     if from_own || folder_lower.ends_with("sent") || folder_lower.ends_with("sent mail") {
         tags.push("sent");
     } else if folder_lower.contains("spam") || folder_lower.contains("junk") {
