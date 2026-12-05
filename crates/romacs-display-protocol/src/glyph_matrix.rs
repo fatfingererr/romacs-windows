@@ -20,7 +20,7 @@ use super::frame_glyphs::{
     PresentedWindowGeometry, WindowCursor, WindowInfo,
 };
 use super::image::{ImageMargins, ImageOpaqueBackground, ImageSourceRect, RetainedImageSet};
-use super::presented_pointer::PresentedPrimitiveKind;
+use super::presented_pointer::{GlyphStringId, PresentedPrimitiveKind};
 use super::types::{
     Color, DisplayWindowId, FaceId, ImageId, Px, Rect, ResolvedBidiDirection, SurfaceId, VideoId,
     WebViewId, XwidgetId,
@@ -341,27 +341,6 @@ impl GlyphRowAreaLayout {
 /// (src/xdisp.c). A literal `0` cannot be used: real buffer text begins at
 /// 0-based `charpos` `0`, so `0` is a valid position for the first glyph.
 pub const NO_BUFFER_POSITION_CHARPOS: usize = usize::MAX;
-
-/// Stable identity of a Lisp string in the producing layout session.
-///
-/// GNU stores the Lisp object itself in `struct glyph::object`.  The display
-/// protocol cannot transport VM objects, so layout assigns the corresponding
-/// source identity to a row-local [`GlyphStringSource`].  Glyphs refer to that
-/// entry through [`GlyphStringSourceId`], which keeps this comparatively large
-/// identity out of every cell.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct GlyphStringId(u64);
-
-impl GlyphStringId {
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
 
 /// Exact buffer range replaced by a string-valued `display` property.
 ///

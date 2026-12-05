@@ -301,12 +301,31 @@ impl PresentedWindowChromeArea {
     }
 }
 
+/// Stable identity of a Lisp string in the producing layout session.
+///
+/// The display protocol cannot transport VM objects, so layout names each
+/// displayed string by this identity; a presented string position carries it
+/// back to the VM.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct GlyphStringId(u64);
+
+impl GlyphStringId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct PresentedStringPosition {
     window: DisplayWindowId,
     area: PresentedWindowChromeArea,
     bounds: FrameRect,
-    string: crate::glyph_matrix::GlyphStringId,
+    string: GlyphStringId,
     char_index: u64,
 }
 
@@ -316,7 +335,7 @@ impl PresentedStringPosition {
         window: DisplayWindowId,
         area: PresentedWindowChromeArea,
         bounds: FrameRect,
-        string: crate::glyph_matrix::GlyphStringId,
+        string: GlyphStringId,
         char_index: u64,
     ) -> Self {
         Self {
@@ -349,7 +368,7 @@ impl PresentedStringPosition {
     }
 
     #[must_use]
-    pub const fn string(self) -> crate::glyph_matrix::GlyphStringId {
+    pub const fn string(self) -> GlyphStringId {
         self.string
     }
 
