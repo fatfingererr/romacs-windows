@@ -1454,15 +1454,24 @@ page after page, not only those drawn."
             (with-current-buffer buf
               (should (romacs-mail-tests--wait (lambda () (not romacs-mail-search--partial))))
               (should (equal romacs-mail-search--terms '("alpha")))
+              ;; The row's hit line is kept for drawing (its layout: the row test).
               (should (romacs-mail-tests--wait
-                       (lambda () (romacs-list-rows-redraw)
-                         (string-match-p "the alpha" (buffer-string)))))
-              (let ((at (string-search "alpha" (buffer-string) (string-search "the alpha" (buffer-string)))))
-                (should (memq 'romacs-mail-match (ensure-list (get-text-property (1+ at) 'face)))))
+                       (lambda () (hash-table-p (gethash 1 romacs-mail-search--hits)))))
+              (should (equal (gethash "snippet" (gethash 1 romacs-mail-search--hits)) "the alpha plan"))
               ;; Only rows shown are asked about, each once.
               (should (= 1 (cl-count "hits" fake-requests :key #'car :test #'equal)))
               (should (equal (sort (append (gethash "threads" (cadr (assoc "hits" fake-requests))) nil) #'<)
                              '(1 2 3))))))))))
+
+(ert-deftest romacs-mail-search-row-fits-its-hit-or-gives-room-back ()
+  "A wide row shows the subject and the hit line; a narrow one the subject whole."
+  (let ((raw (list 1 1764900000 "Which library for lists" "Ann" 12 0 "inbox" 0))
+        (hit (romacs-agent-rpc-object "snippet" "settle the dash question" "spans" [[11 15]])))
+    (let ((wide (aref (romacs-mail-search--format-row raw 1 nil nil 140 nil hit) 4)))
+      (should (string-match-p "Which library for lists (12)  settle the dash question" wide)))
+    (let ((narrow (aref (romacs-mail-search--format-row raw 1 nil nil 70 nil hit) 4)))
+      (should (string-match-p "Which library" narrow))
+      (should-not (string-match-p "dash" narrow)))))
 
 (ert-deftest romacs-mail-tree-from-a-search-and-filtered-by-the-daemon ()
   "A tree opened from a search dims what it does not match; a filter's

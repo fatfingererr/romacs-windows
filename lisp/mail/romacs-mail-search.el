@@ -170,12 +170,14 @@ subject, which then takes at most half the room."
          (author-fit (propertize (romacs-mail-truncate-width authors 17)
                                  'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read)))
          (subj-styled (propertize subject 'face (if unread-p 'romacs-mail-subject-unread 'romacs-mail-subject)))
-         (hit-text (romacs-mail-find-hit-text hit 'romacs-mail-snippet))
-         (subj-room (if hit-text
-                        (min subj-budget (max 10 (/ subj-budget 2)) (+ (string-width subject) (string-width count-str)))
-                      subj-budget))
+         (hit-room (min subj-budget (max 10 (/ subj-budget 2))
+                        (+ (string-width subject) (string-width count-str))))
+         ;; A hit line too short to read gives its room back to the subject.
+         (hit-text (and (>= (- subj-budget hit-room) 20)
+                        (romacs-mail-find-hit-text hit 'romacs-mail-snippet)))
+         (subj-room (if hit-text hit-room subj-budget))
          (subj-fit (concat (romacs-mail-search--fit-subject subj-styled count-str subj-room char-px)
-                           (if (and hit-text (> (- subj-budget subj-room) 8))
+                           (if hit-text
                                (concat "  " (romacs-mail-truncate-width hit-text (- subj-budget subj-room 2)))
                              "")))
          (subj-anchor (propertize " " 'display `(space :align-to ,romacs-mail-search--subject-col)))
