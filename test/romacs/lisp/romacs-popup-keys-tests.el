@@ -159,5 +159,32 @@ taking keys, and `home', the window the user was in."
     (should (equal hidden (list menu)))
     (should-not romacs-popup--keys-buffer)))
 
+(ert-deftest romacs-popup-keys-command-dismiss-clears-transient-map ()
+  (romacs-popup-keys-tests--with
+    (cl-letf (((symbol-function 'romacs-popup-keys-tests--down)
+               (lambda () (interactive) (romacs-popup-dismiss menu))))
+      (romacs-popup--menu-key (kbd "n")))
+    (should (equal hidden (list menu)))
+    (should-not romacs-popup--keys-buffer)
+    (should-not romacs-popup--keys-exit)
+    (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map)))))
+
+(ert-deftest romacs-popup-keys-command-dismiss-before-error-clears-map ()
+  (romacs-popup-keys-tests--with
+    (cl-letf (((symbol-function 'romacs-popup-keys-tests--down)
+               (lambda () (interactive) (romacs-popup-dismiss menu) (user-error "abort"))))
+      (should-error (romacs-popup--menu-key (kbd "n")) :type 'user-error))
+    (should-not romacs-popup--keys-buffer)
+    (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map)))))
+
+(ert-deftest romacs-popup-keys-orphaned-map-is-popped-before-unread ()
+  (romacs-popup-keys-tests--with
+    (setq romacs-popup--keys-buffer nil romacs-popup--keys-exit nil)
+    (should (memq romacs-popup--keys-map (cdr overriding-terminal-local-map)))
+    (let ((unread-command-events nil))
+      (romacs-popup--menu-key (kbd "x"))
+      (should (equal unread-command-events (listify-key-sequence (kbd "x"))))
+      (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map))))))
+
 (provide 'romacs-popup-keys-tests)
 ;;; romacs-popup-keys-tests.el ends here
