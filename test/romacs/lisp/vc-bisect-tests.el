@@ -246,7 +246,10 @@ and marking marks the one checked out."
         (should (equal (assq 'bisect-good (plist-get (aref (plist-get (romacs-list-row) :cells) 6) :refs))
                        '(bisect-good . "good")))
         (should (romacs-list-goto (nth 4 commits)))
-        (should (assq 'bisect-bad (plist-get (aref (plist-get (romacs-list-row) :cells) 6) :refs)))))))
+        (should (assq 'bisect-bad (plist-get (aref (plist-get (romacs-list-row) :cells) 6) :refs)))
+        (should (romacs-list-goto (vc-ops-tests--head root)))
+        (should (equal (assq 'bisect-current (plist-get (aref (plist-get (romacs-list-row) :cells) 6) :refs))
+                       '(bisect-current . "to test")))))))
 
 (provide 'vc-bisect-tests)
 ;;; vc-bisect-tests.el ends here

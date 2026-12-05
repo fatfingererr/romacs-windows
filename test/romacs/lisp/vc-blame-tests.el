@@ -342,13 +342,13 @@ dropped, the buffer left writable."
     (vc-blame-tests--wait)
     (goto-char (point-min))
     (forward-line 3)
-    (let ((name (format "f.txt @ %s" (vc-change-short (vc-ops-tests--head root "HEAD^")))))
+    (let ((buffers (buffer-list)))
       (vc-blame-before)
       (should vc-blame--reading)
       (vc-blame-quit)
       (should-not vc-blame--reading)
       (vc-blame-tests--idle 1)
-      (should-not (get-buffer name)))))
+      (should (seq-set-equal-p (buffer-list) buffers)))))
 
 (provide 'vc-blame-tests)
 ;;; vc-blame-tests.el ends here
