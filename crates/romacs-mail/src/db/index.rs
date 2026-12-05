@@ -493,9 +493,9 @@ fn effective_message_id(item: &ParsedFile) -> String {
 
 fn collect_own_addresses(config: &MailConfig) -> FxHashSet<String> {
     config
-        .accounts
+        .account_addresses()
         .iter()
-        .filter_map(|a| normalize_address(&a.address))
+        .filter_map(|addr| normalize_address(addr))
         .collect()
 }
 

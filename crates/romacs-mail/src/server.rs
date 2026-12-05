@@ -108,10 +108,10 @@ impl SharedState {
             .config
             .lock()
             .map(|c| {
-                c.accounts
-                    .iter()
-                    .map(|a| AccountStatus {
-                        name: a.name.clone(),
+                c.account_names()
+                    .into_iter()
+                    .map(|name| AccountStatus {
+                        name,
                         state: "idle".into(),
                         error: None,
                         last: None,
