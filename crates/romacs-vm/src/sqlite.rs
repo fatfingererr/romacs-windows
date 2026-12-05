@@ -2,6 +2,17 @@
 //! only unsafe boundary: `prim/leaf/sqlite.rs` and `prims/sqlite.rs` use the
 //! safe types below. SQLite is linked from the bundled amalgamation, so no
 //! system library is required.
+//!
+//! Why raw libsqlite3-sys and not rusqlite (in Cargo.lock for romacs-mail):
+//! a Lisp sqlite object lives in the shared arena, so `Connection` and
+//! `Statement` must be `Send + Sync`, and a statement must own its
+//! database (`Arc<Connection>`) to outlive the Lisp call that prepared it.
+//! rusqlite's `Connection` is `Send` only (a `RefCell` inside), and its
+//! `Statement<'conn>` borrows the connection, so holding one would take a
+//! self-referential struct, which is more unsafe, not less. Nor does it
+//! reach what the quit watch needs: the database's mutex held across a
+//! batch (`sqlite3_db_mutex`) and the busy flag of the one statement the
+//! progress handler watches (`sqlite3_stmt_busy`).
 use crate::quit::{NativeStop, Stopped};
 use libsqlite3_sys as ffi;
 use std::ffi::{CStr, c_int, c_void};
@@ -52,7 +63,9 @@ impl Watch<'_> {
 }
 
 /// A database's mutex, held until dropped, as `sqlite3_exec` holds it for a
-/// batch: each call inside only enters it again.
+/// batch: each call inside only enters it again (the mutex is recursive).
+/// Held too while an error is read: its message lives only until the
+/// database's next call, which another thread could make.
 struct Held(*mut ffi::sqlite3_mutex);
 impl Held {
     fn enter(db: *mut ffi::sqlite3) -> Self {
@@ -143,12 +156,23 @@ fn watching<T>(db: *mut ffi::sqlite3, stop: &crate::quit::NativeStop, body: impl
 pub(crate) struct Connection {
     db: *mut ffi::sqlite3,
 }
-// SAFETY: databases are opened SQLITE_OPEN_FULLMUTEX (serialized mode).
+// UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
+// SAFETY: databases are opened SQLITE_OPEN_FULLMUTEX (serialized mode), so
+// the handle may be used, and closed, from any thread.
 unsafe impl Send for Connection {}
+// UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
+// SAFETY: serialized mode: every SQLite call takes the database's mutex
+// itself, so calls through `&Connection` from several threads are safe. The
+// error state outlives the call that set it: the message lives only until
+// the database's next call, and sqlite3_extended_errcode reads without the
+// mutex. Every read of it (`errmsg`, `prepare_next`, `Statement::bind`)
+// holds `Held` from the call that failed, or at least through the copy.
 unsafe impl Sync for Connection {}
 impl Drop for Connection {
     fn drop(&mut self) {
-        // SAFETY: `db` came from sqlite3_open_v2 and is closed only here.
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
+        // SAFETY: `db` came from sqlite3_open_v2 (or is null, a no-op) and is
+        // closed only here.
         unsafe { ffi::sqlite3_close(self.db) };
     }
 }
@@ -171,6 +195,7 @@ pub(crate) struct Statement {
 const _: fn() = || { fn shared<T: Send + Sync>() {} shared::<Statement>(); shared::<Handle>(); };
 impl Drop for Statement {
     fn drop(&mut self) {
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `stmt` came from sqlite3_prepare_v2 and is finalized only here.
         unsafe { ffi::sqlite3_finalize(self.raw()) };
     }
@@ -214,6 +239,7 @@ pub(crate) struct PrepareError {
 }
 
 fn text(pointer: *const std::ffi::c_char) -> Option<String> {
+    // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
     // SAFETY: SQLite returns NUL-terminated strings valid until the next call.
     (!pointer.is_null()).then(|| unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned())
 }
@@ -239,6 +265,7 @@ pub(crate) fn memory_highwater() -> i64 {
 pub(crate) const LOCKED: c_int = ffi::SQLITE_LOCKED;
 
 pub(crate) fn version() -> String {
+    // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
     // SAFETY: sqlite3_libversion returns a static string.
     text(unsafe { ffi::sqlite3_libversion() }).unwrap_or_default()
 }
@@ -252,23 +279,26 @@ impl Connection {
         if memory { flags |= ffi::SQLITE_OPEN_MEMORY; }
         let name = std::ffi::CString::new(name).ok()?;
         let mut db = std::ptr::null_mut();
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `name` is NUL-terminated and `db` receives the handle.
         let result = unsafe { ffi::sqlite3_open_v2(name.as_ptr(), &mut db, flags, std::ptr::null()) };
-        if result != ffi::SQLITE_OK {
-            // SAFETY: sqlite3_open_v2 may return a handle even on failure.
-            if !db.is_null() { unsafe { ffi::sqlite3_close(db) }; }
-            return None;
-        }
-        Some(Arc::new(Self { db }))
+        // A failed open may still return a handle, which closing frees.
+        let connection = Self { db };
+        (result == ffi::SQLITE_OK).then(|| Arc::new(connection))
     }
     pub(crate) fn address(&self) -> usize {
         self.db as usize
     }
+    /// The database's latest error message, copied under its mutex.
     pub(crate) fn errmsg(&self) -> String {
-        // SAFETY: `db` is open.
+        let _held = Held::enter(self.db);
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
+        // SAFETY: `db` is open; `_held` keeps other threads' calls, which
+        // could free the message, out until `text` has copied it.
         text(unsafe { ffi::sqlite3_errmsg(self.db) }).unwrap_or_default()
     }
     pub(crate) fn changes(&self) -> i64 {
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `db` is open.
         i64::from(unsafe { ffi::sqlite3_changes(self.db) })
     }
@@ -372,17 +402,27 @@ impl Connection {
     fn prepare_next(self: &Arc<Self>, sql: &[u8], length: c_int) -> Result<(Statement, usize), PrepareError> {
         let mut stmt = std::ptr::null_mut();
         let mut tail = std::ptr::null();
+        // From the prepare through the error's copy: the error is this prepare's.
+        let _held = Held::enter(self.db);
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `db` is open; SQL is read for LENGTH bytes or, with -1, up
         // to the NUL it then ends with (`exec`), and TAIL is left within them.
         let code = unsafe { ffi::sqlite3_prepare_v2(self.db, sql.as_ptr().cast(), length, &mut stmt, std::ptr::from_mut(&mut tail)) };
+        // On an error the library leaves STMT null: nothing to finalize.
         if code != ffi::SQLITE_OK {
-            // SAFETY: finalizing null is a no-op; the error calls read `db`.
-            unsafe { ffi::sqlite3_finalize(stmt) };
+            // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
+            // SAFETY: `db` is open; errstr takes any code and returns a static
+            // string or null; errmsg's lives until the database's next call,
+            // which `_held` keeps other threads from making before `text`
+            // copies it, and extended_errcode reads under `_held` too.
+            let (errstr, errmsg, extended) = unsafe {
+                (ffi::sqlite3_errstr(code), ffi::sqlite3_errmsg(self.db), ffi::sqlite3_extended_errcode(self.db))
+            };
             return Err(PrepareError {
-                errstr: text(unsafe { ffi::sqlite3_errstr(code) }).unwrap_or_default(),
-                errmsg: text(unsafe { ffi::sqlite3_errmsg(self.db) }),
+                errstr: text(errstr).unwrap_or_default(),
+                errmsg: text(errmsg),
                 code: i64::from(code),
-                extended: i64::from(unsafe { ffi::sqlite3_extended_errcode(self.db) }),
+                extended: i64::from(extended),
             });
         }
         // SQLite left TAIL within SQL, at or past its start.
@@ -415,6 +455,7 @@ impl Statement {
         &self.connection
     }
     pub(crate) fn reset(&mut self) {
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `stmt` is a live statement.
         unsafe { ffi::sqlite3_reset(self.raw()) };
     }
@@ -422,6 +463,9 @@ impl Statement {
     /// SQLite refuses it.
     pub(crate) fn bind(&mut self, index: usize, value: &Bind) -> Result<(), String> {
         let index = c_int::try_from(index).unwrap_or(c_int::MAX);
+        // Through the message's copy: the error is this bind's.
+        let _held = Held::enter(self.connection.db);
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `stmt` is a live statement; text and blob buffers are read
         // for their exact 64-bit lengths and copied (SQLITE_TRANSIENT) before
         // the call returns.
@@ -461,6 +505,7 @@ impl Statement {
         i64::from(unsafe { ffi::sqlite3_stmt_status(self.raw(), ffi::SQLITE_STMTSTATUS_VM_STEP, 0) })
     }
     fn step_unwatched(&mut self) -> Step {
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `stmt` is a live statement.
         match unsafe { ffi::sqlite3_step(self.raw()) } {
             ffi::SQLITE_ROW => Step::Row,
@@ -470,6 +515,7 @@ impl Statement {
     }
     /// row_to_value's columns of the current row.
     pub(crate) fn row(&mut self) -> Vec<Column> {
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: called after sqlite3_step returned SQLITE_ROW; column
         // buffers are copied before the next SQLite call.
         unsafe {
@@ -490,6 +536,7 @@ impl Statement {
         }
     }
     pub(crate) fn column_names(&mut self) -> Vec<String> {
+        // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `stmt` is a live statement.
         unsafe {
             let count = ffi::sqlite3_column_count(self.raw());
@@ -617,6 +664,29 @@ mod extension_tests {
     use super::*;
     use crate::quit::{QuitSignal, query_polls};
     use std::{sync::mpsc, time::Duration};
+
+    /// Each thread's failed prepare reports its own error, never the other's
+    /// or a freed message, and a read under a held mutex does not deadlock.
+    #[test]
+    fn sqlite_errors_read_on_two_threads_are_each_their_own() {
+        let db = Connection::open(b":memory:", false, false, true).expect("open SQLite");
+        std::thread::scope(|scope| {
+            for table in ["missing_a", "missing_b"] {
+                let db = &db;
+                scope.spawn(move || {
+                    for _ in 0..2000 {
+                        let sql = format!("select * from {table}");
+                        let Err(error) = db.prepare(sql.as_bytes()) else { panic!("{table} exists") };
+                        assert_eq!(error.errmsg.as_deref(), Some(format!("no such table: {table}").as_str()));
+                        assert_eq!(error.extended, i64::from(ffi::SQLITE_ERROR));
+                        assert!(db.errmsg().starts_with("no such table: missing_"));
+                    }
+                });
+            }
+        });
+        let _held = Held::enter(db.db);
+        assert!(db.errmsg().starts_with("no such table: missing_"));
+    }
 
     #[test]
     fn sqlite_extension_quits_while_waiting_for_the_connection_mutex() {
