@@ -62,11 +62,27 @@ fn past_attributes(toks: &[Token], mut i: usize) -> usize {
     i
 }
 
-/// Past the item, field, arm or statement from I: through its first body,
-/// or past the `;`, or the `,` outside its generics, that ends it, with
-/// `()`, `[]` and `{}` balanced. An enclosing closer ends it before itself.
+/// Keywords that start a declaration: an item, or a `let` statement.
+const DECLARES: &[&str] = &["fn", "struct", "enum", "union", "trait", "impl", "type", "mod", "use", "static",
+                            "const", "extern", "unsafe", "async", "macro_rules", "let"];
+
+/// Whether a declaration starts at I, past its visibility: only its `;` or
+/// body ends one, while a `,` also ends a field, arm or expression.
+fn declaration(toks: &[Token], mut i: usize) -> bool {
+    if ident(toks, i) == Some("pub") {
+        i += 1;
+        if punct(toks, i, '(') { while i < toks.len() && !punct(toks, i, ')') { i += 1; } i += 1; }
+    }
+    ident(toks, i).is_some_and(|word| DECLARES.contains(&word))
+}
+
+/// Past the declaration, field, arm or expression from I: through its first
+/// body, or past the `;`, or for all but a declaration the `,`, that ends
+/// it, with `()`, `[]` and `{}` balanced. An enclosing closer ends it before
+/// itself.
 fn past_item(toks: &[Token], mut i: usize) -> usize {
-    let (mut nested, mut angles) = (0usize, 0usize);
+    let commas_end = !declaration(toks, i);
+    let mut nested = 0usize;
     while i < toks.len() {
         let opens = punct(toks, i, '(') || punct(toks, i, '[') || punct(toks, i, '{');
         let closes = punct(toks, i, ')') || punct(toks, i, ']') || punct(toks, i, '}');
@@ -76,12 +92,7 @@ fn past_item(toks: &[Token], mut i: usize) -> usize {
             nested -= 1;
             if nested == 0 && punct(toks, i, '}') { return i + 1; }
         }
-        if nested == 0 {
-            let arrow = punct(toks, i.wrapping_sub(1), '-') || punct(toks, i.wrapping_sub(1), '=');
-            if punct(toks, i, '<') { angles += 1; }
-            if punct(toks, i, '>') && !arrow { angles = angles.saturating_sub(1); }
-            if punct(toks, i, ';') || (punct(toks, i, ',') && angles == 0) { return i + 1; }
-        }
+        if nested == 0 && (punct(toks, i, ';') || (commas_end && punct(toks, i, ','))) { return i + 1; }
         i += 1;
     }
     i
@@ -235,12 +246,19 @@ fn the_scanner_finds_calls_a_line_matcher_missed() {
         #[doc = stringify!(cr#" " [ " "#, c"[", br"[", b"[", r"[")]
         fn doc_strings(vm: &mut Vm) { vm.reader_call(f, &[]); }
         fn production_after(vm: &mut Vm) { vm.reader_call(f, &[]); }
+        fn arms(vm: &mut Vm, n: u8) -> u8 {
+            match n {
+                #[cfg(test)]
+                n if n < 4 => 0,
+                _ => vm.reader_call(f, &[]),
+            }
+        }
         fn after(vm: &mut Vm) { vm.finish_request(o); }
         fn in_a_leaf(m: &mut Mx) { m.leaf((), |vm, ()| vm.eval_form_raw(&form)); }
         fn in_a_lend(e: &mut Engine) { e.code_suspended(|vm| vm.reader_call(f, &[])); }
     "##);
     let expect = [("helper", "reader_call"), ("spaced", "reader_call"), ("spaced", "execute_raw"),
-        ("inner", "eval_form_raw"), ("outer", "load_file_raw"), ("generic", "reader_call"), ("generic", "execute_args"), ("subr", "safe_call"), ("collects", "collect"), ("production_after", "reader_call"), ("after", "finish_request"),
+        ("inner", "eval_form_raw"), ("outer", "load_file_raw"), ("generic", "reader_call"), ("generic", "execute_args"), ("subr", "safe_call"), ("collects", "collect"), ("production_after", "reader_call"), ("arms", "reader_call"), ("after", "finish_request"),
         ("in_a_leaf", "eval_form_raw"), ("in_a_lend", "reader_call")];
     let found: Vec<_> = found.iter().map(|(f, c, _)| (f.as_str(), c.as_str())).collect();
     assert_eq!(found, expect);
