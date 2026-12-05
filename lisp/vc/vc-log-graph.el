@@ -52,6 +52,11 @@ A character not here is drawn as itself; nil draws the graph as the
 backend gives it."
   :type '(alist :key-type character :value-type string))
 
+(defcustom vc-log-graph-graph-width 24
+  "The most columns a log's graph takes right of its commit's mark: past
+them the lanes are cut, so a merge of many leaves its subject room."
+  :type 'natnum)
+
 (defcustom vc-log-graph-author-width 16
   "The columns a log's author column takes."
   :type 'natnum)
@@ -115,16 +120,19 @@ backend gives it."
 
 (defun vc-log-graph--graph (graph)
   "GRAPH, as `log-graph-parse' gives it, drawn with `vc-log-graph-glyphs'
-in its lanes' faces, the commit's mark in its own."
-  (let ((pieces nil))
-    (dotimes (i (length graph))
+in its lanes' faces, the commit's mark in its own, cut past
+`vc-log-graph-graph-width' columns or its mark, an ellipsis after."
+  (let* ((width (max vc-log-graph-graph-width (1+ (or (string-search "*" graph) 0))))
+         (pieces nil))
+    (dotimes (i (min width (length graph)))
       (let* ((char (aref graph i))
              (lane (get-text-property i 'vc-log-lane graph))
              (face (cond ((eq char ?*) 'vc-log-graph-commit)
                          (lane (aref vc-log-graph--lanes (mod lane (length vc-log-graph--lanes))))))
              (glyph (or (alist-get char vc-log-graph-glyphs) (string char))))
         (push (if face (propertize glyph 'face face) glyph) pieces)))
-    (apply #'concat (nreverse pieces))))
+    (concat (apply #'concat (nreverse pieces))
+            (if (> (length graph) width) (propertize "…" 'face 'shadow) ""))))
 
 (defun vc-log-graph--chip (name face role)
   "A chip of NAME in FACE, ROLE's icon in it, and a space after."
@@ -267,6 +275,7 @@ not come yet: LAND gets the page when they do."
 (defvar-local vc-log-graph--title nil "What the header calls the log.")
 (defvar-local vc-log-graph--feed nil "The lines of the log's current listing.")
 (defvar-local vc-log-graph--stops nil "What stops the backend calls under way.")
+(defvar-local vc-log-graph--fitted nil "Whether the id column fits the listing's first commit.")
 (defvar-local vc-log-graph--mark nil "The marked commit's id, or nil.")
 (defvar-local vc-log-graph--mark-overlay nil "The overlay showing the marked commit's line.")
 
@@ -307,17 +316,27 @@ not come yet: LAND gets the page when they do."
   (mapc #'vc-change-cancel vc-log-graph--stops)
   (setq vc-log-graph--stops nil))
 
-(defun vc-log-graph--id-width (feed)
-  "The columns FEED's first row's short id takes, seven at least."
-  (vc-log-graph--feed-read feed 0 1)
-  (max 7 (string-width (aref (aref (vc-log-graph--feed-lines feed) 0) 1))))
+(defun vc-log-graph--id-width (feed from)
+  "The columns the short id of FEED's first commit from line FROM on
+takes, seven at least, or nil while none came."
+  (let ((lines (vc-log-graph--feed-lines feed)) (width nil))
+    (cl-loop for i from from below (vc-log-graph--feed-count feed)
+             until width
+             do (vc-log-graph--feed-read feed i (1+ i))
+             (let ((short (aref (aref lines i) 1)))
+               (unless (string-empty-p short) (setq width (max 7 (string-width short))))))
+    width))
 
 (defun vc-log-graph--arrived (feed lines)
-  "LINES of FEED, the log's, came: its columns fit the first, then pages land."
-  (let ((first (= 0 (vc-log-graph--feed-count feed))))
+  "LINES of FEED, the log's, came: its id column fits the first commit's,
+then pages land.  A log printed before that commit came is drawn again."
+  (let ((from (vc-log-graph--feed-count feed)))
     (vc-log-graph--feed-add feed lines)
-    (when first
-      (setq romacs-list-rows-columns (vc-log-graph--columns (vc-log-graph--id-width feed))))
+    (unless vc-log-graph--fitted
+      (when-let* ((width (vc-log-graph--id-width feed from)))
+        (setq vc-log-graph--fitted t
+              romacs-list-rows-columns (vc-log-graph--columns width))
+        (when (> (or (plist-get romacs-list-rows--ends :rows) 0) 0) (romacs-list-rows-redraw))))
     (vc-log-graph--feed-land feed)))
 
 (defun vc-log-graph--ended (feed error)
@@ -340,7 +359,7 @@ FEED is BUFFER's listing; dropped once it is not."
   (let* ((buffer (current-buffer))
          (feed (vc-log-graph--feed-make
                 :parse (vc-find-backend-function vc-log-graph--backend 'log-graph-parse))))
-    (setq vc-log-graph--feed feed
+    (setq vc-log-graph--feed feed vc-log-graph--fitted nil
           romacs-list-rows-columns (vc-log-graph--columns 9))
     (push (vc-call-backend vc-log-graph--backend 'log-graph vc-log-graph--root vc-log-graph--scope
                            (vc-log-graph--current buffer feed #'vc-log-graph--arrived)

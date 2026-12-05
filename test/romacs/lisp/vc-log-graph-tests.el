@@ -88,6 +88,13 @@
     (should (equal (substring-no-properties (aref row 2)) "|\\"))
     (should (equal (aref row 1) ""))))
 
+;; A wide merge's lanes are cut past the width, never its commit's mark.
+(ert-deftest vc-log-graph-graph-is-cut-past-its-width ()
+  (let ((vc-log-graph-glyphs nil) (vc-log-graph-graph-width 6))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| * | | | | |")) "| * | …"))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| | | | | | *")) "| | | | | | *"))
+    (should (equal (substring-no-properties (vc-log-graph--graph "| *")) "| *"))))
+
 ;;; The feed
 
 (defun vc-log-graph-tests--line (i)
@@ -135,6 +142,13 @@
     (vc-log-graph--feed-end feed nil)
     (should (= (plist-get (car landed) :n) 0))
     (should-not (plist-get (car landed) :more))))
+
+(ert-deftest vc-log-graph-id-width-is-the-first-commits ()
+  (let ((feed (vc-log-graph-tests--feed)))
+    (vc-log-graph--feed-add feed '("|"))
+    (should-not (vc-log-graph--id-width feed 0))
+    (vc-log-graph--feed-add feed (list (vc-log-graph-tests--line 123456789)))
+    (should (= (vc-log-graph--id-width feed 1) 10))))
 
 (ert-deftest vc-log-graph-feed-ends-empty ()
   (let* ((feed (vc-log-graph-tests--feed)) (landed :none))
