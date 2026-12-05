@@ -3296,13 +3296,13 @@ recently committed first, and nil; or nil and an error."
                         "refs/heads" "refs/tags" "refs/remotes")
                  (vc-git--change-output callback (lambda (text) (cons "HEAD" (split-string text "\n" t))))))
 
-(cl-defun vc-git-apply-patch (root patch-buffer callback &key reverse cached)
+(cl-defun vc-git-apply-patch (root patch-buffer callback &key reverse cached index)
   "Start applying the patch in PATCH-BUFFER to ROOT's working tree; return a
 stopper.  REVERSE takes it back out; CACHED applies it to the index
-instead.  PATCH-BUFFER is read before this returns.  CALLBACK gets nil,
-or git's error when the patch does not apply."
+instead, INDEX to both.  PATCH-BUFFER is read before this returns.
+CALLBACK gets nil, or git's error when the patch does not apply."
   (vc-git--async root (append '("apply" "--whitespace=nowarn")
-                              (and reverse '("--reverse")) (and cached '("--cached")))
+                              (and reverse '("--reverse")) (and cached '("--cached")) (and index '("--index")))
                  (lambda (_out error) (funcall callback error))
                  :input patch-buffer))
 
@@ -3511,6 +3511,196 @@ with (:ahead N :behind M), or nil when git could not tell."
                         (funcall callback
                                  (pcase (and (zerop exit) (mapcar #'string-to-number (split-string text)))
                                    (`(,behind ,ahead) (list :ahead ahead :behind behind)))))))
+
+;;; Status
+
+;; The status buffer's queries (vc-status.el): one `git status
+;; --porcelain=v2' for the branch and the files, and beside it, at once,
+;; HEAD's subject, the stashes and the commits ahead of and behind the
+;; upstream; the operation in progress comes from files in the git
+;; directory.  Staging, unstaging and committing run git without waiting
+;; for it.  The parsers are pure.
+
+(defcustom vc-git-status-log-limit 50
+  "The most unpushed or unpulled commits a status buffer lists."
+  :type 'natnum
+  :version "31.1")
+
+(defun vc-git--status-code (char)
+  "The change status a porcelain v2 status CHAR names, nil for `.'."
+  (pcase char
+    (?. nil) (?A 'added) (?D 'deleted) (?R 'renamed) (?C 'copied) (?T 'typechange) (?U 'unmerged)
+    (_ 'modified)))
+
+(defun vc-git--status-entries (xy path old head index)
+  "The status entries of a changed file PATH, XY its porcelain v2 codes:
+a staged one (:section staged) when X says the index differs from HEAD,
+an unstaged one when Y says the files differ from the index.  OLD is
+the path PATH was renamed from; HEAD and INDEX its object names there."
+  (let ((staged (vc-git--status-code (aref xy 0)))
+        (unstaged (vc-git--status-code (aref xy 1))))
+    (delq nil
+          (list (and staged (list :section 'staged :file path :old old :status staged
+                                  :old-oid (vc-git--change-oid head) :new-oid (vc-git--change-oid index)))
+                (and unstaged (list :section 'unstaged :file path :status unstaged
+                                    :old-oid (vc-git--change-oid index)))))))
+
+(defun vc-git--status-header (line status)
+  "STATUS, a plist, with what LINE, a porcelain v2 `# ' header, says."
+  (pcase (split-string line " ")
+    (`("#" "branch.oid" ,oid) (plist-put status :oid (unless (equal oid "(initial)") oid)))
+    (`("#" "branch.head" ,head) (plist-put status :branch (unless (equal head "(detached)") head)))
+    (`("#" "branch.upstream" ,upstream) (plist-put status :upstream upstream))
+    (`("#" "branch.ab" ,ahead ,behind)
+     (plist-put (plist-put status :ahead (abs (string-to-number ahead))) :behind (abs (string-to-number behind))))
+    (`("#" "stash" ,count) (plist-put status :stash-count (string-to-number count)))
+    (_ status)))
+
+(defconst vc-git--status-record
+  "\\`\\([12]\\) \\(..\\) \\S-+ \\S-+ \\S-+ \\S-+ \\(\\S-+\\) \\(\\S-+\\) "
+  "A changed file's porcelain v2 record up to its path, or a rename's
+score before it: kind, XY, the object names in HEAD and the index.")
+
+(defun vc-git-status-parse (text)
+  "TEXT, `git status --porcelain=v2 --branch --show-stash -z' output, as a
+plist (:oid :branch :upstream :ahead :behind :stash-count :files).
+:oid is nil on an unborn branch, :branch nil on a detached HEAD.  Each
+of :files is a change-files plist with a :section, `staged',
+`unstaged', `untracked' or `conflict'; a file changed in the index and
+on disk has an entry in each."
+  (let ((tokens (split-string text "\0" t)) (status (list :oid nil)) (files nil))
+    (while tokens
+      (let ((token (pop tokens)))
+        (cond
+         ((string-prefix-p "# " token) (setq status (vc-git--status-header token status)))
+         ((string-prefix-p "? " token)
+          (push (list :section 'untracked :file (substring token 2) :status 'untracked) files))
+         ((string-match "\\`u \\(..\\) \\(?:\\S-+ \\)\\{8\\}" token)
+          (push (list :section 'conflict :file (substring token (match-end 0)) :status 'unmerged
+                      :conflict (match-string 1 token))
+                files))
+         ((string-match vc-git--status-record token)
+          (let* ((renamed (equal (match-string 1 token) "2"))
+                 (rest (substring token (match-end 0)))
+                 (path (if renamed (substring rest (1+ (string-search " " rest))) rest))
+                 (old (and renamed (pop tokens))))
+            (setq files (append (reverse (vc-git--status-entries (match-string 2 token) path old
+                                                                 (match-string 3 token) (match-string 4 token)))
+                                files)))))))
+    (plist-put status :files (nreverse files))))
+
+(defun vc-git-status-parse-log (text)
+  "TEXT, `git log' lines of ID US SUBJECT, as (:id ID :subject SUBJECT) plists."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,id . ,subject) (split-string line "\x1f")))
+              (list :id id :subject (string-join subject "\x1f"))))
+          (split-string text "\n" t)))
+
+(defun vc-git-status-parse-stashes (text)
+  "TEXT, `git stash list' lines of NAME US ID US SUBJECT, as (:name :id
+:subject) plists."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,name ,id . ,subject) (split-string line "\x1f")))
+              (list :name name :id id :subject (string-join subject "\x1f"))))
+          (split-string text "\n" t)))
+
+(defun vc-git--status-git-dir (root)
+  "ROOT's own git directory: its .git, or where a linked worktree's .git
+file points.  Read from files, no process."
+  (let* ((dotgit (expand-file-name ".git" root))
+         (link (and (file-regular-p dotgit) (vc-git--review-file dotgit))))
+    (if (and link (string-prefix-p "gitdir: " link))
+        (expand-file-name (substring link 8) root)
+      dotgit)))
+
+(defun vc-git-status-operation (git-dir)
+  "The operation in progress in GIT-DIR, from the files git leaves there:
+`rebase', `am', `merge', `cherry-pick', `revert', `bisect' or nil."
+  (cl-flet ((there (name) (file-exists-p (expand-file-name name git-dir))))
+    (cond ((there "rebase-merge") 'rebase)
+          ((there "rebase-apply/applying") 'am)
+          ((there "rebase-apply") 'rebase)
+          ((there "MERGE_HEAD") 'merge)
+          ((there "CHERRY_PICK_HEAD") 'cherry-pick)
+          ((there "REVERT_HEAD") 'revert)
+          ((there "BISECT_LOG") 'bisect))))
+
+(defun vc-git--status-part (root args parse join index)
+  "Run git ARGS in ROOT and give JOIN, at INDEX, its output read by PARSE,
+or nil when git fails: no upstream, no HEAD yet.  Return a stopper."
+  (vc-git--async root args
+                 (lambda (out _error)
+                   (funcall join index (and out (with-current-buffer out (funcall parse (buffer-string)))) nil))))
+
+(defun vc-git-status (root callback)
+  "Start reading ROOT's status; return a function that stops it.
+CALLBACK gets a plist and nil, or nil and an error: the plist of
+`vc-git-status-parse', with :subject, HEAD's subject, :stashes
+\(`vc-git-status-parse-stashes'), :unpushed and :unpulled, the commits
+HEAD is ahead of and behind its upstream (`vc-git-status-parse-log'),
+and :operation (`vc-git-status-operation').  Five gits run at once; only
+the status's failing fails it."
+  (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
+         (operation (vc-git-status-operation (vc-git--status-git-dir root)))
+         (join (vc-git--change-join
+                5 (lambda (values error)
+                    (funcall callback
+                             (and values
+                                  (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) values))
+                                    (append status (list :subject subject :stashes stashes :unpushed unpushed
+                                                         :unpulled unpulled :operation operation))))
+                             error))))
+         (stops
+          (list (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
+                               (vc-git--change-output (lambda (v e) (funcall join 0 v e)) #'vc-git-status-parse))
+                (vc-git--status-part root '("log" "-1" "--format=%s" "HEAD") #'string-trim-right join 1)
+                (vc-git--status-part root '("stash" "list" "--format=%gd%x1f%H%x1f%s")
+                                     #'vc-git-status-parse-stashes join 2)
+                (vc-git--status-part root (append log '("@{upstream}..HEAD" "--")) #'vc-git-status-parse-log join 3)
+                (vc-git--status-part root (append log '("HEAD..@{upstream}" "--")) #'vc-git-status-parse-log join 4))))
+    (lambda () (mapc #'funcall stops))))
+
+(defun vc-git--status-run (root args callback &optional input)
+  "Run git ARGS in ROOT, INPUT on its standard input; CALLBACK gets nil or
+git's error.  Return a stopper."
+  (vc-git--async root args (lambda (_out error) (funcall callback error)) :input input))
+
+(defun vc-git-stage (root files callback)
+  "Start staging FILES of ROOT as they are on disk, new and deleted ones
+too; with FILES nil, every tracked file's change.  CALLBACK gets nil or
+an error.  Return a stopper."
+  (vc-git--status-run root (if files (append '("add" "-A" "--") files) '("add" "-u")) callback))
+
+(defun vc-git-unstage (root files callback)
+  "Start taking FILES of ROOT, every file with FILES nil, out of the index
+back to HEAD (out of it on an unborn branch).  CALLBACK gets nil or an
+error.  Return a stopper."
+  (vc-git--status-run root (append '("reset" "-q") (and files (cons "--" files))) callback))
+
+(defun vc-git-commit-message (root revision callback)
+  "Start reading REVISION's message in ROOT; CALLBACK gets it and nil, or
+nil and an error.  Return a stopper."
+  (vc-git--async root (list "log" "-1" "--format=%B" revision "--")
+                 (vc-git--change-output callback #'string-trim-right)))
+
+(cl-defun vc-git-commit (root message callback &key amend reword extend fixup squash)
+  "Start committing the index of ROOT with MESSAGE; return a stopper.
+AMEND rewrites HEAD with the index and MESSAGE; REWORD only HEAD's
+message; EXTEND adds the index to HEAD, its message kept; FIXUP or
+SQUASH, a revision, commits the index to be folded into it later.  Git
+signs as configured, through the agent's graphical pinentry, and never
+waits on an editor.  CALLBACK gets nil, or git's error output."
+  (let ((process-environment (cons "GIT_EDITOR=true" process-environment)))
+    (vc-git--status-run root
+                        (append '("commit")
+                                (cond (fixup (list (concat "--fixup=" fixup) "--no-edit"))
+                                      (squash (list (concat "--squash=" squash) "--no-edit"))
+                                      (extend '("--amend" "--no-edit"))
+                                      (reword '("--amend" "--only" "-F" "-"))
+                                      (amend '("--amend" "-F" "-"))
+                                      (t '("-F" "-"))))
+                        callback
+                        (and (not (or fixup squash extend)) message))))
 
 (provide 'vc-git)
 
