@@ -5112,6 +5112,11 @@ on SESSION."
       (romacs-agent--opened session item)
     (condition-case err (romacs-agent--opened session)
       (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
+  ;; A message to a settled session, from its user or another session,
+  ;; brings it back: it is active again.  Romacs's own prompts do not.
+  (when (and (or (romacs-agent-item-user item) (romacs-agent-item-messages item))
+             (eql (romacs-agent-settled-seq session) romacs-agent--inactive-settlement))
+    (romacs-agent-settle session t))
   item)
 
 (defun romacs-agent--opened (session &optional item)
