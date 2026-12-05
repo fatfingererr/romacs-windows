@@ -127,7 +127,7 @@ impl Vm {
         }
     }
 
-    fn visible_line_end(&mut self, window: Value, buffer: Value, mut to: usize, zv: usize) -> Result<usize> {
+    pub(crate) fn visible_line_end(&mut self, window: Value, buffer: Value, mut to: usize, zv: usize) -> Result<usize> {
         while to < zv && to > 0 && self.hides_newline(window, buffer, to - 1)? {
             to = self.shown_text(buffer)?.newline_after(to, zv).map_or(zv, |nl| nl + 1);
             self.native_poll_text()?;
@@ -404,7 +404,7 @@ impl Vm {
         Ok((at, moved))
     }
 
-    fn visible_line_start(&mut self, window: Value, buffer: Value, at: usize) -> Result<usize> {
+    pub(crate) fn visible_line_start(&mut self, window: Value, buffer: Value, at: usize) -> Result<usize> {
         let line_start = |vm: &Self, at: usize| -> Result<(usize, usize)> {
             let b = vm.shown_text(buffer)?;
             let begv = b.accessible().start.0;

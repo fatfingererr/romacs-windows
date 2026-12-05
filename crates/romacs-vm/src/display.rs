@@ -2454,10 +2454,11 @@ impl Vm {
             return Ok(Some(place));
         }
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
-        let r = b.accessible();
-        let (begv, zv) = (r.start.0, r.end.0);
-        let line = crate::window::line_start(b, begv, point_byte);
+        let zv = b.accessible().end.0;
         let to = if point_byte < zv { b.newline_after(point_byte, zv).map_or(zv, |nl| nl + 1) } else { zv };
+        // Point's visible line: hidden newlines join lines, as paint shows them.
+        let line = self.visible_line_start(window, buffer, point_byte)?;
+        let to = self.visible_line_end(window, buffer, to, zv)?;
         let shown = self.window_text_kept(window, 0, Some(line..to), true, Some(point_byte))?;
         let opts = crate::layout_view::QueryOpts { point_byte: Some(shown.point_byte), ..opts };
         let Some(romacs_layout_input::Reply::XOf(place)) = self.query_shown(window, buffer, &shown, opts, romacs_layout_input::Query::XOf { pos: shown.point_byte })? else { return Ok(None) };
