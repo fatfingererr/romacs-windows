@@ -127,12 +127,12 @@ fn the_guard_still_reads_the_variants_fields() {
     let source = input_event_source();
     let variants = input_event_variants(&source);
 
-    let toolbar = variants
+    let activated = variants
         .iter()
-        .find(|(name, _)| name == "ToolBarClick")
+        .find(|(name, _)| name == "PresentationActivated")
         .map(|(_, fields)| fields.as_str());
     assert!(
-        toolbar.is_some_and(|fields| fields.contains("index: i32")),
-        "the scan no longer reads `ToolBarClick`'s fields: {toolbar:?}"
+        activated.is_some_and(|fields| fields.contains("presentation: u64")),
+        "the scan no longer reads `PresentationActivated`'s fields: {activated:?}"
     );
 }

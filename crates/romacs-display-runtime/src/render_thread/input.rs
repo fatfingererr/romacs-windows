@@ -7,38 +7,6 @@ use winit::keyboard::{Key, NamedKey, NativeKey};
 use super::RenderApp;
 use super::frame_windows::GuiFrameWindowState;
 use super::state::WindowChrome;
-use crate::thread_comm::PopupAnchorRect;
-use romacs_display_protocol::frame_chrome::{ChromeAction, FramePoint, FrameRect};
-
-pub(super) fn frame_chrome_hit(
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    x: f32,
-    y: f32,
-) -> Option<(&ChromeAction, FrameRect)> {
-    frame.frame_chrome.hit_test(FramePoint::new(x, y))
-}
-
-pub(super) fn frame_chrome_owns_pointer(
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    x: f32,
-    y: f32,
-) -> bool {
-    frame.frame_chrome.bands().iter().any(|band| {
-        let bounds = band.bounds();
-        x >= bounds.x()
-            && x < bounds.x() + bounds.width()
-            && y >= bounds.y()
-            && y < bounds.y() + bounds.height()
-    })
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct MenuBarHit {
-    pub(super) index: u32,
-    pub(super) key: String,
-    pub(super) menu_x: f32,
-    pub(super) anchor: PopupAnchorRect,
-}
 
 impl RenderApp {
     /// Preserve the toolkit's distinction between text and key identities.
@@ -342,68 +310,6 @@ impl RenderApp {
             _ => None,
         };
         Some(printable.map_or(FrontendKey::Keysym(ch as u32), FrontendKey::Character))
-    }
-
-    /// Hit-test toolbar items. Returns the index of the item under (x, y), or None.
-    #[cfg(test)]
-    pub(super) fn toolbar_hit_test(&self, x: f32, y: f32) -> Option<u32> {
-        let frame = self
-            .frame_windows
-            .primary_window()?
-            .render
-            .compositor
-            .current_frame
-            .as_ref()?;
-        match frame_chrome_hit(frame, x, y)?.0 {
-            ChromeAction::InvokeToolBarItem { index } => Some(*index),
-            ChromeAction::OpenMenu { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn toolbar_y_origin(&self) -> f32 {
-        self.primary_chrome_band_bounds(
-            romacs_display_protocol::frame_chrome::FrameChromeKind::ToolBar,
-        )
-        .map_or(0.0, |bounds| bounds.y())
-    }
-
-    /// Hit-test menu bar items. Returns the item under (x, y), or None.
-    #[cfg(test)]
-    pub(super) fn menu_bar_hit_test(&self, x: f32, _y: f32) -> Option<MenuBarHit> {
-        self.primary_menu_hit_test(x, _y)
-    }
-
-    #[cfg(test)]
-    fn primary_chrome_band_bounds(
-        &self,
-        kind: romacs_display_protocol::frame_chrome::FrameChromeKind,
-    ) -> Option<FrameRect> {
-        self.frame_windows
-            .primary_window()
-            .and_then(|ws| ws.render.compositor.current_frame.as_ref())
-            .and_then(|frame| frame.frame_chrome.band(kind))
-            .map(|band| band.bounds())
-    }
-
-    #[cfg(test)]
-    fn primary_menu_hit_test(&self, x: f32, y: f32) -> Option<MenuBarHit> {
-        let frame = self
-            .frame_windows
-            .primary_window()?
-            .render
-            .compositor
-            .current_frame
-            .as_ref()?;
-        let (ChromeAction::OpenMenu { index, key }, bounds) = frame_chrome_hit(frame, x, y)? else {
-            return None;
-        };
-        Some(MenuBarHit {
-            index: *index,
-            key: key.clone(),
-            menu_x: bounds.x(),
-            anchor: PopupAnchorRect::new(bounds.x(), bounds.y(), bounds.width(), bounds.height()),
-        })
     }
 
     /// Detect if the mouse is on a resize edge of a borderless window.

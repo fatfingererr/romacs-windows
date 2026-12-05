@@ -646,6 +646,76 @@ fn timer_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) ->
     Ok(ran)
 }
 
+/// Service ready process output and ripe non-idle timers when an unread batch
+/// yields its budget, without entering Emacs idle mode or blocking.
+fn service_non_idle(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
+    vm.timer_stop_idle();
+    let process_ran = !vm.eval_source("(and (fboundp 'romacs--process-idle) (romacs--process-idle))")?.is_nil();
+    // Ensure a process filter cannot leave idleness active before running ordinary timers.
+    vm.timer_stop_idle();
+    let timer_ran = if vm.next_timer_deadline()?.is_some_and(|left| left.is_zero()) {
+        timer_turns(vm, waits)?
+    } else {
+        false
+    };
+    Ok(process_ran || timer_ran)
+}
+
+/// Run non-command Lisp (idle pass, timers, or unread-yield servicing) with
+/// `Lent` presentation handoff and non-command busy state. Returns `Ok(None)`
+/// when a native window close ended the session during the pass.
+fn run_non_command<T>(
+    vm: &mut Vm,
+    host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
+    lent: Lent<'_>,
+    sender: &PaintSender,
+    run: impl FnOnce(&mut Vm) -> Result<T, String>,
+) -> Result<Option<Result<T, String>>, String> {
+    let Lent { live, width, height } = lent;
+    let (result, closed) = Lent { live, width, height }.run(host, |_| {
+        vm.enter_non_command_busy();
+        let result = run(vm);
+        leave_evaluator_busy(vm, sender);
+        result
+    });
+    if closed && close_window(vm, host, Lent { live, width, height })? {
+        return Ok(None);
+    }
+    Ok(Some(result))
+}
+
+/// Service ready process output and ripe ordinary timers after an unread
+/// batch spent its budget, syncing echo and redisplay state. Returns an exit
+/// if a window close or `romacs-gui-quit-requested` ended the session.
+fn service_unread_yield(
+    vm: &mut Vm,
+    host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
+    lent: Lent<'_>,
+    waits: &mut romacs_vm_gui::turn_waits::TurnWaits,
+    trigger: &mut trigger::Trigger,
+    previous: &Shown,
+    sender: &PaintSender,
+) -> Result<Option<exit::Exit>, String> {
+    let Lent { live, width, height } = lent;
+    let Some(serviced) = run_non_command(vm, host, Lent { live, width, height }, sender, |vm| {
+        service_non_idle(vm, waits)
+    })? else {
+        return Ok(Some(exit::Exit::new("window-close", "", 0)));
+    };
+    let ran = serviced.unwrap_or_else(|error| {
+        let _ = echo::show(vm, &format!("Timer: {error}"));
+        true
+    });
+    if ran {
+        echo::sync_current_message(vm)?;
+        trigger.after_lisp(vm, false, live, previous, sender, host)?;
+    }
+    if vm.variable_non_nil("romacs-gui-quit-requested") == Some(true) {
+        return Ok(Some(exit::Exit::new("gui-quit", "", 0)));
+    }
+    Ok(None)
+}
+
 /// A live frame: this redisplay's Lisp first, the window change functions a
 /// turn that may wait in WAITS (`Vm::run_redisplay_turn`).
 fn live_frame(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
@@ -1110,6 +1180,58 @@ mod send_end_tests {
         let found = found.expect("the end was there when the wait began");
         assert!(found.held);
         assert_eq!(found.end, exit::Exit::new("evaluator-error", "x", 1));
+    }
+
+    #[test]
+    fn non_idle_service_runs_ordinary_timers_and_process_output_without_idling() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(non_idle_service_body)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn non_idle_service_body() {
+        let (mut vm, loadup) = test_world::chain(test_world::Boot {
+            echo_area: true,
+            ..test_world::Boot::GNU_ONLY
+        });
+        test_home::private_home(&mut vm, "non-idle-service");
+        startup::resume_loadup(&mut vm, startup::Launch::GnuOnly, loadup).unwrap();
+        vm.set_host_parking(true);
+        let printed = |vm: &mut Vm, source: &str| vm.eval_source(source).unwrap().display().unwrap();
+        printed(
+            &mut vm,
+            "(setq timer-list nil timer-idle-list nil probe nil proc-out nil
+                   unread-command-events (list ?a))
+             (run-with-timer 0 nil (lambda () (push 'ordinary probe)))
+             (run-with-idle-timer 0 nil (lambda () (push 'idle probe)))
+             (make-process :name \"non-idle-echo\"
+                           :command '(\"sh\" \"-c\" \"printf hi\")
+                           :filter (lambda (_ s) (push s proc-out)))",
+        );
+        let mut waits = romacs_vm_gui::turn_waits::TurnWaits::default();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut ran_any = false;
+        while printed(&mut vm, "proc-out") == "nil" && Instant::now() < deadline {
+            if service_non_idle(&mut vm, &mut waits).unwrap() {
+                ran_any = true;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert!(ran_any, "ordinary timer and/or process output should run");
+        assert_eq!(printed(&mut vm, "probe"), "(ordinary)", "only non-idle timer ran");
+        assert_eq!(printed(&mut vm, "proc-out"), "(\"hi\")", "ready process output ran");
+        assert_eq!(printed(&mut vm, "(current-idle-time)"), "nil", "must not enter idle mode");
+        assert!(vm.unread_pending(), "unread events remain queued");
+
+        // Once unread drains and the normal idle path runs, the idle timer fires.
+        vm.clear_unread_events();
+        let _ = timers::idle(&mut vm, false).unwrap();
+        assert!(timer_turns(&mut vm, &mut waits).unwrap());
+        assert_eq!(printed(&mut vm, "probe"), "(idle ordinary)");
     }
 }
 
@@ -1893,7 +2015,7 @@ fn evaluate(
                 Some(None)
             } else {
                 let event = event.expect("host input");
-                if matches!(event, InputEvent::WindowClose { .. }) {
+                if prompt::closes(&event) {
                     // A server's closed window may report its end twice.
                     if !host.borrow().window_shown() { continue; }
                     if !live || close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
@@ -2106,18 +2228,13 @@ fn evaluate(
                 // Timers run non-command Lisp: the first C-g queues as an
                 // ordinary key (like GNU's inhibit-quit), and a second C-g
                 // while the same pass is still running force-quits it.
-                let (idle, closed) = lent.run(&host, |_| {
-                    vm.enter_non_command_busy();
-                    let idle = timers::idle(&mut vm, auto_save).and_then(|idle| {
-                        let ran = timer_turns(&mut vm, &mut turn_waits)?;
-                        Ok(timers::Idle { ran: idle.ran || ran, ..idle })
-                    });
-                    leave_evaluator_busy(&mut vm, sender);
-                    idle
-                });
-                if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
+                let Some(idle) = run_non_command(&mut vm, &host, lent, sender, |vm| {
+                    let idle = timers::idle(vm, auto_save)?;
+                    let ran = timer_turns(vm, &mut turn_waits)?;
+                    Ok(timers::Idle { ran: idle.ran || ran, ..idle })
+                })? else {
                     return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
-                }
+                };
                 let idle = idle.unwrap_or_else(|error| {
                     let _ = echo::show(&mut vm, &format!("Timer: {error}"));
                     timers::Idle { ran: true, message: false, delay: None }
@@ -2154,6 +2271,13 @@ fn evaluate(
                     terminal_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},
+                }
+            } else if unread_budget == 0 && vm.unread_pending() {
+                // An unread batch spent its budget: service ready process
+                // output and ripe non-idle timers without entering idle mode.
+                let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
+                if let Some(end) = service_unread_yield(&mut vm, &host, lent, &mut turn_waits, &mut trigger, &previous, sender)? {
+                    return shutdown_editor(&mut vm, sender, end);
                 }
             }
             continue;

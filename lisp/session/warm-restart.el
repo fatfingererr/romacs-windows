@@ -60,6 +60,7 @@
 (defvar savehist-minibuffer-history-variables)
 (defvar savehist-additional-variables)
 (defvar uniquify-managed)
+(defvar vc-follow-symlinks)
 
 ;;;; The protocol packages use
 
@@ -1245,23 +1246,27 @@ FILE's own first when it visits one (`warm-restart--deferred')."
 (defun warm-restart--wake (buffer)
   "Give BUFFER, restored unseen, the modes its record names: its file's
 own mode, local variables and `find-file-hook' first when it visits one,
-then the record's major mode, minor modes and locals."
+then the record's major mode, minor modes and locals.
+It asks nothing, as it often runs on an idle timer with no one to answer:
+a question signals, and a link into version control stays the file its
+image names unless `vc-follow-symlinks' says to follow."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when-let* ((deferred warm-restart--deferred))
         (setq warm-restart--deferred nil)
-        (let ((record (car deferred)) (modified (buffer-modified-p)) (inhibit-read-only t))
-          ;; Its modes read the whole text, as at a visit; its narrowing stays.
-          (save-excursion
-            (save-restriction
-              (widen)
-              (with-demoted-errors "warm-restart: %S"
-                (when (cdr deferred)
-                  (let ((enable-local-variables :safe)) (normal-mode t))
-                  (run-hooks 'find-file-hook))
-                (warm-restart--set-mode record)
-                (warm-restart--apply-modes record))))
-          (set-buffer-modified-p modified)))))
+        (let ((record (car deferred)) (modified (buffer-modified-p)) (inhibit-read-only t)
+              (inhibit-interaction t) (vc-follow-symlinks (warm-restart--follow-symlinks)))
+          (when (cdr deferred)
+            (warm-restart--on-whole-text buffer (lambda ()
+                                                  (let ((enable-local-variables :safe)) (normal-mode t))
+                                                  (run-hooks 'find-file-hook))))
+          ;; A file hook may have killed it for another buffer (a followed
+          ;; link): the record is this buffer's alone.
+          (warm-restart--on-whole-text buffer (lambda ()
+                                                (warm-restart--set-mode record)
+                                                (warm-restart--apply-modes record)))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer (set-buffer-modified-p modified)))))))
   (setq warm-restart--deferred-buffers
         (cl-remove-if-not (lambda (b) (and (buffer-live-p b) (buffer-local-value 'warm-restart--deferred b)))
                           warm-restart--deferred-buffers))
@@ -1269,6 +1274,16 @@ then the record's major mode, minor modes and locals."
     (remove-hook 'window-buffer-change-functions #'warm-restart--wake-shown)
     (remove-hook 'before-save-hook #'warm-restart--wake-current)
     (advice-remove 'find-file-noselect #'warm-restart--wake-found)))
+
+(defun warm-restart--on-whole-text (buffer function)
+  "Call FUNCTION in BUFFER, when it is live, on its whole text, as at a
+visit, its errors demoted; its point and narrowing stay."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (save-excursion
+        (save-restriction
+          (widen)
+          (with-demoted-errors "warm-restart: %S" (funcall function)))))))
 
 (defun warm-restart--wake-found (buffer)
   "BUFFER, which `find-file-noselect' found, woken first."
@@ -1643,12 +1658,18 @@ windows show, with the buffers they are indirect to, and the rest."
     (cons (warm-restart--ordered shown)
           (warm-restart--ordered (cl-remove-if (lambda (record) (memq record shown)) records)))))
 
+(defun warm-restart--follow-symlinks ()
+  "`vc-follow-symlinks' for a buffer restored or woken with no one to ask:
+`ask' follows nothing, so the buffer stays the file its image names."
+  (let ((follow (bound-and-true-p vc-follow-symlinks)))
+    (unless (eq follow 'ask) follow)))
+
 (defun warm-restart--restore-one (record blobs buffers)
   "Restore RECORD with BLOBS into BUFFERS: passively, locking nothing, and
 asking nothing, since no one may be there to answer (a prompt signals,
 and the buffer is rescued as text).  Its problems."
   (let ((warm-restart-passive t) (create-lockfiles nil) (inhibit-interaction t)
-        (warm-restart--problems nil))
+        (vc-follow-symlinks (warm-restart--follow-symlinks)) (warm-restart--problems nil))
     ;; Whatever fails in one record, the next ones are restored.
     (condition-case err (warm-restart--restore-buffer record blobs buffers)
       (error (push (list :buffer (plist-get record :name) :reason (format "not restored: %s" (error-message-string err)))

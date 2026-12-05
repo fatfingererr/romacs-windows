@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::frame_chrome::PresentationId;
+use crate::PresentationId;
 use crate::geometry::{
     DeviceScale, FrameSpace, GeometryError, GeometryPoint, GeometryRect, GeometrySize,
     GeometryUnit, LogicalPixels, RootSurfaceSpace,

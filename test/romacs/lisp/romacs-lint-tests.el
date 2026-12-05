@@ -292,6 +292,21 @@ file, or a line of nothing, is not."
   "The repository this file is in, found as it loads: its tests run after
 `load-file-name' is gone, in a directory of their own.")
 
+(ert-deftest romacs-lint-tests-key-hints ()
+  "A string of UI Lisp spelling keys as a hint line does is a warning;
+counts, a command's \\=\\[...] and a bundled package's strings are not."
+  (let* ((root (expand-file-name romacs-lint-tests--root))
+         (text (concat romacs-lint-tests--cookie "\n"
+                       "(message \"s search · j saved · q quit\")\n"
+                       "(message \"3 files · 2 dirs\")\n"
+                       "(message \"\\\\[romacs-mail-search] search · \\\\[quit-window] quit\")\n"
+                       ";; C-c compose · q quit\n")))
+    (should (equal (mapcar #'car (romacs-lint--key-hints
+                                  text (expand-file-name "lisp/mail/romacs-lint-tests-ui.el" root) root))
+                   '(2)))
+    (should-not (romacs-lint--key-hints
+                 text (expand-file-name "lisp/packages/p/romacs-lint-tests-ui.el" root) root))))
+
 (ert-deftest romacs-lint-tests-the-loadup-bootstrap ()
   "The lint gives its findings on the file that boots the machine, which
 it loads into a machine already booted.  It runs in a machine of its own:

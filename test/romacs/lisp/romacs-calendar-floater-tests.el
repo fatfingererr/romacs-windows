@@ -237,7 +237,8 @@ an unbound completion (`C-x C-f') dismisses the floater and replays all keys."
             (should (equal (calendar-cursor-to-date) '(5 10 2028)))
             (let ((unread-command-events (list ?\C-f)))
               (romacs-popup--menu-key (kbd "C-x"))
-              (should (equal unread-command-events (listify-key-sequence (kbd "C-x C-f"))))
+              (should (equal unread-command-events
+                             (mapcar (lambda (ev) (cons 'no-record ev)) (listify-key-sequence (kbd "C-x C-f")))))
               (should (equal hidden (list cal)))))
         (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit))
         (delete-window window)))))

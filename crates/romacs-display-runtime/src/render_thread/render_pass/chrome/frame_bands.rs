@@ -1,178 +1,45 @@
-//! The frame's own furniture: the custom titlebar, the menu / tool / compact
-//! bars, and the rounded corner mask.
-//!
-//! Owns: the descriptor structs that carry each band's items, bounds and
-//! colors to the renderer, the read of `FrameChrome` that fills them from the
-//! presentation being drawn, and the `Color` -> `(r, g, b)` flattening the
-//! renderer's band entry points still take.
+//! The frame's own furniture: the custom titlebar and the rounded corner mask.
 //!
 //! What makes a band a band: it is part of the window's shape. It is there
-//! because the frame is configured that way, it occupies reserved geometry the
-//! layout engine already subtracted from the text area, and it is redrawn
-//! every frame with the same content until the presentation changes it.
-//! Nothing here animates, and nothing here asks for another frame — contrast
+//! because the frame is configured that way, and it is redrawn every frame
+//! with the same content until the configuration changes it. Nothing here
+//! animates, and nothing here asks for another frame — contrast
 //! `transient_overlays`, whose members exist because of something that just
 //! happened and several of which keep the frame dirty until they finish.
 //!
 //! Must not: own the order it is drawn in. The corner mask goes on *after* the
-//! visual bell, so it cannot be drawn in the same pass as the bars; `super`
+//! visual bell, so it cannot be drawn in the same pass as the titlebar; `super`
 //! keeps that sequence.
 
 use crate::render_thread::frame_windows::{GuiFrameNativeWindowState, GuiFrameRenderState};
-use crate::render_thread::state::{ToolbarResources, WindowChrome};
-use romacs_display_protocol::frame_chrome::{
-    CompactBarContent, FrameChromeContent, FrameRect, ToolBarContent,
-};
+use crate::render_thread::state::WindowChrome;
 use romacs_renderer_wgpu::WgpuRenderer;
 
-/// Flatten a protocol [`Color`] into the legacy `(r, g, b)` tuple the
-/// renderer's chrome-overlay draw fns still take. Alpha is dropped: GUI
-/// chrome colors are opaque sRGB. Follow-up: migrate the overlay draw
-/// fns themselves to `Color` and delete this.
-///
-/// [`Color`]: romacs_display_protocol::types::Color
-fn color_rgb_tuple(color: romacs_display_protocol::types::Color) -> (f32, f32, f32) {
-    (color.r, color.g, color.b)
-}
-
-pub(in crate::render_thread) fn frame_chrome_toolbar_bounds(
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-) -> Option<FrameRect> {
-    frame
-        .frame_chrome
-        .band(romacs_display_protocol::frame_chrome::FrameChromeKind::ToolBar)
-        .map(|band| band.bounds())
-}
-
-struct GuiFrameMenuBarOverlay<'a> {
-    items: &'a [romacs_display_protocol::frame_chrome::PositionedMenuHeading],
-    bounds: FrameRect,
-    fg: (f32, f32, f32),
-    bg: (f32, f32, f32),
-}
-
-struct GuiFrameToolBarOverlay<'a> {
-    content: &'a ToolBarContent,
-    bounds: FrameRect,
-    toolbar: &'a ToolbarResources,
-}
-
-struct GuiFrameCompactBarOverlay<'a> {
-    content: &'a CompactBarContent,
-    bounds: FrameRect,
-    toolbar: &'a ToolbarResources,
-}
-
-/// Draw the titlebar and whichever bars this presentation declares, in the
-/// order they stack: titlebar, menu bar, tool bar, compact bar.
-pub(super) fn draw(
+/// Draw the custom titlebar of an undecorated window.
+pub(super) fn draw_titlebar(
     renderer: &mut WgpuRenderer,
     native: &GuiFrameNativeWindowState,
     render: &mut GuiFrameRenderState,
     surface_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    toolbar: &ToolbarResources,
 ) {
-    let (width, height) = (native.content_size().0, native.content_size().1);
     let native_chrome = &native.chrome;
+    if native_chrome.decorations_enabled || native_chrome.titlebar_height <= 0.0 {
+        return;
+    }
+    let (width, height) = native.content_size();
     let titlebar_background = (frame.background.r, frame.background.g, frame.background.b);
-
-    let menu_bar = frame.frame_chrome.bands().iter().find_map(|band| {
-        let FrameChromeContent::MenuBar(content) = band.content() else {
-            return None;
-        };
-        Some((band.bounds(), content))
-    });
-    let tool_bar_content = frame.frame_chrome.bands().iter().find_map(|band| {
-        let FrameChromeContent::ToolBar(content) = band.content() else {
-            return None;
-        };
-        Some(content)
-    });
-    let tool_bar = frame_chrome_toolbar_bounds(frame).zip(tool_bar_content);
-    let compact_bar = frame.frame_chrome.bands().iter().find_map(|band| {
-        let FrameChromeContent::CompactBar(content) = band.content() else {
-            return None;
-        };
-        Some((band.bounds(), content))
-    });
-
-    let menu_bar = menu_bar.map(|(bounds, menu_bar)| GuiFrameMenuBarOverlay {
-        items: menu_bar.items(),
-        bounds,
-        fg: color_rgb_tuple(menu_bar.foreground()),
-        bg: color_rgb_tuple(menu_bar.background()),
-    });
-    let tool_bar = tool_bar.map(|(bounds, tool_bar)| GuiFrameToolBarOverlay {
-        content: tool_bar,
-        bounds,
-        toolbar,
-    });
-    let compact_bar = compact_bar.map(|(bounds, compact_bar)| GuiFrameCompactBarOverlay {
-        content: compact_bar,
-        bounds,
-        toolbar,
-    });
-
-    let interaction = render.chrome.interaction;
     let glyph_atlas = render.compositor.glyph_atlas.as_mut().unwrap();
-
-    if !native_chrome.decorations_enabled && native_chrome.titlebar_height > 0.0 {
-        renderer.render_custom_titlebar(
-            surface_view,
-            &native_chrome.title,
-            native_chrome.titlebar_height,
-            native_chrome.titlebar_hover,
-            Some(titlebar_background),
-            glyph_atlas,
-            width,
-            height,
-        );
-    }
-
-    if let Some(menu_bar) = menu_bar {
-        renderer.render_menu_bar(
-            surface_view,
-            menu_bar.items,
-            menu_bar.bounds,
-            menu_bar.fg,
-            menu_bar.bg,
-            interaction.menu_bar_hovered,
-            interaction.menu_bar_active,
-            glyph_atlas,
-            width,
-            height,
-        );
-    }
-
-    if let Some(tool_bar) = tool_bar {
-        renderer.render_toolbar(
-            surface_view,
-            tool_bar.content,
-            tool_bar.bounds,
-            tool_bar.toolbar.textures(),
-            interaction.toolbar_hovered,
-            interaction.toolbar_pressed,
-            width,
-            height,
-        );
-    }
-
-    if let Some(compact_bar) = compact_bar {
-        renderer.render_compact_bar(
-            surface_view,
-            compact_bar.content,
-            compact_bar.bounds,
-            compact_bar.toolbar.textures(),
-            interaction.compact_bar_menu_hovered,
-            interaction.compact_bar_menu_active,
-            interaction.compact_bar_tool_hovered,
-            interaction.compact_bar_tool_pressed,
-            glyph_atlas,
-            width,
-            height,
-        );
-    }
+    renderer.render_custom_titlebar(
+        surface_view,
+        &native_chrome.title,
+        native_chrome.titlebar_height,
+        native_chrome.titlebar_hover,
+        Some(titlebar_background),
+        glyph_atlas,
+        width,
+        height,
+    );
 }
 
 /// Cut the window's rounded corners out of whatever has been drawn so far.

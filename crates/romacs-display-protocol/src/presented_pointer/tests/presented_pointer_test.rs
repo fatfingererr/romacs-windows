@@ -27,7 +27,7 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> FrameRect {
 fn presented_hit_index_resolves_every_window_region_and_exact_text_position() {
     use crate::{
         DisplayWindowId, PresentedHitIndex, PresentedHitQuery, PresentedHitRegion,
-        PresentedRegionKind, PresentedTextPosition, frame_chrome::PresentationId,
+        PresentedRegionKind, PresentedTextPosition, PresentationId,
     };
 
     let presentation = PresentationId::new(41);
@@ -117,7 +117,7 @@ fn presented_hit_index_round_trips_exact_window_chrome_string_position() {
     use crate::{
         DisplayWindowId, GlyphStringId, PresentedHitIndex, PresentedHitQuery, PresentedHitRegion,
         PresentedRegionKind, PresentedStringPosition, PresentedWindowChromeArea,
-        frame_chrome::PresentationId,
+        PresentationId,
     };
 
     let presentation = PresentationId::new(42);
@@ -160,7 +160,7 @@ fn presented_hit_index_rejects_string_position_outside_its_typed_chrome_area() {
     use crate::{
         DisplayWindowId, GlyphStringId, PresentedHitError, PresentedHitIndex, PresentedHitRegion,
         PresentedRegionKind, PresentedStringPosition, PresentedWindowChromeArea,
-        frame_chrome::PresentationId,
+        PresentationId,
     };
 
     let presentation = PresentationId::new(43);
@@ -193,7 +193,7 @@ fn presented_hit_index_rejects_string_position_outside_its_typed_chrome_area() {
 fn presented_hit_index_uses_half_open_edges_z_order_and_rejects_stale_queries() {
     use crate::{
         DisplayWindowId, PresentedHitError, PresentedHitIndex, PresentedHitQuery,
-        PresentedHitRegion, PresentedRegionKind, frame_chrome::PresentationId,
+        PresentedHitRegion, PresentedRegionKind, PresentationId,
     };
 
     let presentation = PresentationId::new(8);
@@ -252,7 +252,7 @@ fn presented_hit_index_uses_half_open_edges_z_order_and_rejects_stale_queries() 
 fn presented_resize_handle_overrides_structural_window_region_without_changing_partition() {
     use crate::{
         DisplayWindowId, PresentedHitIndex, PresentedHitQuery, PresentedHitRegion,
-        PresentedRegionKind, frame_chrome::PresentationId,
+        PresentedRegionKind, PresentationId,
     };
 
     let presentation = PresentationId::new(8);
@@ -431,7 +431,7 @@ fn point_roles_transport_without_changing_physical_hit_bounds_or_legacy_json() {
 /// pointer move over such a frame.
 #[test]
 fn a_frame_without_hit_regions_answers_no_hit_at_its_presentation() {
-    use crate::{FrameGlyphBuffer, PresentedHitQuery, frame_chrome::PresentationId};
+    use crate::{FrameGlyphBuffer, PresentedHitQuery, PresentationId};
 
     let mut frame = FrameGlyphBuffer::with_size(200.0, 100.0);
     frame.presentation_id = PresentationId::new(9);

@@ -427,10 +427,10 @@ fn displayed_presentations_include_root_and_children_for_atomic_retirement() {
         false,
     );
     let mut root = make_frame(0x42, 0);
-    root.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(7);
+    root.presentation_id = romacs_display_protocol::PresentationId::new(7);
     render.set_current_frame(Some(root));
     let mut child = make_frame(0x99, 0x42);
-    child.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(8);
+    child.presentation_id = romacs_display_protocol::PresentationId::new(8);
     render.compositor.child_frames.update_frame(child);
 
     assert_eq!(
@@ -444,7 +444,7 @@ fn displayed_presentations_include_root_and_children_for_atomic_retirement() {
 fn runtime_semantic_hit_query_uses_target_frame_presentation_and_rejects_stale_ids() {
     use romacs_display_protocol::{
         DisplayWindowId, FrameRect, PresentedHitError, PresentedHitIndex, PresentedHitRegion,
-        PresentedRegionKind, PresentedTextPosition, frame_chrome::PresentationId,
+        PresentedRegionKind, PresentedTextPosition, PresentationId,
     };
 
     let mut render = GuiFrameRenderState::new_without_device(

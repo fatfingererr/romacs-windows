@@ -39,7 +39,7 @@ use super::RenderApp;
 use super::frame_windows::{
     FrameLifecycle, GuiFrameNativeWindowState, GuiFrameRenderState, GuiFrameWindowState,
 };
-use super::state::{ChildFrameStyle, ToolbarResources};
+use super::state::ChildFrameStyle;
 use romacs_renderer_wgpu::{SnapshotSize, WgpuRenderer};
 
 /// A frame drawn and ready to present.
@@ -59,7 +59,6 @@ struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
     child_frame_style: &'a ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &'a ToolbarResources,
     /// What every native model's texture shows for this frame.
     models: &'a super::models::ModelPicture,
 }
@@ -92,7 +91,7 @@ fn render_frame_window_contents(
     );
     let still_active = render.compositor.renderer_effects.needs_redraw() || panes_animating;
 
-    chrome::render_frame_window_overlays_with_toolbar_resources(
+    chrome::render_frame_window_overlays(
         renderer,
         native,
         render,
@@ -101,7 +100,6 @@ fn render_frame_window_contents(
         cursor_visible,
         inputs.child_frame_style,
         inputs.scroll_indicators_enabled,
-        inputs.toolbar,
     )?;
     if still_active {
         render.mark_dirty();
@@ -133,7 +131,6 @@ fn render_frame_window_contents_to_surface(
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &ToolbarResources,
     extra_line_spacing: f32,
     extra_letter_spacing: f32,
     compositor_only_hint: bool,
@@ -165,7 +162,6 @@ fn render_frame_window_contents_to_surface(
         window_state,
         child_frame_style,
         scroll_indicators_enabled,
-        toolbar,
         extra_line_spacing,
         extra_letter_spacing,
         compositor_only_hint,
@@ -188,7 +184,6 @@ fn render_frame_window_contents_reserved(
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &ToolbarResources,
     extra_line_spacing: f32,
     extra_letter_spacing: f32,
     compositor_only_hint: bool,
@@ -315,7 +310,6 @@ fn render_frame_window_contents_reserved(
         present_mapping,
         child_frame_style,
         scroll_indicators_enabled,
-        toolbar,
         models,
     };
 

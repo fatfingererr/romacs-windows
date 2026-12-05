@@ -12,6 +12,7 @@
 ;;; Code:
 
 (require 'romacs-browser)
+(require 'romacs-key-hint)
 
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 
@@ -128,9 +129,8 @@ owner-only (`#o600'), and ignores I/O errors so logging never disrupts browsing.
           (insert-file-contents file))
       (insert (propertize (format "No browser diagnostic log yet (%s).\n" file)
                           'face 'romacs-browser-log-empty))
-      (insert (propertize (substitute-command-keys
-                           "Press \\<romacs-browser-log-mode-map>\\[revert-buffer] to refresh or \\[quit-window] to quit.\n")
-                          'face 'romacs-browser-log-empty)))
+      (insert (romacs-key-hint "Press \\[revert-buffer] to refresh or \\[quit-window] to quit.\n"
+                               'romacs-browser-log-empty)))
     (goto-char (point-max))
     (dolist (win (get-buffer-window-list (current-buffer) nil t))
       (set-window-point win (point-max)))))

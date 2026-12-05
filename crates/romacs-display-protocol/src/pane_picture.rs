@@ -56,7 +56,7 @@ fn in_slot(id: u32, slot: u8) -> bool {
 }
 
 /// Who allocates an image id: the `u32` [`ImageId`] split so that no two
-/// allocators share one. The renderer's own (its toolbar) are
+/// allocators share one. The renderer's reserved range is
 /// `[1, 1 << 24)`, the master VM's `[1 << 24, 1 << 31)`, and owner slot
 /// k's `[(1 << 31) + k * 2^23, (1 << 31) + (k + 1) * 2^23)`; slot 255 has
 /// none.

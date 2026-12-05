@@ -20,7 +20,6 @@ use super::frame_windows::{
     FrameLifecycle, GuiFrameRenderState, GuiFrameWindowManager, GuiFrameWindowState,
 };
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
-pub(super) use super::toolbar::ToolbarResources;
 
 /// Decoded image facts shared from the render thread to the evaluator.
 ///
@@ -358,40 +357,6 @@ pub(super) struct ImeCursorArea {
     pub(super) height: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GuiChromeInteractionState {
-    pub(super) menu_bar_hovered: Option<u32>,
-    pub(super) menu_bar_active: Option<u32>,
-    pub(super) toolbar_hovered: Option<u32>,
-    pub(super) toolbar_pressed: Option<u32>,
-    pub(super) toolbar_press_captured: bool,
-    pub(super) compact_bar_menu_hovered: Option<u32>,
-    pub(super) compact_bar_menu_active: Option<u32>,
-    pub(super) compact_bar_tool_hovered: Option<u32>,
-    pub(super) compact_bar_tool_pressed: Option<u32>,
-}
-
-impl GuiChromeInteractionState {
-    pub(super) fn clear_menu_bar(&mut self) {
-        self.menu_bar_hovered = None;
-        self.menu_bar_active = None;
-    }
-
-    pub(super) fn clear_toolbar(&mut self) {
-        self.toolbar_hovered = None;
-        self.toolbar_pressed = None;
-        // Preserve press capture across chrome removal so a chrome press does
-        // not leak a buffer release if the toolbar disappears mid-click.
-    }
-
-    pub(super) fn clear_compact_bar(&mut self) {
-        self.compact_bar_menu_hovered = None;
-        self.compact_bar_menu_active = None;
-        self.compact_bar_tool_hovered = None;
-        self.compact_bar_tool_pressed = None;
-    }
-}
-
 pub(super) struct ChildFrameStyle {
     pub(super) corner_radius: f32,
     pub(super) shadow_enabled: bool,
@@ -439,7 +404,6 @@ pub(super) struct RenderApp {
     pub(super) pane_states: super::pane_layers::PaneStates,
     /// The over-pane hook, installed once for the app's life.
     pub(super) over_pane: super::pane_layers::SharedOverPane,
-    pub(super) menu_bar: crate::menu_bar::MenuBar,
 
     /// Display-lifetime owner for decoded application icon data and native
     /// Wayland toplevel-icon protocol state.
@@ -510,7 +474,6 @@ pub(super) struct RenderApp {
     pub(super) scene_children: Vec<u64>,
 
     pub(super) child_frame_style: ChildFrameStyle,
-    pub(super) toolbar: ToolbarResources,
 
     pub(super) scroll_indicators_enabled: bool,
 
@@ -687,7 +650,6 @@ impl RenderApp {
             startup_error: None,
             startup_commands: Default::default(),
             frame_opacity: Default::default(),
-            menu_bar: crate::menu_bar::MenuBar::default(),
             renderer: None,
             backend_profile,
             render_policy,
@@ -708,7 +670,6 @@ impl RenderApp {
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),
-            toolbar: ToolbarResources::default(),
             scroll_indicators_enabled: false,
             extra_line_spacing: 0.0,
             extra_letter_spacing: 0.0,

@@ -303,7 +303,6 @@ impl RenderApp {
                 event_loop.exit();
                 return;
             }
-            self.menu_bar.close();
             let recovered = self.recover_from_device_loss(event_loop);
             // A rebuild can take a while: observe again.
             let now = romacs_display_protocol::frame_time::observe_platform_now();
@@ -353,14 +352,6 @@ impl RenderApp {
             return;
         }
 
-        if self
-            .menu_bar
-            .owner()
-            .is_some_and(|id| self.frame_windows.destroy_pending(id))
-        {
-            self.menu_bar.close();
-        }
-
         if let Some(gpu) = &self.gpu {
             self.frame_windows.process_creates(
                 event_loop,
@@ -375,13 +366,6 @@ impl RenderApp {
         for frame_id in &destroyed {
             self.note_models_window_destroyed(*frame_id);
         }
-        if self
-            .menu_bar
-            .owner()
-            .is_some_and(|owner| destroyed.contains(&owner))
-        {
-            self.menu_bar.close();
-        }
         if let Some(renderer) = self.renderer.as_mut() {
             for frame_id in destroyed {
                 renderer.forget_gpu_budget_frame_window(frame_id);
@@ -389,7 +373,6 @@ impl RenderApp {
         }
 
         self.refresh_frame_state();
-        self.synchronize_toolbar_resources();
 
         // Frame ingestion is the ownership edge for image textures. Publish
         // the newest accepted/queued presentation fence before decode uploads,

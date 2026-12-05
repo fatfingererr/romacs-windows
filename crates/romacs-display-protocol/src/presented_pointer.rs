@@ -1,7 +1,39 @@
 //! Presentation-qualified semantic hit testing: which window region, text
 //! position or chrome string a point of one presented frame lands on.
 
-use crate::{DisplayWindowId, FrameRect, PresentationId};
+use crate::types::Rect;
+use crate::{DisplayWindowId, PresentationId};
+
+/// A rectangle in a frame's own nonnegative logical-pixel space.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct FrameRect(Rect);
+
+impl FrameRect {
+    /// `None` unless the origin and extent are finite and nonnegative.
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Option<Self> {
+        [x, y, width, height]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+            .then(|| Self(Rect::new(x, y, width, height)))
+    }
+
+    pub fn x(self) -> f32 {
+        self.0.x
+    }
+
+    pub fn y(self) -> f32 {
+        self.0.y
+    }
+
+    pub fn width(self) -> f32 {
+        self.0.width
+    }
+
+    pub fn height(self) -> f32 {
+        self.0.height
+    }
+}
 
 /// Semantic area resolved from the immutable geometry of one presentation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
