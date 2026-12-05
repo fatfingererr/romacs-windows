@@ -30037,6 +30037,11 @@ Interactively, the revision at point in a log, else one read.
 (register-definition-prefixes "vc-change" '("vc-change-"))
 
 
+;;; Generated autoloads from vc/vc-change-marks.el
+
+(register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
+
+
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -30198,6 +30203,19 @@ merges, rebases, picks, resets, tags, bisects, stashes and remotes." t)
 ;;; Generated autoloads from vc/vc-ops-stash.el
 
 (register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-rebase.el
+
+(autoload 'vc-rebase-interactive "vc-rebase"
+"Plan a rewrite of HEAD's commits after BASE in a buffer of its own:
+reorder, reword, edit, squash, fix up or drop each, then rewrite.  With
+TARGET, the newer end of a marked range, refused unless it is HEAD.
+Interactively, the marked range in a log, else the commit at point, else
+one read.
+
+(fn BASE &optional TARGET)" t)
+(register-definition-prefixes "vc-rebase" '("vc-rebase-"))
 
 
 ;;; Generated autoloads from vc/vc-reflog.el
