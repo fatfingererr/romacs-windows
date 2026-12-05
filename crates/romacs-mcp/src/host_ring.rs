@@ -116,6 +116,7 @@ pub struct StatusTracker {
     seq_reserved: u64,
     last_turn_seq: Option<u64>,
     done_seq: u64,
+    turns: u64,
     in_turn: bool,
     active_prompt: Option<String>,
     superseded_prompts: VecDeque<String>,
@@ -137,6 +138,7 @@ impl StatusTracker {
             seq_reserved: base_seq.saturating_add(SEQ_RESERVE),
             last_turn_seq: None,
             done_seq: 0,
+            turns: initial_turns(dir),
             in_turn: false,
             active_prompt: None,
             superseded_prompts: VecDeque::new(),
@@ -313,6 +315,7 @@ impl StatusTracker {
 
     fn finish_turn(&mut self, seq: u64, payload: &Json) {
         self.done_seq = seq;
+        self.turns = self.turns.saturating_add(1);
         if let Some(reason) = result_error(payload) {
             self.failed = Some(reason);
         }
@@ -347,6 +350,7 @@ impl StatusTracker {
             "seqReserved": self.seq_reserved,
             "turnSeq": self.last_turn_seq,
             "doneSeq": self.done_seq,
+            "turns": self.turns,
             "attention": self.asks.len(),
             "asksBytes": asks_bytes,
             "failed": self.failed,
@@ -463,6 +467,7 @@ impl RingStore {
             "seq": self.status.seq,
             "turnSeq": self.active_turn_seq(),
             "doneSeq": self.status.done_seq,
+            "turns": self.status.turns,
         });
         if !harness {
             ack["notesOnly"] = json!(true);
@@ -822,6 +827,14 @@ fn now_secs() -> f64 {
 
 fn log_size(path: Option<&Path>) -> u64 {
     path.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len())
+}
+
+fn initial_turns(dir: &Path) -> u64 {
+    std::fs::read_to_string(dir.join("status.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Json>(&text).ok())
+        .and_then(|doc| doc.get("turns").and_then(Json::as_u64))
+        .unwrap_or(0)
 }
 
 fn initial_seq(dir: &Path, seq_floor: u64) -> u64 {
@@ -1285,6 +1298,7 @@ mod tests {
         assert_eq!(st["state"], "idle");
         assert_eq!(st["doneSeq"], 6);
         assert_eq!(st["failed"], "boom");
+        assert_eq!(st["turns"], 1);
         std::fs::remove_dir_all(dir).unwrap();
 
         let adir = temp_dir("agy-status");
@@ -1302,6 +1316,12 @@ mod tests {
         assert_eq!(st["state"], "idle");
         assert_eq!(st["doneSeq"], 5);
         assert_eq!(st["failed"], "limit");
+        assert_eq!(st["turns"], 1);
+        // A later run of the session counts on from the turns it ended.
+        let mut again = StatusTracker::open(&adir, 5, "agy".into(), "run-b".into()).unwrap();
+        keep_status(&mut again, 6, "in", &json!({"jsonrpc": "2.0", "id": "session/prompt:7", "method": "session/prompt"}));
+        keep_status(&mut again, 7, "out", &json!({"jsonrpc": "2.0", "id": "session/prompt:7", "result": {"stopReason": "end_turn"}}));
+        assert_eq!(read_status(&adir)["turns"], 2);
         std::fs::remove_dir_all(adir).unwrap();
     }
 

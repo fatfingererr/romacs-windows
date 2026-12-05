@@ -536,6 +536,9 @@ Signals on an unreadable journal; returns non-nil when handled."
             (let ((page (if large
                             (romacs--harness-log-fill handle 'up 2 262144 1048576)
                           (romacs--harness-log-fill handle 'up 100000 524288 1048576))))
+              ;; Its turns before this page, or in SQLite, are counted when asked.
+              (when (or large (romacs-agent-events-p session))
+                (puthash session t romacs-agent--turns-partial))
               (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
                 (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
               (dolist (item (plist-get page :items))

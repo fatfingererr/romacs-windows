@@ -108,6 +108,14 @@ impl Leaf<'_> {
         self.vm.agent_logs.open.remove(&handle);
     }
 
+    /// The turns the `journal.jsonl` at PATH saw end.
+    pub(crate) fn agent_journal_turns(&mut self, path: Value) -> Out {
+        gated()?;
+        let path = PathBuf::from(OsString::from_vec(self.file_name_bytes(path)?));
+        let count = romacs_agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
+        number(count)
+    }
+
     /// PAGE as `romacs--harness-log-fill` gives it.
     fn agent_log_page(&mut self, page: Page) -> Out {
         let mut items = Vec::with_capacity(page.items.len());

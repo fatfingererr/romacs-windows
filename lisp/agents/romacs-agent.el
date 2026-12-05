@@ -3444,12 +3444,16 @@ declares `:ring t' (Codex fresh threads and agy), or nil otherwise."
     ("starting" 'starting) ("running" 'running) ("ask" 'waiting-approval)
     ("idle" 'idle) ("unstarted" 'unstarted) ("exited" 'ended)))
 
+(defvar romacs-agent--turns-partial (make-hash-table :test #'eq :weakness 'key)
+  "Sessions loaded from a partial tail whose full turn count is uncounted.")
+
 (defun romacs-agent--apply-status (session status &optional keep-seq)
   "Apply host STATUS fields to SESSION and return its mapped state symbol.
 When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
   (when (hash-table-p status)
     (let ((seq (gethash "seq" status))
           (done (gethash "doneSeq" status))
+          (turns (gethash "turns" status))
           (failed (romacs-agent--value (gethash "failed" status)))
           (state (romacs-agent--status-state (gethash "state" status))))
       (when (and (not keep-seq) (integerp seq) (> seq (romacs-agent-seq session)))
@@ -3457,6 +3461,8 @@ When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
       (when (and (integerp done) (> done (romacs-agent-completed-seq session)))
         (setf (romacs-agent-completed-seq session) done
               (romacs-agent-done-seq session) done))
+      (when (and (not keep-seq) (integerp turns) (> turns (romacs-agent-turns session)))
+        (setf (romacs-agent-turns session) turns))
       (when (stringp failed) (setf (romacs-agent-failed session) failed))
       state)))
 

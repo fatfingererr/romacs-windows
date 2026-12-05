@@ -21,6 +21,7 @@
 //! earlier page gave.
 
 mod claude;
+pub mod journal;
 mod lines;
 mod page;
 pub mod rows;

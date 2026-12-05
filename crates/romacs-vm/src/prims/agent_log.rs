@@ -38,6 +38,13 @@ fn agent_log_close(cx, handle: Integer) {
     Ok(Value::NIL)
 }}
 
+// (romacs--journal-turn-count PATH): count completed turns in `journal.jsonl'
+// at PATH by scanning wire turn-end markers.
+defsubr! { name = "romacs--journal-turn-count", gnu = "romacs:agent-log", effect = Global,
+fn agent_journal_turns(cx, path: Value) {
+    cx.agent_journal_turns(path)
+}}
+
 // (romacs--agent-rows-candidates ROOT EXCLUDE OFFSET LIMIT INCLUDE-CHILDREN
 // INCLUDE-SETTLED): select filtered candidate IDs under ROOT in one scan.
 // Return (:attention IDS :recent PAIRS :more N :total TOTAL), PAIRS a page

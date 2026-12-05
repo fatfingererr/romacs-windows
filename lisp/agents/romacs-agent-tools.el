@@ -402,8 +402,11 @@ delegated tasks with ALL."
      (romacs-agent-index-prefixed-ids prefix))))
 
 (defun romacs-agent-tools--ask-owner (id)
-  "Load session ID if known, returning t when found or nil otherwise."
-  (and (romacs-agent-get id) t))
+  "Load session ID if known, its turns counted in full when it loaded from
+its records' tail (`romacs-agent-tools--count-turns'); t when found."
+  (when-let* ((session (romacs-agent-get id)))
+    (romacs-agent-tools--count-turns session)
+    t))
 
 (defun romacs-agent-tools--resolve (id)
   "The id of the task named by ID, exact or a unique prefix the caller
@@ -416,6 +419,30 @@ sees, asked of its owner (`romacs-agent-tools--ask-owner').  A
                     id (string-join matches ", ")))
       (or (and matches (romacs-agent-tools--ask-owner (car matches)) (car matches))
           (user-error "No task %s. Call romacs_task_list for task ids." id)))))
+
+(declare-function romacs--journal-turn-count "crates/romacs-vm/src/prims/agent_log.rs" (path))
+(declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events--db "romacs-agent-events" ())
+
+(defun romacs-agent-tools--count-turns (session)
+  "Count SESSION's turns once when it loaded from its records' tail
+\(`romacs-agent--turns-partial'): its journal's turn ends or its SQLite
+prompts, whichever are more."
+  (when (gethash session romacs-agent--turns-partial)
+    (remhash session romacs-agent--turns-partial)
+    (let* ((dir (romacs-agent-dir session))
+           (journal (and dir (expand-file-name "journal.jsonl" dir)))
+           (count (max (or (and journal (file-regular-p journal) (ignore-errors (romacs--journal-turn-count journal))) 0)
+                       (or (and (romacs-agent-events-p session)
+                                (caar (sqlite-select
+                                       (romacs-agent-events--db)
+                                       (concat "select count(*) from events where session = ? and kind = 'in'"
+                                               " and json_extract(record, '$.in.romacsRequest') is not null")
+                                       (list (romacs-agent-id session)))))
+                           0))))
+      (when (> count (romacs-agent-turns session))
+        (setf (romacs-agent-turns session) count)
+        (romacs-agent--summary-stale (romacs-agent-id session))))))
 
 (defun romacs-agent-tools--told (id answer)
   "Return ANSWER applied to ID after ensuring session ID is loaded."
