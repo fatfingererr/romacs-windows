@@ -255,9 +255,11 @@ new one comes, folds and point kept."
   (interactive nil vc-status-mode)
   ;; Asked for by hand: whatever write held the buffer ends with it.
   (when (and vc-change--writing (called-interactively-p 'any)) (setq vc-change--writing 'done))
-  (let ((state (vc-status--state)))
+  (let ((state (vc-status--state)) (slow vc-status--slow))
     (vc-change-stop)
     (vc-status--settled)
+    ;; The notice was the read just stopped's.
+    (when slow (vc-status--rerender))
     (setq vc-status--stale nil vc-change--refine-queue nil
           vc-change--refined (make-hash-table :test #'eq :weakness 'key))
     (let ((buffer (current-buffer)) (generation vc-change--generation))
@@ -286,10 +288,13 @@ new one comes, folds and point kept."
     (vc-status--restore state)))
 
 (defun vc-status-stop ()
-  "Stop reading the status; the buffer keeps showing the last one read."
+  "Stop reading the status; the buffer keeps showing the last one read.
+A write under way is never stopped; the read after one is, ending it."
   (interactive nil vc-status-mode)
-  (unless (vc-change-busy-p) (user-error "Not reading the status"))
+  (cond ((eq vc-change--writing t) (user-error "Busy with the last change; it is not stopped"))
+        ((not (vc-change-busy-p)) (user-error "Not reading the status")))
   (vc-change-stop)
+  (vc-change-end-write)
   (vc-status--settled)
   (unless vc-status--data (setq vc-status--error "Stopped reading the status"))
   (vc-status--rerender)

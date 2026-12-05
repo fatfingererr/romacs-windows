@@ -152,9 +152,12 @@ CALLBACK runs in this buffer, unless it died or was refreshed since."
 
 (defun vc-change-stop ()
   "Stop this view's backend calls and drop the results still to come."
-  (mapc #'vc-change-cancel vc-change--stops)
-  (setq vc-change--stops nil vc-change--pending 0
-        vc-change--generation (cl-incf vc-change--generations)))
+  (let ((stops vc-change--stops))
+    ;; A new generation first: a call stopped answers at once, from inside
+    ;; its stopper, and that answer is dropped too.
+    (setq vc-change--stops nil vc-change--pending 0
+          vc-change--generation (cl-incf vc-change--generations))
+    (mapc #'vc-change-cancel stops)))
 
 (defun vc-change--resolved (endpoint)
   "ENDPOINT as this refresh resolved it: a revision by its object name."
