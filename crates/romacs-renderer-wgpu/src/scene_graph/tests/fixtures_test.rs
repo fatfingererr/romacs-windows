@@ -1038,7 +1038,6 @@ fn media_sources(gpu: &Gpu) -> (ImageCache, ShaderSurfaceCache) {
     surfaces.render_pending(
         &gpu.device,
         &gpu.queue,
-        &Default::default(),
         romacs_display_protocol::frame_time::FrameSample::new(now, std::time::Duration::ZERO),
     );
     (images, surfaces)
