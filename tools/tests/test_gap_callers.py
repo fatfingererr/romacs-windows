@@ -28,6 +28,7 @@ class CallsTest(unittest.TestCase):
         text = """(defun f ()
   (when (fboundp 'gone) (setq x 1) (gone))
   (and (functionp #'gone) (gone))
+  (when (fboundp (quote gone)) (gone))
   (if (not (fboundp 'gone)) nil (gone))
   (cond ((not (fboundp 'gone)) nil) ((gone))))"""
         self.assertEqual(sites(text), [])

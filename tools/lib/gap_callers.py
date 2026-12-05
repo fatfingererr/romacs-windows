@@ -70,6 +70,15 @@ def sources(root):
     return [(name, lf.read_file(path)) for name, path in paths if path.is_file()]
 
 
+def quoted_symbol(node):
+    """The symbol NODE quotes: `'S', `#'S', `(quote S)' or `(function S)'; else None."""
+    if node.kind == 'atom' and node.prefix in ("'", "#'"):
+        return node.text
+    if lf.head(node) in ('quote', 'function') and len(node.kids) == 2 and node.kids[1].kind == 'atom':
+        return node.kids[1].text
+    return None
+
+
 def guard_tests(test):
     """(ASKED, DENIED): the names TEST asks `fboundp' or `functionp' of, and
     those it asks under a `not' or `null'."""
@@ -79,8 +88,8 @@ def guard_tests(test):
         if node.kind != 'list':
             continue
         h = lf.head(node)
-        if h in GUARDS and len(node.kids) == 2 and node.kids[1].prefix in ("'", "#'"):
-            (denied if negated else asked).add(node.kids[1].text)
+        if h in GUARDS and len(node.kids) == 2 and quoted_symbol(node.kids[1]):
+            (denied if negated else asked).add(quoted_symbol(node.kids[1]))
         pending.extend((kid, negated != (h in NEGATIONS)) for kid in node.kids)
     return asked, denied
 
