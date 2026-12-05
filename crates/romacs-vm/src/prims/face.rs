@@ -907,7 +907,7 @@ fn bitmap_list(cx: &mut Leaf<'_>, object: Value) -> std::result::Result<bool, Fa
     let size = |v: Value| v.integer_value().filter(|n| (1..=i64::from(i32::MAX)).contains(n));
     let (Some(width), Some(height)) = (size(width), size(height)) else { return Ok(false) };
     if !matches!(cx.kind(data), Kind::String | Kind::Bytes) { return Ok(false); }
-    let bytes = i64::try_from(cx.string_view(data)?.bytes().len()).unwrap_or(i64::MAX);
+    let bytes = i64::try_from(cx.string_view_from(data, 0)?.bytes().len()).unwrap_or(i64::MAX);
     Ok(height <= bytes / ((width + 7) / 8))
 }
 

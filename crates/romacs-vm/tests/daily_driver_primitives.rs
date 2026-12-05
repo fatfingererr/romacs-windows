@@ -182,3 +182,32 @@ fn other_window_scrolls_back_and_a_killed_buffer_has_no_lines() {
     let killed = r#"(let ((b (generate-new-buffer "ddp-killed-text"))) (with-current-buffer b (insert "abc\n")) (kill-buffer b) (buffer-line-statistics b))"#;
     assert_eq!(romacs(&[scroll.to_string(), killed.to_string()]), ["(22 57 1 t)", "(0 0 0.0)"]);
 }
+
+/// What GNU batch answers wrongly or cannot make: an edit mid-line leaves
+/// `buffer-line-statistics` the true counts (`VM2-LINE-STATS1`), a deleted
+/// child frame has no terminal while its parent's lives, and the
+/// x-display- queries take the display's own name, refuse another's and
+/// refuse a deleted frame.
+#[test]
+fn edits_deleted_frames_and_display_names() {
+    let cases = [
+        r#"(with-temp-buffer (insert "abcdefgh\nij\nklmnopqrstu\nvw") (goto-char 6) (insert "X") (buffer-line-statistics))"#,
+        r"(let ((c (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 10) (height . 2)))))
+            (delete-frame c)
+            (list (and (terminal-live-p (frame-terminal)) t) (terminal-live-p c)
+                  (let ((e (condition-case e (tty-type c) (error e)))) (list (car e) (cadr e) (eq (nth 2 e) c)))
+                  (let ((e (condition-case e (controlling-tty-p c) (error e)))) (list (car e) (cadr e) (eq (nth 2 e) c)))
+                  (let ((e (condition-case e (x-display-pixel-width c) (error e)))) (list (car e) (cadr e) (eq (nth 2 e) c)))))",
+        r#"(let ((romacs-display (append '(:graphic t :pixel-width 1600 :pixel-height 900) romacs-display)))
+             (list (x-display-pixel-width (terminal-name)) (x-display-pixel-height (terminal-name))
+                   (condition-case e (x-display-pixel-width "definitely-not-a-display.invalid:12345") (error e))))"#,
+        r#"(list (condition-case e (x-display-pixel-width (terminal-name)) (error e))
+                 (condition-case e (x-display-pixel-height "definitely-not-a-display.invalid:12345") (error e)))"#,
+    ];
+    assert_eq!(romacs(&cases.map(ToString::to_string)), [
+        "(4 11 6.0)",
+        "(t nil (wrong-type-argument terminal-live-p t) (wrong-type-argument terminal-live-p t) (wrong-type-argument frame-live-p t))",
+        r#"(1600 900 (error "Cannot connect to display server definitely-not-a-display.invalid:12345"))"#,
+        r#"((error "Cannot connect to display server initial_terminal") (error "Cannot connect to display server definitely-not-a-display.invalid:12345"))"#,
+    ]);
+}

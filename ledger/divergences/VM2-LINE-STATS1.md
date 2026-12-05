@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| VM2-LINE-STATS1 | `buffer-line-statistics` | `Fbuffer_line_statistics` (`src/fns.c:6492`) scans the text before the gap, then after it; after a line the gap splits it skips as many bytes after the gap as the line held before it, so an edit mid-line changes its answer (`(3 9 6.33…)` for a text whose lines are 9, 2, 11 and 2 bytes). On a killed buffer that held text it reads the freed text and crashes | `crates/romacs-vm/src/prims/line_statistics.rs` counts every line of the whole text, narrowing aside, in internal bytes, with GNU's running mean: `(4 11 6.0)` there, wherever the last edit was. A killed buffer has no lines: `(0 0 0.0)`, GNU's answer for one that never held text | **Package-observable**: the true statistics where GNU's depend on its gap, and an answer where GNU crashes (`crates/romacs-vm/tests/daily_driver_primitives.rs`) | <!-- symbols: buffer-line-statistics, so-long-statistics-excessive-p -->
