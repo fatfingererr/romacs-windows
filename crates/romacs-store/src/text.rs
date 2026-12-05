@@ -415,6 +415,17 @@ impl Piece {
         }
     }
 
+    /// `to_tree`, but a small chunk is copied, at its size, into a chunk of
+    /// its own: unshared, so the next small insert can append to it.
+    pub(crate) fn to_own_tree(&self) -> Tree<Chunk> {
+        match self.small() {
+            Some((bytes, enc)) if matches!(self.data, PieceData::Chunks(_)) => {
+                Tree::from_items([Chunk::fresh(bytes, enc, self.summary, bytes.len())])
+            }
+            _ => self.to_tree(),
+        }
+    }
+
     /// Build a fresh-priority treap sharing this piece's bounded chunk backings.
     pub(crate) fn to_tree(&self) -> Tree<Chunk> {
         if self.is_empty() {
@@ -853,8 +864,8 @@ impl Text {
 
     /// Insert PIECE at byte AT (a character boundary) with fresh node priorities,
     /// coalescing small sequential inserts into a unique preceding chunk in place.
-    /// A small piece goes in as a fresh chunk of its own, which stays unique
-    /// for the next to append to.
+    /// A small piece goes in as a chunk of its own, which stays unique for
+    /// the next to append to.
     pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
         if piece.is_empty() {
             return;
@@ -875,10 +886,8 @@ impl Text {
         }
         let mid = if piece.needs_lower(self.multibyte) {
             piece.lower(self.multibyte).to_tree()
-        } else if let Some((bytes, enc)) = small {
-            Tree::from_items([Chunk::from_inline(bytes, enc, piece.summary)])
         } else {
-            piece.to_tree()
+            piece.to_own_tree()
         };
         let rest = self.tree.split_off(at);
         self.tree.append(mid);
