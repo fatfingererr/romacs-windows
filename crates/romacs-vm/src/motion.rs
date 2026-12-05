@@ -370,14 +370,18 @@ impl Vm {
 
     /// Motion by LINES buffer lines from byte PT of BUFFER's accessible text.
     pub(crate) fn line_motion(&self, buffer: Value, pt: usize, lines: i64) -> Result<(usize, i64)> {
+        // Only the newlines it crosses are read, never a count to ZV.
         let b = self.shown_text(buffer)?;
         let (begv, zv) = (b.accessible().start.0, b.accessible().end.0);
-        let (first, here, last) = (b.line_of_byte(ByteOffset(begv))?, b.line_of_byte(ByteOffset(pt.clamp(begv, zv)))?, b.line_of_byte(ByteOffset(zv))?);
-        let line = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        let want = line(here).saturating_add(lines);
-        if want > line(last) { return Ok((zv, line(last) - line(here))); }
-        let want = usize::try_from(want.max(line(first))).unwrap_or(first);
-        Ok((b.byte_of_line(want)?.0.max(begv), line(want) - line(here)))
+        let pt = pt.clamp(begv, zv);
+        if lines > 0 {
+            let wanted = crate::text::newline_count(lines);
+            let found = b.newlines_after(pt, zv, wanted);
+            return Ok(found.last.filter(|_| found.count == wanted).map_or((zv, found.lines()), |nl| (nl + 1, lines)));
+        }
+        let wanted = crate::text::newline_count(lines).saturating_add(1);
+        let found = b.newlines_before(pt, begv, wanted);
+        Ok(found.last.filter(|_| found.count == wanted).map_or((begv, -found.lines()), |nl| (nl + 1, lines)))
     }
 
     /// LINES buffer lines from byte PT of BUFFER as `line-move' counts
