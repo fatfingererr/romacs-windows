@@ -105,7 +105,7 @@
      (should-not (dom-by-tag neutral 'text))
      (should (equal (mapcar #'dom-text (dom-by-tag hidden 'text)) '("?")))
      (let ((mask (car (dom-by-tag hidden 'rect))))
-       (should (equal (dom-attr mask 'fill) "#202020"))
+       (should (equal (dom-attr mask 'fill) (gnosis-image--color 'gnosis-image-mask 'background)))
        (should (= (dom-attr mask 'fill-opacity) 1))
        (should (= (dom-attr mask 'width) 300.0)))
      (should-not (dom-by-tag revealed 'text))
@@ -988,6 +988,22 @@
           (when (buffer-live-p viewer)
             (with-current-buffer viewer (set-buffer-modified-p nil))
             (kill-buffer viewer)))))))
+
+(ert-deftest gnosis-image-mask-colours-follow-the-theme ()
+  "A mask without colours of its own is the theme's foreground, its cue
+text the theme's background; a face's own colour wins."
+  (cl-letf (((symbol-function 'face-attribute) (lambda (&rest _) 'unspecified))
+            ((symbol-function 'face-foreground) (lambda (&rest _) "#eeeeee"))
+            ((symbol-function 'face-background) (lambda (&rest _) "#111111")))
+    (should (equal (gnosis-image--color 'gnosis-image-mask 'background) "#eeeeee"))
+    (should (equal (gnosis-image--color 'gnosis-image-mask 'foreground) "#111111")))
+  (cl-letf (((symbol-function 'face-attribute) (lambda (&rest _) "unspecified-fg"))
+            ((symbol-function 'face-foreground) (lambda (&rest _) nil))
+            ((symbol-function 'face-background) (lambda (&rest _) nil)))
+    (should (equal (gnosis-image--color 'gnosis-image-mask 'background) "black"))
+    (should (equal (gnosis-image--color 'gnosis-image-mask 'foreground) "white")))
+  (cl-letf (((symbol-function 'face-attribute) (lambda (&rest _) "#336699")))
+    (should (equal (gnosis-image--color 'gnosis-image-selected 'foreground) "#336699"))))
 
 (provide 'gnosis-test-image)
 ;;; gnosis-test-image.el ends here

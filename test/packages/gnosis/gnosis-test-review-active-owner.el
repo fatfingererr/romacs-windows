@@ -649,14 +649,17 @@
               (setq before (gnosis-test-content--evidence))
               (should (nth (if (eq mode 'due) 0 1) before))
               (should (nth 3 before))
-              (let ((org-mode-hook
-                     (cons (lambda ()
-                             (when (and (eq mutation 'format) hook-ran)
-                               (with-current-buffer owner
-                                 (unless gnosis-review--retired
-                                   (gnosis-test-active-owner--repurpose t)
-                                   (setq map (current-local-map))))))
-                           org-mode-hook))
+              ;; `format': each Org format repurposes the owner, as a user
+              ;; Org hook may.
+              (cl-letf (((symbol-function 'gnosis-org-format-string)
+                     (let ((format-string (symbol-function 'gnosis-org-format-string)))
+                       (lambda (str)
+                         (when (and (eq mutation 'format) hook-ran)
+                           (with-current-buffer owner
+                             (unless gnosis-review--retired
+                               (gnosis-test-active-owner--repurpose t)
+                               (setq map (current-local-map)))))
+                         (funcall format-string str))))
                     (buffer-list-update-hook
                      (cons (lambda ()
                              (when (and (eq mutation 'return) hook-ran

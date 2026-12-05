@@ -423,18 +423,31 @@ Forward ACCEPTED-ALIASES only when supplied, preserving omitted updates."
     (when (and depth (= (recursion-depth) (1+ depth)))
       (abort-recursive-edit))))
 
-(defface gnosis-image-mask '((t (:background "#202020" :foreground "#ffffff")))
-  "Opaque answer coverage and neutral cue text." :group 'gnosis)
+(defface gnosis-image-mask '((t nil))
+  "Opaque answer coverage and neutral cue text.
+Without colours of its own the mask is the theme's foreground and its
+cue text the theme's background (`gnosis-image--color')." :group 'gnosis)
 (defface gnosis-image-selected '((t (:inherit match)))
   "Selected target outline." :group 'gnosis)
 (defface gnosis-image-outline '((t (:inherit shadow)))
   "Unselected annotation outline." :group 'gnosis)
 
+(defun gnosis-image--color-p (color)
+  "Return non-nil if COLOR is a color name, not a face's unspecified one."
+  (and (stringp color) (not (string-prefix-p "unspecified" color))))
+
 (defun gnosis-image--color (face attribute)
-  "Return usable SVG color from FACE ATTRIBUTE."
-  (let ((color (face-attribute face (intern (concat ":" (symbol-name attribute))) nil t)))
-    (if (and (stringp color) (not (string-prefix-p "unspecified" color))) color
-      (if (eq attribute 'background) "#202020" "#ffffff"))))
+  "Return usable SVG color from FACE ATTRIBUTE (`foreground' or `background').
+One FACE leaves unspecified is the theme's opposite, so it contrasts with
+the theme: the default face's foreground for a background, its background
+for a foreground; black or white where the theme has none."
+  (let* ((background (eq attribute 'background))
+         (color (face-attribute face (if background :background :foreground) nil t))
+         (theme (if background (face-foreground 'default nil t) (face-background 'default nil t))))
+    (cond ((gnosis-image--color-p color) color)
+          ((gnosis-image--color-p theme) theme)
+          (background "black")
+          (t "white"))))
 
 (defun gnosis-image--svg (scene regions width height purpose target selection revealed &optional policy)
   "Build SCENE and REGIONS SVG at WIDTH and HEIGHT.

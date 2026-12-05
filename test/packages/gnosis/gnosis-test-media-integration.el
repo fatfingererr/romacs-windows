@@ -253,7 +253,7 @@
                          (should (equal canonical "Anterior artery"))
                          (should (= (if (equal policy "hide-all") 3 2)
                                     (length (seq-filter
-                                             (lambda (rect) (equal (dom-attr rect 'fill) "#202020"))
+                                             (lambda (rect) (equal (dom-attr rect 'fill) (gnosis-image--color 'gnosis-image-mask 'background)))
                                              (dom-by-tag rendered 'rect)))))
                          "AA")))
               (let ((answer (gnosis-review-image-occlusion 900)))

@@ -3,7 +3,8 @@
 ;; Copyright (C) 2026 Free Software Foundation, Inc.
 
 ;;; Commentary:
-;; Org hooks are real; terminal media fixtures do not claim decoded pixels.
+;; Each Org format runs the mutation, as an Org hook would; terminal media
+;; fixtures do not claim decoded pixels.
 
 ;;; Code:
 (require 'gnosis-review-test-support)
@@ -13,7 +14,9 @@
 (defun gnosis-test-format--case (mode kind phase mutation &optional native)
   "Exercise MODE, KIND and formatting PHASE across MUTATION.
 With NATIVE non-nil, use the real typed reader.  Media attachment and pixels
-are substituted explicitly; Org formatting and lifetime hooks remain native."
+are substituted explicitly; lifetime hooks remain native.  Each Org format
+of a string (`gnosis-org-format-string') runs the mutation first, as a user
+Org hook may: the hidden Org buffer runs Org's own hooks only once."
   (gnosis-test-with-db
     (save-window-excursion
       (gnosis-test-active-owner--seed mode)
@@ -53,8 +56,8 @@ are substituted explicitly; Org formatting and lifetime hooks remain native."
               (should (nth (if (eq mode 'due) 0 1) before))
               (should (nth 3 before))
               (let* ((gnosis-review-basic-input (if (equal kind "self-grade") 'self-grade 'typed))
-                     (org-mode-hook
-                      (list (lambda ()
+                     (on-format
+                      (lambda ()
                               (cl-incf formats)
                               (when (= formats (pcase phase
                                                  ('prompt 1)
@@ -93,12 +96,15 @@ are substituted explicitly; Org formatting and lifetime hooks remain native."
                                      (setq-local header-line-format "Successor header")
                                      (use-local-map (make-sparse-keymap))))
                                   (setq successor (or draft owner)
-                                        map (with-current-buffer successor (current-local-map))))))))
+                                        map (with-current-buffer successor (current-local-map)))))))
+                     (format-string (symbol-function 'gnosis-org-format-string))
                      (reader (symbol-function 'gnosis--read-string-with-input-method))
                      (choice-reader (symbol-function 'read-char-choice))
                      (completion-reader (symbol-function 'gnosis-completing-read))
                      (recursive-input (symbol-function 'recursive-edit)))
-                (cl-letf (((symbol-function 'gnosis--read-string-with-input-method)
+                (cl-letf (((symbol-function 'gnosis-org-format-string)
+                           (lambda (str) (funcall on-format) (funcall format-string str)))
+                          ((symbol-function 'gnosis--read-string-with-input-method)
                            (lambda (&rest args) (cl-incf inputs)
                              (if native (apply reader args) "old")))
                           ((symbol-function 'gnosis-completing-read)
@@ -328,7 +334,7 @@ are substituted explicitly; Org formatting and lifetime hooks remain native."
             (kill-buffer owner)))))))
 
 (ert-deftest gnosis-format-owner-standalone-org-capture ()
-  "Standalone Org renderers capture the destination before running Org hooks."
+  "Standalone Org renderers capture the destination before formatting."
   (dolist (kind '(cloze explanation))
     (dolist (mutation '(detached rename))
       (gnosis-test-with-db
@@ -337,20 +343,23 @@ are substituted explicitly; Org formatting and lifetime hooks remain native."
           (let* ((owner (current-buffer))
                  (gnosis-review-buffer-name (buffer-name))
                  draft map failure
-                 (org-mode-hook
-                  (list (lambda ()
-                          (with-current-buffer owner
-                            (if (eq mutation 'rename)
-                                (setq draft (gnosis-test-active-owner--rename))
-                              (gnosis-test-active-owner--repurpose t))
-                            (setq map (current-local-map)))))))
+                 (format-string (symbol-function 'gnosis-org-format-string))
+                 (on-format
+                  (lambda ()
+                    (with-current-buffer owner
+                      (if (eq mutation 'rename)
+                          (setq draft (gnosis-test-active-owner--rename))
+                        (gnosis-test-active-owner--repurpose t))
+                      (setq map (current-local-map))))))
             (unwind-protect
                 (progn
                   (condition-case err
-                      (if (eq kind 'cloze)
-                          (with-temp-buffer
-                            (gnosis-display-cloze-string "The old answer" '("old") nil nil nil))
-                        (gnosis-display-parathema "Explanation"))
+                      (cl-letf (((symbol-function 'gnosis-org-format-string)
+                                 (lambda (str) (funcall on-format) (funcall format-string str))))
+                        (if (eq kind 'cloze)
+                            (with-temp-buffer
+                              (gnosis-display-cloze-string "The old answer" '("old") nil nil nil))
+                          (gnosis-display-parathema "Explanation")))
                     (user-error (setq failure err)))
                   (if (eq mutation 'rename)
                       (progn (should-not failure)

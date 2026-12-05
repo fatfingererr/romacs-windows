@@ -769,5 +769,26 @@ Return (VALIDATOR TEXT POINT) as left by SUCCESSOR."
     (gnosis-test-exam--in-view
       (should (string-match-p "below target or unknown" (buffer-string))))))
 
+(ert-deftest gnosis-test-exam-hints-style-keys ()
+  "Keys in the hints are `help-key-binding', the prose under them dim."
+  (let* ((hints (gnosis-exam--hints))
+         (faces (lambda (pos) (ensure-list (get-text-property pos 'face hints))))
+         (key (string-match "\\<d due\\>" hints))
+         (prose (string-search "At risk" hints)))
+    (should key)
+    (should (memq 'help-key-binding (funcall faces key)))
+    (should (memq 'shadow (funcall faces prose)))
+    (should-not (memq 'help-key-binding (funcall faces prose)))))
+
+(ert-deftest gnosis-test-exam-bar-neighbours-differ ()
+  "Neighbouring bar segments differ in face and in shade."
+  (cl-loop for (a b) on gnosis-exam--segments while b
+           do (should-not (eq (nth 1 a) (nth 1 b)))
+           do (should-not (eq (nth 2 a) (nth 2 b))))
+  (dolist (face '(gnosis-exam-due gnosis-exam-at-risk gnosis-exam-scheduled
+                  gnosis-exam-on-track gnosis-exam-unseen))
+    (should-not (memq (face-attribute face :inherit)
+                      '(font-lock-keyword-face font-lock-constant-face)))))
+
 (provide 'gnosis-test-exam)
 ;;; gnosis-test-exam.el ends here

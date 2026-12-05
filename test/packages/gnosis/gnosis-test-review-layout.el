@@ -479,5 +479,18 @@ Padding is a `before-string' stretch: Neomacs ignores overlay `line-prefix'."
           (let ((gnosis-review--feedback-popup-height (cons (window-frame window) (* 39 line))))
             (should (= 128 (gnosis-review--feedback-picture-size window)))))))))
 
+(ert-deftest gnosis-review-layout-header-count-is-not-an-error ()
+  "The header's count reads as progress, not as an error."
+  (with-temp-buffer
+    (setq-local gnosis-review--state
+                (gnosis-review-state-create :reviewed 0 :total 1 :remaining '(1)))
+    (let* ((header (gnosis-review--header-line))
+           (faces (cl-loop for i below (length header)
+                           append (ensure-list (get-text-property i 'face header)))))
+      (should (string-match-p "0 / 1" header))
+      (should (memq 'gnosis-face-header-count faces))
+      (should-not (memq 'gnosis-face-false faces))
+      (should-not (memq 'error faces)))))
+
 (provide 'gnosis-test-review-layout)
 ;;; gnosis-test-review-layout.el ends here

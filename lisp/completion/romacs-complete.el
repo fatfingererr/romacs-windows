@@ -122,8 +122,10 @@ The value should lie between 0 and romacs-complete-count/2."
 minibuffer was entered from.  The panel is the same in each: centred
 across the frame, `romacs-complete-center-width' of it wide, glass
 \(`romacs-layer-glass'), its input on top and its candidates below.
-Its input stays where the tallest panel would start, so it grows
-downward as candidates come and go."
+At `top' and `center' its input stays where the tallest panel would
+start, so it grows downward as candidates come and go; at `bottom' it is
+as tall as what it shows, its bottom edge a line above the mode line, so
+a prompt alone is one line there and the panel grows upward."
   :type '(choice (const top) (const center) (const bottom)))
 
 (defcustom romacs-complete-center-width 0.42
@@ -1122,7 +1124,8 @@ layer anchored at ROOT's bottom ends when that window is elsewhere
 
 (defun romacs-complete--panel-top (root tallest ch)
   "The panel's outer top in ROOT for `romacs-complete-position', the
-panel TALLEST pixels at most, with CH-pixel lines."
+panel TALLEST pixels at most (as tall as it is at `bottom'), with
+CH-pixel lines."
   (let ((height (frame-text-height root)) (inset (frame-internal-border-width root)))
     (pcase romacs-complete-position
       ('center (+ inset (/ (- height tallest) 2)))
@@ -1143,11 +1146,19 @@ above, but at least one."
                     (* 2 (or (frame-parameter frame 'child-frame-border-width) 0)))))
       (max 1 (min romacs-complete-count (/ room ch))))))
 
+(defun romacs-complete--anchor-rows (rows)
+  "The candidate rows the panel is placed for when it shows ROWS: the
+most it shows (`romacs-complete--rows'), so its input stays put, but
+ROWS at `bottom', where its bottom edge stays put instead."
+  (if (eq romacs-complete-position 'bottom) rows (romacs-complete--rows)))
+
 (defun romacs-complete--placement (frame rows)
   "Where FRAME goes with ROWS candidate rows below the minibuffer
 window: (LEFT TOP WIDTH HEIGHT) in pixels, the outer position in the
-root frame and the text size.  It is placed at its tallest, so it grows
-downward and its input stays put."
+root frame and the text size.  It is placed for
+`romacs-complete--anchor-rows': at its tallest, so it grows downward and
+its input stays put, but at `bottom' as tall as it is, so it grows
+upward from the mode line."
   (let* ((root (frame-parent frame))
          (border (or (frame-parameter frame 'child-frame-border-width) 0))
          (ch (frame-char-height root)) (cw (frame-char-width root))
@@ -1161,7 +1172,7 @@ downward and its input stays put."
          ;; continuation glyph's and the cursor's), up to the room.
          (prompt (and (= rows 0) romacs-complete--prompt-width))
          (width (if (and prompt (> (+ prompt (* 2 cw)) normal)) (min room (+ prompt (* 2 cw))) normal))
-         (tallest (+ (* (romacs-complete--rows) ch) mini (* 2 border))))
+         (tallest (+ (* (romacs-complete--anchor-rows rows) ch) mini (* 2 border))))
     ;; Centred on the frame: child frames are placed from its native
     ;; origin, outside the internal border round the windows.
     (list (/ (- (frame-native-width root) width (* 2 border)) 2)

@@ -55,7 +55,6 @@
 (require 'gnosis-vc)
 (require 'gnosis-tags)
 (require 'gnosis-links)
-(require 'animate)
 
 (require 'org)
 (require 'org-element)
@@ -134,10 +133,8 @@ This is set automatically based on buffer type:
 ;;; Faces
 
 (defface gnosis-face-separator
-  '((default :inherit org-hide)
-    (((background light)) :strike-through "gray70")
-    (t :strike-through "gray30"))
-  "Face for section separator.")
+  '((t :inherit shadow :strike-through t))
+  "Face for section separator: a dim rule in the theme's `shadow' colour.")
 
 (defface gnosis-face-directions
   '((t :inherit underline))
@@ -285,12 +282,15 @@ returns an explicit zero row without mutating review evidence."
       0)))
 
 (defun gnosis-shuffle (seq)
-  "Shuffle SEQ."
-  (cl-loop with len = (length seq)
-           for i from len downto 2
-           do (let ((j (random i)))  ; Get random index < i.
-                (cl-rotatef (nth (1- i) seq) (nth j seq)))  ; Swap elements.
-           finally return seq))
+  "Shuffle list SEQ in place and return it.
+Fisher-Yates over a vector copy, so each swap is constant time; the
+shuffled order is then written back into SEQ's own cells."
+  (let ((items (vconcat seq)))
+    (cl-loop for i from (length items) downto 2
+             do (let ((j (random i)))  ; Get random index < i.
+                  (cl-rotatef (aref items (1- i)) (aref items j))))
+    (cl-loop for cell on seq for item across items do (setcar cell item))
+    seq))
 
 (defun gnosis-completing-read (prompt seq &optional require-match)
   "Call `gnosis-completing-read-function' with shuffled SEQ.
@@ -303,6 +303,24 @@ History is disabled."
     (if require-match
 	(completing-read prompt collection nil t)
       (funcall gnosis-completing-read-function prompt collection))))
+
+(defvar romacs-complete-position)
+
+(defun gnosis--call-with-bottom-prompt (function)
+  "Call FUNCTION with the minibuffer's panel at the frame's bottom.
+An encounter's answer, reveal, grade, source and confirmation prompts
+read there, under the question rather than over it.  The caller's
+`romacs-complete-position' returns afterwards, on a quit or error too.
+A function rather than only a macro, so the binding is dynamic in every
+file that uses it, whether or not `romacs-complete' is loaded."
+  (let ((romacs-complete-position 'bottom))
+    (funcall function)))
+
+(defmacro gnosis--with-bottom-prompt (&rest body)
+  "Evaluate BODY, an encounter's prompt, with the panel at the bottom.
+See `gnosis--call-with-bottom-prompt'."
+  (declare (indent 0) (debug t))
+  `(gnosis--call-with-bottom-prompt (lambda () ,@body)))
 
 (defun gnosis-insert-separator ()
   "Insert a line separator."
@@ -384,35 +402,85 @@ Respects `gnosis-center-content' buffer-local setting."
         (gnosis-center-current-line)
         (forward-line 1)))))
 
+(defconst gnosis--org-markup-regexp "[][*/_=~+\\$^{}<>|#@:]\\|^[ \t]*-\\{5,\\}"
+  "Where Org may see markup: emphasis, links, entities, sub- and
+superscripts, LaTeX, timestamps, tables, keywords, drawers and rules.
+A string without a match is plain text to Org.")
+
+(defconst gnosis--org-format-buffer-name " *gnosis-org-format*"
+  "The hidden Org buffer `gnosis-org-format-string' formats in.")
+
+(defvar gnosis--org-format-busy nil
+  "Non-nil while the hidden Org buffer is formatting a string.")
+
+(defun gnosis--org-format-setup ()
+  "Make the current buffer an Org buffer with pretty entities, quietly."
+  (let ((inhibit-message t) (message-log-max nil))
+    (org-mode)
+    (setq-local org-element-use-cache nil)
+    (org-toggle-pretty-entities)))
+
+(defun gnosis--org-format-buffer ()
+  "The hidden Org buffer strings are formatted in, set up once.
+Org's mode setup runs again only when the buffer was killed or left Org."
+  (let ((buffer (get-buffer-create gnosis--org-format-buffer-name)))
+    (unless (eq (buffer-local-value 'major-mode buffer) 'org-mode)
+      (with-current-buffer buffer (gnosis--org-format-setup)))
+    buffer))
+
+(defun gnosis--org-preview-latex ()
+  "Render the current buffer's LaTeX fragments as image display properties."
+  (condition-case err
+      (progn
+        (goto-char (point-min))
+        (org-format-latex "ltximg/org-ltximg"
+                          (point-min) (point-max) temporary-file-directory
+                          'overlays nil 'forbuffer
+                          org-preview-latex-default-process)
+        ;; Convert overlays to text properties so they
+        ;; survive buffer-string
+        (dolist (ov (overlays-in (point-min) (point-max)))
+          (when-let* ((display (overlay-get ov 'display)))
+            (put-text-property (overlay-start ov) (overlay-end ov)
+                               'display display)
+            (when (memq (car-safe display) '(image space))
+              (put-text-property (overlay-start ov) (overlay-end ov)
+                                 'gnosis-display-layout 'independent))
+            (delete-overlay ov))))
+    (error (message "LaTeX preview: %s" (error-message-string err)))))
+
+(defun gnosis--org-fontify-here (str)
+  "Return STR fontified by the current Org buffer, replacing its text."
+  (let ((inhibit-read-only t))
+    (delete-all-overlays)
+    (erase-buffer)
+    (insert str)
+    (font-lock-ensure)
+    (when gnosis-latex-preview (gnosis--org-preview-latex))
+    (buffer-string)))
+
+(defun gnosis--org-fontify (str)
+  "Return STR fontified as in `org-mode', in the hidden Org buffer.
+A nested call, from an Org hook or font-lock, formats in a buffer of its
+own instead."
+  (if gnosis--org-format-busy
+      (with-temp-buffer
+        (gnosis--org-format-setup)
+        (gnosis--org-fontify-here str))
+    (let ((gnosis--org-format-busy t) (directory default-directory))
+      (with-current-buffer (gnosis--org-format-buffer)
+        (setq default-directory directory)
+        (gnosis--org-fontify-here str)))))
+
 (defun gnosis-org-format-string (str)
   "Return STR fontified as in `org-mode'.
 When `gnosis-latex-preview' is non-nil, render LaTeX fragments as
-images using `org-format-latex'."
-  (with-temp-buffer
-    (org-mode)
-    (org-toggle-pretty-entities)
-    (insert str)
-    (font-lock-ensure)
-    (when gnosis-latex-preview
-      (condition-case err
-          (progn
-            (goto-char (point-min))
-            (org-format-latex "ltximg/org-ltximg"
-                              (point-min) (point-max) temporary-file-directory
-                              'overlays nil 'forbuffer
-                              org-preview-latex-default-process)
-            ;; Convert overlays to text properties so they
-            ;; survive buffer-string
-            (dolist (ov (overlays-in (point-min) (point-max)))
-              (when-let* ((display (overlay-get ov 'display)))
-                (put-text-property (overlay-start ov) (overlay-end ov)
-                                   'display display)
-                (when (memq (car-safe display) '(image space))
-                  (put-text-property (overlay-start ov) (overlay-end ov)
-                                     'gnosis-display-layout 'independent))
-                (delete-overlay ov))))
-        (error (message "LaTeX preview: %s" (error-message-string err)))))
-    (gnosis-image-format-string (buffer-string))))
+images using `org-format-latex'.  Plain text, with nothing Org could
+read as markup (`gnosis--org-markup-regexp'), skips Org."
+  (gnosis-image-format-string
+   (if (string-match-p gnosis--org-markup-regexp str)
+       (gnosis--org-fontify str)
+     (propertize str 'fontified t))))
 
 (defun gnosis-cloze-create (str clozes &optional cloze-string)
   "Render STR as Org and replace CLOZES with CLOZE-STRING.
@@ -489,7 +557,7 @@ Optional VALIDATE checks caller ownership before and after confirmation."
   "Choose the correct answer, from mcq choices for question ID."
   (let ((choices (gnosis-get 'hypothesis 'themata `(= id ,id)))
 	(history-add-new-input nil)) ;; Disable history
-    (gnosis-completing-read "Answer: " choices)))
+    (gnosis--with-bottom-prompt (gnosis-completing-read "Answer: " choices))))
 
 (defun gnosis-compare-strings (str1 str2)
   "Compare STR1 and STR2 with the configured typo tolerance.
@@ -500,20 +568,22 @@ Ignore quote wrappers, case and whitespace, preserving short-string rules."
   "Read string with PROMPT, activating input method matching ANSWER's script.
 Activates the input method in the current buffer so `read-string' with
 INHERIT-INPUT-METHOD propagates it into the minibuffer.  Restore the
-original buffer's previous input method on return, error or quit."
+original buffer's previous input method on return, error or quit.
+Every caller reads an encounter's answer: the panel is at the bottom."
   (let ((method (alist-get (gnosis-utils-detect-script answer)
                            gnosis-script-input-method-alist))
         (buffer (current-buffer))
         (previous-method current-input-method))
-    (if (not method)
-        (read-string prompt)
-      (unwind-protect
-          (progn
-            (activate-input-method method)
-            (read-string prompt nil nil nil t))
-        (when (buffer-live-p buffer)
-          (with-current-buffer buffer
-            (activate-input-method previous-method)))))))
+    (gnosis--with-bottom-prompt
+      (if (not method)
+          (read-string prompt)
+        (unwind-protect
+            (progn
+              (activate-input-method method)
+              (read-string prompt nil nil nil t))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer
+              (activate-input-method previous-method))))))))
 
 (defun gnosis-suspended-p (id)
   "Return t if thema with ID is suspended."
@@ -1092,7 +1162,7 @@ Return thema ids for themata that match QUERY."
   :group 'gnosis
   :lighter nil
   (when gnosis-modeline-mode
-    (setq gnosis-due-themata-total (length (gnosis-review-get-due-themata)))
+    (setq gnosis-due-themata-total (gnosis-review-count-due))
     ;; The query or a variable watcher may have disabled the mode.
     (when gnosis-modeline-mode
       (add-to-list 'global-mode-string gnosis--modeline-entry)))

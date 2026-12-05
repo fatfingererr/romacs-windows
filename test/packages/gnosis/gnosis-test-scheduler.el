@@ -271,7 +271,7 @@
       (cl-letf (((symbol-function 'gnosis--today-int) (lambda () 20260830)))
         (let ((pending (gnosis-review--pending-result
                         1 nil gnosis-test-scheduler--event-id 1000000 20260830)))
-          (cl-letf (((symbol-function 'gnosis-review-get-due-themata)
+          (cl-letf (((symbol-function 'gnosis-review-count-due)
                      (lambda () (error "Controlled post-commit read failure"))))
             (should-error (gnosis-review-result 1 nil pending)))
           (should (= 1 (caar (gnosis-sqlite-select

@@ -51,10 +51,34 @@ Require a proper list of nonempty, single-line, non-whitespace strings."
     (user-error "Accepted aliases must be nonempty single-line strings"))
   aliases)
 
+(defconst gnosis-answer--number-regexp "[0-9]+\\(?:[.,][0-9]+\\)*"
+  "A number in an answer: digits, with their decimal or group separators.")
+
+(defun gnosis-answer--numbers (text)
+  "Return the numbers in TEXT, in order, as strings.
+A comma reads as a decimal point, so \"1,5\" is \"1.5\"."
+  (let ((start 0) numbers)
+    (while (string-match gnosis-answer--number-regexp text start)
+      (push (string-replace "," "." (match-string 0 text)) numbers)
+      (setq start (match-end 0)))
+    (nreverse numbers)))
+
+(defun gnosis-answer--close-p (expected typed tolerance)
+  "Return non-nil if normalized TYPED matches EXPECTED within TOLERANCE.
+Strings no longer than TOLERANCE must be equal.  A typo is forgiven in
+words only: both must hold the same numbers (doses, dates, lab values),
+so \"15\" never passes for \"10\", nor \"1.5\" for \"15\", nor \"1000\"
+for \"1,000\" (a comma reads as a decimal point)."
+  (or (string= expected typed)
+      (and (> (max (length expected) (length typed)) tolerance)
+           (<= (string-distance expected typed) tolerance)
+           (equal (gnosis-answer--numbers expected) (gnosis-answer--numbers typed)))))
+
 (defun gnosis-answer-match-p (canonical input aliases tolerance)
   "Match CANONICAL or explicit ALIASES against INPUT using TOLERANCE.
 Apply the existing quote, whitespace, case and short-string rules to each
-candidate independently.  Never change canonical reveal text or inputs."
+candidate independently, forgiving no difference in a number
+\(`gnosis-answer--close-p').  Never change canonical reveal text or inputs."
   (gnosis-answer-validate-aliases aliases)
   (let ((normalize (lambda (text)
                      (downcase (replace-regexp-in-string
@@ -62,11 +86,7 @@ candidate independently.  Never change canonical reveal text or inputs."
     (let ((typed (funcall normalize input)))
       (seq-some
        (lambda (candidate)
-         (let* ((expected (funcall normalize candidate))
-                (size (max (length expected) (length typed))))
-           (if (> size tolerance)
-               (<= (string-distance expected typed) tolerance)
-             (string= expected typed))))
+         (gnosis-answer--close-p (funcall normalize candidate) typed tolerance))
        (cons canonical aliases)))))
 
 (defun gnosis-answer-aliases-to-section (aliases)

@@ -408,8 +408,9 @@ Retain partial cloze inputs between pauses.  No provider or collection writes."
         ((or "mcq" "mc-cloze")
          (when (equal type "mc-cloze")
            (gnosis-display-cloze-string prompt answers nil nil nil))
-         (setq response (gnosis-completing-read "Select answer: "
-                                               (append (plist-get question :choices) nil)))
+         (setq response (gnosis--with-bottom-prompt
+                          (gnosis-completing-read "Select answer: "
+                                                  (append (plist-get question :choices) nil))))
          (funcall validate)
          (setq success (equal response (car answers))))
         ("cloze"
@@ -793,10 +794,11 @@ and failure offer Retry, Pause, or explicit Continue without adjustment."
     (while (not finished)
       (funcall validate)
       (let ((choice (if failure
-                        (car (read-multiple-choice
-                              failure '((?r "retry" "Request adjustment")
-                                        (?p "pause" "Keep the accepted answer and old tail")
-                                        (?c "continue" "Continue without adjustment"))))
+                        (car (gnosis--with-bottom-prompt
+                               (read-multiple-choice
+                                failure '((?r "retry" "Request adjustment")
+                                          (?p "pause" "Keep the accepted answer and old tail")
+                                          (?c "continue" "Continue without adjustment")))))
                       ?r)))
         (funcall validate)
         (pcase choice

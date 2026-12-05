@@ -40,6 +40,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'face-remap)
+(require 'color)
 (require 'gnosis-review)
 
 (defvar gnosis-monkeytype-enable)
@@ -106,9 +107,10 @@ feed turns them off unless this is non-nil."
   "Face for schedules, pending dots and hints.")
 
 (defface gnosis-feed-flash
-  '((((background dark)) :background "#1d4d32")
-    (t :background "#c9ebd2"))
-  "Face remapped onto the header line briefly after a correct answer.")
+  '((t nil))
+  "Face remapped onto the header line briefly after a correct answer.
+Without a background of its own the header is tinted toward the
+theme's `success' colour (`gnosis-feed--flash-tint').")
 
 (defvar gnosis-feed-burst-functions nil
   "Abnormal hook run with one plist when a feed burst ends.
@@ -490,11 +492,22 @@ Runs from a timer, so it only queues ordinary input and never reads it."
   (unless (eq this-command 'gnosis-feed--advance)
     (gnosis-feed--revoke)))
 
+(defun gnosis-feed--flash-tint ()
+  "The header line's background a quarter of the way to the theme's
+`success' colour, as a face plist; nil where either colour is unknown."
+  (when-let* ((header (face-background 'header-line nil 'default))
+              (green (face-foreground 'success nil t))
+              (background (color-name-to-rgb header))
+              (success (color-name-to-rgb green)))
+    (list :background (apply #'color-rgb-to-hex
+                             (append (color-blend success background 0.25) '(2))))))
+
 (defun gnosis-feed--flash ()
   "Flash the header line of the current buffer briefly."
   (when gnosis-feed-flash-duration
     (let ((buffer (current-buffer))
-          (cookie (face-remap-add-relative 'header-line 'gnosis-feed-flash)))
+          (cookie (apply #'face-remap-add-relative 'header-line 'gnosis-feed-flash
+                         (delq nil (list (gnosis-feed--flash-tint))))))
       (force-mode-line-update)
       (run-with-timer gnosis-feed-flash-duration nil
                       (lambda ()
