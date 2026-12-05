@@ -315,9 +315,11 @@ With IDS, only the rows of those message ids changed."
   (romacs-rows-changed romacs-mail-tree--source ids))
 
 (defun romacs-mail-tree--goto (id)
-  "Move to the row of message ID, growing the list to it; return its start."
+  "Move to the row of message ID, growing the list to it; return its start.
+Say so when the row is not shown, as under a filter."
   (or (romacs-list-goto id)
-      (progn (romacs-list-rows-grow 'more) (romacs-list-goto id))))
+      (progn (romacs-list-rows-grow) (romacs-list-goto id))
+      (progn (message "That message is not shown here") nil)))
 
 (defun romacs-mail-tree--id-at-point ()
   "Return the message id of the row at point, or nil."
@@ -643,7 +645,7 @@ With IDS, only the rows of those message ids changed."
   (interactive nil romacs-mail-tree-mode)
   (let ((thread romacs-mail-tree--thread-id))
     (romacs-mail-tree--close-pane)
-    (romacs-mail-show-flat thread)))
+    (romacs-mail-show-flat thread t)))
 
 (defun romacs-mail-tree-quit ()
   "Close the pane and quit the tree's window."

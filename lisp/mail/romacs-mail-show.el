@@ -736,7 +736,8 @@ Unfolds the quote at point, else toggles the message at point."
     (if (buffer-live-p tree)
         (progn
           (romacs-mail-show-quit)
-          (romacs-mail-show-flat thread))
+          (romacs-mail-show-flat thread t))
+      (require 'romacs-mail-tree)
       (romacs-mail-tree thread))))
 
 (defun romacs-mail-show-quit ()
@@ -806,8 +807,9 @@ Unfolds the quote at point, else toggles the message at point."
     (require 'romacs-mail-tree)
     (romacs-mail-tree thread-id)))
 
-(defun romacs-mail-show-flat (thread-id)
-  "Display every message of thread THREAD-ID in `romacs-mail-show-mode'."
+(defun romacs-mail-show-flat (thread-id &optional keep-unread)
+  "Display every message of thread THREAD-ID in `romacs-mail-show-mode'.
+With KEEP-UNREAD, as when switching views, leave unread messages unread."
   (interactive "nThread ID: ")
   (let ((buf (get-buffer-create (format "*romacs-mail-thread: %s*" thread-id))))
     (with-current-buffer buf
@@ -817,7 +819,7 @@ Unfolds the quote at point, else toggles the message at point."
             romacs-mail-show--messages nil
             romacs-mail-show--body-cache (make-hash-table :test #'eql))
       (romacs-mail-show--render)
-      (romacs-mail-show--fetch thread-id t))
+      (romacs-mail-show--fetch thread-id (not keep-unread)))
     (pop-to-buffer-same-window buf)))
 
 (defun romacs-mail-show-message-in (buffer thread-id message-id tree)
