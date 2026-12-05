@@ -66,6 +66,7 @@
 (defvar-local vc-blame--revision nil "The revision the buffer is the file at, or nil: on disk.")
 (defvar-local vc-blame--own nil "Non-nil in a buffer made to show a revision: quitting kills it.")
 (defvar-local vc-blame--stop nil "What stops the backend's blame.")
+(defvar-local vc-blame--reading nil "What stops the read of a revision to blame from here.")
 (defvar-local vc-blame--generation nil "The blame under way: what came for another is dropped.")
 (defvar-local vc-blame--starts nil "Each line's start, then the end, as the blame began.")
 (defvar-local vc-blame--overlays nil "The stretches' overlays.")
@@ -196,15 +197,17 @@ the one under way."
           vc-blame--file (file-relative-name (file-truename file) (file-truename root)))))
 
 (defun vc-blame--start ()
-  "Begin blaming the buffer: its file as on disk, its text when modified,
-or the file at the buffer's revision."
+  "Begin blaming the buffer: its file as on disk, or its whole text when
+modified or its file changed on disk since visited, or the file at the
+buffer's revision."
   (setq vc-blame--generation (list 'blame) vc-blame--state nil vc-blame--starts (vc-blame--line-starts)
         vc-blame--times (list (float-time) nil nil) vc-blame--headings (make-hash-table :test #'equal))
   (setq vc-blame--stop
         (apply #'vc-call-backend vc-blame--backend 'blame vc-blame--root vc-blame--file
                (vc-blame--current #'vc-blame--came) (vc-blame--current #'vc-blame--ended)
                (cond (vc-blame--revision (list :revision vc-blame--revision))
-                     ((buffer-modified-p) (list :contents (current-buffer)))))))
+                     ((or (buffer-modified-p) (not (verify-visited-file-modtime)))
+                      (list :contents (current-buffer)))))))
 
 (defun vc-blame--on ()
   "Show the buffer's blame, the buffer read-only meanwhile."
@@ -217,13 +220,27 @@ or the file at the buffer's revision."
         (add-hook 'kill-buffer-hook #'vc-blame--stop-blame nil t)
         (add-hook 'change-major-mode-hook #'vc-blame--off nil t)
         (add-hook 'before-revert-hook #'vc-blame--off nil t)
+        (add-hook 'before-change-functions #'vc-blame--changed nil t)
+        (add-hook 'read-only-mode-hook #'vc-blame--writable nil t)
         (vc-blame--start))
-    (error (setq vc-blame-mode nil)
+    (error (vc-blame--off)
            (signal (car err) (cdr err)))))
+
+(defun vc-blame--changed (&rest _)
+  "The buffer's text is about to change: the blame no longer fits it."
+  (vc-blame--off))
+
+(defun vc-blame--writable ()
+  "The buffer was made writable: show the blame no more, the buffer left
+writable."
+  (unless buffer-read-only
+    (vc-blame--off)
+    (setq buffer-read-only nil)))
 
 (defun vc-blame--stop-blame ()
   "Stop the backend's blame under way, what it says after dropped."
   (setq vc-blame--generation nil)
+  (vc-change-cancel (prog1 vc-blame--reading (setq vc-blame--reading nil)))
   (vc-change-cancel (prog1 vc-blame--stop (setq vc-blame--stop nil))))
 
 (defun vc-blame--off ()
@@ -237,6 +254,8 @@ or the file at the buffer's revision."
   (remove-hook 'kill-buffer-hook #'vc-blame--stop-blame t)
   (remove-hook 'change-major-mode-hook #'vc-blame--off t)
   (remove-hook 'before-revert-hook #'vc-blame--off t)
+  (remove-hook 'before-change-functions #'vc-blame--changed t)
+  (remove-hook 'read-only-mode-hook #'vc-blame--writable t)
   (unless vc-blame--own (setq vc-blame--file nil vc-blame--root nil vc-blame--backend nil))
   (setq vc-blame-mode nil))
 
@@ -279,12 +298,23 @@ at that commit's parent, in a buffer of its own, on that line or near."
   (let* ((chunk (vc-blame--chunk))
          (offset (- (line-number-at-pos nil t) (plist-get chunk :line))))
     (if (plist-get chunk :id)
-        (vc-blame-revision vc-blame--root (or (plist-get chunk :previous)
-                                              (user-error "%s begins at %s" (plist-get chunk :file)
-                                                          (vc-change-short (plist-get chunk :id))))
-                           (plist-get chunk :previous-file) (+ (plist-get chunk :orig-line) offset))
-      (vc-blame-revision vc-blame--root (vc-call-backend vc-blame--backend 'change-head-revision)
-                         vc-blame--file (line-number-at-pos nil t)))))
+        (vc-blame--read-before (or (plist-get chunk :previous)
+                                   (user-error "%s begins at %s" (plist-get chunk :file)
+                                               (vc-change-short (plist-get chunk :id))))
+                               (plist-get chunk :previous-file) (+ (plist-get chunk :orig-line) offset))
+      (vc-blame--read-before (vc-call-backend vc-blame--backend 'change-head-revision)
+                             vc-blame--file (line-number-at-pos nil t)))))
+
+(defun vc-blame--read-before (revision file line)
+  "Read FILE at REVISION to blame it on LINE, as part of this buffer's
+blame: quitting it stops the read, and what comes after is dropped."
+  (vc-change-cancel vc-blame--reading)
+  (let ((came (vc-blame--revision-came vc-blame--root revision file line)))
+    (setq vc-blame--reading
+          (vc-call-backend vc-blame--backend 'change-file-content vc-blame--root revision file
+                           (vc-blame--current (lambda (buffer error)
+                                                (setq vc-blame--reading nil)
+                                                (funcall came buffer error)))))))
 
 (defun vc-blame-next ()
   "Move to the start of the next stretch from one commit."
@@ -370,15 +400,18 @@ it shows.
       (forward-line (max 0 (1- line))))
     buffer))
 
+(defun vc-blame--revision-came (root revision file line)
+  "A callback of the backend's `change-file-content' of (BUFFER ERROR):
+FILE of ROOT at REVISION, BUFFER's text, shown blamed on LINE."
+  (lambda (buffer error)
+    (if error (message "Blame: %s" error)
+      (pop-to-buffer (vc-blame--revision-buffer root revision file (with-current-buffer buffer (buffer-string)) line)))))
+
 (defun vc-blame-revision (root revision file &optional line)
   "Show FILE of ROOT, relative to it, as at REVISION, blamed, point on LINE.
 The file's text is read without waiting; its buffer shows once it came."
   (vc-call-backend (vc-responsible-backend root) 'change-file-content root revision file
-                   (lambda (buffer error)
-                     (if error (message "Blame: %s" error)
-                       (pop-to-buffer
-                        (vc-blame--revision-buffer root revision file
-                                                   (with-current-buffer buffer (buffer-string)) (or line 1)))))))
+                   (vc-blame--revision-came root revision file (or line 1))))
 
 ;;;###autoload
 (defun vc-blame ()

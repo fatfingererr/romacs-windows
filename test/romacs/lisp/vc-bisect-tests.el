@@ -43,7 +43,7 @@ bisect found the first bad commit.")
 
 (ert-deftest vc-bisect-log-chips-name-the-marked-commits ()
   "Each marked commit gets its chip; a log line of it shows them first."
-  (let* ((refs (vc-log-graph-bisect-refs (append (vc-git-bisect-parse vc-bisect-tests--log) '(:current nil))))
+  (let* ((refs (vc-log-graph-bisect-refs (append (vc-git-bisect-parse vc-bisect-tests--log) '(:expected nil))))
          (parse (vc-log-graph--bisect-parse
                  (lambda (line) (list :id line :refs '((branch . "main")))) refs)))
     (should (equal (gethash "71649fbb4d30a36fae1f781797ac2b94e99e65a8" refs)
@@ -85,7 +85,7 @@ status buffer's banner names; resetting goes back to main."
     (let ((state (vc-ops-bisect-state root)))
       (should (equal (car (plist-get state :bad)) (nth 4 commits)))
       (should (equal (mapcar #'car (plist-get state :good)) (list (nth 0 commits))))
-      (should (equal (plist-get state :current) (vc-ops-tests--head root))))
+      (should (equal (plist-get state :expected) (vc-ops-tests--head root))))
     (vc-bisect-tests--mark-until-found root)
     (should (equal (car (plist-get (vc-ops-bisect-state root) :first-bad)) (nth 3 commits)))
     (let ((status (window-buffer (selected-window))) (deadline (+ (float-time) 20)))
@@ -192,6 +192,47 @@ tested, and offers good, bad, skip and reset from the popup's keys."
           (should (string-match-p "1 good · 1 bad · 0 skipped · testing" banner))
           (should (string-match-p "B g good" banner))
           (should (string-match-p "B r reset" banner)))))))
+
+(defun vc-bisect-tests--banners (root)
+  "The banner lines of ROOT's status, read anew, as plain text."
+  (let ((status (vc-status root)))
+    (set-window-buffer (selected-window) status)
+    (let ((deadline (+ (float-time) 20)))
+      (while (and (vc-change-busy-p status) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+    (with-current-buffer status
+      (seq-filter (lambda (line) (string-match-p "in progress" line))
+                  (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n")))))
+
+(ert-deftest vc-bisect-marks-head-not-the-commit-git-picked ()
+  "With another commit checked out than git picked, the banner says both
+and marking marks the one checked out."
+  (vc-bisect-tests--with-repo
+    (should-not (vc-ops-tests--do t #'vc-ops-bisect-start "HEAD" (nth 0 commits)))
+    (let* ((expected (vc-ops-tests--head root))
+           (other (seq-find (lambda (c) (not (equal c expected))) (list (nth 1 commits) (nth 2 commits)))))
+      (vc-ops-tests--git root "checkout" "-q" "--detach" other)
+      (let ((banner (car (vc-bisect-tests--banners root))))
+        (should (string-match-p (concat "testing " (vc-change-short other)) banner))
+        (should (string-match-p (format "(git picked %s)" (vc-change-short expected)) banner)))
+      (should-not (vc-ops-tests--do t #'vc-ops-bisect-good))
+      (should (member other (mapcar #'car (plist-get (vc-ops-bisect-state root) :good))))
+      (should-not (member expected (mapcar #'car (plist-get (vc-ops-bisect-state root) :good)))))))
+
+(ert-deftest vc-bisect-banner-shows-with-another-operation ()
+  "A cherry-pick stopped on a conflict during a bisect shows both banners."
+  (vc-bisect-tests--with-repo
+    (vc-ops-tests--git root "checkout" "-q" "-b" "side" (nth 0 commits))
+    (vc-ops-tests--commit root "v" "side\n" "side")
+    (let ((side (vc-ops-tests--head root)))
+      (vc-ops-tests--git root "checkout" "-q" "main")
+      (should-not (vc-ops-tests--do t #'vc-ops-bisect-start "HEAD" (nth 0 commits)))
+      (with-temp-buffer
+        (let ((default-directory root))
+          (should-not (zerop (call-process "git" nil t nil "cherry-pick" side)))))
+      (let ((banners (vc-bisect-tests--banners root)))
+        (should (= (length banners) 2))
+        (should (string-match-p "Cherry-pick in progress" (nth 0 banners)))
+        (should (string-match-p "Bisect in progress" (nth 1 banners)))))))
 
 (ert-deftest vc-bisect-marks-commits-in-the-log ()
   "A log of every ref shows the bisect's chips on its commits."

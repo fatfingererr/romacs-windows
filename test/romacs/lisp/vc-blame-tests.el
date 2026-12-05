@@ -111,10 +111,17 @@ the rest, which reads whole with what comes after."
     (should (eq vc-blame--state 'done))))
 
 (defun vc-blame-tests--headings ()
-  "The blame headings in the buffer, in its order, as plain text."
-  (mapcar (lambda (o) (string-trim (substring-no-properties (overlay-get o 'before-string))))
-          (sort (seq-filter (lambda (o) (overlay-get o 'vc-blame)) (overlays-in (point-min) (point-max)))
-                (lambda (a b) (< (overlay-start a) (overlay-start b))))))
+  "The blame headings in the whole buffer, in its order, as plain text."
+  (save-restriction
+    (widen)
+    (mapcar (lambda (o) (string-trim (substring-no-properties (overlay-get o 'before-string))))
+            (sort (seq-filter (lambda (o) (overlay-get o 'vc-blame)) (overlays-in (point-min) (point-max)))
+                  (lambda (a b) (< (overlay-start a) (overlay-start b)))))))
+
+(defun vc-blame-tests--idle (seconds)
+  "Let processes run for SECONDS."
+  (let ((deadline (+ (float-time) seconds)))
+    (while (< (float-time) deadline) (accept-process-output nil 0.05))))
 
 (defmacro vc-blame-tests--with-file (&rest body)
   "BODY in a buffer visiting f.txt of a scratch repository: lines a b c
@@ -266,6 +273,82 @@ of its own that quitting kills."
         (vc-blame))
       (should annotated)
       (should-not vc-blame-mode))))
+
+(ert-deftest vc-blame-failing-to-start-leaves-the-buffer-as-it-was ()
+  "A blame that cannot start leaves the buffer writable, without its
+header, overlays, processes or their buffers."
+  (vc-blame-tests--with-file
+    (let ((buffers (buffer-list)) (processes (process-list)) (header header-line-format))
+      (let ((vc-git-program (expand-file-name "no-such-git" vc-ops-tests--scratch)))
+        (should-error (vc-blame)))
+      (should-not vc-blame-mode)
+      (should-not buffer-read-only)
+      (should (equal header-line-format header))
+      (should-not (vc-blame-tests--headings))
+      (should (equal (process-list) processes))
+      (should (equal (buffer-list) buffers)))))
+
+(ert-deftest vc-blame-blames-the-buffer-when-its-file-changed-on-disk ()
+  "A file changed on disk under an unmodified buffer is blamed as the
+buffer shows it: its lines keep their commits."
+  (vc-blame-tests--with-file
+    (vc-ops-tests--write root "f.txt" "agent\na\nb\nc\nd\ne\nf\ng\n")
+    (set-file-times (expand-file-name "f.txt" root) (time-add nil 10))
+    (should-not (verify-visited-file-modtime))
+    (vc-blame)
+    (vc-blame-tests--wait)
+    (let ((headings (vc-blame-tests--headings)))
+      (should (= (length headings) 3))
+      (should-not (seq-some (lambda (h) (string-match-p "not committed" h)) headings)))))
+
+(ert-deftest vc-blame-blames-a-narrowed-buffer-whole ()
+  "A modified buffer narrowed to some lines is blamed whole."
+  (vc-blame-tests--with-file
+    (goto-char (point-max))
+    (insert "new\n")
+    (goto-char (point-min))
+    (narrow-to-region (point) (pos-eol 2))
+    (vc-blame)
+    (vc-blame-tests--wait)
+    (let ((headings (vc-blame-tests--headings)))
+      (should (= (length headings) 4))
+      (should (string-match-p "not committed yet" (car (last headings)))))))
+
+(ert-deftest vc-blame-ends-when-the-buffer-is-made-writable ()
+  "Making the buffer writable ends the blame, results still coming
+dropped, the buffer left writable."
+  (vc-blame-tests--with-file
+    (vc-blame)
+    (read-only-mode -1)
+    (should-not vc-blame-mode)
+    (should-not buffer-read-only)
+    (vc-blame-tests--idle 1)
+    (should-not (vc-blame-tests--headings))))
+
+(ert-deftest vc-blame-ends-when-the-text-changes ()
+  "A change to the text, read-only or not, ends the blame."
+  (vc-blame-tests--with-file
+    (vc-blame)
+    (vc-blame-tests--wait)
+    (let ((inhibit-read-only t)) (goto-char (point-min)) (insert "x\n"))
+    (should-not vc-blame-mode)
+    (should-not buffer-read-only)
+    (should-not (vc-blame-tests--headings))))
+
+(ert-deftest vc-blame-quit-drops-a-blame-before-still-read ()
+  "Quitting while the file before a commit is still read opens nothing."
+  (vc-blame-tests--with-file
+    (vc-blame)
+    (vc-blame-tests--wait)
+    (goto-char (point-min))
+    (forward-line 3)
+    (let ((name (format "f.txt @ %s" (vc-change-short (vc-ops-tests--head root "HEAD^")))))
+      (vc-blame-before)
+      (should vc-blame--reading)
+      (vc-blame-quit)
+      (should-not vc-blame--reading)
+      (vc-blame-tests--idle 1)
+      (should-not (get-buffer name)))))
 
 (provide 'vc-blame-tests)
 ;;; vc-blame-tests.el ends here

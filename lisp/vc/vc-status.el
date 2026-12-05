@@ -88,20 +88,26 @@
               (propertize "no commit yet" 'face 'shadow))
             "\n")))
 
+(defun vc-status--banner (operation &optional state)
+  "The banner line of OPERATION in progress, STATE after its title."
+  (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
+          (propertize (format "%s in progress" (capitalize (symbol-name operation))) 'face 'vc-status-banner)
+          (or state "")
+          (if-let* ((hints (vc-status--operation-hints operation))) (concat "  " hints) "")
+          "\n"))
+
 (defun vc-status--header (data)
-  "The text above the sections: DATA's branch line, an operation in
-progress, or why there is no status."
-  (concat
-   (cond (vc-status--error (concat (propertize vc-status--error 'face 'error) "\n"))
-         ((null data) (concat (propertize "Reading the status…" 'face 'shadow) "\n"))
-         (t (vc-status--head-line data)))
-   (when-let* ((operation (plist-get data :operation)))
-     (concat (or (romacs-icon 'warning 'vc-status-banner) "") " "
-             (propertize (format "%s in progress" (capitalize (symbol-name operation))) 'face 'vc-status-banner)
-             (if-let* ((state (plist-get data :bisect))) (vc-status--bisect-state state) "")
-             (if-let* ((hints (vc-status--operation-hints operation))) (concat "  " hints) "")
-             "\n"))
-   "\n"))
+  "The text above the sections: DATA's branch line, the operation in
+progress, a bisect in progress, both when both are, or why there is no
+status."
+  (let ((operation (plist-get data :operation)) (bisect (plist-get data :bisect)))
+    (concat
+     (cond (vc-status--error (concat (propertize vc-status--error 'face 'error) "\n"))
+           ((null data) (concat (propertize "Reading the status…" 'face 'shadow) "\n"))
+           (t (vc-status--head-line data)))
+     (and operation (not (eq operation 'bisect)) (vc-status--banner operation))
+     (and bisect (vc-status--banner 'bisect (vc-status--bisect-state bisect (plist-get data :oid))))
+     "\n")))
 
 (defconst vc-status--operation-popups
   '((merge vc-status-mode-map--enter-vc-ops-merge-map vc-ops-merge-map (vc-ops-continue vc-ops-abort))
@@ -121,17 +127,22 @@ COMMANDS).")
   (pcase (assq operation vc-status--operation-popups)
     (`(,_ ,enter ,map ,commands) (vc-ops-popup-hints enter (symbol-value map) commands 'shadow))))
 
-(defun vc-status--bisect-state (state)
+(defun vc-status--bisect-state (state head)
   "STATE, a bisect's, for the banner: the first bad commit once found,
-else the commits marked and the one being tested."
-  (let ((commit (lambda (c) (concat (propertize (vc-change-short (car c)) 'face 'vc-change-id) " " (cdr c)))))
+else the commits marked and HEAD, the commit marking marks, said apart
+when git picked another to test."
+  (let ((commit (lambda (c) (concat (propertize (vc-change-short (car c)) 'face 'vc-change-id) " " (cdr c))))
+        (expected (plist-get state :expected)))
     (if-let* ((found (plist-get state :first-bad)))
         (concat (propertize "  first bad: " 'face 'shadow) (funcall commit found))
       (concat (propertize (format "  %d good · %d bad · %d skipped" (length (plist-get state :good))
                                   (if (plist-get state :bad) 1 0) (length (plist-get state :skip)))
                           'face 'shadow)
-              (if-let* ((current (plist-get state :current)))
-                  (concat (propertize " · testing " 'face 'shadow) (propertize (vc-change-short current) 'face 'vc-change-id))
+              (if head
+                  (concat (propertize " · testing " 'face 'shadow) (propertize (vc-change-short head) 'face 'vc-change-id))
+                "")
+              (if (and head expected (not (equal head expected)))
+                  (propertize (format " (git picked %s)" (vc-change-short expected)) 'face 'warning)
                 "")))))
 
 (defun vc-status--heading (kind count)

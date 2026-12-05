@@ -44,17 +44,36 @@ backend's `ops-bisect-state' gives it, or nil when none is."
   "The first line of TEXT, the backend's output, that says something."
   (seq-find (lambda (line) (not (string-blank-p line))) (split-string (or text "") "\n")))
 
+(defun vc-ops--bisect-then (finish &optional prefix)
+  "A bisect step's callback of (TEXT ERROR): ERROR goes to FINISH, else it
+finishes and says PREFIX and what the backend said."
+  (lambda (text error)
+    (funcall finish error)
+    (when-let* ((said (and (not error) (vc-ops--said text))))
+      (message "%s%s" (or prefix "") said))))
+
 (defun vc-ops--bisect (action args doing done)
   "Run bisect ACTION with ARGS as an operation (`vc-ops-run' with DOING
 and DONE), then say what the backend said."
   (let ((root (vc-ops-root)))
     (vc-ops-run root doing done
+                (lambda (finish) (vc-ops-step finish root 'ops-bisect action args (vc-ops--bisect-then finish)))
+                t)))
+
+(defun vc-ops--bisect-mark (action)
+  "Mark HEAD, the commit checked out, by ACTION, `good', `bad' or `skip':
+the commit HEAD is as this runs, named by its id, which the message says."
+  (vc-ops--bisect-state-or-error)
+  (let ((root (vc-ops-root)) (name (symbol-name action)))
+    (vc-ops-run root (format "Marking HEAD %s" name) (format "marked HEAD %s" name)
                 (lambda (finish)
-                  (vc-ops-step finish root 'ops-bisect action args
-                               (lambda (text error)
-                                 (funcall finish error)
-                                 (when-let* ((said (and (not error) (vc-ops--said text))))
-                                   (message "%s" said)))))
+                  (vc-ops-step finish root 'change-resolve '("HEAD")
+                               (vc-ops-then finish
+                                            (lambda (ids)
+                                              (let ((id (or (car ids) (error "HEAD names no commit"))))
+                                                (vc-ops-step finish root 'ops-bisect action (list id)
+                                                             (vc-ops--bisect-then
+                                                              finish (format "%s %s: " (vc-change-short id) name))))))))
                 t)))
 
 ;;;; Commands
@@ -70,22 +89,19 @@ without it; the commit between is checked out to test."
   (vc-ops--bisect 'start (list bad good) "Starting the bisect" "started the bisect"))
 
 (defun vc-ops-bisect-good ()
-  "Mark the commit checked out good: the fault came after it."
+  "Mark HEAD, the commit checked out, good: the fault came after it."
   (interactive)
-  (vc-ops--bisect-state-or-error)
-  (vc-ops--bisect 'good nil "Marking good" "marked good"))
+  (vc-ops--bisect-mark 'good))
 
 (defun vc-ops-bisect-bad ()
-  "Mark the commit checked out bad: the fault is in it or before."
+  "Mark HEAD, the commit checked out, bad: the fault is in it or before."
   (interactive)
-  (vc-ops--bisect-state-or-error)
-  (vc-ops--bisect 'bad nil "Marking bad" "marked bad"))
+  (vc-ops--bisect-mark 'bad))
 
 (defun vc-ops-bisect-skip ()
-  "Skip the commit checked out: it cannot be tested."
+  "Skip HEAD, the commit checked out: it cannot be tested."
   (interactive)
-  (vc-ops--bisect-state-or-error)
-  (vc-ops--bisect 'skip nil "Skipping" "skipped"))
+  (vc-ops--bisect-mark 'skip))
 
 (defun vc-ops-bisect-reset ()
   "End the bisect: back to the branch it started from."
@@ -161,7 +177,7 @@ without the good ones'."
   "Bisect"
   :group ("Start" :inapt-if #'vc-ops-bisecting-p)
   "B" ("Start: a bad and a good revision" vc-ops-bisect-start)
-  :group ("The commit checked out" :inapt-if #'vc-ops-bisect-idle-p)
+  :group ("HEAD, the commit checked out" :inapt-if #'vc-ops-bisect-idle-p)
   "g" ("Good" vc-ops-bisect-good)
   "b" ("Bad" vc-ops-bisect-bad)
   "s" ("Skip" vc-ops-bisect-skip)

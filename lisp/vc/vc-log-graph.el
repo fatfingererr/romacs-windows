@@ -99,7 +99,7 @@ them the lanes are cut, so a merge of many leaves its subject room."
   "The chip of a commit a bisect skipped.")
 
 (defface vc-log-graph-bisect-current '((t :inherit (bold warning) :box (:line-width (-1 . -1))))
-  "The chip of the commit a bisect checked out to test.")
+  "The chip of the commit a bisect picked to test.")
 
 (defface vc-log-graph-marked '((t :inherit secondary-selection :extend t))
   "The marked commit's line in a log.")
@@ -239,7 +239,7 @@ commit ids to the chips a log adds them: a list of (KIND . NAME) each."
   (let ((table (make-hash-table :test #'equal)))
     (cl-flet ((add (id kind name) (when id (push (cons kind name) (gethash id table)))))
       (add (car (plist-get state :first-bad)) 'bisect-first "first bad")
-      (add (plist-get state :current) 'bisect-current "testing")
+      (add (plist-get state :expected) 'bisect-current "to test")
       (add (car (plist-get state :bad)) 'bisect-bad "bad")
       (dolist (good (plist-get state :good)) (add (car good) 'bisect-good "good"))
       (dolist (skip (plist-get state :skip)) (add (car skip) 'bisect-skip "skip")))

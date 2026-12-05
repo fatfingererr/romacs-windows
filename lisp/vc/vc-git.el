@@ -3082,34 +3082,43 @@ standard error's buffer, whole once PIPE, its standard error, is read."
 
 (cl-defun vc-git--async (root args callback &key input okstatus (coding 'utf-8-unix) filter)
   "Run git with ARGS in ROOT, INPUT on its standard input; return a stopper.
-INPUT is a string, or a buffer whose text is sent before this returns.
-CALLBACK gets the output buffer and nil when git exits with a status in
-OKSTATUS (default 0), else nil and git's error; the buffer dies after.
-Output is decoded with CODING.  With FILTER, a process filter, the output
-goes to it as it comes instead of to the buffer.  The returned function
-stops git."
+INPUT is a string, or a buffer whose whole text, narrowed or not, is
+sent before this returns.  CALLBACK gets the output buffer and nil when
+git exits with a status in OKSTATUS (default 0), else nil and git's
+error; the buffer dies after.  Output is decoded with CODING.  With
+FILTER, a process filter, the output goes to it as it comes instead of
+to the buffer.  The returned function stops git.  When git cannot start,
+this signals, nothing of it left behind."
   (let* ((default-directory (file-name-as-directory root))
          ;; Paths are paths, never pathspec patterns: `[id].tsx' is not `i.tsx'.
          (process-environment (append '("GIT_OPTIONAL_LOCKS=0" "GIT_LITERAL_PATHSPECS=1") process-environment))
          (out (generate-new-buffer " *vc-git-change*" t))
          (err (generate-new-buffer " *vc-git-change-error*" t))
-         ;; A pipe of its own, so no "Process ... finished" lands in its text.
-         (stderr (make-pipe-process :name "vc-git-change-error" :buffer err :noquery t
-                                    :coding coding :sentinel #'ignore))
-         (process (make-process
-                   :name "vc-git-change" :buffer out :stderr stderr :noquery t
-                   :connection-type 'pipe :coding coding
-                   :command (append (list vc-git-program "--no-pager" "-c" "core.quotepath=false") args)
-                   :sentinel (lambda (process _)
-                               (unless (process-live-p process)
-                                 (vc-git--async-done process out err callback okstatus stderr))))))
-    ;; Set before any output is read: none is until this returns.
-    (when filter (set-process-filter process filter))
-    (when input
-      (if (bufferp input)
-          (with-current-buffer input (process-send-region process (point-min) (point-max)))
-        (process-send-string process input))
-      (process-send-eof process))
+         (stderr nil) (process nil))
+    (condition-case failure
+        (progn
+          ;; A pipe of its own, so no "Process ... finished" lands in its text.
+          (setq stderr (make-pipe-process :name "vc-git-change-error" :buffer err :noquery t
+                                          :coding coding :sentinel #'ignore)
+                process (make-process
+                         :name "vc-git-change" :buffer out :stderr stderr :noquery t
+                         :connection-type 'pipe :coding coding
+                         :command (append (list vc-git-program "--no-pager" "-c" "core.quotepath=false") args)
+                         :sentinel (lambda (process _)
+                                     (unless (process-live-p process)
+                                       (vc-git--async-done process out err callback okstatus stderr)))))
+          ;; Set before any output is read: none is until this returns.
+          (when filter (set-process-filter process filter))
+          (when input
+            (if (bufferp input)
+                (with-current-buffer input
+                  (save-restriction (widen) (process-send-region process (point-min) (point-max))))
+              (process-send-string process input))
+            (process-send-eof process)))
+      (error
+       (dolist (p (list process stderr)) (when (processp p) (set-process-sentinel p #'ignore) (delete-process p)))
+       (let ((kill-buffer-query-functions nil)) (mapc #'kill-buffer (seq-filter #'buffer-live-p (list out err))))
+       (signal (car failure) (cdr failure))))
     (lambda ()
       (when (process-live-p process) (delete-process process))
       (when (process-live-p stderr) (delete-process stderr)))))
@@ -3659,8 +3668,9 @@ CALLBACK gets a plist and nil, or nil and an error: the plist of
 `vc-git-status-parse', with :subject, HEAD's subject, :stashes
 \(`vc-git-status-parse-stashes'), :unpushed and :unpulled, the commits
 HEAD is ahead of and behind its upstream (`vc-git-status-parse-log'),
-and :operation (`vc-git-status-operation'), with :bisect, its state
-\(`vc-git-ops-bisect-state'), while bisecting.  Five gits run at once; only
+and :operation (`vc-git-status-operation'), and :bisect, the state of a
+bisect in progress (`vc-git-ops-bisect-state'), whatever the operation
+is.  Five gits run at once; only
 the status's failing fails it."
   (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
          (operation (vc-git-status-operation (vc-git--status-git-dir root)))
@@ -3671,8 +3681,7 @@ the status's failing fails it."
                                   (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) values))
                                     (append status (list :subject subject :stashes stashes :unpushed unpushed
                                                          :unpulled unpulled :operation operation
-                                                         :bisect (and (eq operation 'bisect)
-                                                                      (vc-git-ops-bisect-state root))))))
+                                                         :bisect (vc-git-ops-bisect-state root)))))
                              error))))
          (stops
           (list (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
@@ -4367,13 +4376,14 @@ marked with the terms new and old count as bad and good."
 
 (defun vc-git-ops-bisect-state (root)
   "The bisect in progress in ROOT as `vc-git-bisect-parse' reads its log,
-with :current, the commit checked out to test while the first bad one
-is not found; nil when none is in progress.  From files, no process."
+with :expected, the commit git checked out to test while the first bad
+one is not found (HEAD may be another since); nil when none is in
+progress, whatever other operation is.  From files, no process."
   (let* ((git-dir (vc-git--status-git-dir root))
          (log (vc-git--review-file (expand-file-name "BISECT_LOG" git-dir))))
     (when log
       (let ((state (vc-git-bisect-parse log)))
-        (plist-put state :current
+        (plist-put state :expected
                    (and (not (plist-get state :first-bad))
                         (vc-git--review-file (expand-file-name "BISECT_EXPECTED_REV" git-dir))))))))
 
@@ -4406,9 +4416,10 @@ output as it comes too."
 
 (defun vc-git-ops-bisect (root action args callback)
   "Start ACTION of a bisect in ROOT: `start' with ARGS (BAD GOOD...),
-`good', `bad' or `skip' of the commit checked out, or `reset', back to
-where it started.  CALLBACK gets git's output and nil, or nil and git's
-output when it failed.  Return a stopper."
+`good', `bad' or `skip' with ARGS (ID), the commit marked (nil: the one
+checked out), or `reset', back to where it started.  CALLBACK gets
+git's output and nil, or nil and git's output when it failed.  Return a
+stopper."
   (vc-git--bisect-run root (append (list "bisect" (symbol-name action)) args) callback))
 
 (defun vc-git-ops-bisect-run (root command output callback)
