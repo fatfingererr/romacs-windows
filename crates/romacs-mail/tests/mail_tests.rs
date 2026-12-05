@@ -275,6 +275,7 @@ fn index_threading_show_spill_and_parts() {
         ignore: Vec::new(),
         readonly: false,
         accounts: Vec::new(),
+        extra: serde_json::Map::new(),
     };
     let mut conn = open_writer(&db_path).expect("open db");
     let stats = index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
@@ -343,6 +344,7 @@ fn tag_renames_notmuch_import_and_incremental_rescan() {
         ignore: Vec::new(),
         readonly: false,
         accounts: Vec::new(),
+        extra: serde_json::Map::new(),
     };
     let mut conn = open_writer(&db_path).expect("open db");
     index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
@@ -450,7 +452,20 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     assert_eq!(client.hello().version, [1, 1]);
     assert_eq!(client.hello().max_line, MAX_LINE_BYTES);
 
-    // Configure triggers initial index (readonly=true).
+    // Configure with the f095911af account schema (per-folder modes, auth-source pass)
+    // and readonly=true; daemon stores the JSON verbatim and exposes root/ignore/readonly.
+    let acct_json = json!({
+        "name": "Work",
+        "address": "me@example.org",
+        "display": "Me",
+        "maildir": "Work",
+        "smtp": {"host": "smtp.example.org", "port": 587, "tls": "starttls",
+                 "user": "me@example.org", "pass": null},
+        "imap": {"host": "imap.example.org", "port": 993, "tls": "tls",
+                 "user": "me@example.org", "pass": "mail/work",
+                 "sync": "two-way", "folders": [["*", null]], "idle": "INBOX"},
+        "sent": "Sent"
+    });
     client
         .call(
             "configure",
@@ -458,7 +473,7 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
                 "root": mail_root.to_string_lossy(),
                 "ignore": [],
                 "readonly": true,
-                "accounts": []
+                "accounts": [acct_json]
             }),
         )
         .expect("configure");
@@ -468,12 +483,23 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     for _ in 0..50 {
         let st = client.call("status", &json!({})).unwrap();
         if st["index"]["messages"].as_i64() == Some(1) && st["index"]["indexing"].is_null() {
+            assert_eq!(st["accounts"][0]["name"], "Work");
             ready = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(ready, "daemon did not index message");
+
+    // Stored config JSON preserves accounts verbatim.
+    let stored = romacs_mail::db::schema::load_config(
+        &romacs_mail::db::schema::open_reader(&paths.index_path).unwrap(),
+    )
+    .unwrap()
+    .expect("stored config");
+    assert!(stored.readonly);
+    assert_eq!(stored.accounts.len(), 1);
+    assert_eq!(stored.accounts[0]["imap"]["folders"], json!([["*", null]]));
 
     // Search + count + show + tag
     let cnt = client.call("count", &json!({ "query": "searchable_token_xyz" })).unwrap();
@@ -501,8 +527,12 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     assert_eq!(q_err.kind(), "query");
     assert!(client.call("status", &json!({})).is_ok());
 
-    // Raw socket resilience: malformed JSON and >1 MiB line return errors without closing socket!
-    let mut raw = UnixStream::connect(&paths.socket_path).unwrap();
+    assert_socket_error_resilience(&paths.socket_path);
+    handle.stop();
+}
+
+fn assert_socket_error_resilience(socket_path: &Path) {
+    let mut raw = UnixStream::connect(socket_path).unwrap();
     let mut raw_reader = BufReader::new(raw.try_clone().unwrap());
     let mut banner = String::new();
     raw_reader.read_line(&mut banner).unwrap();
@@ -522,7 +552,6 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     let over_val: Value = serde_json::from_str(&err_line).unwrap();
     assert_eq!(over_val["error"]["data"]["kind"], "invalid");
 
-    // Connection still answers valid requests afterwards.
     raw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"status\",\"params\":{}}\n")
         .unwrap();
     raw.flush().unwrap();
@@ -531,6 +560,4 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     let ok_val: Value = serde_json::from_str(&ok_line).unwrap();
     assert_eq!(ok_val["id"], 7);
     assert_eq!(ok_val["result"]["index"]["messages"], 1);
-
-    handle.stop();
 }

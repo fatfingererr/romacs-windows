@@ -110,6 +110,7 @@ fn cmd_index(args: &[String]) -> Result<(), MailError> {
         ignore,
         readonly: true,
         accounts: Vec::new(),
+        extra: serde_json::Map::new(),
     };
     let mut conn = open_writer(&index_path)?;
     let stats = index_maildir(&mut conn, &cfg, |done, total| {

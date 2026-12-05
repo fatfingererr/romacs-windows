@@ -95,6 +95,9 @@ impl MailError {
 }
 
 /// Daemon configuration persisted in the `SQLite` `config` table.
+///
+/// Account objects are stored verbatim as JSON (writer C owns typed account/credential
+/// handling in `src/net/`); passwords are never stored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MailConfig {
     /// Maildir root directory (may begin with `~/`).
@@ -106,76 +109,34 @@ pub struct MailConfig {
     /// When true, never create, rename, or delete files under `root`.
     #[serde(default)]
     pub readonly: bool,
-    /// Configured mail accounts.
+    /// Raw account JSON objects as sent by `configure`.
     #[serde(default)]
-    pub accounts: Vec<AccountConfig>,
+    pub accounts: Vec<serde_json::Value>,
+    /// Any additional top-level fields preserved verbatim.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Per-account configuration.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AccountConfig {
-    /// Short account name.
-    pub name: String,
-    /// Primary email address for the account.
-    #[serde(default)]
-    pub address: String,
-    /// Subdirectory under `root` for this account's Maildirs.
-    #[serde(default)]
-    pub maildir: String,
-    /// Optional SMTP configuration.
-    #[serde(default)]
-    pub smtp: Option<SmtpConfig>,
-    /// Optional IMAP configuration.
-    #[serde(default)]
-    pub imap: Option<ImapConfig>,
-    /// Sent folder relative to `root`.
-    #[serde(default)]
-    pub sent: Option<String>,
-    /// Whether to IMAP APPEND sent copies to the server's Sent folder.
-    #[serde(default)]
-    pub append_sent: bool,
-}
+impl MailConfig {
+    /// Account `"name"` strings from `accounts` for `status`.
+    #[must_use]
+    pub fn account_names(&self) -> Vec<String> {
+        self.accounts
+            .iter()
+            .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
 
-/// SMTP server settings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SmtpConfig {
-    /// SMTP hostname.
-    pub host: String,
-    /// SMTP port.
-    pub port: u16,
-    /// `"tls"` or `"starttls"`.
-    #[serde(default)]
-    pub tls: String,
-    /// Login username.
-    #[serde(default)]
-    pub user: String,
-    /// Shell command whose first line is the password.
-    #[serde(default)]
-    pub pass_cmd: String,
-}
-
-/// IMAP server settings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ImapConfig {
-    /// IMAP hostname.
-    pub host: String,
-    /// IMAP port.
-    pub port: u16,
-    /// Login username.
-    #[serde(default)]
-    pub user: String,
-    /// Shell command whose first line is the password.
-    #[serde(default)]
-    pub pass_cmd: String,
-    /// `"pull"` or `"two-way"`.
-    #[serde(default)]
-    pub mode: String,
-    /// Folder patterns to sync.
-    #[serde(default)]
-    pub folders: Vec<String>,
-    /// Folder to IDLE on.
-    #[serde(default)]
-    pub idle: Option<String>,
+    /// Account `"address"` strings from `accounts` for own-sender tagging.
+    #[must_use]
+    pub fn account_addresses(&self) -> Vec<String> {
+        self.accounts
+            .iter()
+            .filter_map(|v| v.get("address").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 /// Search SQL result returned to Lisp for `romacs-rows-sql`.
