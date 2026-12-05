@@ -1,185 +1,231 @@
-//! Compact in-memory `msg_id -> (thread_id, excluded_mask)` and `thread_id -> newest` index
-//! for sub-150ms broad FTS5 search and count over 700K+ messages.
+//! The index's non-text facts in memory, by message id: thread, excluded
+//! tags, date, and a set of messages per tag and per folder; and each
+//! thread's newest date.  Every predicate but full text is a set
+//! operation here (`query::eval`), never a read of `messages`, whose wide
+//! rows make random reads the cost of a composite query.
 
+use crate::db::bitset::Bitset;
 use crate::model::MailError;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Compact lookup tables indexed directly by integer `messages.id` and `threads.id`.
+/// In-memory lookup tables indexed by integer `messages.id` and `threads.id`.
 #[derive(Debug, Default)]
 pub struct FastIndex {
     msg_thread: Vec<u32>,
     msg_excl: Vec<u8>,
+    msg_date: Vec<i64>,
+    live: Bitset,
+    tags: FxHashMap<String, Bitset>,
+    folders: FxHashMap<String, Bitset>,
     thread_newest: Vec<i64>,
-    max_thread_id: usize,
 }
 
 impl FastIndex {
-    /// Load compact lookup vectors from `SQLite` (~7 MB for 712K messages).
+    /// Load every table from `SQLite`.
     ///
     /// # Errors
     /// Returns `MailError::Db` on `SQLite` failure.
     pub fn load(conn: &Connection) -> Result<Self, MailError> {
-        let max_msg: i64 =
-            conn.query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| r.get(0))?;
-        let max_tid: i64 =
-            conn.query_row("SELECT COALESCE(MAX(id), 0) FROM threads", [], |r| r.get(0))?;
-        let msg_len = usize::try_from(max_msg).unwrap_or(0) + 1;
-        let tid_len = usize::try_from(max_tid).unwrap_or(0) + 1;
-
-        let mut msg_thread = vec![0u32; msg_len];
-        let mut msg_excl = vec![0u8; msg_len];
+        let mut fi = Self::default();
         {
-            let mut stmt = conn.prepare("SELECT id, thread_id, excluded_mask FROM messages")?;
+            let mut stmt = conn.prepare("SELECT id, thread_id, excluded_mask, date FROM messages")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                let id = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
-                let tid = u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0);
-                let excl = u8::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
-                if id < msg_thread.len() {
-                    msg_thread[id] = tid;
-                    msg_excl[id] = excl;
-                }
+                fi.set_message(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
             }
         }
-
-        let mut thread_newest = vec![i64::MIN; tid_len];
         {
-            let mut stmt = conn.prepare("SELECT id, newest FROM threads")?;
+            let mut stmt = conn.prepare("SELECT message_id, tag FROM tags")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
-                let id = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
-                let newest: i64 = row.get(1)?;
-                if id < thread_newest.len() {
-                    thread_newest[id] = newest;
-                }
+                insert_named(&mut fi.tags, &row.get::<_, String>(1)?, row.get(0)?);
             }
         }
-
-        Ok(Self {
-            msg_thread,
-            msg_excl,
-            thread_newest,
-            max_thread_id: tid_len.saturating_sub(1),
-        })
+        {
+            let mut stmt = conn.prepare("SELECT message_id, folder FROM files")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                insert_named(&mut fi.folders, &row.get::<_, String>(1)?, row.get(0)?);
+            }
+        }
+        let mut stmt = conn.prepare("SELECT id, newest FROM threads")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            fi.set_newest(row.get(0)?, row.get(1)?);
+        }
+        Ok(fi)
     }
 
-    /// Update `msg_excl` and `thread_newest` for a small set of changed threads.
+    fn set_message(&mut self, id: i64, thread: i64, excl: i64, date: i64) {
+        let Ok(i) = usize::try_from(id) else { return };
+        if i >= self.msg_thread.len() {
+            self.msg_thread.resize(i + 1, 0);
+            self.msg_excl.resize(i + 1, 0);
+            self.msg_date.resize(i + 1, 0);
+        }
+        self.msg_thread[i] = u32::try_from(thread).unwrap_or(0);
+        self.msg_excl[i] = u8::try_from(excl).unwrap_or(0);
+        self.msg_date[i] = date;
+        self.live.insert(i);
+    }
+
+    fn set_newest(&mut self, thread: i64, newest: i64) {
+        let Ok(t) = usize::try_from(thread) else { return };
+        if t >= self.thread_newest.len() {
+            self.thread_newest.resize(t + 1, i64::MIN);
+        }
+        self.thread_newest[t] = newest;
+    }
+
+    /// Read again every message of `thread_ids` and those threads' newest
+    /// dates: what tagging, sync or a sent copy changed.  A message that
+    /// left one of them (deleted, rethreaded) is forgotten first.
     ///
     /// # Errors
     /// Returns `MailError::Db` on `SQLite` failure.
     pub fn refresh_threads(&mut self, conn: &Connection, thread_ids: &[i64]) -> Result<(), MailError> {
-        let mut msg_stmt =
-            conn.prepare_cached("SELECT id, thread_id, excluded_mask FROM messages WHERE thread_id = ?1")?;
-        let mut thr_stmt = conn.prepare_cached("SELECT newest FROM threads WHERE id = ?1")?;
+        let wanted: FxHashSet<u32> = thread_ids.iter().filter_map(|&t| u32::try_from(t).ok()).collect();
+        let stale: Vec<usize> = self.live.iter().filter(|&i| wanted.contains(&self.msg_thread[i])).collect();
+        for &i in &stale {
+            self.live.remove(i);
+            for set in self.tags.values_mut().chain(self.folders.values_mut()) {
+                set.remove(i);
+            }
+        }
+        let mut msgs = conn.prepare_cached(
+            "SELECT id, thread_id, excluded_mask, date FROM messages WHERE thread_id = ?1",
+        )?;
+        let mut tags = conn.prepare_cached(
+            "SELECT t.message_id, t.tag FROM tags t JOIN messages m ON m.id = t.message_id WHERE m.thread_id = ?1",
+        )?;
+        let mut files = conn.prepare_cached(
+            "SELECT f.message_id, f.folder FROM files f JOIN messages m ON m.id = f.message_id WHERE m.thread_id = ?1",
+        )?;
+        let mut newest = conn.prepare_cached("SELECT newest FROM threads WHERE id = ?1")?;
         for &tid in thread_ids {
-            let tid_usize = usize::try_from(tid).unwrap_or(0);
-            if tid_usize >= self.thread_newest.len() {
-                self.thread_newest.resize(tid_usize + 1, i64::MIN);
-                self.max_thread_id = self.thread_newest.len().saturating_sub(1);
-            }
-            self.thread_newest[tid_usize] = thr_stmt
-                .query_row([tid], |r| r.get::<_, i64>(0))
-                .unwrap_or(i64::MIN);
-            let mut rows = msg_stmt.query([tid])?;
+            let mut rows = msgs.query([tid])?;
             while let Some(row) = rows.next()? {
-                let id = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
-                let t = u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0);
-                let excl = u8::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
-                if id >= self.msg_thread.len() {
-                    self.msg_thread.resize(id + 1, 0);
-                    self.msg_excl.resize(id + 1, 0);
-                }
-                self.msg_thread[id] = t;
-                self.msg_excl[id] = excl;
+                self.set_message(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
             }
+            let mut rows = tags.query([tid])?;
+            while let Some(row) = rows.next()? {
+                insert_named(&mut self.tags, &row.get::<_, String>(1)?, row.get(0)?);
+            }
+            let mut rows = files.query([tid])?;
+            while let Some(row) = rows.next()? {
+                insert_named(&mut self.folders, &row.get::<_, String>(1)?, row.get(0)?);
+            }
+            let n = newest.query_row([tid], |r| r.get::<_, i64>(0)).unwrap_or(i64::MIN);
+            self.set_newest(tid, n);
         }
         Ok(())
     }
 
-    /// Count distinct non-excluded threads matching `fts_match`.
-    ///
-    /// # Errors
-    /// Returns `MailError::Db` on `SQLite` failure.
-    pub fn count_fts(
-        &self,
-        conn: &Connection,
-        fts_match: &str,
-        excl_mask: u8,
-    ) -> Result<i64, MailError> {
-        let bitset = self.collect_matching_thread_bits(conn, fts_match, excl_mask)?;
-        let count: u64 = bitset.iter().map(|w| u64::from(w.count_ones())).sum();
-        Ok(i64::try_from(count).unwrap_or(0))
+    /// Every message there is.
+    #[must_use]
+    pub fn all(&self) -> Bitset {
+        self.live.clone()
     }
 
-    /// Materialize distinct non-excluded threads matching `fts_match` into `search_results`
-    /// in sorted `(newest DESC, id ASC)` order for sequential B-tree inserts.
-    ///
-    /// # Errors
-    /// Returns `MailError::Db` on `SQLite` failure.
-    pub fn materialize_fts(
-        &self,
-        conn: &mut Connection,
-        search_id: i64,
-        fts_match: &str,
-        excl_mask: u8,
-    ) -> Result<(), MailError> {
-        let bitset = self.collect_matching_thread_bits(conn, fts_match, excl_mask)?;
-        let mut pairs = self.extract_sorted_threads(&bitset);
-        pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM search_results WHERE search_id = ?1", [search_id])?;
-        {
-            let mut ins = tx.prepare_cached(
-                "INSERT INTO search_results (search_id, newest, id) VALUES (?1, ?2, ?3)",
-            )?;
-            for (newest, tid) in pairs {
-                ins.execute(params![search_id, newest, tid])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+    /// The messages tagged `tag`.
+    #[must_use]
+    pub fn tagged(&self, tag: &str) -> Bitset {
+        self.tags.get(tag).cloned().unwrap_or_default()
     }
 
-    fn collect_matching_thread_bits(
-        &self,
-        conn: &Connection,
-        fts_match: &str,
-        excl_mask: u8,
-    ) -> Result<Vec<u64>, MailError> {
-        let words = (self.max_thread_id / 64) + 1;
-        let mut bitset = vec![0u64; words];
-        let mut stmt = conn.prepare_cached("SELECT rowid FROM fts WHERE fts MATCH ?1")?;
-        let mut rows = stmt.query([fts_match])?;
-        while let Some(row) = rows.next()? {
-            let id = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
-            if id >= self.msg_thread.len() {
-                continue;
-            }
-            if (self.msg_excl[id] & excl_mask) != 0 {
-                continue;
-            }
-            let tid = self.msg_thread[id] as usize;
-            if tid > 0 && tid <= self.max_thread_id {
-                bitset[tid >> 6] |= 1u64 << (tid & 63);
-            }
-        }
-        Ok(bitset)
+    /// Whether message `id` is tagged `tag`.
+    #[must_use]
+    pub fn has_tag(&self, id: usize, tag: &str) -> bool {
+        self.tags.get(tag).is_some_and(|s| s.contains(id))
     }
 
-    fn extract_sorted_threads(&self, bitset: &[u64]) -> Vec<(i64, i64)> {
-        let mut pairs = Vec::new();
-        for (word_idx, &word) in bitset.iter().enumerate() {
-            let mut w = word;
-            while w != 0 {
-                let tz = w.trailing_zeros() as usize;
-                let tid = (word_idx << 6) + tz;
-                if tid < self.thread_newest.len() && self.thread_newest[tid] != i64::MIN {
-                    pairs.push((self.thread_newest[tid], i64::try_from(tid).unwrap_or(0)));
-                }
-                w &= w - 1;
-            }
+    /// The messages with a file in `folder`.
+    #[must_use]
+    pub fn in_folder(&self, folder: &str) -> Bitset {
+        self.folders.get(folder).cloned().unwrap_or_default()
+    }
+
+    /// Whether message `id` has a file in `folder`.
+    #[must_use]
+    pub fn has_folder(&self, id: usize, folder: &str) -> bool {
+        self.folders.get(folder).is_some_and(|s| s.contains(id))
+    }
+
+    /// The messages dated within `start..=end`, either end open.
+    #[must_use]
+    pub fn dated(&self, start: Option<i64>, end: Option<i64>) -> Bitset {
+        self.live.iter().filter(|&i| self.date_within(i, start, end)).collect()
+    }
+
+    /// Whether message `id`'s date lies within `start..=end`.
+    #[must_use]
+    pub fn date_within(&self, id: usize, start: Option<i64>, end: Option<i64>) -> bool {
+        let date = self.msg_date.get(id).copied().unwrap_or(i64::MIN);
+        start.is_none_or(|s| date >= s) && end.is_none_or(|e| date <= e)
+    }
+
+    /// The messages of thread `thread`.
+    #[must_use]
+    pub fn in_thread(&self, thread: i64) -> Bitset {
+        let Ok(t) = u32::try_from(thread) else { return Bitset::default() };
+        self.live.iter().filter(|&i| self.msg_thread[i] == t).collect()
+    }
+
+    /// Message `id`'s thread, or 0 when unknown.
+    #[must_use]
+    pub fn thread_of(&self, id: usize) -> i64 {
+        i64::from(self.msg_thread.get(id).copied().unwrap_or(0))
+    }
+
+    /// The messages that carry one of the excluded tags in `mask`.
+    #[must_use]
+    pub fn excluded(&self, mask: u8) -> Bitset {
+        self.live.iter().filter(|&i| self.msg_excl[i] & mask != 0).collect()
+    }
+
+    /// Whether message `id` carries one of the excluded tags in `mask`.
+    #[must_use]
+    pub fn is_excluded(&self, id: usize, mask: u8) -> bool {
+        self.msg_excl.get(id).is_some_and(|e| e & mask != 0)
+    }
+
+    /// The threads of `messages`, as (newest, thread) newest first then by
+    /// id, at most `limit` of them; and how many threads there are.
+    #[must_use]
+    pub fn newest_threads(&self, messages: &Bitset, limit: Option<usize>) -> (Vec<(i64, i64)>, usize) {
+        let threads = self.threads_of(messages);
+        let mut pairs: Vec<(i64, i64)> =
+            threads.iter().map(|t| (self.thread_newest[t], i64::try_from(t).unwrap_or(0))).collect();
+        let total = pairs.len();
+        let order = |a: &(i64, i64), b: &(i64, i64)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+        if let Some(n) = limit.filter(|&n| n < total) {
+            pairs.select_nth_unstable_by(n, order);
+            pairs.truncate(n);
         }
-        pairs
+        pairs.sort_unstable_by(order);
+        (pairs, total)
+    }
+
+    /// The threads `messages` are in.
+    #[must_use]
+    pub fn threads_of(&self, messages: &Bitset) -> Bitset {
+        messages
+            .iter()
+            .filter_map(|i| self.msg_thread.get(i).map(|&t| t as usize))
+            .filter(|&t| t > 0 && self.thread_newest.get(t).is_some_and(|&n| n != i64::MIN))
+            .collect()
+    }
+}
+
+fn insert_named(sets: &mut FxHashMap<String, Bitset>, name: &str, id: i64) {
+    let Ok(i) = usize::try_from(id) else { return };
+    match sets.get_mut(name) {
+        Some(set) => set.insert(i),
+        None => {
+            let mut set = Bitset::default();
+            set.insert(i);
+            sets.insert(name.to_owned(), set);
+        }
     }
 }

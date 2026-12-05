@@ -42,6 +42,32 @@ pub enum Term {
     Phrase(String),
 }
 
+impl Expr {
+    /// The words and phrases a match shows in a message's text: free
+    /// words, quoted phrases and `subject:` values, outside any `not`,
+    /// lowercased, in query order, each once.  A trailing `*` stays: the
+    /// word is a prefix.
+    #[must_use]
+    pub fn text_terms(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.collect_text_terms(&mut out);
+        out
+    }
+
+    fn collect_text_terms(&self, out: &mut Vec<String>) {
+        match self {
+            Self::Term(Term::Text(w) | Term::Phrase(w) | Term::Subject(w)) => {
+                let term = w.to_lowercase();
+                if term.chars().any(char::is_alphanumeric) && !out.contains(&term) {
+                    out.push(term);
+                }
+            }
+            Self::And(items) | Self::Or(items) => items.iter().for_each(|e| e.collect_text_terms(out)),
+            Self::All | Self::Not(_) | Self::Term(_) => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     LParen,

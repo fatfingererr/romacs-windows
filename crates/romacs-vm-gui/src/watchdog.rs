@@ -18,7 +18,11 @@
 //! for the usage log, which takes it with its counts (`romacs--take-stalls`).
 //! A stall still going is kept as an `ongoing` record the usage log takes
 //! too (so a session that ends inside one still says it), and is said on
-//! stderr at [`ONGOING`], so a wedged session leaves a trace.
+//! stderr at [`ONGOING`], at 30 s and then each minute ([`said_due`]), so a
+//! wedged session leaves a trace however long it lasts.  An evaluator at
+//! work nearly all the time, each span short of a stall (a loop that goes
+//! round without waiting, or a prompt's read in one), is a busy stretch
+//! (`busy.rs`), said and kept the same way.
 //!
 //! ```text
 //! {"kind":"stall","ms":MS,"cpu_ms":CPU,"run_delay_ms":D,"gc_ms":GC,
@@ -38,8 +42,9 @@
 //! computed.  Of what it waited, D is the wait for a processor: the rest is
 //! other waiting.  A collection's time may hold some of D.  GC is a share
 //! of MS, not of CPU: a collection waiting on its marking threads or
-//! descheduled counts in it.  An `ongoing` record has no CPU, D, GC or N:
-//! the watchdog's thread cannot read the evaluator's meters.
+//! descheduled counts in it.  An `ongoing` record has no D, GC or N: the
+//! watchdog's thread cannot read those of the evaluator's meters; its CPU
+//! is read off the evaluator's CPU clock, where that can be read.
 //! T is epoch seconds at the span's end. WAIT is the longest time in
 //! milliseconds from a key press to that end, or 0 when none was met.
 //! A `key` was pressed during the span and read before the record was
@@ -53,7 +58,8 @@
 //! C-g), redisplay without a key, and input discarded during startup do
 //! not count.
 //! Each sample is the stack's functions, innermost first, a quarter second
-//! apart from the first second. Its info, at the same index: AT ms into the
+//! apart from the first second; once [`SAMPLES`] are kept, the last place
+//! holds the latest, taken each second. Its info, at the same index: AT ms into the
 //! span; IN `native` (the active primitive or `<gc>` read directly from
 //! `ACTIVE_NATIVE`), `lisp` (cooperative inspection answered while running
 //! Lisp), `waiting` (blocked in a call, with S its scheduler state and W its
@@ -84,18 +90,47 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod busy;
+mod span;
 /// How often a stall's stack is sampled.
 const SAMPLE: Duration = Duration::from_millis(250);
 /// The samples a stall keeps.
 const SAMPLES: usize = 32;
 /// The functions a sample keeps, innermost first.
 const FRAMES: usize = 24;
-/// A stall this long is said on stderr while it goes on.
+/// A stall, or a busy stretch, this long is said on stderr while it goes
+/// on, and again at [`said_due`]'s times.
 const ONGOING: Duration = Duration::from_secs(10);
+/// How often a stall past its [`SAMPLES`] takes its latest sample, and a
+/// busy stretch takes one.
+const LATEST: Duration = Duration::from_secs(1);
+/// The samples a busy stretch keeps, the newest.
+const BUSY_SAMPLES: usize = 8;
+
+/// When a stall or busy stretch still going, said SAID times so far, is
+/// said next: at [`ONGOING`], at 30 s, then each minute.
+fn said_due(said: u32) -> Duration {
+    if said == 0 { ONGOING } else { Duration::from_secs(30 + 60 * u64::from(said - 1)) }
+}
+
+/// Whether a stall or busy stretch RAN ns long, said SAID times, is due to
+/// be said again: SAID then counts every due time it passed, so one looked
+/// at late is said once.
+fn said(said: &mut u32, ran: u64) -> bool {
+    let before = *said;
+    while Duration::from_nanos(ran) >= said_due(*said) { *said += 1; }
+    *said != before
+}
 
 /// When the evaluator's span of work began, in nanoseconds past [`epoch`]
 /// plus one; 0 while it waits for input.
 static SINCE: AtomicU64 = AtomicU64::new(0);
+/// What the evaluator's loop did since the watchdog started: the passes it
+/// took input in without waiting ([`input_taken`]), the idle rounds it ran
+/// ([`idle_round`]), and its waits, a prompt's included ([`waiting`]).
+static PASSES: AtomicU64 = AtomicU64::new(0);
+static IDLE_ROUNDS: AtomicU64 = AtomicU64::new(0);
+static WAITS: AtomicU64 = AtomicU64::new(0);
 /// The evaluator thread's meters when its span began ([`Meters::now`]):
 /// CPU time and collection time in nanoseconds, the run delay
 /// ([`NO_COUNT`] where the kernel gives none), instructions retired (the
@@ -109,6 +144,9 @@ static BLOCKED_SINCE: AtomicU64 = AtomicU64::new(0);
 static MAJOR_FAULTS_SINCE: AtomicU64 = AtomicU64::new(NO_COUNT);
 /// The nanoseconds the spans of work that ended took, together.
 static BUSY: AtomicU64 = AtomicU64::new(0);
+/// The stalls that ended, counted as they end.  [`SINCE`], [`BUSY`],
+/// [`CPU_SINCE`] and this are written together (`span.rs`).
+static STALLS_ENDED: AtomicU64 = AtomicU64::new(0);
 /// The meters, the busy time and the tick at the last take of the
 /// records (`totals`).
 static TAKEN: Mutex<Option<(Meters, u64, u64)>> = Mutex::new(None);
@@ -240,7 +278,15 @@ impl Meters {
 /// The stall being watched, and startup's span's start: the watchdog's
 /// thread looks at them, and so does the session's last take of the
 /// records (`look_now`).
-static WATCHED: Mutex<(Option<Stall>, u64)> = Mutex::new((None, 0));
+static WATCHED: Mutex<Watched> = Mutex::new(Watched { stall: None, busy: busy::Watch::NONE, startup: 0 });
+
+/// What the watchdog watches: the stall going on, the busy stretch going
+/// on, and startup's span's start.
+struct Watched {
+    stall: Option<Stall>,
+    busy: busy::Watch,
+    startup: u64,
+}
 
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
@@ -271,13 +317,22 @@ pub fn key_taken(ingress: EventTime) {
 /// read now, on its thread, and again only if the span turns out a stall;
 /// with no watchdog (no threshold), never.
 pub fn working() {
-    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return; }
-    Meters::now().keep_as_start();
+    span_begun();
+}
+
+/// A span of work begins, when the watchdog watches: whether it does.
+fn span_begun() -> bool {
+    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return false; }
+    let meters = Meters::now();
     drop(romacs_vm::host::take_blocked_by(romacs_vm::host::Since::Span));
     FIRST_KEY.store(0, Ordering::Relaxed);
     let stamp = now();
     romacs_vm::host::set_span(stamp);
-    SINCE.store(stamp, Ordering::Relaxed);
+    span::publish(|| {
+        meters.keep_as_start();
+        SINCE.store(stamp, Ordering::Relaxed);
+    });
+    true
 }
 
 /// The evaluator's loop takes input between its passes without waiting
@@ -285,19 +340,41 @@ pub fn working() {
 /// ends there and the next begins, so a stall is time no input was taken.
 pub fn input_taken() {
     if SINCE.load(Ordering::Relaxed) == 0 { return; }
-    waiting();
-    working();
+    span_ended();
+    span_begun();
+    PASSES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The evaluator's loop ran an idle round (timers and process output,
+/// `timers::idle`).
+pub fn idle_round() {
+    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return; }
+    IDLE_ROUNDS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The evaluator waits for input: its span of work ended, a stall kept when
 /// it ran past the threshold.
 pub fn waiting() {
+    if THRESHOLD.load(Ordering::Relaxed) == u64::MAX { return; }
+    WAITS.fetch_add(1, Ordering::Relaxed);
+    span_ended();
+}
+
+/// The span of work ended: a stall kept when it ran past the threshold.
+fn span_ended() {
     romacs_vm::host::set_span(0);
-    let since = SINCE.swap(0, Ordering::Relaxed);
+    let threshold = THRESHOLD.load(Ordering::Relaxed);
+    // Its end is read inside the write: a reader never sees it open past it.
+    let (since, end) = span::publish(|| {
+        let since = SINCE.swap(0, Ordering::Relaxed);
+        let end = now();
+        if since == 0 { return (0, end); }
+        BUSY.fetch_add(end - since, Ordering::Relaxed);
+        if end - since >= threshold { STALLS_ENDED.fetch_add(1, Ordering::Relaxed); }
+        (since, end)
+    });
     if since == 0 { return; }
-    let end = now();
-    BUSY.fetch_add(end - since, Ordering::Relaxed);
-    if end - since >= THRESHOLD.load(Ordering::Relaxed) {
+    if end - since >= threshold {
         let time = epoch_seconds();
         let spent = Meters::now().since(Meters::at_start());
         let first_key = FIRST_KEY.load(Ordering::Relaxed);
@@ -317,8 +394,7 @@ fn epoch_seconds() -> f64 {
 /// take, made on its thread at a take (`romacs_vm::host::take_stalls`).
 fn totals() -> String {
     let (meters, at) = (Meters::now(), now());
-    let since = SINCE.load(Ordering::Relaxed);
-    let busy = BUSY.load(Ordering::Relaxed) + if since == 0 { 0 } else { at.saturating_sub(since) };
+    let busy = span::read().worked(at);
     let mut taken = TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (start, busy_then, then) = taken.replace((meters, busy, at)).unwrap_or((meters, busy, at));
     let mut line = serde_json::json!({
@@ -367,22 +443,35 @@ struct Stall {
     buffer: Option<String>,
     asked: Option<u64>,
     last: Option<Instant>,
-    said_ongoing: bool,
+    /// How many times it was said while it went on ([`said_due`]).
+    said: u32,
+    /// The evaluator's CPU ms in the span so far, for its `ongoing` record.
+    cpu_ms: Option<u64>,
     /// Each second, the blocking host call in progress: its API, its
     /// class and the milliseconds it had run.
     calls: Vec<Option<(&'static str, &'static str, u128)>>,
 }
 
 impl Stall {
-    /// Commit one sample, advancing the CPU baseline only on commit.
+    /// Commit one sample, advancing the CPU baseline only on commit.  Past
+    /// [`SAMPLES`], the latest takes the last place.
     fn commit(&mut self, frames: Vec<String>, mut info: serde_json::Value, cpu: Option<Duration>) {
-        if self.samples.len() >= SAMPLES { return; }
         if let (Some(now), Some(last)) = (cpu, self.cpu_last) {
             info["cpu_ms"] = u64::try_from(now.saturating_sub(last).as_millis()).unwrap_or(u64::MAX).into();
         }
         self.cpu_last = cpu.or(self.cpu_last);
+        if self.samples.len() >= SAMPLES {
+            self.samples.pop();
+            self.sample_info.pop();
+        }
         self.samples.push(frames);
         self.sample_info.push(info);
+    }
+
+    /// How long after the last sample the next is due: [`SAMPLE`] until
+    /// [`SAMPLES`] are kept, then [`LATEST`].
+    fn every(&self) -> Duration {
+        if self.samples.len() < SAMPLES { SAMPLE } else { LATEST }
     }
 
     /// Take the answer to the inspection asked, if it came and was captured
@@ -405,28 +494,18 @@ impl Stall {
     fn sample(&mut self, ran: u64) {
         let since = self.since;
         let cpu = romacs_vm::host::stall_sample_cpu();
-        let state = romacs_vm::host::stall_sample_state();
-        let native = romacs_vm::stall_sample::current_native();
+        let glance = busy::glance(ran / 1_000_000);
         if SINCE.load(Ordering::Relaxed) != since { return; }
-        let watched = state.is_some();
-        if let Some((ch, wchan)) = state && ch != 'R' {
-            let mut info = serde_json::json!({"at_ms": ran / 1_000_000, "in": "waiting", "state": ch.to_string()});
-            if !wchan.is_empty() { info["wchan"] = wchan.into(); }
-            self.commit(native.map_or_else(Vec::new, |name| vec![name.to_owned()]), info, cpu);
-            self.asked = None;
-            self.asked_in = None;
-            return;
-        }
-        if let Some(name) = native {
-            let info = serde_json::json!({"at_ms": ran / 1_000_000, "in": "native"});
-            self.commit(vec![name.to_owned()], info, cpu);
-            self.asked = None;
-            self.asked_in = None;
-            return;
-        }
-        if self.asked.is_none() {
-            self.asked = Some(romacs_vm::host::inspect_raise());
-            self.asked_in = Some(if watched { "lisp" } else { "polled" });
+        match glance {
+            busy::Glance::Now(frames, info) => {
+                self.commit(frames, info, cpu);
+                self.asked = None;
+                self.asked_in = None;
+            }
+            busy::Glance::Ask(label) => if self.asked.is_none() {
+                self.asked = Some(romacs_vm::host::inspect_raise());
+                self.asked_in = Some(label);
+            },
         }
     }
 }
@@ -458,16 +537,16 @@ fn record(stall: &Stall, ns: u64, startup: bool, ended: Option<&Ended>) -> Strin
             serde_json::json!([api, class, ms])
         })).collect();
     }
-    match ended {
-        Some(ended) => {
-            let (ms, kind) = met(ended.since, ended.end, ended.first_key);
-            line["t"] = ended.time.into();
-            line["met_ms"] = ms.into();
-            if let Some(kind) = kind { line["met"] = kind.into(); }
-            ended.spent.put(&mut line);
-            put_blocked_by(&ended.blocked_by, &mut line);
-        }
-        None => line["ongoing"] = serde_json::Value::Bool(true),
+    if let Some(ended) = ended {
+        let (ms, kind) = met(ended.since, ended.end, ended.first_key);
+        line["t"] = ended.time.into();
+        line["met_ms"] = ms.into();
+        if let Some(kind) = kind { line["met"] = kind.into(); }
+        ended.spent.put(&mut line);
+        put_blocked_by(&ended.blocked_by, &mut line);
+    } else {
+        line["ongoing"] = serde_json::Value::Bool(true);
+        if let Some(cpu) = stall.cpu_ms { line["cpu_ms"] = cpu.into(); }
     }
     line.to_string()
 }
@@ -492,7 +571,7 @@ fn take_ended(watched: &mut Option<Stall>, now: impl FnOnce() -> Option<u64>) ->
 
 /// One look: record the ready stalls, then watch the span running.
 /// STALL is the one being watched, STARTUP startup's span's start.
-fn look(stall: &mut Option<Stall>, startup: u64, flush: bool) {
+fn look(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, flush: bool) {
     // An answer asked during a span that has ended belongs to that span.
     if let Some(watched) = stall.as_mut() { watched.collect(); }
     for mut ended in take_ended(stall, || (!flush).then(now)) {
@@ -501,30 +580,46 @@ fn look(stall: &mut Option<Stall>, startup: u64, flush: bool) {
         crate::stderr::line(&format!("romacs-stall: {line}"));
         romacs_vm::host::note_stall(line);
     }
-    let since = SINCE.load(Ordering::Relaxed);
-    let running = (since != 0).then(|| now().saturating_sub(since)).filter(|&ran| ran >= THRESHOLD.load(Ordering::Relaxed));
-    let Some(ran) = running else {
+    romacs_vm::host::note_ongoing_stall(running(stall, busy, startup, span::read()));
+}
+
+/// The record of what runs in SPAN, read whole at its tick: the stall
+/// going on, watched in STALL, or else the busy stretch BUSY watches.
+/// STARTUP is startup's span's start.
+fn running(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, span: span::Span) -> Option<String> {
+    let (since, ran) = (span.since, span.ran());
+    if since == 0 || ran < THRESHOLD.load(Ordering::Relaxed) {
         stall.take();
-        romacs_vm::host::note_ongoing_stall(None);
-        return;
-    };
+        return busy::look(busy, span);
+    }
+    // A stall is no window of a busy stretch: the next is judged afresh.
+    *busy = busy::Watch::NONE;
     if stall.as_ref().is_some_and(|s| s.since != since) { stall.take(); }
     let watched = stall.get_or_insert_with(|| Stall { since, ..Stall::default() });
-    if watched.last.is_none_or(|last| last.elapsed() >= SAMPLE) {
-        watched.last = Some(Instant::now());
-        if watched.calls.len() < SAMPLES {
-            watched.calls.push(own_call(romacs_vm::host::blocking_now(), watched.since));
-        }
-        if watched.samples.len() < SAMPLES {
-            watched.sample(ran);
-        }
-    }
+    watch(watched, span, ran);
     let line = record(watched, ran, since == startup, None);
-    if Duration::from_nanos(ran) >= ONGOING && !watched.said_ongoing {
-        watched.said_ongoing = true;
-        crate::stderr::line(&format!("romacs-stall: {line}"));
+    if said(&mut watched.said, ran) { crate::stderr::line(&format!("romacs-stall: {line}")); }
+    Some(line)
+}
+
+/// Sample STALL, RAN ns into SPAN, when a sample is due, and read the
+/// evaluator's CPU time in it so far.
+fn watch(stall: &mut Stall, span: span::Span, ran: u64) {
+    stall.cpu_ms = span_cpu_ms(span).or(stall.cpu_ms);
+    if stall.last.is_some_and(|last| last.elapsed() < stall.every()) { return; }
+    stall.last = Some(Instant::now());
+    if stall.calls.len() < SAMPLES {
+        stall.calls.push(own_call(romacs_vm::host::blocking_now(), stall.since));
     }
-    romacs_vm::host::note_ongoing_stall(Some(line));
+    stall.sample(ran);
+}
+
+/// The evaluator's CPU ms in SPAN so far, read off its clock against the
+/// span's own baseline: none without a clock, or once SPAN has ended (its
+/// clock then holds the next span's time too).
+fn span_cpu_ms(span: span::Span) -> Option<u64> {
+    let cpu = u64::try_from(romacs_vm::host::stall_sample_cpu()?.as_nanos()).unwrap_or(u64::MAX);
+    (span::read().since == span.since).then(|| cpu.saturating_sub(span.cpu) / 1_000_000)
 }
 
 /// CALL, the evaluator's blocking call in progress, as a sample of the
@@ -537,8 +632,8 @@ fn own_call(call: Option<romacs_vm::host::Blocking>, span: u64) -> Option<(&'sta
 /// One look from whichever thread, forcing the hold only when FLUSH.
 fn look_held(flush: bool) {
     let mut watched = WATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (stall, startup) = &mut *watched;
-    look(stall, *startup, flush);
+    let Watched { stall, busy, startup } = &mut *watched;
+    look(stall, busy, *startup, flush);
 }
 
 fn look_now() { look_held(true); }
@@ -570,7 +665,7 @@ pub fn start(threshold: Duration, input_epoch: Instant) {
     romacs_vm::host::inspect_watch();
     if let Err(error) = romacs_vm::host::stall_sample_watch() { crate::stderr::line(&format!("romacs: stall sampler: {error}")); }
     working();
-    WATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = SINCE.load(Ordering::Relaxed);
+    WATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).startup = SINCE.load(Ordering::Relaxed);
     *TAKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Meters::now(), 0, now()));
     romacs_vm::host::on_stall_take(look_now, totals);
 }
@@ -669,8 +764,12 @@ mod tests {
         let going: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, None)).unwrap();
         assert_eq!(going["ongoing"], true);
         for meter in ["cpu_ms", "run_delay_ms", "gc_ms", "instructions", "blocked_calls", "blocked_ms", "major_faults", "t", "met_ms", "met"] {
-            assert!(going.get(meter).is_none(), "the watchdog's thread cannot read the evaluator's meters: {meter}");
+            assert!(going.get(meter).is_none(), "an ongoing record without a CPU clock has none of the meters: {meter}");
         }
+        let clocked = Stall { cpu_ms: Some(4_900), ..Stall::default() };
+        let going: serde_json::Value = serde_json::from_str(&record(&clocked, 5_159_000_000, false, None)).unwrap();
+        assert_eq!(going["cpu_ms"], 4_900, "the evaluator's CPU clock is read off its thread: {going}");
+        assert!(going.get("instructions").is_none() && going.get("run_delay_ms").is_none(), "{going}");
         let waited = Stall { calls: vec![None, Some(("waitpid", "block", 1800))], ..Stall::default() };
         let line: serde_json::Value = serde_json::from_str(&record(&waited, 5_159_000_000, false, Some(&ended))).unwrap();
         assert_eq!(line["host_calls"], serde_json::json!([null, ["waitpid", "block", 1800]]));
@@ -835,6 +934,129 @@ mod tests {
         romacs_vm::host::set_span(0);
         assert_eq!(stall.samples, vec![vec!["own-cmd".to_owned()]]);
         assert_eq!(stall.sample_info[0]["in"], "lisp");
+    }
+
+    /// A stall going on is said at 10 s, 30 s, then each minute.
+    #[test]
+    fn an_ongoing_stall_is_said_again_and_again() {
+        let due: Vec<u64> = (0..5).map(|said| said_due(said).as_secs()).collect();
+        assert_eq!(due, [10, 30, 90, 150, 210]);
+        let mut times = 0;
+        let second = 1_000_000_000;
+        assert!(!said(&mut times, 9 * second));
+        assert!(said(&mut times, 10 * second) && !said(&mut times, 11 * second));
+        assert!(said(&mut times, 100 * second), "looked at late: said once");
+        assert_eq!(times, 3, "past 10, 30 and 90 s");
+    }
+
+    /// A stall's time is the stall's: once it ends, the window after it is
+    /// judged afresh, no busy stretch dated from before it.
+    #[test]
+    fn a_stall_is_not_said_busy_after_it_ends() {
+        let _guard = lock_tests();
+        let second = 1_000_000_000;
+        let (mut stall, mut busy) = (None, busy::Watch::NONE);
+        SINCE.store(0, Ordering::Relaxed);
+        let start = now();
+        assert!(busy::look(&mut busy, span::read_at(start)).is_none());
+        THRESHOLD.store(1, Ordering::Relaxed);
+        SINCE.store(start, Ordering::Relaxed);
+        look(&mut stall, &mut busy, 0, false);
+        assert!(stall.is_some(), "a stall is watched");
+        SINCE.store(0, Ordering::Relaxed);
+        BUSY.fetch_add(20 * second, Ordering::Relaxed);
+        assert!(busy::look(&mut busy, span::read_at(start + 21 * second)).is_none(), "the stall's 20 s are not a stretch");
+        assert!(busy::look(&mut busy, span::read_at(start + 22 * second)).is_none(), "nor the idle second after");
+        THRESHOLD.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// A stall that began and ended between two looks, never seen running
+    /// past the threshold, is no busy stretch either: its end alone
+    /// discards the window it fell in.
+    #[test]
+    fn a_stall_ended_unseen_between_looks_is_not_said_busy() {
+        let _guard = lock_tests();
+        let second = 1_000_000_000;
+        let mut busy = busy::Watch::NONE;
+        SINCE.store(0, Ordering::Relaxed);
+        let start = now();
+        assert!(busy::look(&mut busy, span::read_at(start)).is_none());
+        THRESHOLD.store(1, Ordering::Relaxed);
+        working();
+        waiting();
+        THRESHOLD.store(u64::MAX, Ordering::Relaxed);
+        ENDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        HELD.store(false, Ordering::Relaxed);
+        // The stall's 10 s, as its end counted them.
+        BUSY.fetch_add(10 * second, Ordering::Relaxed);
+        assert!(busy::look(&mut busy, span::read_at(start + 10 * second)).is_none(), "the stall's time is not a stretch");
+        assert!(busy::look(&mut busy, span::read_at(start + 11 * second)).is_none(), "nor the idle second after");
+    }
+
+    /// One look judges a stall and a busy window at the one tick its span
+    /// was read at.  A span begun 9 s into a busy stretch, read at 9.995 s,
+    /// is short of a stall then, and the stretch short of being said.  It
+    /// ends a stall at 10.010 s; the look at 10.020 s drops the stretch.
+    /// Neither is said as a busy stretch.
+    #[test]
+    fn one_look_judges_a_stall_and_a_busy_window_at_one_tick() {
+        let _guard = lock_tests();
+        let (second, ms) = (1_000_000_000, 1_000_000);
+        THRESHOLD.store(second, Ordering::Relaxed);
+        let (mut stall, mut busy) = (None, busy::Watch::NONE);
+        let start = 1_000;
+        SINCE.store(0, Ordering::Relaxed);
+        assert!(running(&mut stall, &mut busy, 0, span::read_at(start)).is_none());
+        for n in 1..=9 {
+            BUSY.fetch_add(second, Ordering::Relaxed);
+            assert!(running(&mut stall, &mut busy, 0, span::read_at(start + n * second)).is_none(), "{n} s: not yet said");
+        }
+        SINCE.store(start + 9 * second, Ordering::Relaxed);
+        assert!(running(&mut stall, &mut busy, 0, span::read_at(start + 9_995 * ms)).is_none(), "9.995 s: neither a stall nor said");
+        assert!(stall.is_none());
+        SINCE.store(0, Ordering::Relaxed);
+        BUSY.fetch_add(1_010 * ms, Ordering::Relaxed);
+        STALLS_ENDED.fetch_add(1, Ordering::Relaxed);
+        assert!(running(&mut stall, &mut busy, 0, span::read_at(start + 10_020 * ms)).is_none(), "the stall's end drops the stretch");
+        THRESHOLD.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// Past its SAMPLES, a stall keeps its first ones and its latest last.
+    #[test]
+    fn a_long_stall_keeps_its_latest_sample_last() {
+        let mut stall = Stall::default();
+        for n in 0..SAMPLES + 5 {
+            stall.commit(vec![format!("f{n}")], serde_json::json!({"at_ms": n}), None);
+        }
+        assert_eq!(stall.samples.len(), SAMPLES);
+        assert_eq!(stall.samples[0], ["f0"]);
+        assert_eq!(stall.samples[SAMPLES - 2], [format!("f{}", SAMPLES - 2)]);
+        assert_eq!(stall.samples[SAMPLES - 1], [format!("f{}", SAMPLES + 4)]);
+        assert_eq!(stall.sample_info.len(), SAMPLES);
+        assert_eq!(stall.every(), LATEST);
+    }
+
+    /// A pass that takes input without waiting ends a span and counts; a
+    /// wait ends it and counts; the time worked holds the span running.
+    #[test]
+    fn passes_and_waits_end_spans_and_count() {
+        let _guard = lock_tests();
+        THRESHOLD.store(u64::MAX - 1, Ordering::Relaxed);
+        let counted = || [&PASSES, &IDLE_ROUNDS, &WAITS].map(|count| count.load(Ordering::Relaxed));
+        let before = counted();
+        working();
+        let span = SINCE.load(Ordering::Relaxed);
+        assert_ne!(span, 0);
+        assert_eq!(span::read().worked(span + 5), BUSY.load(Ordering::Relaxed) + 5, "the span running counts");
+        input_taken();
+        input_taken();
+        idle_round();
+        assert_ne!(SINCE.load(Ordering::Relaxed), span, "a pass ends a span");
+        waiting();
+        assert_eq!(SINCE.load(Ordering::Relaxed), 0);
+        let after = counted();
+        assert_eq!([after[0] - before[0], after[1] - before[1], after[2] - before[2]], [2, 1, 1]);
+        THRESHOLD.store(u64::MAX, Ordering::Relaxed);
     }
 
     /// Raising an unanswered cooperative inspection leaves `cpu_last` intact;

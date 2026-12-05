@@ -1,6 +1,7 @@
 //! Every tag with its thread count, and every folder (`tags`): what the
 //! home shows and query completion offers.
 
+use crate::db::eval::Clock;
 use crate::db::fast_index::FastIndex;
 use crate::db::search::execute_count;
 use crate::model::{EXCLUDED_TAGS, MailError};
@@ -37,7 +38,7 @@ pub fn tag_counts(
     for row in rows {
         let (tag, visible) = row?;
         let threads = if EXCLUDED_TAGS.contains(&tag.as_str()) {
-            execute_count(conn, fast, &format!("tag:{tag}"), now_unix, utc_offset)?
+            execute_count(conn, fast, &format!("tag:{tag}"), Clock { now: now_unix, utc_offset })?
         } else {
             visible
         };

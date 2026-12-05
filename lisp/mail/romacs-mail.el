@@ -126,8 +126,9 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for message header values."
   :group 'romacs-mail)
 
-(defface romacs-mail-header-subject '((t :inherit bold :height 1.1))
-  "Face for the thread subject banner."
+(defface romacs-mail-header-subject '((t :inherit (bold romacs-mail-subject) :height 1.1))
+  "Face for the thread subject banner: the text's foreground, never the
+grey of an unselected window's header line."
   :group 'romacs-mail)
 
 (defface romacs-mail-header-strip '((t :inherit mode-line-inactive :box nil :extend t))
