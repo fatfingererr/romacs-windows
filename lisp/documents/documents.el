@@ -590,9 +590,13 @@ CENTER shows Y a third of the way down the window rather than at its top."
     (setq documents--title (or (ignore-errors (plist-get (documents-query '(info)) :title)) "")))
   (if (string-blank-p documents--title) (file-name-base (or buffer-file-name (buffer-name))) documents--title))
 
+(defun documents-current-page ()
+  "Return the 1-based physical page shown in this document buffer."
+  (or (car-safe documents--pending) documents--page 1))
+
 (defun documents-citation (&optional page)
   "A link to PAGE, the one shown if nil: (LINK . DESCRIPTION)."
-  (let ((page (or page documents--page)))
+  (let ((page (or page (documents-current-page))))
     (cons (format "docview:%s::%d" (abbreviate-file-name buffer-file-name) page)
           (format "%s, p. %d" (documents--title) page))))
 
