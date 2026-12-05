@@ -35,6 +35,8 @@ mod tests {
     use romacs_display_protocol::{FrameGlyph, frame_glyphs::GlyphRowRole};
     use romacs_vm::Vm;
 
+    mod line_move;
+
     struct Hosted { vm: Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>, width: u32, height: u32 }
 
     fn hosted() -> Hosted { hosted_with(None) }

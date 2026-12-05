@@ -104,7 +104,7 @@ impl Leaf<'_> {
         self.vm.set_var(slot, saved);
         outcome
     }
-    fn current_buffer_value(&mut self) -> std::result::Result<Value, Fault> {
+    pub(super) fn current_buffer_value(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(self.vm.buffer_cell())
     }
@@ -177,12 +177,12 @@ impl Leaf<'_> {
     }
 
     /// The byte of BUFFER's position POS.
-    fn byte_of(&self, buffer: Value, pos: i64) -> std::result::Result<usize, Fault> {
+    pub(super) fn byte_of(&self, buffer: Value, pos: i64) -> std::result::Result<usize, Fault> {
         let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
         Ok(b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(pos - 1).unwrap_or(0))).map_err(Fault::Error)?.0)
     }
     /// The position of BUFFER's byte BYTE.
-    fn position_of(&self, buffer: Value, byte: usize) -> std::result::Result<i64, Fault> {
+    pub(super) fn position_of(&self, buffer: Value, byte: usize) -> std::result::Result<i64, Fault> {
         let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
         Ok(i64::try_from(b.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0).unwrap_or(i64::MAX).saturating_add(1))
     }
@@ -357,7 +357,7 @@ impl Leaf<'_> {
     /// A quittable row question's ERROR as this primitive's fault: the quit
     /// or escape its poll or display iterator took (`Vm::iterator_refused`)
     /// as raised there, else the text.
-    fn rows_fault(&mut self, error: String) -> Fault {
+    pub(super) fn rows_fault(&mut self, error: String) -> Fault {
         if error != crate::quit::ESCAPED { return Fault::Error(error) }
         match self.vm.mutator.propagated_escape.take() {
             Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
@@ -809,7 +809,7 @@ impl Leaf<'_> {
         Ok((pos(r.start)?, pos(r.end)?))
     }
     /// The current buffer's point.
-    fn point_position(&mut self) -> std::result::Result<i64, Fault> {
+    pub(super) fn point_position(&mut self) -> std::result::Result<i64, Fault> {
         let text = self.vm.text(self.vm.buffer_cell()).map_err(|_| unsupported("in a unibyte buffer"))?;
         text.pt().map_err(Fault::Error)
     }
