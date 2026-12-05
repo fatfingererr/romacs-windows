@@ -1,0 +1,37 @@
+[package]
+name = "romacs-mail"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Built-in mail for Romacs: index, search, sync and send, as a service daemon"
+
+[lib]
+name = "romacs_mail"
+path = "src/lib.rs"
+
+[[bin]]
+name = "romacs-mail"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+crossbeam-channel.workspace = true
+mail-parser = "0.11"
+memchr.workspace = true
+rayon = "1.12"
+rusqlite = { version = "0.40", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustc-hash.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+walkdir = "2"
+webpki-roots = "1.0"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

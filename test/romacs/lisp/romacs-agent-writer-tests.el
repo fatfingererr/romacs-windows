@@ -36,8 +36,8 @@ makes are listed in `timers', and cancelled after it."
                   (if (eq to 'parent) (romacs-agent-writer--receive 'writer message)
                     (setq sent (append sent (list message)))))))
        (cl-labels ((serve-only ()
-                   (let ((inbox sent) (romacs-agent-store--db nil) (romacs-agent-events--made nil)
-                         (romacs-agent-turns--made nil) (romacs-agent-store--readonly nil))
+                   (let ((inbox sent) (romacs-agent-store--db nil)
+)
                      (setq sent nil)
                      (cl-letf (((symbol-function 'isolate-receive)
                                 (lambda (&rest _) (or (pop inbox) '(romacs-agent-writer-stop)))))
@@ -273,53 +273,6 @@ due at once."
           (unless (eq case 'stopping)
             (should (member "Saving 1 agent records...failed: 1 not saved" said))))))))
 
-(ert-deftest romacs-agent-writer-a-failed-commit-is-not-saved ()
-  ;; A kept state whose commit fails (a full disk) signals: the drain's
-  ;; last resort keeps it and says it was not saved, never "done".
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (require 'romacs-agent-turns)
-  (let* ((root (make-temp-file "romacs-writer-" t))
-         (process-environment (cons (concat "XDG_STATE_HOME=" root "/state") process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-turns--made nil) (romacs-agent-events--made nil)
-         (romacs-agent-writer-start-functions nil) (said nil))
-    (unwind-protect
-        (progn
-          (make-directory (expand-file-name "romacs/agents" (concat root "/state")) t)
-          (let ((execute (symbol-function 'sqlite-execute)))
-            (cl-letf (((symbol-function 'sqlite-execute)
-                       (lambda (db query &rest args)
-                         (if (equal query "commit") (signal 'sqlite-error '("disk I/O error")) (apply execute db query args)))))
-              (let ((romacs-agent-writer-queued nil))
-                (should-error (romacs-agent-turns-fold-put "s" "(:a 1)")))
-              (romacs-agent-writer-tests--with
-                (cl-letf (((symbol-function 'isolate-spawn) (lambda (&rest _) (signal 'isolate-error '("Cannot start isolate worker"))))
-                          ((symbol-function 'run-with-timer) (lambda (&rest _) nil))
-                          ((symbol-function 'sleep-for) #'ignore)
-                          ((symbol-function 'redisplay) #'ignore)
-                          ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
-                  (romacs-agent-write 'romacs-agent-turns-fold-put '("s" "(:a 2)"))
-                  (romacs-agent-writer-drain)
-                  (should (= (romacs-agent-writer-pending-count) 1))
-                  (should (member "Saving 1 agent records...failed: 1 not saved" said)))))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
-      (delete-directory root t))))
-
-(ert-deftest romacs-agent-writer-no-store-is-not-saved ()
-  ;; A record whose store cannot be opened signals: the drain keeps it
-  ;; and says it was not saved.
-  (let ((romacs-agent-writer-start-functions nil) (said nil))
-    (romacs-agent-writer-tests--with
-      (cl-letf (((symbol-function 'isolate-spawn) (lambda (&rest _) (signal 'isolate-error '("Cannot start isolate worker"))))
-                ((symbol-function 'romacs-agent-events--db) #'ignore)
-                ((symbol-function 'run-with-timer) (lambda (&rest _) nil))
-                ((symbol-function 'sleep-for) #'ignore)
-                ((symbol-function 'redisplay) #'ignore)
-                ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
-        (romacs-agent-write 'romacs-agent-events--insert (list (list "s" 1 1.0 "note" "{}")))
-        (romacs-agent-writer-drain)
-        (should (= (romacs-agent-writer-pending-count) 1))
-        (should (member "Saving 1 agent records...failed: 1 not saved" said))))))
-
 (ert-deftest romacs-agent-writer-a-write-the-writer-fails-is-kept ()
   ;; The writer answers a write with an error: it is kept, sent again
   ;; later, and at the end made by the editor or counted not saved.
@@ -465,13 +418,13 @@ due at once."
 (ert-deftest romacs-agent-writer-a-note-for-a-starting-supervisor-goes-through-it ()
   (let ((romacs-agent--launched (make-hash-table :test #'equal))
         (romacs-agent--held-notes (make-hash-table :test #'equal))
-        (romacs-agent-events--waiting (make-hash-table :test #'equal))
+
         (session (romacs-agent--make :id "h" :harness 'claude :dir temporary-file-directory :seq 7 :state 'starting))
         (sent nil) (hosts 0))
     (puthash "h" t romacs-agent--launched)
     (cl-letf (((symbol-function 'romacs-agent-host-socket) (lambda (_) "/nonexistent/h.sock"))
               ((symbol-function 'process-send-string) (lambda (_p text) (push text sent)))
-              ((symbol-function 'romacs-agent-events-own) #'ignore)
+
               (romacs-agent--notes-host (lambda (_s) (cl-incf hosts))))
       (romacs-agent--note session (romacs-mcp--object "type" "plan"))
       (should (= (romacs-agent-seq session) 7))
@@ -531,7 +484,7 @@ due at once."
 (ert-deftest romacs-agent-writer-an-ending-editor-counts-held-notes ()
   ;; Ending: notes held for a host that is not on its way count as not
   ;; saved, and keep a requested restart waiting.
-  (let ((romacs-agent-writer-start-functions nil) (romacs-agent-events--waiting (make-hash-table :test #'equal))
+  (let ((romacs-agent-writer-start-functions nil)
         (romacs-agent--launched (make-hash-table :test #'equal))
         (romacs-agent--held-notes (make-hash-table :test #'equal)) (said nil))
     (romacs-agent-writer-tests--with
@@ -562,74 +515,6 @@ due at once."
         (romacs-agent-writer-drain)
         (should (equal (reverse romacs-agent-writer-tests--made) '(1 2)))
         (should (zerop (romacs-agent-writer-pending-count)))))))
-
-(ert-deftest romacs-agent-writer-what-waits-for-a-move-runs-in-order ()
-  ;; What waits for a move runs in the order it came.
-  (let ((romacs-agent-events--waiting (make-hash-table :test #'equal)) (order nil))
-    (puthash "s" (list (lambda () (push 'note order)) (lambda () (push 'launch order)))
-             romacs-agent-events--waiting)
-    (romacs-agent-events--waited "s")
-    (should (equal (nreverse order) '(note launch)))))
-
-(ert-deftest romacs-agent-writer-a-flip-made-before-a-writer-ended-is-moved ()
-  ;; A flip the writer made before it ended, sent again, answers nil: the
-  ;; store says imported, so what waits for it goes on.
-  (let ((romacs-agent-events--flip-queue nil) (waited nil)
-        (romacs-agent--sessions (make-hash-table :test #'equal)))
-    (cl-letf (((symbol-function 'romacs-agent-events--db) (lambda () 'db))
-              ((symbol-function 'sqlite-select) (lambda (_db query &rest _) (if (string-search "imported" query) '((1)) '((10 3)))))
-              ((symbol-function 'romacs-agent-events--waited) (lambda (id) (push id waited)))
-              ((symbol-function 'romacs-agent-write) (lambda (_f _a done) (funcall done '(ok nil))))
-              ((symbol-function 'run-at-time) (lambda (_time _repeat f &rest args) (apply f args))))
-      (romacs-agent-events--flip-soon '("s"))
-      (should (equal waited '("s"))))))
-
-(ert-deftest romacs-agent-writer-the-editor-reads-and-an-import-waits ()
-  ;; The editor's connection only reads; a launch on a session whose
-  ;; journal is imported by the writer waits for it, and finds it imported.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (romacs-test-socket-directory "romacs-writer-"))
-         (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
-                                      process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-store--readonly nil) (romacs-agent-store--making nil)
-         (romacs-agent-events--made nil) (romacs-agent-turns--made nil)
-         (romacs-agent-events--imported (make-hash-table :test #'equal))
-         (romacs-agent-events--importing (make-hash-table :test #'equal))
-         (romacs-agent-events--waiting (make-hash-table :test #'equal))
-         (romacs-agent-events-store t)
-         (id "e7e70000-2222-4333-8444-5555666677aa")
-         (dir (expand-file-name id (romacs-agent--state-root)))
-         (session (romacs-agent--make :id id :dir dir)))
-    (unwind-protect
-        (romacs-agent-writer-tests--with
-          (make-directory dir t)
-          (let ((coding-system-for-write 'utf-8-unix))
-            (write-region "{\"note\":{\"type\":\"run\"},\"seq\":1,\"t\":1.0}\n" nil (expand-file-name "journal.jsonl" dir) nil 'silent))
-          ;; No store yet: none to read, the writer asked to make it.
-          (should-not (romacs-agent-store--open))
-          (should (equal (mapcar #'car sent) '(romacs-agent-write-batch)))
-          (serve)
-          (let ((db (romacs-agent-store--open)))
-            (should db)
-            (should (romacs-agent-store-readonly-p))
-            (should-error (sqlite-execute db "insert into imported values ('s', 1.0)")))
-          ;; Opened to write before writes were queued (early in a start):
-          ;; opened again, to read, once they are.
-          (let ((romacs-agent-writer-queued nil)) (should (romacs-agent-store--open)) (should-not (romacs-agent-store-readonly-p)))
-          (should (romacs-agent-store--open))
-          (should (romacs-agent-store-readonly-p))
-          ;; A launch waits for the writer's import.
-          (let ((ran nil))
-            (romacs-agent-events-then session (lambda () (push (romacs-agent-events-p session) ran)))
-            (should-not ran)
-            (should-not (romacs-agent-events-p session))
-            (serve)
-            (should (equal ran '(t)))
-            (should (equal (caar (sqlite-select (romacs-agent-store--open) "select count(*) from events where session = ?" (list id))) 1))
-            ;; Its journal left where it is, a backup no reader reads.
-            (should (file-exists-p (expand-file-name "journal.jsonl" dir)))))
-      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
-      (delete-directory root t))))
 
 (provide 'romacs-agent-writer-tests)
 ;;; romacs-agent-writer-tests.el ends here
@@ -668,25 +553,6 @@ due at once."
       (setf (romacs-agent-seq session) 8)
       (romacs-agent--record session (romacs-mcp--object "seq" 8 "note" (car (gethash "a" romacs-agent--held-notes))))
       (should (zerop (romacs-agent-held-notes-count))))))
-
-(ert-deftest romacs-agent-writer-an-empty-session-s-mark-keeps-its-records ()
-  ;; A session with no journal is marked imported, never staged: records a
-  ;; host wrote before the mark stay.
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-mark-" t))
-         (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
-         ;; As the writer: it opens the store to write.
-         (romacs-agent-writer-queued nil) (romacs-agent-store--readonly nil)
-         (romacs-agent-store--db nil) (romacs-agent-events--made nil))
-    (unwind-protect
-        (let ((db (progn (make-directory (romacs-agent--state-root) t) (romacs-agent-events--db))))
-          (sqlite-execute db "insert into events (session, seq, t, kind, record) values ('m', 1, 0, 'note', '{}')")
-          (should (romacs-agent-events--mark "m"))
-          (should (romacs-agent-events--mark "m"))
-          (should (equal (sqlite-select db "select seq from events where session = 'm'") '((1))))
-          (should (sqlite-select db "select 1 from imported where session = 'm'")))
-      (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
-      (delete-directory root t))))
 
 (ert-deftest romacs-agent-writer-a-notes-host-met-for-a-supervisor-is-let-go ()
   ;; An attachment that meets a notes-only host where a supervisor is
@@ -773,7 +639,7 @@ due at once."
          (romacs-agent--note-hosts (make-hash-table :test #'equal))
          (romacs-agent--launched (make-hash-table :test #'equal))
          (romacs-agent--sessions (make-hash-table :test #'equal))
-         (romacs-agent-events--waiting (make-hash-table :test #'equal))
+
          (dir (make-temp-file "romacs-stranded-" t))
          (session (romacs-agent--make :id "s" :harness 'claude :dir dir :seq 1 :state 'ended))
          (said nil))
@@ -782,7 +648,7 @@ due at once."
     (unwind-protect
         (romacs-agent-writer-tests--with
           (cl-letf (((symbol-function 'redisplay) #'ignore)
-                    ((symbol-function 'romacs-agent-events-own) #'ignore)
+
                     ((symbol-function 'romacs-agent-host-socket) (lambda (_) (expand-file-name "none.sock" dir)))
                     ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
             (romacs-agent-writer-drain)
@@ -840,7 +706,7 @@ due at once."
          (romacs-agent--notes-retrying (make-hash-table :test #'equal))
          (romacs-agent--launched (make-hash-table :test #'equal))
          (romacs-agent--sessions (make-hash-table :test #'equal))
-         (romacs-agent-events--waiting (make-hash-table :test #'equal))
+
          (dir (make-temp-file "romacs-again-" t))
          (session (romacs-agent--make :id "a" :harness 'claude :dir dir :seq 1 :state 'ended))
          (hosts 0) (said nil)
@@ -855,7 +721,7 @@ due at once."
           (cl-letf (((symbol-function 'redisplay) #'ignore)
                     ;; Its records' writes are not what is waited for here.
                     ((symbol-function 'romacs-agent-write) #'ignore)
-                    ((symbol-function 'romacs-agent-events-own) #'ignore)
+
                     ((symbol-function 'romacs-agent-host-socket) (lambda (_) (expand-file-name "none.sock" dir)))
                     ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
             (romacs-agent-writer-drain)
@@ -871,7 +737,7 @@ due at once."
   (let* ((romacs-agent--held-notes (make-hash-table :test #'equal))
          (romacs-agent--note-hosts (make-hash-table :test #'equal))
          (romacs-agent--launched (make-hash-table :test #'equal))
-         (romacs-agent-events--waiting (make-hash-table :test #'equal))
+
          (session (romacs-agent--make :id "g" :harness 'claude :dir temporary-file-directory :seq 3 :state 'starting))
          (process (make-pipe-process :name "g" :noquery t)) (hosts 0))
     (process-put process 'romacs-agent session)
@@ -882,7 +748,7 @@ due at once."
     (cl-letf (((symbol-function 'romacs-agent--reattach-later) #'ignore)
               ((symbol-function 'romacs-agent--raise) #'ignore)
               ((symbol-function 'romacs-agent--changed) #'ignore)
-              ((symbol-function 'romacs-agent-events-own) #'ignore)
+
               ((symbol-function 'romacs-agent-host-socket) (lambda (_) "/nonexistent/g.sock"))
               (romacs-agent--notes-host (lambda (_s) (cl-incf hosts))))
       (romacs-agent--sentinel process "deleted")

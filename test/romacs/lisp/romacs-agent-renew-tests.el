@@ -15,6 +15,7 @@
   (require 'romacs-agent-claude)
   (require 'romacs-agent-codex)
   (require 'romacs-agent-ui))
+(require 'romacs-agent-test-stored)
 (require 'romacs-agent-test-attached)
 
 (defun romacs-agent-renew-tests--journal (session &rest records)
@@ -25,8 +26,9 @@ when its records are there, else its journal."
       (puthash "seq" (cl-incf seq) record)
       (puthash "t" (float seq) record))
     (if (romacs-agent-events-p session)
-        (progn (sqlite-execute (romacs-agent-events--db) "delete from events where session = ?" (list (romacs-agent-id session)))
-               (dolist (record records) (romacs-agent-events-append session record)))
+        (progn (romacs-agent-test--store-write
+                (lambda (db) (sqlite-execute db "delete from events where session = ?" (list (romacs-agent-id session)))))
+               (dolist (record records) (romacs-agent-test-append session record)))
       (write-region (mapconcat (lambda (record) (concat (romacs-agent--json record) "\n")) records "")
                     nil (expand-file-name "journal.jsonl" (romacs-agent-dir session)) nil 'silent))
     (setf (romacs-agent-seq session) seq)))
@@ -35,7 +37,7 @@ when its records are there, else its journal."
   "Add RECORDS, with their seqs, to SESSION's records: in SQLite when they
 are there, else its journal."
   (if (romacs-agent-events-p session)
-      (dolist (record records) (romacs-agent-events-append session record))
+      (dolist (record records) (romacs-agent-test-append session record))
     (let ((coding-system-for-write 'utf-8-unix))
       (write-region (mapconcat (lambda (record) (concat (romacs-agent--json record) "\n")) records "")
                     nil (expand-file-name "journal.jsonl" (romacs-agent-dir session)) t 'silent))))
@@ -139,6 +141,25 @@ state root that has said two things, its writes to its harness in
         (setq written nil)
         (romacs-agent--input session "then")
         (should (equal (romacs-agent--text-of (gethash "content" (gethash "message" (car (car written))))) "then"))))))
+
+(ert-deftest romacs-agent-renew-reads-an-old-chat-on-past-sqlite ()
+  ;; An old chat's records in SQLite, its turn since in its journal past
+  ;; them: a renewal's brief carries both.
+  (romacs-agent-renew-tests--with 'claude
+    (should (romacs-agent-test-import session))
+    (should (romacs-agent-events-p session))
+    (let ((coding-system-for-write 'utf-8-unix) (seq 4))
+      (write-region (mapconcat (lambda (record)
+                                 (puthash "seq" (cl-incf seq) record) (puthash "t" (float seq) record)
+                                 (concat (romacs-agent--json record) "\n"))
+                               (list (romacs-agent-renew-tests--prompt 13 "now its docs")
+                                     (romacs-agent-renew-tests--reply "u3" "its docs are written"))
+                               "")
+                    nil (expand-file-name "journal.jsonl" (romacs-agent-dir session)) nil 'silent)
+      (setf (romacs-agent-seq session) seq))
+    (romacs-agent-renew-tests--run session)
+    (should (string-match-p "the parser is built" (romacs-agent-brief session)))
+    (should (string-match-p "its docs are written" (romacs-agent-brief session)))))
 
 (ert-deftest romacs-agent-renew-folds-from-the-journal ()
   ;; A restart reads it back: the new native id, and the brief until a
@@ -296,17 +317,22 @@ state root that has said two things, its writes to its harness in
       (accept-process-output nil 0.2)
       (should (= relaunched 1)))))
 
+(defvar romacs-agent-renew-tests--in-journal nil
+  "Whether `romacs-agent-renew-tests--switching' keeps its session's
+records in its journal, as a session begun since is kept.")
+
 (defmacro romacs-agent-renew-tests--switching (&rest body)
   "BODY in `romacs-agent-renew-tests--with' a claude session, a codex
-instance configured beside it."
+instance configured beside it; its records in SQLite, as an old chat's
+are, unless `romacs-agent-renew-tests--in-journal'."
   (declare (indent 0))
   `(romacs-agent-renew-tests--with 'claude
      (let ((romacs-agent-providers (mapcar (lambda (name) (let ((dir (expand-file-name name root)))
                                                             (make-directory dir t)
                                                             (cons name dir)))
                                            '("claude" "codex"))))
-       ;; Its records in SQLite, as every session's is once imported.
-       (puthash (romacs-agent-id session) t romacs-agent-events--imported)
+       (unless romacs-agent-renew-tests--in-journal
+         (puthash (romacs-agent-id session) t romacs-agent-events--imported))
        (romacs-agent-renew-tests--journal
         session (romacs-agent-renew-tests--prompt 5 "build the parser")
         (romacs-agent-renew-tests--reply "u1" "the parser is built")
@@ -355,7 +381,11 @@ instance configured beside it."
   ;; Read again from the first record, as a restart with no kept state
   ;; does: under the harness it began in until the next run's note names
   ;; another, whatever the old run journaled after the switch's note.
-  (romacs-agent-renew-tests--switching
+  ;; Its records in SQLite or in its journal alike (a harness with no
+  ;; transcript of its own, as agy's).
+  (dolist (romacs-agent-renew-tests--in-journal '(nil t))
+   (cl-letf (((symbol-function 'romacs-agent--ring-launch-p) #'ignore))
+   (romacs-agent-renew-tests--switching
     (romacs-agent-renew-tests--switch session "codex")
     (let ((exit (romacs-mcp--object "seq" (1+ (romacs-agent-seq session)) "t" 98.0
                                     "note" (romacs-mcp--object "type" "exit" "status" 0))))
@@ -377,7 +407,11 @@ instance configured beside it."
       ;; that began it.
       (let ((scratch (romacs-agent--scratch session)))
         (romacs-agent--record scratch (car (romacs-agent--journal-records session)))
-        (should (eq (romacs-agent-harness scratch) 'claude))))))
+        (should (eq (romacs-agent-harness scratch) 'claude)))
+      ;; One from the new run's note on, under the harness that note names.
+      (let ((scratch (romacs-agent--scratch session)))
+        (romacs-agent--record scratch (car (last (romacs-agent--journal-records session))))
+        (should (eq (romacs-agent-harness scratch) 'codex))))))))
 
 (ert-deftest romacs-agent-renew-switch-refusals ()
   (romacs-agent-renew-tests--switching
@@ -515,25 +549,13 @@ instance configured beside it."
       (romacs-agent-tools--on-event (romacs-agent--make :id "b") '(:type unstarted))
       (should (= forgot 1)))))
 
-(ert-deftest romacs-agent-renew-switch-ends-the-cut-off-turns-row ()
-  ;; The turn the old harness was cut off in is a row of its own, ended
-  ;; interrupted, before the new harness's first prompt.
-  (let ((session (romacs-agent--make :id "s" :dir "/d")) (written nil)
-        (romacs-agent-turns--open (make-hash-table :test #'eq :weakness 'key)))
-    (cl-letf (((symbol-function 'romacs-agent-turns--write)
-               (lambda (s _seq) (push (plist-get (gethash s romacs-agent-turns--open) :done) written)
-                 (remhash s romacs-agent-turns--open))))
-      (romacs-agent-turns--event session '(:type input :seq 3 :text "go"))
-      (romacs-agent-turns--event session '(:type renewed :seq 7 :switch t))
-      (should (plist-get (car written) :interrupted))
-      (romacs-agent-turns--event session '(:type input :seq 9 :text "brief"))
-      (should (equal (plist-get (gethash session romacs-agent-turns--open) :first) 9)))))
-
-(ert-deftest romacs-agent-renew-switch-needs-its-records-in-sqlite ()
-  (romacs-agent-renew-tests--switching
-    (cl-letf (((symbol-function 'romacs-agent-events-p) #'ignore))
-      (should (string-match-p "database" (cadr (should-error (romacs-agent-switch-harness session "codex")
-                                                             :type 'user-error)))))))
+(ert-deftest romacs-agent-renew-switch-needs-its-runs-kept ()
+  ;; A ring keeps its runs' notes in memory alone: no switch reads them.
+  (let ((romacs-agent-renew-tests--in-journal t))
+    (romacs-agent-renew-tests--switching
+      (cl-letf (((symbol-function 'romacs-agent--ring-launch-p) #'always))
+        (should (string-match-p "memory" (cadr (should-error (romacs-agent-switch-harness session "codex")
+                                                             :type 'user-error))))))))
 
 (ert-deftest romacs-agent-renew-switch-waits-for-a-starting-harness ()
   (romacs-agent-renew-tests--switching
@@ -1033,52 +1055,6 @@ call and result, an answer and its result each."
                                                    "message" (romacs-mcp--object "id" (format "m%d" k) "content"
                                                                                  (vector (romacs-mcp--object "type" "text" "text" (format "answer %d" k))))))
                         (romacs-agent-renew-tests--reply (format "r%d" k) (format "answer %d" k)))))
-
-(ert-deftest romacs-agent-renew-row-inputs-keep-their-messages ()
-  "A row's inputs, its prompt and those written into its turn, keep who
-said them: another session's message is no request of the user's."
-  (let* ((from (romacs-mcp--object "kind" "child" "from" (romacs-mcp--object "name" "lane x") "text" "hi"))
-         (row (list :prompt "go" :messages (vector from) :reply "done"
-                    :items (vector (romacs-mcp--object "kind" "input" "text" "steered" "steer" t "messages" (vector from)))))
-         (items (romacs-agent-handoff-items (romacs-agent-renew--row-events row))))
-    (should (equal (mapcar (lambda (item) (plist-get item :role)) items) '(tool tool assistant)))
-    (should (string-match-p "Message from lane x (child): steered" (plist-get (cadr items) :text)))))
-
-(ert-deftest romacs-agent-renew-thread-from-turns-rows ()
-  "romacs#270: a renewal's thread comes from its turns' rows since its last
-renewal, and its records only after the newest row: what it gives is what
-replaying all its records gave."
-  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (require 'romacs-agent-turns)
-  (romacs-agent-renew-tests--with 'claude
-    (let ((romacs-agent-turns--made nil))
-      (apply #'romacs-agent-renew-tests--journal session
-             (append (romacs-agent-renew-tests--turns 1 4)
-                     (list (romacs-mcp--object "note" (romacs-mcp--object "type" "renew" "brief" "the earlier brief")))
-                     (romacs-agent-renew-tests--turns 5 6)))
-      ;; Its rows written for all but its last turn, a row's fill behind it.
-      (let ((all (romacs-agent-turns-fill session)))
-        (should (> all 0))
-        (sqlite-execute (romacs-agent-turns--db) "delete from turns where session = ? and first_seq = (select max(first_seq) from turns where session = ?)"
-                        (list (romacs-agent-id session) (romacs-agent-id session))))
-      (let* ((end (romacs-agent--journal-end session)) (last (romacs-agent-seq session))
-             (events (romacs-agent-events session))
-             (whole (list (romacs-agent-renew--compaction events) (romacs-agent-renew--items session events)))
-             (replayed 0))
-        (cl-letf* ((record (symbol-function 'romacs-agent--record))
-                   ((symbol-function 'romacs-agent--record) (lambda (&rest args) (cl-incf replayed) (apply record args))))
-          (should (equal (romacs-agent-renew--thread (romacs-agent-dir session) end last) whole)))
-        ;; Its last turn's records alone replayed, not the rest.
-        (should (< 0 replayed 10))
-        ;; Over the brief's budget: its first turn since the renewal, a gap,
-        ;; and its latest turns.
-        (let* ((romacs-agent-handoff-budget 40)
-               (items (cadr (romacs-agent-renew--thread (romacs-agent-dir session) end last))))
-          (should (equal (plist-get (car items) :text) "the earlier brief"))
-          (should (equal (plist-get (cadr items) :text) "question 5"))
-          (should (cl-find 'note items :key (lambda (item) (plist-get item :role))))
-          (should (equal (plist-get (car (last items)) :text) "answer 10"))
-          (should-not (cl-find "question 6" items :key (lambda (item) (plist-get item :text)) :test #'equal)))))))
 
 (ert-deftest romacs-agent-renew-a-failed-finish-may-be-tried-again ()
   (romacs-agent-renew-tests--with 'codex

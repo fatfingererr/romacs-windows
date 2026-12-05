@@ -60,7 +60,7 @@ jobs:
           save-if: ${{ github.ref_type == 'branch' }}
 
       - name: Build
-        run: cargo build --release --locked -p romacs-vm-gui -p romacs-keeper -p romacs-mcp -p romacs-browser
+        run: cargo build --release --locked -p romacs-vm-gui -p romacs-keeper -p romacs-mcp -p romacs-browser -p romacs-mail
 
       - name: Package
         run: |

@@ -39,7 +39,6 @@
 (require 'romacs-agent-index)
 (require 'romacs-agent-wire)
 (require 'romacs-agent-events)
-(require 'romacs-agent-turns)
 (require 'romacs-agent-renew)
 (require 'romacs-mcp)
 
@@ -683,8 +682,8 @@ holds too many."
 ;; live events follow from (CUTOFF: a unit at or below it, a replay's, is
 ;; never sent it) and the REVISION its notices are numbered by.  A live
 ;; unit carries its seq alone: it is a record past the open's cursor,
-;; which no compaction or flip touches; the epoch and adapter that history
-;; is read under come with the open and each page.  Sending reads nothing.
+;; of the run the open saw; the epoch and adapter that history is read
+;; under come with the open and each page.  Sending reads nothing.
 
 (defconst romacs-agent-service--string-limit (* 64 1024)
   "The most bytes of one string in an event as sent: the rest is cut, the
@@ -730,16 +729,26 @@ the event schema, so a client holding another's events reads them again
                    (format "%s-unknown" harness)))
                romacs-agent-service--adapters)))
 
+(defun romacs-agent-service--epoch (session)
+  "SESSION's epoch: the run of its host its `status.json' names
+\(`hostRun'), or 0 before any.  A new run's records go on from a ring or
+a journal begun anew, not from what a reader of the last run held."
+  (or (and-let* ((status (romacs-agent--read-status session))
+                 (run (gethash "hostRun" status))
+                 ((stringp run)))
+        run)
+      0))
+
 (defun romacs-agent-service--cursor (session seq)
   "The cursor at SEQ of SESSION's records."
-  (romacs-agent-rpc-object "seq" seq "epoch" (romacs-agent-events-epoch (romacs-agent-id session))
+  (romacs-agent-rpc-object "seq" seq "epoch" (romacs-agent-service--epoch session)
                            "adapter" (romacs-agent-service--adapter (romacs-agent-harness session))))
 
 (defun romacs-agent-service--last-seq (session)
   "The seq of SESSION's last record as kept, journal or store: what an open
 answers, whatever the editor has folded so far."
   (if (romacs-agent-events-p session)
-      (1- (romacs-agent-events-end session))
+      (1- (romacs-agent--journal-end session))
     (or (romacs-agent-store--last-seq (expand-file-name "journal.jsonl" (romacs-agent-dir session))) 0)))
 
 (defun romacs-agent-service--pointer (path key)
@@ -1681,14 +1690,14 @@ meanwhile, or a read after a place would fold too many."
       (romacs-agent-service--fail -32602 "bad-params" "upto, and after when given, are seqs, after <= upto"))
     (unless (romacs-agent-events-p session)
       (romacs-agent-service--fail -32013 "unsupported" "This session's records are in a journal: it has no history served"))
-    (let* ((epoch (romacs-agent-events-epoch id))
+    (let* ((epoch (romacs-agent-service--epoch session))
            ;; A catch-up folds from its turn's start, however far back (the
            ;; client holds what is before AFTER: a message's text must not
            ;; come twice).  A read from the end begins where a chat of
            ;; those turns begins, within a turn longer than RECORDS.
            (from (cond ((not after)
                         (or (romacs-agent-tail-start session turns records
-                                                     (and (< (1+ upto) (romacs-agent-events-end session)) (1+ upto)))
+                                                     (and (< (1+ upto) (romacs-agent--journal-end session)) (1+ upto)))
                             0))
                        ((<= (- upto after) romacs-agent-service--catch-up)
                         (or (romacs-agent-service--turn-start session (+ after 2)) 0)))))
@@ -1701,24 +1710,19 @@ meanwhile, or a read after a place would fold too many."
              (funcall respond
                       (condition-case err
                           (romacs-agent-service--history-reply
-                           rpc session stopped epoch units (not (eql (romacs-agent-events-epoch id) epoch))
+                           rpc session stopped epoch units (not (equal (romacs-agent-service--epoch session) epoch))
                            (and (not after) (> from 0) from))
                         (error (list 'error -32603 "internal" (error-message-string err))))))
            (lambda (why) (funcall respond (list 'error -32603 "internal" why)))))))))
 
 (defun romacs-agent-service--turn-start (session end)
   "The seq of the start of the turn SESSION's records before seq END end
-in.  A turn starts at each row's first seq (romacs-agent-turns, each
-turn's kept exactly), and past the newest such row's end: records there,
-a turn under way or not yet written, begin with no turn under way; with
-no row before END, at the session's start (nil).  The rows are read in
-one statement, one snapshot of them."
-  (when-let* ((row (car (and-let* ((db (romacs-agent-turns--db)))
-                          (sqlite-select db (concat "select first_seq, last_seq from turns where session = ? and first_seq > 0"
-                                                    " and first_seq < ? order by first_seq desc limit 1")
-                                         (list (romacs-agent-id session) end))))))
-    (let ((after (1+ (or (cadr row) (car row)))))
-      (if (< after end) after (car row)))))
+in: its last prompt before END (a turn begins at one), or nil, its
+start, with none."
+  (when-let* ((prompt (romacs-agent--journal-last
+                       session '("\"romacsRequest\"")
+                       (lambda (record) (and (< (gethash "seq" record 0) end) (romacs-agent--record-request record))))))
+    (gethash "seq" prompt)))
 
 (defun romacs-agent-service--history-reply (rpc session upto epoch units reset from)
   "A history reply of UNITS (each (SEQ . SENT)) through UPTO under EPOCH, or
@@ -1755,19 +1759,30 @@ whole units up to the budget, at least one, and a token continuing it."
                                                        :cursor (plist-get state :cursor) :units units))
               :null))))
 
+(defun romacs-agent-service--fold-line (scratch line from upto)
+  "Fold LINE, a record, into SCRATCH when its seq is FROM to UPTO; its seq,
+or nil when it is no record.  An old chat's journal is read from its
+seam on (`romacs-agent-events-pager'): those before FROM are folded already."
+  (when-let* ((record (ignore-errors (json-parse-string line :object-type 'hash-table
+                                                        :null-object :null :false-object :false)))
+              (seq (gethash "seq" record 0)))
+    (when (<= from seq upto) (romacs-agent-replay-record scratch record))
+    seq))
+
 (defun romacs-agent-service--replay (rpc session from upto after then fail)
   "Replay SESSION's records with FROM <= seq <= UPTO into a copy of it
 \(`romacs-agent-replay-copy', `romacs-agent-replay-record'),
 `romacs-agent-service--replay-batch' records between the editor's other
 work, then call THEN with the units of those past AFTER, each (SEQ .
-SENT), and the seq it stopped at: UPTO, or the last unit's once their
-bytes reach `romacs-agent-service--history-bytes'.  FAIL with why, should
+SENT), and the seq it stopped at: UPTO, the last unit's once their bytes
+reach `romacs-agent-service--history-bytes', or its last record's when
+they end before UPTO.  FAIL with why, should
 the store not be read or a step fail.  It stops, answering nothing, once
 RPC's connection or the service is gone."
   (let* ((scratch (romacs-agent-replay-copy session from))
-         (pager (romacs-agent-events-pager session))
+         (pager (romacs-agent-events-pager session from))
          (place (cons (1- from) most-positive-fixnum)) (lines nil) (done nil)
-         (units nil) (unit nil) (bytes 0) (stopped upto) (step nil))
+         (units nil) (unit nil) (bytes 0) (stopped nil) (folded after) (step nil))
     (setq step
           (lambda ()
             (let ((scheduled nil))
@@ -1797,16 +1812,15 @@ RPC's connection or the service is gone."
                                 (`(,read . ,next) (setq lines read place next))
                                 (_ (setq place nil))))
                             (when-let* ((line (and (not done) (pop lines)))
-                                        (record (ignore-errors (json-parse-string line :object-type 'hash-table
-                                                                                  :null-object :null :false-object :false))))
-                              (if (> (gethash "seq" record 0) upto) (setq done t)
-                                (romacs-agent-replay-record scratch record)))))
+                                        (seq (romacs-agent-service--fold-line scratch line from upto)))
+                              (if (> seq upto) (setq done t stopped upto) (setq folded (max folded seq))))))
                         (if (and (not done) (or lines place))
                             (progn (run-at-time 0 nil step) (setq scheduled t))
                           (setq done 'whole))))
                     (error (setq done (error-message-string err))))
                 (unless scheduled (funcall (cdr pager))))
-              (cond ((memq done '(whole t)) (funcall then (nreverse units) stopped))
+              ;; Read to its end before UPTO: what it read is all it says.
+              (cond ((memq done '(whole t)) (funcall then (nreverse units) (or stopped (max folded after))))
                     ((stringp done) (funcall fail done))))))
     (funcall step)))
 

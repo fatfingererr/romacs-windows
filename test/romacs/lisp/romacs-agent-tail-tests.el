@@ -153,16 +153,13 @@ result."
    0 0
    (lambda (session journal)
      (let ((claude (romacs-agent-tail-tests--line 1 "note" (romacs-mcp--object "type" "run" "harness" "claude")))
-           (codex (romacs-agent-tail-tests--line 9 "note" (romacs-mcp--object "type" "run" "harness" "codex")))
-           (id (romacs-agent-id session)))
+           (codex (romacs-agent-tail-tests--line 9 "note" (romacs-mcp--object "type" "run" "harness" "codex"))))
        (romacs-agent-tail-tests--write
         journal claude (romacs-agent-tail-tests--turn 1 2) (romacs-agent-tail-tests--turn 2 5)
         (romacs-agent-tail-tests--line 8 "note" (romacs-mcp--object "type" "renew" "harness" "codex" "provider" "codex"))
         codex (romacs-agent-tail-tests--codex-turn 3 10) (romacs-agent-tail-tests--codex-turn 4 12))
        ;; The driver's run lookup uses SQLite, while the cuts use the file.
-       (romacs-agent-events--insert (list id 1 1794600001.25 "note" claude))
-       (romacs-agent-events--insert (list id 9 1794600009.25 "note" codex))
-       (romacs-agent-events--mark id)
+       (romacs-agent-test-old-records session (list claude codex))
        (romacs-agent--manifest-put session "startHarness" "claude" "harness" "codex" "provider" "codex")
        (setf (romacs-agent-harness session) 'codex)
        (cl-loop for n from 2 to 4
@@ -303,8 +300,7 @@ result."
    0 0
    (lambda (session journal)
      (let ((claude (romacs-agent-tail-tests--run-note 1 "claude"))
-           (codex (romacs-agent-tail-tests--run-note 10 "codex"))
-           (id (romacs-agent-id session)))
+           (codex (romacs-agent-tail-tests--run-note 10 "codex")))
        (romacs-agent-tail-tests--write
         journal claude (romacs-agent-tail-tests--prompt-line 1 2) (romacs-agent-tail-tests--pad-note 3)
         (romacs-agent-tail-tests--line 4 "out"
@@ -321,9 +317,7 @@ result."
          (romacs-mcp--object "method" "turn/completed" "params"
           (romacs-mcp--object "threadId" "child" "turn" (romacs-mcp--object "id" "child-t" "status" "completed"))))
         (romacs-agent-tail-tests--prompt-line 3 13) (romacs-agent-tail-tests--prompt-line 4 14))
-       (romacs-agent-events--insert (list id 1 1794600001.25 "note" claude))
-       (romacs-agent-events--insert (list id 10 1794600010.25 "note" codex))
-       (romacs-agent-events--mark id)
+       (romacs-agent-test-old-records session (list claude codex))
        (romacs-agent--manifest-put session "startHarness" "claude" "harness" "codex")
        (setf (romacs-agent-harness session) 'codex
              (romacs-agent-harness-session session) "th")
