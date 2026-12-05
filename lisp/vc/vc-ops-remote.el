@@ -82,6 +82,7 @@ with FORCE, only over the upstream as last fetched.  Then FINISH."
         (cond ((not branch) (funcall finish "Not on a branch"))
               ((plist-get branch :upstream) (vc-ops-step finish root 'ops-push name finish :force force))
               ((null (plist-get value :remotes)) (funcall finish "No remote to push to"))
+              (force (funcall finish (format "%s has no upstream to force over; push it plainly first" name)))
               (t (run-at-time 0 nil
                               (lambda ()
                                 (vc-ops-guard finish

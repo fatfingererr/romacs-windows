@@ -610,11 +610,23 @@ known only after redisplay."
 
 ;;; Actions
 
+(defvar-local vc-review--noted nil
+  "The row at point as the last popup opened here: the popup's rows act on it.")
+
+(defun vc-review--note-row ()
+  "Note the row at point as a popup opens here (`vc-review--noted')."
+  (setq vc-review--noted (romacs-list-row)))
+
 (defun vc-review--row ()
-  "The worktree's or branch's row at point, or a `user-error'."
-  (let ((row (romacs-list-row)))
-    (if (memq (plist-get row :kind) '(worktree branch)) row
-      (user-error "No worktree or branch on this line"))))
+  "The worktree's or branch's row at point, or a `user-error'; for a
+popup's row, the one at point as the popup opened, refused once the list
+no longer shows it."
+  (let ((row (if (keymap-popup-entry) vc-review--noted (romacs-list-row))))
+    (cond ((not (memq (plist-get row :kind) '(worktree branch)))
+           (user-error "No worktree or branch on this line"))
+          ((not (save-excursion (romacs-list-goto (plist-get row :id))))
+           (user-error "%s is no longer listed; open the popup again" (plist-get row :target)))
+          (t row))))
 
 (defun vc-review--row-root (row)
   "The directory ROW's changes are read in: its worktree, else the repository."
@@ -786,6 +798,7 @@ it no longer has the row's branch and commit out."
               vc-review--timers (cons nil nil)
               header-line-format '((:eval (vc-review--header))))
   (add-hook 'window-scroll-functions #'vc-review--scrolled nil t)
+  (add-hook 'keymap-popup-open-hook #'vc-review--note-row nil t)
   (add-hook 'kill-buffer-hook #'vc-review--stop nil t))
 
 (defun vc-review--dir-trunk (directory)

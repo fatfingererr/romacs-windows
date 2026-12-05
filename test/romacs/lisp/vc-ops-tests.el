@@ -541,6 +541,13 @@ come from the backend as the prompt shows, hold it."
     ;; First push of a new branch: to the only remote, tracking it after.
     (vc-ops-tests--git root "checkout" "-q" "-b" "feat")
     (vc-ops-tests--commit root "b.txt" "b\n" "b")
+    ;; Nothing to force over yet: refused, the switch off again.
+    (setq-local vc-ops-push-force t)
+    (should (vc-ops-tests--do t #'vc-ops-push))
+    (should (string-match-p "no upstream to force over"
+                            (with-current-buffer (format "*vc-ops: %s*" (abbreviate-file-name (directory-file-name root)))
+                              (buffer-string))))
+    (should-not vc-ops-push-force)
     (should-not (vc-ops-tests--do t #'vc-ops-push))
     (should (equal (vc-ops-tests--git root "rev-parse" "--abbrev-ref" "@{upstream}") "origin/feat"))
     (should (equal (vc-ops-tests--git origin "rev-parse" "feat") (vc-ops-tests--head root)))
@@ -832,7 +839,41 @@ come from the backend as the prompt shows, hold it."
           (vc-log-graph-refresh t)
           (vc-ops-tests--settle-log log)
           (should (string-match-p "no longer shown" (cadr (should-error (execute-kbd-macro (kbd "V")) :type 'user-error))))
-          (should (equal (vc-ops-tests--git root "log" "-1" "--format=%s") "c3")))))))
+          (should (equal (vc-ops-tests--git root "log" "-1" "--format=%s") "c3"))
+          ;; A live command loop forgets the press after an error; a macro does not.
+          (execute-kbd-macro (kbd "C-e")))))))
+
+(ert-deftest vc-ops-the-review-popup-acts-on-the-row-it-opened-on ()
+  (vc-ops-tests--with-repo
+    (let ((a (expand-file-name "a" scratch)) (b (expand-file-name "b" scratch))
+          (keymap-popup-backend #'keymap-popup-backend-side-window)
+          (asked nil))
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "wa" a)
+      (vc-ops-tests--git root "worktree" "add" "-q" "-b" "wb" b)
+      (vc-ops-tests--commit a "x.txt" "a\n" "work a")
+      (vc-ops-tests--commit b "x.txt" "b\n" "work b")
+      (let ((review (vc-ops-tests--review root)))
+        (set-window-buffer (selected-window) review)
+        (with-current-buffer review
+          (should (romacs-list-goto (list 'worktree a)))
+          (vc-review-work-map-popup)
+          ;; The list redraws and point lands elsewhere while it shows.
+          (should (romacs-list-goto (list 'worktree b)))
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (question) (push question asked) nil)))
+            (execute-kbd-macro (kbd "k"))
+            (vc-ops-tests--wait root))
+          (should (string-match-p "Drop worktree .*/a with" (car asked)))
+          (should (file-exists-p a))
+          ;; Its row gone from the list meanwhile: refused.
+          (should (romacs-list-goto (list 'worktree a)))
+          (vc-review-work-map-popup)
+          (vc-ops-tests--git root "worktree" "remove" "--force" a)
+          (vc-review-refresh)
+          (let ((deadline (+ (float-time) 20)))
+            (while (and vc-review--loading (< (float-time) deadline)) (accept-process-output nil 0.05)))
+          (should (string-match-p "no longer listed" (cadr (should-error (execute-kbd-macro (kbd "k")) :type 'user-error))))
+          (should (file-exists-p b))
+          (execute-kbd-macro (kbd "C-e")))))))
 
 (ert-deftest vc-ops-a-query-meanwhile-leaves-the-operation-s-stopper ()
   (vc-ops-tests--with-repo
