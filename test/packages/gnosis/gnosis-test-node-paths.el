@@ -165,5 +165,22 @@
       (should (equal '("journal") (gnosis-select 'id 'journal nil t)))
       (should (gnosis-select '* 'node-tag '(= node-id "root"))))))
 
+(ert-deftest gnosis-test-node-paths-symlink-and-hardlink-owner-dedup ()
+  "Deduplicate symlinks and hardlinks to the same physical file and keep retained owner."
+  (gnosis-test-node-paths--with-vault
+    (gnosis-nodes-db-sync t)
+    (let ((sym (expand-file-name "alias-sym.org" gnosis-nodes-dir))
+          (hard (expand-file-name "alias-hard.org" gnosis-nodes-dir)))
+      (make-symbolic-link a sym)
+      (add-name-to-file a hard)
+      (let ((files (gnosis-nodes--files)))
+        (should (= 2 (length files)))
+        (should (member a files))
+        (should (member b files))
+        (should-not (member sym files))
+        (should-not (member hard files)))
+      (should (equal a (gnosis-nodes--node-file-owner sym)))
+      (should (equal a (gnosis-nodes--node-file-owner hard))))))
+
 (provide 'gnosis-test-node-paths)
 ;;; gnosis-test-node-paths.el ends here

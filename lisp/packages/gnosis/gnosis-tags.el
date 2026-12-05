@@ -60,16 +60,29 @@
   "Return thema ids for TAG."
   (gnosis-select 'thema-id 'thema-tag `(= tag ,tag) t))
 
+(defun gnosis-tags--dedup-ids (ids)
+  "Return unique elements of IDS in first-seen order using a hash table."
+  (let ((seen (make-hash-table :test #'equal))
+        result)
+    (dolist (id ids (nreverse result))
+      (unless (gethash id seen)
+        (puthash id t seen)
+        (push id result)))))
+
 (defun gnosis-filter-by-tags (include-tags exclude-tags)
   "Return thema IDs matching INCLUDE-TAGS but not EXCLUDE-TAGS.
 When INCLUDE-TAGS is nil, start from all thema IDs."
   (let ((ids (if include-tags
-		 (cl-remove-duplicates (gnosis-collect-tag-thema-ids include-tags))
-	       (gnosis-select 'id 'themata nil t))))
+                 (gnosis-tags--dedup-ids
+                  (gnosis-collect-tag-thema-ids include-tags))
+               (gnosis-select 'id 'themata nil t))))
     (if exclude-tags
-	(let ((excluded (cl-remove-duplicates
-			 (gnosis-collect-tag-thema-ids exclude-tags))))
-	  (cl-set-difference ids excluded))
+        (let ((excluded (make-hash-table :test #'equal)))
+          (dolist (id (gnosis-collect-tag-thema-ids exclude-tags))
+            (puthash id t excluded))
+          (cl-loop for id in ids
+                   unless (gethash id excluded)
+                   collect id))
       ids)))
 
 (defun gnosis-tags--parse-filter (input)

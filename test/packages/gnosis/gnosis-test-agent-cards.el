@@ -319,5 +319,62 @@ Return the reply's decoded payload and whether it is an error."
         (should error)
         (should (string-match-p "cards must be an array of 1 to 500" result))))))
 
+(ert-deftest gnosis-test-cards-fast-validator-skips-org-and-matches-editor ()
+  "Clean cards skip Org round-trip while suspect cards match the Org editor exactly."
+  (gnosis-test-with-db
+    (let ((draft-calls 0)
+          (orig-draft (symbol-function 'gnosis-agent-content--draft-themata)))
+      (cl-letf (((symbol-function 'gnosis-agent-content--draft-themata)
+                 (lambda (&rest args)
+                   (cl-incf draft-calls)
+                   (apply orig-draft args))))
+        (let* ((res (gnosis-agent-content-create gnosis-test-cards--batch))
+               (ids (mapcan (lambda (c) (mapcar #'string-to-number (plist-get c :ids)))
+                            (plist-get res :cards))))
+          (should (eq t (plist-get res :written)))
+          (should (= 0 draft-calls))
+          ;; Direct Org round-trip agrees that every clean card has zero losses.
+          (let ((before (mapcar (lambda (id) (cons id (gnosis-agent-content--kept id))) ids)))
+            (should-not (gnosis-agent-content--editor-losses-org ids before)))))
+      ;; Structural Org triggers still fall back to exact Org validation.
+      (setq draft-calls 0)
+      (cl-letf (((symbol-function 'gnosis-agent-content--draft-themata)
+                 (lambda (&rest args)
+                   (cl-incf draft-calls)
+                   (apply orig-draft args))))
+        (let ((res (gnosis-agent-content-create
+                    (vector
+                     (list :type "basic" :question "Q" :answer ["a\n- b"])
+                     (list :type "basic" :question "Q\n+ item" :answer ["A"])
+                     (list :type "basic" :question "Q\n1) item" :answer ["A"])
+                     (list :type "basic" :question "Q\n* Heading" :answer ["A"])
+                     (list :type "basic" :question "Q\n| a | b |" :answer ["A"])
+                     (list :type "basic" :question "Q\n#+begin_src elisp\n(+ 1 2)\n#+end_src"
+                           :answer ["3"])))))
+          (should (eq :false (plist-get res :written)))
+          (should (> draft-calls 0))
+          (should (equal "invalid" (plist-get (aref (plist-get res :cards) 0) :status)))
+          (should (equal "invalid" (plist-get (aref (plist-get res :cards) 5) :status))))))))
+
+(ert-deftest gnosis-test-cards-bulk-fetch-preserves-order-duplicates-and-revision ()
+  "Bulk fetch matches single-record revisions and preserves order, duplicates, and missing."
+  (gnosis-test-with-db
+    (let* ((created (gnosis-agent-content-create gnosis-test-cards--batch))
+           (all-ids (vconcat (mapcan (lambda (c) (append (plist-get c :ids) nil))
+                                     (plist-get created :cards))))
+           (query (vector (aref all-ids 2) "999999999" (aref all-ids 0) (aref all-ids 2)))
+           (fetched (gnosis-agent-content-fetch query))
+           (items (plist-get fetched :items)))
+      (should (= 4 (length items)))
+      (should (equal (aref all-ids 2) (plist-get (aref items 0) :id)))
+      (should (equal "missing" (plist-get (aref items 1) :status)))
+      (should (equal (aref all-ids 0) (plist-get (aref items 2) :id)))
+      (should (equal (aref items 0) (aref items 3)))
+      (dolist (idx '(0 2))
+        (let* ((item (aref items idx))
+               (num (string-to-number (plist-get item :id))))
+          (should (equal (gnosis-agent-content--revision num)
+                         (plist-get item :revision))))))))
+
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here

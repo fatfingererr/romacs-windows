@@ -604,5 +604,51 @@ attributed to a historical source commit."
         (should (eq old gnosis-db))
         (should (equal '((1)) (sqlite-select old "SELECT 1")))))))
 
+(ert-deftest gnosis-db-safety-practice-indexes-and-single-open-check ()
+  "Ensure practice indexes exist, normal v12 open checks once, and verify runs quick_check."
+  (gnosis-test-safety
+    (gnosis--ensure-db)
+    (let ((indexes (mapcar #'car
+                           (sqlite-select
+                            gnosis-db
+                            "SELECT name FROM sqlite_master WHERE type = 'index'"))))
+      (should (member "idx_practice_events_session" indexes))
+      (should (member "idx_practice_events_time" indexes)))
+    ;; Existing v12 DB missing the indexes gets them on open without a version bump.
+    (sqlite-execute gnosis-db "DROP INDEX idx_practice_events_session")
+    (sqlite-execute gnosis-db "DROP INDEX idx_practice_events_time")
+    (sqlite-close gnosis-db)
+    (setq gnosis-db nil)
+    (let ((schema-checks 0)
+          (integrity-checks 0)
+          (orig-schema (symbol-function 'gnosis-db--check-schema))
+          (orig-integrity (symbol-function 'gnosis-db--check-integrity)))
+      (cl-letf (((symbol-function 'gnosis-db--check-schema)
+                 (lambda (db ver) (cl-incf schema-checks) (funcall orig-schema db ver)))
+                ((symbol-function 'gnosis-db--check-integrity)
+                 (lambda (db) (cl-incf integrity-checks) (funcall orig-integrity db))))
+        (gnosis--ensure-db))
+      (should (= 1 schema-checks))
+      (should (= 0 integrity-checks))
+      (should (= gnosis-db-version (gnosis--db-version)))
+      (let ((indexes (mapcar #'car
+                             (sqlite-select
+                              gnosis-db
+                              "SELECT name FROM sqlite_master WHERE type = 'index'"))))
+        (should (member "idx_practice_events_session" indexes))
+        (should (member "idx_practice_events_time" indexes))))
+    ;; Explicit gnosis-db-verify runs both schema and B-tree integrity checks.
+    (let ((schema-checks 0)
+          (integrity-checks 0)
+          (orig-schema (symbol-function 'gnosis-db--check-schema))
+          (orig-integrity (symbol-function 'gnosis-db--check-integrity)))
+      (cl-letf (((symbol-function 'gnosis-db--check-schema)
+                 (lambda (db ver) (cl-incf schema-checks) (funcall orig-schema db ver)))
+                ((symbol-function 'gnosis-db--check-integrity)
+                 (lambda (db) (cl-incf integrity-checks) (funcall orig-integrity db))))
+        (should (eq t (gnosis-db-verify gnosis-db))))
+      (should (= 1 schema-checks))
+      (should (= 1 integrity-checks)))))
+
 (provide 'gnosis-test-db-safety)
 ;;; gnosis-test-db-safety.el ends here

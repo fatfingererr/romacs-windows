@@ -120,5 +120,16 @@
         (setq gnosis-db (gnosis-sqlite-open gnosis-test--db-file))
         (should (equal before (sqlite-select gnosis-db "SELECT * FROM thema_tag ORDER BY thema_id, tag")))))))
 
+(ert-deftest gnosis-test-sqlite-compile-values-large-batch ()
+  "Compile multi-row value batches in exact order without quadratic copying."
+  (let* ((rows (cl-loop for i from 1 to 200 collect (vector i (format "row-%d" i) nil)))
+         (compiled (gnosis-sqlite--compile-values rows))
+         (sql (car compiled))
+         (params (cdr compiled)))
+    (should (= 600 (length params)))
+    (should (string-prefix-p "(?, ?, ?), (?, ?, ?)" sql))
+    (should (equal '(1 "\"row-1\"" nil 2 "\"row-2\"" nil) (seq-take params 6)))
+    (should (equal '(200 "\"row-200\"" nil) (last params 3)))))
+
 (provide 'gnosis-test-sqlite-batches)
 ;;; gnosis-test-sqlite-batches.el ends here
