@@ -123,7 +123,7 @@ progress, or why there is no status."
        :body (lambda ()
                (if files (vc-change-insert-files (vc-status--change kind) files)
                  (dolist (commit commits)
-                   (romacs-sections-insert (vc-status--commit-heading commit) :data (cons :commit commit))))
+                   (romacs-sections-insert (vc-status--commit-heading commit) :data (list :commit commit))))
                (insert "\n"))))))
 
 (defun vc-status--render ()
@@ -148,18 +148,24 @@ progress, or why there is no status."
     (cons (vc-status--kind section)
           (or (plist-get data :file) (plist-get (plist-get data :commit) :id)))))
 
+(defvar-local vc-status--goal nil
+  "(KEY . INDEX): the hunk to put point on once file KEY's patch comes.")
+
 (defun vc-status--state ()
-  "What a refresh keeps: (FOLDED OPEN AT SLOT), the folded top sections'
-kinds, the unfolded files' keys, the key of the item at point and its
-place among its siblings."
+  "What a refresh keeps: (FOLDED OPEN AT SLOT HUNK), the folded top
+sections' kinds, the unfolded files' keys, the key of the item at point,
+its place among its siblings and the index of the hunk point is in."
   (let* ((roots (romacs-sections-roots))
-         (item (let ((s (romacs-sections-at))) (and s (or (vc-change-file-section s) s)))))
+         (at (romacs-sections-at))
+         (item (and at (or (vc-change-file-section at) at)))
+         (hunk (and at (let ((s at)) (while (and s (not (vc-change-hunk-p s))) (setq s (romacs-section-parent s))) s))))
     (list (mapcar #'vc-status--kind (seq-filter #'romacs-section-hidden roots))
           (mapcar #'vc-status--key
                   (seq-remove #'romacs-section-hidden (mapcan (lambda (r) (copy-sequence (romacs-section-children r))) roots)))
           (and item (vc-status--key item))
           (and item (romacs-section-parent item)
-               (seq-position (romacs-section-children (romacs-section-parent item)) item)))))
+               (seq-position (romacs-section-children (romacs-section-parent item)) item))
+          (and hunk (seq-position (romacs-section-children item) hunk)))))
 
 (defun vc-status--find (kind)
   "The top section of KIND, or nil."
@@ -168,8 +174,9 @@ place among its siblings."
 (defun vc-status--restore (state)
   "Fold and unfold sections as STATE (`vc-status--state') had them, and put
 point on the item it was on: else the one now in its place, else its
-section, else the first."
-  (pcase-let ((`(,folded ,open ,at ,slot) state))
+section, else the first; back in its hunk, or the one now in its place,
+once the file's patch comes."
+  (pcase-let ((`(,folded ,open ,at ,slot ,hunk) state))
     (dolist (kind folded) (when-let* ((s (vc-status--find kind))) (romacs-sections-collapse s)))
     (when-let* ((reopen (seq-filter (lambda (s) (member (vc-status--key s) open))
                                     (mapcan (lambda (r) (copy-sequence (romacs-section-children r))) (romacs-sections-roots)))))
@@ -180,7 +187,16 @@ section, else the first."
                        (and slot children (nth (min slot (1- (length children))) children))
                        top
                        (car (romacs-sections-roots)))))
+      (setq vc-status--goal (and hunk target (equal (vc-status--key target) at) (cons at hunk)))
       (goto-char (if target (romacs-section-start target) (point-min))))))
+
+(defun vc-status--patch-came (file)
+  "FILE's patch came: put point on the hunk `vc-status--goal' names in it."
+  (when (and vc-status--goal (equal (vc-status--key file) (car vc-status--goal)))
+    (when-let* ((hunks (romacs-section-children file)))
+      (goto-char (romacs-section-start (nth (min (cdr vc-status--goal) (1- (length hunks))) hunks)))
+      (when-let* ((window (get-buffer-window (current-buffer)))) (set-window-point window (point))))
+    (setq vc-status--goal nil)))
 
 ;;;; Refreshing
 
@@ -222,9 +238,10 @@ when they show, else when they next show."
             (with-current-buffer buffer (vc-status-refresh))
           (with-current-buffer buffer (setq vc-status--stale t)))))))
 
-(defun vc-status--shown (_window)
-  "The buffer shows in a window again: refresh it if a save made it stale."
-  (when vc-status--stale (vc-status-refresh)))
+(defun vc-status--shown (window)
+  "WINDOW shows a status buffer again: refresh it if a save made it stale."
+  (with-current-buffer (window-buffer window)
+    (when (and (derived-mode-p 'vc-status-mode) vc-status--stale) (vc-status-refresh))))
 
 (defun vc-status--forget ()
   "Drop this buffer from the live status buffers."
@@ -383,21 +400,29 @@ something was typed there meanwhile."
                        (with-current-buffer buffer
                          (when (= (buffer-size) 0) (insert text) (goto-char (point-min))))))))
 
+(defun vc-status--show-staged (root base)
+  "Show the staged change of ROOT, from BASE, below the selected window,
+listed again when it was showing already; return its buffer."
+  (save-selected-window
+    (let* ((display-buffer-overriding-action '(display-buffer-below-selected))
+           (view (vc-change-show root base :index "staged")))
+      (with-current-buffer view (unless (vc-change-busy-p) (vc-change-refresh)))
+      view)))
+
 (defun vc-status--compose (keys &optional prefill)
-  "Write a commit message beside the staged change, to commit with the
-backend's `commit' KEYS; PREFILL, a revision, gives the message to start
-from."
+  "Write a commit message, the staged change below it, to commit with the
+backend's `commit' KEYS.  A draft left from before is kept; else PREFILL,
+a revision, gives the message to start from."
   (let* ((status (current-buffer))
          (root (vc-status--root))
-         (view (save-selected-window
-                 (vc-change-show root (plist-get vc-status--data :oid) :index "staged")))
+         (base (plist-get vc-status--data :oid))
          (buffer (get-buffer-create (format "*commit message: %s*" (abbreviate-file-name (directory-file-name root))))))
-    (with-current-buffer buffer (let ((inhibit-read-only t)) (erase-buffer)))
-    (when prefill (vc-status--prefill buffer prefill))
+    (when (and prefill (= (buffer-size buffer) 0)) (vc-status--prefill buffer prefill))
     (log-edit #'vc-status--message-done nil nil buffer 'log-edit-mode)
     (with-current-buffer buffer
       (setq default-directory root
-            vc-status--commit-status status vc-status--commit-keys keys vc-status--commit-view view))
+            vc-status--commit-status status vc-status--commit-keys keys
+            vc-status--commit-view (vc-status--show-staged root base)))
     (message "%s" (romacs-key-hint "Commit with \\[log-edit-done]"))))
 
 (defun vc-status--require-staged ()
@@ -488,6 +513,7 @@ stashes and commits not pushed or pulled.
   (push (current-buffer) vc-status--buffers)
   (add-hook 'after-save-hook #'vc-status--saved)
   (add-hook 'window-buffer-change-functions #'vc-status--shown nil t)
+  (add-hook 'vc-change-patch-functions #'vc-status--patch-came nil t)
   (add-hook 'kill-buffer-hook #'vc-status--forget nil t)
   (add-hook 'change-major-mode-hook #'vc-status--forget nil t))
 
@@ -516,14 +542,15 @@ One buffer per repository root; showing it again reads the status again."
     buffer))
 
 ;;;###autoload
-(defun vc-status-or-dir (directory)
-  "Show DIRECTORY's repository's status where its backend reads one
-\(`vc-status'), else its files in `vc-dir'."
-  (interactive (list (if current-prefix-arg (read-directory-name "Status of directory: ") default-directory)))
-  (let ((backend (vc-responsible-backend directory t)))
+(defun vc-status-or-dir ()
+  "Show the status of `default-directory''s repository where its backend
+reads one (`vc-status'; with a prefix argument, of a directory read),
+else run `vc-dir' as a command."
+  (interactive)
+  (let ((backend (vc-responsible-backend default-directory t)))
     (if (and backend (vc-find-backend-function backend 'status))
-        (vc-status directory)
-      (vc-dir directory))))
+        (vc-status (if current-prefix-arg (read-directory-name "Status of directory: ") default-directory))
+      (call-interactively #'vc-dir))))
 
 (provide 'vc-status)
 ;;; vc-status.el ends here

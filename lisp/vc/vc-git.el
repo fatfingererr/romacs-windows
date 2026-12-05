@@ -3060,11 +3060,14 @@ Also note that there are git stash commands available in the
       (if (and (eq (process-status process) 'exit)
                (memq (process-exit-status process) (or okstatus '(0))))
           (funcall callback out nil)
+        ;; Git says some failures, as "nothing to commit", on its output.
         (funcall callback nil
-                 (let ((text (and (buffer-live-p err)
-                                  (string-trim (with-current-buffer err (buffer-string))))))
-                   (if (and text (not (string-empty-p text))) text
-                     (format "git ended: %s %s" (process-status process) (process-exit-status process))))))
+                 (or (seq-some (lambda (buffer)
+                                 (when (buffer-live-p buffer)
+                                   (let ((text (string-trim (with-current-buffer buffer (buffer-string)))))
+                                     (unless (string-empty-p text) text))))
+                               (list err out))
+                     (format "git ended: %s %s" (process-status process) (process-exit-status process)))))
     (let ((kill-buffer-query-functions nil))
       (mapc #'kill-buffer (seq-filter #'buffer-live-p (list out err))))))
 

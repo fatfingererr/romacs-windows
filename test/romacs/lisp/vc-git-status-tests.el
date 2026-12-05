@@ -156,7 +156,7 @@ only there."
     (should (equal (vc-git-status-tests--git root "log" "-1" "--format=%s") "squash! two again\n"))
     ;; A failure comes with git's words.
     (pcase-let ((`(,error) (vc-git-status-tests--wait (lambda (k) (vc-git-commit root "empty" k)))))
-      (should (stringp error)))))
+      (should (string-match-p "nothing" error)))))
 
 (ert-deftest vc-git-status-unborn-branch ()
   (let* ((scratch (make-temp-file "vc-git-status-" t))

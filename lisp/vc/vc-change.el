@@ -88,6 +88,8 @@
 (defvar-local vc-change--refined nil "Hunks refined, or `queued' for refining.")
 (defvar-local vc-change--refine-timer nil "The idle timer refining the queued hunks.")
 (defvar-local vc-change--refine-queue nil "Hunks waiting to be refined, oldest last.")
+(defvar-local vc-change-patch-functions nil
+  "Functions called with a file section once its patch is its body.")
 (defvar-local vc-change--keep nil
   "(OPEN . AT) to restore when the files come: the files unfolded and
 the one at point.")
@@ -336,7 +338,8 @@ file's or a mode change's, its diff, index and file name lines left out."
           :data (vc-change--hunk-data (car hunk))
           :body (lambda ()
                   (insert-buffer-substring out (cadr hunk) (cddr hunk))
-                  (unless (bolp) (insert "\n")))))))))
+                  (unless (bolp) (insert "\n"))))))))
+  (run-hook-with-args 'vc-change-patch-functions section))
 
 (defun vc-change--insert-error (section error)
   "Make SECTION's body ERROR."
