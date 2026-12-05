@@ -197,7 +197,12 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                       (with-current-buffer tree-buf
                         (should (equal (append (romacs-mail-tree--graphs romacs-mail-tree--visible 12) nil)
                                        '("" "╰─")))
-                        (should (string-match-p "Reply in Alpha Thread" (buffer-string))))
+                        ;; Snippets follow the rows; the list draws again when idle.
+                        (should (romacs-mail-e2e--wait
+                                 (lambda ()
+                                   (romacs-list-rows-redraw)
+                                   (string-match-p "Reply in Alpha Thread" (buffer-string)))
+                                 5.0)))
                       (should (romacs-mail-e2e--wait
                                (lambda ()
                                  (with-current-buffer (get-buffer (format "*romacs-mail-message: %s*" alpha-id))

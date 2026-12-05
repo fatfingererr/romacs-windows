@@ -1280,7 +1280,28 @@ change, and a pane acts on the tree's selection before its body comes."
               (should (eql (save-excursion (goto-char (window-point win))
                                            (romacs-mail-tree--id-at-point))
                            5)))
-            (should (eql (buffer-local-value 'romacs-mail-show--message-id pane) 5))))))))
+            (should (eql (buffer-local-value 'romacs-mail-show--message-id pane) 5)))
+          ;; Snippets come after the rows: each fills its row in place,
+          ;; the selection kept, and a refetch keeps them.
+          (fake-send-event "snippets" (romacs-agent-rpc-object
+                                       "thread" 7 "snippets" (romacs-agent-rpc-object "1" "Late snippet.")))
+          ;; The list draws again when idle, which a test never is.
+          (should (romacs-mail-tests--wait
+                   (lambda () (with-current-buffer tree
+                                (romacs-list-rows-redraw)
+                                (string-match-p "Late snippet\\." (buffer-string))))))
+          (with-current-buffer tree
+            (should (eql romacs-mail-tree--wanted 5))
+            (should (eql (save-excursion (goto-char (window-point (get-buffer-window tree)))
+                                         (romacs-mail-tree--id-at-point))
+                         5)))
+          (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
+          (should (romacs-mail-tests--wait
+                   (lambda () (with-current-buffer tree
+                                (romacs-list-rows-redraw)
+                                (and (string-match-p "Late snippet\\." (buffer-string))
+                                     (cl-some (lambda (r) (equal (car r) "tree")) fake-requests))))))
+          (should (with-current-buffer tree (string-match-p "Late snippet\\." (buffer-string)))))))))
 
 (ert-deftest romacs-mail-search-star-under-a-filter-tags-the-rows-it-keeps ()
   "Under `/', `*' narrows the query to every thread the filter keeps, read

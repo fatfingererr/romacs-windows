@@ -76,6 +76,9 @@
 (defvar-local romacs-mail-tree--collapsed nil "Hash table of message ids whose replies are hidden.")
 (defvar-local romacs-mail-tree--only nil "Sender (`from') whose messages alone match, or nil.")
 (defvar-local romacs-mail-tree--filter nil "Filter text the messages match, or nil.")
+(defvar-local romacs-mail-tree--snippets nil
+  "Snippets by message id, as the daemon sends them after the rows: a
+message's never changes, so a refetch keeps them.")
 (defvar-local romacs-mail-tree--truncated nil
   "Non-nil when the thread is too long for one reply: the rows are its first.")
 (defvar-local romacs-mail-tree--pane nil "The buffer showing the selected message.")
@@ -623,6 +626,7 @@ gutter, dimmer while the focus is in another window."
         (by-id (make-hash-table :test #'eql))
         (keep (romacs-mail-tree--id-at-point)))
     (seq-doseq (row rows) (puthash (gethash "id" row) row by-id))
+    (romacs-mail-tree--fill-snippets by-id)
     ;; Under a filter, a changed tag can change what matches: what shows
     ;; is worked out again, not only drawn again.
     (let ((in-place (and (not first) romacs-mail-tree--source
@@ -665,6 +669,40 @@ gutter, dimmer while the focus is in another window."
         (romacs-mail-tree--fetch)))))
 
 (add-hook 'romacs-mail-changed-functions #'romacs-mail-tree--on-changed)
+
+(defun romacs-mail-tree--fill-snippets (by-id)
+  "Give the rows of BY-ID the snippets this tree has."
+  (when romacs-mail-tree--snippets
+    (maphash (lambda (id text)
+               (when-let* ((row (gethash id by-id)))
+                 (puthash "snippet" text row)))
+             romacs-mail-tree--snippets)))
+
+(defun romacs-mail-tree--on-snippets (params)
+  "Fill the snippets of `snippets' event PARAMS into the open tree of its
+thread, its rows each in its place."
+  (let ((thread (gethash "thread" params))
+        (snippets (gethash "snippets" params)))
+    (when (hash-table-p snippets)
+      (dolist (buf (buffer-list))
+        (with-current-buffer buf
+          (when (and (derived-mode-p 'romacs-mail-tree-mode)
+                     (eql romacs-mail-tree--thread-id thread))
+            (unless romacs-mail-tree--snippets
+              (setq romacs-mail-tree--snippets (make-hash-table :test #'eql)))
+            (maphash (lambda (id text)
+                       (puthash (string-to-number id) text romacs-mail-tree--snippets))
+                     snippets)
+            (when romacs-mail-tree--source
+              (romacs-mail-tree--fill-snippets romacs-mail-tree--by-id)
+              (setq romacs-mail-tree--summary-cache nil)
+              ;; A filter matches snippets too: what shows is worked out again.
+              (if (or romacs-mail-tree--filter romacs-mail-tree--only)
+                  (romacs-mail-tree--redisplay
+                   (or romacs-mail-tree--wanted (romacs-mail-tree--id-at-point)))
+                (romacs-mail-tree--refresh-in-place)))))))))
+
+(add-hook 'romacs-mail-snippets-functions #'romacs-mail-tree--on-snippets)
 (add-hook 'romacs-mail-reconnect-functions #'romacs-mail-tree--on-reconnect)
 
 ;;; The pane
