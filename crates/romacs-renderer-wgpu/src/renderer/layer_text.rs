@@ -14,6 +14,7 @@ use super::super::glyph_atlas::{
 };
 use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
 use super::frame_pass::{BoxSpanSet, FrameParams, FramePassCtx};
+use super::overhang::{CoverageQuad, draw_coverage, push_coverage};
 use super::glyphs::{
     CHAR_OVERLAP_MIN_AXIS, RenderedCharBounds, RenderedGlyphGeometry, build_coverage_vertices,
     color_is_grayscale, coverage_background_color, coverage_foreground_color,
@@ -27,6 +28,7 @@ pub(super) struct TextGlyphBatches {
     mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
     subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
     color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
+    overhang_data: Vec<CoverageQuad>,
     rendered_char_bounds: Vec<RenderedCharBounds>,
 }
 
@@ -170,6 +172,7 @@ impl WgpuRenderer {
             mask_data: out.mask,
             subpixel_data: out.subpixel,
             color_data: out.color,
+            overhang_data: out.overhang,
             rendered_char_bounds: out.bounds,
         }
     }
@@ -202,6 +205,8 @@ struct TextStreams {
     mask: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
     subpixel: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
     color: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
+    /// Coverage past the text area, blended over what is there.
+    overhang: Vec<CoverageQuad>,
     bounds: Vec<RenderedCharBounds>,
     ink: Option<Vec<Option<Rect>>>,
 }
@@ -271,7 +276,7 @@ impl TextTessellator<'_, '_> {
                     *clip_rect,
                 );
                 let face_id = paint.face_id();
-                let effective_clip = paint.clip();
+                let effective_clip = glyph.ink_clip();
                 let rf = match self.glyph_face_cache {
                     Some((id, ref data)) if id == face_id => *data,
                     _ => {
@@ -649,62 +654,18 @@ impl TextTessellator<'_, '_> {
                         None
                     };
 
-                    let subpixel_vertices = super::clip::clip_subpixel_quad(
-                        build_coverage_vertices(
-                            glyph_x,
-                            glyph_y,
-                            glyph_w,
-                            glyph_h,
-                            tex_u_min,
-                            tex_u_max,
-                            tex_v_min,
-                            tex_v_max,
-                            subpixel_fg,
-                            subpixel_bg,
-                        ),
-                        effective_clip.as_ref(),
-                    );
-
-                    let overstrike_subpixel_vertices = if overstrike {
-                        let ox = 1.0 / self.renderer.scale_factor;
-                        super::clip::clip_subpixel_quad(
-                            build_coverage_vertices(
-                                glyph_x + ox,
-                                glyph_y,
-                                glyph_w,
-                                glyph_h,
-                                tex_u_min,
-                                tex_u_max,
-                                tex_v_min,
-                                tex_v_max,
-                                subpixel_fg,
-                                subpixel_bg,
-                            ),
-                            effective_clip.as_ref(),
-                        )
-                    } else {
-                        None
-                    };
-
                     if is_color {
                         out.color.push((entry, vertices));
                         if let Some(ov) = overstrike_vertices {
                             out.color.push((entry, ov));
                         }
-                    } else if matches!(entry, AnyAtlasEntry::Subpixel(_)) {
-                        if let Some(vertices) = subpixel_vertices {
-                            out.subpixel.push((entry, vertices));
-                        }
-                        if let Some(ov) = overstrike_subpixel_vertices {
-                            out.subpixel.push((entry, ov));
-                        }
-                    } else {
-                        if let Some(vertices) = subpixel_vertices {
-                            out.mask.push((entry, vertices));
-                        }
-                        if let Some(ov) = overstrike_subpixel_vertices {
-                            out.mask.push((entry, ov));
-                        }
+                        continue;
+                    }
+                    let opaque = if matches!(entry, AnyAtlasEntry::Subpixel(_)) { &mut out.subpixel } else { &mut out.mask };
+                    for ox in [Some(0.0), overstrike.then_some(1.0 / sf)].into_iter().flatten() {
+                        let quad = build_coverage_vertices(glyph_x + ox, glyph_y, glyph_w, glyph_h,
+                            tex_u_min, tex_u_max, tex_v_min, tex_v_max, subpixel_fg, subpixel_bg);
+                        push_coverage((entry, quad), (*clip_rect, effective_clip), opaque, &mut out.overhang);
                     }
                 }
             }
@@ -713,8 +674,8 @@ impl TextTessellator<'_, '_> {
 }
 
 impl WgpuRenderer {
-    /// Draw one pass's glyph batches: mask glyphs, subpixel glyphs, then
-    /// color glyphs, batched by atlas page.
+    /// Draw one pass's glyph batches: mask glyphs, subpixel glyphs, ink
+    /// past the text area, then color glyphs, batched by atlas page.
     fn draw_text_glyph_batches(
         &mut self,
         ctx: &mut FramePassCtx<'_, '_>,
@@ -730,6 +691,7 @@ impl WgpuRenderer {
             mask_data,
             subpixel_data,
             color_data,
+            overhang_data,
             ..
         } = batches;
         tracing::trace!(
@@ -862,48 +824,11 @@ impl WgpuRenderer {
             }
         }
 
-        if !subpixel_data.is_empty() {
-            render_pass.set_pipeline(&self.pipelines.subpixel_glyph);
-
-            let all_vertices: Vec<CoverageGlyphVertex> = subpixel_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-
-            let subpixel_upload =
-                self.arenas
-                    .coverage
-                    .upload(&self.device, &self.queue, &all_vertices);
-            stats.glyph_vertex_buffer_creations += 1;
-
-            if let Some(ref upload) = subpixel_upload {
-                render_pass.set_vertex_buffer(0, self.arenas.coverage.slice(upload));
-            }
-
-            let mut i = 0;
-            while i < subpixel_data.len() {
-                let (entry, _) = &subpixel_data[i];
-                let page_id = entry.binding_id_value();
-                let batch_start = i;
-                i += 1;
-                while i < subpixel_data.len() && subpixel_data[i].0.binding_id_value() == page_id {
-                    i += 1;
-                }
-                let bg = match glyph_atlas.atlas_bind_group(*entry) {
-                    Ok(bg) => bg,
-                    Err(err) => {
-                        tracing::warn!(?err, "skipping stale subpixel glyph batch");
-                        continue;
-                    }
-                };
-                let vert_start = (batch_start * 6) as u32;
-                let vert_end = (i * 6) as u32;
-                render_pass.set_bind_group(1, bg, &[]);
-                stats.glyph_bind_group_changes += 1;
-                render_pass.draw(vert_start..vert_end, 0..1);
-                stats.glyph_draw_calls += 1;
-            }
-        }
+        let arena = (&*self.device, &*self.queue, &mut self.arenas.coverage);
+        draw_coverage(render_pass, &self.pipelines.subpixel_glyph, subpixel_data, arena, glyph_atlas, stats);
+        // Ink past the text area, over the fringe or padding already there.
+        let arena = (&*self.device, &*self.queue, &mut self.arenas.coverage);
+        draw_coverage(render_pass, &self.pipelines.transparent_glyph, overhang_data, arena, glyph_atlas, stats);
 
         // Draw color glyphs with image pipeline (direct RGBA, e.g. color emoji)
         if !color_data.is_empty() {

@@ -90,11 +90,22 @@ Its popup description, lower-cased as a hint reads, else words from its name."
         text)
     (romacs-key-hint--derived command)))
 
+(defconst romacs-key-hint--names '(("<backtab>" . "S-TAB"))
+  "Function keys `key-description' names as no keyboard is labelled, and
+the names a hint shows for them.")
+
+(defun romacs-key-hint-description (key)
+  "KEY as a hint shows it: `key-description', a function key named as the
+keyboard has it (`romacs-key-hint--names')."
+  (let ((text (key-description key)))
+    (dolist (name romacs-key-hint--names text)
+      (setq text (string-replace (car name) (cdr name) text)))))
+
 (defun romacs-key-hint--piece (spec face)
   "SPEC, a command or (COMMAND . LABEL), as `KEY label', or nil when unbound."
   (let ((command (if (consp spec) (car spec) spec)))
     (when-let* ((key (romacs-key-hint-key command)))
-      (concat (propertize (key-description key) 'face 'help-key-binding)
+      (concat (propertize (romacs-key-hint-description key) 'face 'help-key-binding)
               " "
               (propertize (if (consp spec) (cdr spec) (romacs-key-hint-label command))
                           'face face)))))

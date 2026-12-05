@@ -425,3 +425,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(result.rgb, result.a * uniforms.content_alpha);
 }
+
+// The stencil of a rounded clip: kept only where a pixel's centre lies at
+// least half a pixel inside the box, so neither a pixel outside its arc nor
+// one a rim drawn round the same box covers at all passes; no colour.
+@fragment
+fn fs_stencil(in: VertexOutput) -> @location(0) vec4<f32> {
+    let center = (in.rect_min + in.rect_max) * 0.5;
+    let half_size = (in.rect_max - in.rect_min) * 0.5;
+    if (sd_rounded_box(in.frag_pos - center, half_size, in.params.y) > -0.499) {
+        discard;
+    }
+    return vec4<f32>(0.0);
+}

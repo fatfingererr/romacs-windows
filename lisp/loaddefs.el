@@ -30004,6 +30004,29 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-change.el
+
+(autoload 'vc-change-show "vc-change"
+"Show the change from BASE to TARGET in the worktree ROOT and return its view.
+BASE and TARGET are each a revision, `:index' or `:worktree'; BASE nil
+is the empty tree.  TITLE names the view.  A view of the same change is
+shown as it is; `vc-change-refresh' lists its files again.
+
+(fn ROOT BASE TARGET &optional TITLE)")
+(autoload 'vc-change-show-revision "vc-change"
+"Show what REVISION changed from its first parent.
+Interactively, the revision at point in a log, else one read.
+
+(fn REVISION)" t)
+(autoload 'vc-change-show-range "vc-change"
+"Show the change from revision BASE to revision TARGET.
+
+(fn BASE TARGET)" t)
+(autoload 'vc-change-show-worktree "vc-change"
+"Show the working tree's change from the revision it was checked out from." t)
+(register-definition-prefixes "vc-change" '("vc-change-"))
+
+
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -30099,6 +30122,14 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 
 (fn REGEXP &optional FILES DIR)" t)
 (register-definition-prefixes "vc-git" '("vc-"))
+
+
+;;; Generated autoloads from vc/vc-review.el
+
+(autoload 'vc-review "vc-review"
+"List the current repository's work in flight: its worktrees, and its
+branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
+(register-definition-prefixes "vc-review" '("vc-review-"))
 
 
 ;;; Generated autoloads from vcursor.el

@@ -473,7 +473,7 @@ you say so."
 
 (defun romacs-agent-chat-diff (&optional all)
   "Show what the turn at point changed in the project (the last turn
-from the composer) in `diff-mode', in another window; with a prefix
+from the composer) in a change view, in another window; with a prefix
 argument ALL, what every turn of the session did."
   (interactive "P" romacs-agent-log-mode)
   (let ((session (romacs-agent-menu--session)))
