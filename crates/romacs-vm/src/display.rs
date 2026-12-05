@@ -1990,10 +1990,16 @@ impl Vm {
         Ok(if !continued { LineWrap::Truncate } else if var(Known::WordWrap)? == Value::NIL { LineWrap::Window } else { LineWrap::Word })
     }
     /// WINDOW's line wrap for BUFFER: a horizontally scrolled window
-    /// truncates its lines (init_iterator).
+    /// truncates its lines (`init_iterator`).
     pub(super) fn window_line_wrap(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::LineWrap> {
+        if self.window(window)?.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
+        self.window_options_wrap(window, buffer)
+    }
+    /// How BUFFER's options wrap lines in WINDOW, before a horizontal
+    /// scroll truncates them: `truncate-lines`, `truncate-partial-width-windows`
+    /// and `word-wrap`.
+    pub(crate) fn window_options_wrap(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::LineWrap> {
         let w = self.window(window)?;
-        if w.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
         let (x, width) = (w.x, w.width);
         let root = self.root_of(window)?;
         let full_width = self.window(root).is_ok_and(|r| r.x == x && r.width == width);
@@ -2468,10 +2474,11 @@ impl Vm {
             return Ok(Some(place));
         }
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
-        let r = b.accessible();
-        let (begv, zv) = (r.start.0, r.end.0);
-        let line = crate::window::line_start(b, begv, point_byte);
+        let zv = b.accessible().end.0;
         let to = if point_byte < zv { b.newline_after(point_byte, zv).map_or(zv, |nl| nl + 1) } else { zv };
+        // Point's visible line: hidden newlines join lines, as paint shows them.
+        let line = self.visible_line_start(window, buffer, point_byte)?;
+        let to = self.visible_line_end(window, buffer, to, zv)?;
         let shown = self.window_text_kept(window, 0, Some(line..to), true, Some(point_byte))?;
         let opts = crate::layout_view::QueryOpts { point_byte: Some(shown.point_byte), ..opts };
         let Some(romacs_layout_input::Reply::XOf(place)) = self.query_shown(window, buffer, &shown, opts, romacs_layout_input::Query::XOf { pos: shown.point_byte })? else { return Ok(None) };

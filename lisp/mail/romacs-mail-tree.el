@@ -54,12 +54,9 @@
   "Share of the window height the tree keeps over its pane.")
 
 (defconst romacs-mail-tree--header-hints
-  '("\\<romacs-mail-tree-mode-map>\\[romacs-mail-tree-filter] filter"
-    "\\<romacs-mail-tree-mode-map>\\[romacs-mail-tree-help] help"
-    "\\<romacs-mail-tree-mode-map>\\[romacs-mail-tree-next-unread] next unread"
-    "\\<romacs-mail-tree-mode-map>\\[romacs-mail-tree-toggle-subtree] fold"
-    "\\<romacs-mail-tree-mode-map>\\[romacs-mail-tree-toggle-view] flat")
-  "Whole key-hint pairs shown in the tree header line as space permits, in order.")
+  '(romacs-mail-tree-filter romacs-mail-tree-help romacs-mail-tree-next-unread
+    romacs-mail-tree-toggle-subtree romacs-mail-tree-toggle-view)
+  "Commands the tree header line names as space permits, in order.")
 
 (defvar-local romacs-mail-tree--thread-id nil "Thread id this tree shows.")
 (defvar-local romacs-mail-tree--rows nil "Vector of the daemon's row hash tables, in tree order.")
@@ -594,7 +591,7 @@ gutter, dimmer while the focus is in another window."
                    ""))
          (room (- width used (string-width details) (string-width common) 5))
          (hints (if (> room 6)
-                    (romacs-mail-fit-key-hints romacs-mail-tree--header-hints room 'romacs-mail-muted)
+                    (romacs-key-hints romacs-mail-tree--header-hints 'romacs-mail-muted room)
                   "")))
     (concat lead counts filter details common (if (string-empty-p hints) "" (concat "   " hints)))))
 
@@ -1079,12 +1076,12 @@ as they were."
   (interactive (list (romacs-mail-read-query "Mail search: ")) romacs-mail-tree-mode)
   (romacs-mail-tree--search-here query))
 
-(defun romacs-mail-tree-jump (query)
-  "Open the saved search QUERY in place of this tree and its pane.
-The search is read first: \\[keyboard-quit] leaves the tree and pane
+(defun romacs-mail-tree-jump ()
+  "Open a saved search in place of this tree and its pane.
+The search is picked first: \\[keyboard-quit] leaves the tree and pane
 as they were."
-  (interactive (list (romacs-mail-read-saved-search)) romacs-mail-tree-mode)
-  (romacs-mail-tree--search-here query))
+  (interactive nil romacs-mail-tree-mode)
+  (romacs-mail-jump-with #'romacs-mail-tree--search-here))
 
 (keymap-popup-define romacs-mail-tree-mode-map
   "Mail Tree"
@@ -1105,7 +1102,7 @@ as they were."
   "DEL" ("Scroll pane back" romacs-mail-tree-scroll-pane-down)
   "TAB" ("Next button in pane" romacs-mail-tree-next-button)
   :group "View"
-  "l" ("Filter (/)" romacs-mail-tree-filter)
+  "l" ("Filter" romacs-mail-tree-filter)
   "t" ("Filter by tag" romacs-mail-tree-filter-by-tag)
   "O" ("Only this author" romacs-mail-tree-only-author)
   "H" ("Fold replies" romacs-mail-tree-toggle-subtree)
@@ -1126,7 +1123,7 @@ as they were."
   "w" ("Save attachment" romacs-mail-save-attachment)
   "|" ("Pipe message" romacs-mail-pipe-message)
   :group "Compose"
-  "r" ("Reply to sender" romacs-mail-tree-reply-sender)
+  "r" ("Reply" romacs-mail-tree-reply-sender)
   "R" ("Reply all" romacs-mail-tree-reply)
   "f" ("Forward" romacs-mail-tree-forward)
   "m" ("New message" romacs-mail-compose)
@@ -1134,7 +1131,7 @@ as they were."
   "s" ("Search" romacs-mail-tree-search)
   "j" ("Saved search" romacs-mail-tree-jump)
   "G" ("Sync" romacs-mail-sync)
-  "=" ("Refresh (g)" romacs-mail-tree-refresh)
+  "=" ("Refresh" romacs-mail-tree-refresh)
   "?" ("Help" romacs-mail-tree-help)
   "q" ("Quit" romacs-mail-tree-quit))
 ;; Keys that repeat another's command: bound, not listed in the menu.

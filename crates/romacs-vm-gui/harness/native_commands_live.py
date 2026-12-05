@@ -70,7 +70,10 @@ GOTO = lambda line: M('g') + K('g') + T(str(line)) + K('Return')
 # Far jumps (> window height) check centring under scroll-conservatively 0:
 # M->/M-< in the root window, then goto-line and isearch (down/up) in an
 # even-height split window (avoiding GNU's odd-height logical-line overshoot).
-SCRIPT_0 = [M('>'), M('<'), CX('2'), CX('o'), GOTO(120), GOTO(40),
+# C-n/C-p after M-< stay inside the window, so only point is compared there:
+# GNU's C-n at 0 takes line-move-partial's path (near moves that scroll
+# differ by design, DESIGN.md slice 2).
+SCRIPT_0 = [M('>'), M('<')] + [C('n')] * 10 + [C('p')] * 4 + [CX('2'), CX('o'), GOTO(120), GOTO(40),
             C('s') + T('142 short') + K('Return'), C('r') + T('23 short') + K('Return'), M('>'), M('<')]
 # Near scrolling and split-window C-n after C-x 2 check just-visible under scroll-conservatively 101.
 SCRIPT_101 = ([C('n')] * 40 + [C('p')] * 12 + [C('v')] * 3 + [M('v')] * 2 + [C('n')] * 6

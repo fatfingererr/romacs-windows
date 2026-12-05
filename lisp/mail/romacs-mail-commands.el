@@ -318,20 +318,37 @@ or nil when TERMS is empty."
                                       'romacs-mail-tag-history)))
   (romacs-mail-search (concat "tag:" tag)))
 
-(defun romacs-mail-read-saved-search ()
-  "Read a saved search by its key and return its query."
-  (let* ((entries (seq-filter (lambda (e) (plist-get e :key)) romacs-mail-saved-searches))
-         (choice (read-multiple-choice
-                  "Saved search"
-                  (mapcar (lambda (e) (list (string-to-char (plist-get e :key)) (plist-get e :name)))
-                          entries))))
-    (plist-get (cl-find (car choice) entries :key (lambda (e) (string-to-char (plist-get e :key))))
-               :query)))
+(defun romacs-mail-saved-search-key (entry)
+  "Saved search ENTRY's jump key, when it is one a keyboard can type, else nil."
+  (let ((key (plist-get entry :key)))
+    (and (stringp key) (key-valid-p key) key)))
 
-(defun romacs-mail-jump (query)
-  "Open the saved search QUERY, read by its key."
-  (interactive (list (romacs-mail-read-saved-search)))
-  (romacs-mail-search query))
+(defun romacs-mail--saved-search-menu (open)
+  "A popup keymap of the saved searches: each one's `:key' calls OPEN on its query."
+  (let ((map (make-sparse-keymap))
+        (bindings (list :group "Saved searches")))
+    (dolist (entry romacs-mail-saved-searches)
+      (when-let* ((key (romacs-mail-saved-search-key entry))
+                  (query (plist-get entry :query))
+                  (command (lambda () (interactive) (funcall open query)))
+                  (icon (romacs-mail-icon (or (plist-get entry :icon) 'mail)
+                                          (or (plist-get entry :face) 'romacs-icons-blue)))
+                  ((ignore-errors (keymap-set map key command) t)))
+        (setq bindings (append bindings
+                               (list key (list (concat (if (string-empty-p icon) "" (concat icon " "))
+                                                       (plist-get entry :name))
+                                               command))))))
+    (keymap-popup-attach map bindings)))
+
+(defun romacs-mail-jump-with (open)
+  "Pick a saved search by its key from a menu and call OPEN on its query.
+\\[keyboard-quit] leaves everything as it was."
+  (keymap-popup (romacs-mail--saved-search-menu open)))
+
+(defun romacs-mail-jump ()
+  "Open a saved search, picked by its key from a menu."
+  (interactive)
+  (romacs-mail-jump-with #'romacs-mail-search))
 
 (defun romacs-mail-sync ()
   "Ask the daemon to sync every account in the background."

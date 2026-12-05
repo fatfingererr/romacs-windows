@@ -15,8 +15,8 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   pipe, save, `s`, jump, sync), tag-count cache; views set the buffer-local
   `romacs-mail-target-function`.
 - `lisp/mail/romacs-mail-home.el`: the `romacs-mail` dashboard (saved searches, async
-  `count`, daemon Tags, `romacs-working` per account); a saved search's own `:key`
-  overrides the built-in binding.
+  `count`, daemon Tags, `romacs-working` per account); a saved search's `:key`
+  works under `j` (a popup of the searches), never as a top-level key.
 - `lisp/mail/romacs-mail-search.el`: the `romacs-list-rows-mode` thread list.
 - `lisp/mail/romacs-mail-show.el`: viewer (flat, or a tree's pane), quote folding,
   `part` fetching, `mm-decode`/EPG crypto; `romacs-mail-thread-view` picks.
@@ -52,7 +52,7 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   (`romacs-mail-tree-message-read`), skipping that `changed` (`romacs-mail-tree--own-changes`);
   others refetch `tree`, redrawn in place when rows match; the pane keeps point
   and window start on a re-render.
-  `s` and `j` read before closing the pane, so `C-g` leaves both.
+  `s` reads, and `j`'s popup picks, before the pane closes, so `C-g` leaves both.
 - A `tree` reply reads the index only; `snippets` events fill rows later and
   survive refetches: a cold disk never delays rows.  Never hard-code face
   colours or use the theme's dim/comment shade.

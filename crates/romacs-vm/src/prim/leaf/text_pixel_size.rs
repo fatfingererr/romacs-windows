@@ -104,7 +104,7 @@ impl Leaf<'_> {
         self.vm.set_var(slot, saved);
         outcome
     }
-    fn current_buffer_value(&mut self) -> std::result::Result<Value, Fault> {
+    pub(super) fn current_buffer_value(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(self.vm.buffer_cell())
     }
@@ -177,12 +177,12 @@ impl Leaf<'_> {
     }
 
     /// The byte of BUFFER's position POS.
-    fn byte_of(&self, buffer: Value, pos: i64) -> std::result::Result<usize, Fault> {
+    pub(super) fn byte_of(&self, buffer: Value, pos: i64) -> std::result::Result<usize, Fault> {
         let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
         Ok(b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(pos - 1).unwrap_or(0))).map_err(Fault::Error)?.0)
     }
     /// The position of BUFFER's byte BYTE.
-    fn position_of(&self, buffer: Value, byte: usize) -> std::result::Result<i64, Fault> {
+    pub(super) fn position_of(&self, buffer: Value, byte: usize) -> std::result::Result<i64, Fault> {
         let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
         Ok(i64::try_from(b.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0).unwrap_or(i64::MAX).saturating_add(1))
     }
@@ -357,7 +357,7 @@ impl Leaf<'_> {
     /// A quittable row question's ERROR as this primitive's fault: the quit
     /// or escape its poll or display iterator took (`Vm::iterator_refused`)
     /// as raised there, else the text.
-    fn rows_fault(&mut self, error: String) -> Fault {
+    pub(super) fn rows_fault(&mut self, error: String) -> Fault {
         if error != crate::quit::ESCAPED { return Fault::Error(error) }
         match self.vm.mutator.propagated_escape.take() {
             Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
@@ -386,16 +386,6 @@ impl Leaf<'_> {
         let area = self.windows().text_area(window, "line-pixel-height")?;
         let height = self.vm.rows_line_height(window).map_err(|error| self.rows_fault(error))?.map_or(area.line, i64::from);
         Value::integer(height).map_err(Fault::Error)
-    }
-
-    /// `Fdisplay__line_is_continued_p` (xdisp.c:12216): t when the screen
-    /// line showing point in the selected window's buffer wraps onto the
-    /// next (`Vm::rows_line_continued`). Point and the current buffer stay.
-    pub(crate) fn display_line_is_continued_p(&mut self) -> super::super::Out {
-        let window = self.vm.selected_window_value().map_err(Fault::Error)?;
-        self.windows().shown_buffer(window, "display--line-is-continued-p")?;
-        let continued = self.vm.rows_line_continued(window).map_err(|error| self.rows_fault(error))?;
-        Ok(if continued { Value::TRUE } else { Value::NIL })
     }
 
     /// Fpos_visible_in_window_p (window.c:1998): t, nil, or with PARTIALLY
@@ -809,7 +799,7 @@ impl Leaf<'_> {
         Ok((pos(r.start)?, pos(r.end)?))
     }
     /// The current buffer's point.
-    fn point_position(&mut self) -> std::result::Result<i64, Fault> {
+    pub(super) fn point_position(&mut self) -> std::result::Result<i64, Fault> {
         let text = self.vm.text(self.vm.buffer_cell()).map_err(|_| unsupported("in a unibyte buffer"))?;
         text.pt().map_err(Fault::Error)
     }

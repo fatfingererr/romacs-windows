@@ -314,15 +314,12 @@ the banner's thread waves until every answer is in.")
 
 (defun romacs-agent-limits--keys-text (width)
   "The view's keys within WIDTH."
-  (romacs-truncate
-   (romacs-key-hint (concat "\\<romacs-agent-limits-mode-map>\\[romacs-agent-limits-refresh] check now  "
-                            "\\[romacs-agent-limits-open] sessions  \\[romacs-agent-limits-start] start a session  "
-                            "\\[quit-window] quit")
-                    'romacs-agent-dim)
-   width))
+  (romacs-key-hints '((romacs-agent-limits-refresh . "check now") (romacs-agent-limits-open . "sessions")
+                      (romacs-agent-limits-start . "start a session") (quit-window . "quit"))
+                    'romacs-agent-dim width "  "))
 
 (defun romacs-agent-limits--empty ()
-  (romacs-key-hint "No agent account is enabled." 'romacs-agent-dim))
+  (propertize "No agent account is enabled." 'face 'romacs-agent-dim))
 
 (defun romacs-agent-limits--redraw (&rest _)
   "Draw *Limits* anew."
@@ -386,7 +383,7 @@ thread moving until every answer is in."
   (let* ((name (plist-get (romacs-agent-limits--account-at) :name))
          (sessions (or (romacs-agent-limits--sessions-of name)
                        (user-error (substitute-command-keys
-                                    (format "No session on %s: \\<romacs-agent-limits-mode-map>\\[romacs-agent-limits-start] starts one" name)))))
+                                    (format "No session on %s: \\[romacs-agent-limits-start] starts one" name)))))
          (titles (mapcar (lambda (s) (cons (format "%s  %s" (romacs-agent-title s) (romacs-agent-state s)) s)) sessions)))
     (romacs-agent-show (if (cdr sessions)
                            (cdr (assoc (completing-read (format "Session on %s: " name) titles nil t) titles))

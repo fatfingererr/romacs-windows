@@ -546,11 +546,6 @@ fn line_pixel_height(cx) {
     cx.quittable(Leaf::line_pixel_height)
 }}
 
-defsubr! { name = "display--line-is-continued-p", gnu = "xdisp.c:12216", effect = Reads,
-fn display_line_is_continued_p(cx) {
-    cx.quittable(Leaf::display_line_is_continued_p)
-}}
-
 defsubr! { name = "window-scroll-bars", gnu = "window.c:8898", effect = Reads,
 fn window_scroll_bars(cx; optional window: Value) {
     cx.windows().window_scroll_bars(window)

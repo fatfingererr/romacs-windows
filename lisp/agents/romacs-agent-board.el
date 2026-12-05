@@ -587,7 +587,7 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
     ('thread (romacs-agent-board--thread-line row width))
     ('history (romacs-agent-board--history-line row width))
     ('more (romacs-key-hint
-            (format "  %s %d more  (\\<romacs-agent-board-mode-map>\\[romacs-agent-board-history] shows all)"
+            (format "  %s %d more  (\\[romacs-agent-board-history] shows all)"
                     (romacs-agent-glyph 'board-history) (plist-get row :count))
             'romacs-popup-also))
     ('reading (propertize
@@ -607,7 +607,7 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
 
 (defvar romacs-agent-board-mode-map)
 (defvar-local romacs-agent-board--footer-cache nil
-  "Cached (KEY . STRING) for the pinned bottom footer.")
+  "Cached (KEY KEYMAP-GENERATION STRING) for the pinned bottom footer.")
 
 (defun romacs-agent-board--header (width)
   "Fixed 1-line header WIDTH columns wide: title, filter, and counts."
@@ -632,42 +632,31 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
     (romacs-agent-board--align-right title right width 1)))
 
 (defun romacs-agent-board--footer-specs (row)
-  "Prioritized (TEMPLATE . LABEL) hint specs for ROW in the current view."
+  "Prioritized (COMMAND . LABEL) hints for ROW in the current view."
   (let ((kind (plist-get row :kind))
         (key (plist-get row :key))
         (hist-label (if romacs-agent-board--all-history "recent" "all")))
     (if romacs-agent-board--settled
         (delq nil
-              (list (when (memq kind '(thread history)) '("\\[romacs-agent-board-open]" . "open"))
-                    (when (eq kind 'thread) '("\\[romacs-agent-board-settle]" . "restore"))
-                    (when (eq kind 'history) '("\\[romacs-agent-board-resume]" . "resume"))
-                    (cons "\\[romacs-agent-board-history]" hist-label)
-                    '("\\[romacs-agent-board-toggle-settled]" . "inbox")))
+              (list (when (memq kind '(thread history)) '(romacs-agent-board-open . "open"))
+                    (when (eq kind 'thread) '(romacs-agent-board-settle . "restore"))
+                    (when (eq kind 'history) '(romacs-agent-board-resume . "resume"))
+                    (cons 'romacs-agent-board-history hist-label)
+                    '(romacs-agent-board-toggle-settled . "inbox")))
       (delq nil
-            (list (when (memq key '(approval question)) '("\\[romacs-agent-board-approve]" . "approve"))
-                  '("\\[romacs-agent-board-open]" . "open")
-                  '("\\[romacs-agent-board-settle]" . "settle")
-                  '("\\[romacs-agent-board-toggle-settled]" . "settled")
-                  '("\\[romacs-agent-board-filter]" . "filter")
-                  '("\\[romacs-agent-board-new]" . "new"))))))
+            (list (when (memq key '(approval question)) '(romacs-agent-board-approve . "approve"))
+                  '(romacs-agent-board-open . "open")
+                  '(romacs-agent-board-settle . "settle")
+                  '(romacs-agent-board-toggle-settled . "settled")
+                  '(romacs-agent-board-filter . "filter")
+                  '(romacs-agent-board-new . "new"))))))
 
 (defun romacs-agent-board--footer-string (width row)
   "Pinned 1-line footer WIDTH columns wide for ROW, dropping low-priority hints."
-  (let* ((close (romacs-key-hint "\\<romacs-agent-board-mode-map>\\[quit-window] close" 'romacs-popup-also))
+  (let* ((close (romacs-key-hints '((quit-window . "close")) 'romacs-popup-also))
          (limit (max 8 (- width (string-width close) 3)))
-         (parts nil)
-         (used 0)
-         (more t))
-    (dolist (spec (romacs-agent-board--footer-specs row))
-      (when more
-        (let* ((item (romacs-key-hint (format "\\<romacs-agent-board-mode-map>%s %s" (car spec) (cdr spec))
-                                      'romacs-popup-also))
-               (next (+ used (if parts 2 0) (string-width item))))
-          (if (<= next limit)
-              (progn (push item parts) (setq used next))
-            (setq more nil)))))
-    (let ((left (concat " " (mapconcat #'identity (nreverse parts) "  "))))
-      (romacs-agent-board--align-right left close width 1))))
+         (left (romacs-key-hints (romacs-agent-board--footer-specs row) 'romacs-popup-also limit "  ")))
+    (romacs-agent-board--align-right (concat " " left) close width 1)))
 
 (defun romacs-agent-board--footer ()
   "Cached pinned bottom footer for the board's `mode-line-format'."
@@ -675,10 +664,11 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
          (width (or romacs-list--width 55))
          (key (list romacs-agent-board--settled romacs-agent-board--all-history
                     (plist-get row :kind) (plist-get row :key) width)))
-    (unless (equal key (car romacs-agent-board--footer-cache))
+    (unless (and (equal key (car romacs-agent-board--footer-cache))
+                 (eql (cadr romacs-agent-board--footer-cache) (romacs--keymap-generation)))
       (setq romacs-agent-board--footer-cache
-            (cons key (romacs-agent-board--footer-string width row))))
-    (cdr romacs-agent-board--footer-cache)))
+            (list key (romacs--keymap-generation) (romacs-agent-board--footer-string width row))))
+    (nth 2 romacs-agent-board--footer-cache)))
 
 ;;; Drawing
 
@@ -688,7 +678,7 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
           (romacs-key-hint
            (if romacs-agent-board--settled
                "Nothing is settled."
-             "All settled!  \\<romacs-agent-board-mode-map>\\[romacs-agent-board-new] starts a session, \\[romacs-agent-board-toggle-settled] shows settled ones.")
+             "All settled!  \\[romacs-agent-board-new] starts a session, \\[romacs-agent-board-toggle-settled] shows settled ones.")
            'romacs-agent-dim)))
 
 (defvar-local romacs-agent-board--listing nil

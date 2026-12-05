@@ -11046,7 +11046,7 @@ semipermanent goal column for this command."
         ;; interpreted in units of the frame's canonical character
         ;; width, which is exactly what vertical-motion does.
         (vertical-motion (cons goal-column 0))
-      (line-move-to-column (truncate goal-column)))))
+      (move-to-column (truncate goal-column)))))
 
 (put 'scroll-up-command 'scroll-command t)
 
