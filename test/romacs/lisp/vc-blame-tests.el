@@ -174,20 +174,46 @@ the buffer as it was once quit."
     (should (equal (current-kill 0) (vc-ops-tests--head root)))))
 
 (ert-deftest vc-blame-shows-the-commit ()
-  "The commit at point shows as a change from its parent."
+  "The commit at point shows as its change from its parent, in a change
+view called by its short id and summary."
   (vc-blame-tests--with-file
     (vc-blame)
     (vc-blame-tests--wait)
     (goto-char (point-min))
     (forward-line 3)
-    (let ((shown nil))
-      (cl-letf (((symbol-function 'vc-change-show)
-                 (lambda (root base target &optional title) (setq shown (list root base target title)))))
+    (let ((head (vc-ops-tests--head root)) (view nil))
+      (save-window-excursion
         (vc-blame-show-commit)
         (let ((deadline (+ (float-time) 10)))
-          (while (and (null shown) (< (float-time) deadline)) (accept-process-output nil 0.05))))
-      (should (equal (nth 2 shown) (vc-ops-tests--head root)))
-      (should (equal (nth 1 shown) (vc-ops-tests--head root "HEAD^"))))))
+          (while (and (null view) (< (float-time) deadline))
+            (accept-process-output nil 0.05)
+            (setq view (seq-find (lambda (b) (eq (buffer-local-value 'major-mode b) 'vc-change-mode)) (buffer-list))))))
+      (should view)
+      (with-current-buffer view
+        (should (equal (vc-change-target vc-change--change) head))
+        (should (equal (vc-change-base vc-change--change) (vc-ops-tests--head root "HEAD^")))
+        (should (equal (vc-change-title vc-change--change) (concat (vc-change-short head) " two")))))))
+
+(defun vc-blame-tests--came-in (order)
+  "The stretches a buffer of lines a to f shows, as (START END CHUNKS),
+once chunks of one commit, lines 1-2, 3-4 and 5-6, came in ORDER, a
+list of their indices."
+  (with-temp-buffer
+    (insert "a\nb\nc\nd\ne\nf\n")
+    (setq vc-blame--starts (vc-blame--line-starts) vc-blame--times (list 0 nil nil)
+          vc-blame--headings (make-hash-table :test #'equal))
+    (let ((chunks (vector (list :id "c1" :line 1 :count 2 :summary "s")
+                          (list :id "c1" :line 3 :count 2 :summary "s")
+                          (list :id "c1" :line 5 :count 2 :summary "s"))))
+      (dolist (i order) (vc-blame--came (list (aref chunks i)))))
+    (mapcar (lambda (o) (list (overlay-start o) (overlay-end o) (length (overlay-get o 'vc-blame))))
+            (seq-filter (lambda (o) (overlay-get o 'vc-blame)) (overlays-in (point-min) (point-max))))))
+
+(ert-deftest vc-blame-joins-adjacent-stretches-of-one-commit ()
+  "Stretches of one commit next to each other share one heading, in
+whatever order they came."
+  (dolist (order '((0 1 2) (2 1 0) (0 2 1) (1 0 2) (1 2 0)))
+    (should (equal (vc-blame-tests--came-in order) '((1 13 3))))))
 
 (ert-deftest vc-blame-blames-before-the-commit ()
   "Blaming before commit two shows the file at one, blamed, in a buffer
@@ -233,7 +259,10 @@ of its own that quitting kills."
   (vc-blame-tests--with-file
     (let ((annotated nil))
       (cl-letf (((symbol-function 'vc-find-backend-function) (lambda (_backend _fn) nil))
-                ((symbol-function 'vc-annotate) (lambda (&rest _) (interactive) (setq annotated t))))
+                ((symbol-function 'vc-annotate)
+                 (lambda (_file _rev &optional _display-mode _buf _move-point-to _backend)
+                   (interactive (list nil nil))
+                   (setq annotated t))))
         (vc-blame))
       (should annotated)
       (should-not vc-blame-mode))))

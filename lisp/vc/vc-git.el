@@ -4287,15 +4287,15 @@ an entry still coming.  A chunk is (:id :line :count :orig-line :file
 ORIG-LINE of FILE there; PREVIOUS is the commit before ID and
 PREVIOUS-FILE the file's path in it, nil where the file begins.
 COMMITS, a hash table of ids, is what earlier output said of them."
-  (let ((cut 0) (chunks nil) (entry nil))
-    (while (string-match "^filename [^\n]*\n" text cut)
-      (setq cut (match-end 0)))
-    (dolist (line (split-string (substring text 0 cut) "\n" t))
-      (push line entry)
-      (when (string-prefix-p "filename " line)
-        (push (vc-git--blame-entry (nreverse entry) commits) chunks)
-        (setq entry nil)))
-    (cons (nreverse chunks) (substring text cut))))
+  (let ((lines (split-string text "\n")) (chunks nil) (entry nil))
+    ;; The last of LINES is the text after the last newline: a line still coming.
+    (while (cdr lines)
+      (let ((line (pop lines)))
+        (push line entry)
+        (when (string-prefix-p "filename " line)
+          (push (vc-git--blame-entry (nreverse entry) commits) chunks)
+          (setq entry nil))))
+    (cons (nreverse chunks) (mapconcat #'identity (nreverse (cons (car lines) entry)) "\n"))))
 
 (cl-defun vc-git-blame (root file chunks done &key revision contents)
   "Start blaming FILE of ROOT, relative to it; return a stopper.

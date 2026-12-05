@@ -1131,8 +1131,9 @@ The names come from the backend as the prompt shows, without waiting."
       (vc-change-cancel stop))))
 
 ;;;###autoload
-(defun vc-change-show-revision (revision)
-  "Show what REVISION changed from its first parent.
+(defun vc-change-show-revision (revision &optional title)
+  "Show what REVISION changed from its first parent, the view called TITLE
+\(by default REVISION and its short id).
 Interactively, the revision at point in a log, else one read."
   (interactive (list (or (and (derived-mode-p 'log-view-mode) (log-view-current-tag))
                          (vc-change-read-revision "Show revision: " (vc-change--root)))))
@@ -1143,7 +1144,7 @@ Interactively, the revision at point in a log, else one read."
                        (cond (error (message "%s" error))
                              ((null (car ids)) (message "No revision %s" revision))
                              (t (vc-change-show root (cadr ids) (car ids)
-                                                (format "%s %s" revision (vc-change-short (car ids))))))))))
+                                                (or title (format "%s %s" revision (vc-change-short (car ids)))))))))))
 
 ;;;###autoload
 (defun vc-change-show-range (base target)

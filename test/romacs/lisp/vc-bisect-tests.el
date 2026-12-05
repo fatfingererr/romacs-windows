@@ -76,9 +76,10 @@ in ROOT found the first bad one."
                                           #'vc-ops-bisect-bad #'vc-ops-bisect-good))))))
 
 (ert-deftest vc-bisect-starts-marks-and-finds ()
-  "Starting checks out a commit between; marking finds c4; resetting
-goes back to main."
+  "Starting checks out a commit between; marking finds c4, which the open
+status buffer's banner names; resetting goes back to main."
   (vc-bisect-tests--with-repo
+    (set-window-buffer (selected-window) (vc-status root))
     (should (vc-ops-bisect-idle-p))
     (should-not (vc-ops-tests--do t #'vc-ops-bisect-start "HEAD" (nth 0 commits)))
     (let ((state (vc-ops-bisect-state root)))
@@ -87,6 +88,12 @@ goes back to main."
       (should (equal (plist-get state :current) (vc-ops-tests--head root))))
     (vc-bisect-tests--mark-until-found root)
     (should (equal (car (plist-get (vc-ops-bisect-state root) :first-bad)) (nth 3 commits)))
+    (let ((status (window-buffer (selected-window))) (deadline (+ (float-time) 20)))
+      (while (and (vc-change-busy-p status) (< (float-time) deadline)) (accept-process-output nil 0.05))
+      (with-current-buffer status
+        (goto-char (point-min))
+        (should (string-match-p (concat "first bad: " (vc-change-short (nth 3 commits)) " c4")
+                                (buffer-substring-no-properties (pos-bol 2) (pos-eol 2))))))
     (should-not (vc-ops-tests--do t #'vc-ops-bisect-reset))
     (should (vc-ops-bisect-idle-p))
     (should (equal (vc-ops-tests--git root "branch" "--show-current") "main"))))
@@ -103,6 +110,22 @@ goes back to main."
       (should (string-match-p "Bad revision" (cadr prompts)))
       (should (string-match-p "Good revision" (car prompts)))
       (should (equal (car (plist-get (vc-ops-bisect-state root) :bad)) (nth 4 commits))))))
+
+(ert-deftest vc-bisect-start-takes-the-log-s-commit-as-bad ()
+  "Started from a log, the bad revision offered is the commit at point."
+  (vc-bisect-tests--with-repo
+    (let ((log (vc-log-graph-show root nil "head")) (prompts nil))
+      (set-window-buffer (selected-window) log)
+      (vc-ops-tests--settle-log log)
+      (with-current-buffer log
+        (should (romacs-list-goto (nth 3 commits)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt _collection &optional _predicate _require-match _initial _hist default _inherit)
+                     (push prompt prompts)
+                     (or default (nth 0 commits)))))
+          (should-not (vc-ops-tests--do t #'call-interactively #'vc-ops-bisect-start))))
+      (should (string-match-p (vc-change-short (nth 3 commits)) (cadr prompts)))
+      (should (equal (car (plist-get (vc-ops-bisect-state root) :bad)) (nth 3 commits))))))
 
 (ert-deftest vc-bisect-skips-a-commit ()
   "A skipped commit is listed so, and another is checked out."
@@ -121,6 +144,20 @@ goes back to main."
     (should (equal (car (plist-get (vc-ops-bisect-state root) :first-bad)) (nth 3 commits)))
     (with-current-buffer (format "*vc-bisect: %s*" (abbreviate-file-name (directory-file-name root)))
       (should (string-match-p (concat (nth 3 commits) " is the first") (buffer-string))))))
+
+(ert-deftest vc-bisect-run-fails-short-and-stops ()
+  "A run git gives up on fails naming its output buffer, not the output;
+a run stopped ends at once."
+  (vc-bisect-tests--with-repo
+    (should-not (vc-ops-tests--do t #'vc-ops-bisect-start "HEAD" (nth 0 commits)))
+    (let ((failed (vc-ops-tests--do t #'vc-ops-bisect-run "exit 200")))
+      (should (string-match-p "\\`Not bisected: \\*vc-bisect: .*\\* says why\\'" failed)))
+    (let ((started (float-time)))
+      (vc-ops-bisect-run "sleep 5")
+      (should (vc-ops-busy-p root))
+      (vc-ops-cancel)
+      (vc-ops-tests--wait root)
+      (should (< (- (float-time) started) 4)))))
 
 (ert-deftest vc-bisect-shows-the-commits-left-and-the-first-bad ()
   "The log of what is left lists the bad commit's history without the

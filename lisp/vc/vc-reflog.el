@@ -28,11 +28,12 @@
 (defvar-local vc-reflog--stop nil "What stops the backend's reading.")
 (defvar-local vc-reflog--error nil "Why the reflog could not be read, or nil.")
 
-(defun vc-reflog-row (entry now)
-  "ENTRY, a reflog entry, as a list row read at NOW (seconds):
-\[INDEX SHORT ACTION MESSAGE AGE ENTRY], the full ids MESSAGE names
-shortened."
-  (vector (plist-get entry :index) (vc-change-short (plist-get entry :id)) (plist-get entry :action)
+(defun vc-reflog-row (entry now count)
+  "ENTRY, one of COUNT reflog entries, as a list row read at NOW
+\(seconds): [PLACE SHORT ACTION MESSAGE AGE ENTRY], PLACE its place from
+the oldest, 1 the oldest, which newer entries leave alone; the full ids
+MESSAGE names shortened."
+  (vector (- count (plist-get entry :index)) (vc-change-short (plist-get entry :id)) (plist-get entry :action)
           (replace-regexp-in-string "\\_<[0-9a-f]\\{40,64\\}\\_>" #'vc-change-short (plist-get entry :message) t t)
           (vc-change-age (plist-get entry :time) now) entry))
 
@@ -49,9 +50,9 @@ shortened."
   "ENTRIES of BUFFER's reflog came, or the ERROR reading them."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (let ((now (float-time)))
+      (let ((now (float-time)) (count (length entries)))
         (setq vc-reflog--stop nil vc-reflog--error error
-              vc-reflog--rows (vconcat (mapcar (lambda (entry) (vc-reflog-row entry now)) entries))))
+              vc-reflog--rows (vconcat (mapcar (lambda (entry) (vc-reflog-row entry now count)) entries))))
       (romacs-list-rows-show (romacs-rows-sequence vc-reflog--rows) nil t))))
 
 (defun vc-reflog-refresh ()
@@ -101,8 +102,9 @@ shortened."
 (defun vc-reflog-show-commit ()
   "Show the change of the entry at point's commit from its parent."
   (interactive nil vc-reflog-mode)
-  (let ((default-directory vc-reflog--root))
-    (vc-change-show-revision (plist-get (vc-reflog--entry) :id))))
+  (let ((default-directory vc-reflog--root) (entry (vc-reflog--entry)))
+    (vc-change-show-revision (plist-get entry :id)
+                             (format "%s %s" (vc-change-short (plist-get entry :id)) (plist-get entry :message)))))
 
 (defun vc-reflog-copy-id ()
   "Copy the full id of the entry at point's commit to the kill ring."

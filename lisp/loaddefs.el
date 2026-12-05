@@ -30023,10 +30023,11 @@ shown as it is; `vc-change-refresh' lists its files again.
 
 (fn ROOT BASE TARGET &optional TITLE)")
 (autoload 'vc-change-show-revision "vc-change"
-"Show what REVISION changed from its first parent.
+"Show what REVISION changed from its first parent, the view called TITLE
+(by default REVISION and its short id).
 Interactively, the revision at point in a log, else one read.
 
-(fn REVISION)" t)
+(fn REVISION &optional TITLE)" t)
 (autoload 'vc-change-show-range "vc-change"
 "Show the change from revision BASE to revision TARGET.
 

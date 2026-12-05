@@ -62,8 +62,9 @@ and DONE), then say what the backend said."
 (defun vc-ops-bisect-start (bad good)
   "Start bisecting between BAD, a revision with the fault, and GOOD, one
 without it; the commit between is checked out to test."
-  (interactive (let ((bad (vc-ops-read (format-prompt "Bad revision" "HEAD") 'change-revisions #'identity
-                                       (or (vc-ops-revision-at-point) "HEAD"))))
+  (interactive (let* ((default (or (vc-ops-revision-at-point) "HEAD"))
+                      (bad (vc-ops-read (format-prompt "Bad revision" (vc-change-short default)) 'change-revisions
+                                        #'identity default)))
                  (list bad (vc-ops-read (format "Good revision (before %s): " bad) 'change-revisions #'identity))))
   (when (string-empty-p good) (user-error "A good revision is needed"))
   (vc-ops--bisect 'start (list bad good) "Starting the bisect" "started the bisect"))
@@ -122,18 +123,18 @@ without it; the commit between is checked out to test."
 (defun vc-ops-bisect-run (command)
   "Bisect by running shell COMMAND at each commit: exit status 0 is good,
 125 skip, any other bad.  Its output shows as it comes, in a buffer of
-its own; stop it from the popup."
+its own; the popup's stop ends it."
   (interactive (progn (vc-ops--bisect-state-or-error)
                       (list (read-shell-command "Run at each commit (0 good, 125 skip, else bad): "))))
   (let* ((root (vc-ops-root))
          (buffer (vc-ops--bisect-output root command)))
     (display-buffer buffer)
-    (vc-ops-run root (format "Bisecting with %s" command) "ran the bisect"
+    (vc-ops-run root (format "Bisecting with %s" command) "bisected"
                 (lambda (finish)
                   (vc-ops-step finish root 'ops-bisect-run command
                                (lambda (text) (vc-ops--bisect-insert buffer text))
                                (lambda (error)
-                                 (funcall finish error)
+                                 (funcall finish (and error (format "%s says why" (buffer-name buffer))))
                                  (when-let* ((found (and (not error) (vc-ops--bisect-found buffer))))
                                    (message "%s" found))))))))
 

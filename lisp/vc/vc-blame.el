@@ -72,6 +72,7 @@
 (defvar-local vc-blame--state nil "Nil while the blame runs, else `done' or its error.")
 (defvar-local vc-blame--kept nil "What the buffer had before: (READ-ONLY HEADER-LINE).")
 (defvar-local vc-blame--times nil "When the blame began, its first stretch came and it ended.")
+(defvar-local vc-blame--headings nil "Each commit's heading made so far, by id: one a commit.")
 
 ;;;; Headings: pure
 
@@ -141,7 +142,8 @@ stretches of the same commit just before and after it."
            (move-overlay after start (overlay-end after)))
           (t (let ((overlay (make-overlay start end nil t nil)))
                (overlay-put overlay 'vc-blame (list chunk))
-               (overlay-put overlay 'before-string (vc-blame-heading chunk now))
+               (overlay-put overlay 'before-string
+                            (with-memoization (gethash id vc-blame--headings) (vc-blame-heading chunk now)))
                (push overlay vc-blame--overlays))))))
 
 (defun vc-blame--came (chunks)
@@ -155,11 +157,13 @@ stretches of the same commit just before and after it."
 
 (defun vc-blame--stripe ()
   "Lay every other stretch, in the buffer's order, on its background."
-  (setq vc-blame--overlays (sort (seq-filter #'overlay-buffer vc-blame--overlays)
-                                 (lambda (a b) (< (overlay-start a) (overlay-start b)))))
-  (let ((odd nil))
+  (let ((odd nil)
+        (starts (sort (delq nil (mapcar (lambda (o) (and (overlay-buffer o) (cons (overlay-start o) o)))
+                                        vc-blame--overlays))
+                      #'car-less-than-car)))
+    (setq vc-blame--overlays (mapcar #'cdr starts))
     (dolist (overlay vc-blame--overlays)
-      (overlay-put overlay 'face (and odd 'vc-blame-stripe))
+      (when odd (overlay-put overlay 'face 'vc-blame-stripe))
       (setq odd (not odd)))))
 
 (defun vc-blame--ended (error)
@@ -195,7 +199,7 @@ the one under way."
   "Begin blaming the buffer: its file as on disk, its text when modified,
 or the file at the buffer's revision."
   (setq vc-blame--generation (list 'blame) vc-blame--state nil vc-blame--starts (vc-blame--line-starts)
-        vc-blame--times (list (float-time) nil nil))
+        vc-blame--times (list (float-time) nil nil) vc-blame--headings (make-hash-table :test #'equal))
   (setq vc-blame--stop
         (apply #'vc-call-backend vc-blame--backend 'blame vc-blame--root vc-blame--file
                (vc-blame--current #'vc-blame--came) (vc-blame--current #'vc-blame--ended)
@@ -264,7 +268,8 @@ committed yet, the working tree's change."
   (interactive nil vc-blame-mode)
   (let ((chunk (vc-blame--chunk)) (root vc-blame--root))
     (if-let* ((id (plist-get chunk :id)))
-        (let ((default-directory root)) (vc-change-show-revision id))
+        (let ((default-directory root))
+          (vc-change-show-revision id (format "%s %s" (vc-change-short id) (plist-get chunk :summary))))
       (vc-change-show root (vc-call-backend vc-blame--backend 'change-head-revision) :worktree))))
 
 (defun vc-blame-before ()

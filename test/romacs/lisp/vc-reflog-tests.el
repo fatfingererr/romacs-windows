@@ -34,7 +34,8 @@ made it and the rest of its subject."
   "A message's full ids show short; other words stay."
   (let ((row (vc-reflog-row (list :index 0 :id "2a787ab70ee1eaeea961313cfd8633cc3024d633" :time 100 :action "checkout"
                                   :message "moving from e1b663a6ea41d77252cdb3526bfd28123aa4d546 to main")
-                            160)))
+                            160 3)))
+    (should (= (aref row 0) 3))
     (should (equal (aref row 1) "2a787ab"))
     (should (equal (aref row 3) "moving from e1b663a to main"))
     (should (equal (aref row 4) "1m"))))
@@ -108,7 +109,10 @@ itself anew after."
     (should-not (vc-ops-tests--do t #'vc-ops-reset-mixed (vc-ops-revision-at-point)))
     (should (equal (vc-ops-tests--head root) lost))
     (vc-reflog-tests--settle (current-buffer))
-    (should (= (length vc-reflog--rows) 4))))
+    (should (= (length vc-reflog--rows) 4))
+    ;; Rows are known from the oldest: point stays on the entry it was on.
+    (should (equal (vc-reflog--commit-at-point) lost))
+    (should (equal (plist-get (vc-reflog--entry) :action) "commit"))))
 
 (ert-deftest vc-reflog-lists-a-branch-s-entries ()
   "A branch's reflog lists where it pointed, read from a prompt."
