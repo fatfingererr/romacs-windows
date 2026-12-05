@@ -174,8 +174,11 @@ impl Vm {
         }
     }
     pub(super) fn initialize_loader(&mut self) {
+        // fns.c:6827: `features' starts as `(emacs)'.
+        let emacs = self.intern("emacs");
+        let features = self.alloc_cons(emacs, Value::NIL);
+        self.declare_special_raw("features", features);
         for name in [
-            "features",
             "load-path",
             "load-prefer-newer",
             "dump-mode",
