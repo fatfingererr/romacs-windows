@@ -104,3 +104,41 @@ fn upgrade_rethreads_an_index_split_into_words() {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).expect("version");
     assert_eq!(version, 1);
 }
+
+#[test]
+fn tree_rows_graph_snippets_and_single_message_show() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    reply(&root, 1, "alpha");
+    write_msg(
+        &root,
+        "3.side:2,",
+        "Message-ID: <side@example.org>\r\nFrom: Cy Example <cy@example.org>\r\n\
+         In-Reply-To: <root-alpha@example.org>\r\nReferences: <root-alpha@example.org>\r\n\
+         Subject: Different topic now\r\nDate: Mon, 01 Dec 2026 12:00:00 +0000\r\n\r\n\
+         Ann Example <ann@example.org> writes:\r\n\r\n> Start.\r\n\r\nA side point.\r\n-- \r\nCy\r\n",
+    );
+    let mut conn = open_writer(&tmp.path().join("index.sqlite")).expect("open");
+    index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
+    let thread = thread_of(&conn, "root-alpha@example.org");
+
+    let rows = romacs_mail::db::tree::thread_tree(&conn, thread).expect("tree");
+    let shape: Vec<(&str, &str, &str, bool)> = rows
+        .iter()
+        .map(|r| (r.name.as_str(), r.graph.as_str(), r.snippet.as_str(), r.subject_changed))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("Ann Example", "", "Start.", true),
+            ("Bo Example", "├─", "Reply.", false),
+            ("Cy Example", "╰─", "A side point.", true),
+        ]
+    );
+    assert_eq!(rows[1].parent, Some(rows[0].id));
+    assert!(rows[2].tags.iter().any(|t| t == "unread"));
+
+    let one = romacs_mail::db::show::show_message(&conn, rows[2].id, &tmp.path().join("tmp")).expect("show");
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].id, rows[2].id);
+}

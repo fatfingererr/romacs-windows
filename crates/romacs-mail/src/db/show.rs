@@ -32,10 +32,26 @@ pub fn show_thread(
     thread_id: i64,
     tmp_dir: &Path,
 ) -> Result<Vec<ShowMessage>, MailError> {
-    let db_rows = load_thread_messages(conn, thread_id)?;
+    let db_rows = load_messages(conn, "thread_id", thread_id)?;
     if db_rows.is_empty() {
         return Err(MailError::NotFound(format!("thread {thread_id} not found")));
     }
+    show_rows(conn, db_rows, tmp_dir)
+}
+
+/// Return the one message `msg_id`, as `show_thread` returns each.
+///
+/// # Errors
+/// Returns `MailError::NotFound`, `MailError::Db`, or `MailError::Io`.
+pub fn show_message(conn: &Connection, msg_id: i64, tmp_dir: &Path) -> Result<Vec<ShowMessage>, MailError> {
+    let db_rows = load_messages(conn, "id", msg_id)?;
+    if db_rows.is_empty() {
+        return Err(MailError::NotFound(format!("message {msg_id} not found")));
+    }
+    show_rows(conn, db_rows, tmp_dir)
+}
+
+fn show_rows(conn: &Connection, db_rows: Vec<DbMsgRow>, tmp_dir: &Path) -> Result<Vec<ShowMessage>, MailError> {
     let mut out = Vec::with_capacity(db_rows.len());
     for row in db_rows {
         let tags = load_message_tags(conn, row.id)?;
@@ -139,12 +155,13 @@ fn spill_body_if_large(
     Ok((None, Some(write_body_tmp(msg_id, &body, tmp_dir)?)))
 }
 
-fn load_thread_messages(conn: &Connection, thread_id: i64) -> Result<Vec<DbMsgRow>, MailError> {
-    let mut stmt = conn.prepare(
+/// Messages whose `column` (`thread_id` or `id`) is `value`, oldest first.
+fn load_messages(conn: &Connection, column: &str, value: i64) -> Result<Vec<DbMsgRow>, MailError> {
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT id, message_id, date, from_addr, to_addr, cc_addr, subject, encrypted, signed
-         FROM messages WHERE thread_id = ?1 ORDER BY date ASC, id ASC",
-    )?;
-    let iter = stmt.query_map([thread_id], |r| {
+         FROM messages WHERE {column} = ?1 ORDER BY date ASC, id ASC"
+    ))?;
+    let iter = stmt.query_map([value], |r| {
         Ok(DbMsgRow {
             id: r.get(0)?,
             message_id: r.get(1)?,

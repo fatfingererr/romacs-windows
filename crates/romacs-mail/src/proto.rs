@@ -11,6 +11,7 @@ pub const CAPABILITIES: &[&str] = &[
     "search",
     "count",
     "show",
+    "tree",
     "part",
     "tag",
     "send",

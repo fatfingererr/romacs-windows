@@ -2,6 +2,7 @@
 
 pub mod html;
 pub mod msgid;
+pub mod snippet;
 
 use crate::mime::html::html_to_text;
 use crate::model::{AttachmentMeta, MAX_FTS_BODY_BYTES};
@@ -261,6 +262,16 @@ fn attachment_name(part: &MessagePart<'_>, part_no: usize) -> String {
     part.attachment_name()
         .filter(|s| !s.is_empty())
         .map_or_else(|| format!("attachment-{part_no}"), str::to_owned)
+}
+
+/// The snippet (`snippet::snippet`) of the message whose first bytes are
+/// `head`; a cut multipart or encoded body still yields its first lines.
+#[must_use]
+pub fn parse_snippet(head: &[u8]) -> String {
+    MessageParser::default()
+        .parse(head)
+        .map(|msg| snippet::snippet(&extract_body_text(&msg)))
+        .unwrap_or_default()
 }
 
 /// `In-Reply-To` and `References` ids of `msg`, read from the raw header

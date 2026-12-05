@@ -4,7 +4,8 @@ use crate::db::fast_index::FastIndex;
 use crate::db::index::{index_maildir, index_sent_file};
 use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
 use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
-use crate::db::show::{extract_message_part, show_thread};
+use crate::db::show::{extract_message_part, show_message, show_thread};
+use crate::db::tree::thread_tree;
 use crate::db::tag::apply_tags;
 use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
 use crate::model::{
@@ -455,6 +456,7 @@ fn dispatch_method(
         "search" => handle_search(params, shared),
         "count" => handle_count(params, reader_conn, shared),
         "show" => handle_show(params, reader_conn, shared),
+        "tree" => handle_tree(params, reader_conn, shared),
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
         "configure" => handle_configure(params, shared),
@@ -565,14 +567,30 @@ fn handle_show(
     reader_conn: Option<&Connection>,
     shared: &SharedState,
 ) -> Result<Value, MailError> {
+    let owned;
+    let conn = if let Some(c) = reader_conn { c } else {
+        owned = open_reader(&shared.paths.index_path)?;
+        &owned
+    };
+    let messages = match params.get("message").and_then(Value::as_i64) {
+        Some(msg_id) => show_message(conn, msg_id, &shared.paths.tmp_dir)?,
+        None => show_thread(conn, req_i64(params, "thread")?, &shared.paths.tmp_dir)?,
+    };
+    Ok(json!({ "messages": messages }))
+}
+
+fn handle_tree(
+    params: &Value,
+    reader_conn: Option<&Connection>,
+    shared: &SharedState,
+) -> Result<Value, MailError> {
     let thread_id = req_i64(params, "thread")?;
     let owned;
     let conn = if let Some(c) = reader_conn { c } else {
         owned = open_reader(&shared.paths.index_path)?;
         &owned
     };
-    let messages = show_thread(conn, thread_id, &shared.paths.tmp_dir)?;
-    Ok(json!({ "messages": messages }))
+    Ok(json!({ "rows": thread_tree(conn, thread_id)? }))
 }
 
 fn handle_part(

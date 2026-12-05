@@ -9,3 +9,4 @@ pub mod search;
 pub mod show;
 pub mod tag;
 pub mod threads;
+pub mod tree;
