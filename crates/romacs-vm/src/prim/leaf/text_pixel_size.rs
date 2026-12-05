@@ -393,8 +393,7 @@ impl Leaf<'_> {
     /// next (`Vm::rows_line_continued`). Point and the current buffer stay.
     pub(crate) fn display_line_is_continued_p(&mut self) -> super::super::Out {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
-        let buffer = self.windows().text_area(window, "display--line-is-continued-p")?.buffer;
-        self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
+        self.windows().shown_buffer(window, "display--line-is-continued-p")?;
         let continued = self.vm.rows_line_continued(window).map_err(|error| self.rows_fault(error))?;
         Ok(if continued { Value::TRUE } else { Value::NIL })
     }

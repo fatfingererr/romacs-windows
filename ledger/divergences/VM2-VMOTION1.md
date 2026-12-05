@@ -16,3 +16,4 @@ One line each; no code handles them (motion design, owner 2026-12-03).
 - Point past a truncated row's edge with `auto-hscroll-mode` nil: the goal is the row's painted end.
 - The cursor at the newline of a line exactly as wide as the window shows at the next row's start (GNU: in the right fringe).
 - A row taller than the rest under `auto-hscroll-mode` `current-line`: `line-pixel-height` may read the unscrolled row.
+- `display--line-is-continued-p` in a mini window does not see overlay strings.
