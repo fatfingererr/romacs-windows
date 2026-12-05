@@ -23,6 +23,8 @@ pub struct ThreadHit {
     pub thread: i64,
     /// The message the line is from.
     pub message: i64,
+    /// Its sender, as the index keeps it (`Name <address>`).
+    pub author: String,
     /// The line and its words.
     #[serde(flatten)]
     pub hit: Hit,
@@ -62,30 +64,31 @@ pub fn thread_hits(fi: &RwLock<FastIndex>, conn: &Connection, expr: &Expr, clock
         let fi = fi.read().map_err(|_| MailError::Internal("index lock poisoned".into()))?;
         newest_matching(&fi, conn, expr, clock, threads)?
     };
-    let hits = par_map(&found, |(_, _, path)| {
+    let hits = par_map(&found, |(_, _, _, path)| {
         let head = head(path, HIT_HEAD_BYTES);
         if head.is_empty() { None } else { find(&parse_body(&head), &needles) }
     });
     Ok(found
         .into_iter()
         .zip(hits)
-        .filter_map(|((thread, message, _), hit)| hit.map(|hit| ThreadHit { thread, message, hit }))
+        .filter_map(|((thread, message, author, _), hit)| hit.map(|hit| ThreadHit { thread, message, author, hit }))
         .collect())
 }
 
-/// Each of `threads`' newest message `expr` matches, as (thread, message, file).
-fn newest_matching(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock, threads: &[i64]) -> Result<Vec<(i64, i64, String)>, MailError> {
+/// Each of `threads`' newest message `expr` matches, as (thread, message, sender, file).
+fn newest_matching(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock, threads: &[i64]) -> Result<Vec<(i64, i64, String, String)>, MailError> {
     let scoped = Scoped::new(fi, conn, expr, clock, true);
     let mut stmt = conn.prepare_cached(
-        "SELECT m.id, COALESCE((SELECT f.path FROM files f WHERE f.message_id = m.id LIMIT 1), '')
+        "SELECT m.id, m.from_addr, COALESCE((SELECT f.path FROM files f WHERE f.message_id = m.id LIMIT 1), '')
          FROM messages m WHERE m.thread_id = ?1 ORDER BY m.date DESC, m.id DESC",
     )?;
     let mut found = Vec::with_capacity(threads.len());
     for &thread in threads {
-        let msgs: Vec<(i64, String)> = stmt.query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-        for (id, path) in msgs {
+        let msgs: Vec<(i64, String, String)> =
+            stmt.query_map([thread], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        for (id, author, path) in msgs {
             if scoped.matches(id)? {
-                found.push((thread, id, path));
+                found.push((thread, id, author, path));
                 break;
             }
         }

@@ -122,9 +122,9 @@ of the index).
 → ={"count":N}=, threads.  =utc_offset= as in =search=.
 
 ** hits ={query, threads, utc_offset?}=
-→ ={"hits":[{"thread":N,"message":N,"snippet":S,"spans":[[START,END]...]}...]}=:
+→ ={"hits":[{"thread":N,"message":N,"author":S,"snippet":S,"spans":[[START,END]...]}...]}=:
 for each of =threads= (a list's shown rows), the newest message the
-query matches there and the line of its body that holds its =terms=:
+query matches there, its sender (=author=, as =from_addr=) and the line of its body that holds its =terms=:
 first a line its author wrote, else a quoted one, whitespace collapsed,
 cut to 160 characters around the first word (=…= where cut).  =spans=
 are character offsets of the words in =snippet=, matched as full text
