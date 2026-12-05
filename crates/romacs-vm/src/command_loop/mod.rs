@@ -78,8 +78,13 @@ impl Vm {
     /// Whether a Lisp unread queue holds an event, for the host's loop:
     /// `read_char`'s first sources (`take_queued`), read with no Lisp.
     pub fn unread_pending(&mut self) -> bool {
-        [Known::UnreadPostInputMethodEvents, Known::UnreadCommandEvents, Known::UnreadInputMethodEvents]
-            .into_iter().any(|name| get(self, name) != Value::NIL)
+        UNREAD_QUEUES.into_iter().any(|name| get(self, name) != Value::NIL)
+    }
+    /// Clear Lisp's unread input queues (keyboard.c `command_loop_1` on `C-g`).
+    pub fn clear_unread_events(&mut self) {
+        for name in UNREAD_QUEUES {
+            let _ = put_raw(self, name, Value::NIL);
+        }
     }
     /// The selected window's buffer made current, as the command loop
     /// makes it before a command.
@@ -147,6 +152,12 @@ impl Vm {
         Ok(std::mem::replace(&mut self.mutator.current_stream, id).number())
     }
 }
+
+const UNREAD_QUEUES: [Known; 3] = [
+    Known::UnreadPostInputMethodEvents,
+    Known::UnreadCommandEvents,
+    Known::UnreadInputMethodEvents,
+];
 
 /// A step of the reader: `Err(())` when an escape waits in
 /// `propagated_escape` for the reader's caller.

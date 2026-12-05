@@ -1600,35 +1600,12 @@ impl WgpuRenderer {
             // --- Draw inline shader surfaces: straight alpha through the image
             // pipeline, a premultiplied one through the composition pipeline ---
             {
-                let mut surface_quads = Vec::new();
-                for glyph in &frame.glyphs {
-                    if let FrameGlyph::Surface {
-                        surface_id,
-                        x,
-                        y,
-                        width,
-                        height,
-                        ..
-                    } = glyph
-                    {
-                        self.caches.surface.note_referenced(surface_id.get());
-                        if self.caches.surface.get(surface_id.get()).is_none() {
-                            continue;
-                        }
-                        self.caches.surface.mark_drawn(surface_id.get());
-                        surface_quads.push(MediaQuad {
-                            id: surface_id.get(),
-                            vertices: super::layer_media::textured_quad_vertices(
-                                *x + offset_x,
-                                *y + offset_y,
-                                *width,
-                                *height,
-                                0.0,
-                                1.0,
-                            ),
-                        });
-                    }
-                }
+                let surface_quads = super::layer_media::surface_quads(
+                    &mut self.caches.surface,
+                    frame,
+                    (offset_x, offset_y),
+                    self.scale_factor,
+                );
                 let surface_vertices: Vec<GlyphVertex> = surface_quads
                     .iter()
                     .flat_map(|quad| quad.vertices.iter().copied())

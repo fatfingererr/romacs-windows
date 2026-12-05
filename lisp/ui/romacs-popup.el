@@ -1372,7 +1372,8 @@ the key as if it had never shown."
 
 (defun romacs-popup--keys-done ()
   "Hide the menu taking keys, ending its transient map."
-  (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit)))
+  (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit))
+  (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map))
 
 (defun romacs-popup--outside (user menu leave)
   "A `display-buffer' action for the commands of MENU, the window of the
@@ -1406,19 +1407,21 @@ window the user was in, and LEAVE is called: the menu is to hide."
            (setq unread-command-events (append (listify-key-sequence keys) unread-command-events)))
           ((eq command #'quit-window) (romacs-popup--keys-done))
           (t
-           ;; The map is the menu's only: not in a minibuffer its command reads.
-           (let ((overriding-terminal-local-map nil)
-                 (display-buffer-overriding-action
-                  (list (romacs-popup--outside (selected-window) window (lambda () (setq leave t))))))
-             (with-selected-window window
-               (setq this-command command)
-               (call-interactively command)
-               ;; Its buffer's own hook, as after a command in its window.
-               (when (and (eq (window-buffer) (current-buffer)) (local-variable-p 'post-command-hook))
-                 (dolist (hook (remq t post-command-hook)) (funcall hook)))))
-           ;; Its map ends once the binding above is undone, or it would
-           ;; come back with it.
-           (when leave (romacs-popup--keys-done))))))
+           ;; Pop instead of let-binding nil so dismissal or another transient
+           ;; map installed by COMMAND survives after it returns.
+           (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map)
+           (unwind-protect
+               (let ((display-buffer-overriding-action
+                      (list (romacs-popup--outside (selected-window) window (lambda () (setq leave t))))))
+                 (with-selected-window window
+                   (setq this-command command)
+                   (call-interactively command)
+                   (when (and (eq (window-buffer) (current-buffer)) (local-variable-p 'post-command-hook))
+                     (dolist (hook (remq t post-command-hook)) (funcall hook)))))
+             (cond (leave (romacs-popup--keys-done))
+                   ((and romacs-popup--keys-exit (romacs-popup--keys-window))
+                    (internal-push-keymap romacs-popup--keys-map 'overriding-terminal-local-map))
+                   (t (romacs-popup--keys-done))))))))
 
 ;;;###autoload
 (defun romacs-popup-display-buffer (buffer alist)
