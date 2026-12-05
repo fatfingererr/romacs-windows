@@ -77,10 +77,26 @@ fn declaration(toks: &[Token], mut i: usize) -> bool {
     }
     match ident(toks, i) {
         Some("macro_rules") => punct(toks, i + 1, '!'),
-        Some("union") => ident(toks, i + 1).is_some()
-            && (punct(toks, i + 2, '{') || punct(toks, i + 2, '<') || ident(toks, i + 2) == Some("where")),
+        Some("union") => union_declares(toks, i),
         word => word.is_some_and(|word| DECLARES.contains(&word)),
     }
+}
+
+/// Rust's strict and reserved keywords, which no plain identifier spells.
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn",
+    "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
+    "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become",
+    "box", "do", "final", "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+/// Whether the `union` at I declares one: its name, an identifier that is
+/// no keyword or a raw `r#NAME`, then `{`, `<` or `where`.
+fn union_declares(toks: &[Token], i: usize) -> bool {
+    let raw = ident(toks, i + 1) == Some("r") && punct(toks, i + 2, '#');
+    let name = if raw { i + 3 } else { i + 1 };
+    ident(toks, name).is_some_and(|word| raw || !KEYWORDS.contains(&word))
+        && (punct(toks, name + 1, '{') || punct(toks, name + 1, '<') || ident(toks, name + 1) == Some("where"))
 }
 
 /// Past the declaration, field, arm or expression from I: through its first
@@ -261,6 +277,8 @@ fn the_scanner_finds_calls_a_line_matcher_missed() {
                 union if union == 4 => 0,
                 #[cfg(test)]
                 macro_rules => 1,
+                #[cfg(test)]
+                union if <u8>::MAX == union => 0,
                 _ => vm.reader_call(f, &[]),
             }
         }
