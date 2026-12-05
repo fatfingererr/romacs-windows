@@ -45,24 +45,66 @@
        (let ((case-fold-search nil))
          (string-match-p "\\`[0-9a-f]\\{64\\}\\'" value))))
 
-(defun gnosis-scheduler--day-time (day)
-  "Return local noon for YYYYMMDD integer DAY, rejecting invalid dates."
+(defconst gnosis-scheduler--max-interval-days 2147483647
+  "Largest calendar interval matching 32-bit `encode-time' day limits.")
+
+(defun gnosis-scheduler--leap-year-p (year)
+  "Return non-nil when Gregorian YEAR is a leap year."
+  (and (zerop (% year 4))
+       (or (not (zerop (% year 100)))
+           (zerop (% year 400)))))
+
+(defun gnosis-scheduler--days-in-month (year month)
+  "Return the number of calendar days in Gregorian YEAR and MONTH."
+  (pcase month
+    ((or 1 3 5 7 8 10 12) 31)
+    ((or 4 6 9 11) 30)
+    (2 (if (gnosis-scheduler--leap-year-p year) 29 28))
+    (_ 0)))
+
+(defun gnosis-scheduler--day-to-serial (day)
+  "Convert valid YYYYMMDD integer DAY to civil day serial (1970-01-01 = 0).
+Uses Howard Hinnant's proleptic Gregorian civil-date algorithm.
+Signal an error when DAY is not a valid positive calendar date."
   (unless (and (integerp day) (> day 0))
     (error "Invalid scheduler review day"))
-  (let* ((date (gnosis--int-to-date day))
-         (time (encode-time 0 0 12 (nth 2 date) (nth 1 date) (nth 0 date)))
-         (decoded (decode-time time))
-         (roundtrip (gnosis--date-to-int
-                     (list (nth 5 decoded) (nth 4 decoded) (nth 3 decoded)))))
-    (unless (= day roundtrip)
+  (let* ((year (/ day 10000))
+         (month (% (/ day 100) 100))
+         (mday (% day 100)))
+    (unless (and (<= 1 month 12)
+                 (<= 1 mday (gnosis-scheduler--days-in-month year month)))
       (error "Invalid scheduler review day"))
-    time))
+    (let* ((y (if (<= month 2) (1- year) year))
+           (era (floor y 400))
+           (yoe (- y (* era 400)))
+           (doy (+ (/ (+ (* 153 (+ month (if (> month 2) -3 9))) 2) 5) mday -1))
+           (doe (+ (* yoe 365) (/ yoe 4) (- (/ yoe 100)) doy)))
+      (+ (* era 146097) doe -719468))))
+
+(defun gnosis-scheduler--serial-to-day (serial)
+  "Convert civil day SERIAL (1970-01-01 = 0) to YYYYMMDD integer."
+  (let* ((z (+ serial 719468))
+         (era (floor z 146097))
+         (doe (- z (* era 146097)))
+         (yoe (/ (+ (- doe (/ doe 1460)) (- (/ doe 36524) (/ doe 146096))) 365))
+         (y (+ yoe (* era 400)))
+         (doy (- doe (+ (* 365 yoe) (/ yoe 4) (- (/ yoe 100)))))
+         (mp (/ (+ (* 5 doy) 2) 153))
+         (d (+ (- doy (/ (+ (* 153 mp) 2) 5)) 1))
+         (m (+ mp (if (< mp 10) 3 -9)))
+         (year (if (<= m 2) (1+ y) y)))
+    (+ (* year 10000) (* m 100) d)))
+
+(defun gnosis-scheduler--day-time (day)
+  "Return local noon for YYYYMMDD integer DAY, rejecting invalid dates."
+  (gnosis-scheduler--day-to-serial day)
+  (let ((date (gnosis--int-to-date day)))
+    (encode-time 0 0 12 (nth 2 date) (nth 1 date) (nth 0 date))))
 
 (defun gnosis-scheduler--days-between (earlier later)
   "Return logical days from EARLIER through LATER YYYYMMDD dates."
-  (let* ((difference (time-subtract (gnosis-scheduler--day-time later)
-                                    (gnosis-scheduler--day-time earlier)))
-         (days (round (/ (float-time difference) 86400.0))))
+  (let ((days (- (gnosis-scheduler--day-to-serial later)
+                 (gnosis-scheduler--day-to-serial earlier))))
     (when (< days 0)
       (error "Review precedes current scheduler state"))
     days))
@@ -71,12 +113,10 @@
   "Return YYYYMMDD integer DAYS after DAY."
   (unless (and (integerp days) (>= days 0))
     (error "Invalid scheduler interval"))
-  (let* ((date (gnosis--int-to-date day))
-         (time (encode-time 0 0 12 (+ (nth 2 date) days)
-                            (nth 1 date) (nth 0 date)))
-         (decoded (decode-time time)))
-    (gnosis--date-to-int
-     (list (nth 5 decoded) (nth 4 decoded) (nth 3 decoded)))))
+  (let ((serial (gnosis-scheduler--day-to-serial day)))
+    (when (> (+ (% day 100) days) gnosis-scheduler--max-interval-days)
+      (error "Scheduler interval overflows calendar"))
+    (gnosis-scheduler--serial-to-day (+ serial days))))
 
 (defun gnosis-scheduler--event-result (row)
   "Return a scheduler result plist decoded from event ROW."
@@ -192,7 +232,7 @@ Each row is (THEMA-ID DUE-DAY SUSPENDED)."
                 (lambda (row)
                   (and (= (length row) 3) (integerp (nth 0 row))
                        (memq (nth 2 row) '(0 1))
-                       (progn (gnosis-scheduler--day-time (nth 1 row)) t)))
+                       (progn (gnosis-scheduler--day-to-serial (nth 1 row)) t)))
                 rows))
     (error "Invalid scheduler initialization"))
   (let ((db (or db (gnosis--ensure-db))))
@@ -326,7 +366,7 @@ not rejected."
                (cl-every #'integerp baseline)
                (>= (nth 2 baseline) 0) (>= (nth 3 baseline) 0))
     (error "Invalid scheduler replay baseline"))
-  (gnosis-scheduler--day-time (nth 1 baseline))
+  (gnosis-scheduler--day-to-serial (nth 1 baseline))
   (unless (gethash 1 configs)
     (error "Replay config missing"))
   (let ((thema-id (nth 0 baseline))
@@ -427,7 +467,7 @@ replay (`gnosis-scheduler--drift-report')."
                    (condition-case err
                        (plist-get (gnosis-scheduler-replay
                                    (list id due reps lapses)
-                                   (reverse (gethash id events)) configs suspended)
+                                   (nreverse (gethash id events)) configs suspended)
                                   :drift)
                      (error (list (list :error (error-message-string err)))))))
         (push (cons id result) drift)))
@@ -464,7 +504,7 @@ state kept from the recorded results (see `gnosis-scheduler-replay-thema')"
                (integerp thema-id) (memq outcome '(failure success))
                (integerp reviewed-at-us) (>= reviewed-at-us 0))
     (error "Invalid scheduler review input"))
-  (gnosis-scheduler--day-time review-day))
+  (gnosis-scheduler--day-to-serial review-day))
 
 (defun gnosis-scheduler--retention-config (db retention &optional create)
   "Return the pinned-model config ID in DB recording RETENTION.

@@ -958,5 +958,50 @@ it stays out; nothing is written."
                       gnosis-test-scheduler--event-id 1 'success 2 20261231
                       state 0.2))))))
 
+(ert-deftest gnosis-test-scheduler-civil-date-exhaustive-1900-2200 ()
+  "Pure civil-date math round-trips every day from 1900-01-01 through 2200-12-31."
+  (let ((prev nil)
+        (count 0))
+    (cl-loop for year from 1900 to 2200 do
+      (let ((leap (and (zerop (% year 4))
+                       (or (not (zerop (% year 100)))
+                           (zerop (% year 400))))))
+        (cl-loop for month from 1 to 12 do
+          (let ((dim (pcase month
+                       ((or 1 3 5 7 8 10 12) 31)
+                       ((or 4 6 9 11) 30)
+                       (2 (if leap 29 28)))))
+            (cl-loop for mday from 1 to dim do
+              (let* ((day (+ (* year 10000) (* month 100) mday))
+                     (serial (gnosis-scheduler--day-to-serial day)))
+                (when prev
+                  (should (= serial (1+ prev))))
+                (should (= day (gnosis-scheduler--serial-to-day serial)))
+                (setq prev serial
+                      count (1+ count))))))))
+    ;; 301 years = 73 leap years (1904..1996=24, 2000=1, 2004..2096=24, 2104..2196=24)
+    (should (= count (+ (* 301 365) 73)))
+    (should (= 0 (gnosis-scheduler--day-to-serial 19700101)))
+    (should (= 19700101 (gnosis-scheduler--serial-to-day 0)))
+    ;; Century and leap boundaries match encode-time/decode-time exactly.
+    (dolist (pair '((19000228 . 1) (19000228 . 365)
+                    (19991231 . 1) (20000228 . 1) (20000228 . 2)
+                    (20240228 . 1) (20240228 . 2) (20240229 . 365)
+                    (20991231 . 60) (21000228 . 1) (21991231 . 366)))
+      (let* ((start (car pair))
+             (delta (cdr pair))
+             (actual (gnosis-scheduler--add-days start delta))
+             (d (gnosis--int-to-date start))
+             (dec (decode-time (encode-time 0 0 12 (+ (nth 2 d) delta) (nth 1 d) (nth 0 d))))
+             (expected (gnosis--date-to-int (list (nth 5 dec) (nth 4 dec) (nth 3 dec)))))
+        (should (= actual expected))
+        (should (= delta (gnosis-scheduler--days-between start actual)))))
+    ;; Invalid dates are rejected cleanly.
+    (dolist (bad '(0 -1 19000229 20260229 21000229 22000229
+                     20260010 20261301 20260431 20260631 20260931 20261131 20260100))
+      (should-error (gnosis-scheduler--day-to-serial bad)))
+    (should-error (gnosis-scheduler--days-between 20260302 20260301))
+    (should-error (gnosis-scheduler--add-days 20260301 -1))))
+
 (provide 'gnosis-test-scheduler)
 ;;; gnosis-test-scheduler.el ends here
