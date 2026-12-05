@@ -1,15 +1,17 @@
 //! Unix-socket NDJSON daemon (`romacs-mail serve`), single-writer channel, and event broadcaster.
 
 use crate::db::fast_index::FastIndex;
-use crate::db::index::index_maildir;
-use crate::db::schema::{load_config, open_reader, open_writer, save_config};
+use crate::db::index::{index_maildir, index_sent_file};
+use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
 use crate::db::search::{execute_count, execute_search};
 use crate::db::show::{extract_message_part, show_thread};
 use crate::db::tag::apply_tags;
+use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
 use crate::model::{
     AccountStatus, IndexStatus, IndexingProgress, MAX_LINE_BYTES, MailConfig, MailError,
     SearchReply, StatusPayload,
 };
+use crate::net::{AccountConfig, send_message};
 use crate::proto::{
     ReadLineResult, RpcRequest, format_error_line, format_event_line, format_result_line,
     make_hello, read_bounded_line,
@@ -81,6 +83,11 @@ enum WriteCmd {
         remove: Vec<String>,
         now_unix: i64,
         reply: Sender<Result<u64, MailError>>,
+    },
+    IndexSentFile {
+        path: PathBuf,
+        folder: String,
+        reply: Sender<Result<Vec<i64>, MailError>>,
     },
     TriggerIndex,
     Shutdown,
@@ -176,6 +183,9 @@ impl SharedState {
             }
         }
     }
+
+    #[expect(clippy::unused_self, reason = "stub for sync subsystem")]
+    fn request_sync(&self, _account: &str) {}
 }
 
 /// Start the daemon in background threads (returns `None` if an existing daemon already answers).
@@ -304,8 +314,7 @@ fn handle_client(stream: UnixStream, shared: &Arc<SharedState>) {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let reply = dispatch_line(&line, reader_conn.as_ref(), shared);
-                if out_tx.send(reply).is_err() {
+                if !route_line(&line, reader_conn.as_ref(), shared, &out_tx) {
                     break;
                 }
             }
@@ -327,16 +336,33 @@ fn client_write_loop(mut stream: UnixStream, rx: &Receiver<String>) {
     }
 }
 
-fn dispatch_line(line: &str, reader_conn: Option<&Connection>, shared: &SharedState) -> String {
+fn route_line(
+    line: &str,
+    reader_conn: Option<&Connection>,
+    shared: &Arc<SharedState>,
+    out_tx: &Sender<String>,
+) -> bool {
     let req: RpcRequest = match serde_json::from_str(line) {
         Ok(r) => r,
-        Err(e) => return format_error_line(&Value::Null, &MailError::Json(e)),
+        Err(e) => return out_tx.send(format_error_line(&Value::Null, &MailError::Json(e))).is_ok(),
     };
-    let result = dispatch_method(&req.method, &req.params, reader_conn, shared);
-    match result {
+    if req.method == "send" {
+        let state = Arc::clone(shared);
+        let tx = out_tx.clone();
+        std::thread::spawn(move || {
+            let reply = match handle_send(&req.params, &state) {
+                Ok(val) => format_result_line(&req.id, &val),
+                Err(err) => format_error_line(&req.id, &err),
+            };
+            let _ = tx.send(reply);
+        });
+        return true;
+    }
+    let reply = match dispatch_method(&req.method, &req.params, reader_conn, shared) {
         Ok(val) => format_result_line(&req.id, &val),
         Err(err) => format_error_line(&req.id, &err),
-    }
+    };
+    out_tx.send(reply).is_ok()
 }
 
 fn dispatch_method(
@@ -356,11 +382,61 @@ fn dispatch_method(
         "part" => handle_part(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
         "configure" => handle_configure(params, shared),
-        "send" | "sync" => Err(MailError::Unsupported(format!(
-            "method '{method}' is not yet implemented"
-        ))),
+        "sync" => Err(MailError::Unsupported(
+            "method 'sync' is not yet implemented".into(),
+        )),
         other => Err(MailError::Unsupported(format!("unknown method: {other}"))),
     }
+}
+
+fn handle_send(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+    let path_str = req_str(params, "path")?;
+    let from = req_str(params, "from")?;
+    let cfg = shared
+        .config
+        .lock()
+        .map_err(|_| MailError::Internal("config lock poisoned".into()))?
+        .clone();
+    let account = cfg.find_account_by_from(from)?;
+    let spool_path = Path::new(path_str);
+    let receipt = send_message(&account, spool_path)?;
+    handle_sent_copy(&cfg, &account, spool_path, shared)?;
+    let _ = std::fs::remove_file(spool_path);
+    Ok(json!({ "message_id": receipt.message_id.unwrap_or_default() }))
+}
+
+fn handle_sent_copy(
+    cfg: &MailConfig,
+    account: &AccountConfig,
+    spool_path: &Path,
+    shared: &SharedState,
+) -> Result<(), MailError> {
+    if cfg.readonly {
+        return Ok(());
+    }
+    if !account.saves_local_sent() {
+        shared.request_sync(&account.name);
+        return Ok(());
+    }
+    if cfg.root.is_empty() {
+        return Ok(());
+    }
+    let raw = std::fs::read(spool_path)?;
+    let root = expand_tilde(&cfg.root);
+    let (sent_dir, folder) = resolve_sent_folder(&root, &account.maildir, account.sent_folder());
+    let cur_path = write_sent_maildir_copy(&sent_dir, &raw)?;
+    let (tx, rx) = bounded(1);
+    shared
+        .writer_tx
+        .send(WriteCmd::IndexSentFile {
+            path: cur_path,
+            folder,
+            reply: tx,
+        })
+        .map_err(|_| MailError::Internal("writer thread unavailable".into()))?;
+    rx.recv()
+        .map_err(|_| MailError::Internal("writer dropped reply".into()))??;
+    Ok(())
 }
 
 fn handle_search(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
@@ -507,6 +583,11 @@ fn handle_write_cmd(
             now_unix,
             reply,
         } => write_tag(conn, &query, &add, &remove, now_unix, &reply, shared),
+        WriteCmd::IndexSentFile {
+            path,
+            folder,
+            reply,
+        } => write_index_sent_file(conn, &path, &folder, &reply, shared),
         WriteCmd::TriggerIndex => {
             let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
             if !cfg.root.is_empty() {
@@ -554,6 +635,35 @@ fn write_tag(
             let _ = reply.send(Ok(tag_res.messages_changed));
             if !tag_res.changed_threads.is_empty() {
                 shared.emit_changed(&tag_res.changed_threads, true);
+            }
+        }
+        Err(e) => {
+            let _ = reply.send(Err(e));
+        }
+    }
+}
+
+fn write_index_sent_file(
+    conn: &mut Connection,
+    path: &Path,
+    folder: &str,
+    reply: &Sender<Result<Vec<i64>, MailError>>,
+    shared: &SharedState,
+) {
+    match index_sent_file(conn, path, folder) {
+        Ok(changed_threads) => {
+            let (msgs, threads) = read_counts(conn);
+            shared.msg_count.store(msgs, Ordering::Relaxed);
+            shared.thread_count.store(threads, Ordering::Relaxed);
+            if !changed_threads.is_empty()
+                && let Ok(mut fi) = shared.fast_index.write()
+            {
+                let _ = fi.refresh_threads(conn, &changed_threads);
+            }
+            let _ = reply.send(Ok(changed_threads.clone()));
+            shared.emit_status(false);
+            if !changed_threads.is_empty() {
+                shared.emit_changed(&changed_threads, true);
             }
         }
         Err(e) => {

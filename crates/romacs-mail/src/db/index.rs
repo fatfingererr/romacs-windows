@@ -1,6 +1,6 @@
 //! Parallel initial Maildir indexer and fast mtime-based incremental rescan.
 
-use crate::allowlist::normalize_address;
+use crate::mime::headers::normalize_address;
 use crate::db::schema::{SECONDARY_INDEXES, expand_tilde};
 use crate::db::threads::{rebuild_all_threads, refresh_one_thread, resolve_incremental_thread};
 use crate::maildir::{
@@ -193,7 +193,17 @@ fn insert_new_message_rows(
     own_addrs: &FxHashSet<String>,
 ) -> Result<(), MailError> {
     let tags = initial_tags(item, own_addrs);
-    let excl_mask = i64::from(excluded_mask_for_tags(&tags));
+    insert_message_with_tags(tx, db_id, mid, item, &tags)
+}
+
+fn insert_message_with_tags(
+    tx: &Connection,
+    db_id: i64,
+    mid: &str,
+    item: &ParsedFile,
+    tags: &[&str],
+) -> Result<(), MailError> {
+    let excl_mask = i64::from(excluded_mask_for_tags(tags));
     let date = item.parsed.date.unwrap_or(item.mtime);
     let irt = item.parsed.in_reply_to.join(" ");
     let refs = item.parsed.references.join(" ");
@@ -411,6 +421,68 @@ fn insert_incremental_file(
     insert_new_message_rows(tx, next_id, &mid, item, own_addrs)?;
     stats.messages_added += 1;
 
+    let (winner, mut merged) = resolve_incremental_thread(
+        tx,
+        next_id,
+        &mid,
+        &item.parsed.in_reply_to,
+        &item.parsed.references,
+    )?;
+    merged.push(winner);
+    Ok(merged)
+}
+
+/// Index one freshly written sent copy with tag `sent` (never `inbox` or `unread`).
+///
+/// # Errors
+/// Returns `MailError::Io` or `MailError::Db` on failure.
+pub fn index_sent_file(
+    conn: &mut Connection,
+    path: &Path,
+    folder: &str,
+) -> Result<Vec<i64>, MailError> {
+    let Some(item) = parse_one_file(folder, path) else {
+        return Err(MailError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("cannot read sent message {}", path.display()),
+        )));
+    };
+    let tx = conn.transaction()?;
+    let mut changed = insert_sent_file_tx(&tx, &item)?;
+    changed.sort_unstable();
+    changed.dedup();
+    for &tid in &changed {
+        refresh_one_thread(&tx, tid)?;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+fn insert_sent_file_tx(tx: &Connection, item: &ParsedFile) -> Result<Vec<i64>, MailError> {
+    let mid = effective_message_id(item);
+    let existing: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT id, thread_id FROM messages WHERE message_id = ?1",
+            [&mid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((msg_id, thread_id)) = existing {
+        insert_file_row(tx, item, msg_id)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO tags (message_id, tag) VALUES (?1, 'sent')",
+            [msg_id],
+        )?;
+        tx.execute(
+            "DELETE FROM tags WHERE message_id = ?1 AND tag IN ('inbox', 'unread')",
+            [msg_id],
+        )?;
+        update_message_excluded_mask(tx, msg_id)?;
+        return Ok(vec![thread_id]);
+    }
+    let next_id: i64 =
+        tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM messages", [], |r| r.get(0))?;
+    insert_message_with_tags(tx, next_id, &mid, item, &["sent"])?;
     let (winner, mut merged) = resolve_incremental_thread(
         tx,
         next_id,

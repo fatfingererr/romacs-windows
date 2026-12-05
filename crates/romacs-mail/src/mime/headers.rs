@@ -125,6 +125,26 @@ pub fn extract_display_name(from_decoded: &str) -> String {
     trimmed.split('@').next().unwrap_or(trimmed).trim().to_owned()
 }
 
+/// Extract a normalized lowercase email address from `"Name <addr>"` or `"addr"`.
+#[must_use]
+pub fn normalize_address(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>')) {
+        if lt < gt { &trimmed[lt + 1..gt] } else { trimmed }
+    } else {
+        trimmed
+    };
+    let clean = candidate.trim().trim_matches('"').trim();
+    if clean.contains('@') && !clean.contains(char::is_whitespace) {
+        Some(clean.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
 /// Parsed MIME header value with parameters (e.g. `Content-Type` or `Content-Disposition`).
 #[derive(Debug, Clone)]
 pub struct MimeHeaderValue {
