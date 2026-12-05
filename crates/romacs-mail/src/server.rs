@@ -266,11 +266,26 @@ impl SharedState {
     }
 }
 
+/// An exclusive lock on `<index>.lock`, held until the file is dropped.
+fn lock_beside(index: &Path) -> Result<std::fs::File, MailError> {
+    if let Some(parent) = index.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = index.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(name)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Start the daemon in background threads (returns `None` if an existing daemon already answers).
 ///
 /// # Errors
 /// Returns `MailError::Io` or `MailError::Db` if binding or DB setup fails.
 pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailError> {
+    // A second `serve` waits here until the first has migrated and bound,
+    // then finds its socket alive.
+    let startup = lock_beside(&paths.index_path)?;
     if is_socket_alive(&paths.socket_path) {
         return Ok(None);
     }
@@ -285,6 +300,7 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
     let fast_index = FastIndex::load(&conn)?;
 
     let listener = UnixListener::bind(&paths.socket_path)?;
+    drop(startup);
     let (writer_tx, writer_rx) = unbounded::<WriteCmd>();
     let shutdown = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(SharedState::new(

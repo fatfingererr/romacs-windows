@@ -8,7 +8,7 @@ use crate::mime::html::html_to_text;
 use crate::model::{AttachmentMeta, MAX_FTS_BODY_BYTES};
 use base64::Engine as _;
 use mail_parser::{
-    Address, DateTime, HeaderName, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders,
+    Address, DateTime, HeaderName, Message, MessageParser, MessagePart, MimeHeaders,
     PartType,
 };
 
@@ -274,15 +274,28 @@ pub fn parse_snippet(head: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// `In-Reply-To` and `References` ids of `msg`, read from the raw header
-/// text (`msgid`); a header that is not UTF-8 falls back to the parsed value.
+/// `In-Reply-To` and `References` ids of `msg`, read from the raw text of
+/// every such header (`msgid`), bytes that are not UTF-8 replaced.  Ids that
+/// are the message's own From, To or Cc addresses are dropped.
 fn thread_ids(msg: &Message<'_>) -> (Vec<String>, Vec<String>) {
-    let read = |name: HeaderName<'static>, value: &HeaderValue<'_>, parse: fn(&str) -> Vec<String>| {
-        msg.header_raw(name).map_or_else(|| parsed_ids(value), parse)
+    let raw = |name: HeaderName<'static>| {
+        msg.headers()
+            .iter()
+            .filter(|h| h.name == name)
+            .filter_map(|h| msg.raw_message.get(h.offset_start as usize..h.offset_end as usize))
+            .map(String::from_utf8_lossy)
+            .collect::<Vec<_>>()
+            .join(" ")
     };
+    let addresses: Vec<String> = [msg.from(), msg.to(), msg.cc()]
+        .into_iter()
+        .flatten()
+        .flat_map(Address::iter)
+        .filter_map(|a| a.address().map(str::to_owned))
+        .collect();
     (
-        read(HeaderName::InReplyTo, msg.in_reply_to(), msgid::in_reply_to),
-        read(HeaderName::References, msg.references(), msgid::references),
+        msgid::without_addresses(msgid::in_reply_to(&raw(HeaderName::InReplyTo)), &addresses),
+        msgid::without_addresses(msgid::references(&raw(HeaderName::References)), &addresses),
     )
 }
 
@@ -293,15 +306,6 @@ pub fn parse_thread_ids(raw: &[u8]) -> (Vec<String>, Vec<String>) {
     MessageParser::default()
         .parse_headers(raw)
         .map_or_else(|| (Vec::new(), Vec::new()), |msg| thread_ids(&msg))
-}
-
-fn parsed_ids(val: &HeaderValue<'_>) -> Vec<String> {
-    let list: Vec<&str> = match val {
-        HeaderValue::Text(s) => s.split_whitespace().collect(),
-        HeaderValue::TextList(list) => list.iter().map(|s| s.trim()).collect(),
-        _ => Vec::new(),
-    };
-    list.into_iter().filter(|t| msgid::plausible(t)).map(str::to_owned).collect()
 }
 
 fn format_address(addr: Option<&Address<'_>>) -> String {

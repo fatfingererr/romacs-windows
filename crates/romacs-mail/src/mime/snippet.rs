@@ -47,9 +47,11 @@ fn quoted(line: &str) -> bool {
 
 /// Whether line `i` starts an attribution: it, or it and the next line,
 /// end in a colon before a quote, or say "wrote:"/"writes:".  Returns the
-/// index of its last line.
+/// index of its last line.  A line ending a sentence is no wrapped
+/// attribution's start.
 fn attribution_end(lines: &[&str], i: usize) -> Option<usize> {
-    (i..lines.len().min(i + 2)).find(|&j| {
+    let wraps = !lines[i].trim_end().ends_with(['.', '!', '?']);
+    (i..lines.len().min(if wraps { i + 2 } else { i + 1 })).find(|&j| {
         let line = lines[j].trim_end();
         let says = ["wrote:", "writes:", "said:", "a écrit :", "schrieb:"]
             .iter()
@@ -78,6 +80,7 @@ mod tests {
     #[test]
     fn skips_quotes_and_attributions() {
         assert_eq!(snippet("Ann Example <ann@example.org> writes:\n\n> old\n> text\n\nNew point here.\n"), "New point here.");
+        assert_eq!(snippet("I agree with the plan.\nAnn writes:\n> old text\n"), "I agree with the plan.");
         assert_eq!(snippet("On Mon, 1 Dec 2026 at 10:00, Ann Example\n<ann@example.org> wrote:\n> old\nReply."), "Reply.");
         assert_eq!(snippet("Ann said earlier:\n\n> old\n\nAgreed."), "Agreed.");
         assert_eq!(snippet("\n\n  First   line\nsecond"), "First line");

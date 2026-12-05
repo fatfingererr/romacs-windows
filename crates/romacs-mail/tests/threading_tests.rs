@@ -106,6 +106,31 @@ fn upgrade_rethreads_an_index_split_into_words() {
 }
 
 #[test]
+fn upgrade_rethreads_refs_that_are_sender_addresses() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().join("Mail");
+    let db = tmp.path().join("index.sqlite");
+    reply(&root, 1, "alpha");
+    reply(&root, 2, "beta");
+    {
+        let mut conn = open_writer(&db).expect("open");
+        index_maildir(&mut conn, &config(&root), |_, _| {}).expect("index");
+        // Plausible-looking ids the old parser took from comments: a sender's address.
+        conn.execute_batch(
+            "UPDATE messages SET in_reply_to = 'ann@example.org',
+                    references_ids = 'root-alpha@example.org ann@example.org'
+               WHERE message_id LIKE 'reply-%';
+             UPDATE messages SET thread_id = (SELECT MIN(id) FROM messages);
+             DELETE FROM threads;
+             PRAGMA user_version = 0;",
+        )
+        .expect("old shape");
+    }
+    let conn = open_writer(&db).expect("reopen upgrades");
+    assert_two_threads(&conn);
+}
+
+#[test]
 fn tree_rows_depths_snippets_and_single_message_show() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path().join("Mail");

@@ -15,29 +15,31 @@ pub fn references(raw: &str) -> Vec<String> {
     if ids.is_empty() { bare(&rest) } else { ids }
 }
 
-/// Message ids in an `In-Reply-To` value, only when it holds nothing but
-/// ids: free text around them (`Name <addr>'s message of ...`) makes the
-/// whole value unusable, as the bracketed part is often an address.
+/// Message ids in an `In-Reply-To` value.  As notmuch reads it, every
+/// `<...>` counts, prose around it (`<id>; from ...`, `Your message of
+/// "..." <id>`) aside; but an address the prose names (`Name <addr>'s
+/// message`, `Message from Name <addr> of "..." <id>`) is the parent's
+/// author, not an id, though notmuch takes it as one.
 #[must_use]
 pub fn in_reply_to(raw: &str) -> Vec<String> {
-    let (ids, rest) = bracketed(raw);
-    if ids.is_empty() {
-        bare(&rest)
-    } else if rest.trim().is_empty() {
-        ids
-    } else {
-        Vec::new()
-    }
+    references(raw)
 }
 
-/// Whether `token` can be a stored message id (`local@domain`, no blanks).
+/// `ids` without those that are addresses of `addresses` (the message's
+/// own From, To and Cc): there they name the parent's author, and as an
+/// id they would merge every thread that author is quoted in.
+#[must_use]
+pub fn without_addresses(ids: Vec<String>, addresses: &[String]) -> Vec<String> {
+    ids.into_iter().filter(|id| !addresses.iter().any(|a| a.eq_ignore_ascii_case(id))).collect()
+}
+
+/// Whether `token` can be a stored message id: `local@` with an optional
+/// domain (some mailers leave it empty) and no blanks or delimiters.
 #[must_use]
 pub fn plausible(token: &str) -> bool {
     match token.split_once('@') {
-        Some((local, domain)) => {
-            !local.is_empty()
-                && !domain.is_empty()
-                && !token.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '(' | ')'))
+        Some((local, _)) => {
+            !local.is_empty() && !token.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '(' | ')'))
         }
         None => false,
     }
@@ -45,19 +47,24 @@ pub fn plausible(token: &str) -> bool {
 
 fn bare(rest: &str) -> Vec<String> {
     let token = rest.trim();
-    if plausible(token) { vec![token.to_owned()] } else { Vec::new() }
+    let domain = token.split_once('@').is_some_and(|(_, d)| !d.is_empty());
+    if domain && plausible(token) { vec![token.to_owned()] } else { Vec::new() }
 }
 
 /// The `<...>` ids of `raw` and the text outside them, comments and quoted
-/// strings dropped.
+/// strings dropped.  A nested `<` restarts the id (`<<id>>`).  An address
+/// prose names is no id: one a phrase owns (`<addr>'s`), or one after the
+/// word `from` since the last id (`Message from Name <addr> of ...`).
 fn bracketed(raw: &str) -> (Vec<String>, String) {
+    let chars: Vec<char> = raw.chars().collect();
     let mut ids = Vec::new();
     let mut rest = String::new();
+    let mut prose = String::new();
     let mut depth = 0usize;
     let mut quoted = false;
     let mut escaped = false;
     let mut id: Option<String> = None;
-    for c in raw.chars() {
+    for (i, &c) in chars.iter().enumerate() {
         if escaped {
             escaped = false;
             continue;
@@ -68,6 +75,7 @@ fn bracketed(raw: &str) -> (Vec<String>, String) {
         }
         if quoted {
             quoted = c != '"';
+            prose.push(c);
             continue;
         }
         if depth > 0 {
@@ -81,17 +89,25 @@ fn bracketed(raw: &str) -> (Vec<String>, String) {
         match (c, id.as_mut()) {
             ('>', Some(_)) => {
                 let token = id.take().unwrap_or_default();
-                if plausible(&token) {
+                let owned = matches!(chars.get(i + 1), Some('\'' | '\u{2019}'))
+                    && matches!(chars.get(i + 2), Some('s' | 'S'));
+                let named = prose.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("from"));
+                if plausible(&token) && !owned && !named {
                     ids.push(token);
                 }
+                prose.clear();
             }
+            ('<', Some(buf)) => buf.clear(),
             (c, Some(buf)) if !c.is_whitespace() => buf.push(c),
             (_, Some(_)) => {}
             ('<', None) => id = Some(String::new()),
             ('"', None) => quoted = true,
             ('(', None) => depth = 1,
             (',', None) => {}
-            (c, None) => rest.push(c),
+            (c, None) => {
+                rest.push(c);
+                prose.push(c);
+            }
         }
     }
     (ids, rest)
@@ -114,6 +130,7 @@ mod tests {
     fn free_text_is_not_ids() {
         assert!(in_reply_to("Ann Example's message of \"Wed, 24 Jul 2024 19:45:23 +0300\"").is_empty());
         assert!(in_reply_to("Ann Example <ann@example.org>'s message of \"Wed, 24 Jul 2024\"").is_empty());
+        assert!(in_reply_to("Ann Example <ann@example.org>’s message").is_empty());
         assert!(references("message of Wed").is_empty());
         assert_eq!(
             references("<a@x.example.org> (message from Ann Example <ann@example.org> on Tue,\r\n\t28 Nov 2017)"),
@@ -127,11 +144,34 @@ mod tests {
     }
 
     #[test]
+    fn ids_notmuch_keeps() {
+        assert_eq!(in_reply_to("<a@x.example.org>; from Ann on Wed"), ["a@x.example.org"]);
+        assert_eq!(
+            in_reply_to("Message from Ann Example <ann@example.org>\r\n\tof \"Wed, 21 Mar 2007.\" <a@x.example.org>"),
+            ["a@x.example.org"]
+        );
+        assert_eq!(
+            in_reply_to("\"Message from Ann Example\" <ann@example.org> \"of Thu.\" <a@x.example.org>"),
+            ["a@x.example.org"]
+        );
+        assert_eq!(in_reply_to("<a@x.example.org>, from <list@example.org>"), ["a@x.example.org"]);
+        assert_eq!(in_reply_to("Your message of \"Wed, 24 Jul\" <a@x.example.org>"), ["a@x.example.org"]);
+        assert_eq!(references("<local@> <b@y.example.org>"), ["local@", "b@y.example.org"]);
+        assert_eq!(references("<<a@x.example.org>>"), ["a@x.example.org"]);
+        assert!(in_reply_to("local@").is_empty());
+        let to = vec!["ann@example.org".to_owned()];
+        assert_eq!(
+            without_addresses(in_reply_to("<a@x.example.org> <Ann@Example.org>"), &to),
+            ["a@x.example.org"]
+        );
+    }
+
+    #[test]
     fn plausible_ids() {
         assert!(plausible("a.b@x"));
         assert!(!plausible("message"));
         assert!(!plausible("@x"));
-        assert!(!plausible("a@"));
+        assert!(plausible("a@"));
         assert!(!plausible("a@x\"y"));
     }
 }
