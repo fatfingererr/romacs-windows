@@ -442,8 +442,10 @@ quiet about a query not yet whole."
 
 (defun romacs-mail-search--on-changed (params)
   "Notify every live search buffer that thread rows in PARAMS changed.
-Direct views refresh via `romacs-rows-changed'; materialized views re-run
-`search' with `replace' so archived or deleted rows leave the list."
+Why the changed threads matched is asked again, all threads' when PARAMS
+names none.  Direct views refresh via `romacs-rows-changed'; materialized
+views re-run `search' with `replace' so archived or deleted rows leave
+the list, unless a search is already asked: its reply is as new."
   (let ((ids (let ((v (and (hash-table-p params) (gethash "threads" params))))
                (and (vectorp v) (append v nil)))))
     (dolist (buf (buffer-list))
@@ -451,10 +453,16 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
         (with-current-buffer buf
           (when (and (derived-mode-p 'romacs-mail-search-mode)
                      romacs-mail-search--source)
-            (if (and (integerp romacs-mail-search--search-id)
-                     romacs-mail-search--query)
-                (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)
-              (romacs-rows-changed romacs-mail-search--source ids))))))))
+            (when (hash-table-p romacs-mail-search--hits)
+              (if ids
+                  (dolist (id ids) (remhash id romacs-mail-search--hits))
+                (clrhash romacs-mail-search--hits)))
+            (cond
+             ((not (and (integerp romacs-mail-search--search-id)
+                        romacs-mail-search--query))
+              (romacs-rows-changed romacs-mail-search--source ids))
+             ((not romacs-mail-search--pending)
+              (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)))))))))
 
 (defun romacs-mail-search--on-status (_params)
   "Refresh header-line busy indicators on open search buffers."

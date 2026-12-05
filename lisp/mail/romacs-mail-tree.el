@@ -1362,6 +1362,9 @@ QUERY, the search it was found by, marks the messages it matches."
             romacs-mail-tree--filter nil
             romacs-mail-tree--found nil
             romacs-mail-tree--only nil)
+      ;; No fold hides what a search found.
+      (when romacs-mail-tree--query
+        (setq romacs-mail-tree--collapsed nil))
       (cl-incf romacs-mail-tree--filter-generation)
       (romacs-mail-tree--pane-buffer))
     (pop-to-buffer-same-window buf)

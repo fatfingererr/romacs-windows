@@ -646,7 +646,19 @@ and `fake-toasts'."
                    (lambda () (with-current-buffer buf (eq romacs-mail-search--search-id 42))))))
         (fake-send-event "changed" (romacs-agent-rpc-object "threads" [1]))
         (should (romacs-mail-tests--wait (lambda () (= (length search-calls) 2))))
-        (should (equal (car search-calls) '("from:alice" 42)))))))
+        (should (equal (car search-calls) '("from:alice" 42)))
+        (with-current-buffer (get-buffer "*romacs-mail-search: from:alice*")
+          (should (romacs-mail-tests--wait (lambda () (null romacs-mail-search--pending))))
+          ;; Why a changed thread matched is asked anew; the others' stay.
+          (setq romacs-mail-search--hits (make-hash-table :test #'eql))
+          (puthash 1 'none romacs-mail-search--hits)
+          (puthash 2 'none romacs-mail-search--hits)
+          ;; A search typed and not yet answered is not asked again.
+          (setq romacs-mail-search--pending "from:alice and")
+          (romacs-mail-search--on-changed (romacs-agent-rpc-object "threads" [1]))
+          (should-not (gethash 1 romacs-mail-search--hits))
+          (should (eq (gethash 2 romacs-mail-search--hits) 'none))
+          (should-not (romacs-mail-tests--wait (lambda () (= (length search-calls) 3)) 0.3)))))))
 
 (ert-deftest romacs-mail-autostart-schedules-on-startup-and-late-account ()
   (romacs-mail-tests--with-daemon #'romacs-mail-tests--default-handler
@@ -1551,7 +1563,9 @@ words go to the daemon and its lines replace the snippets."
         ;; Filtered, left and opened again from another search: as new.
         (romacs-mail-tree--set-filter "dee")
         (should (romacs-mail-tests--wait (lambda () (eql (romacs-mail-tree--id-at-point) 4))))
-        (setq romacs-mail-tree--only "Ann")
+        (setq romacs-mail-tree--only "Ann"
+              romacs-mail-tree--collapsed (make-hash-table :test #'eql))
+        (dotimes (id 10) (puthash id t romacs-mail-tree--collapsed))
         (let ((tree (current-buffer)))
           (setq fake-requests nil)
           (romacs-mail-show 7 "deeper")
