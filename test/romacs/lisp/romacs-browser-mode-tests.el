@@ -1412,7 +1412,7 @@ message reaches the opener, and its `window.close()' takes its buffer."
                              (list :expression (format "open(%s, 'auth', 'width=400,height=300'), 1" (json-serialize auth)) :userGesture t) 10)
         (let ((popup (romacs-browser-tests--until
                       (lambda () (seq-find (lambda (b) (and (not (eq b opener)) (buffer-local-value 'romacs-browser-page b)))
-                                           (romacs-browser--live-buffers))))))
+                                           (romacs-mode-buffers 'romacs-browser-mode))))))
           (should popup)
           (should (eq (window-buffer (selected-window)) popup))
           (should (romacs-browser-tests--until
