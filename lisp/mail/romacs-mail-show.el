@@ -30,6 +30,7 @@
 (declare-function romacs-mail-tree "romacs-mail-tree" (thread-id))
 (declare-function romacs-mail-tree-pane-step "romacs-mail-tree" (tree n))
 (declare-function romacs-mail-tree-message-read "romacs-mail-tree" (tree id))
+(declare-function romacs-mail-tree-selected-target "romacs-mail-tree" (tree))
 
 (defvar mm-verify-option)
 (defvar mm-decrypt-option)
@@ -726,7 +727,15 @@ Folds or unfolds the quote at point, else toggles the message at point."
     (romacs-mail-show-toggle)))
 
 (defun romacs-mail-show--target ()
-  "What the shared mail commands act on: the message at point."
+  "What the shared mail commands act on: the message at point, or in a
+tree's pane, the message the tree selected, which a body still on its
+way does not yet show."
+  (if (buffer-live-p romacs-mail-show--tree)
+      (romacs-mail-tree-selected-target romacs-mail-show--tree)
+    (romacs-mail-show--own-target)))
+
+(defun romacs-mail-show--own-target ()
+  "What the shared mail commands act on in a thread: the message at point."
   (let* ((msg (romacs-mail-show--current-message))
          (thread (format "thread:%d" (or romacs-mail-show--thread-id (user-error "No thread loaded")))))
     (list :query (format "id:%S" (gethash "message_id" msg))

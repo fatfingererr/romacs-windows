@@ -6,7 +6,7 @@ use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, sav
 use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
 use crate::db::show::{extract_message_part, show_message, show_thread};
 use crate::db::tree::thread_tree;
-use crate::db::tag::apply_tags;
+use crate::db::tag::apply_tags_shown;
 use crate::db::tags::{folders, tag_counts};
 use crate::maildir::{resolve_sent_folder, write_sent_maildir_copy};
 use crate::model::{
@@ -106,6 +106,8 @@ enum WriteCmd {
 
 struct TagCmd {
     query: String,
+    /// Only what a search shows: less the default exclusions.
+    shown: bool,
     add: Vec<String>,
     remove: Vec<String>,
     now_unix: i64,
@@ -608,7 +610,10 @@ fn handle_tree(
         owned = open_reader(&shared.paths.index_path)?;
         &owned
     };
-    Ok(json!({ "rows": thread_tree(conn, thread_id)? }))
+    let mut rows = thread_tree(conn, thread_id)?;
+    // Room for the reply's envelope under the line limit.
+    let truncated = crate::db::tree::fit_reply(&mut rows, MAX_LINE_BYTES - 4096);
+    Ok(json!({ "rows": rows, "truncated": truncated }))
 }
 
 fn handle_tags(
@@ -651,12 +656,14 @@ fn handle_tag(params: &Value, shared: &SharedState) -> Result<Value, MailError> 
     let query = req_str(params, "query")?.to_owned();
     let add = opt_str_list(params, "add")?;
     let remove = opt_str_list(params, "remove")?;
+    let shown = params.get("shown").and_then(Value::as_bool).unwrap_or(false);
     let utc_offset = params.get("utc_offset").and_then(Value::as_i64).unwrap_or(0);
     let (tx, rx) = bounded(1);
     shared
         .writer_tx
         .send(WriteCmd::Tag(TagCmd {
             query,
+            shown,
             add,
             remove,
             now_unix: now_unix(),
@@ -779,9 +786,10 @@ fn write_configure(
 
 fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
     let readonly = shared.config.lock().is_ok_and(|c| c.readonly);
-    match apply_tags(
+    match apply_tags_shown(
         conn,
         &cmd.query,
+        cmd.shown,
         &cmd.add,
         &cmd.remove,
         cmd.now_unix,

@@ -1188,3 +1188,74 @@ and `fake-toasts'."
 
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here
+
+(ert-deftest romacs-mail-tree-acts-on-what-shows-and-what-is-selected ()
+  "`*' tags only a filter's matches, a filter is worked out again when tags
+change, and a pane acts on the tree's selection before its body comes."
+  (let ((rows (romacs-mail-tests--tree-rows)))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("tree" (romacs-agent-rpc-result id (romacs-agent-rpc-object "rows" rows)))
+            ("show"
+             (let ((mid (gethash "message" params)))
+               (romacs-agent-rpc-result
+                id (romacs-agent-rpc-object
+                    "messages"
+                    (vector (romacs-agent-rpc-object
+                             "id" mid "message_id" (format "m%d@example.org" mid) "date" 1764900000
+                             "from" "Ann <ann@example.org>" "to" "me@example.org" "cc" ""
+                             "subject" "Topic" "tags" ["inbox"] "path" ""
+                             "body" (format "Body of %d." mid)
+                             "body_file" :null "encrypted" :false "signed" :false "attachments" []))))))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((tree (romacs-mail-show 7))
+               (pane (get-buffer "*romacs-mail-message: 7*")))
+          (should (romacs-mail-tests--wait
+                   (lambda () (with-current-buffer pane (string-match-p "Body of 4\\." (buffer-string))))))
+          ;; C1: unfiltered, the thread; filtered, its matches only, not context rows.
+          (should (equal (plist-get (romacs-mail-tree--target) :all) "thread:7"))
+          (romacs-mail-tree--set-filter "deeper")
+          (should (equal (plist-get (romacs-mail-tree--target) :all)
+                         "(thread:7) and (id:\"m4@example.org\")"))
+          ;; C6: a refetch where the match lost its tag reclassifies it.
+          (romacs-mail-tree--set-filter "tag:project")
+          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 3)))
+          (setq rows (vconcat (mapcar (lambda (r)
+                                        (let ((r (copy-hash-table r)))
+                                          (when (eql (gethash "id" r) 3) (puthash "tags" ["inbox"] r))
+                                          r))
+                                      rows)))
+          (romacs-mail-tree-refresh)
+          (should (romacs-mail-tests--wait (lambda () (= (length romacs-mail-tree--visible) 0))))
+          (romacs-mail-tree--set-filter nil)
+          (with-selected-window (get-buffer-window tree)
+            (romacs-mail-tree--goto 4)
+            (setq romacs-mail-tree--wanted 4))
+          ;; C3: a step in the pane retargets at once, before the body comes.
+          (with-current-buffer pane
+            (should (equal (plist-get (romacs-mail--target) :query) "id:\"m4@example.org\""))
+            (romacs-mail-tree-pane-step tree 1)
+            (should (string-match-p "Body of 4\\." (buffer-string)))
+            (should (equal (plist-get (romacs-mail--target) :query) "id:\"m3@example.org\""))))))))
+
+(ert-deftest romacs-mail-search-star-under-a-filter-tags-the-rows-it-keeps ()
+  "Under `/', `*' narrows the query to every thread the filter keeps, read
+page after page, not only those drawn."
+  (with-temp-buffer
+    (let* ((rows (vconcat (cl-loop for i from 1 to 5000
+                                   collect (vector i (if (cl-evenp i) "even beta" "odd alpha")))))
+           (romacs-mail-search--query "tag:inbox")
+           (result :none))
+      (setq-local romacs-list-rows--source (romacs-rows-sequence rows))
+      (setq-local romacs-list-rows--view (list :filter "beta" :cells '(1)))
+      (funcall (romacs-mail-search--shown-query) (lambda (q) (setq result q)))
+      (should (stringp result))
+      (should (string-prefix-p "(tag:inbox) and (thread:2 or thread:4 " result))
+      (should (string-suffix-p "thread:5000)" result))
+      (should (= (cl-count ?: result) 2501))
+      ;; No filter: the query as it is.
+      (setq-local romacs-list-rows--view nil)
+      (should (equal (romacs-mail-search--shown-query) "tag:inbox")))))

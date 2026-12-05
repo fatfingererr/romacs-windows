@@ -334,10 +334,42 @@ Direct views refresh via `romacs-rows-changed'; materialized views re-run
          (thread (format "thread:%d" (plist-get meta :id))))
     (list :query thread
           :tags (plist-get meta :tags)
-          :all romacs-mail-search--query
+          :all (romacs-mail-search--shown-query)
           :with-message #'romacs-mail-search--with-last-message
           :stash (list :id thread :from (plist-get meta :authors) :subject (plist-get meta :subject)
                        :tags (plist-get meta :tags) :query romacs-mail-search--query))))
+
+(defun romacs-mail-search--shown-query ()
+  "The query of what the view shows, for `*': under a `/' filter, a
+function giving its query narrowed to the threads the filter keeps."
+  (let ((query romacs-mail-search--query))
+    (if (not (plist-get romacs-list-rows--view :filter))
+        query
+      (lambda (k)
+        (romacs-mail-search--shown-threads
+         (lambda (ids)
+           (funcall k (romacs-mail-query-within
+                       query (mapcar (lambda (id) (format "thread:%d" id)) ids)))))))))
+
+(defun romacs-mail-search--shown-threads (k)
+  "Call K with the ids of every thread the list's view keeps, read page
+after page from its source, now or as pages come."
+  (let ((source romacs-list-rows--source) (view romacs-list-rows--view) (ids nil))
+    (cl-labels ((walk (page)
+                  (let ((done nil))
+                    (while page
+                      (let* ((rows (plist-get page :rows))
+                             (at (or (plist-get page :start) 0))
+                             (end (if (plist-get page :n) (+ at (plist-get page :n)) (length rows))))
+                        (cl-loop for i from at below end do (push (romacs-rows-id source (elt rows i)) ids)))
+                      (setq page
+                            (if (not (plist-get page :more))
+                                (progn (setq done t) nil)
+                              (let ((next (romacs-rows-ask source view `(after nil . ,(plist-get page :last)) 2000 #'walk)))
+                                (and (romacs-rows-page-p next) next)))))
+                    (when done (funcall k (nreverse ids))))))
+      (let ((first (romacs-rows-ask source view 'first 2000 #'walk)))
+        (when (romacs-rows-page-p first) (walk first))))))
 
 (defun romacs-mail-search-show-thread ()
   "Open the thread at point as `romacs-mail-thread-view' says."

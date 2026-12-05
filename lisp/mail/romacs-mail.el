@@ -594,11 +594,14 @@ an error icon), prefix TEXT with that icon in ICON-FACE."
   "Apply ADD and REMOVE tag lists to the message whose Message-ID is MESSAGE-ID."
   (romacs-mail-tag-query (format "id:\"%s\"" message-id) add remove))
 
-(defun romacs-mail-tag-query (query add remove)
-  "Apply ADD and REMOVE tag lists to the messages QUERY matches."
+(defun romacs-mail-tag-query (query add remove &optional shown)
+  "Apply ADD and REMOVE tag lists to the messages QUERY matches.
+SHOWN leaves out what a search does not show: spam, deleted and muted
+mail QUERY does not name."
   (romacs-mail-request
    "tag" (romacs-agent-rpc-object
           "query" query
+          "shown" (if shown t :false)
           "add" (vconcat add)
           "remove" (vconcat remove))
    (lambda (_res err)

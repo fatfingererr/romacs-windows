@@ -23,7 +23,10 @@
 A plist:
 :query         the messages a tag change applies to (a row's thread, a message)
 :tags          their tags now
-:all           the messages `*' tags: every one the view shows
+:all           the messages `*' tags: every one the view shows, as a
+               query the default exclusions (spam, deleted, muted)
+               apply to, or a function calling its argument with that
+               query, or with nil when the view shows none
 :with-message  a function calling its argument with the message, as `show'
                gives it (now, or once the daemon sent it)
 :stash         a plist of what `c' copies: :id :from :to :subject :path
@@ -148,7 +151,17 @@ Return (ADD . REMOVE)."
   "Apply CHANGES, (ADD . REMOVE), to every message the view shows."
   (interactive (list (romacs-mail-read-tag-changes "Tag all shown (+add -remove): ")))
   (unless (or (car changes) (cdr changes)) (user-error "No tag change given"))
-  (romacs-mail-tag-query (plist-get (romacs-mail--target) :all) (car changes) (cdr changes)))
+  (let ((all (plist-get (romacs-mail--target) :all))
+        (apply (lambda (query)
+                 (if query
+                     (romacs-mail-tag-query query (car changes) (cdr changes) t)
+                   (message "Nothing shown to tag")))))
+    (if (functionp all) (funcall all apply) (funcall apply all))))
+
+(defun romacs-mail-query-within (query terms)
+  "QUERY narrowed to the messages any of TERMS (query strings) matches,
+or nil when TERMS is empty."
+  (and terms (format "(%s) and (%s)" query (string-join terms " or "))))
 
 (defun romacs-mail-archive ()
   "Archive what is at point (`-inbox -unread +archived')."

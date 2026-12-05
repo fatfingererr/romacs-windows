@@ -9,7 +9,7 @@ use romacs_mail::db::notmuch::{import_notmuch_dump, parse_notmuch_dump_line};
 use romacs_mail::db::schema::open_writer;
 use romacs_mail::db::search::{execute_count, execute_search, read_thread_page, read_thread_page_after};
 use romacs_mail::db::show::{extract_message_part, show_thread};
-use romacs_mail::db::tag::apply_tags;
+use romacs_mail::db::tag::{apply_tags, apply_tags_shown};
 use romacs_mail::maildir::{
     IgnoreSet, plan_flag_rename, resolve_sent_folder, tags_from_maildir_flags,
     write_sent_maildir_copy,
@@ -1393,4 +1393,54 @@ fn sync_commit_arrived_excludes_caught_spam() {
     assert_eq!(out.new_threads.len(), 1);
     assert_eq!(message_tags(&conn, "sync-spam@promo.invalid"), vec!["spam", "unread"]);
     assert_eq!(message_tags(&conn, "sync-ham@example.org"), vec!["inbox", "unread"]);
+}
+
+#[test]
+fn tag_shown_skips_what_a_search_hides() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    for (name, id) in [("1.1:2,S", "a"), ("2.2:2,S", "b"), ("3.3:2,S", "hidden")] {
+        write_msg(
+            &mail_root,
+            "Inbox/cur",
+            name,
+            &format!(
+                "Message-ID: <{id}@example.test>\r\nFrom: Ann <ann@example.test>\r\n\
+                 Subject: {id}\r\nDate: Mon, 01 Dec 2026 10:00:00 +0000\r\n\r\nText.\r\n"
+            ),
+        );
+    }
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        ignore: Vec::new(),
+        readonly: true,
+        accounts: Vec::new(),
+        extra: serde_json::Map::new(),
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index");
+    apply_tags(&mut conn, "id:hidden@example.test", &["spam".into()], &[], 0, 0, true).unwrap();
+
+    // What the view shows: spam it does not name stays untouched.
+    let shown = apply_tags_shown(&mut conn, "subject:a or subject:hidden", true, &["x".into()], &[], 0, 0, true).unwrap();
+    assert_eq!(shown.messages_changed, 1);
+    // Narrowed to a filter's rows, as `*' sends it under `/'.
+    let within = apply_tags_shown(
+        &mut conn,
+        "(*) and (id:\"b@example.test\" or id:\"hidden@example.test\")",
+        true,
+        &["y".into()],
+        &[],
+        0,
+        0,
+        true,
+    )
+    .unwrap();
+    assert_eq!(within.messages_changed, 1);
+    // Naming spam shows it; and the plain tag still reaches everything.
+    let named = apply_tags_shown(&mut conn, "tag:spam", true, &["z".into()], &[], 0, 0, true).unwrap();
+    assert_eq!(named.messages_changed, 1);
+    let all = apply_tags(&mut conn, "*", &["w".into()], &[], 0, 0, true).unwrap();
+    assert_eq!(all.messages_changed, 3);
 }

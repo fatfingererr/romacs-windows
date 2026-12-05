@@ -251,9 +251,76 @@ fn load_tags(conn: &Connection, thread_id: i64) -> Result<FxHashMap<i64, Vec<Str
     Ok(out)
 }
 
+/// Fit `rows` in `budget` bytes of JSON: past it, rows lose their
+/// snippets; when even that does not fit, the rows that do not are cut.
+/// Returns whether any row was cut.  A thread this long is rare; its reply
+/// would otherwise pass the protocol's line limit and never arrive.
+#[must_use]
+pub fn fit_reply(rows: &mut Vec<TreeRow>, budget: usize) -> bool {
+    let size = |row: &TreeRow| serde_json::to_vec(row).map_or(0, |v| v.len()) + 1;
+    let mut used = 0;
+    let mut cut = None;
+    for (i, row) in rows.iter_mut().enumerate() {
+        let mut bytes = size(row);
+        if used + bytes > budget && !row.snippet.is_empty() {
+            row.snippet.clear();
+            bytes = size(row);
+        }
+        if used + bytes > budget {
+            cut = Some(i);
+            break;
+        }
+        used += bytes;
+    }
+    if let Some(i) = cut {
+        rows.truncate(i);
+    }
+    cut.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tree_row(id: i64, snippet: &str) -> TreeRow {
+        TreeRow {
+            id,
+            message_id: format!("m{id}@example.org"),
+            parent: None,
+            depth: 0,
+            name: "Ann".into(),
+            from: "Ann <ann@example.org>".into(),
+            date: 0,
+            tags: vec!["inbox".into()],
+            snippet: snippet.into(),
+            subject: "Subject".into(),
+            subject_changed: true,
+        }
+    }
+
+    #[test]
+    fn fit_reply_drops_snippets_then_rows() {
+        let snippet = "x".repeat(2000);
+        let rows: Vec<TreeRow> = (0..10).map(|i| tree_row(i, &snippet)).collect();
+        let whole: usize = rows.iter().map(|r| serde_json::to_vec(r).unwrap().len() + 1).sum();
+        let bare = serde_json::to_vec(&tree_row(0, "")).unwrap().len() + 1;
+
+        let mut fits = rows.clone();
+        assert!(!fit_reply(&mut fits, whole));
+        assert!(fits.iter().all(|r| r.snippet == snippet));
+
+        // Room for four whole rows: the rest lose their snippets, none are cut.
+        let mut snipped = rows.clone();
+        assert!(!fit_reply(&mut snipped, whole / 10 * 4 + bare * 6));
+        assert_eq!(snipped.len(), 10);
+        assert!(snipped[..4].iter().all(|r| r.snippet == snippet));
+        assert!(snipped[4..].iter().all(|r| r.snippet.is_empty()));
+
+        // Not even bare rows fit: the tail is cut and the reply says so.
+        let mut cut = rows;
+        assert!(fit_reply(&mut cut, bare * 3));
+        assert_eq!(cut.len(), 3);
+    }
 
     fn msg(id: i64, mid: &str, irt: &str, refs: &str) -> TreeMessage {
         TreeMessage { id, message_id: mid.into(), in_reply_to: irt.into(), references: refs.into(), date: id }

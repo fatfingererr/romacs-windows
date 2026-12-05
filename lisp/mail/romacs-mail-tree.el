@@ -76,6 +76,8 @@
 (defvar-local romacs-mail-tree--collapsed nil "Hash table of message ids whose replies are hidden.")
 (defvar-local romacs-mail-tree--only nil "Sender (`from') whose messages alone match, or nil.")
 (defvar-local romacs-mail-tree--filter nil "Filter text the messages match, or nil.")
+(defvar-local romacs-mail-tree--truncated nil
+  "Non-nil when the thread is too long for one reply: the rows are its first.")
 (defvar-local romacs-mail-tree--pane nil "The buffer showing the selected message.")
 (defvar-local romacs-mail-tree--wanted nil "Message id the pane is to show.")
 (defvar-local romacs-mail-tree--timer nil "Idle timer loading the pane.")
@@ -567,7 +569,10 @@ gutter, dimmer while the focus is in another window."
                   (if romacs-mail-tree--only
                       (concat "  " (propertize (concat "only " romacs-mail-tree--only) 'face 'romacs-mail-match))
                     "")))
-         (counts (if parts (concat "  " (car parts)) ""))
+         (counts (concat (if parts (concat "  " (car parts)) "")
+                         (if romacs-mail-tree--truncated
+                             (propertize (format " · first %d shown" (length rows)) 'face 'romacs-mail-count)
+                           "")))
          (lead-room (max 12 (- width (string-width counts) (string-width filter) 14)))
          (lead (concat " " (propertize (romacs-mail-truncate-width subject (min lead-room (if narrow 30 70)))
                                        'face 'romacs-mail-header-subject)))
@@ -600,6 +605,7 @@ gutter, dimmer while the focus is in another window."
            (when (= romacs-mail-tree--generation gen)
              (if err
                  (romacs-mail--notify (format "Tree failed: %s" (or (gethash "message" err) "error")) 'error)
+               (setq romacs-mail-tree--truncated (eq (gethash "truncated" result) t))
                (romacs-mail-tree--apply (gethash "rows" result) first)))))))))
 
 (defun romacs-mail-tree--same-shape-p (old new)
@@ -613,7 +619,10 @@ gutter, dimmer while the focus is in another window."
         (by-id (make-hash-table :test #'eql))
         (keep (romacs-mail-tree--id-at-point)))
     (seq-doseq (row rows) (puthash (gethash "id" row) row by-id))
+    ;; Under a filter, a changed tag can change what matches: what shows
+    ;; is worked out again, not only drawn again.
     (let ((in-place (and (not first) romacs-mail-tree--source
+                         (not (or romacs-mail-tree--filter romacs-mail-tree--only))
                          (romacs-mail-tree--same-shape-p romacs-mail-tree--rows rows))))
       (setq romacs-mail-tree--rows rows
             romacs-mail-tree--by-id by-id
@@ -743,9 +752,10 @@ tree when none does; a tree window too small to split shows it elsewhere."
          (with-current-buffer pane
            (and (eql romacs-mail-show--message-id id) (car romacs-mail-show--messages))))))
 
-(defun romacs-mail-tree--with-message (fn)
-  "Call FN with the full message (as `show' gives it) of the row at point."
-  (let* ((id (gethash "id" (romacs-mail-tree--row-at-point)))
+(defun romacs-mail-tree--with-message (fn &optional id)
+  "Call FN with the full message (as `show' gives it) of message ID, else
+of the row at point."
+  (let* ((id (or id (gethash "id" (romacs-mail-tree--row-at-point))))
          (shown (romacs-mail-tree--pane-message id)))
     (require 'romacs-mail-send)
     (if shown
@@ -758,15 +768,30 @@ tree when none does; a tree window too small to split shows it elsewhere."
                (romacs-mail--notify "Could not load the message" 'error)
              (funcall fn (aref msgs 0)))))))))
 
-(defun romacs-mail-tree--target ()
-  "What the shared mail commands act on: the message at point."
-  (let* ((row (romacs-mail-tree--row-at-point))
+(defun romacs-mail-tree-selected-target (tree)
+  "What the shared mail commands act on in TREE's pane: the message TREE
+selected, whether or not its body has come."
+  (with-current-buffer tree
+    (romacs-mail-tree--target (or romacs-mail-tree--wanted (romacs-mail-tree--id-at-point)))))
+
+(defun romacs-mail-tree--target (&optional id)
+  "What the shared mail commands act on: message ID's row, else the one at point."
+  (let* ((row (if id
+                  (or (gethash id romacs-mail-tree--by-id) (user-error "No such message here"))
+                (romacs-mail-tree--row-at-point)))
          (thread (format "thread:%d" romacs-mail-tree--thread-id))
          (shown (romacs-mail-tree--pane-message (gethash "id" row))))
     (list :query (format "id:%S" (gethash "message_id" row))
           :tags (romacs-mail-tree--tags row)
-          :all thread
-          :with-message #'romacs-mail-tree--with-message
+          :all (if (or romacs-mail-tree--filter romacs-mail-tree--only)
+                   ;; A filter's matches; its dim context rows are not.
+                   (romacs-mail-query-within
+                    thread (cl-loop for shown across romacs-mail-tree--visible
+                                    unless (gethash (gethash "id" shown) romacs-mail-tree--context)
+                                    collect (format "id:%S" (gethash "message_id" shown))))
+                 thread)
+          :with-message (let ((tree (current-buffer)) (id (gethash "id" row)))
+                          (lambda (fn) (with-current-buffer tree (romacs-mail-tree--with-message fn id))))
           :stash (list :id (gethash "message_id" row) :from (gethash "from" row)
                        :to (and shown (gethash "to" shown)) :subject (gethash "subject" row)
                        :path (and shown (gethash "path" shown))
