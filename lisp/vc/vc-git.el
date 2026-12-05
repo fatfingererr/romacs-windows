@@ -3158,9 +3158,10 @@ tips: :ahead :behind :time :subject."
                               :time (plist-get tip :time) :subject (plist-get tip :subject)))))
             worktrees)))
 
-(defun vc-git--review-detached (root worktrees branches callback)
+(defun vc-git--review-detached (root worktrees branches handle callback)
   "Call CALLBACK with (:worktrees :branches): WORKTREES joined with
-BRANCHES and, in one more process when any is detached, their heads' commits."
+BRANCHES and, in one more process when any is detached, their heads'
+commits.  That process is added to HANDLE, the call's list of processes."
   (let ((heads (delq nil (mapcar (lambda (w) (and (not (plist-get w :branch)) (plist-get w :head)))
                                  worktrees)))
         (done (lambda (commits)
@@ -3168,33 +3169,35 @@ BRANCHES and, in one more process when any is detached, their heads' commits."
                                         :branches branches)))))
     (if (null heads)
         (funcall done nil)
-      (vc-git--review-run root (append '("log" "--no-walk=unsorted" "--format=%H%x00%ct%x00%s") heads)
-                          (lambda (exit text)
-                            (funcall done (and (zerop exit) (vc-git-review-parse-commits text))))))))
+      (nconc handle
+             (list (vc-git--review-run root (append '("log" "--no-walk=unsorted" "--format=%H%x00%ct%x00%s") heads)
+                                       (lambda (exit text)
+                                         (funcall done (and (zerop exit) (vc-git-review-parse-commits text))))))))))
 
 (defun vc-git-review-work (root trunk callback)
   "Collect ROOT's work in flight against TRUNK, call CALLBACK with it.
 Its argument is (:worktrees WORKTREES :branches BRANCHES), each worktree
 from `vc-git-review-parse-worktrees' with its tip's :ahead :behind :time
 :subject, each branch from `vc-git-review-parse-branches'; or (:error
-MESSAGE).  Two processes run at once, returned; a third for detached
-heads runs once both are done."
-  (let (worktrees branches (left 2) failed)
+MESSAGE).  Two processes run at once, returned as a list; a third for
+detached heads runs once both are done, added to that list."
+  (let (worktrees branches (left 2) failed handle)
     (cl-flet ((landed ()
                 (when (zerop (cl-decf left))
                   (if failed
                       (funcall callback (list :error (string-trim failed)))
-                    (vc-git--review-detached root worktrees branches callback)))))
-      (list
-       (vc-git--review-run root '("worktree" "list" "--porcelain" "-z")
-                           (lambda (exit text)
-                             (if (zerop exit) (setq worktrees (vc-git-review-parse-worktrees text)) (setq failed text))
-                             (landed)))
-       (vc-git--review-run root (list "for-each-ref" (vc-git--review-ref-format trunk) "refs/heads/")
-                           (lambda (exit text)
-                             ;; A trunk git cannot find fails the whole query.
-                             (if (zerop exit) (setq branches (vc-git-review-parse-branches text)) (setq failed text))
-                             (landed)))))))
+                    (vc-git--review-detached root worktrees branches handle callback)))))
+      (setq handle
+        (list
+         (vc-git--review-run root '("worktree" "list" "--porcelain" "-z")
+                             (lambda (exit text)
+                               (if (zerop exit) (setq worktrees (vc-git-review-parse-worktrees text)) (setq failed text))
+                               (landed)))
+         (vc-git--review-run root (list "for-each-ref" (vc-git--review-ref-format trunk) "refs/heads/")
+                             (lambda (exit text)
+                               ;; A trunk git cannot find fails the whole query.
+                               (if (zerop exit) (setq branches (vc-git-review-parse-branches text)) (setq failed text))
+                               (landed))))))))
 
 (defun vc-git--review-file (file)
   "FILE's text, trimmed, or nil when it cannot be read."

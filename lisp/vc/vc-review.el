@@ -277,7 +277,8 @@ whether it has an owner column: they shrink first, the subject keeping
 (defvar-local vc-review--probes nil
   "What each worktree shown this refresh was asked, as a plist: :dirty,
 `modified', `untracked', `clean', `unknown' or `pending' while asked; a
-detached one's :ahead and :behind.  A worktree not in it is not asked yet.")
+detached one's :counts, `pending' or `done', with :ahead and :behind.  A
+probe whose key is missing is not asked yet.")
 (defvar-local vc-review--queue nil "Probes waiting to run: (dirty PATH) or (counts PATH REV).")
 (defvar-local vc-review--running 0 "Worktree state queries running.")
 (defvar-local vc-review--owners-p nil "Whether some worktree has an owner.")
@@ -354,11 +355,15 @@ nothing is in flight."
 
 ;;; Asking
 
+(defun vc-review--live-handle-p (handle)
+  "Whether HANDLE, a process or a list of them, has one running."
+  (seq-some (lambda (p) (and (processp p) (process-live-p p))) (ensure-list handle)))
+
 (defun vc-review--track (handle)
-  "Keep HANDLE's processes, what a backend call returned, to kill with the
-list; return HANDLE."
-  (setq vc-review--jobs (nconc (seq-filter #'processp (ensure-list handle))
-                               (seq-filter #'process-live-p vc-review--jobs)))
+  "Keep HANDLE, what a backend call returned, to kill its processes with
+the list; return it.  A list is kept itself: the backend may add the
+processes a call starts later to it."
+  (setq vc-review--jobs (cons handle (seq-filter #'vc-review--live-handle-p vc-review--jobs)))
   handle)
 
 (defun vc-review--stop ()
@@ -367,7 +372,9 @@ timers."
   (cl-incf vc-review--generation)
   (cl-incf vc-review--action)
   (setq vc-review--queue nil)
-  (mapc #'delete-process (seq-filter #'process-live-p vc-review--jobs))
+  (dolist (handle vc-review--jobs)
+    (dolist (p (ensure-list handle))
+      (when (and (processp p) (process-live-p p)) (delete-process p))))
   (setq vc-review--jobs nil)
   (when (consp vc-review--timers)
     (dolist (timer (list (car vc-review--timers) (cdr vc-review--timers)))
@@ -467,7 +474,7 @@ the new ones come."
        (`(dirty ,_) (vc-call-backend vc-review--backend 'review-dirty vc-review--root path
                                      (lambda (state) (funcall then (list :dirty (or state 'clean))))))
        (`(counts ,_ ,rev) (vc-call-backend vc-review--backend 'review-counts vc-review--root vc-review--trunk rev
-                                           then))))))
+                                           (lambda (counts) (funcall then (append counts (list :counts 'done))))))))))
 
 (defun vc-review--pump ()
   "Run the waiting probes, `vc-review-probe-limit' at once.  A probe whose
@@ -476,15 +483,22 @@ worktree scrolled out of view is dropped, to be asked when it shows again."
     (while (and vc-review--queue (< vc-review--running vc-review-probe-limit))
       (let ((probe (pop vc-review--queue)))
         (when (eq shown 'unknown) (setq shown (vc-review--shown-paths)))
-        (cond ((member (nth 1 probe) shown) (vc-review--ask probe))
-              ((equal (gethash (nth 1 probe) vc-review--probes) '(:dirty pending))
-               (remhash (nth 1 probe) vc-review--probes)))))))
+        (if (member (nth 1 probe) shown)
+            (vc-review--ask probe)
+          (vc-review--unmark (nth 1 probe) (if (eq (car probe) 'dirty) :dirty :counts)))))))
 
-(defun vc-review--probes-of (row)
-  "The probes ROW, a worktree's, needs: its state, and a detached head's counts."
-  (cons (list 'dirty (plist-get row :path))
-        (and (not (plist-get row :branch)) (plist-get row :head)
-             (list (list 'counts (plist-get row :path) (plist-get row :head))))))
+(defun vc-review--unmark (path key)
+  "Forget that PATH's probe KEY is pending: it is asked when it shows again."
+  (let ((left (cl-loop for (k v) on (gethash path vc-review--probes) by #'cddr
+                       unless (and (eq k key) (eq v 'pending)) append (list k v))))
+    (if left (puthash path left vc-review--probes) (remhash path vc-review--probes))))
+
+(defun vc-review--probes-of (row known)
+  "The probes ROW, a worktree's, needs beyond KNOWN, what its probes
+learnt or wait on: its state, and a detached head's counts."
+  (append (unless (plist-member known :dirty) (list (list 'dirty (plist-get row :path))))
+          (and (not (plist-get row :branch)) (plist-get row :head) (not (plist-member known :counts))
+               (list (list 'counts (plist-get row :path) (plist-get row :head))))))
 
 (defun vc-review--probe-shown (buffer)
   "Probe the worktrees BUFFER's windows show, not asked yet."
@@ -494,9 +508,15 @@ worktree scrolled out of view is dropped, to be asked when it shows again."
       (when (and vc-review--work (not vc-review--loading) (not (plist-get vc-review--work :error)))
         (dolist (window (romacs-list-windows buffer))
           (dolist (row (vc-review--window-worktrees window))
-            (unless (gethash (plist-get row :path) vc-review--probes)
-              (puthash (plist-get row :path) (list :dirty 'pending) vc-review--probes)
-              (setq vc-review--queue (append vc-review--queue (vc-review--probes-of row))))))
+            (let* ((path (plist-get row :path))
+                   (known (gethash path vc-review--probes))
+                   (probes (vc-review--probes-of row known)))
+              (when probes
+                (puthash path (append (mapcan (lambda (p) (list (if (eq (car p) 'dirty) :dirty :counts) 'pending))
+                                              probes)
+                                      known)
+                         vc-review--probes)
+                (setq vc-review--queue (append vc-review--queue probes))))))
         (vc-review--pump)))))
 
 (defun vc-review--probe-soon (buffer)

@@ -172,7 +172,8 @@ HOME and global config, signing off."
       (vc-review-tests--git repo "branch" "lone")
       (vc-review-tests--git repo "worktree" "add" "-q" "--detach" (expand-file-name "loose" scratch))
       (should (equal (vc-review-tests--wait (lambda (cb) (vc-git-review-trunk repo cb))) "main"))
-      (let* ((work (vc-review-tests--wait (lambda (cb) (vc-git-review-work repo "main" cb))))
+      (let* ((handle nil)
+             (work (vc-review-tests--wait (lambda (cb) (setq handle (vc-git-review-work repo "main" cb)))))
              (worktrees (plist-get work :worktrees))
              (feat (seq-find (lambda (w) (equal (plist-get w :branch) "feat")) worktrees))
              (loose (seq-find (lambda (w) (null (plist-get w :branch))) worktrees)))
@@ -180,6 +181,9 @@ HOME and global config, signing off."
         (should (equal (plist-get feat :ahead) 1))
         (should (equal (plist-get feat :subject) "feature work"))
         (should (equal (plist-get loose :subject) "first"))
+        ;; The detached heads' process joined the call's handle.
+        (should (= (length handle) 3))
+        (should (cl-every #'processp handle))
         (should (member "lone" (mapcar (lambda (b) (plist-get b :name)) (plist-get work :branches)))))
       ;; Dirty: new files alone, then a tracked change.
       (should-not (vc-review-tests--wait (lambda (cb) (vc-git-review-dirty repo tree cb))))
@@ -362,6 +366,22 @@ dirty, an even one clean."
       (should (member '("beta" "ccc") vc-review-tests--asked))
       (vc-review--draw)
       (should (string-match-p "↑1 ↓2" (buffer-string))))))
+
+(ert-deftest vc-review-dropped-counts-probe-is-asked-when-shown-again ()
+  (cl-letf (((symbol-function 'vc-fake-review-work)
+             (lambda (_root _trunk callback)
+               (funcall callback '(:worktrees ((:path "/w/loose" :head "ccc" :time 5)) :branches nil)))))
+    (vc-review-tests--with-list
+      ;; Its state came back; its counts were queued as it scrolled away.
+      (puthash "/w/loose" '(:counts pending :dirty clean) vc-review--probes)
+      (setq vc-review--queue (list '(counts "/w/loose" "ccc")))
+      (cl-letf (((symbol-function 'vc-review--shown-paths) #'ignore))
+        (vc-review--pump))
+      (should-not (member '("beta" "ccc") vc-review-tests--asked))
+      (should (equal (gethash "/w/loose" vc-review--probes) '(:dirty clean)))
+      ;; Shown again: the counts alone are asked.
+      (vc-review--probe-shown (current-buffer))
+      (should (equal vc-review-tests--asked '(("beta" "ccc")))))))
 
 (ert-deftest vc-review-is-one-list-per-repository-from-its-main-worktree ()
   (vc-review-tests--with-repo
