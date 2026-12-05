@@ -48,6 +48,17 @@ class Split(unittest.TestCase):
 
 
 class Records(unittest.TestCase):
+    def test_the_verdict_is_read_off_the_record_alone(self):
+        with tempfile.TemporaryDirectory() as where:
+            restarts = Path(where)
+            self.assertIsNone(restart_score.judged(restarts / 'none'))
+            (restarts / 'r1.plan.json').write_text(json.dumps({'verdict': 'plan'}))
+            (restarts / 'r1.inspect.json').write_text('{"v":1,"status":"ok","verdict":"reply"}\n')
+            (restarts / 'r0.json').write_text('{"plan": {"id"')
+            self.assertIsNone(restart_score.judged(restarts), 'no record has a verdict yet')
+            (restarts / 'r1.json').write_text(json.dumps({'verdict': 'rolled-back', 'phases': []}))
+            self.assertEqual(restart_score.judged(restarts)['verdict'], 'rolled-back')
+
     def test_the_successors_records_are_the_last_sessions(self):
         with tempfile.TemporaryDirectory() as where:
             log = Path(where) / 'usage.jsonl'

@@ -172,24 +172,57 @@ fn command(side: &Side, server: &str, args: &[&str]) -> std::process::Command {
     command
 }
 
-/// Run COMMAND for at most LIMIT: its status and its output, or why not.
+/// The most of a child's stream kept; the rest is read and dropped.
+const OUTPUT_KEPT: u64 = 8 << 20;
+/// How long a child's streams may stay open once it ended: a descendant
+/// holding them is not waited for.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Read STREAM on a thread of its own, so a child never waits on a full
+/// pipe: its first [`OUTPUT_KEPT`] bytes, sent as they are read.
+fn drain(mut stream: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (send, chunks) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("romacs-restart-drain".into()).spawn(move || {
+        let (mut buffer, mut left) = (vec![0; 64 << 10], OUTPUT_KEPT);
+        while let Ok(read @ 1..) = std::io::Read::read(&mut stream, &mut buffer) {
+            let kept = read.min(usize::try_from(left).unwrap_or(usize::MAX));
+            left -= kept as u64;
+            if kept > 0 && send.send(buffer[..kept].to_vec()).is_err() { break; }
+        }
+    });
+    chunks
+}
+
+/// What CHUNKS sent until their stream closed, or until DEADLINE.
+fn drained(chunks: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant) -> String {
+    let mut text = Vec::new();
+    while let Ok(chunk) = chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        text.extend(chunk);
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// Run COMMAND for at most LIMIT, its output read meanwhile: its status
+/// and its output, or why not.  Past LIMIT it is killed and reaped.
 fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, String), String> {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
+    let streams = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
     let deadline = Instant::now() + limit;
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            let out = child.wait_with_output().map_err(|e| e.to_string())?;
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            return Ok((status.code().unwrap_or(-1), text));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            ended => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(ended.err().map_or_else(|| format!("no answer within {}s", limit.as_secs()), |e| e.to_string()));
+            }
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("no answer within {}s", limit.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    }?;
+    let deadline = Instant::now() + DRAIN_GRACE;
+    let text: String = streams.iter().flatten().map(|chunks| drained(chunks, deadline)).collect();
+    Ok((status.code().unwrap_or(-1), text))
 }
 
 /// A Lisp string as the client prints it, read back.
@@ -349,12 +382,31 @@ fn inspect(server: &str, keep: &Path) -> Json {
     match run(command, INSPECT) {
         Ok((0, out)) => {
             let mut said = inspection(&out);
-            if std::fs::write(keep, &out).is_ok() { said["file"] = json!(keep); }
+            match keep_private(keep, &out) {
+                Ok(()) => said["file"] = json!(keep),
+                Err(error) => said["file_error"] = json!(format!("{}: {error}", keep.display())),
+            }
             said
         }
         Ok((code, out)) => json!({"error": format!("the client ended with {code}: {}", tail(&out))}),
         Err(why) => json!({"error": why}),
     }
+}
+
+/// Write TEXT to PATH whole and private (it holds a session's stack, its
+/// arguments too): a new temporary file only this user reads, never
+/// through a link, then renamed over PATH.
+fn keep_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let temporary = path.with_extension("json.tmp");
+    // A temporary file a crashed supervisor left, or a link: removed, never followed.
+    let _ = std::fs::remove_file(&temporary);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(&temporary)?;
+    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    written.and_then(|()| std::fs::rename(&temporary, path)).inspect_err(|_| { let _ = std::fs::remove_file(&temporary); })
 }
 
 /// The frames an inspect REPLY shows, innermost first, at most this many.
@@ -388,6 +440,16 @@ fn notify(title: &str, body: &str) {
         .args(["-u", "critical", "-a", "Romacs", title, body]).status();
 }
 
+/// The target, PID, failed for WHY: noted, asked what it was running
+/// before it is stopped, then stopped and its server gone.
+fn give_up(plan: &Plan, record: &mut Record, why: &str, pid: Option<u32>) {
+    record.json["failed"] = json!(why);
+    record.note("target-failed", json!({"why": why}));
+    record.note("target-inspected", inspect(&plan.server, &plan.record.with_extension("inspect.json")));
+    stop(&plan.server, pid);
+    wait_until(Instant::now() + Duration::from_secs(30), || settled(&plan.server));
+}
+
 pub fn supervise(argv: &[String]) -> i32 {
     let Some(path) = argv.get(1) else {
         eprintln!("usage: romacs --restart-supervise PLAN");
@@ -418,12 +480,7 @@ pub fn supervise(argv: &[String]) -> i32 {
         tell(&plan.target, &plan.server, &plan.record);
         return 0;
     };
-    record.json["failed"] = json!(why);
-    record.note("target-failed", json!({"why": why}));
-    // What it was running, asked before it is stopped.
-    record.note("target-inspected", inspect(&plan.server, &plan.record.with_extension("inspect.json")));
-    stop(&plan.server, pid);
-    wait_until(Instant::now() + Duration::from_secs(30), || settled(&plan.server));
+    give_up(&plan, &mut record, &why, pid);
     let (failed, _) = attempt(&plan, &plan.old, &plan.keep, "rollback", &mut record);
     match failed {
         None => {
@@ -542,6 +599,57 @@ mod tests {
         let deep = json!({"status": "ok", "snapshot": {"frames": vec![json!({"fn": "f"}); 40]}}).to_string();
         assert_eq!(inspection(&deep)["frames"].as_array().unwrap().len(), INSPECT_FRAMES);
         assert!(inspection("romacs-mcp: Connection refused").get("error").is_some());
+    }
+
+    /// A reply past a pipe's 64 KiB comes back whole and at once: the
+    /// child's output is read while it runs, not once it ends.
+    #[test]
+    fn a_large_reply_is_read_while_the_client_writes_it() {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", r#"printf '{"v":1,"status":"ok","generation":1,"age_ms":0,"snapshot":{"depth":0,"frames":[],"pad":"'
+                               head -c 72000 /dev/zero | tr '\0' a; printf '"}}\n'"#]);
+        let begun = Instant::now();
+        let (code, out) = run(command, Duration::from_secs(10)).unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(5), "took {:?}", begun.elapsed());
+        assert_eq!(code, 0);
+        assert!(out.len() > 72_000, "{} bytes", out.len());
+        assert_eq!(inspection(&out)["status"], "ok");
+    }
+
+    /// A client that never answers is killed and reaped at its limit; one
+    /// whose descendant holds its streams open is not waited for past them.
+    #[test]
+    fn a_hung_client_is_killed_at_its_limit() {
+        let mut hung = std::process::Command::new("sh");
+        hung.args(["-c", "echo started; exec sleep 30"]);
+        let begun = Instant::now();
+        assert_eq!(run(hung, Duration::from_millis(300)), Err("no answer within 0s".into()));
+        assert!(begun.elapsed() < Duration::from_secs(3), "took {:?}", begun.elapsed());
+        let mut held = std::process::Command::new("sh");
+        held.args(["-c", "sleep 3 & echo done"]);
+        let begun = Instant::now();
+        assert_eq!(run(held, Duration::from_secs(10)), Ok((0, "done\n".into())), "what it wrote, kept");
+        assert!(begun.elapsed() < Duration::from_millis(2500), "took {:?}", begun.elapsed());
+    }
+
+    /// A reply is kept whole and private, over a link without following it.
+    #[test]
+    fn a_reply_is_kept_private_and_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("romacs-restart-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (keep, target) = (dir.join("r1.inspect.json"), dir.join("elsewhere"));
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &keep).unwrap();
+        std::os::unix::fs::symlink(&target, keep.with_extension("json.tmp")).unwrap();
+        keep_private(&keep, "{\"v\":1}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&keep).unwrap(), "{\"v\":1}\n");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched", "no link followed");
+        assert_eq!(std::fs::symlink_metadata(&keep).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!keep.with_extension("json.tmp").exists());
+        assert!(keep_private(&dir.join("no/such/dir.json"), "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

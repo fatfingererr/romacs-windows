@@ -167,6 +167,24 @@ def split(record, stall, pressed):
     return parts
 
 
+def judged(restarts):
+    """The first restart record in RESTARTS with a verdict, or None.  A
+    record is ID.json: a plan (ID.plan.json), a failed target's inspect
+    reply (ID.inspect.json) and a file being written are not."""
+    if not restarts.is_dir():
+        return None
+    for path in sorted(restarts.glob('*.json')):
+        if path.name.endswith(('.plan.json', '.inspect.json')):
+            continue
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get('verdict'):
+            return record
+    return None
+
+
 def successor_records(log):
     """The usage log records LOG's last session wrote: the successor's."""
     records = [json.loads(line) for line in Path(log).read_text().splitlines() if line.startswith('{')] \
@@ -238,9 +256,7 @@ def restart_session(engine, root, home, log, out, store, live, timeout):
         pressed = time.time()
         engine.ask("(progn (run-at-time 0.1 nil #'romacs-restart t) t)")
         restarts = home / '.local/state/romacs/restarts'
-        record = parity_live.wait(lambda: next((json.loads(p.read_text()) for p in restarts.glob('*.json')
-                                                if json.loads(p.read_text()).get('verdict')), None) if restarts.is_dir() else None,
-                                  timeout, 'the supervisor\'s verdict', None, 1)
+        record = parity_live.wait(lambda: judged(restarts), timeout, 'the supervisor\'s verdict', None, 1)
         if (engine.probe_dir / 'alive').exists():
             successor = restart_live.Pid(int((engine.probe_dir / 'pid').read_text()))
             engine.process = successor
