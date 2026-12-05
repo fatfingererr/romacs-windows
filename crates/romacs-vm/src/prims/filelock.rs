@@ -270,3 +270,55 @@ fn unlock_file(cx, file: Value) -> Step {
 }}
 defsubr! { name = "file-locked-p", gnu = "filelock.c:770", effect = Global,
 fn file_locked_p(cx, filename: Value) -> Step { dispatch(cx, filename, 0, query_done) }}
+
+fn default_lock_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let name = path.file_name().ok_or_else(|| errno(libc::EINVAL))?;
+    let mut lock_name = std::ffi::OsString::from(".");
+    lock_name.push(name);
+    lock_name.push(".lock");
+    Ok(path.parent().unwrap_or_else(|| Path::new(".")).join(lock_name))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// Atomically replace FILE with TEMP if FILE's raw bytes hash to EXPECTED-SHA256,
+// serializing the read-hash-check and rename under a non-blocking kernel flock(2)
+// on optional LOCK (defaulting to sibling .<basename>.lock).  Return t on success,
+// `mismatch' when FILE changed, or `locked' when another live process holds LOCK.
+defsubr! { name = "romacs-file-replace-if-unchanged", gnu = "romacs:filelock", effect = Global,
+fn romacs_file_replace_if_unchanged(
+    cx, file: Value, temp: Value, expected_sha256: Value; optional lock: Value
+) {
+    let file_path = super::fileio::file_name_path(cx, file)?;
+    let temp_path = super::fileio::file_name_path(cx, temp)?;
+    let expected = cx.string_bytes(expected_sha256)?;
+    let lock_path = if lock == Value::NIL {
+        default_lock_path(&file_path).map_err(|e| io_fault(cx, "Locking file", file, e))?
+    } else {
+        super::fileio::file_name_path(cx, lock)?
+    };
+    let mut options = host::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    let lock_file = host::open_output(&lock_path, &options)
+        .map_err(|e| io_fault(cx, "Opening lock file", file, e))?;
+    let _ = host::close_on_exec(&lock_file);
+    let acquired = host::lock(&lock_file, host::Flock::TryExclusive)
+        .map_err(|e| io_fault(cx, "Locking file", file, e))?;
+    if !acquired {
+        return Ok(cx.intern("locked"));
+    }
+    let current = match host::read_file(&file_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(io_fault(cx, "Reading file", file, e)),
+    };
+    if sha256_hex(&current).as_bytes() != expected.as_slice() {
+        return Ok(cx.intern("mismatch"));
+    }
+    host::rename(&temp_path, &file_path)
+        .map_err(|e| io_fault(cx, "Renaming file", file, e))?;
+    Ok(cx.intern("t"))
+}}

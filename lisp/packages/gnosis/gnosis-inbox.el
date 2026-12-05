@@ -61,6 +61,7 @@
 
 (declare-function gnosis-leech-state "gnosis-leech")
 (declare-function gnosis-leech-recent-wrong "gnosis-leech")
+(declare-function romacs-file-replace-if-unchanged "filelock.rs" (file temp expected-sha256 &optional lock))
 
 (defgroup gnosis-inbox nil
   "Approval inbox for agent-drafted themata."
@@ -302,7 +303,7 @@ Run the writer only against a scratch database."
   "Return the contents of FILE, or the empty string if absent."
   (if (file-exists-p file)
       (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8))
+        (let ((coding-system-for-read 'utf-8-unix))
           (insert-file-contents file))
         (buffer-string))
     ""))
@@ -388,49 +389,30 @@ either :thema (parsed native thema with valid provenance) or :error
   (expand-file-name (concat "." (file-name-nondirectory file) ".lock")
                     (file-name-directory file)))
 
-(defun gnosis-inbox--acquire-lock (lock)
-  "Atomically create exclusive LOCK file, retrying until timeout."
-  (let ((deadline (+ (float-time) gnosis-inbox-lock-timeout))
-        (acquired nil))
-    (while (not acquired)
-      (condition-case nil
-          (progn
-            (write-region (format "%d\n" (emacs-pid)) nil lock nil 'silent nil 'excl)
-            (setq acquired t))
-        (file-already-exists
-         (when (>= (float-time) deadline)
-           (user-error "Inbox is locked by another writer; retry"))
-         (sleep-for 0.01))))))
-
-(defun gnosis-inbox--with-write-lock (file fn)
-  "Run FN while holding the exclusive write lock for FILE."
-  (let* ((directory (file-name-directory file))
-         (lock (gnosis-inbox--lock-file file)))
-    (make-directory directory t)
-    (gnosis-inbox--acquire-lock lock)
-    (unwind-protect
-        (funcall fn)
-      (when (file-exists-p lock)
-        (ignore-errors (delete-file lock))))))
-
 (defun gnosis-inbox--write (file expected text)
   "Atomically replace FILE with TEXT if FILE still hashes to EXPECTED.
 EXPECTED is the hash of the contents the change was computed from.
-An exclusive sibling lockfile serializes the hash check and rename across
-concurrent inbox writers."
-  (let ((directory (file-name-directory file)))
+Uses a kernel `flock(2)' sibling lockfile (`romacs-file-replace-if-unchanged')
+so hash verification and rename are serialized across writers and released
+automatically by the OS if a writer crashes."
+  (let ((directory (file-name-directory file))
+        (lock (gnosis-inbox--lock-file file)))
     (make-directory directory t)
     (let ((temp (make-temp-file (expand-file-name ".inbox-" directory) nil ".tmp")))
       (unwind-protect
           (progn
             (let ((coding-system-for-write 'utf-8-unix))
               (write-region text nil temp nil 'silent))
-            (gnosis-inbox--with-write-lock
-             file
-             (lambda ()
-               (unless (equal expected (gnosis-inbox--hash (gnosis-inbox--read file)))
-                 (user-error "Inbox changed on disk; reload and retry"))
-               (rename-file temp file t))))
+            (let ((deadline (+ (float-time) gnosis-inbox-lock-timeout))
+                  (done nil))
+              (while (not done)
+                (pcase (romacs-file-replace-if-unchanged file temp expected lock)
+                  ('t (setq done t))
+                  ('mismatch (user-error "Inbox changed on disk; reload and retry"))
+                  ('locked
+                   (when (>= (float-time) deadline)
+                     (user-error "Inbox is locked by another writer; retry"))
+                   (sleep-for 0.01))))))
         (when (file-exists-p temp) (delete-file temp))))))
 
 (defun gnosis-inbox--ledger-text (entry state &optional ids extra)

@@ -575,7 +575,7 @@ Return the reply's decoded payload and whether it is an error."
             (should (gnosis-leech-requests))))))))
 
 (ert-deftest gnosis-test-cards-inbox-write-lock-serializes-rejection-and-closure ()
-  "Inbox write lock serializes hash check and rename against concurrent rejection."
+  "Kernel flock serializes rejection vs closure and recovers immediately after SIGKILL."
   (require 'gnosis-leech)
   (gnosis-test-with-db
     (gnosis-add-thema-fields "basic" "Deltoid nerve?" nil '("axillary") "" '("anatomy")
@@ -583,6 +583,7 @@ Return the reply's decoded payload and whether it is an error."
     (gnosis-leech-request 101)
     (let* ((rev (gnosis-inbox--revision 101))
            (file (gnosis-inbox-file))
+           (lock (gnosis-inbox--lock-file file))
            (payload (json-serialize
                      (romacs-mcp--object
                       "name" "gnosis_cards"
@@ -603,23 +604,23 @@ Return the reply's decoded payload and whether it is an error."
       ;; Stage draft while leaving the request open.
       (cl-letf (((symbol-function 'gnosis-leech--close-requests) #'ignore))
         (gnosis-test-cards--call payload))
-      ;; Interleaving 1: a concurrent rejection commits just before the retry
-      ;; acquires the write lock -> the retry's locked hash check aborts, so
-      ;; the rejected draft is never restored and the request stays open.
+      ;; Interleaving 1: a concurrent rejection commits right before the retry
+      ;; enters the locked replace -> hash mismatch aborts without restoring
+      ;; the rejected draft or closing the request.
       (let* ((snap (gnosis-inbox--read file))
              (entries (gnosis-inbox-parse snap))
              (draft (seq-find (lambda (e) (eq (plist-get e :state) 'pending)) entries))
              (req (seq-find (lambda (e) (eq (plist-get e :state) 'requested)) entries))
              (injected nil)
-             (orig-acquire (symbol-function 'gnosis-inbox--acquire-lock)))
-        (cl-letf (((symbol-function 'gnosis-inbox--acquire-lock)
-                   (lambda (lock)
+             (orig-replace (symbol-function 'romacs-file-replace-if-unchanged)))
+        (cl-letf (((symbol-function 'romacs-file-replace-if-unchanged)
+                   (lambda (f tmp exp lk)
                      (unless injected
                        (setq injected t)
                        (gnosis-inbox--replace-entry
                         file (gnosis-inbox--hash snap) draft
                         (gnosis-inbox--ledger-text draft 'rejected)))
-                     (funcall orig-acquire lock))))
+                     (funcall orig-replace f tmp exp lk))))
           (should-error
            (gnosis-inbox--replace-entry
             file (gnosis-inbox--hash snap) req
@@ -636,18 +637,42 @@ Return the reply's decoded payload and whether it is an error."
                                              (equal (plist-get e :key) (plist-get req :key)))
                                            after)
                                  :state)))))
-      ;; Interleaving 2: while one writer holds the lock between hash check and
-      ;; rename, a second writer cannot commit in the gap.
+      ;; Interleaving 2: a separate OS process holds flock(2) on the sibling
+      ;; lockfile; a concurrent write times out cleanly, then succeeds as soon
+      ;; as the lock holder is hard-killed with SIGKILL (no stale lock).
       (let* ((snap (gnosis-inbox--read file))
-             (gnosis-inbox-lock-timeout 0.05))
-        (gnosis-inbox--with-write-lock
-         file
-         (lambda ()
-           (should-error
-            (gnosis-inbox--write file (gnosis-inbox--hash snap) (concat snap "\n"))
-            :type 'user-error)))
-        (should (equal snap (gnosis-inbox--read file)))
-        (should-not (file-exists-p (gnosis-inbox--lock-file file)))))))
+             (out "")
+             (proc (make-process
+                    :name "gnosis-lock-holder"
+                    :command (list "python3" "-c"
+                                   "import fcntl, sys, time; f=open(sys.argv[1],'a+'); fcntl.flock(f, fcntl.LOCK_EX); print('LOCKED', flush=True); time.sleep(60)"
+                                   lock)
+                    :filter (lambda (_p chunk) (setq out (concat out chunk)))
+                    :noquery t)))
+        (unwind-protect
+            (progn
+              (let ((deadline (+ (float-time) 5.0)))
+                (while (and (not (string-search "LOCKED" out))
+                            (< (float-time) deadline))
+                  (accept-process-output proc 0.05)))
+              (should (string-search "LOCKED" out))
+              (let ((gnosis-inbox-lock-timeout 0.05))
+                (should-error
+                 (gnosis-inbox--write file (gnosis-inbox--hash snap) (concat snap "\n"))
+                 :type 'user-error))
+              (should (equal snap (gnosis-inbox--read file)))
+              ;; Hard-kill lock holder with SIGKILL; kernel releases flock(2).
+              (signal-process proc 9)
+              (let ((deadline (+ (float-time) 5.0)))
+                (while (and (process-live-p proc) (< (float-time) deadline))
+                  (accept-process-output proc 0.05)))
+              (should-not (process-live-p proc))
+              ;; Second writer commits immediately even though the lockfile remains.
+              (should (file-exists-p lock))
+              (gnosis-inbox--write file (gnosis-inbox--hash snap) (concat snap "\n"))
+              (should (equal (concat snap "\n") (gnosis-inbox--read file))))
+          (when (process-live-p proc)
+            (ignore-errors (signal-process proc 9))))))))
 
 (provide 'gnosis-test-agent-cards)
 ;;; gnosis-test-agent-cards.el ends here
