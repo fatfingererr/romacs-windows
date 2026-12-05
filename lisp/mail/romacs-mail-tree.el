@@ -1066,21 +1066,25 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   (romacs-mail-tree--close-pane)
   (quit-window))
 
-(defun romacs-mail-tree--leave-for (command)
-  "Remove this tree's pane, then call COMMAND, which shows another view here."
+(defun romacs-mail-tree--search-here (query)
+  "Remove this tree's pane, then show the search for QUERY here."
   (romacs-mail-tree--cancel-timer)
   (romacs-mail-tree--close-pane)
-  (call-interactively command))
+  (romacs-mail-search query))
 
-(defun romacs-mail-tree-search ()
-  "Search mail in place of this tree and its pane."
-  (interactive nil romacs-mail-tree-mode)
-  (romacs-mail-tree--leave-for #'romacs-mail-search))
+(defun romacs-mail-tree-search (query)
+  "Search mail for QUERY in place of this tree and its pane.
+The query is read first: \\[keyboard-quit] leaves the tree and pane
+as they were."
+  (interactive (list (romacs-mail-read-query "Mail search: ")) romacs-mail-tree-mode)
+  (romacs-mail-tree--search-here query))
 
-(defun romacs-mail-tree-jump ()
-  "Open a saved search in place of this tree and its pane."
-  (interactive nil romacs-mail-tree-mode)
-  (romacs-mail-tree--leave-for #'romacs-mail-jump))
+(defun romacs-mail-tree-jump (query)
+  "Open the saved search QUERY in place of this tree and its pane.
+The search is read first: \\[keyboard-quit] leaves the tree and pane
+as they were."
+  (interactive (list (romacs-mail-read-saved-search)) romacs-mail-tree-mode)
+  (romacs-mail-tree--search-here query))
 
 (keymap-popup-define romacs-mail-tree-mode-map
   "Mail Tree"

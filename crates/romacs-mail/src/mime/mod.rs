@@ -13,7 +13,7 @@ use mail_parser::{
 };
 
 /// Minimal parsed fields needed during Maildir indexing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ParsedForIndex {
     /// Normalized `Message-ID` (empty if absent; caller synthesizes fallback).
     pub message_id: String,

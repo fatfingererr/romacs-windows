@@ -318,17 +318,20 @@ or nil when TERMS is empty."
                                       'romacs-mail-tag-history)))
   (romacs-mail-search (concat "tag:" tag)))
 
-(defun romacs-mail-jump ()
-  "Open a saved search by its key."
-  (interactive)
+(defun romacs-mail-read-saved-search ()
+  "Read a saved search by its key and return its query."
   (let* ((entries (seq-filter (lambda (e) (plist-get e :key)) romacs-mail-saved-searches))
          (choice (read-multiple-choice
                   "Saved search"
                   (mapcar (lambda (e) (list (string-to-char (plist-get e :key)) (plist-get e :name)))
                           entries))))
-    (romacs-mail-search
-     (plist-get (cl-find (car choice) entries :key (lambda (e) (string-to-char (plist-get e :key))))
-                :query))))
+    (plist-get (cl-find (car choice) entries :key (lambda (e) (string-to-char (plist-get e :key))))
+               :query)))
+
+(defun romacs-mail-jump (query)
+  "Open the saved search QUERY, read by its key."
+  (interactive (list (romacs-mail-read-saved-search)))
+  (romacs-mail-search query))
 
 (defun romacs-mail-sync ()
   "Ask the daemon to sync every account in the background."

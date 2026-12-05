@@ -2636,8 +2636,8 @@ session, this editor's by default."
     (romacs-agent-display buffer action)
     (romacs-agent-log--show-end (selected-window))
     (romacs-agent-log-source-seen romacs-agent-log--source session)
-    (when (and was-comp (get-buffer-window buffer t))
-      (romacs-agent-composer-open buffer (get-buffer-window buffer t)))
+    (when-let* ((win (and was-comp (romacs-agent-composer--window-for buffer))))
+      (romacs-agent-composer-open buffer win))
     buffer))
 
 
@@ -2768,9 +2768,9 @@ stealing focus if the user switched away)."
     (when replaced (run-hooks 'romacs-agent-log-draft-replaced-hook))
     (when romacs-agent-log--floating
       (pcase show
-        ('open (romacs-agent-composer-open chat (get-buffer-window chat t)))
+        ('open (romacs-agent-composer-open chat))
         ('ensure (unless (romacs-agent-composer-visible-p chat)
-                   (romacs-agent-composer-open chat (get-buffer-window chat t))))
+                   (romacs-agent-composer-open chat)))
         ('hide (romacs-agent-composer-hide chat nil))))
     result))
 
