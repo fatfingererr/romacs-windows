@@ -14,7 +14,6 @@ use crate::query::parser::parse_query;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// Threads whose words are kept for `filter`.
@@ -28,26 +27,45 @@ const MAX_ADDRESSES: usize = 50;
 pub(super) struct FindState {
     texts: Mutex<Vec<Arc<ThreadText>>>,
     book: Arc<RwLock<Option<Arc<Book>>>>,
-    /// Whether a book is being read: one at a time.
-    reading_book: Arc<AtomicBool>,
+    /// Whether a book is being read, one at a time, and whether new
+    /// people came while it was, so it is read once more.
+    reading_book: Arc<Mutex<BookRead>>,
+}
+
+#[derive(Default)]
+struct BookRead {
+    reading: bool,
+    again: bool,
 }
 
 impl FindState {
     /// Read the address book anew in the background, from the index at
     /// `index`: new people came.  Lookups answer from the book there is
-    /// until the new one replaces it; a read already going is enough.
+    /// until the new one replaces it; asked during a read, the book is
+    /// read once more after it.
     pub(super) fn refresh_book(&self, index: &Path) {
-        if self.reading_book.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (slot, reading, index) = (Arc::clone(&self.book), Arc::clone(&self.reading_book), PathBuf::from(index));
-        std::thread::spawn(move || {
-            if let Ok(book) = open_reader(&index).and_then(|conn| Book::load(&conn))
-                && let Ok(mut kept) = slot.write()
-            {
-                *kept = Some(Arc::new(book));
+        {
+            let mut state = self.reading_book.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.reading {
+                state.again = true;
+                return;
             }
-            reading.store(false, Ordering::SeqCst);
+            state.reading = true;
+        }
+        let (slot, state, index) = (Arc::clone(&self.book), Arc::clone(&self.reading_book), PathBuf::from(index));
+        std::thread::spawn(move || {
+            loop {
+                if let Ok(book) = open_reader(&index).and_then(|conn| Book::load(&conn))
+                    && let Ok(mut kept) = slot.write()
+                {
+                    *kept = Some(Arc::new(book));
+                }
+                let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !std::mem::take(&mut state.again) {
+                    state.reading = false;
+                    return;
+                }
+            }
         });
     }
 }

@@ -28,6 +28,9 @@ struct Needle {
 #[derive(Debug, Clone)]
 pub struct Needles {
     needles: Vec<Needle>,
+    /// Quoted phrases: their words in order, nothing but punctuation and
+    /// spaces between.
+    phrases: Vec<Vec<Needle>>,
     mode: Mode,
 }
 
@@ -37,6 +40,7 @@ impl Needles {
     #[must_use]
     pub fn new<S: AsRef<str>>(terms: &[S], mode: Mode) -> Self {
         let mut needles = Vec::new();
+        let mut phrases = Vec::new();
         for term in terms {
             let term = term.as_ref();
             match mode {
@@ -50,13 +54,19 @@ impl Needles {
                     let prefix = term.ends_with('*');
                     let tokens: Vec<&str> = term.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
                     let last = tokens.len().saturating_sub(1);
-                    for (i, token) in tokens.into_iter().enumerate() {
-                        needles.push(Needle { word: fold(token), prefix: prefix && i == last });
+                    let words: Vec<Needle> = tokens
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, token)| Needle { word: fold(token), prefix: prefix && i == last })
+                        .collect();
+                    if words.len() > 1 && term.contains(char::is_whitespace) {
+                        phrases.push(words.clone());
                     }
+                    needles.extend(words);
                 }
             }
         }
-        Self { needles, mode }
+        Self { needles, phrases, mode }
     }
 
     /// Whether there is nothing to look for.
@@ -82,6 +92,9 @@ impl Needles {
                 }
             }
         }
+        for phrase in &self.phrases {
+            spans.extend((0..hay.len()).filter_map(|at| self.phrase_at(&hay, at, phrase).map(|end| (at, end))));
+        }
         spans.sort_unstable();
         spans.dedup_by(|b, a| {
             let merge = b.0 <= a.1;
@@ -91,6 +104,34 @@ impl Needles {
             merge
         });
         spans
+    }
+
+    /// Where `phrase` starting at `at` in `hay` ends, if it is there.
+    fn phrase_at(&self, hay: &[char], at: usize, phrase: &[Needle]) -> Option<usize> {
+        let mut i = at;
+        for (k, word) in phrase.iter().enumerate() {
+            if k > 0 {
+                let gap = i;
+                while i < hay.len() && !hay[i].is_alphanumeric() {
+                    i += 1;
+                }
+                if i == gap {
+                    return None;
+                }
+            }
+            let n = word.word.len();
+            if i + n > hay.len() || hay[i..i + n] != word.word[..] || !self.bounded(hay, i, n, word.prefix) {
+                return None;
+            }
+            i += n;
+        }
+        Some(i)
+    }
+
+    /// Whether `line` holds every phrase, its words in order.
+    fn phrases_in(&self, line: &str) -> bool {
+        let hay = fold(line);
+        self.phrases.iter().all(|phrase| (0..hay.len()).any(|at| self.phrase_at(&hay, at, phrase).is_some()))
     }
 
     fn bounded(&self, hay: &[char], at: usize, n: usize, prefix: bool) -> bool {
@@ -128,20 +169,21 @@ pub struct Hit {
 }
 
 /// The first line of `body` with one of `needles`: one its author wrote,
-/// else a quoted one.  None when no line has one, or nothing is sought.
+/// else a quoted one, a line holding every phrase before either.  None
+/// when no line has one, or nothing is sought.
 #[must_use]
 pub fn find(body: &str, needles: &Needles) -> Option<Hit> {
     if needles.is_empty() {
         return None;
     }
     let lines = || body.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty());
-    let first = |own: bool| {
-        lines().filter(|l| quoted(l) != own).find_map(|l| {
+    let first = |own: bool, whole: bool| {
+        lines().filter(|l| quoted(l) != own && (!whole || needles.phrases_in(l))).find_map(|l| {
             let spans = needles.spans(&l);
             (!spans.is_empty()).then(|| clip(&l, &spans))
         })
     };
-    first(true).or_else(|| first(false))
+    first(true, true).or_else(|| first(false, true)).or_else(|| first(true, false)).or_else(|| first(false, false))
 }
 
 /// Whether `line` quotes another message.
@@ -239,6 +281,16 @@ mod tests {
         assert_eq!(hit.spans, [(16, 20)]);
         assert_eq!(find("> only dash quoted", &needles).unwrap().snippet, "> only dash quoted");
         assert_eq!(find("nothing here", &needles), None);
+    }
+
+    #[test]
+    fn a_phrase_prefers_the_line_with_its_words_in_order() {
+        let needles = Needles::new(&["release date"], Mode::Words);
+        let body = "The release is near.\nWe set the release date today.\n";
+        let hit = find(body, &needles).unwrap();
+        assert_eq!(hit.snippet, "We set the release date today.");
+        assert_eq!(hit.spans, [(11, 23)], "the phrase marked whole");
+        assert_eq!(find("Release notes only.", &needles).unwrap().snippet, "Release notes only.", "words alone, failing that");
     }
 
     #[test]
