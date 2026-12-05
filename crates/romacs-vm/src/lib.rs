@@ -1606,8 +1606,6 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
-    /// Blocking waits reached where no other turn could run (`Vm::block`).
-    // GC_CLASS(Free)
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
