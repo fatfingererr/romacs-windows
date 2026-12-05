@@ -99,6 +99,16 @@ fn compute_thread_assignments(rows: &[EdgeRow]) -> ThreadBuild {
             id_to_node.insert(&row.message_id, idx);
         }
     }
+    let dangling = link_references(rows, &mut dsu, &mut id_to_node);
+    let updates = resolve_min_thread_ids(rows, &mut dsu);
+    ThreadBuild { updates, dangling }
+}
+
+fn link_references<'a>(
+    rows: &'a [EdgeRow],
+    dsu: &mut DisjointSet,
+    id_to_node: &mut FxHashMap<&'a str, usize>,
+) -> Vec<(String, i64)> {
     let present_count = rows.len();
     let mut dangling: FxHashMap<&str, i64> = FxHashMap::default();
     for (idx, row) in rows.iter().enumerate() {
@@ -117,7 +127,15 @@ fn compute_thread_assignments(rows: &[EdgeRow]) -> ThreadBuild {
             }
         }
     }
+    let mut out: Vec<(String, i64)> = dangling
+        .into_iter()
+        .map(|(mid, msg_id)| (mid.to_owned(), msg_id))
+        .collect();
+    out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    out
+}
 
+fn resolve_min_thread_ids(rows: &[EdgeRow], dsu: &mut DisjointSet) -> Vec<(i64, i64)> {
     let mut root_min_id: FxHashMap<usize, i64> = FxHashMap::default();
     let mut roots = Vec::with_capacity(rows.len());
     for (idx, row) in rows.iter().enumerate() {
@@ -125,28 +143,13 @@ fn compute_thread_assignments(rows: &[EdgeRow]) -> ThreadBuild {
         roots.push(root);
         root_min_id
             .entry(root)
-            .and_modify(|min_id| {
-                if row.id < *min_id {
-                    *min_id = row.id;
-                }
-            })
+            .and_modify(|min_id| *min_id = (*min_id).min(row.id))
             .or_insert(row.id);
     }
-
-    let updates = rows
-        .iter()
+    rows.iter()
         .zip(roots)
         .map(|(row, root)| (row.id, root_min_id[&root]))
-        .collect();
-    let mut dangling_vec: Vec<(String, i64)> = dangling
-        .into_iter()
-        .map(|(mid, msg_id)| (mid.to_owned(), msg_id))
-        .collect();
-    dangling_vec.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    ThreadBuild {
-        updates,
-        dangling: dangling_vec,
-    }
+        .collect()
 }
 
 fn save_dangling_refs(conn: &mut Connection, dangling: &[(String, i64)]) -> Result<(), MailError> {

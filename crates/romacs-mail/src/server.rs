@@ -134,7 +134,11 @@ impl SharedState {
 
     fn broadcast(&self, line: &str) {
         let Ok(mut guard) = self.clients.lock() else { return };
-        guard.retain(|(_, tx)| tx.try_send(line.to_owned()).is_ok());
+        // Never drop a live client on a full event queue; drop the redundant event instead.
+        guard.retain(|(_, tx)| match tx.try_send(line.to_owned()) {
+            Ok(()) | Err(crossbeam_channel::TrySendError::Full(_)) => true,
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => false,
+        });
     }
 
     fn emit_status(&self, force: bool) {

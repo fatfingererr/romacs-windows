@@ -1,10 +1,13 @@
 //! Thread display (`show`) and MIME attachment extraction (`part`).
 
 use crate::mime::{extract_part, parse_for_show};
-use crate::model::{MAX_INLINE_BODY_BYTES, MailError, ShowMessage};
+use crate::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailError, ShowMessage};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Reserve headroom for the JSON-RPC envelope around `{"messages":[...]}`.
+const SHOW_REPLY_BUDGET: usize = MAX_LINE_BYTES - 512;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -62,7 +65,41 @@ pub fn show_thread(
             attachments,
         });
     }
+    enforce_show_line_budget(&mut out, tmp_dir)?;
     Ok(out)
+}
+
+/// Ensure the serialized `show` reply fits under `MAX_LINE_BYTES` by spilling the largest
+/// remaining inline bodies to `body_file` until within budget.
+fn enforce_show_line_budget(msgs: &mut [ShowMessage], tmp_dir: &Path) -> Result<(), MailError> {
+    loop {
+        let payload = serde_json::json!({ "messages": msgs }).to_string();
+        if payload.len() <= SHOW_REPLY_BUDGET {
+            return Ok(());
+        }
+        let largest = msgs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.body.as_ref().map(|b| (i, b.len())))
+            .filter(|(_, len)| *len > 0)
+            .max_by_key(|(_, len)| *len)
+            .map(|(i, _)| i);
+        let Some(idx) = largest else {
+            return Ok(());
+        };
+        if let Some(body) = msgs[idx].body.take() {
+            let file_path = write_body_tmp(msgs[idx].id, &body, tmp_dir)?;
+            msgs[idx].body_file = Some(file_path);
+        }
+    }
+}
+
+fn write_body_tmp(msg_id: i64, body: &str, tmp_dir: &Path) -> Result<String, MailError> {
+    std::fs::create_dir_all(tmp_dir)?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_path = tmp_dir.join(format!("body-{msg_id}-{seq}.txt"));
+    std::fs::write(&file_path, body.as_bytes())?;
+    Ok(file_path.to_string_lossy().into_owned())
 }
 
 /// Extract 1-based MIME attachment `part_no` from `message_id` into `tmp_dir` and return its path.
@@ -99,11 +136,7 @@ fn spill_body_if_large(
     if body.len() <= MAX_INLINE_BODY_BYTES {
         return Ok((Some(body), None));
     }
-    std::fs::create_dir_all(tmp_dir)?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_path = tmp_dir.join(format!("body-{msg_id}-{seq}.txt"));
-    std::fs::write(&file_path, body.as_bytes())?;
-    Ok((None, Some(file_path.to_string_lossy().into_owned())))
+    Ok((None, Some(write_body_tmp(msg_id, &body, tmp_dir)?)))
 }
 
 fn load_thread_messages(conn: &Connection, thread_id: i64) -> Result<Vec<DbMsgRow>, MailError> {

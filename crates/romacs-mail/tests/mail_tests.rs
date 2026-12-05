@@ -16,7 +16,9 @@ use romacs_mail::mime::html::html_to_text;
 use romacs_mail::mime::{extract_part, parse_for_index, parse_for_show};
 use romacs_mail::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailConfig};
 use romacs_mail::query::compiler::{CompiledSearch, compile_message_where, compile_search};
-use romacs_mail::query::date::parse_date_range;
+use romacs_mail::query::date::{
+    days_from_civil, local_utc_offset, parse_date_range, parse_date_range_with_offset,
+};
 use romacs_mail::query::parser::{Expr, Term, parse_query};
 use romacs_mail::server::{ServerPaths, start_server};
 use serde_json::{Value, json};
@@ -828,4 +830,172 @@ fn materialized_search_no_blind_eviction_replace_refresh_and_startup_clear() {
         .unwrap();
     assert_eq!(leftover, 0, "daemon startup must clear search_results");
     handle2.stop();
+}
+
+#[test]
+fn local_timezone_dates_today_yesterday_and_calendar() {
+    // 2026-12-04 23:00:00 UTC is 2026-12-05 01:00:00 in UTC+2 (Europe/Athens winter).
+    let now_utc = days_from_civil(2026, 12, 4) * 86_400 + 23 * 3600;
+    let utc_plus_2 = |_| 2 * 3600;
+
+    let today = parse_date_range_with_offset("today", now_utc, utc_plus_2).expect("today");
+    let dec5_start_utc = days_from_civil(2026, 12, 5) * 86_400 - 2 * 3600;
+    let dec5_end_utc = days_from_civil(2026, 12, 6) * 86_400 - 2 * 3600 - 1;
+    assert_eq!(today.start, Some(dec5_start_utc));
+    assert_eq!(today.end, Some(dec5_end_utc));
+
+    let yesterday =
+        parse_date_range_with_offset("yesterday", now_utc, utc_plus_2).expect("yesterday");
+    assert_eq!(yesterday.start, Some(dec5_start_utc - 86_400));
+    assert_eq!(yesterday.end, Some(dec5_start_utc - 1));
+
+    let cal = parse_date_range_with_offset("2026-12-05", now_utc, utc_plus_2).expect("cal");
+    assert_eq!(cal, today);
+
+    // Host timezone lookup runs without error (and returns a valid offset in [-14h, +14h]).
+    let host_off = local_utc_offset(now_utc);
+    assert!((-14 * 3600..=14 * 3600).contains(&host_off));
+}
+
+#[test]
+fn show_enforces_total_line_budget_across_multiple_large_messages() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let body_chunk = "A".repeat(220 * 1024); // Under 256 KiB individually, 5x > 1 MiB total.
+    for i in 0..5 {
+        let irt = if i == 0 {
+            String::new()
+        } else {
+            "In-Reply-To: <budget-0@example.test>\r\n".into()
+        };
+        let raw = format!(
+            "Message-ID: <budget-{i}@example.test>\r\n\
+             {irt}\
+             From: Alice <alice@example.test>\r\n\
+             To: Bob <bob@example.test>\r\n\
+             Subject: Big Thread\r\n\
+             Date: Thu, 04 Dec 2026 08:0{i}:00 +0000\r\n\r\n\
+             {body_chunk}\r\n"
+        );
+        let _ = write_msg(&mail_root, "Inbox/cur", &format!("500{i}.{i}:2,S"), &raw);
+    }
+
+    let paths = ServerPaths {
+        index_path: tmp.path().join("data/index.sqlite"),
+        socket_path: tmp.path().join("run/mail.sock"),
+        tmp_dir: tmp.path().join("run/tmp"),
+    };
+    let handle = start_server(paths.clone()).unwrap().unwrap();
+    let mut client = MailClient::connect(&paths.socket_path).unwrap();
+    client
+        .call(
+            "configure",
+            &json!({"root": mail_root.to_string_lossy(), "ignore": [], "readonly": true, "accounts": []}),
+        )
+        .unwrap();
+    for _ in 0..50 {
+        let st = client.call("status", &json!({})).unwrap();
+        if st["index"]["messages"].as_i64() == Some(5) && st["index"]["indexing"].is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let reader = romacs_mail::db::schema::open_reader(&paths.index_path).unwrap();
+    let tid: i64 = reader
+        .query_row("SELECT id FROM threads LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let reply = client.call("show", &json!({"thread": tid})).expect("show fits under 1 MiB");
+    let msgs = reply["messages"].as_array().expect("messages array");
+    assert_eq!(msgs.len(), 5);
+    let spilled: Vec<&Value> = msgs.iter().filter(|m| m["body_file"].is_string()).collect();
+    assert!(!spilled.is_empty(), "at least one body must spill to fit 1 MiB line limit");
+    for m in spilled {
+        let path = m["body_file"].as_str().unwrap();
+        assert!(std::fs::read_to_string(path).unwrap().len() >= 220 * 1024);
+    }
+    handle.stop();
+}
+
+#[test]
+fn broadcast_keeps_slow_client_subscribed_after_full_queue() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let _ = write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "6000.1:2,S",
+        "Message-ID: <slow@example.test>\r\n\
+         From: Alice <alice@example.test>\r\n\
+         To: Bob <bob@example.test>\r\n\
+         Subject: Broadcast Test\r\n\
+         Date: Thu, 04 Dec 2026 08:00:00 +0000\r\n\r\nHi.\r\n",
+    );
+    let paths = ServerPaths {
+        index_path: tmp.path().join("data/index.sqlite"),
+        socket_path: tmp.path().join("run/mail.sock"),
+        tmp_dir: tmp.path().join("run/tmp"),
+    };
+    let handle = start_server(paths.clone()).unwrap().unwrap();
+    let mut driver = MailClient::connect(&paths.socket_path).unwrap();
+    driver
+        .call(
+            "configure",
+            &json!({"root": mail_root.to_string_lossy(), "ignore": [], "readonly": true, "accounts": []}),
+        )
+        .unwrap();
+    for _ in 0..50 {
+        let st = driver.call("status", &json!({})).unwrap();
+        if st["index"]["messages"].as_i64() == Some(1) && st["index"]["indexing"].is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    // Slow listener connects and does not read while >260 changed events fire.
+    let slow = UnixStream::connect(&paths.socket_path).unwrap();
+    slow.set_read_timeout(Some(std::time::Duration::from_millis(200)))
+        .unwrap();
+    for i in 0..270 {
+        let (add, rem) = if i % 2 == 0 {
+            (vec!["ping"], vec![])
+        } else {
+            (vec![], vec!["ping"])
+        };
+        driver
+            .call(
+                "tag",
+                &json!({"query": "id:slow@example.test", "add": add, "remove": rem}),
+            )
+            .unwrap();
+    }
+
+    // Drain queued lines on slow client.
+    let mut slow_reader = BufReader::new(slow);
+    let mut line = String::new();
+    let mut drained = 0usize;
+    loop {
+        line.clear();
+        match slow_reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => drained += 1,
+        }
+    }
+    assert!(drained > 0);
+
+    // Fire one more tag event after drain -> slow client MUST still receive it!
+    driver
+        .call(
+            "tag",
+            &json!({"query": "id:slow@example.test", "add": ["final-check"], "remove": []}),
+        )
+        .unwrap();
+    line.clear();
+    slow_reader
+        .read_line(&mut line)
+        .expect("slow client must stay subscribed after full queue");
+    let ev: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ev["method"], "changed");
+
+    handle.stop();
 }
