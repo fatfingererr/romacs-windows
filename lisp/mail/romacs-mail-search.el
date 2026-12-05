@@ -58,7 +58,7 @@ See `romacs-mail-search--narrow-width'.")
 (defconst romacs-mail-search--narrow-lead 10
   "Columns the narrow State and Date take, with their gaps.")
 
-(defconst romacs-mail-search--narrow-subject-col 21
+(defconst romacs-mail-search--narrow-subject-col 17
   "The column a narrow row's subject starts at: after a first name.")
 
 (defconst romacs-mail-search--header-hints
@@ -191,10 +191,11 @@ dates and first names, the hit line before tags and counts."
 
 (defun romacs-mail-search--subject-and-hit (subject count hit budget narrow char-px)
   "SUBJECT and COUNT, then HIT's excerpt, in BUDGET columns.
-The hit takes at most half the room (a third when NARROW), and none when
-what it would get is too short to read: then the subject has it all.
-CHAR-PX is the font cell width."
-  (let* ((room (min budget (max 10 (/ budget (if narrow 3 2)))
+The subject takes what it needs up to half the room (a third when NARROW),
+never under 14 columns, and the hit the rest; the hit has none when that
+is too short to read, the subject then all of it.  CHAR-PX is the font
+cell width."
+  (let* ((room (min budget (max 14 (/ budget (if narrow 3 2)))
                     (+ (string-width subject) (string-width count))))
          (hit (and hit (>= (- budget room) (if narrow 14 20)) hit))
          (room (if hit room budget)))

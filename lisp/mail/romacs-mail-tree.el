@@ -331,6 +331,13 @@ by the slot of the `hit' glyph."
   "Whether rows show as matches of a search or a filter, others as context."
   (and (or romacs-mail-tree--filter romacs-mail-tree--only romacs-mail-tree--query-matches) t))
 
+(defun romacs-mail-tree--fold-mark (hidden)
+  "The mark of a row with HIDDEN replies folded under it, or \"\"."
+  (if hidden
+      (concat (romacs-mail-glyph 'closed 'romacs-mail-count)
+              (propertize (format " +%d " hidden) 'face 'romacs-mail-count))
+    ""))
+
 (defun romacs-mail-tree--snippet-face (searching context)
   "The face of a row's line.  SEARCHING, a match's line reads as text; a
 CONTEXT row, kept for its place, stays readable, its date and rails
@@ -384,10 +391,7 @@ its room ends."
               terms))
      (concat (if (string-empty-p graph) "" (propertize graph 'face 'romacs-mail-rail))
              " "
-             (if hidden
-                 (concat (romacs-mail-glyph 'closed 'romacs-mail-count)
-                         (propertize (format " +%d " hidden) 'face 'romacs-mail-count))
-               "")
+             (romacs-mail-tree--fold-mark hidden)
              (if subject
                  (concat (romacs-mail-tree--highlight
                           (propertize subject 'face (cond (context '(italic romacs-mail-context))
