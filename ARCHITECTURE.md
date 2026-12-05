@@ -84,6 +84,7 @@ Each top-level entry, and what it holds:
   cargo-deny configuration; `.config/`: nextest; `rust-toolchain.toml`.
 - `flake.nix` and `flake.lock`: the toolchain and packages.
 - `Makefile`: the gates and Lisp checks; `.github/`: CI.
+- `.dir-locals.el`: the repository's Emacs directory-local settings.
 - `.gitattributes`, `.gitignore`, `README.md`, `AGENTS.md`,
   `ARCHITECTURE.md`, `CONTRACT.md` (the service boundary contract),
   `COPYING`, `NOTICE`.
