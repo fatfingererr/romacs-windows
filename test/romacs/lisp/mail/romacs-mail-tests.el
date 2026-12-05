@@ -663,7 +663,12 @@ and `fake-toasts'."
           (romacs-mail-search--run "from:alice")
           (should (romacs-mail-tests--wait (lambda () (= (length search-calls) 4))))
           (should-not romacs-mail-search--changed)
-          (should-not (romacs-mail-tests--wait (lambda () (= (length search-calls) 5)) 0.3)))))))
+          (should-not (romacs-mail-tests--wait (lambda () (= (length search-calls) 5)) 0.3))
+          ;; A first search, no rows yet, waits the same way.
+          (setq romacs-mail-search--source nil
+                romacs-mail-search--pending "from:alice")
+          (romacs-mail-search--on-changed (romacs-agent-rpc-object "threads" [1]))
+          (should romacs-mail-search--changed))))))
 
 (ert-deftest romacs-mail-autostart-schedules-on-startup-and-late-account ()
   (romacs-mail-tests--with-daemon #'romacs-mail-tests--default-handler

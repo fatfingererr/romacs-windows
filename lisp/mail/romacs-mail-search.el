@@ -458,17 +458,18 @@ the list; while a search is asked, once it is answered."
     (dolist (buf (buffer-list))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (when (and (derived-mode-p 'romacs-mail-search-mode)
-                     romacs-mail-search--source)
+          (when (derived-mode-p 'romacs-mail-search-mode)
             (when (hash-table-p romacs-mail-search--hits)
               (if ids
                   (dolist (id ids) (remhash id romacs-mail-search--hits))
                 (clrhash romacs-mail-search--hits)))
             (cond
+             ;; Also the first search, before there are rows.
+             (romacs-mail-search--pending (setq romacs-mail-search--changed t))
+             ((not romacs-mail-search--source))
              ((not (and (integerp romacs-mail-search--search-id)
                         romacs-mail-search--query))
               (romacs-rows-changed romacs-mail-search--source ids))
-             (romacs-mail-search--pending (setq romacs-mail-search--changed t))
              (t (romacs-mail-search--run romacs-mail-search--query romacs-mail-search--live)))))))))
 
 (defun romacs-mail-search--on-status (_params)
