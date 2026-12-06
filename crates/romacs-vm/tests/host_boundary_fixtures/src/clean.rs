@@ -14,7 +14,7 @@ fn near_misses(p: &Path, meta: &Metadata) {
     meta.file_type().is_file();
     romacs_fs::read(p);
     canonicalize_char(c);
-    TtyPalette::canonicalize("White");
+    ColorSpec::canonicalize("White");
     env!("CARGO_MANIFEST_DIR");
     libc::getpid_like();
     std::process::id_like();

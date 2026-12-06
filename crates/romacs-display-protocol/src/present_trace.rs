@@ -47,17 +47,6 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    RedisplayStart,
-    RedisplayEnd,
-    ResolveLayoutStart,
-    ResolveLayoutEnd,
-    FontifyStart,
-    FontifyEnd,
-    ModeLineStart,
-    ModeLineEnd,
-    ResolveStart,
-    ResolveEnd,
-    CoverageRetry,
     InputReceived,
     AcquireStart,
     AcquireEnd,
@@ -73,16 +62,6 @@ pub enum Stage {
     PresentCallStart,
     PresentCallEnd,
     Replaced,
-    FontMissStart,
-    FontMissEnd,
-    FallbackStart,
-    FallbackEnd,
-    FontLoadStart,
-    FontLoadEnd,
-    ShapeStart,
-    ShapeEnd,
-    LayoutQueryStart,
-    LayoutQueryEnd,
 
     Publish,
     RenderStart,
@@ -442,11 +421,6 @@ impl Stamp {
 }
 
 /// Preserve the compositor's native timestamp/domain, not callback receive time.
-#[inline]
-pub fn presented(frame: u64, presentation: PresentationId, clock_id: u32, ns: u64) {
-    presented_draw(frame, presentation, clock_id, ns, None);
-}
-
 pub fn presented_draw(
     frame: u64,
     presentation: PresentationId,

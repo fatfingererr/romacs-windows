@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use crate::{
-    DeviceScale, DeviceSurfacePoint, DrawableSurface, GeometrySize, LogicalPixels, PresentMapping,
+    DeviceScale, DrawableSurface, GeometryPoint, GeometrySize, LogicalPixels, PresentMapping,
     PresentationExtent, PresentationId, PresentedFramePoint, RootSurfaceSpace, SurfaceState,
 };
 
@@ -50,13 +50,22 @@ fn present_mapping_clips_stale_maximize_presentation_without_stretching_it() {
     assert_close(device.y(), 1193.5);
 
     let inside = mapping
-        .frame_from_device(DeviceSurfacePoint::from_px(1000.0, 100.0).unwrap())
+        .frame_from_surface(
+            GeometryPoint::<RootSurfaceSpace, LogicalPixels>::from_px(1000.0 / 1.75, 100.0 / 1.75)
+                .unwrap(),
+        )
         .unwrap();
     assert_close(inside.x(), 571.4286);
     assert_close(inside.y(), 57.1429);
     assert!(
         mapping
-            .frame_from_device(DeviceSurfacePoint::from_px(2000.0, 100.0).unwrap())
+            .frame_from_surface(
+                GeometryPoint::<RootSurfaceSpace, LogicalPixels>::from_px(
+                    2000.0 / 1.75,
+                    100.0 / 1.75,
+                )
+                .unwrap(),
+            )
             .is_none()
     );
 }
@@ -97,7 +106,9 @@ fn empty_presentation_has_no_visible_content() {
     assert!(mapping.visible_content_rect().is_none());
     assert!(
         mapping
-            .frame_from_device(DeviceSurfacePoint::from_px(0.0, 0.0).unwrap())
+            .frame_from_surface(
+                GeometryPoint::<RootSurfaceSpace, LogicalPixels>::from_px(0.0, 0.0).unwrap(),
+            )
             .is_none()
     );
 }
@@ -125,14 +136,16 @@ fn native_titlebar_reserves_surface_space_without_scaling_editor_coordinates() {
         (0.0, 28.0, 800.0, 572.0)
     );
     let point = mapping
-        .device_from_frame(PresentedFramePoint::from_px(10.0, 20.0).unwrap())
+        .surface_from_frame(PresentedFramePoint::from_px(10.0, 20.0).unwrap())
         .unwrap();
-    assert_eq!((point.x(), point.y()), (20.0, 96.0));
-    let round_trip = mapping.frame_from_device(point).unwrap();
+    assert_eq!((point.x(), point.y()), (10.0, 48.0));
+    let round_trip = mapping.frame_from_surface(point).unwrap();
     assert_eq!((round_trip.x(), round_trip.y()), (10.0, 20.0));
     assert!(
         mapping
-            .frame_from_device(DeviceSurfacePoint::from_px(20.0, 40.0).unwrap())
+            .frame_from_surface(
+                GeometryPoint::<RootSurfaceSpace, LogicalPixels>::from_px(10.0, 20.0).unwrap(),
+            )
             .is_none()
     );
 }

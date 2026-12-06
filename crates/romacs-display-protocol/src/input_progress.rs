@@ -82,12 +82,6 @@ impl InputReceipt {
     pub fn taken(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
-
-    /// Whether OTHER is a receipt for the same event.
-    #[must_use]
-    pub fn same_input(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
 }
 
 #[cfg(test)]
@@ -113,12 +107,5 @@ mod tests {
         assert_eq!(delivery.clone().generation(), 42);
         assert_eq!(InputDelivery::new().ingress(), None);
         assert_eq!(InputDelivery::new().generation(), 0);
-    }
-
-    #[test]
-    fn a_receipt_names_its_own_event_only() {
-        let delivery = InputDelivery::new();
-        assert!(delivery.receipt().same_input(&delivery.receipt()));
-        assert!(!delivery.receipt().same_input(&InputDelivery::new().receipt()));
     }
 }

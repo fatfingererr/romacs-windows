@@ -184,7 +184,7 @@ fn every_transition_easing_name_round_trips() {
     // comes straight from the enum, so a new easing joins the menu without
     // anyone remembering to add it — and this proves the menu is parseable.
     for name in <TransitionEasing as VariantNames>::VARIANTS {
-        let parsed = TransitionEasing::from_str(name);
+        let parsed: TransitionEasing = name.parse().expect("variant name must parse");
         let back: &'static str = parsed.into();
         assert_eq!(
             back, *name,

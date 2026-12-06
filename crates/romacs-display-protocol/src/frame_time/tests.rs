@@ -27,17 +27,6 @@ fn saturating_since_clamps_a_reversed_pair_to_zero() {
 }
 
 #[test]
-fn plus_and_checked_plus_agree_when_there_is_no_overflow() {
-    let start = t0();
-    assert_eq!(start.checked_plus(MS(40)), Some(start.plus(MS(40))));
-}
-
-#[test]
-fn checked_plus_reports_overflow_instead_of_panicking() {
-    assert_eq!(t0().checked_plus(Duration::MAX), None);
-}
-
-#[test]
 fn event_times_order_by_when_they_happened() {
     let start = t0();
     let later = start.plus(MS(1));

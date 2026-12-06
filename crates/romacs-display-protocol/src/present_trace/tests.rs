@@ -49,10 +49,10 @@ fn span_records_nested_drop_and_unwind_with_exact_identities() {
         assert_eq!(
             stages,
             [
-                "redisplay_start",
-                "fontify_start",
-                "fontify_end",
-                "redisplay_end"
+                "acquire_start",
+                "tessellate_start",
+                "tessellate_end",
+                "acquire_end"
             ]
         );
         for (index, record) in records.iter().enumerate() {
@@ -76,12 +76,12 @@ fn span_records_nested_drop_and_unwind_with_exact_identities() {
     init();
     let _ = std::panic::catch_unwind(|| {
         let _outer = Span::new(
-            Stage::RedisplayStart,
-            Stage::RedisplayEnd,
+            Stage::AcquireStart,
+            Stage::AcquireEnd,
             7,
             Some(PresentationId::new(42)),
         );
-        let _inner = Span::new(Stage::FontifyStart, Stage::FontifyEnd, 8, None);
+        let _inner = Span::new(Stage::TessellateStart, Stage::TessellateEnd, 8, None);
         panic!("exercise scope unwind");
     });
     shutdown();
@@ -93,7 +93,7 @@ fn span_disabled_does_not_create_trace() {
     if trace_child("span_disabled_does_not_create_trace", false).is_some() {
         return;
     }
-    let _span = Span::new(Stage::RedisplayStart, Stage::RedisplayEnd, 7, None);
+    let _span = Span::new(Stage::AcquireStart, Stage::AcquireEnd, 7, None);
     assert!(!enabled());
     shutdown();
 }
@@ -233,17 +233,6 @@ fn formatting_preserves_identity_domain_and_paired_publish_clocks() {
 #[test]
 fn stage_labels_and_optional_realtime_are_unambiguous() {
     for (stage, label) in [
-        (Stage::RedisplayStart, "redisplay_start"),
-        (Stage::RedisplayEnd, "redisplay_end"),
-        (Stage::ResolveLayoutStart, "resolve_layout_start"),
-        (Stage::ResolveLayoutEnd, "resolve_layout_end"),
-        (Stage::FontifyStart, "fontify_start"),
-        (Stage::FontifyEnd, "fontify_end"),
-        (Stage::ModeLineStart, "mode_line_start"),
-        (Stage::ModeLineEnd, "mode_line_end"),
-        (Stage::ResolveStart, "resolve_start"),
-        (Stage::ResolveEnd, "resolve_end"),
-        (Stage::CoverageRetry, "coverage_retry"),
         (Stage::InputReceived, "input_received"),
         (Stage::AcquireStart, "acquire_start"),
         (Stage::AcquireEnd, "acquire_end"),
@@ -254,6 +243,11 @@ fn stage_labels_and_optional_realtime_are_unambiguous() {
         (Stage::NonRootStart, "non_root_start"),
         (Stage::NonRootEnd, "non_root_end"),
         (Stage::GpuDone, "gpu_done"),
+        (Stage::SubmitStart, "submit_start"),
+        (Stage::SubmitEnd, "submit_end"),
+        (Stage::PresentCallStart, "present_call_start"),
+        (Stage::PresentCallEnd, "present_call_end"),
+        (Stage::Replaced, "replaced"),
         (Stage::RenderStart, "render_start"),
         (Stage::Submit, "submit"),
         (Stage::Present, "present"),
@@ -416,7 +410,7 @@ fn environment_trace_writes_and_drains_jsonl() {
                 record(stage, 7, PresentationId::new(42));
             }
         }
-        presented(7, PresentationId::new(42), 17, 999);
+        presented_draw(7, PresentationId::new(42), 17, 999, None);
         shutdown();
         return;
     }

@@ -78,7 +78,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         &root,
         false,
         &style,
-        false,
     )
     .unwrap();
     renderer.place_native_content_with_opacity(
@@ -147,7 +146,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
             &root,
             false,
             &style,
-            false,
         )
         .unwrap();
         let data = pixels(&renderer, &out);

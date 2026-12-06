@@ -15,58 +15,11 @@
 //! `tty-color-define` (lisp/term/tty-colors.el:839-861).  Nothing outside Lisp
 //! can re-derive that number.
 
-/// The number GNU's realized face carries for a terminal frame.
-///
-/// GNU packs both readings into the one `unsigned long` and disambiguates them
-/// at the writer with `tty->TF_rgb_separate`; naming them as variants here makes
-/// the two spellings unconfusable -- an [`Indexed`](Self::Indexed) colour cannot
-/// be emitted as `38;2;R;G;B`, and a [`Direct`](Self::Direct) colour cannot be
-/// emitted as `38;5;N`.
-///
-/// There is deliberately NO constructor from an RGB triple.  The only way to
-/// obtain a value is [`TerminalColor::from_tty_color_desc`], i.e. from the
-/// number `tty-color-desc` returned, so no layer downstream of face realization
-/// can invent an index by quantizing on its own.
+/// The number a realized face carries for a terminal colour slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TerminalColor {
-    /// An entry of this terminal's `tty-color-alist`: the INDEX
-    /// `tty-color-desc` returned (lisp/term/tty-colors.el:975-987), which came
-    /// either from an exact name match or from `tty-color-approximate`'s search
-    /// over the registered palette (:875-915).
+    /// An indexed palette colour (ANSI / 256-colour table).
     Indexed(u16),
-    /// A direct 24-bit colour.  On a terminal whose `display-color-cells` is
-    /// 16777216, `tty-color-desc` answers `tty-color-24bit`'s packed
-    /// `0xRRGGBB` pixel in the INDEX position (lisp/term/tty-colors.el:829-838),
-    /// and GNU's `TF_rgb_separate` `setaf` splits it back into three channels.
+    /// A direct 24-bit sRGB colour.
     Direct { r: u8, g: u8, b: u8 },
 }
-
-impl TerminalColor {
-    /// Read the INDEX element of a `tty-color-desc` answer under a terminal
-    /// reporting `color_cells` cells.
-    ///
-    /// The 16777216 test is `tty-color-24bit`'s own
-    /// (lisp/term/tty-colors.el:834): above it the INDEX *is* the packed pixel,
-    /// below it the INDEX is a palette subscript.  Returns `None` for a value
-    /// that is not a colour at all -- a negative number, or one wider than the
-    /// palette subscript a terminfo `setaf` can take -- so a malformed Lisp
-    /// answer cannot become a colour.
-    #[must_use]
-    pub(crate) fn from_tty_color_desc(index: i64, color_cells: i64) -> Option<Self> {
-        if index < 0 {
-            return None;
-        }
-        if color_cells >= 16_777_216 {
-            let pixel = u32::try_from(index).ok()?;
-            return Some(Self::Direct {
-                r: ((pixel >> 16) & 0xFF) as u8,
-                g: ((pixel >> 8) & 0xFF) as u8,
-                b: (pixel & 0xFF) as u8,
-            });
-        }
-        u16::try_from(index).ok().map(Self::Indexed)
-    }
-}
-
-#[cfg(test)]
-mod tests;

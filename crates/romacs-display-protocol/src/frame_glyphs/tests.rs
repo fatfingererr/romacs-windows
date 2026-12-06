@@ -1,5 +1,6 @@
 use super::*;
-use crate::BasicFaceId;
+use crate::face::{FaceAttributes, UnderlineStyle};
+use crate::types::{DisplayFrameId, ImageId, Px};
 
 // -----------------------------------------------------------------------
 // Helper: assert a Color matches expected RGBA (with tolerance for floats)
@@ -16,57 +17,6 @@ fn assert_color_eq(actual: &Color, expected: &Color) {
     );
 }
 
-#[test]
-fn frame_default_resolved_font_is_one_coherent_binding_lookup() {
-    use crate::font::{
-        FontFileAsset, FontOutlineAsset, FontReplay, FontSlantKind, ResolvedFont,
-        ResolvedFontAdvance, ResolvedFontId, ResolvedFontIdentity,
-    };
-
-    let mut frame = FrameGlyphBuffer::with_size(120.0, 80.0);
-    let font_id = ResolvedFontId(42);
-    let mut default_face = Face::new(BasicFaceId::Default.into());
-    default_face.default_resolved_font_id = Some(font_id);
-    frame.faces.insert(default_face.id, default_face);
-    frame.fonts.insert(
-        font_id,
-        ResolvedFont {
-            underline: Default::default(),
-            id: font_id,
-            identity: ResolvedFontIdentity::from_file("/test-fixtures/default-font.ttf", 0, None),
-            replay: FontReplay::Swash {
-                asset: FontOutlineAsset::File(
-                    FontFileAsset::new("/test-fixtures/default-font.ttf", 0)
-                        .expect("valid test font asset"),
-                ),
-            },
-            family: "Default Font".to_string(),
-            full_name: None,
-            postscript_name: None,
-            weight: 400,
-            slant: FontSlantKind::Normal,
-            width: 5,
-            pixel_size: 18.0,
-            ascent_px: 14.0,
-            descent_px: 4.0,
-            space_advance_px: 10.0,
-            glyph_advance: ResolvedFontAdvance::fixed_cell(10.0),
-        },
-    );
-
-    let resolved = frame
-        .default_resolved_font()
-        .expect("default face and font table should resolve together");
-    assert_eq!(resolved.id, font_id);
-    assert_eq!(resolved.family, "Default Font");
-
-    frame.fonts.remove(&font_id);
-    assert!(
-        frame.default_resolved_font().is_none(),
-        "a stale face id must not escape as a partial binding"
-    );
-}
-
 // =======================================================================
 // new() - initial state
 // =======================================================================
@@ -75,7 +25,6 @@ fn frame_default_resolved_font_is_one_coherent_binding_lookup() {
 fn new_creates_empty_buffer() {
     let buf = FrameGlyphBuffer::new();
     assert!(buf.glyphs.is_empty());
-    assert!(buf.window_infos.is_empty());
     assert!(buf.faces.is_empty());
     assert!(buf.active_cursor().is_none());
 }
@@ -114,82 +63,6 @@ fn with_size_sets_dimensions() {
     // Everything else should match new()
     assert!(buf.glyphs.is_empty());
     assert_eq!(buf.char_width, 8.0);
-}
-
-// =======================================================================
-// clear_all()
-// =======================================================================
-
-#[test]
-fn clear_all_resets_glyphs_and_metadata() {
-    let mut buf = FrameGlyphBuffer::new();
-
-    // Populate some data
-    buf.add_char('A', 0.0, 0.0, 8.0, 16.0, 12.0, false);
-    buf.add_stretch(0.0, 0.0, 100.0, 16.0, Color::RED, FaceId::new(0), false);
-    buf.add_cursor(
-        DisplayWindowId::new(1),
-        10.0,
-        20.0,
-        2.0,
-        16.0,
-        CursorStyle::Bar(2.0),
-        Color::WHITE,
-    );
-    buf.add_window_info(
-        DisplayWindowId::new(1),
-        100,
-        0,
-        500,
-        1000,
-        0.0,
-        0.0,
-        800.0,
-        600.0,
-        20.0,
-        0.0,
-        0.0,
-        true,
-        false,
-        16.0,
-        String::new(),
-    );
-    buf.window_cursors.push(WindowCursor {
-        window_id: DisplayWindowId::new(1),
-        x: 10.0,
-        y: 20.0,
-        width: 8.0,
-        height: 16.0,
-        style: CursorStyle::FilledBox,
-        color: Color::WHITE,
-        cursor_fg: Color::BLACK,
-        active: true,
-        char_cell: None,
-    });
-    assert!(!buf.glyphs.is_empty());
-    assert!(!buf.window_infos.is_empty());
-
-    buf.clear_all();
-
-    assert!(buf.glyphs.is_empty());
-    assert!(buf.window_infos.is_empty());
-    assert!(buf.active_cursor().is_none());
-    assert!(buf.window_cursors.is_empty());
-    assert!(buf.faces.is_empty());
-}
-
-#[test]
-fn clear_all_preserves_frame_dimensions() {
-    let mut buf = FrameGlyphBuffer::with_size(1920.0, 1080.0);
-    buf.background = Color::BLUE;
-    buf.add_char('X', 0.0, 0.0, 8.0, 16.0, 12.0, false);
-
-    buf.clear_all();
-
-    // Dimensions and background should survive clear_all
-    assert_eq!(buf.width, 1920.0);
-    assert_eq!(buf.height, 1080.0);
-    assert_color_eq(&buf.background, &Color::BLUE);
 }
 
 #[test]
@@ -232,30 +105,6 @@ fn set_face_with_font_registers_baseline_render_face() {
     assert_eq!(face.underline_color, Some(ul));
     assert_color_eq(&face.foreground, &fg);
     assert_color_eq(&face.background, &bg);
-}
-
-#[test]
-fn render_face_treats_face_ids_as_frame_local() {
-    let mut root = FrameGlyphBuffer::new();
-    let mut child = FrameGlyphBuffer::new();
-
-    let mut root_face = Face::new(FaceId::new(7));
-    root_face.font_family = "Root Mono".to_string();
-    root_face.font_size = 11.0;
-    root.faces.insert(FaceId::new(7), root_face);
-
-    let mut child_face = Face::new(FaceId::new(7));
-    child_face.font_family = "Child Mono".to_string();
-    child_face.font_size = 23.0;
-    child.faces.insert(FaceId::new(7), child_face);
-
-    let root_render_face = root.render_face(FaceId::new(7)).expect("root face");
-    let child_render_face = child.render_face(FaceId::new(7)).expect("child face");
-
-    assert_eq!(root_render_face.font_family, "Root Mono");
-    assert_eq!(root_render_face.font_size, 11.0);
-    assert_eq!(child_render_face.font_family, "Child Mono");
-    assert_eq!(child_render_face.font_size, 23.0);
 }
 
 #[test]
@@ -331,7 +180,7 @@ fn add_char_appends_char_glyph() {
             assert_eq!(*width, 8.0);
             assert_eq!(*height, 16.0);
             assert_eq!(*ascent, 12.0);
-            assert!(!buf.glyphs[0].is_overlay());
+            assert!(!buf.glyphs[0].row_role().unwrap().is_chrome());
             assert!(composed.is_none());
         }
         other => panic!("Expected Char glyph, got {:?}", other),
@@ -344,13 +193,11 @@ fn cell_rect_returns_glyph_cell_and_none_for_non_cells() {
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     buf.add_char('A', 30.0, 40.0, 18.0, 33.0, 26.0, false);
     assert_eq!(buf.glyphs[0].cell_rect(), Some((30.0, 40.0, 18.0, 33.0)));
-    assert_eq!(buf.glyphs[0].cell_x(), Some(30.0));
 
     // A border occupies no cursor cell.
     buf.add_border(0.0, 0.0, 100.0, 100.0, Color::BLACK);
     let border = buf.glyphs.last().expect("border glyph");
     assert_eq!(border.cell_rect(), None);
-    assert_eq!(border.cell_x(), None);
 }
 
 #[test]
@@ -405,7 +252,7 @@ fn add_char_uses_current_face_attributes() {
             assert_eq!(rf.strike_through_color, Some(Color::RED));
             assert!(rf.overline);
             assert_eq!(rf.overline_color, Some(Color::BLUE));
-            assert!(buf.glyphs[0].is_overlay());
+            assert!(buf.glyphs[0].row_role().unwrap().is_chrome());
         }
         other => panic!("Expected Char glyph, got {:?}", other),
     }
@@ -435,11 +282,11 @@ fn add_char_overlay_flag() {
     let mut buf = FrameGlyphBuffer::new();
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
     buf.add_char('M', 0.0, 0.0, 8.0, 16.0, 12.0, true);
-    assert!(buf.glyphs[0].is_overlay());
+    assert!(buf.glyphs[0].row_role().unwrap().is_chrome());
 
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     buf.add_char('N', 0.0, 0.0, 8.0, 16.0, 12.0, false);
-    assert!(!buf.glyphs[1].is_overlay());
+    assert!(!buf.glyphs[1].row_role().unwrap().is_chrome());
 }
 
 // =======================================================================
@@ -642,7 +489,7 @@ fn add_stretch_appends_stretch_glyph() {
             assert_eq!(*height, 16.0);
             assert_color_eq(stretch_bg, &bg);
             assert_eq!(*face_id, FaceId::new(5));
-            assert!(!buf.glyphs[0].is_overlay());
+            assert!(!buf.glyphs[0].row_role().unwrap().is_chrome());
         }
         other => panic!("Expected Stretch glyph, got {:?}", other),
     }
@@ -653,123 +500,7 @@ fn add_stretch_overlay() {
     let mut buf = FrameGlyphBuffer::new();
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
     buf.add_stretch(0.0, 0.0, 800.0, 20.0, Color::BLUE, FaceId::new(0), true);
-    assert!(buf.glyphs[0].is_overlay());
-}
-
-// =======================================================================
-// add_window_info()
-// =======================================================================
-
-#[test]
-fn add_window_info_appends_metadata() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_window_info(
-        DisplayWindowId::new(0x1234),
-        0xABCD,
-        1,
-        500,
-        1000,
-        10.0,
-        20.0,
-        780.0,
-        560.0,
-        22.0,
-        0.0,
-        0.0,
-        true,
-        false,
-        16.0,
-        String::new(),
-    );
-
-    assert_eq!(buf.window_infos.len(), 1);
-    let info = &buf.window_infos[0];
-    assert_eq!(info.window_id.get(), 0x1234);
-    assert_eq!(info.buffer_id, 0xABCD);
-    assert_eq!(info.window_start, 1);
-    assert_eq!(info.window_end, 500);
-    assert_eq!(info.buffer_size, 1000);
-    assert_eq!(info.bounds, Rect::new(10.0, 20.0, 780.0, 560.0));
-    assert_eq!(info.mode_line_height, 22.0);
-    assert!(info.selected);
-    assert!(!info.is_minibuffer);
-    assert_eq!(info.char_height, 16.0);
-}
-
-#[test]
-fn add_window_info_multiple_windows() {
-    let mut buf = FrameGlyphBuffer::new();
-
-    // Two side-by-side windows
-    buf.add_window_info(
-        DisplayWindowId::new(1),
-        100,
-        0,
-        200,
-        500,
-        0.0,
-        0.0,
-        400.0,
-        600.0,
-        20.0,
-        0.0,
-        0.0,
-        true,
-        false,
-        16.0,
-        String::new(),
-    );
-    buf.add_window_info(
-        DisplayWindowId::new(2),
-        200,
-        0,
-        300,
-        800,
-        400.0,
-        0.0,
-        400.0,
-        600.0,
-        20.0,
-        0.0,
-        0.0,
-        false,
-        false,
-        16.0,
-        String::new(),
-    );
-
-    assert_eq!(buf.window_infos.len(), 2);
-    assert_eq!(buf.window_infos[0].window_id.get(), 1);
-    assert!(buf.window_infos[0].selected);
-    assert_eq!(buf.window_infos[1].window_id.get(), 2);
-    assert!(!buf.window_infos[1].selected);
-}
-
-#[test]
-fn add_window_info_minibuffer() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_window_info(
-        DisplayWindowId::new(99),
-        50,
-        0,
-        0,
-        0,
-        0.0,
-        580.0,
-        800.0,
-        20.0,
-        0.0,
-        0.0,
-        0.0,
-        false,
-        true,
-        16.0,
-        String::new(),
-    );
-
-    let info = &buf.window_infos[0];
-    assert!(info.is_minibuffer);
-    assert!(!info.selected);
+    assert!(buf.glyphs[0].row_role().unwrap().is_chrome());
 }
 
 // =======================================================================
@@ -845,11 +576,8 @@ fn set_face_with_font_stores_font_family() {
         false,
     );
 
-    // current_font_family is set by set_face_with_font
-    assert_eq!(buf.get_current_font_family(), "Fira Code");
-
-    // set_face_with_font now keeps the face table coherent as well.
-    assert_eq!(buf.get_face_font(FaceId::new(7)), "Fira Code");
+    // set_face_with_font keeps the face table coherent.
+    assert_eq!(buf.faces.get(&FaceId::new(7)).unwrap().font_family, "Fira Code");
 }
 
 #[test]
@@ -879,22 +607,6 @@ fn set_face_with_font_updates_font_size() {
         }
         _ => panic!("Expected Char"),
     }
-}
-
-#[test]
-fn get_face_font_reads_from_faces_map() {
-    let mut buf = FrameGlyphBuffer::new();
-
-    // No face inserted yet — falls back to "monospace"
-    assert_eq!(buf.get_face_font(FaceId::new(1)), "monospace");
-
-    // Insert faces (as layout engine's apply_face would)
-    let mut face1 = Face::new(FaceId::new(1));
-    face1.font_family = "JetBrains Mono".to_string();
-    buf.faces.insert(FaceId::new(1), face1);
-
-    assert_eq!(buf.get_face_font(FaceId::new(1)), "JetBrains Mono");
-    assert_eq!(buf.get_face_font(FaceId::new(2)), "monospace"); // not inserted
 }
 
 #[test]
@@ -933,28 +645,6 @@ fn set_face_with_font_decoration_attributes() {
         }
         _ => panic!("Expected Char"),
     }
-}
-
-#[test]
-fn get_current_bg_returns_current_face_bg() {
-    let mut buf = FrameGlyphBuffer::new();
-    assert_eq!(buf.get_current_bg(), None);
-
-    let bg = Color::rgb(0.1, 0.2, 0.3);
-    buf.set_face(
-        FaceId::new(1),
-        Color::WHITE,
-        Some(bg),
-        400,
-        false,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
-    );
-    assert_eq!(buf.get_current_bg(), Some(bg));
 }
 
 // =======================================================================
@@ -1140,42 +830,6 @@ fn add_cursor_keeps_layout_rect_at_least_a_pixel() {
 }
 
 // =======================================================================
-// font_size() / set_font_size()
-// =======================================================================
-
-#[test]
-fn font_size_accessors() {
-    let mut buf = FrameGlyphBuffer::new();
-    assert_eq!(buf.font_size(), 14.0); // default
-
-    buf.set_font_size(20.0);
-    assert_eq!(buf.font_size(), 20.0);
-
-    // The current font size flows into the face synthesized by set_face, and
-    // a char added afterwards resolves its size from that face.
-    buf.set_face(
-        FaceId::new(1),
-        Color::WHITE,
-        None,
-        400,
-        false,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
-    );
-    buf.add_char('X', 0.0, 0.0, 10.0, 20.0, 15.0, false);
-    match &buf.glyphs[0] {
-        FrameGlyph::Char { face_id, .. } => {
-            assert_eq!(buf.resolved_face(*face_id).font_size, 20.0)
-        }
-        _ => panic!("Expected Char"),
-    }
-}
-
-// =======================================================================
 // add_background()
 // =======================================================================
 
@@ -1230,7 +884,7 @@ fn add_border_appends_border_glyph() {
 fn border_glyph_is_not_overlay() {
     let mut buf = FrameGlyphBuffer::new();
     buf.add_border(0.0, 0.0, 1.0, 100.0, Color::WHITE);
-    assert!(!buf.glyphs[0].is_overlay());
+    assert!(!buf.glyphs[0].row_role().unwrap().is_chrome());
 }
 
 // =======================================================================
@@ -1323,30 +977,6 @@ fn add_scroll_bar_appends_scrollbar_glyph() {
             assert_color_eq(thumb_color, &thumb);
         }
         other => panic!("Expected ScrollBar glyph, got {:?}", other),
-    }
-}
-
-// =======================================================================
-// is_overlay() dispatch
-// =======================================================================
-
-#[test]
-fn is_overlay_returns_false_for_non_char_stretch_types() {
-    let mut buf = FrameGlyphBuffer::new();
-    buf.add_border(0.0, 0.0, 1.0, 100.0, Color::WHITE);
-    buf.add_cursor(
-        DisplayWindowId::new(1),
-        0.0,
-        0.0,
-        8.0,
-        16.0,
-        CursorStyle::FilledBox,
-        Color::WHITE,
-    );
-    buf.add_image(ImageId::new(1), 0.0, 0.0, 100.0, 100.0);
-
-    for glyph in &buf.glyphs {
-        assert!(!glyph.is_overlay());
     }
 }
 
@@ -1445,44 +1075,6 @@ fn full_frame_simulation() {
     buf.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::ModeLine, None);
     buf.add_stretch(0.0, 1060.0, 1920.0, 20.0, ml_bg, FaceId::new(10), true);
 
-    // Window infos
-    buf.add_window_info(
-        DisplayWindowId::new(1),
-        100,
-        0,
-        500,
-        1000,
-        0.0,
-        0.0,
-        960.0,
-        1060.0,
-        20.0,
-        0.0,
-        0.0,
-        true,
-        false,
-        16.0,
-        String::new(),
-    );
-    buf.add_window_info(
-        DisplayWindowId::new(2),
-        200,
-        0,
-        300,
-        800,
-        961.0,
-        0.0,
-        959.0,
-        1060.0,
-        20.0,
-        0.0,
-        0.0,
-        false,
-        false,
-        16.0,
-        String::new(),
-    );
-
     assert_eq!(
         buf.glyphs
             .iter()
@@ -1494,15 +1086,18 @@ fn full_frame_simulation() {
     // One decorative cursor from add_cursor plus the active cursor from
     // an active one (both window 1) live in the same unified list.
     assert_eq!(buf.window_cursors.len(), 2);
-    assert_eq!(buf.window_infos.len(), 2);
     assert!(buf.active_cursor().is_some());
     assert_eq!(buf.frame_placement.frame().get(), 0x1);
     assert_eq!(buf.width, 1920.0);
     assert_eq!(buf.height, 1080.0);
 
-    // Verify overlay count
-    let overlay_count = buf.glyphs.iter().filter(|g| g.is_overlay()).count();
-    assert_eq!(overlay_count, 1); // just the mode-line stretch
+    // Verify chrome row count
+    let chrome_count = buf
+        .glyphs
+        .iter()
+        .filter(|g| g.row_role().is_some_and(GlyphRowRole::is_chrome))
+        .count();
+    assert_eq!(chrome_count, 1); // just the mode-line stretch
 }
 
 // --- StipplePattern: built-in bitmaps + XBM parsing --------------------

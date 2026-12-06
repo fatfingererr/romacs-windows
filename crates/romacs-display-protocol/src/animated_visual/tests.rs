@@ -35,19 +35,6 @@ fn slot_count_follows_rate_up_to_the_cap() {
 }
 
 #[test]
-fn slots_partition_the_period() {
-    // 2s at 2fps: four slots of exactly 500ms.
-    let grid = SampleGrid::new(seconds(2), 2).unwrap();
-    assert_eq!(grid.slot_count(), 4);
-    assert_eq!(grid.slot_for(Duration::ZERO), 0);
-    assert_eq!(grid.slot_for(Duration::from_millis(499)), 0);
-    assert_eq!(grid.slot_for(Duration::from_millis(500)), 1);
-    assert_eq!(grid.slot_for(Duration::from_millis(1499)), 2);
-    // The wrapped endpoint belongs to the final slot, not slot zero.
-    assert_eq!(grid.slot_for(seconds(2)), 3);
-}
-
-#[test]
 fn wrap_folds_document_time_into_one_period() {
     let grid = SampleGrid::new(seconds(2), 2).unwrap();
     assert_eq!(grid.wrap(Duration::ZERO), Duration::ZERO);

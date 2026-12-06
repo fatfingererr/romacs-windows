@@ -46,13 +46,4 @@ impl super::PopupMenuItem {
     pub fn submenu(&self) -> bool {
         matches!(self.kind, MenuItemKind::Submenu { .. })
     }
-
-    pub fn indicator(&self) -> MenuIndicator {
-        match self.kind {
-            MenuItemKind::Command { indicator, .. } => indicator,
-            MenuItemKind::Submenu { .. } | MenuItemKind::Label | MenuItemKind::Separator => {
-                MenuIndicator::None
-            }
-        }
-    }
 }

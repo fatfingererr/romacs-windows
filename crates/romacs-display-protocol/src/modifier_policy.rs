@@ -119,73 +119,11 @@ pub struct RawModifiers {
     pub option: Option<ModifierSideState>,
 }
 
-/// Which physical key the policy configures.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PhysicalModifierKey {
-    LeftCommand,
-    RightCommand,
-    LeftOption,
-    RightOption,
-    LeftControl,
-    RightControl,
-    /// The `fn' key (`ns-function-modifier').
-    Function,
-}
-
-impl PhysicalModifierKey {
-    /// Whether this is a right-side physical key, whose GNU variable may be
-    /// the `left' marker.
-    pub const fn is_right(self) -> bool {
-        matches!(
-            self,
-            PhysicalModifierKey::RightCommand
-                | PhysicalModifierKey::RightOption
-                | PhysicalModifierKey::RightControl
-        )
-    }
-}
-
-/// One assignment per physical key: the shape a value parser produces.
-///
-/// Construction is struct-literal only, so adding a family is a compile
-/// error at every construction site rather than a silently-dropped slot.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ModifierPolicyParts {
-    pub command_left: ModifierAssignment,
-    pub command_right: SideAssignment,
-    pub option_left: ModifierAssignment,
-    pub option_right: SideAssignment,
-    pub ctrl_left: ModifierAssignment,
-    pub ctrl_right: SideAssignment,
-    pub function: ModifierAssignment,
-}
-
-impl From<ModifierPolicyParts> for ModifierPolicy {
-    fn from(parts: ModifierPolicyParts) -> Self {
-        Self {
-            command: ModifierFamily {
-                left: parts.command_left,
-                right: parts.command_right,
-            },
-            option: ModifierFamily {
-                left: parts.option_left,
-                right: parts.option_right,
-            },
-            ctrl: ModifierFamily {
-                left: parts.ctrl_left,
-                right: parts.ctrl_right,
-            },
-            function: parts.function,
-        }
-    }
-}
-
 /// A right-side assignment, keeping GNU's `left' marker explicit.
 ///
 /// GNU compares the raw right variable with `left' *per event*
 /// (`nsterm.m:382`), so the marker must survive into the policy rather than
-/// being resolved away: [`ModifierPolicy::assignment`] resolves it at read
-/// time against the live left value.
+/// being resolved away.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SideAssignment {
     /// GNU's `left' marker: use the family's left assignment.
@@ -283,7 +221,6 @@ pub struct ModifierPolicy {
     command: ModifierFamily,
     option: ModifierFamily,
     ctrl: ModifierFamily,
-    function: ModifierAssignment,
 }
 
 impl Default for ModifierPolicy {
@@ -296,7 +233,7 @@ impl Default for ModifierPolicy {
 
 impl ModifierPolicy {
     /// GNU Cocoa defaults: Option -> meta, Command -> super, Control ->
-    /// control, fn -> none, every right-side variable -> `left'.
+    /// control, every right-side variable -> `left'.
     pub const fn gnu_ns_default() -> Self {
         Self {
             command: ModifierFamily {
@@ -311,47 +248,7 @@ impl ModifierPolicy {
                 left: ModifierAssignment::uniform(Some(EmacsModifierKey::Ctrl)),
                 right: SideAssignment::InheritLeft,
             },
-            function: ModifierAssignment::uniform(None),
         }
-    }
-
-    /// The resolved assignment for a physical key.
-    pub const fn assignment(&self, key: PhysicalModifierKey) -> ModifierAssignment {
-        match key {
-            PhysicalModifierKey::LeftCommand => self.command.left,
-            PhysicalModifierKey::RightCommand => self.command.effective_right(),
-            PhysicalModifierKey::LeftOption => self.option.left,
-            PhysicalModifierKey::RightOption => self.option.effective_right(),
-            PhysicalModifierKey::LeftControl => self.ctrl.left,
-            PhysicalModifierKey::RightControl => self.ctrl.effective_right(),
-            PhysicalModifierKey::Function => self.function,
-        }
-    }
-
-    #[cfg(test)]
-    /// Whether Option acts as a command (control-like) modifier for KIND,
-    /// considering both sides.
-    ///
-    /// `src/nsterm.m:2722-2730` consults `nil_or_none' on the resolved
-    /// values when re-deriving a character with `UCKeyTranslate'; the
-    /// function-kind slot matters for function-key chords because the same
-    /// resolution is consulted with the event's kind.
-    pub(crate) fn option_is_command_like(&self, kind: ModifierEventKind) -> bool {
-        self.family_bits_for_option(Some(ModifierSideState::LeftOnly), kind) != 0
-            || self.family_bits_for_option(Some(ModifierSideState::RightOnly), kind) != 0
-    }
-
-    #[cfg(test)]
-    fn family_bits_for_option(
-        &self,
-        side: Option<ModifierSideState>,
-        kind: ModifierEventKind,
-    ) -> u32 {
-        family_bits(
-            side,
-            self.option.left.for_kind(kind),
-            self.option.effective_right().for_kind(kind),
-        )
     }
 
     /// `EV_MODIFIERS2` + `ev_modifiers_helper': cook raw facts for one event

@@ -96,7 +96,6 @@ fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
         &root,
         false,
         &style,
-        false,
     )
     .unwrap();
     let out = target(&renderer);

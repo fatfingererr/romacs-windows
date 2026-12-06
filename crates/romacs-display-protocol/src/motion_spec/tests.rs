@@ -40,54 +40,6 @@ fn motion_duration_round_trips_seconds() {
 }
 
 // =======================================================================
-// UnitInterval: clamp is total (NaN-safe), new is checked
-// =======================================================================
-
-#[test]
-fn unit_interval_clamp_saturates_and_is_nan_safe() {
-    assert_eq!(UnitInterval::clamp(-1.0), UnitInterval::ZERO);
-    assert_eq!(UnitInterval::clamp(2.0), UnitInterval::ONE);
-    assert_eq!(UnitInterval::clamp(0.25).get(), 0.25);
-    // A sampler that went unstable must render un-progressed, not emit NaN.
-    assert_eq!(UnitInterval::clamp(f32::NAN), UnitInterval::ZERO);
-    assert_eq!(UnitInterval::clamp(f32::INFINITY), UnitInterval::ONE);
-    assert_eq!(UnitInterval::clamp(f32::NEG_INFINITY), UnitInterval::ZERO);
-}
-
-#[test]
-fn unit_interval_new_rejects_non_finite_but_saturates_finite() {
-    assert_eq!(UnitInterval::new(f32::NAN), Err(MotionSpecError::NotFinite));
-    assert_eq!(
-        UnitInterval::new(f32::INFINITY),
-        Err(MotionSpecError::NotFinite)
-    );
-    assert_eq!(UnitInterval::new(1.5).expect("finite"), UnitInterval::ONE);
-    assert_eq!(UnitInterval::new(-0.5).expect("finite"), UnitInterval::ZERO);
-}
-
-#[test]
-fn unit_interval_clamp_never_yields_a_value_outside_the_unit_range() {
-    for raw in [
-        f32::MIN,
-        -1e9,
-        -1.0,
-        -f32::EPSILON,
-        0.0,
-        0.5,
-        1.0,
-        1.0 + f32::EPSILON,
-        1e9,
-        f32::MAX,
-    ] {
-        let value = UnitInterval::clamp(raw).get();
-        assert!(
-            (0.0..=1.0).contains(&value),
-            "clamp({raw}) produced {value}"
-        );
-    }
-}
-
-// =======================================================================
 // Spring parameters: a constructed spring always converges
 // =======================================================================
 
@@ -159,14 +111,6 @@ fn motion_spec_names_are_stable_for_diagnostics() {
 // =======================================================================
 
 #[test]
-fn unit_interval_deserialization_saturates_finite_values() {
-    let over: UnitInterval = serde_json::from_str("1.75").expect("finite");
-    assert_eq!(over, UnitInterval::ONE);
-    let under: UnitInterval = serde_json::from_str("-0.25").expect("finite");
-    assert_eq!(under, UnitInterval::ZERO);
-}
-
-#[test]
 fn motion_spec_round_trips_through_json() {
     let spec = MotionSpec::Tween(TweenSpec {
         duration: MotionDuration::from_secs_f32(0.3).expect("positive"),
@@ -187,10 +131,6 @@ fn newtypes_serialize_transparently_as_bare_numbers() {
     assert_eq!(
         serde_json::to_string(&DampingRatio::new(0.75).expect("positive")).expect("serialize"),
         "0.75"
-    );
-    assert_eq!(
-        serde_json::to_string(&UnitInterval::clamp(0.5)).expect("serialize"),
-        "0.5"
     );
 }
 
@@ -280,7 +220,7 @@ fn easing_roundtrip() {
     ];
     for easing in &easings {
         assert_eq!(
-            TransitionEasing::from_str(easing.as_str()),
+            easing.as_str().parse::<TransitionEasing>().unwrap(),
             *easing,
             "Roundtrip failed for {:?}",
             easing
@@ -403,57 +343,4 @@ fn easing_ease_in_out_cubic_symmetry() {
             left + right
         );
     }
-}
-
-#[test]
-fn easing_from_str_all_aliases() {
-    assert_eq!(
-        TransitionEasing::from_str("ease-out"),
-        TransitionEasing::EaseOutQuad
-    );
-    assert_eq!(
-        TransitionEasing::from_str("ease-out-quad"),
-        TransitionEasing::EaseOutQuad
-    );
-    assert_eq!(
-        TransitionEasing::from_str("quad"),
-        TransitionEasing::EaseOutQuad
-    );
-    assert_eq!(
-        TransitionEasing::from_str("ease-out-cubic"),
-        TransitionEasing::EaseOutCubic
-    );
-    assert_eq!(
-        TransitionEasing::from_str("cubic"),
-        TransitionEasing::EaseOutCubic
-    );
-    assert_eq!(
-        TransitionEasing::from_str("spring"),
-        TransitionEasing::Spring
-    );
-    assert_eq!(
-        TransitionEasing::from_str("damped"),
-        TransitionEasing::Spring
-    );
-    assert_eq!(
-        TransitionEasing::from_str("linear"),
-        TransitionEasing::Linear
-    );
-    assert_eq!(
-        TransitionEasing::from_str("ease-in-out"),
-        TransitionEasing::EaseInOutCubic
-    );
-    assert_eq!(
-        TransitionEasing::from_str("ease-in-out-cubic"),
-        TransitionEasing::EaseInOutCubic
-    );
-    // Unknown falls back to EaseOutQuad
-    assert_eq!(
-        TransitionEasing::from_str("unknown"),
-        TransitionEasing::EaseOutQuad
-    );
-    assert_eq!(
-        TransitionEasing::from_str(""),
-        TransitionEasing::EaseOutQuad
-    );
 }

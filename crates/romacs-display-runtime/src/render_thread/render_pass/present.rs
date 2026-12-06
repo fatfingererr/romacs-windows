@@ -117,7 +117,6 @@ impl RenderApp {
             renderer,
             window_state,
             &self.child_frame_style,
-            self.scroll_indicators_enabled,
             compositor_only_hint,
             &self.render_policy,
             &mut self.device_lost,

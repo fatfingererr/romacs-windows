@@ -7,89 +7,9 @@
 //! and the cooking arithmetic (`EV_MODIFIERS2` + `ev_modifiers_helper`).
 
 use crate::modifier_policy::{
-    EmacsModifierKey, ModifierEventKind, ModifierPolicy, ModifierSideState, PhysicalModifierKey,
-    RawModifiers, TransportModifierBit,
+    EmacsModifierKey, ModifierEventKind, ModifierPolicy, ModifierSideState, RawModifiers,
+    TransportModifierBit,
 };
-
-const KINDS: [ModifierEventKind; 3] = [
-    ModifierEventKind::Ordinary,
-    ModifierEventKind::Function,
-    ModifierEventKind::Mouse,
-];
-
-/// GNU nsterm.m:11576,11587,11597-11600,11612,11622,11633,11643 -- the values
-/// `syms_of_nsterm` installs under NS_IMPL_COCOA.
-#[test]
-fn gnu_ns_defaults_match_syms_of_nsterm() {
-    let policy = ModifierPolicy::gnu_ns_default();
-    // Option = `ns-alternate-modifier' = meta (11576).
-    assert_eq!(
-        policy
-            .assignment(PhysicalModifierKey::LeftOption)
-            .for_kind(ModifierEventKind::Ordinary),
-        Some(EmacsModifierKey::Meta)
-    );
-    // Right Option = `ns-right-alternate-modifier' = `left' (11587): inherits.
-    assert_eq!(
-        policy
-            .assignment(PhysicalModifierKey::RightOption)
-            .for_kind(ModifierEventKind::Ordinary),
-        Some(EmacsModifierKey::Meta)
-    );
-    // Command = `ns-command-modifier' = super (11598, Cocoa arm).
-    assert_eq!(
-        policy
-            .assignment(PhysicalModifierKey::LeftCommand)
-            .for_kind(ModifierEventKind::Ordinary),
-        Some(EmacsModifierKey::Super)
-    );
-    // Right Command = `left' (11612): inherits.
-    assert_eq!(
-        policy
-            .assignment(PhysicalModifierKey::RightCommand)
-            .for_kind(ModifierEventKind::Ordinary),
-        Some(EmacsModifierKey::Super)
-    );
-    // Control = `control' (11622); Right Control = `left' (11633).
-    for key in [
-        PhysicalModifierKey::LeftControl,
-        PhysicalModifierKey::RightControl,
-    ] {
-        assert_eq!(
-            policy.assignment(key).for_kind(ModifierEventKind::Ordinary),
-            Some(EmacsModifierKey::Ctrl)
-        );
-    }
-    // fn = `ns-function-modifier' = none (11643).
-    for kind in KINDS {
-        assert_eq!(
-            policy
-                .assignment(PhysicalModifierKey::Function)
-                .for_kind(kind),
-            None
-        );
-    }
-}
-
-/// nsterm.m:2722-2730: with the default policy, an Option chord is
-/// control-like (`nil_or_none' is false), so winit must rewrite Option as
-/// alt for the text path (GNU reads `charactersIgnoringModifiers').
-#[test]
-fn option_is_command_like_under_gnu_defaults() {
-    let policy = ModifierPolicy::gnu_ns_default();
-    for kind in KINDS {
-        assert!(policy.option_is_command_like(kind));
-    }
-}
-
-/// nsterm.m:2722-2730 with `ns-alternate-modifier none': Option becomes
-/// shift-like; the composed character must flow through
-/// `interpretKeyEvents'.
-#[test]
-fn option_is_shift_like_when_mapped_to_none() {
-    let policy = ModifierPolicy::gnu_ns_default().with_option_none();
-    assert!(!policy.option_is_command_like(ModifierEventKind::Ordinary));
-}
 
 /// GNU's cooked default: Command maps to super.  (Cocoa arm, nsterm.m:11598.)
 #[test]

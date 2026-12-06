@@ -141,21 +141,6 @@ impl SampleGrid {
         grid_duration(nanos(doc_time) % nanos(self.period))
     }
 
-    #[cfg(test)]
-    /// The slot a wrapped document time falls in.
-    ///
-    /// The last slot includes its endpoint: a wrapped time exactly at the
-    /// period belongs to the final sample rather than wrapping to slot zero,
-    /// which would alias the loop's end onto its start.
-    #[must_use]
-    pub(crate) fn slot_for(&self, wrapped: Duration) -> u32 {
-        if wrapped >= self.period {
-            return self.slot_count.saturating_sub(1);
-        }
-        let slot = nanos(wrapped) * u128::from(self.slot_count) / nanos(self.period);
-        slot.clamp(0, u128::from(self.slot_count.saturating_sub(1))) as u32
-    }
-
     /// The document time slot `slot` is sampled at.
     #[must_use]
     pub fn slot_start(&self, slot: u32) -> Option<Duration> {

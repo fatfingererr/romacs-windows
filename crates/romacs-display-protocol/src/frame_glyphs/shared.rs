@@ -79,12 +79,6 @@ impl Glyphs {
         self.body.get(index).or_else(|| self.bars.get(index - self.body.len()))
     }
 
-    /// The glyphs RANGE covers, or None past the end.
-    #[must_use]
-    pub fn get_range(&self, range: std::ops::Range<usize>) -> Option<Range<'_>> {
-        (range.start <= range.end && range.end <= self.len()).then(|| self.iter().skip(range.start).take(range.end - range.start))
-    }
-
     /// The glyphs RANGE covers.
     ///
     /// # Panics

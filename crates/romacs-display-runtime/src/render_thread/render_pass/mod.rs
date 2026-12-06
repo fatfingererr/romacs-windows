@@ -58,7 +58,6 @@ struct RenderedFrameSurface {
 struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
     child_frame_style: &'a ChildFrameStyle,
-    scroll_indicators_enabled: bool,
     /// What every native model's texture shows for this frame.
     models: &'a super::models::ModelPicture,
 }
@@ -99,7 +98,6 @@ fn render_frame_window_contents(
         frame,
         cursor_visible,
         inputs.child_frame_style,
-        inputs.scroll_indicators_enabled,
     )?;
     if still_active {
         render.mark_dirty();
@@ -130,7 +128,6 @@ fn render_frame_window_contents_to_surface(
     renderer: &mut WgpuRenderer,
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
-    scroll_indicators_enabled: bool,
     compositor_only_hint: bool,
     render_policy: &crate::render_thread::render_quality::RenderQualityPolicy,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
@@ -159,7 +156,6 @@ fn render_frame_window_contents_to_surface(
         renderer,
         window_state,
         child_frame_style,
-        scroll_indicators_enabled,
         compositor_only_hint,
         feature_plan,
         device_lost,
@@ -179,7 +175,6 @@ fn render_frame_window_contents_reserved(
     renderer: &mut WgpuRenderer,
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
-    scroll_indicators_enabled: bool,
     compositor_only_hint: bool,
     feature_plan: crate::render_thread::render_quality::RenderFeaturePlan,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
@@ -292,7 +287,6 @@ fn render_frame_window_contents_reserved(
     let inputs = FrameDrawInputs {
         present_mapping,
         child_frame_style,
-        scroll_indicators_enabled,
         models,
     };
 

@@ -117,7 +117,6 @@ impl PlaceChildQuery {
 pub struct PlacedFrame {
     frame: DisplayFrameId,
     root: DisplayFrameId,
-    parent_relative: ParentFrameRect,
     root_relative: RootSurfaceRect,
     clip_in_root: PresentedClip,
     z_path: Vec<i32>,
@@ -129,9 +128,6 @@ impl PlacedFrame {
     }
     pub const fn root(&self) -> DisplayFrameId {
         self.root
-    }
-    pub const fn parent_relative(&self) -> ParentFrameRect {
-        self.parent_relative
     }
     pub const fn root_relative(&self) -> RootSurfaceRect {
         self.root_relative
@@ -238,7 +234,6 @@ impl PresentedFrameScene {
         Ok(PlacedFrame {
             frame: placement.frame,
             root: ancestry.last().expect("ancestry is nonempty").frame,
-            parent_relative: placement.outer_in_parent,
             root_relative: root_relative.expect("ancestry is nonempty"),
             clip_in_root: clip.expect("ancestry is nonempty"),
             z_path,

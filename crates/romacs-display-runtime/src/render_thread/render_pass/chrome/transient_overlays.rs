@@ -149,7 +149,7 @@ pub(super) fn draw_fps(
     }
 
     let glyph_count = frame.glyphs.len();
-    let window_count = frame.window_infos.len();
+    let window_count = frame.window_cursors.len();
 
     let fps = &mut render.overlays.fps;
     // CLOCK: closes the CPU render-work span `begin_fps_cpu_span` began; the
