@@ -1423,6 +1423,14 @@ mod tests {
         assert_eq!(h.eval("(condition-case e (consp (window-text-pixel-size)) (error (car (cdr e))))"), "t");
         assert_eq!(h.eval("(progn (goto-char 4) (list (vertical-motion 5) (point)))"), "(1 11)", "TO_THE_END_PAST_THE_LAST_LINE");
         assert_eq!(h.eval("(progn (goto-char (point-max)) (set-window-start nil 1) (scroll-up 1) (window-start))"), "4", "SCROLL_NEAR_THE_END");
+        // The refusal is what these answers come from: another line's
+        // `display' string shows as its characters while the refused
+        // spec is in view, and as itself once it is gone.
+        let shown = |h: &mut Hosted| h.vm.frame_snapshot(h.width, h.height).unwrap().windows[0].snapshot.text.utf8.clone();
+        h.eval("(progn (put-text-property 4 6 'display \"ZZ\") (goto-char 1) (set-window-start nil 1))");
+        assert!(shown(&mut h).starts_with("ab\ncd\n"), "REFUSED_WINDOW_SHOWS_ITS_CHARACTERS: {:?}", shown(&mut h));
+        h.eval("(remove-text-properties 1 2 '(display nil))");
+        assert!(shown(&mut h).starts_with("ab\nZZ\n"), "ORDINARY_LAYOUT_SHOWS_THE_STRING: {:?}", shown(&mut h));
     }
 
     /// Composed text (a `composition' property, in the buffer or in a
