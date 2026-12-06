@@ -3,7 +3,8 @@
 //! properties and overlays under each `buffer-invisibility-spec` shape,
 //! ellipsis text, hidden newlines, `display` strings and `(space ...)`
 //! specs from text and overlays, tabs after them, FORCE, narrowing and
-//! unibyte buffers, display-table glyphs under `:relative-width`, and
+//! unibyte buffers, display-table glyphs under `:relative-width` (a raw
+//! byte's by its own code, as `standard-display-8bit` sets them), and
 //! GNU's `skip_invisible` boundary, which a `display` jump past it leaves
 //! untested for the rest of the line (each case puts its runs in one
 //! `insert`: GNU's boundary is its next interval, and intervals split
@@ -72,6 +73,8 @@ const CASES: &str = r#"
 (with-temp-buffer (insert (propertize (make-string 150 ?a) 'display "Q") (propertize "HIDDEN" 'invisible t) "z") (put-text-property 2 3 'face 'bold) (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))
 (with-temp-buffer (insert (propertize (make-string 150 ?a) 'display "Q") (propertize "HIDDEN" 'invisible t) "z") (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))
 (with-temp-buffer (put 'display-table 'char-table-extra-slots 18) (setq buffer-display-table (make-char-table 'display-table)) (aset buffer-display-table ?日 [?a ?あ ?z]) (insert (propertize "日" 'display '(space :relative-width 2)) "!") (list (current-column) (progn (goto-char 1) (list (move-to-column 5) (point)))))
+(with-temp-buffer (put 'display-table 'char-table-extra-slots 18) (let ((standard-display-table (make-char-table 'display-table)) (c (unibyte-char-to-multibyte 255))) (aset standard-display-table c (vector c)) (insert-byte 255 1) (put-text-property 1 2 'display '(space :relative-width 2)) (insert "!") (list (current-column) (progn (goto-char 1) (list (move-to-column 3) (point))))))
+(with-temp-buffer (insert-byte 255 1) (put-text-property 1 2 'display '(space :relative-width 2)) (insert "!") (list (current-column) (progn (goto-char 1) (list (move-to-column 3) (point)))))
 "#;
 
 #[test]

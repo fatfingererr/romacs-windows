@@ -264,21 +264,30 @@ impl Leaf<'_> {
         let column = i64::try_from(column).map_err(|_| Fault::Error("column out of range".into()))?;
         let Some(columns) = space_columns(width.0, relative.0, align.0, column) else { return Ok(None) };
         // :relative-width scales by the covered character's width.
-        let scale = match self.with_chars((pos, pos + 1), first)? {
+        let scale = match self.char_code_at(pos)? {
             Some(c) if relative.1 && !self.buffer_shape()?.unibyte => self.covered_width(c)?,
             _ => 1,
         };
         Ok(usize::try_from(columns).ok().map(|w| w * scale))
     }
 
-    /// `MULTIBYTE_BYTES_WIDTH`'s columns of C, a character a display spec
-    /// covers: a display-table vector's glyph count, else its own width.
-    fn covered_width(&mut self, c: char) -> std::result::Result<usize, Fault> {
+    /// `MULTIBYTE_BYTES_WIDTH`'s columns of C, the code of a character a
+    /// display spec covers (a raw byte's own): a display-table vector's
+    /// glyph count, else its own width.
+    fn covered_width(&mut self, c: u32) -> std::result::Result<usize, Fault> {
         if let Some(table) = self.display_table()? {
             let entry = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
             if let Ok(glyphs) = self.vector_len(entry) { return Ok(glyphs.min(1000)); }
         }
-        Ok(self.vm.width_rule().map_err(Fault::Error)?.width(u32::from(c)))
+        Ok(self.vm.width_rule().map_err(Fault::Error)?.width(c))
+    }
+
+    /// The code of the character at POS of the current buffer, a raw
+    /// byte's included.
+    fn char_code_at(&mut self, pos: i64) -> std::result::Result<Option<u32>, Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let text = crate::text_access::TextRef::of(&self.vm.objects[index]).map_err(Fault::Error)?;
+        text.char_of_char(CharOffset(offset(pos)?)).map_err(Fault::Error)
     }
 
     /// KEY's value in a `(space ...)` PLIST as a number, and whether it is
