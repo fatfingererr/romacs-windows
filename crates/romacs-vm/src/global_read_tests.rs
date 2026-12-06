@@ -10,9 +10,9 @@ fn text(vm: &mut Vm, source: &str) -> String {
 fn plain_global_read_bypasses_cold_dispatch() {
     let mut vm = Vm::new();
     let slot = vm.slot("global-hot-value");
-    let inst = lower(&vm, Op::Global(0, slot));
-    assert!(!std::ptr::fn_addr_eq(inst.handler, cold as Handler),
-        "plain slot reads must not enter the cold opcode match");
+    let inst = code::Code::for_test(vec![lower(&vm, Op::Global(0, slot))])[0];
+    assert!(std::ptr::fn_addr_eq(inst.handler, audited::t_global as Handler),
+        "plain slot reads must run the typed global handler");
 }
 
 #[test]
