@@ -72,27 +72,64 @@
   (unless (equal spec (get face 'face-defface-spec))
     (face-spec-set face spec 'face-defface-spec)))
 
+(defun romacs-input--legible-surface (surface)
+  "Adjust SURFACE hex so either black or white reaches at least 7.0:1 contrast."
+  (let ((s surface)
+        (target (if (> (romacs-color-luminance surface) 0.25) "#ffffff" "#000000")))
+    (while (and (< (max (romacs-color-contrast "#ffffff" s)
+                        (romacs-color-contrast "#000000" s))
+                   7.0)
+                (not (equal s target)))
+      (let ((next (romacs-color-mix s target 0.2)))
+        (setq s (if (equal next s) target next))))
+    s))
+
+(defun romacs-input--apply-card-faces (surface fg badge key hint ph)
+  "Apply derived SURFACE and foreground colors to the `romacs-input-*' faces."
+  (romacs-input--set-face
+   'romacs-input-surface
+   `((t :background ,surface ,@(and fg (list :foreground fg)))))
+  (romacs-input--set-face
+   'romacs-input-header
+   `((t :inherit romacs-input-surface :weight bold ,@(and fg (list :foreground fg)))))
+  (romacs-input--set-face
+   'romacs-input-badge
+   `((t :inherit romacs-input-surface :weight bold ,@(and badge (list :foreground badge)))))
+  (romacs-input--set-face
+   'romacs-input-key
+   `((t :inherit romacs-input-surface :weight semibold ,@(and key (list :foreground key)))))
+  (romacs-input--set-face
+   'romacs-input-hint
+   `((t :inherit romacs-input-surface ,@(and hint (list :foreground hint)))))
+  (romacs-input--set-face
+   'romacs-input-placeholder
+   `((t :inherit (italic romacs-input-surface) ,@(and ph (list :foreground ph))))))
+
 (defun romacs-input--derive-faces (&rest _)
-  "Derive lifted `romacs-input-surface' and contrast-floored foreground faces."
+  "Derive lifted `romacs-input-surface' and contrast-floored card faces."
   (when-let* ((bg (face-background 'default nil t))
               (hex (romacs-color-hex bg))
-              (surface (if (> (romacs-color-luminance hex) 0.5)
-                           (romacs-color-mix hex "#ffffff" 0.72)
-                         (romacs-chrome-mix 0.16))))
-    (romacs-input--set-face 'romacs-input-surface `((t :background ,surface)))
-    (let* ((key-fg (or (face-foreground 'romacs-popup-key nil t)
-                       (face-foreground 'romacs-layer-glow nil t)
-                       (face-foreground 'default nil t)))
-           (hint-fg (or (face-foreground 'romacs-popup-dim nil t)
-                        (face-foreground 'shadow nil t)))
-           (key (and key-fg (romacs-color-legible key-fg surface 4.5)))
-           (hint (and hint-fg (romacs-color-legible hint-fg surface 3.0))))
-      (romacs-input--set-face
-       'romacs-input-key
-       `((t :inherit romacs-popup-key :weight bold ,@(and key (list :foreground key)))))
-      (romacs-input--set-face
-       'romacs-input-hint
-       `((t :inherit romacs-popup-also ,@(and hint (list :foreground hint))))))))
+              (raw-surface (if (> (romacs-color-luminance hex) 0.5)
+                               (romacs-color-mix hex "#ffffff" 0.72)
+                             (romacs-chrome-mix 0.16)))
+              (surface (romacs-input--legible-surface raw-surface)))
+    (let* ((raw-fg (face-foreground 'default nil t))
+           (fg (and raw-fg (romacs-color-legible raw-fg surface 7.0)))
+           (accent-src (or (face-foreground 'romacs-layer-glow nil t)
+                           (face-foreground 'romacs-popup-key nil t)
+                           fg))
+           (accent-hex (and accent-src (romacs-color-hex accent-src)))
+           (badge (and accent-hex (romacs-color-legible accent-hex surface 4.5)))
+           (hint-src (or (face-foreground 'romacs-popup-dim nil t)
+                         (face-foreground 'shadow nil t)
+                         fg))
+           (hint-hex (and hint-src (romacs-color-hex hint-src)))
+           (hint (and hint-hex (romacs-color-legible hint-hex surface 4.2)))
+           (key-mix (if (and accent-hex hint) (romacs-color-mix accent-hex hint 0.4) accent-hex))
+           (key (and key-mix (romacs-color-legible key-mix surface 4.5)))
+           (ph-src (or (face-foreground 'shadow nil t) hint-src))
+           (ph (and ph-src (romacs-color-legible ph-src surface 4.5))))
+      (romacs-input--apply-card-faces surface fg badge key hint ph))))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-input--derive-faces)
 (romacs-input--derive-faces)
@@ -277,17 +314,21 @@ COMMANDS is a list of commands or (COMMAND . LABEL) pairs.  Keys render in
   (romacs-input--accent-keys
    (romacs-key-hints commands 'romacs-input-hint max-cols (or separator "  "))))
 
+(defun romacs-input--escape-percent (text)
+  "Escape literal `%' in TEXT for `header-line-format', preserving faces."
+  (replace-regexp-in-string "%" (lambda (match) (concat match match)) text t t))
+
 (defun romacs-input-format-header (left right width)
   "Format a 1-line header band of WIDTH columns with LEFT and right-aligned RIGHT."
   (let* ((inner (max 1 (- width 2)))
          (left (or left ""))
          (right (or right "")))
     (if (or (string-empty-p right) (< inner (+ (string-width right) 4)))
-        (concat " " (romacs-truncate left inner) " ")
+        (concat " " (romacs-input--escape-percent (romacs-truncate left inner)) " ")
       (let ((room (max 1 (- inner (string-width right) 2))))
-        (concat " " (romacs-truncate left room)
-                (propertize " " 'display `(space :align-to (- right ,(1+ (string-width right)))))
-                right " ")))))
+        (concat " " (romacs-input--escape-percent (romacs-truncate left room))
+                (propertize " " 'display `(space :align-to (- right ,(string-width right))))
+                (romacs-input--escape-percent right))))))
 
 (defun romacs-input-should-return-focus-p (return-focus selected-frame input-frame)
   "Return non-nil when hiding should return focus to the owning window.
@@ -300,22 +341,35 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
     (with-current-buffer buffer
       (overlay-put overlay 'after-string
                    (when (and text (zerop (buffer-size)))
-                     (propertize (concat " " text) 'face 'romacs-input-placeholder 'cursor t))))))
+                     (propertize text 'face 'romacs-input-placeholder 'cursor t))))))
 
 ;;; Frame parameters & helpers
 
+(defun romacs-input--cursor-color ()
+  "Return a legible cursor hex color against `romacs-input-surface', or nil."
+  (when-let* ((surface (face-background 'romacs-input-surface nil t))
+              (shex (romacs-color-hex surface)))
+    (let* ((raw (face-background 'cursor nil t))
+           (chex (and raw (romacs-color-hex raw))))
+      (if (and chex (>= (romacs-color-contrast chex shex) 4.5))
+          chex
+        (or (romacs-color-hex (face-foreground 'romacs-input-badge nil t))
+            (romacs-color-hex (face-foreground 'romacs-input-surface nil t)))))))
+
 (defun romacs-input--frame-parameters (&optional rim)
   "Child-frame parameters for an open focusable floating input with RIM."
-  (let ((edge (or rim 'romacs-layer-glow)))
+  (let ((edge (or rim 'romacs-layer-glow))
+        (cursor (romacs-input--cursor-color)))
     `(,@(romacs-layer-glass-parameters romacs-layer-glass 'romacs-input-surface
                                        romacs-input--padding romacs-input--radius)
       ,@(when romacs-layer-glass
           `((romacs-layer-outline-face . ,edge)
             (romacs-layer-glow-face . ,edge)))
+      ,@(when cursor `((cursor-color . ,cursor)))
       (romacs-popup-kind . input)
       (no-accept-focus . nil)
       (no-focus-on-map . nil)
-      (cursor-type . bar))))
+      (cursor-type . (bar . 2)))))
 
 (defun romacs-input--pill-parameters (&optional rim)
   "Child-frame parameters for a collapsed 1-line non-focusing pill with RIM."
