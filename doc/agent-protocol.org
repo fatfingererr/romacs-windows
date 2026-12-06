@@ -486,9 +486,10 @@ paging ever holds live delivery back.
   cursor's seq where: the client asks on from there.  The epoch is read
   before and after the replay: moved, the reply is =reset=.  A client
   compares a reply's epoch and adapter with those its history was read
-  under, and draws afresh on any other.  Only a session whose records
-  an earlier build moved to SQLite has history served; another has
-  none (=unsupported=).
+  under, and draws afresh on any other.  History is served from legacy
+  SQLite imports, plain =journal.jsonl= files, and live rings plus native
+  harness transcripts (with negative virtual seq cursors for earlier
+  transcript pages).
 
 ** Pending requests
 - *Request (normative):*

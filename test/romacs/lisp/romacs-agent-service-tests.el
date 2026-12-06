@@ -2024,3 +2024,221 @@ a state root of its own, and a service of its own on `socket'."
         (romacs-agent-service-stop)
         (romacs-agent-store--release-owner)
         (delete-directory root t)))))
+
+(ert-deftest romacs-agent-service-history-reads-plain-journal ()
+  ;; A session whose records live only in `journal.jsonl' (never imported to
+  ;; SQLite) serves tail turns, earlier pages, and mid-turn `after' catch-up.
+  (let* ((root (romacs-test-socket-directory "rsv-journal"))
+         (socket (expand-file-name "s.sock" root))
+         (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
+                                            (concat "XDG_RUNTIME_DIR=" root "/run"))
+                                      process-environment))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--launched (make-hash-table :test #'equal))
+         (romacs-agent--held-notes (make-hash-table :test #'equal))
+         (romacs-agent-store--db nil)
+         (romacs-agent-events--imported (make-hash-table :test #'equal))
+         (romacs-agent-event-functions nil)
+         (id "e7e70000-2222-4333-8444-555566667790")
+         (dir (expand-file-name id (romacs-agent--state-root))))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (romacs-agent--write-json (expand-file-name "manifest.json" dir)
+                                    (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" root
+                                                        "title" "journal-only" "titleAuto" :false "argv" []
+                                                        "options" (romacs-mcp--object)))
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region (concat (romacs-agent-service-tests--line 1 "note" (romacs-mcp--object "type" "run"))
+                                  (romacs-agent-service-tests--turn 2 1) (romacs-agent-service-tests--turn 8 2)
+                                  (romacs-agent-service-tests--turn 14 3))
+                          nil (expand-file-name "journal.jsonl" dir) nil 'silent))
+          (romacs-agent--load dir)
+          (let ((session (romacs-agent-get id)))
+            (should-not (romacs-agent-events-p session))
+            (should (= (romacs-agent-service--last-seq session) 19))
+            (romacs-agent-service-start socket)
+            (cl-macrolet ((wait (form) `(let ((deadline (+ (float-time) 5)))
+                                          (while (and (not ,form) (< (float-time) deadline))
+                                            (accept-process-output nil 0.02))
+                                          ,form)))
+              (let ((client (romacs-agent-client-connect socket))
+                    (live (romacs-agent-service-tests--live session)))
+                (should (wait (romacs-agent-client-revision client)))
+                (should (equal (car (romacs-agent-service-tests--history
+                                     client id (romacs-agent-rpc-object "upto" 19 "turns" 10)))
+                               live))
+                ;; Last turn reports `from' for earlier paging.
+                (let ((answer nil))
+                  (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" 19 "turns" 1)
+                                               (lambda (r) (setq answer r)))
+                  (should (wait answer))
+                  (should (equal (nth 3 answer) 14))
+                  (should (equal (mapcar (lambda (u) (cons (gethash "seq" u) (json-serialize (gethash "events" u))))
+                                         (car answer))
+                                 (seq-filter (lambda (u) (>= (car u) 14)) live))))
+                ;; Mid-turn catch-up folds from turn start without duplicating text.
+                (let ((after (car (romacs-agent-service-tests--history
+                                   client id (romacs-agent-rpc-object "upto" 19 "after" 10)))))
+                  (should (equal after (seq-filter (lambda (u) (> (car u) 10)) live)))
+                  (should-not (string-search "answer 2" (cdr (assoc 12 after)))))
+                ;; Too far behind triggers reset.
+                (let ((romacs-agent-service--catch-up 5))
+                  (should (cdr (romacs-agent-service-tests--history
+                                client id (romacs-agent-rpc-object "upto" 19 "after" 2)))))))))
+      (romacs-agent-service-stop)
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      (delete-directory root t))))
+
+(defun romacs-agent-service-tests--claude-log-turn (n)
+  "Two Claude transcript JSONL lines for turn N."
+  (concat (json-serialize
+           (romacs-mcp--object "type" "user" "uuid" (format "u%d" n) "timestamp" "2026-12-06T10:00:00Z"
+                               "message" (romacs-mcp--object "role" "user" "content" (format "prompt %d" n))))
+          "\n"
+          (json-serialize
+           (romacs-mcp--object "type" "assistant" "uuid" (format "a%d" n) "timestamp" "2026-12-06T10:00:01Z"
+                               "message" (romacs-mcp--object "id" (format "m%d" n) "role" "assistant"
+                                                             "content" (vector (romacs-mcp--object "type" "text"
+                                                                                                   "text" (format "reply %d" n))))))
+          "\n"))
+
+(ert-deftest romacs-agent-service-history-reads-native-transcript-and-earlier ()
+  ;; A Claude session with no journal.jsonl and no SQLite rows serves its
+  ;; native transcript and supports stateless `earlier' paging via negative seqs.
+  (let* ((root (romacs-test-socket-directory "rsv-transcript"))
+         (socket (expand-file-name "s.sock" root))
+         (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
+                                            (concat "XDG_RUNTIME_DIR=" root "/run"))
+                                      process-environment))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--launched (make-hash-table :test #'equal))
+         (romacs-agent--held-notes (make-hash-table :test #'equal))
+         (romacs-agent-store--db nil)
+         (romacs-agent-events--imported (make-hash-table :test #'equal))
+         (romacs-agent-event-functions nil)
+         (id "e7e70000-2222-4333-8444-555566667791")
+         (dir (expand-file-name id (romacs-agent--state-root)))
+         (log-file (expand-file-name "native.jsonl" root)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (romacs-agent--write-json (expand-file-name "manifest.json" dir)
+                                    (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" root
+                                                        "title" "transcript" "titleAuto" :false "argv" []
+                                                        "options" (romacs-mcp--object)))
+          (romacs-agent--write-json (expand-file-name "status.json" dir)
+                                    (romacs-mcp--object "seq" 500 "state" "idle" "hostRun" "run-t"))
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region (concat (romacs-agent-service-tests--claude-log-turn 1)
+                                  (romacs-agent-service-tests--claude-log-turn 2)
+                                  (romacs-agent-service-tests--claude-log-turn 3))
+                          nil log-file nil 'silent))
+          (romacs-agent--load dir)
+          (let ((session (romacs-agent-get id)))
+            (should-not (romacs-agent-events-p session))
+            (should (= (romacs-agent-service--last-seq session) 500))
+            (cl-letf (((symbol-function 'romacs-agent-history-segment-plan)
+                       (lambda (_s &optional _live) (list (list :kind 'paged :harness 'claude :paths (list log-file))))))
+              (let ((romacs-agent-history-page '(2 262144 4194304)))
+                (romacs-agent-service-start socket)
+                (cl-macrolet ((wait (form) `(let ((deadline (+ (float-time) 5)))
+                                              (while (and (not ,form) (< (float-time) deadline))
+                                                (accept-process-output nil 0.02))
+                                              ,form)))
+                  (let ((client (romacs-agent-client-connect socket))
+                        (all-text "") (upto 500) (pages 0) (from t))
+                    (should (wait (romacs-agent-client-revision client)))
+                    (while (and from (< pages 5))
+                      (let ((answer nil))
+                        (romacs-agent-client-history client id (romacs-agent-rpc-object "upto" upto "turns" 3)
+                                                     (lambda (r) (setq answer r)))
+                        (should (wait answer))
+                        (should-not (nth 2 answer))
+                        (should (car answer))
+                        (setq pages (1+ pages)
+                              from (nth 3 answer)
+                              all-text (concat (mapconcat (lambda (u) (json-serialize (gethash "events" u))) (car answer) "\n")
+                                               "\n" all-text))
+                        (when from
+                          (should (< from 0))
+                          (should (= (gethash "seq" (car (car answer))) from))
+                          (setq upto (1- from)))))
+                    (should (null from))
+                    (should (>= pages 2))
+                    (should (string-search "prompt 1" all-text))
+                    (should (string-search "reply 3" all-text))
+                    ;; Non-live transcript `after' triggers reset.
+                    (should (cdr (romacs-agent-service-tests--history
+                                  client id (romacs-agent-rpc-object "upto" 500 "after" 490))))))))))
+      (romacs-agent-service-stop)
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-service-history-reads-live-ring-and-bounded-transcript ()
+  ;; A live ring host combines transcript bytes up to `logEnd' with in-flight
+  ;; ring records without overlap, and catches up from the ring when covered.
+  (let* ((root (romacs-test-socket-directory "rsv-ring"))
+         (socket (expand-file-name "s.sock" root))
+         (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
+                                            (concat "XDG_RUNTIME_DIR=" root "/run"))
+                                      process-environment))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--launched (make-hash-table :test #'equal))
+         (romacs-agent--held-notes (make-hash-table :test #'equal))
+         (romacs-agent-store--db nil)
+         (romacs-agent-events--imported (make-hash-table :test #'equal))
+         (romacs-agent-event-functions nil)
+         (id "e7e70000-2222-4333-8444-555566667792")
+         (dir (expand-file-name id (romacs-agent--state-root)))
+         (log-file (expand-file-name "native.jsonl" root))
+         (turn1 (romacs-agent-service-tests--claude-log-turn 1))
+         (turn2 (romacs-agent-service-tests--claude-log-turn 2))
+         (ring-lines (split-string (romacs-agent-service-tests--turn 501 2) "\n" t))
+         (ring-records (mapcar (lambda (l) (json-parse-string l :object-type 'hash-table :null-object :null :false-object :false))
+                               ring-lines)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (romacs-agent--write-json (expand-file-name "manifest.json" dir)
+                                    (romacs-mcp--object "id" id "harness" "claude" "provider" "claude" "cwd" root
+                                                        "title" "ring" "titleAuto" :false "argv" []
+                                                        "options" (romacs-mcp--object)))
+          (romacs-agent--write-json (expand-file-name "status.json" dir)
+                                    (romacs-mcp--object "seq" 506 "state" "running" "hostRun" "run-r"))
+          (let ((coding-system-for-write 'utf-8-unix))
+            (write-region (concat turn1 turn2) nil log-file nil 'silent))
+          (romacs-agent--load dir)
+          (let ((session (romacs-agent-get id))
+                (snap (list :meta (romacs-mcp--object "seq" 506 "state" "running"
+                                                      "logPath" log-file "logEnd" (string-bytes turn1))
+                            :records ring-records)))
+            (cl-letf (((symbol-function 'romacs-agent--live-host-p) (lambda (_) t))
+                      ((symbol-function 'romacs-agent--ring-host-p) (lambda (_) t))
+                      ((symbol-function 'romacs-agent--fetch-ring) (lambda (_) snap))
+                      ((symbol-function 'romacs-agent-history-segment-plan)
+                       (lambda (_s &optional _live) (list (list :kind 'paged :harness 'claude :paths (list log-file))))))
+              (romacs-agent-service-start socket)
+              (cl-macrolet ((wait (form) `(let ((deadline (+ (float-time) 5)))
+                                            (while (and (not ,form) (< (float-time) deadline))
+                                              (accept-process-output nil 0.02))
+                                            ,form)))
+                (let ((client (romacs-agent-client-connect socket)))
+                  (should (wait (romacs-agent-client-revision client)))
+                  ;; Initial open: turn 1 from bounded transcript + turn 2 from ring (not duplicated from turn2).
+                  (let* ((res (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 506 "turns" 3)))
+                         (joined (mapconcat #'cdr (car res) "\n")))
+                    (should-not (cdr res))
+                    (should (string-search "prompt 1" joined))
+                    (should (string-search "question 2" joined))
+                    (should-not (string-search "prompt 2" joined)))
+                  ;; Catch-up covered by the ring replays only records > after.
+                  (let ((res (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 506 "after" 503))))
+                    (should-not (cdr res))
+                    (should (equal (mapcar #'car (car res)) '(504 505 506))))
+                  ;; Catch-up before ring start resets.
+                  (let ((res (romacs-agent-service-tests--history client id (romacs-agent-rpc-object "upto" 506 "after" 400))))
+                    (should (cdr res))))))))
+      (romacs-agent-service-stop)
+      (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      (delete-directory root t))))
