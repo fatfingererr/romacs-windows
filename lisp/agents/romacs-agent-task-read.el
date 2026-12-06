@@ -116,37 +116,48 @@ shows nothing yet: an older one is never taken for the current."
     (when (cdr read) (romacs-agent-history-close (cdr read)))
     (and (car read) (cons (car read) (or (and (cdr read) t) (not (eq run (car plan))))))))
 
-(defun romacs-agent-task-read--note-harness (note)
-  "The harness run NOTE (a table) names, a symbol, or nil."
-  (let ((name (and (hash-table-p note) (gethash "harness" note))))
-    (and (stringp name) (intern name))))
+(defun romacs-agent-task-read--run-harness (record)
+  "The harness RECORD, a run note, names, a symbol; nil for any other."
+  (when-let* (((hash-table-p record))
+              ((romacs-agent--note-p record "run"))
+              (name (gethash "harness" (gethash "note" record)))
+              ((stringp name)))
+    (intern name)))
 
-(defun romacs-agent-task-read--harness (session records gap)
-  "The harness the first of RECORDS, SESSION's, ran under, found without
-searching its records (`romacs-agent--harness-at' may): nil for a
-session that never switched harness.  A run note first names it; one
-inside SQLite, its last run note there before it (indexed), else the
-one it began in; past SQLite, with GAP (records unread before them, so
-run notes unseen), its harness now; else as inside."
-  (when-let* ((start (romacs-agent--switched-from session)))
-    (let* ((first (seq-find #'hash-table-p records))
-           (seq (and first (gethash "seq" first)))
-           (end (and (integerp seq) (romacs-agent-events-p session) (romacs-agent-events-end session))))
-      (or (and first (romacs-agent--note-p first "run")
-               (romacs-agent-task-read--note-harness (gethash "note" first)))
-          (and gap (not (and end (< seq end))) (romacs-agent-harness session))
-          (and end (romacs-agent-task-read--note-harness
-                    (car (last (romacs-agent-events-notes session "run" (min seq end))))))
-          (intern start)))))
+(defun romacs-agent-task-read--placed (session records gap)
+  "SESSION's RECORDS as a replay takes them: (HARNESS . RECORDS), HARNESS
+the one the first of them ran under, found without searching its records
+\(`romacs-agent--harness-at' may), nil for a session that never switched
+harness.  A run note first names it; one inside SQLite, its last run
+note there before it (indexed), else the one it began in.  Past SQLite
+with GAP, records unread before them, run notes were unseen: those up to
+a run note in RECORDS ran under one unknown and are left out, the note
+naming the rest's; with none in them, all ran under its harness now."
+  (if-let* ((start (romacs-agent--switched-from session)))
+      (let* ((first (seq-find #'hash-table-p records))
+             (seq (and first (gethash "seq" first)))
+             (end (and (integerp seq) (romacs-agent-events-p session) (romacs-agent-events-end session)))
+             (unseen (and gap (not (and end (< seq end)))))
+             (switch (and unseen (cl-position-if #'romacs-agent-task-read--run-harness records))))
+        (cond ((romacs-agent-task-read--run-harness first) (cons (romacs-agent-task-read--run-harness first) records))
+              (switch (let ((rest (nthcdr switch records))) (cons (romacs-agent-task-read--run-harness (car rest)) rest)))
+              (unseen (cons (romacs-agent-harness session) records))
+              (t (let ((note (and end (car (last (romacs-agent-events-notes session "run" (min seq end)))))))
+                   (cons (or (and (hash-table-p note) (stringp (gethash "harness" note)) (intern (gethash "harness" note)))
+                             (intern start))
+                         records)))))
+    (cons nil records)))
 
 (defun romacs-agent-task-read--replayed (session records &optional gap)
   "RECORDS, SESSION's journal records, replayed on a copy of it
 \(`romacs-agent-replay-copy') as the events they raise; one that is an
 event already (a `large' record's) as it is.  GAP when records before
-them were left unread (`romacs-agent-task-read--harness')."
-  (let* ((copy (romacs-agent-replay-copy session nil (romacs-agent-task-read--harness session records gap)))
-         (events nil)
-         (romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
+them were left unread: those of an unknown harness are left out
+\(`romacs-agent-task-read--placed')."
+  (pcase-let* ((`(,harness . ,records) (romacs-agent-task-read--placed session records gap))
+               (copy (romacs-agent-replay-copy session nil harness))
+               (events nil)
+               (romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
     (setf (romacs-agent-message copy) nil)
     (dolist (record records)
       (if (hash-table-p record) (romacs-agent-replay-record copy record) (push record events)))
