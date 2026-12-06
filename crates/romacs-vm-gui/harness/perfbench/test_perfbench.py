@@ -1591,7 +1591,10 @@ class ReuseRuntime(unittest.TestCase):
             key_dir = store / '0123456789abcdef' / f'key{idx}'
             key_dir.mkdir(parents=True)
             rlc = key_dir / f'{rel}.rlc'
-            rlc.write_bytes(b'RLC7\n\x00/lisp/' + rel.encode() + b'\x00payload')
+            payload = b'\x00/lisp/' + rel.encode() + b'\x00' + (b'P' * 640)
+            checksum = pb.rlc_checksum(payload)
+            assert checksum is not None, 'libxxhash required for RLC7 fixture'
+            rlc.write_bytes(b'RLC7\n' + checksum + payload)
             os.utime(rlc, (rlc_mtime, rlc_mtime))
             total_bytes += rlc.stat().st_size
             rlcs[rel] = rlc
@@ -1693,6 +1696,28 @@ class ReuseRuntime(unittest.TestCase):
             reused, reason = pb.verify_reusable_runtime(binary, prefix / 'share/romacs')
             self.assertIsNone(reused)
             self.assertIn('subr.el', reason)
+            cache = root / 'cache'
+            cache.mkdir()
+            staged_bin = root / 'staged/romacs-vm-gui'
+            with mock.patch.object(pb.staging, 'stage_install', return_value=(staged_bin, {'files': 2})) as stage, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                got_bin, *_ = pb.resolve_romacs_runtime(cache, binary, prefix / 'share/romacs', reuse_runtime=True)
+            stage.assert_called_once()
+            self.assertEqual(got_bin, staged_bin)
+
+    def test_reuse_runtime_refuses_corrupt_rlc_payload_past_byte_512(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix, binary, _, _, rlcs = self._make_verified_install(root, el_mtime=1000.0, rlc_mtime=2000.0)
+            target = rlcs['subr.el']
+            raw = bytearray(target.read_bytes())
+            self.assertGreater(len(raw), 600)
+            raw[600] ^= 0x01  # same size, same mtime, corrupted past byte 512
+            target.write_bytes(bytes(raw))
+            os.utime(target, (2000.0, 2000.0))
+            reused, reason = pb.verify_reusable_runtime(binary, prefix / 'share/romacs')
+            self.assertIsNone(reused)
+            self.assertIn('corrupt artifact checksum', reason)
             cache = root / 'cache'
             cache.mkdir()
             staged_bin = root / 'staged/romacs-vm-gui'

@@ -1,9 +1,13 @@
 """Pinned fixtures, C grammar detection, Romacs staging/reuse, and batch world preparation."""
+import ctypes
+import ctypes.util
+import functools
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,6 +15,37 @@ import time
 import traceback
 
 import common
+
+
+class _XXH128(ctypes.Structure):
+    _fields_ = [('low64', ctypes.c_uint64), ('high64', ctypes.c_uint64)]
+
+
+@functools.cache
+def _xxh3_128_fn():
+    """Load libxxhash's XXH3_128bits symbol via ctypes, or None if unavailable."""
+    for name in (ctypes.util.find_library('xxhash'), 'libxxhash.so.0', 'libxxhash.so'):
+        if not name:
+            continue
+        try:
+            lib = ctypes.CDLL(name)
+            fn = lib.XXH3_128bits
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            fn.restype = _XXH128
+            return fn
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def rlc_checksum(body):
+    """16-byte little-endian xxh3-128 of an RLC7 artifact BODY (matching store.rs:195),
+    or None if libxxhash is unavailable."""
+    fn = _xxh3_128_fn()
+    if fn is None:
+        return None
+    digest = fn(body, len(body))
+    return struct.pack('<QQ', digest.low64, digest.high64)
 
 
 def fixtures(cache, gnu_source):
@@ -168,7 +203,10 @@ def _id_cache_name(st):
 
 
 def _inspect_rlc_store(store, report):
-    """Verify compiled store artifacts: RLC7 magic, byte floor, count floor, and covered `.el' paths."""
+    """Verify compiled store artifacts: RLC7 magic, full xxh3-128 payload checksum,
+    byte floor, count floor, and covered `.el' paths."""
+    if _xxh3_128_fn() is None:
+        return None, None, 'cannot verify RLC7 xxh3-128 checksums: libxxhash unavailable'
     rlcs = list(store.glob('*/*/*.rlc'))
     if not rlcs:
         return None, None, 'compiled store has no .rlc artifacts'
@@ -186,10 +224,12 @@ def _inspect_rlc_store(store, report):
     for rlc in rlcs:
         mtime = rlc.stat().st_mtime
         store_cutoff = mtime if store_cutoff is None else min(store_cutoff, mtime)
-        with rlc.open('rb') as handle:
-            head = handle.read(512)
-        if not head.startswith(b'RLC7\n'):
+        raw = rlc.read_bytes()
+        if len(raw) < 21 or not raw.startswith(b'RLC7\n'):
             return None, None, f'corrupt artifact without RLC7 magic: {rlc.name}'
+        if rlc_checksum(raw[21:]) != raw[5:21]:
+            return None, None, f'corrupt artifact checksum: {rlc.name}'
+        head = raw[21:533]
         idx = head.find(b'\x00/lisp/')
         if idx != -1:
             end = head.find(b'.el', idx)
@@ -423,6 +463,6 @@ def profile_of(binary, sha, explicit):
 __all__ = [
     'boot_instructions', 'c_grammar', 'commit_of', 'compile_report', 'fixtures',
     'grammar_versions', 'headline_package', 'prepare_batch_world', 'prepare_headline',
-    'profile_of', 'resolve_romacs_runtime', 'runtime_of', 'stage_install',
+    'profile_of', 'resolve_romacs_runtime', 'rlc_checksum', 'runtime_of', 'stage_install',
     'try_reuse_runtime', 'verify_headline_package', 'verify_reusable_runtime', 'wait_for_world',
 ]
