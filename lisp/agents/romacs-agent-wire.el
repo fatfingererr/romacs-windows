@@ -128,7 +128,8 @@ and live give a request the same."
              (vconcat (cl-loop for (text . props) in questions for q from 1
                                collect (romacs-agent-wire-value
                                         (list :id (format "q%d" q) :text text :header (plist-get props :header)
-                                              :select (if (plist-get props :multi) "many" "one") :free-text t
+                                              :select (if (plist-get props :multi) "many" "one")
+                                              :free-text (if (plist-get props :no-other) :false t)
                                               :options (cl-loop for label in (plist-get props :options) for o from 1
                                                                 collect (list :id (format "o%d" o) :label label
                                                                               :description (cdr (assoc label (plist-get props :notes)))))))))))
@@ -148,13 +149,15 @@ and live give a request the same."
           :questions (and (vectorp questions)
                           (cl-loop for q across questions
                                    for options = (append (funcall get q "options") nil)
-                                   collect (list (funcall get q "text")
-                                                 :header (funcall get q "header")
-                                                 :options (mapcar (lambda (o) (funcall get o "label")) options)
-                                                 :notes (cl-loop for o in options
-                                                                 when (funcall get o "description")
-                                                                 collect (cons (funcall get o "label") (funcall get o "description")))
-                                                 :multi (equal (funcall get q "select") "many"))))
+                                   collect (append (list (funcall get q "text")
+                                                         :header (funcall get q "header")
+                                                         :options (mapcar (lambda (o) (funcall get o "label")) options)
+                                                         :notes (cl-loop for o in options
+                                                                         when (funcall get o "description")
+                                                                         collect (cons (funcall get o "label") (funcall get o "description")))
+                                                         :multi (equal (funcall get q "select") "many"))
+                                                   (when (eq (and (hash-table-p q) (gethash "free_text" q)) :false)
+                                                     (list :no-other t)))))
           :plan (equal kind "plan")
           :user (and (member kind '("question" "plan")) t))))
 

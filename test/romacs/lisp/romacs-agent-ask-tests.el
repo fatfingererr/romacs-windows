@@ -31,7 +31,12 @@
   (let ((text (substring-no-properties
                (romacs-agent-ask-text "asker" '(("A?" :options ("x" "y") :multi t)) '((0 "y" "own words"))))))
     (should (string-search " 1 ☐ x\n 2 ☑ y\n   ✎ own words\n" text))
-    (should (string-suffix-p "   ↵ Send\n" text))))
+    (should (string-suffix-p "   ↵ Send\n" text)))
+  ;; Fixed-choice questions (:no-other t) omit the Other… free-text row.
+  (let ((text (substring-no-properties
+               (romacs-agent-ask-text "asker" '(("Confirm?" :options ("Yes" "No") :no-other t)) nil))))
+    (should (string-search " 1 ○ Yes\n 2 ○ No\n" text))
+    (should-not (string-search "Other" text))))
 
 (ert-deftest romacs-agent-ask-answers-keep-labels-whole ()
   (let* ((questions '(("A?" :options ("Research, then implement" "B") :multi t) ("C?" :options ("z"))))
