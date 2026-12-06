@@ -1592,7 +1592,7 @@ impl Vm {
         }
         self.visit_runtime_tables(&mut |v| rewrite(v));
         for v in &mut self.standard_case_tables { rewrite(v); }
-        rewrite(&mut self.command_point.1);
+        rewrite(&mut self.mutator.command_point.1);
         for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
         self.charsets.rewrite(&rewrite);
         self.rewrite_bindings(&mut |v| rewrite(v));
@@ -2107,7 +2107,7 @@ impl Vm {
         self.profiler.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.visit_runtime_tables(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend_from_slice(&self.standard_case_tables);
-        pending.push(self.command_point.1);
+        pending.push(self.mutator.command_point.1);
         self.charsets.trace(&mut pending);
         if minor {
             self.store_pool.mark_minor_roots(&mut pending);

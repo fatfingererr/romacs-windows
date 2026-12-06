@@ -28,7 +28,7 @@ const LISP_HALF: [&str; 3] = ["vm/hooks.el", "vm/keyboard.el", "vm/minibuf.el"];
 pub(crate) fn enter(cx: &mut Leaf<'_>, helper: &str, args: Vec<Value>) -> Next {
     let f = cx.intern(helper);
     if cx.symbol_function(f)? != Value::NIL {
-        return Ok(Step::Call { f, args, then: done, saved: vec![] });
+        return Ok(Step::Call { f, args, then: super::returned, saved: vec![] });
     }
     let saved = std::iter::once(f).chain(args).collect();
     install(cx, installed, saved)
@@ -66,7 +66,7 @@ pub(crate) fn is_installed(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault
 
 /// After the one-time install, enter the helper.
 fn installed(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: done, saved: vec![] })
+    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: super::returned, saved: vec![] })
 }
 
 /// character.c char_resolve_modifier_mask.
@@ -97,10 +97,6 @@ pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
         }
     }
     c
-}
-
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
 }
 
 defsubr! { name = "execute-kbd-macro", gnu = "macros.c:276", effect = Global,

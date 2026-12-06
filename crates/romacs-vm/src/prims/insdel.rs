@@ -439,11 +439,7 @@ fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional m
 }}
 
 fn replace_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--replace-region-contents"), args: saved.to_vec(), then: done_value, saved: vec![] })
-}
-
-fn done_value(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
+    Ok(Step::Call { f: cx.intern("romacs--replace-region-contents"), args: saved.to_vec(), then: super::returned, saved: vec![] })
 }
 
 // validate_region for the Lisp half: (FROM . TO) of the current buffer.
@@ -474,7 +470,7 @@ fn prepare_change(cx, beg: Value, end: Value) -> Step {
 }}
 
 fn prepare_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--prepare-change"), args: saved.to_vec(), then: done_value, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--prepare-change"), args: saved.to_vec(), then: super::returned, saved: vec![] })
 }
 
 fn change_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
@@ -509,7 +505,7 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> St
 }}
 
 fn replace_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--replace-range"), args: saved.to_vec(), then: done_value, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--replace-range"), args: saved.to_vec(), then: super::returned, saved: vec![] })
 }
 
 fn replace_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {

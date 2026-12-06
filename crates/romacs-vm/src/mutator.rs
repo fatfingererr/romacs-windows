@@ -203,6 +203,14 @@ pub(crate) struct Mutator {
     /// `save-window-excursion' holds one (`Vm::turn_blocks_at`).
     // GC_CLASS(Free)
     pub(crate) window_configs: u32,
+    /// undo.c's point_before_last_command_or_undo and its buffer: this
+    /// turn's, as each turn's commands note it.
+    // GC_CLASS(Root)
+    pub(crate) command_point: (i64, Value),
+    /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag'
+    /// set in this turn.
+    // GC_CLASS(Free)
+    pub(crate) force_quit_count: u8,
     /// A native call's writes its watchers will hear (`watchers.rs`), each with
     /// the buffer current then, until the engine that called it completes it.
     /// Never traced: no collection runs while it holds any (`may_collect`).
@@ -296,6 +304,8 @@ impl Mutator {
             parkable: false,
             turn_window: None,
             window_configs: 0,
+            command_point: (0, Value::NIL),
+            force_quit_count: 0,
             deferred_writes: Default::default(),
             step_bound: 0,
             unwinding: Default::default(),

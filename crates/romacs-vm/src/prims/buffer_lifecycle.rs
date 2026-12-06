@@ -327,7 +327,7 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
                 let message = cx.string("Unable to kill buffer whose indirect buffer `%s' cannot be killed");
                 let name = cx.live_buffer_name(other).unwrap_or_default().to_owned();
                 let name = cx.string(&name);
-                return Ok(Step::Call { f, args: vec![message, name], then: returned, saved: vec![] });
+                return Ok(Step::Call { f, args: vec![message, name], then: super::returned, saved: vec![] });
             }
             saved[K_TAIL] = rest;
         }
@@ -403,10 +403,7 @@ fn other_buffer_fallback(cx: &mut Leaf<'_>) -> Next {
     let read = cx.read_from_string(source, Value::NIL, Value::NIL)?;
     let form = cx.pair(read).expect("read-from-string returns (OBJECT . POSITION)").0;
     let f = cx.intern("eval");
-    Ok(Step::Call { f, args: vec![form, Value::TRUE], then: returned, saved: vec![] })
-}
-fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
+    Ok(Step::Call { f, args: vec![form, Value::TRUE], then: super::returned, saved: vec![] })
 }
 
 // The kill's question before `replace-buffer-in-windows` (buffer.c:2044):

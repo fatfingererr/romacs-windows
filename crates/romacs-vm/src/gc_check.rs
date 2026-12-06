@@ -142,7 +142,7 @@ impl Vm {
         self.profiler.visit_values(&mut |v| values.push(*v));
         self.visit_runtime_tables(&mut |v| values.push(*v));
         values.extend_from_slice(&self.standard_case_tables);
-        values.push(self.command_point.1);
+        values.push(self.mutator.command_point.1);
         self.charsets.trace(values);
         self.mark_external_store_roots(values);
     }

@@ -343,16 +343,12 @@ fn bounce(cx: &mut Leaf<'_>, name: Known, mut args: Vec<Value>) -> Next {
     args[bound] = Value::TRUE;
     let mut call = vec![cx.known_symbol(name)];
     call.extend(args);
-    Ok(Step::Call { f: cx.intern("romacs--bound-change"), args: call, then: returned, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--bound-change"), args: call, then: super::returned, saved: vec![] })
 }
 
 fn rebounce(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let before = saved[0].integer_value() == Some(Known::SignalBeforeChange as i64);
     bounce(cx, if before { Known::SignalBeforeChange } else { Known::SignalAfterChange }, saved[1..].to_vec())
-}
-
-fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
 }
 
 /// Hold the positions FROM.. of BEG, END and PRESERVE not held yet, as

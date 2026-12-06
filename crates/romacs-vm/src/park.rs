@@ -29,7 +29,7 @@ impl Vm {
     /// # Errors
     /// The form's read, compile or uncaught signal; or ID already waits.
     pub fn run_turn(&mut self, id: TurnId, source: &str) -> Result<Step> {
-        self.begin_turn(id)?;
+        self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
         let outcome = self.run_parkable(source);
@@ -47,7 +47,7 @@ impl Vm {
     /// # Errors
     /// As `run_turn`'s.
     pub fn run_timer_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
-        self.begin_turn(id)?;
+        self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
         let outcome = self.run_parkable("(romacs--timer-run-ripe)");
@@ -70,7 +70,7 @@ impl Vm {
         self.run_pre_redisplay()?;
         self.owner_turns.redisplay_hosted = true;
         if self.window_change_unchanged()? { return Ok(None); }
-        self.begin_turn(id)?;
+        self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         self.claims_run(id);
         let outcome = self.run_parkable("(and (fboundp 'romacs--run-window-change-functions)
@@ -100,7 +100,7 @@ impl Vm {
     /// # Errors
     /// As `host_command`'s; or ID already waits.
     pub fn run_command_turn(&mut self, id: TurnId) -> Result<CommandStep> {
-        self.begin_turn(id)?;
+        self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         // As `host_command`'s run, its engine outermost so that it may park.
         self.claims_run(id);
@@ -169,7 +169,7 @@ impl Vm {
     /// Turn ID back in place and run on from its wait with WOKE: the host's
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
-        self.begin_turn(id)?;
+        self.begin_turn()?;
         let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_buffer();
         match (&woke, buffer) {
             (Woke::Claimed(claimed), Some(buffer)) if *claimed == buffer => {}
@@ -210,17 +210,16 @@ impl Vm {
         Ok((outer, outcome))
     }
 
-    /// Turn IDs run and resume from the top level only, between turns.
-    /// Turn ID begins or resumes, between turns: it notes the window
-    /// selected now, and no window configuration held (`turn_blocks_at`).
-    fn begin_turn(&mut self, id: TurnId) -> Result<()> {
+    /// A turn begins or resumes, from the top level only, between turns: it
+    /// notes the window selected now, and no window configuration held
+    /// (`turn_blocks_at`).
+    fn begin_turn(&mut self) -> Result<()> {
         if self.mutator.entries != 0 || !self.mutator.dynamic.is_empty() || !self.mutator.stack.is_empty() {
             return Err("a turn runs between turns".into());
         }
         if self.mutator_rest.parked_engine.is_some() {
             return Err("a parked turn is in place".into());
         }
-        let _ = id;
         self.mutator.turn_window = self.selected_window_id_peek();
         self.mutator.window_configs = 0;
         Ok(())
