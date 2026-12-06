@@ -92,7 +92,7 @@ fn tool(name: &str, args: &[String]) -> String {
 
 /// The engine's functions in BINARY: name, address, size.
 fn engine_symbols(binary: &str) -> Vec<(String, u64, u64)> {
-    tool("nm", &["-S".into(), "--defined-only".into(), "-C".into(), binary.into()])
+    tool("nm", &["-S".into(), "-p".into(), "--defined-only".into(), "-C".into(), binary.into()])
         .lines()
         .filter_map(|line| {
             let mut parts = line.splitn(4, ' ');
@@ -112,29 +112,47 @@ fn engine_symbols(binary: &str) -> Vec<(String, u64, u64)> {
         .collect()
 }
 
+fn coalesce_ranges(symbols: &[(String, u64, u64)], gap: u64) -> Vec<(u64, u64)> {
+    let mut spans: Vec<(u64, u64)> = symbols.iter().filter(|(_, _, s)| *s > 0).map(|(_, a, s)| (*a, a + s)).collect();
+    spans.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (lo, hi) in spans {
+        if let Some(last) = merged.last_mut().filter(|(_, end)| lo <= end.saturating_add(gap)) {
+            last.1 = last.1.max(hi);
+        } else {
+            merged.push((lo, hi));
+        }
+    }
+    merged
+}
+
 fn disassemble(binary: &str, symbols: &[(String, u64, u64)]) -> Vec<Function> {
-    let chunks: Vec<_> = symbols.chunks(symbols.len().div_ceil(16).max(1)).collect();
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = chunks
+    let ranges = coalesce_ranges(symbols, 0x4000);
+    let mut all: Code = std::thread::scope(|scope| {
+        let workers: Vec<_> = ranges
             .into_iter()
-            .map(|chunk| {
+            .map(|(lo, hi)| {
                 scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|(_, addr, size)| {
-                            let text = tool("objdump", &[
-                                "-d".into(), "--no-show-raw-insn".into(),
-                                format!("--start-address={addr:#x}"), format!("--stop-address={:#x}", addr + size),
-                                binary.into(),
-                            ]);
-                            Function { addr: *addr, code: instructions(&text) }
-                        })
-                        .collect::<Vec<_>>()
+                    let text = tool("objdump", &[
+                        "-d".into(), "--no-show-raw-insn".into(),
+                        format!("--start-address={lo:#x}"), format!("--stop-address={hi:#x}"),
+                        binary.into(),
+                    ]);
+                    instructions(&text)
                 })
             })
             .collect();
-        workers.into_iter().flat_map(|w| w.join().expect("a disassembly worker")).collect()
-    })
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    all.sort_unstable_by_key(|(addr, _)| *addr);
+    symbols
+        .iter()
+        .map(|(_, addr, size)| {
+            let start = all.partition_point(|(a, _)| *a < *addr);
+            let end = all.partition_point(|(a, _)| *a < addr + size);
+            Function { addr: *addr, code: all[start..end].to_vec() }
+        })
+        .collect()
 }
 
 /// What one function does: dispatch through a slot by jump or call, its

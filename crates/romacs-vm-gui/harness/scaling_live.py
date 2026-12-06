@@ -64,7 +64,7 @@ Writes OUTPUT/report.json (status PASS or FAIL) and OUTPUT/table.md, and
 prints the table.
 
 usage: scaling_live.py --binary PATH --output DIR [--only NAME ...]
-                       [--mode all|batch|gui] [--jobs 4] [--record]
+                       [--mode all|batch|gui] [--jobs N] [--record]
                        [--timeout 300]
 """
 import argparse
@@ -487,13 +487,17 @@ def record(binary, home, store, row, output, timeout):
     return text
 
 
+def default_jobs():
+    return min(16, max(4, (os.cpu_count() or 4) // 2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--only', nargs='*', default=None)
     parser.add_argument('--mode', choices=('all', 'batch', 'gui'), default='all')
-    parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--jobs', type=int, default=default_jobs())
     parser.add_argument('--record', action='store_true')
     parser.add_argument('--timeout', type=float, default=300, help='CPU seconds per batch session')
     args = parser.parse_args()

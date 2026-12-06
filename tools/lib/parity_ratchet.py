@@ -72,6 +72,7 @@ import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
+import heapq
 import importlib.machinery
 import importlib.util
 import io
@@ -143,11 +144,34 @@ def suite_files(root: pathlib.Path) -> list[str]:
     return load_module(root / 'test/gnu' / 'run.py', 'gnu_tests_run').suite_files()
 
 
-def shard(files: list[str], spec: str) -> list[str]:
+def shard(files: list[str], spec: str, weights: dict[str, int] | None = None) -> list[str]:
     k, n = (int(x) for x in spec.split('/'))
     if not 1 <= k <= n:
         raise Refusal(EXIT_INVALID, f'bad shard {spec!r}; want K/N with 1 <= K <= N')
-    return sorted(files)[k - 1::n]
+    ordered = sorted(files)
+    if not weights or not ordered:
+        return ordered[k - 1::n]
+    cap = max(1, math.ceil(len(ordered) / n))
+    bins = [(0, 0, i, []) for i in range(n)]
+    heapq.heapify(bins)
+    done = {}
+    for f in sorted(ordered, key=lambda x: (-weights.get(x, 1), x)):
+        w, count, i, items = heapq.heappop(bins)
+        items.append(f)
+        if count + 1 >= cap:
+            done[i] = items
+        else:
+            heapq.heappush(bins, (w + weights.get(f, 1), count + 1, i, items))
+    for _, _, i, items in bins:
+        done[i] = items
+    return sorted(done[k - 1])
+
+
+def shard_weights(root: pathlib.Path) -> dict[str, int] | None:
+    path = ratchet_path(root)
+    if not path.is_file():
+        return None
+    return (json.loads(path.read_text()).get('gnu_suite') or {}).get('tests_per_file')
 
 
 def file_abort_details(out: pathlib.Path, summary: dict) -> dict:
@@ -876,7 +900,7 @@ def units_for(root: pathlib.Path, tier: str | None, unit: str | None) -> list[st
 
 def measure_unit(root: pathlib.Path, unit: str, gnu_ert: str | None, census: str | None, jobs: int) -> dict:
     if unit.startswith('gnu-shard:'):
-        return measure_gnu(root, shard(suite_files(root), unit.split(':', 1)[1]), gnu_ert, jobs)
+        return measure_gnu(root, shard(suite_files(root), unit.split(':', 1)[1], shard_weights(root)), gnu_ert, jobs)
     if unit.startswith('gnu-files:'):
         files = [f for f in unit.split(':', 1)[1].split(',') if f]
         missing = sorted(set(files) - set(suite_files(root)))
@@ -933,8 +957,7 @@ FINGERPRINTED = ('lisp', 'test/gnu/test', 'test/gnu/harness', 'test/gnu/tools', 
                  RATCHET_NAME)
 
 
-def input_fingerprint(root: pathlib.Path, evidence: bool = True) -> str:
-    """Content of everything a measurement reads besides the binary."""
+def _base_fingerprint(root: pathlib.Path):
     h = hashlib.sha256()
     for rel in FINGERPRINTED:
         p = root / rel
@@ -943,13 +966,40 @@ def input_fingerprint(root: pathlib.Path, evidence: bool = True) -> str:
         h.update(f'{rel}\0{len(paths)}\n'.encode())
         for q in paths:
             h.update(f'{q.relative_to(root)}\0'.encode() + hashlib.sha256(q.read_bytes()).digest())
-    if evidence and (os.environ.get('ROMACS_MEMBER_EVIDENCE') or os.environ.get('ROMACS_VACUITY_RECEIPT')):
+    return h
+
+
+def _add_evidence_fingerprint(root: pathlib.Path, h) -> None:
+    if os.environ.get('ROMACS_MEMBER_EVIDENCE') or os.environ.get('ROMACS_VACUITY_RECEIPT'):
         sys.path.insert(0, str(root / 'test/gnu/tools'))
         from vacuity_binding import evidence_paths
         receipt, members = evidence_paths()
         for name, path in (('ROMACS_MEMBER_EVIDENCE', members), ('ROMACS_VACUITY_RECEIPT', receipt)):
             h.update(name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+
+
+def input_fingerprint(root: pathlib.Path, evidence: bool = True) -> str:
+    """Content of everything a measurement reads besides the binary."""
+    h = _base_fingerprint(root)
+    if evidence:
+        _add_evidence_fingerprint(root, h)
     return h.hexdigest()
+
+
+def precomputed_fingerprint(root: pathlib.Path, evidence: bool) -> str | None:
+    """Gate-precomputed before-run fingerprint for an already-frozen mirror.
+    Confirmation still computes live input_fingerprint(root), so any drift fails closed."""
+    raw = os.environ.get('ROMACS_GATE_INPUT_FINGERPRINT')
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get('root') != str(root):
+        return None
+    value = payload.get('gnu' if evidence else 'census')
+    return value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) else None
 
 
 def ledger_path() -> pathlib.Path:
@@ -1100,6 +1150,11 @@ def confirm_losses(root: pathlib.Path, data: dict, m: dict, gnu_ert, census, job
     lost = lost_members(data, m)
     if not lost:
         return m
+    if m['kind'] == 'census':
+        verdicts = verdicts_of(m)
+        if all(verdicts.get(member, 'left the census population') == 'left the census population'
+               for members in lost.values() for member in members):
+            return m
     conf = {'forgiven': {}, 'unconfirmed': {}, 'reproduced': {}, 'escalated': {}, 'invalid': None}
     m = dict(m, confirmation=conf)
     try:
@@ -1174,7 +1229,7 @@ def cmd_check(args) -> int:
         if any(u.startswith('census-') for u in units):
             census = freeze(census, pathlib.Path(frozen), 'romacs-vm-census', root)
         # The probe evidence is an input of GNU units only.
-        fingerprints = {gnu: input_fingerprint(root, evidence=gnu)
+        fingerprints = {gnu: precomputed_fingerprint(root, gnu) or input_fingerprint(root, evidence=gnu)
                         for gnu in {u.startswith('gnu-') for u in units}}
         # Always measured here, never replayed from a file: a saved measurement
         # could say anything, so there is no option to supply one.
@@ -1850,6 +1905,8 @@ def main(argv=None) -> int:
     sub.choices['verify'].add_argument('--candidate', action='store_true',
                                       help='static no-member-loss/no-lowering check; no probe or evidence replay')
     sub.add_parser('unconfirmed', help='print the ledger of forgiven (UNCONFIRMED) and escalated losses')
+    fp = sub.add_parser('fingerprint', help='print the census and gnu input fingerprints as JSON')
+    fp.add_argument('--root', default=str(DEFAULT_ROOT))
     m = sub.add_parser('measure', help='measure one unit and print the measurement JSON (tests and debugging)')
     m.add_argument('--root', default=str(DEFAULT_ROOT))
     m.add_argument('--unit', required=True)
@@ -1868,6 +1925,13 @@ def main(argv=None) -> int:
             return cmd_verify(args)
         if args.cmd == 'unconfirmed':
             return cmd_unconfirmed()
+        if args.cmd == 'fingerprint':
+            root = pathlib.Path(args.root).resolve()
+            base = _base_fingerprint(root)
+            gnu_hash = base.copy()
+            _add_evidence_fingerprint(root, gnu_hash)
+            print(json.dumps({'root': str(root), 'census': base.hexdigest(), 'gnu': gnu_hash.hexdigest()}))
+            return 0
         if args.cmd == 'measure':
             root = pathlib.Path(args.root).resolve()
             print(json.dumps(measure_unit(root, args.unit, args.gnu_ert, args.census_bin, args.jobs), indent=1))

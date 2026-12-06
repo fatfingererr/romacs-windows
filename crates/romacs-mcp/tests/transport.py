@@ -2,6 +2,8 @@
 Run: python3 transport.py /absolute/path/to/romacs-mcp
 (cargo test -p romacs-mcp runs it, against that build, from transport.rs.)
 """
+import concurrent.futures
+import io
 import json
 import os
 import pathlib
@@ -14,7 +16,7 @@ import threading
 import time
 import unittest
 
-BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
+BINARY = pathlib.Path(os.environ["ROMACS_MCP_TEST_BINARY"]).resolve() if os.environ.get("ROMACS_MCP_TEST_BINARY") else None
 BUDGET = 300
 MODERN = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
                     "io.modelcontextprotocol/clientCapabilities": {}}}
@@ -1383,5 +1385,81 @@ class Transport(unittest.TestCase):
             self.assertIn(b"usage:", p.stderr)
 
 
+SLOW_FIRST = (
+    "Transport.test_reconnect_a_restart_under_way_holds_a_call_past_its_hold",
+    "Transport.test_reconnect_with_no_restart_a_held_call_waits_its_hold_alone",
+)
+
+
+def _run_case(args):
+    test_id, binary = args
+    global BINARY
+    BINARY = pathlib.Path(binary)
+    suite = unittest.defaultTestLoader.loadTestsFromName(test_id, sys.modules[__name__])
+    stream = io.StringIO()
+    result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
+    return test_id, result.wasSuccessful(), result.testsRun, len(result.skipped), stream.getvalue()
+
+
+def _iter_case_ids(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _iter_case_ids(item)
+        else:
+            yield f"{type(item).__name__}.{item._testMethodName}"
+
+
+def _main():
+    global BINARY
+    argv = sys.argv[1:]
+    serial = False
+    jobs = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--serial":
+            serial = True
+        elif arg == "--jobs" and i + 1 < len(argv):
+            i += 1
+            jobs = max(1, int(argv[i]))
+        elif BINARY is None and not arg.startswith("-"):
+            BINARY = pathlib.Path(arg).resolve()
+        else:
+            rest.append(arg)
+        i += 1
+    if BINARY is None:
+        raise SystemExit("usage: transport.py /path/to/romacs-mcp [--serial] [--jobs N] [unittest args...]")
+    os.environ["ROMACS_MCP_TEST_BINARY"] = str(BINARY)
+    if serial or rest:
+        unittest.main(argv=[sys.argv[0], *rest], verbosity=2)
+        return
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    cases = list(_iter_case_ids(suite))
+    priority = {name: idx for idx, name in enumerate(SLOW_FIRST)}
+    cases.sort(key=lambda name: (priority.get(name, len(SLOW_FIRST)), name))
+    workers = jobs or min(8, os.cpu_count() or 4)
+    started = time.monotonic()
+    total_run = total_skipped = 0
+    failures = []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+        for test_id, ok, ran, skipped, output in pool.map(_run_case, [(c, str(BINARY)) for c in cases]):
+            total_run += ran
+            total_skipped += skipped
+            if not ok or ran != 1:
+                failures.append((test_id, output))
+    elapsed = time.monotonic() - started
+    for test_id, output in failures:
+        sys.stderr.write(f"\n=== FAIL {test_id} ===\n{output}\n")
+    if total_skipped:
+        sys.stderr.write(f"Ran {total_run} tests in {elapsed:.3f}s (skipped={total_skipped})\n")
+    else:
+        sys.stderr.write(f"Ran {total_run} tests in {elapsed:.3f}s ({workers} workers)\n")
+    if failures or total_run == 0 or total_skipped:
+        sys.stderr.write(f"FAILED (failures={len(failures)})\n")
+        raise SystemExit(1)
+    sys.stderr.write("OK\n")
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    _main()

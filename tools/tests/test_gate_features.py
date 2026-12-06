@@ -232,17 +232,18 @@ class NonincrementalGate(GateFixture):
                    '#[test] fn cost() {\n'
                    '    assert_eq!(option_env!("CARGO_INCREMENTAL"), Some("0"));\n'
                    '    assert!(std::env::current_exe().unwrap().to_str().unwrap()\n'
-                   '            .contains("/target-nonincremental/gate/"));\n'
+                   '            .contains("/target/gate/"));\n'
                    '}\n')
         self.write('helper/src/lib.rs',
-                   '#[test] fn cost() { assert_eq!(option_env!("CARGO_INCREMENTAL"), None); }\n')
+                   '#[test] fn cost() { assert_eq!(option_env!("CARGO_INCREMENTAL"), Some("0")); }\n')
 
-    def test_exact_case_moves_to_the_nonincremental_target_once(self):
+    def test_exact_case_runs_nonincrementally_in_default_target_once(self):
         rc, receipt = self.run_gate('', 'test(=default_test) | test(=cost)')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 2, 'nonincremental': 1})
+        self.assertEqual(receipt['selected'], {'vm2': 3})
         self.assertEqual(receipt['passed'], ['helper::helper$cost', 'romacs-vm::default$cost',
                                              'romacs-vm::default$default_test'])
+        self.assertFalse(self.target.with_name('target-nonincremental').exists())
 
     def assert_no_nonincremental_build(self, expr, mode='focused'):
         rc, receipt = self.run_gate('', expr, mode)
@@ -252,12 +253,6 @@ class NonincrementalGate(GateFixture):
 
     def test_focused_filter_can_miss_every_listed_test(self):
         self.assert_no_nonincremental_build('test(=default_test)')
-
-    def test_an_opt_in_build_does_not_repeat_a_moved_test(self):
-        self.write('tools/lib/feature_tests.txt', 'romacs-vm/l1 romacs-vm::default # shared binary\n')
-        rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default) & test(=cost)')
-        self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 0, 'nonincremental': 1})
 
     def test_nightly_exact_exclusion_skips_the_nonincremental_build(self):
         self.write('tools/lib/feature_tests.txt', '')
@@ -292,8 +287,9 @@ class NonincrementalGate(GateFixture):
     def test_filtered_full_can_select_only_cost_tests(self):
         rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default) & test(=cost)', 'full')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 0, 'nonincremental': 1})
+        self.assertEqual(receipt['selected'], {'vm2': 1})
         self.assertEqual(receipt['tier'], 1)
+        self.assertFalse(self.target.with_name('target-nonincremental').exists())
 
     def test_filtered_full_rejects_a_filter_that_selects_nothing(self):
         rc, receipt = self.run_gate('', 'test(=absent)', 'full')
@@ -308,7 +304,7 @@ class NonincrementalGate(GateFixture):
         self.write('vm/tests/default.rs', source.replace('#[test] fn default_test() {}\n', ''))
         rc, receipt = self.run_gate('', 'all()', 'full')
         self.assertEqual(rc, 0, receipt)
-        self.assertEqual(receipt['selected'], {'vm2': 0, 'nonincremental': 1})
+        self.assertEqual(receipt['selected'], {'vm2': 1})
         self.assertEqual(receipt['tier'], 2)
 
     def test_an_ignored_folded_test_resolves_without_being_selected(self):
@@ -323,7 +319,7 @@ class NonincrementalGate(GateFixture):
         rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default)')
         self.assertEqual(rc, 1)
         self.assertTrue(receipt['complete'], receipt)
-        self.assertEqual(receipt['outcomes']['nonincremental']['failed'], 1)
+        self.assertEqual(receipt['outcomes']['vm2']['failed'], 1)
         self.assertEqual((self.run_dir / 'failures.txt').read_text(), 'romacs-vm::default$cost\n')
 
 
