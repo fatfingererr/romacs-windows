@@ -105,7 +105,9 @@ program asked for, which tells it itself."
   (when id (puthash id t romacs-browser-downloads--quiet)))
 
 (defun romacs-browser-downloads-release (id &optional path)
-  "Release any file reservation held for download ID and PATH."
+  "Release any file reservation held for download ID and PATH, and forget
+that it is quiet."
+  (when id (remhash id romacs-browser-downloads--quiet))
   (when-let* ((reserved (and id (gethash id romacs-browser-downloads--taken-by-id))))
     (remhash reserved romacs-browser-downloads--taken)
     (remhash id romacs-browser-downloads--taken-by-id))
@@ -157,6 +159,7 @@ when missing, or the file the user names when
   (let* ((id (plist-get plist :download))
          (known (gethash id romacs-browser-downloads--by-id))
          (was-ended (and known (romacs-browser-downloads--ended-p known)))
+         (quiet (gethash id romacs-browser-downloads--quiet))
          (download (romacs-browser-downloads--record id known (append plist (list :page page)))))
     (if (romacs-browser-downloads--ended-p download)
         (progn (remhash id romacs-browser-downloads--active)
@@ -164,9 +167,8 @@ when missing, or the file the user names when
       (puthash id download romacs-browser-downloads--active))
     (setq romacs-browser-downloads--badge (romacs-browser-downloads--count))
     (when (and (or (not known) (and (romacs-browser-downloads--ended-p download) (not was-ended)))
-               (not (gethash id romacs-browser-downloads--quiet)))
+               (not quiet))
       (message "Download: %s" (romacs-browser-downloads--describe download)))
-    (when (romacs-browser-downloads--ended-p download) (remhash id romacs-browser-downloads--quiet))
     (force-mode-line-update t)))
 
 (defun romacs-browser-downloads--record (id known plist)

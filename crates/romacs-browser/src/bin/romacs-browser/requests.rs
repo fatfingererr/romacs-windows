@@ -456,6 +456,11 @@ fn call(page: u64, request: u64, method: &str, params: &str) {
         page_zoom(page, request, params);
         return;
     }
+    if method == "Romacs.page.network" {
+        let result = crate::network::report(page);
+        state::with(|helper| helper.push(&Push::Reply { request, ok: true, result }));
+        return;
+    }
     let fail = |result: String| state::with(|helper| helper.push(&Push::Reply { request, ok: false, result }));
     let Some(host) = host(page) else {
         fail(format!("no page {page}"));

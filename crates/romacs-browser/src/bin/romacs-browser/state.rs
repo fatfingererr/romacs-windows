@@ -439,6 +439,7 @@ impl Helper {
     /// references, outside the borrow.
     pub fn closed(&mut self, page: u64) -> Option<Page> {
         let entry = self.pages.remove(&page);
+        crate::network::forget(page);
         self.fail_calls(page, &format!("page {page} closed"));
         if let Some(entry) = &entry {
             self.prompts_gone(page, &entry.prompts);

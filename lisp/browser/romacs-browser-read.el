@@ -118,6 +118,11 @@
     const el = elements.has(ref) && elements.get(ref).deref();
     return el && el.isConnected ? el : null;
   };
+  const hrefOf = (el) => {
+    if (typeof el.href === 'string') return el.href;
+    const raw = el.href && el.href.baseVal;
+    try { return raw ? new URL(raw, document.baseURI).href : ''; } catch (e) { return ''; }
+  };
   const items = () => {
     const out = [], hrefs = new Set();
     for (const el of document.querySelectorAll(SELECTOR)) {
@@ -125,15 +130,16 @@
       const r = role(el), n = clip(name(el), 80);
       if (!n && !field(el) && !el.isContentEditable) continue;
       let href = null;
-      if (r === 'link' && el.href && !/^javascript:/i.test(el.href)) {
-        const key = `${el.href} ${el.getAttribute('target') || ''}`;
+      const url = r === 'link' ? hrefOf(el) : '';
+      if (url && !/^javascript:/i.test(url)) {
+        const key = `${url} ${el.getAttribute('target') || ''}`;
         const raw = (el.getAttribute('href') || '').trim();
         if (footnote(el, n)) continue;
-        if (!(raw === '' || raw === '#' || el.href === location.href)) {
+        if (!(raw === '' || raw === '#' || url === location.href)) {
           if (hrefs.has(key)) continue;
           hrefs.add(key);
         }
-        href = el.href;
+        href = url;
       }
       out.push({el, role: r, name: n, href, disabled: disabled(el)});
     }
@@ -154,6 +160,7 @@
     if ('value' in s) text += ` = ${s.value}`;
     if (s.options) text += ` {${s.options.join('|')}}`;
     if (item.disabled) text += ' (disabled)';
+    if (item.el === document.activeElement) text += ' [focused]';
     return text;
   };
   const lineOf = (el) => line({el, role: role(el), name: clip(name(el), 80), disabled: disabled(el)});
@@ -178,10 +185,23 @@
     const root = document.querySelector('main, [role=main]');
     return root && (root.innerText || '').trim().length > 200 ? root : document.body;
   };
+  const code = (text, root) => {
+    for (const area of root.querySelectorAll('textarea[readonly], textarea[aria-readonly=true]')) {
+      const first = area.value.split('\\n').map((l) => l.trim()).find((l) => l.length > 8);
+      if (!first) continue;
+      let box = area.parentElement;
+      while (box && box !== root && !box.innerText.includes(first)) box = box.parentElement;
+      const shown = box && box !== root ? box.innerText.trim() : '';
+      const i = shown ? text.indexOf(shown) : -1;
+      text = i >= 0 ? text.slice(0, i) + area.value + text.slice(i + shown.length)
+        : text.includes(first) ? text : `${text}\\n\\n${area.value}`;
+    }
+    return text;
+  };
   const reading = () => {
     const root = main();
-    const text = root ? root.innerText : '';
-    const pieces = [], outline = [];
+    const text = root ? code(root.innerText, root) : '';
+    const pieces = [], headings = [];
     let at = 0, length = 0;
     const put = (piece) => { pieces.push(piece); length += piece.length; };
     const lineEnd = (i) => { const end = text.indexOf('\\n', i); return end < 0 ? text.length : end; };
@@ -197,25 +217,54 @@
       if (i < 0) continue;
       const level = Number(h.tagName[1]);
       put(text.slice(at, i));
-      outline.push(`@${length} ${'#'.repeat(level)} ${heading}`);
+      headings.push({offset: length, level, text: heading});
       put(`${'#'.repeat(level)} ${heading}`);
       at = lineEnd(i);
     }
     put(text.slice(at));
-    for (const area of root ? root.querySelectorAll('textarea[readonly], textarea[aria-readonly=true]') : []) if (area.value) put(`\\n\\n${area.value}`);
-    return {text: pieces.join(''), outline: outline.join('\\n')};
+    return {text: pieces.join(''), headings};
   };
-  const find = (out, words, limit, from, budget, list, text) => {
-    const needle = words.toLowerCase(), lower = text.toLowerCase(), matches = [];
-    let count = 0;
-    for (let i = lower.indexOf(needle); needle && i >= 0; i = lower.indexOf(needle, i + needle.length)) {
-      if (count++ >= limit) continue;
-      const a = Math.max(0, i - 60), b = Math.min(text.length, i + needle.length + 60);
-      matches.push(`@${i} ${a > 0 ? '\\u2026' : ''}${squash(text.slice(a, b))}${b < text.length ? '\\u2026' : ''}`);
+  const pattern = (words, word, flags) => {
+    const quoted = words.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+    return new RegExp(word ? `(?<![\\\\p{L}\\\\p{N}_])${quoted}(?![\\\\p{L}\\\\p{N}_])` : quoted, flags);
+  };
+  const find = (out, o, list, text, start, end) => {
+    const matches = [];
+    let count = 0, next = null;
+    for (const m of text.slice(start, end).matchAll(pattern(o.find, o.word, 'giu'))) {
+      const i = start + m.index;
+      count++;
+      if (i < o.offset) continue;
+      if (matches.length >= o.matchLimit) { if (next === null) next = i; continue; }
+      const a = Math.max(start, i - 60), b = Math.min(end, i + m[0].length + 60);
+      matches.push(`@${i} ${a > start ? '\\u2026' : ''}${squash(text.slice(a, b))}${b < end ? '\\u2026' : ''}`);
     }
     out.matches = matches.join('\\n');
     out.matchCount = count;
-    pack(out, list.filter((item) => `${item.name} ${item.href || ''}`.toLowerCase().includes(needle)), from, budget);
+    out.next = next;
+    const test = pattern(o.find, o.word, 'iu');
+    const named = list.filter((item) => test.test(item.name));
+    pack(out, named.length ? named : list.filter((item) => item.href && test.test(item.href)).slice(0, o.hrefLimit), o.from, o.budget);
+  };
+  const section = (doc, which) => {
+    const hs = doc.headings, key = String(which).toLowerCase();
+    const i = /^[0-9]+$/.test(key) ? Number(key) : hs.findIndex((h) => h.text.toLowerCase() === key);
+    const at = i >= 0 && i < hs.length ? i : hs.findIndex((h) => h.text.toLowerCase().includes(key));
+    if (at < 0) return null;
+    const after = hs.slice(at + 1).find((h) => h.level <= hs[at].level);
+    return {start: hs[at].offset, end: after ? after.offset : doc.text.length,
+            heading: `${'#'.repeat(hs[at].level)} ${hs[at].text}`};
+  };
+  const outline = (doc, budget) => {
+    const lines = [];
+    let used = 0;
+    for (const [i, h] of doc.headings.entries()) {
+      const text = `${i} @${h.offset} ${'#'.repeat(h.level)} ${h.text}`, size = encoder.encode(text).length + 1;
+      if (budget && used + size > budget) { lines.push(`(${doc.headings.length - i} more)`); break; }
+      used += size;
+      lines.push(text);
+    }
+    return lines.join('\\n');
   };
   let mutations = 0, last = performance.now();
   const loaded = performance.getEntriesByType('navigation')[0];
@@ -223,9 +272,14 @@
   new MutationObserver((records) => { mutations += records.length; last = performance.now(); })
     .observe(document, {childList: true, subtree: true, characterData: true});
   const token = Math.random().toString(36).slice(2);
-  const head = () => ({url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token});
+  const focused = () => {
+    const el = document.activeElement;
+    return el && el !== document.body && el !== document.documentElement ? lineOf(el) : null;
+  };
+  const head = () => ({url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last),
+                       token, focus: focused()});
   const opensPage = (target) => !!target && !/^_(self|top|parent)$/i.test(target);
-  const page = (url) => url.split('#')[0];
+  const page = (url) => String(url).split('#')[0];
   const click = (el) => {
     let navigated = null, submitted = null, clicked = null, downloads = false;
     const before = location.href;
@@ -249,7 +303,7 @@
                           submitted.target.getAttribute('target')
                         : link && link.getAttribute('target');
     const loads = (!!navigated && !navigated.defaultPrevented) || (!!sent && !opensPage(target));
-    const routes = !loads && !!link && !!clicked && clicked.defaultPrevented && page(link.href) !== page(before);
+    const routes = !loads && !!link && !!clicked && clicked.defaultPrevented && page(hrefOf(link)) !== page(before);
     return {loads, opens: opensPage(target) && (sent || (!!clicked && !clicked.defaultPrevented)), routes, downloads};
   };
   const setValue = (el, value) => {
@@ -288,19 +342,26 @@
     token,
     read(o) {
       const out = head();
+      delete out.focus;
       const list = (o.find || o.include !== 'text') ? items() : [];
-      const doc = (o.find || o.include !== 'elements') ? reading() : null;
+      const doc = (o.find || o.include !== 'elements' || o.section != null) ? reading() : null;
+      const part = o.section != null ? section(doc, o.section) : (doc && {start: 0, end: doc.text.length});
+      if (o.section != null) {
+        if (!part) return {...out, error: 'no-section', outline: outline(doc, 1500)};
+        out.section = part.heading;
+      }
       if (o.find) {
-        find(out, o.find, o.matchLimit, o.from, o.budget, list, doc.text);
+        find(out, o, list, doc.text, part.start, part.end);
         return out;
       }
       if (o.include === 'elements' || o.include === 'both') pack(out, list, o.from, o.budget);
       if (o.include === 'text' || o.include === 'both') {
-        out.text = doc.text.slice(o.offset, o.offset + o.textLimit);
-        out.offset = o.offset;
-        out.next = o.offset + o.textLimit < doc.text.length ? o.offset + o.textLimit : null;
+        const from = Math.max(part.start, o.offset);
+        out.text = doc.text.slice(from, Math.min(part.end, from + o.textLimit));
+        out.offset = from;
+        out.next = from + o.textLimit < part.end ? from + o.textLimit : null;
       }
-      if (o.include === 'outline') { out.outline = doc.outline; out.elementCount = list.length; }
+      if (o.include === 'outline') { out.outline = outline(doc, o.budget); out.elementCount = list.length; }
       if (doc) out.textLength = doc.text.length;
       return out;
     },
@@ -310,7 +371,7 @@
       if (action === 'click') return click(el);
       if (action === 'focus') { el.focus(); return {}; }
       const did = fill(el, value);
-      if (!did.error && !did.type) did.line = lineOf(el);
+      if (!did.error && !did.type && el.isConnected) did.line = lineOf(el);
       return did;
     },
     state(ref) {
@@ -335,19 +396,25 @@ user's own act when GESTURE, in TIMEOUT seconds at most (10 when nil),
 and return its value (`romacs-browser-world-call')."
   (romacs-browser-world-call page romacs-browser--read-world function args timeout gesture))
 
-(defun romacs-browser-read (page options)
-  "PAGE's document as OPTIONS, a plist, ask, as a plist: its :url, :title,
-:mutations and :quiet (`romacs-browser-read-head'), and as :include
-says, \"elements\", \"text\", \"both\" or \"outline\":
+(defun romacs-browser-read (page options &optional timeout)
+  "PAGE's document as OPTIONS, a plist, ask, as a plist, in TIMEOUT
+seconds at most (10 when nil): its :url, :title, :mutations and :quiet
+\(`romacs-browser-read-head'), and as :include says, \"elements\",
+\"text\", \"both\" or \"outline\":
 - :elements, lines from the :from-th on while they take :budget bytes,
   :elementCount in all, :next_from the index of the rest or nil;
 - :text, :textLimit characters from :offset, :textLength in all, :next
   the offset of the rest or nil;
-- :outline, a line `@OFFSET # HEADING' a heading, and :elementCount.
-With :find, words: :matches, a line `@OFFSET TEXT' each of the first
-:matchLimit, :matchCount in all, and the :elements whose name or link
-has them, paged as above."
-  (romacs-browser--read-call page nil nil "read" (romacs-browser--read-options options)))
+- :outline, a line `INDEX @OFFSET # HEADING' a heading, while they take
+  :budget bytes (0 for all), and :elementCount.
+With :section, a heading's index or name, the text is that heading's
+section, and :section its heading; :error `no-section' (and :outline)
+when there is none.  With :find, words (whole words when :word):
+:matches, a line `@OFFSET TEXT' each of :matchLimit matches from
+:offset on, :matchCount in all, :next the offset of the rest or nil,
+and the :elements whose name has them, else the first :hrefLimit whose
+link has them, paged as above."
+  (romacs-browser--read-call page nil timeout "read" (romacs-browser--read-options options)))
 
 (defun romacs-browser--read-options (options)
   "OPTIONS, a plist, as the JSON object `read' takes."
@@ -364,7 +431,8 @@ link to another URL (as a script that routes in the page does), and
 :downloads when it starts a download;
 `focus' nothing; `fill' sets it to VALUE as typing or choosing would:
 :type when VALUE is for the caller to type now (the field focused, its
-text selected), else its elements :line after, or :error: `no-option'
+text selected), else its elements :line after (none when the fill took
+it away), or :error: `no-option'
 \(with its :options), `not-a-checkbox' for a boolean VALUE, or
 `not-a-field'.  :gone
 when there is no element REF any more."
