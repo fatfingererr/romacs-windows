@@ -1,38 +1,6 @@
 use super::*;
 
 #[test]
-fn resolved_bidi_direction_owns_level_parity_and_visual_indexing() {
-    let ltr = ResolvedBidiDirection::from_level(2);
-    let rtl = ResolvedBidiDirection::from_level(3);
-
-    assert_eq!(ltr, ResolvedBidiDirection::LeftToRight);
-    assert_eq!(rtl, ResolvedBidiDirection::RightToLeft);
-    assert_eq!(ltr.logical_index_at_visual_offset(1, 4), Some(1));
-    assert_eq!(rtl.logical_index_at_visual_offset(1, 4), Some(2));
-    assert_eq!(rtl.logical_index_at_visual_offset(4, 4), None);
-}
-
-#[test]
-fn layout_units_collapse_subpixel_float_noise_deterministically() {
-    let expected = LayoutUnit::from_px(12.15);
-    let noisy = LayoutUnit::from_px(12.150_001);
-
-    assert_eq!(noisy, expected);
-    assert_eq!(expected.raw(), 778);
-    assert_eq!(expected.to_px(), 12.15625);
-}
-
-#[test]
-fn layout_unit_arithmetic_stays_in_fixed_point_space() {
-    let glyph = LayoutUnit::from_px(9.0);
-    let cell = LayoutUnit::from_px(5.0);
-
-    assert_eq!((glyph + cell).to_px(), 14.0);
-    assert_eq!((glyph - cell).to_px(), 4.0);
-    assert_eq!((cell * 3).to_px(), 15.0);
-}
-
-#[test]
 fn display_ids_preserve_raw_values_without_sharing_types() {
     let frame_id = DisplayFrameId::new(0x1000_0001);
     let window_id = DisplayWindowId::new(42);

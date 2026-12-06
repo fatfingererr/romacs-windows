@@ -7,14 +7,12 @@
 //! parent-relative geometry cannot be passed as root-surface geometry without
 //! the transform that owns that conversion.
 //!
-//! Layout stays in fixed-point [`LayoutUnit`] coordinates. Fractional display
-//! scale is applied only when a sealed frame is adapted to device space.
+//! Layout stays in logical-pixel ([`LogicalPixels`]) coordinates. Fractional
+//! display scale is applied only when a sealed frame is adapted to device space.
 
 use std::{fmt, marker::PhantomData};
 
 use serde::ser::SerializeStruct;
-
-use crate::types::LayoutUnit;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FrameSpace {}
@@ -74,15 +72,6 @@ impl GeometryUnit for LogicalPixels {
     }
 }
 
-impl GeometryUnit for LayoutUnit {
-    fn valid_coordinate(self) -> bool {
-        true
-    }
-
-    fn valid_extent(self) -> bool {
-        self >= LayoutUnit::ZERO
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize)]
 pub struct GeometryPoint<Space, Unit> {
@@ -125,31 +114,6 @@ where
     }
 }
 
-impl<Space> GeometryPoint<Space, LayoutUnit> {
-    #[must_use]
-    pub const fn new(x: LayoutUnit, y: LayoutUnit) -> Self {
-        Self {
-            x,
-            y,
-            space: PhantomData,
-        }
-    }
-
-    #[must_use]
-    pub fn from_px(x: f32, y: f32) -> Self {
-        Self::new(LayoutUnit::from_px(x), LayoutUnit::from_px(y))
-    }
-
-    #[must_use]
-    pub const fn x(&self) -> LayoutUnit {
-        self.x
-    }
-
-    #[must_use]
-    pub const fn y(&self) -> LayoutUnit {
-        self.y
-    }
-}
 
 impl<Space> GeometryPoint<Space, LogicalPixels> {
     pub fn from_px(x: f32, y: f32) -> Result<Self, GeometryError> {
@@ -221,26 +185,6 @@ where
     }
 }
 
-impl GeometrySize<LayoutUnit> {
-    #[must_use]
-    pub fn from_px(width: f32, height: f32) -> Self {
-        Self::new(
-            LayoutUnit::from_px(width).max(LayoutUnit::ZERO),
-            LayoutUnit::from_px(height).max(LayoutUnit::ZERO),
-        )
-        .expect("clamped layout extents are nonnegative")
-    }
-
-    #[must_use]
-    pub const fn width(&self) -> LayoutUnit {
-        self.width
-    }
-
-    #[must_use]
-    pub const fn height(&self) -> LayoutUnit {
-        self.height
-    }
-}
 
 impl GeometrySize<LogicalPixels> {
     pub fn from_px(width: f32, height: f32) -> Result<Self, GeometryError> {
@@ -312,35 +256,6 @@ where
     }
 }
 
-impl<Space> GeometryRect<Space, LayoutUnit> {
-    #[must_use]
-    pub fn from_px(x: f32, y: f32, width: f32, height: f32) -> Self {
-        Self::from_origin_and_size(
-            GeometryPoint::<Space, LayoutUnit>::from_px(x, y),
-            GeometrySize::<LayoutUnit>::from_px(width, height),
-        )
-    }
-
-    #[must_use]
-    pub const fn x(&self) -> LayoutUnit {
-        self.origin.x()
-    }
-
-    #[must_use]
-    pub const fn y(&self) -> LayoutUnit {
-        self.origin.y()
-    }
-
-    #[must_use]
-    pub const fn width(&self) -> LayoutUnit {
-        self.size.width()
-    }
-
-    #[must_use]
-    pub const fn height(&self) -> LayoutUnit {
-        self.size.height()
-    }
-}
 
 impl<Space> GeometryRect<Space, LogicalPixels> {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Result<Self, GeometryError> {
@@ -435,8 +350,6 @@ where
     }
 }
 
-pub(crate) type LayoutPoint<Space> = GeometryPoint<Space, LayoutUnit>;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GeometryError {
     InvalidGeometry,
@@ -452,36 +365,10 @@ impl std::error::Error for GeometryError {}
 
 /// A translation that is only applicable from `From` coordinates to `To`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct SpaceTranslation<From, To, Unit = LayoutUnit> {
+pub struct SpaceTranslation<From, To, Unit = LogicalPixels> {
     dx: Unit,
     dy: Unit,
     spaces: PhantomData<fn(From) -> To>,
-}
-
-impl<From, To> SpaceTranslation<From, To, LayoutUnit> {
-    #[must_use]
-    pub const fn new(dx: LayoutUnit, dy: LayoutUnit) -> Self {
-        Self {
-            dx,
-            dy,
-            spaces: PhantomData,
-        }
-    }
-
-    #[must_use]
-    pub fn from_px(dx: f32, dy: f32) -> Self {
-        Self::new(LayoutUnit::from_px(dx), LayoutUnit::from_px(dy))
-    }
-
-    #[must_use]
-    pub fn map_point(self, point: LayoutPoint<From>) -> LayoutPoint<To> {
-        LayoutPoint::new(point.x() + self.dx, point.y() + self.dy)
-    }
-
-    #[must_use]
-    pub fn then<Next>(self, next: SpaceTranslation<To, Next>) -> SpaceTranslation<From, Next> {
-        SpaceTranslation::new(self.dx + next.dx, self.dy + next.dy)
-    }
 }
 
 impl<From, To> SpaceTranslation<From, To, LogicalPixels> {
