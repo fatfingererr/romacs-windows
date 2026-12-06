@@ -255,11 +255,11 @@ toggling `--dangerously-skip-permissions' is required."
        (zerop (hash-table-count (romacs-agent-approvals session)))))
 
 (defun romacs-agent--agy-background-waiting-p (session)
-  "Whether SESSION's open ACP prompt is parked waiting on active subagents."
+  "Whether SESSION's open ACP prompt is parked waiting on background work."
   (let ((state (romacs-agent-driver-state session)))
     (and (plist-get state :waiting-bg)
          (plist-get state :prompt)
-         (plist-get state :subagents)
+         (or (plist-get state :subagents) (plist-get state :bg-tools))
          (zerop (hash-table-count (romacs-agent-approvals session))))))
 
 (defun romacs-agent--agy-clear-background-waiting (session)
@@ -713,7 +713,7 @@ lists, when available.  RESOLVED-NAME overrides name/title extraction."
          (next-seen (if (or subagents old-id) seen
                       (romacs-agent--agy-keep-seen seen (plist-get context :existing-subagent-ids)))))
     (append (list :prompt id :waiting-bg nil)
-            (unless mid-reply (list :msg-open nil :open-tools nil))
+            (unless mid-reply (list :msg-open nil :open-tools nil :bg-candidates nil))
             (when mid-reply
               (list :deferred-steers (append (plist-get state :deferred-steers) (list steer-event))))
             (when (and (null old-id) (integerp (plist-get context :step-idx)))
@@ -855,8 +855,8 @@ recorded prompt id) are ended.  EXISTING-IDS are recorded into
      (when (plist-get context :interrupted)
        (append (romacs-agent--agy-end-subagents state 'stopped)
                (list (list :type 'handshake
-                           :state '(:prompt nil :waiting-bg nil :open-tools nil :pending-tools nil
-                                    :step-idx nil :step-baselines nil :deferred-steers nil))
+                           :state '(:prompt nil :waiting-bg nil :open-tools nil :bg-candidates nil :bg-tools nil
+                                    :pending-tools nil :step-idx nil :step-baselines nil :deferred-steers nil))
                      (list :type 'done :error t :interrupted t :reason "Cut short when Antigravity stopped")))))))
 
 (defun romacs-agent--agy-answer-config (state id result err)
@@ -925,8 +925,8 @@ recorded prompt id) are ended.  EXISTING-IDS are recorded into
          (romacs-agent--agy-end-subagents state subagent-end id (plist-get context :existing-subagent-ids))
          (list (list :type 'handshake
                      :state (list :prompt nil :limit-notice nil :waiting-bg nil
-                                  :open-tools nil :pending-tools nil :brain-stamp nil
-                                  :step-idx nil :deferred-steers nil)))
+                                  :open-tools nil :bg-candidates nil :bg-tools nil
+                                  :pending-tools nil :brain-stamp nil :step-idx nil :deferred-steers nil)))
          (when rate-limit (list rate-limit))
          (list (list :type 'done :text reply :error (or is-error cancelled)
                      :interrupted cancelled :reason (plist-get outcome :reason) :limit (and limit t)
@@ -1140,13 +1140,10 @@ subagent back into `:subagents'."
 
 (defun romacs-agent--agy-tool-patch (state id raw-name input shown ended)
   "Build handshake state patch for tool ID under STATE."
-  (let* ((open-tools (plist-get state :open-tools))
-         (next-open (if ended (remove id open-tools)
-                      (if (member id open-tools) open-tools (cons id open-tools))))
-         (pending (plist-get state :pending-tools))
+  (let* ((pending (plist-get state :pending-tools))
          (next-pending (romacs-agent--agy-pending-tools-next pending id raw-name input ended)))
     (append (when (and (not shown) (plist-get state :limit-notice)) '(:limit-notice nil))
-            (unless (equal next-open open-tools) (list :open-tools next-open))
+            (romacs-agent--agy-tool-bg-patch state id raw-name ended)
             (unless (equal next-pending pending) (list :pending-tools next-pending))
             (when (plist-get state :waiting-bg) '(:waiting-bg nil)))))
 
@@ -1202,6 +1199,7 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
              (notice (romacs-agent--agy-quota-notice text))
              (patch (append (unless open (list :msg-open msg-id :msg-part part))
                             (when (and words (not (equal msg-id (plist-get state :reply-msg)))) (list :reply-msg msg-id))
+                            (romacs-agent--agy-promote-bg-tools state)
                             (when (plist-get state :waiting-bg) '(:waiting-bg nil))
                             (cond (notice (list :limit-notice notice))
                                   ((and (plist-get state :limit-notice) words) (list :limit-notice nil))))))
@@ -1213,13 +1211,15 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
   "Decode a `usage_update' UPDATE with CONTEXT under driver STATE."
   (let* ((used (romacs-agent--value (gethash "used" update)))
          (size (romacs-agent--value (gethash "size" update)))
+         (promo (romacs-agent--agy-promote-bg-tools state))
          (open (plist-get state :msg-open))
-         (no-tools (null (plist-get state :open-tools)))
+         (no-tools (null (if promo (plist-get promo :open-tools) (plist-get state :open-tools))))
+         (has-bg (or (plist-get state :subagents) (if promo (plist-get promo :bg-tools) (plist-get state :bg-tools))))
          (steers (plist-get state :deferred-steers))
-         (waiting (and open no-tools (null steers) (plist-get state :subagents) (not (plist-get state :waiting-bg))))
+         (waiting (and open no-tools (null steers) has-bg (not (plist-get state :waiting-bg))))
          (detached (and open no-tools (null (plist-get state :prompt))))
-         (patch (append (when (and (numberp size) (not (eql size (plist-get state :window))))
-                          (list :window size))
+         (patch (append promo
+                        (when (and (numberp size) (not (eql size (plist-get state :window)))) (list :window size))
                         (when waiting (list :waiting-bg t))
                         (when steers (list :deferred-steers nil)))))
     (append (when (or waiting detached steers) (romacs-agent--agy-close-message state (plist-get context :reply)))
@@ -1244,7 +1244,7 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
               (push (list (car entry) cid (nth 2 entry) (nth 3 entry)) remaining))))
         (let* ((done (nreverse done))
                (remaining (nreverse remaining))
-               (clear-bg (and (null remaining) (plist-get state :waiting-bg)))
+               (clear-bg (and (null remaining) (null (plist-get state :bg-tools)) (plist-get state :waiting-bg)))
                (seen (romacs-agent--agy-keep-seen
                       (plist-get state :seen-subagents) (delq nil (mapcar #'cadr done))))
                (done-completed (cl-remove-if-not (lambda (e) (eq (cdr (assoc (car e) settled)) 'completed)) done))
@@ -1289,9 +1289,9 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
             ("agent_thought_chunk"
              (let ((text (romacs-agent--agy-content-text (gethash "content" update))))
                (unless (string-empty-p text)
-                 (append (when (plist-get state :waiting-bg)
-                           (list (list :type 'handshake :state (list :waiting-bg nil))))
-                         (list (list :type 'thinking :text text))))))
+                 (let ((patch (append (romacs-agent--agy-promote-bg-tools state)
+                                      (when (plist-get state :waiting-bg) '(:waiting-bg nil)))))
+                   (append (when patch (list (list :type 'handshake :state patch))) (list (list :type 'thinking :text text)))))))
             ((or "tool_call" "tool_call_update") (romacs-agent--agy-tool-events ctx update))
             ("usage_update" (romacs-agent--agy-usage-update ctx state update))
             ("current_mode_update"

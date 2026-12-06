@@ -2186,5 +2186,243 @@ assistant message chunk) or :tool (a tool call run and ended)."
                 (should-not (plist-get (romacs-agent-driver-state session) :retired-subagents))))))
       (delete-directory agy-home t))))
 
+(ert-deftest romacs-agent-agy-bg-tool-parks-waiting-and-dispatches-queued-wake ()
+  (require 'romacs-agent-ui)
+  (require 'romacs-agent-log)
+  (require 'romacs-agent-composer)
+  ;; Pure helper promotes candidates out of :open-tools into deduped :bg-tools without touching foreground tools.
+  (should-not (romacs-agent--agy-promote-bg-tools '(:open-tools ("fg-1") :bg-tools ("bg-0"))))
+  (let ((promo (romacs-agent--agy-promote-bg-tools
+                '(:open-tools ("fg-1" "cmd-1" "sch-1")
+                  :bg-candidates ("cmd-1" "sch-1" "bg-0")
+                  :bg-tools ("bg-0")))))
+    (should (equal (plist-get promo :open-tools) '("fg-1")))
+    (should-not (plist-get promo :bg-candidates))
+    (should (equal (sort (copy-sequence (plist-get promo :bg-tools)) #'string<) '("bg-0" "cmd-1" "sch-1"))))
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "17171717-1717-4171-8171-171717171717"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      (cl-letf (((symbol-function 'romacs-agent-store--file)
+                 (lambda () (expand-file-name "no-store.sqlite" dir))))
+        (let ((prompt (romacs-agent--agy-input session "start background build" 101)))
+          (romacs-agent--line session prompt)
+          (echo)
+          ;; Backgrounded run_command stays in_progress while LLM resumes with thought, message, and usage_update.
+          (update "sessionUpdate" "tool_call" "toolCallId" "cmd-1" "name" "run_command"
+                  "status" "in_progress"
+                  "args" (romacs-mcp--object "CommandLine" "sleep 30" "WaitMsBeforeAsync" 500))
+          (should (equal (plist-get (romacs-agent-driver-state session) :open-tools) '("cmd-1")))
+          (should (equal (plist-get (romacs-agent-driver-state session) :bg-candidates) '("cmd-1")))
+          (update "sessionUpdate" "agent_thought_chunk"
+                  "content" (romacs-mcp--object "type" "text" "text" "Command moved to background."))
+          (should-not (plist-get (romacs-agent-driver-state session) :open-tools))
+          (should-not (plist-get (romacs-agent-driver-state session) :bg-candidates))
+          (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("cmd-1")))
+          (update "sessionUpdate" "agent_message_chunk"
+                  "content" (romacs-mcp--object "type" "text" "text" "Build running in background."))
+          (setq seen nil)
+          (update "sessionUpdate" "usage_update" "used" 1400 "size" 1048576)
+          ;; Message closes, turn parks in background-waiting, UI switches to waiting, composer is non-busy.
+          (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'message-end)) seen))
+          (should-not (plist-get (romacs-agent-driver-state session) :msg-open))
+          (should (plist-get (romacs-agent-driver-state session) :waiting-bg))
+          (should (romacs-agent--background-waiting-p session))
+          (should (eq (romacs-agent-doing session) 'idle))
+          (should (eq (romacs-agent-ui--state-key session) 'waiting))
+          (with-temp-buffer
+            (romacs-agent-log-mode)
+            (setq romacs-agent-log--session session
+                  romacs-agent-log--end (point-min-marker)
+                  romacs-agent-log--input (point-min-marker)
+                  romacs-agent-log--asks nil)
+            (should (equal (romacs-agent-log--doing session) '(idle)))
+            (should-not (romacs-agent-composer--busy-p (current-buffer))))
+          ;; Queued child wake dispatches immediately without waiting for cmd-1 to exit.
+          (should (romacs-agent--goes-p session (romacs-agent-item "Child wake arrived" :kind 'next)))
+          (romacs-agent-send-later session "Child wake arrived")
+          (let ((written (last-written)))
+            (should (equal (gethash "method" written) "session/prompt"))
+            (should (string-match-p "Child wake arrived"
+                                    (romacs-agent--text-of (gethash "prompt" (gethash "params" written))))))
+          (should-not (romacs-agent--background-waiting-p session)))))))
+
+(ert-deftest romacs-agent-agy-bg-tool-survives-superseded-prompt-and-completes-cleanly ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "18181818-1818-4181-8181-181818181818"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      (let ((p1 (romacs-agent--agy-input session "kick off workflow" 110))
+            (p2 (romacs-agent--agy-input session "queued child wake" 111)))
+        (romacs-agent--line session p1)
+        (echo)
+        ;; Promotion directly via agent_message_chunk (no thought chunk) for run_workflow.
+        (update "sessionUpdate" "tool_call" "toolCallId" "wf-1" "name" "default_api:run_workflow"
+                "status" "in_progress")
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Workflow launched."))
+        (update "sessionUpdate" "usage_update" "used" 900 "size" 1048576)
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("wf-1")))
+        (should (romacs-agent--background-waiting-p session))
+        ;; Queued prompt p2 supersedes p1 while preserving :bg-tools.
+        (romacs-agent--line session p2)
+        (echo)
+        (should (equal (plist-get (romacs-agent-driver-state session) :prompt) (gethash "id" p2)))
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("wf-1")))
+        ;; Superseded response for p1 does not drop :bg-tools or emit done.
+        (setq seen nil)
+        (out "jsonrpc" "2.0" "id" (gethash "id" p1) "result" (romacs-mcp--object "stopReason" "cancelled"))
+        (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("wf-1")))
+        ;; Intermediate in_progress update for already-promoted bg tool does not re-add to :open-tools.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "wf-1" "status" "in_progress")
+        (should-not (plist-get (romacs-agent-driver-state session) :open-tools))
+        ;; p2 replies and re-parks in :waiting-bg on usage_update.
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Noted; still waiting on workflow."))
+        (update "sessionUpdate" "usage_update" "used" 950 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        ;; Background workflow completes: clears :bg-tools and :waiting-bg.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "wf-1" "status" "completed"
+                "rawOutput" (romacs-mcp--object "output" "done"))
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-tools))
+        (should-not (romacs-agent--background-waiting-p session))
+        ;; Final reply + usage_update does NOT falsely re-enter :waiting-bg.
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Workflow finished."))
+        (update "sessionUpdate" "usage_update" "used" 1000 "size" 1048576)
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (should-not (romacs-agent--background-waiting-p session))
+        (should (plist-get (romacs-agent-driver-state session) :msg-open))
+        ;; p2 response completes cleanly to idle.
+        (setq seen nil)
+        (out "jsonrpc" "2.0" "id" (gethash "id" p2) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+        (should (eq (romacs-agent-state session) 'idle))
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-tools))))))
+
+(ert-deftest romacs-agent-agy-two-concurrent-bg-commands-park-until-both-complete ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "19191919-1919-4191-8191-191919191919"))
+      (let ((prompt (romacs-agent--agy-input session "run two jobs" 120)))
+        (romacs-agent--line session prompt)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "cmd-a" "name" "run_command" "status" "in_progress")
+        (update "sessionUpdate" "tool_call" "toolCallId" "cmd-b" "name" "schedule" "status" "in_progress")
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Both running."))
+        (update "sessionUpdate" "usage_update" "used" 600 "size" 1048576)
+        (should (equal (sort (copy-sequence (plist-get (romacs-agent-driver-state session) :bg-tools)) #'string<)
+                       '("cmd-a" "cmd-b")))
+        (should (romacs-agent--background-waiting-p session))
+        ;; First completing wakes session (:waiting-bg nil) and keeps second in :bg-tools.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "cmd-a" "status" "completed")
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (should-not (romacs-agent--background-waiting-p session))
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("cmd-b")))
+        ;; Re-parks on next usage_update while cmd-b still runs.
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Job A done, waiting for B."))
+        (update "sessionUpdate" "usage_update" "used" 650 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        ;; Second completing empties :bg-tools and prevents re-parking.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "cmd-b" "status" "completed")
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-tools))
+        (should-not (romacs-agent--background-waiting-p session))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Both done."))
+        (update "sessionUpdate" "usage_update" "used" 700 "size" 1048576)
+        (should-not (romacs-agent--background-waiting-p session))
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should (eq (romacs-agent-state session) 'idle))))))
+
+(ert-deftest romacs-agent-agy-sync-run-command-and-foreground-read-file-do-not-park ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "20202020-2020-4202-8202-202020202020"))
+      ;; Synchronous run_command completes before next step: never enters :bg-tools or :waiting-bg.
+      (let ((p1 (romacs-agent--agy-input session "echo hi" 130)))
+        (romacs-agent--line session p1)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "sync-1" "name" "run_command" "status" "in_progress")
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sync-1" "status" "completed"
+                "rawOutput" (romacs-mcp--object "output" "hi" "exitCode" 0))
+        (should-not (plist-get (romacs-agent-driver-state session) :open-tools))
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-candidates))
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-tools))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Output was hi."))
+        (update "sessionUpdate" "usage_update" "used" 400 "size" 1048576)
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (should-not (romacs-agent--background-waiting-p session))
+        (out "jsonrpc" "2.0" "id" (gethash "id" p1) "result" (romacs-mcp--object "stopReason" "end_turn")))
+      ;; Open foreground read_file stays in :open-tools and blocks :waiting-bg even with an active bg command.
+      (let ((p2 (romacs-agent--agy-input session "bg and read" 131)))
+        (romacs-agent--line session p2)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "bg-1" "name" "run_command" "status" "in_progress")
+        (update "sessionUpdate" "tool_call" "toolCallId" "fg-1" "name" "read_file" "status" "in_progress"
+                "args" (romacs-mcp--object "Path" "/tmp/a"))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Reading while running."))
+        (update "sessionUpdate" "usage_update" "used" 500 "size" 1048576)
+        (should (equal (plist-get (romacs-agent-driver-state session) :open-tools) '("fg-1")))
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("bg-1")))
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        ;; Once read_file completes, next reply + usage_update parks on bg-1.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "fg-1" "status" "completed")
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Waiting on bg-1."))
+        (update "sessionUpdate" "usage_update" "used" 550 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        ;; Active prompt response clears :bg-tools and :bg-candidates even if tool_call_update never arrived.
+        (update "sessionUpdate" "tool_call" "toolCallId" "cand-1" "name" "run_command" "status" "in_progress")
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-candidates) '("cand-1")))
+        (out "jsonrpc" "2.0" "id" (gethash "id" p2) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-tools))
+        (should-not (plist-get (romacs-agent-driver-state session) :bg-candidates))
+        (should-not (plist-get (romacs-agent-driver-state session) :open-tools))
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))))))
+
+(ert-deftest romacs-agent-agy-interrupted-resume-clears-bg-tools-and-candidates ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with
+      (:harness-session "21212121-2121-4212-8212-212121212121"
+       :interrupted t :input-seq 4
+       :driver-state '(:prompt "session/prompt:4" :waiting-bg t
+                       :open-tools ("fg-stale") :bg-candidates ("cand-stale") :bg-tools ("bg-stale")))
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (resume (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" resume)
+           "result" (romacs-agent-agy-tests--session-result "21212121-2121-4212-8212-212121212121"))
+      (let ((st (romacs-agent-driver-state session)))
+        (should-not (plist-get st :prompt))
+        (should-not (plist-get st :waiting-bg))
+        (should-not (plist-get st :open-tools))
+        (should-not (plist-get st :bg-candidates))
+        (should-not (plist-get st :bg-tools))))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here

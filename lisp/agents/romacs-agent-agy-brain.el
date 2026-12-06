@@ -37,6 +37,9 @@
 (defconst romacs-agent--agy-max-error-payload-bytes 16384
   "Maximum prefix bytes read from an Antigravity `ERROR_MESSAGE' step payload.")
 
+(defconst romacs-agent--agy-bg-tool-names '("run_command" "schedule" "run_workflow")
+  "Antigravity tool names that may continue running in the background.")
+
 ;;; Pure helpers
 
 (defun romacs-agent--agy-non-blank (value)
@@ -51,6 +54,35 @@
     (dolist (id ids next)
       (when (and (stringp id) (not (member id next)))
         (push id next)))))
+
+(defun romacs-agent--agy-promote-bg-tools (state)
+  "Promote `:bg-candidates' in STATE out of `:open-tools' into `:bg-tools'.
+Return a handshake state patch plist when any candidate moved, or nil."
+  (when-let* ((cands (plist-get state :bg-candidates)))
+    (let ((open (cl-remove-if (lambda (id) (member id cands)) (plist-get state :open-tools)))
+          (bg (romacs-agent--agy-keep-seen (plist-get state :bg-tools) cands)))
+      (list :open-tools open :bg-candidates nil :bg-tools bg))))
+
+(defun romacs-agent--agy-tool-bg-patch (state id raw-name ended)
+  "Build `:open-tools', `:bg-candidates', and `:bg-tools' patch for tool ID.
+RAW-NAME is the normalized tool name; ENDED is non-nil when the call ended."
+  (let* ((open (plist-get state :open-tools))
+         (cands (plist-get state :bg-candidates))
+         (bg (plist-get state :bg-tools))
+         (in-bg (member id bg))
+         (next-open (cond (ended (remove id open))
+                          ((or in-bg (member id open)) open)
+                          (t (cons id open))))
+         (next-cands (cond (ended (remove id cands))
+                           ((and (not in-bg)
+                                 (member raw-name romacs-agent--agy-bg-tool-names)
+                                 (not (member id cands)))
+                            (cons id cands))
+                           (t cands)))
+         (next-bg (if ended (remove id bg) bg)))
+    (append (unless (equal next-open open) (list :open-tools next-open))
+            (unless (equal next-cands cands) (list :bg-candidates next-cands))
+            (unless (equal next-bg bg) (list :bg-tools next-bg)))))
 
 (defun romacs-agent--agy-subagent-entry (subagents id)
   "Find SUBAGENTS entry (TOOL-ID CONV-ID TITLE PROMPT-ID) matching ID."
