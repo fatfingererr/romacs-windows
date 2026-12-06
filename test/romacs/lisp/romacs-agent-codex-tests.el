@@ -146,6 +146,22 @@ journals what its harness writes."
     (should (= (romacs-agent-queue-length session) 0))
     (should (equal (gethash "text" (aref (gethash "input" (gethash "params" (last-written))) 0)) "waited"))))
 
+(ert-deftest romacs-agent-codex-resume-ends-cut-turn-after-hard-kill ()
+  ;; Same as above when the prior supervisor was SIGKILL/OOM-killed with no
+  ;; `exit' record: the new `run' note marks the uncompleted turn interrupted.
+  (romacs-agent-codex-tests--with (:harness-session "01dd" :interrupted nil :input-seq 3 :completed-seq 1)
+    (romacs-agent--raise session (list :type 'run :harness 'codex :seq 4))
+    (should (romacs-agent-interrupted session))
+    (romacs-agent--enqueue session (romacs-agent-item "waited"))
+    (let ((resume (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "id" (gethash "id" resume) "result" (romacs-mcp--object "thread" (romacs-mcp--object "id" "01dd"))))
+    (should-not (romacs-agent-interrupted session))
+    (should (romacs-agent-failed session))
+    (should (eq (romacs-agent-state session) 'running))
+    (should (= (romacs-agent-queue-length session) 0))
+    (should (equal (gethash "text" (aref (gethash "input" (gethash "params" (last-written))) 0)) "waited"))))
+
 (defun romacs-agent-codex-tests--ready (session)
   "SESSION, as its startup leaves it, in the run it is in."
   (setf (romacs-agent-harness-session session) "th"
