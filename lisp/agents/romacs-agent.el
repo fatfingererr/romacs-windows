@@ -30,7 +30,7 @@
 (require 'romacs-agent-record)
 (require 'romacs-agent-driver)
 (require 'romacs-agent-usage)
-(declare-function romacs-agent-show "romacs-agent-log")
+(declare-function romacs-agent-show "romacs-agent-log-commands")
 (defvar romacs-agent-room-check-interval)
 (defvar romacs-agent-pools)
 (declare-function romacs-agent--note-room "romacs-agent-pools" (session event))
