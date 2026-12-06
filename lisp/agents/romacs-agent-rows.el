@@ -735,15 +735,49 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
           ((numberp offset) (format ":%d-" offset))
           ((numberp limit) (format ":1-%d" limit)))))
 
+(defun romacs-agent-rows--skill-name (path)
+  "Skill name when PATH points to a `.../NAME/SKILL.md' file, else nil."
+  (let ((case-fold-search nil))
+    (when (and (stringp path) (string-match "\\(?:\\`\\|/\\)\\([^/]+\\)/SKILL\\.md\\'" path))
+      (match-string 1 path))))
+
+(defun romacs-agent-rows--skill (name &optional detail)
+  "A skill row: scroll glyph, styled skill NAME, and optional dim DETAIL."
+  (let ((label (if (and (stringp name) (not (string-blank-p name))) name "skill")))
+    (concat (romacs-agent-glyph-styled 'skill) " "
+            (propertize label 'face 'romacs-agent-glyph-skill)
+            (if (and (stringp detail) (not (string-empty-p detail)))
+                (romacs-agent-rows--dim detail) ""))))
+
+(defun romacs-agent-rows--skill-call (input)
+  "A Skill tool call's row from INPUT."
+  (let* ((name (or (romacs-agent-rows--field input "skill")
+                   (romacs-agent-rows--field input "name")))
+         (args (romacs-agent-rows--field input "args"))
+         (tail (and (stringp args) (not (string-blank-p args))
+                    (concat "  " (truncate-string-to-width (romacs-agent-rows--line args) 48 nil nil "…")))))
+    (romacs-agent-rows--skill name tail)))
+
+(romacs-agent-rows-define
+ "Skill"
+ :row #'romacs-agent-rows--skill-call
+ :ended (lambda (input _output)
+          (concat (romacs-agent-rows--skill-call input) (romacs-agent-rows--dim " · loaded"))))
+
+(defun romacs-agent-rows--read (input)
+  "A Read call's row: a skill row for `SKILL.md', else a file-read row."
+  (let ((path (romacs-agent-rows--field input "file_path"))
+        (span (romacs-agent-rows--read-span input)))
+    (if-let* ((skill (romacs-agent-rows--skill-name path)))
+        (romacs-agent-rows--skill skill span)
+      (concat (romacs-agent-glyph-styled 'read) " " (romacs-agent-rows--path path span)))))
+
 (romacs-agent-rows-define
  "Read"
- :row (lambda (input)
-        (concat (romacs-agent-glyph-styled 'read) " " (romacs-agent-rows--path (romacs-agent-rows--field input "file_path")
-                                             (romacs-agent-rows--read-span input))))
+ :row #'romacs-agent-rows--read
  ;; How much it read, never what: RET shows that.
  :ended (lambda (input output)
-          (concat (romacs-agent-glyph-styled 'read) " " (romacs-agent-rows--path (romacs-agent-rows--field input "file_path")
-                                               (romacs-agent-rows--read-span input))
+          (concat (romacs-agent-rows--read input)
                   (romacs-agent-rows--dim (concat " · " (romacs-agent-rows-extent output))))))
 
 (defun romacs-agent-rows--change (edits)

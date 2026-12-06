@@ -51,6 +51,7 @@
     (ok "✓" "Done well: committed, merged, enabled")
     (failed "✗" "A task's failure")
     (read "◧" "A file read")
+    (skill "📜" "A skill loaded")
     (edit "✎" "A file written or edited")
     (search "⌕" "A search of files")
     (fetch "↗" "A page fetched")
@@ -113,6 +114,10 @@
   "Face for read, search, listing, and task inspection glyphs."
   :group 'romacs-agent)
 
+(defface romacs-agent-glyph-skill '((t :inherit (font-lock-type-face bold)))
+  "Face for skill load glyphs and names."
+  :group 'romacs-agent)
+
 (defface romacs-agent-glyph-mutate '((t :inherit warning))
   "Face for edit, write, restart, and dev-check glyphs."
   :group 'romacs-agent)
@@ -159,6 +164,7 @@
 
 (defconst romacs-agent-glyph--faces
   '((read . romacs-agent-glyph-inspect)
+    (skill . romacs-agent-glyph-skill)
     (search . romacs-agent-glyph-inspect)
     (listing . romacs-agent-glyph-inspect)
     (tasks . romacs-agent-glyph-inspect)
