@@ -9,8 +9,9 @@
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
 //! `visit_values` traces (forwarded.rs COLLECTOR CONTRACT).
 use super::*;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::ByteOffset;
 use crate::properties::Key;
+mod stream;
 
 /// Extract `VisitedModtime` from OS file metadata.
 pub(crate) fn metadata_modtime(meta: &std::fs::Metadata) -> crate::forwarded::VisitedModtime {
@@ -43,22 +44,6 @@ pub(crate) fn visited_modtime_matches(state: crate::forwarded::VisitedModtime, p
             crate::forwarded::VisitedModtime::Known { seconds, nanos, size: actual_size },
         ) => s == seconds && n == nanos && (size.is_none() || size == actual_size),
         _ => state == actual,
-    }
-}
-
-/// Append byte range RANGE across CHUNKS into OUT.
-fn copy_chunk_range(chunks: &[Vec<u8>], range: std::ops::Range<usize>, out: &mut Vec<u8>) {
-    if range.is_empty() { return; }
-    let mut off = 0usize;
-    for chunk in chunks {
-        let end = off + chunk.len();
-        if end > range.start && off < range.end {
-            let lo = range.start.saturating_sub(off);
-            let hi = range.end.min(end) - off;
-            out.extend_from_slice(&chunk[lo..hi]);
-        }
-        off = end;
-        if off >= range.end { break; }
     }
 }
 
@@ -163,43 +148,6 @@ impl Leaf<'_> {
     /// FILE closed.
     pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
         crate::host::close_file(file)
-    }
-
-    /// BYTES written to FILE; a stalled nonblocking descriptor (e.g. a FIFO
-    /// with no draining reader) times out after 1 s without progress, while
-    /// writes making progress are unbounded.
-    pub fn fileio_write_output(&mut self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
-        use std::io::Write as _;
-        const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
-        let mut stalled_since: Option<std::time::Instant> = None;
-        while !bytes.is_empty() {
-            match file.write(bytes) {
-                Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
-                Ok(n) => {
-                    bytes = &bytes[n..];
-                    stalled_since = None;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    let now = crate::host::monotonic();
-                    let since = *stalled_since.get_or_insert(now);
-                    let elapsed = now.saturating_duration_since(since);
-                    if elapsed >= STALL_LIMIT {
-                        return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
-                    }
-                    let timeout_ms = STALL_LIMIT.saturating_sub(elapsed).as_millis().clamp(1, 100) as i32;
-                    let mut fds = [rustix::event::PollFd::new(&*file, rustix::event::PollFlags::OUT)];
-                    let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout_ms) * 1_000_000 };
-                    // HOST(block): waits on a descriptor
-                    match rustix::event::poll(&mut fds, Some(&timeout)) {
-                        Ok(_) | Err(rustix::io::Errno::INTR) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
     }
 
     /// GNU `Fcurrent_buffer`, creating VM2's lazy `*scratch*` like every
@@ -372,8 +320,8 @@ impl Leaf<'_> {
     }
 
     /// Allocate a GC-managed `FileChunks` holder for streamed file reads.
-    pub fn make_file_chunks(&mut self, chunks: Vec<Vec<u8>>) -> Value {
-        self.vm.allocate_object(data::Object::FileChunks(Box::new(chunks)))
+    pub fn make_file_chunks(&mut self, piece: romacs_store::Piece) -> Value {
+        self.vm.allocate_object(data::Object::FileChunks(Box::new(piece)))
     }
 
     /// Whether VALUE is a `FileChunks` holder.
@@ -381,45 +329,38 @@ impl Leaf<'_> {
         matches!(self.vm.object_if(value), Some(data::Object::FileChunks(_)))
     }
 
+    /// O(1) `(is_ascii, has_newlines)` summary of a `FileChunks` value.
+    pub fn file_piece_summary(&self, value: Value) -> Option<(bool, bool)> {
+        let Some(data::Object::FileChunks(piece)) = self.vm.object_if(value) else {
+            return None;
+        };
+        Some((piece.is_ascii(), piece.has_newlines()))
+    }
+
     /// Total byte length of a `FileChunks` or string VALUE.
     pub fn file_bytes_len(&self, value: Value) -> std::result::Result<usize, Fault> {
-        if let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) {
-            return Ok(chunks.iter().map(Vec::len).sum());
+        if let Some(data::Object::FileChunks(piece)) = self.vm.object_if(value) {
+            return Ok(piece.len());
         }
         Ok(self.string_view(value)?.bytes().len())
     }
 
-    /// Take the owned chunk buffers out of a `FileChunks` value without copying.
-    pub fn take_file_chunks(&mut self, value: Value) -> Option<Vec<Vec<u8>>> {
+    /// Take the owned `Piece` out of a `FileChunks` value without copying.
+    pub fn take_file_chunks(&mut self, value: Value) -> Option<romacs_store::Piece> {
         let index = value.index_if(0)?.checked_sub(1)?;
         if !matches!(self.vm.objects.get(index), Some(data::Object::FileChunks(_))) {
             return None;
         }
-        let data::Object::FileChunks(chunks) = self.vm.objects.entry_mut(index) else {
+        let data::Object::FileChunks(piece) = self.vm.objects.entry_mut(index) else {
             return None;
         };
-        Some(std::mem::take(&mut **chunks))
-    }
-
-    /// Scan a `FileChunks` value for `\r` and `\n` bytes without copying.
-    /// Returns `None` if VALUE is not a `FileChunks` object.
-    pub fn file_chunks_scan_eol(&self, value: Value) -> Option<(bool, bool)> {
-        let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) else {
-            return None;
-        };
-        let (mut has_cr, mut has_lf) = (false, false);
-        for chunk in chunks.iter() {
-            if !has_cr && memchr::memchr(b'\r', chunk).is_some() { has_cr = true; }
-            if !has_lf && memchr::memchr(b'\n', chunk).is_some() { has_lf = true; }
-            if has_cr && has_lf { break; }
-        }
-        Some((has_cr, has_lf))
+        Some(std::mem::replace(&mut **piece, romacs_store::Piece::octets(&[])))
     }
 
     /// Copy the 1 KiB head and optional 15 KiB tail sample from a `FileChunks`
     /// (or unibyte string) value for `set-auto-coding-function`.
     pub fn file_chunks_sample(&self, value: Value, tail: Option<usize>) -> std::result::Result<Vec<u8>, Fault> {
-        let Some(data::Object::FileChunks(chunks)) = self.vm.object_if(value) else {
+        let Some(data::Object::FileChunks(piece)) = self.vm.object_if(value) else {
             let view = self.string_view(value)?;
             let bytes = view.bytes();
             return Ok(match tail {
@@ -427,29 +368,24 @@ impl Leaf<'_> {
                 None => bytes.to_vec(),
             });
         };
-        let total: usize = chunks.iter().map(Vec::len).sum();
+        let total = piece.len();
         if total == 0 { return Ok(Vec::new()); }
         let Some(tail_start) = tail else {
-            let mut out = Vec::with_capacity(total);
-            for chunk in chunks.iter() { out.extend_from_slice(chunk); }
-            return Ok(out);
+            return Ok(piece.to_raw_vec());
         };
         let tail_end = total.min(tail_start.saturating_add(15 * 1024));
         let mut out = Vec::with_capacity(1024 + tail_end.saturating_sub(tail_start));
-        copy_chunk_range(chunks, 0..total.min(1024), &mut out);
-        copy_chunk_range(chunks, tail_start..tail_end, &mut out);
+        piece.copy_raw_range(0..total.min(1024), &mut out);
+        piece.copy_raw_range(tail_start..tail_end, &mut out);
         Ok(out)
     }
 
     /// Flatten a `FileChunks` value into a unibyte Lisp string for fallback decoding.
     pub fn file_chunks_into_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
-        let Some(chunks) = self.take_file_chunks(value) else {
+        let Some(piece) = self.take_file_chunks(value) else {
             return Ok(value);
         };
-        let total: usize = chunks.iter().map(Vec::len).sum();
-        let mut flat = Vec::with_capacity(total);
-        for chunk in chunks { flat.extend_from_slice(&chunk); }
-        Ok(self.make_string(flat, false))
+        Ok(self.make_string(piece.to_raw_vec(), false))
     }
 
     /// The text properties of decoded STRING (the `charset' runs of a
@@ -527,11 +463,12 @@ impl Leaf<'_> {
         self.vm.current_text_mut().and_then(|mut t| t.fill_raw_piece(piece)).map_err(Fault::Error)
     }
 
-    /// decide_coding_unwind's chunk-preserving text half: returns `(chunks, multibyte)`.
-    pub fn fileio_take_chunks(&mut self) -> std::result::Result<(Vec<Vec<u8>>, bool), Fault> {
+    /// decide_coding_unwind's zero-copy text extraction: returns either a
+    /// unibyte `Piece` or multibyte internal bytes.
+    pub fn fileio_take_piece(&mut self) -> std::result::Result<crate::text_access::TakenBufferText, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let marks = self.vm.family_record(index);
-        let taken = self.vm.text_at_mut(index).and_then(|mut t| t.take_raw_chunks());
+        let taken = self.vm.text_at_mut(index).and_then(|mut t| t.take_piece_or_internal());
         self.vm.family_fetch(marks);
         taken.map_err(Fault::Error)
     }
@@ -553,15 +490,9 @@ impl Leaf<'_> {
         cleared.map_err(Fault::Error)
     }
 
-    /// The bytes of characters FROM..TO (1-based, FROM <= TO, already
-    /// validated against the widened buffer) of the current buffer: the
-    /// internal UTF-8 of a multibyte buffer, the octets of a unibyte one.
-    pub fn buffer_text_bytes(&mut self, from: i64, to: i64) -> std::result::Result<Vec<u8>, Fault> {
-        let text = self.vm.current_text().map_err(Fault::Error)?;
-        let char_of = |p: i64| CharOffset((p - 1).max(0) as usize);
-        let a = text.byte_of_char(char_of(from)).map_err(Fault::Error)?;
-        let b = text.byte_of_char(char_of(to)).map_err(Fault::Error)?;
-        Ok(text.internal_bytes(a..b).map_err(Fault::Error)?.into_owned())
+    /// Convert a primitive [`Fault`] into its Lisp `(condition, data)` signal pair.
+    pub fn fault_to_signal(&mut self, fault: Fault) -> (Value, Value) {
+        self.vm.fault(fault)
     }
 
     /// GNU `Ffboundp`: the function cell is not void.

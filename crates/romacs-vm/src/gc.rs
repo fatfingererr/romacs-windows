@@ -1149,7 +1149,7 @@ impl Vm {
                 data::Object::Process(p) => p.storage_bytes(),
                 data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(capacity),
                 data::Object::Bytes(v) => if capacity { v.capacity() } else { v.len() },
-                data::Object::FileChunks(chunks) => chunks.iter().map(|c| if capacity { c.capacity() } else { c.len() }).sum(),
+                data::Object::FileChunks(piece) => piece.storage_bytes(capacity),
                 data::Object::BoolVector(v) => size_of::<data::BoolVector>() + if capacity { v.bytes.capacity() } else { v.bytes.len() },
                 data::Object::ByteBuffer(b) => size_of::<bytes::ByteBuffer>() + b.storage_bytes(capacity),
                 data::Object::Marker(_) => size_of::<annotations::Marker>(),

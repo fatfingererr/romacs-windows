@@ -29,6 +29,7 @@ mod oplog;
 pub mod ops;
 pub mod overlays;
 mod persist;
+mod piece_io;
 pub mod props;
 pub mod recode;
 pub mod rows;

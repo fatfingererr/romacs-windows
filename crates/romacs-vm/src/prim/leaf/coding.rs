@@ -4,8 +4,8 @@ use super::*;
 const ROOT: &str = "#:vm2-coding-system-registry";
 /// coding.c coding_categories[].id: the coding system set up for each
 /// category (nil while its id is -1), and coding_priorities[].
-const CATEGORY_SYSTEMS: &str = "#:vm2-coding-category-systems";
-const PRIORITIES: &str = "#:vm2-coding-priorities";
+pub(super) const CATEGORY_SYSTEMS: &str = "#:vm2-coding-category-systems";
+pub(super) const PRIORITIES: &str = "#:vm2-coding-priorities";
 const CATEGORIES: [&str; 21] = [
     "iso-7",
     "iso-7-tight",
@@ -34,18 +34,18 @@ fn num(n: i64) -> Value {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Codec { Utf8, Raw, Utf16, Charset, Iso2022, Mule, ShiftJis, Big5 }
+pub(super) enum Codec { Utf8, Raw, Utf16, Charset, Iso2022, Mule, ShiftJis, Big5 }
 
 #[derive(Clone, Copy)]
-struct StringCoding {
-    name: Value,
-    spec: Value,
-    attrs: Value,
-    eol: Value,
-    inhibit_eol: bool,
+pub(super) struct StringCoding {
+    pub(super) name: Value,
+    pub(super) spec: Value,
+    pub(super) attrs: Value,
+    pub(super) eol: Value,
+    pub(super) inhibit_eol: bool,
 }
 
-enum Conversion {
+pub(super) enum Conversion {
     Detected(Value),
     Stopped,
     Complete { coding: Value, bytes: Vec<u8>, multibyte: bool, runs: Vec<(usize, usize, usize)> },
@@ -141,7 +141,7 @@ impl Leaf<'_> {
         }
     }
 
-    fn string_coding(&mut self, name: Value, buffer: Value) -> std::result::Result<StringCoding, Fault> {
+    pub(super) fn string_coding(&mut self, name: Value, buffer: Value) -> std::result::Result<StringCoding, Fault> {
         let spec = self.coding_required(name)?;
         if buffer != Value::NIL && buffer != Value::TRUE {
             if !matches!(self.kind(buffer), Kind::Buffer | Kind::ByteBuffer) { return Err(Fault::Wrong("bufferp", buffer)); }
@@ -159,7 +159,7 @@ impl Leaf<'_> {
             && (system.inhibit_eol || system.eol == self.intern("unix") || !bytes.contains(&if encode { b'\n' } else { b'\r' })))
     }
 
-    fn coding_codec(&mut self, kind: Value) -> std::result::Result<Codec, Fault> {
+    pub(super) fn coding_codec(&mut self, kind: Value) -> std::result::Result<Codec, Fault> {
         for (name, codec) in [("utf-8", Codec::Utf8), ("raw-text", Codec::Raw), ("undecided", Codec::Raw),
                               ("utf-16", Codec::Utf16), ("charset", Codec::Charset), ("iso-2022", Codec::Iso2022),
                               ("emacs-mule", Codec::Mule), ("shift-jis", Codec::ShiftJis), ("big5", Codec::Big5)] {
@@ -176,7 +176,7 @@ impl Leaf<'_> {
         Ok(false)
     }
 
-    fn coding_plain_required(&self, attrs: Value) -> std::result::Result<(), Fault> {
+    pub(super) fn coding_plain_required(&self, attrs: Value) -> std::result::Result<(), Fault> {
         if self.coding_has_hooks(attrs)? {
             return Err(Fault::Error("string coding translation tables and conversion hooks are not implemented".into()));
         }
@@ -188,7 +188,7 @@ impl Leaf<'_> {
         else if system.eol == self.intern("mac") { 2 } else { 0 }
     }
 
-    fn coding_convert(&mut self, system: StringCoding, source: crate::lstring::StrView<'_>, encode: bool, pass: &mut Pass) -> ConversionResult {
+    pub(super) fn coding_convert(&mut self, system: StringCoding, source: crate::lstring::StrView<'_>, encode: bool, pass: &mut Pass) -> ConversionResult {
         let kind = self.vector_get(system.attrs, num(3))?;
         let utf8 = kind == self.intern("utf-8");
         // Valid UTF-8 without CR already has the buffer's representation.
@@ -687,7 +687,7 @@ fn decode_raw_unibyte(bytes: &[u8], mode: usize, pass: &mut Pass) -> Vec<u8> {
 
 /// consume_chars's line ends: LF becomes CRLF (MODE 1) or CR (MODE 2).
 /// Items a conversion's pass takes between two looks at the quit probe.
-const CHUNK: usize = 1 << 14;
+pub(super) const CHUNK: usize = 1 << 14;
 
 /// A conversion's look at the quit probe, once a [`CHUNK`] of a pass; once
 /// it says to stop, every pass stops.
@@ -697,7 +697,7 @@ pub(super) struct Pass {
 }
 
 impl Pass {
-    fn new(stop: crate::quit::NativeStop) -> Self {
+    pub(super) fn new(stop: crate::quit::NativeStop) -> Self {
         Self { stop, stopped: false }
     }
     /// Whether the pass goes on past this chunk.
@@ -1331,7 +1331,7 @@ impl Leaf<'_> {
             Err(Fault::Signal(condition, data))
         }
     }
-    fn coding_required(&mut self, name: Value) -> std::result::Result<Value, Fault> {
+    pub(super) fn coding_required(&mut self, name: Value) -> std::result::Result<Value, Fault> {
         let spec = self.coding_spec(name)?;
         if spec != Value::NIL {
             return Ok(spec);
@@ -1966,7 +1966,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
     /// Hidden category vectors, created in syms_of_coding's initial state.
-    fn coding_category_state(&mut self, name: &str) -> super::super::Out {
+    pub(super) fn coding_category_state(&mut self, name: &str) -> super::super::Out {
         let slot = self.vm.slot(name);
         let value = self.vm.var(slot);
         if value != Value::UNBOUND { return Ok(value); }
@@ -2105,9 +2105,9 @@ const CATEGORY_ISO_8_1: usize = 2;
 const CATEGORY_ISO_8_2: usize = 3;
 const CATEGORY_ISO_7_ELSE: usize = 4;
 const CATEGORY_ISO_8_ELSE: usize = 5;
-const CATEGORY_UTF_8_AUTO: usize = 6;
-const CATEGORY_UTF_8_NOSIG: usize = 7;
-const CATEGORY_UTF_8_SIG: usize = 8;
+pub(super) const CATEGORY_UTF_8_AUTO: usize = 6;
+pub(super) const CATEGORY_UTF_8_NOSIG: usize = 7;
+pub(super) const CATEGORY_UTF_8_SIG: usize = 8;
 const CATEGORY_UTF_16_AUTO: usize = 9;
 const CATEGORY_UTF_16_BE: usize = 10;
 const CATEGORY_UTF_16_LE: usize = 11;
@@ -2117,7 +2117,7 @@ const CATEGORY_CHARSET: usize = 14;
 const CATEGORY_SJIS: usize = 15;
 const CATEGORY_BIG5: usize = 16;
 const CATEGORY_EMACS_MULE: usize = 18;
-const CATEGORY_RAW_TEXT: usize = 19;
+pub(super) const CATEGORY_RAW_TEXT: usize = 19;
 const MASK_UTF_8: u32 = 1 << CATEGORY_UTF_8_AUTO | 1 << CATEGORY_UTF_8_NOSIG | 1 << CATEGORY_UTF_8_SIG;
 const MASK_UTF_16: u32 = 0b11111 << 9;
 const MASK_ISO_7BIT: u32 = 1 << CATEGORY_ISO_7 | 1 << CATEGORY_ISO_7_TIGHT;
