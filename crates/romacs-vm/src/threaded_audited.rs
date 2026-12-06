@@ -371,11 +371,17 @@ impl<'f> Regs<'f> {
     }
 }
 
-impl Next<'_> {
+impl<'f> Next<'f> {
     /// The instruction, the capability spent: what dispatch hands on.
     #[inline]
     fn into_raw(self) -> *const Inst {
         self.0
+    }
+    /// Hand a validated successor pointer into orchestration's `lend::Pc`,
+    /// bounded by this handler call's brand `'f`.
+    #[inline]
+    fn into_lend(self) -> lend::LendPc<'f> {
+        Pc::<'f, Branch>(self.0, self.1, PhantomData).into_lend()
     }
 }
 
@@ -628,26 +634,22 @@ pub(super) fn return_fast(hot: Hot<'_, '_, '_>, value: Value) -> Value {
 pub(super) fn return_popped(e: Eng<'_, '_>, value: Value) -> Value {
     return_via(e, value, pop_slow_frame)
 }
-/// Enter `invoke` on a validated call instruction with raw frame and PC pointers.
-#[inline]
-fn dispatch_invoke(hot: Hot<'_, '_, '_>, r: Regs<'_>, pc: *const Inst, target: Value, start: usize, argc: usize) -> Value {
-    let r = r.into_raw();
-    // UNSAFE(a call handler enters `invoke` with raw frame and instruction pointers, the threaded calling convention)
-    // SAFETY: I1, I3, I4, I7: R is the running frame and PC its validated call instruction,
-    // whose argument window `start..start+argc` validation proved lies inside the frame.
-    unsafe { super::invoke(hot.e, r, pc, target, start, argc) }
-}
 /// Dispatch `Op::Call` (or `Op::MapCall`'s turn) to TARGET.
 #[inline]
-pub(super) fn invoke_call<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Call>, target: Value) -> Value {
+pub(super) fn invoke_call<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Call>, target: Value) -> Value {
     let i = pc.inst();
-    dispatch_invoke(hot, r, pc.0, target, i.c as usize, i.d)
+    super::invoke(hot.e, pc.into_lend(), target, i.c as usize, i.d)
 }
 /// Dispatch `Op::Sealed`'s general primitive call.
 #[inline]
-pub(super) fn invoke_prim<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+pub(super) fn invoke_prim<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
     let i = pc.inst();
-    dispatch_invoke(hot, r, pc.0, i.value, i.d, i.e as usize)
+    super::invoke(hot.e, pc.into_lend(), i.value, i.d, i.e as usize)
+}
+/// Dispatch an unspecialized `Op::Direct` call through its site entry cache.
+#[inline]
+pub(super) fn direct_call<'f>(hot: Hot<'f, '_, '_>, pc: Pc<'f, Direct>) -> Value {
+    super::direct(hot.e, pc.into_lend())
 }
 /// Hand a wide numeric kernel's non-fixnum case to its float handler.
 #[inline(never)]
@@ -679,8 +681,8 @@ pub(super) fn stop(_: Hot<'_, '_, '_>, _: Stopped) -> Value {
 }
 /// Poll, then run TO.
 #[inline]
-pub(super) fn poll<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, to: Next<'f>) -> Value {
-    call(poll_resume, hot, r, to.into_raw())
+pub(super) fn poll<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, to: Next<'f>) -> Value {
+    poll_resume(hot.e, to.into_lend())
 }
 
 /// A typed handler's body on what dispatch passed: its capabilities, under a
@@ -746,7 +748,7 @@ handlers!(
     t_read_cell: Vars, t_write_cell: Vars,
     t_cell: Vars, t_assign_global: Vars, t_bind: Vars, t_unbind: Vars, t_global: Vars,
     t_return: Wides, t_call: Call, t_sealed_call: Prim, t_cold: Cold,
-    t_closure: Closure, t_direct_kernel: Direct,
+    t_closure: Closure, t_direct: Direct, t_direct_kernel: Direct,
     t_not_fixnums_add: Prim, t_not_fixnums_sub: Prim, t_not_fixnums_mul: Prim, t_not_fixnums_div: Prim,
     t_not_fixnums_less: Prim, t_not_fixnums_greater: Prim, t_not_fixnums_less_equal: Prim,
     t_not_fixnums_greater_equal: Prim, t_not_fixnums_equal: Prim,

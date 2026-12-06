@@ -119,8 +119,12 @@ fn stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst) -> Value {
 }
 #[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
 const next: Handler = stub;
-#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
-const poll_resume: Handler = stub;
+fn poll_resume(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
+    Value::NIL
+}
+fn direct(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
+    Value::NIL
+}
 fn direct_generic(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
     Value::NIL
 }
@@ -145,11 +149,9 @@ fn pop_slow_frame(_: &mut Engine<'_>, _: Value) -> *const Inst {
 fn ret_slow(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
     Value::NIL
 }
-fn invoke_stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst, _: Value, _: usize, _: usize) -> Value {
+fn invoke(_: Eng<'_, '_>, _: lend::LendPc<'_>, _: Value, _: usize, _: usize) -> Value {
     Value::NIL
 }
-#[allow(non_upper_case_globals, reason = "named as the engine's function is")]
-const invoke: unsafe fn(Eng<'_, '_>, *mut Value, *const Inst, Value, usize, usize) -> Value = invoke_stub;
 fn fail(_: &mut Engine<'_>, _: &str) -> Value {
     Value::NIL
 }
