@@ -203,6 +203,9 @@ raised: each sent field as it held it, the last of them marked :last."
         (list :type 'approval :request-id "req-2" :run 1 :tool "AskUserQuestion" :input (json-parse-string "{}")
               :description nil :plan nil :user t :policy nil
               :questions '(("Tea or coffee?" :header "Drink" :options ("Tea" "Coffee") :notes (("Tea" . "hot")) :multi nil)))
+        (list :type 'approval :request-id "req-3" :run 1 :tool "Question" :input (json-parse-string "{}")
+              :description "Confirm?" :plan nil :user t :policy nil
+              :questions '(("Confirm?" :header "Question" :options ("Yes" "No") :notes nil :multi nil :no-other t)))
         (list :type 'answered :request-id "req-2" :run 1 :behavior "allow"
               :answers (json-parse-string "{\"Tea or coffee?\":\"Tea\"}"))
         (list :type 'answered :request-id "req-1" :run 1 :how 'harness)

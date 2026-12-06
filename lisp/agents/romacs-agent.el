@@ -4744,6 +4744,14 @@ under way: a new turn waits for its end."
 driver's :steerable says, else any turn may be steered."
   (funcall (or (romacs-agent--harness-get session :steerable) #'always) session))
 
+(defun romacs-agent--steer-deferred-p (session)
+  "Whether SESSION's driver places steers from journal order instead of
+drawing them optimistically on submit."
+  (when-let* ((session)
+              (driver (or (romacs-agent-driver session)
+                          (cdr (gethash (romacs-agent-harness session) romacs-agent--driver-table)))))
+    (and (plist-get driver :steer-deferred) t)))
+
 (defun romacs-agent--background-waiting-p (session)
   "Whether SESSION's open turn is parked waiting on background workers.
 Its driver's `:background-waiting' predicate says; nil when absent."
