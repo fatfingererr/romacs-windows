@@ -430,5 +430,48 @@ line's `env' sets only its own configuration variable."
                                             :files)))))
       (delete-file file))))
 
+(ert-deftest romacs-agent-driver-decoupled-hooks ()
+  ;; Claude normalizes <tool_use_error> and subagent tool metadata upstream.
+  (let* ((err-line (romacs-mcp--object
+                    "type" "user"
+                    "message" (romacs-mcp--object
+                               "role" "user"
+                               "content" (vector (romacs-mcp--object
+                                                  "type" "tool_result" "tool_use_id" "t1"
+                                                  "is_error" t
+                                                  "content" "<tool_use_error>boom</tool_use_error>")))))
+         (err-ev (car (romacs-agent--claude-user-events err-line nil nil)))
+         (sub-msg (romacs-mcp--object
+                   "id" "m1"
+                   "content" (vector (romacs-mcp--object
+                                      "type" "tool_use" "id" "a1" "name" "Agent"
+                                      "input" (romacs-mcp--object "description" "audit" "subagent_type" "explore")))))
+         (sub-ev (car (romacs-agent--claude-message-events sub-msg nil nil))))
+    (should (equal (plist-get err-ev :output) "boom"))
+    (should (equal (plist-get sub-ev :subagent) '(:title "audit" :type "explore"))))
+  ;; External reply line and sender fields dispatch through the driver registry.
+  (romacs-agent-driver-test--registry
+    (romacs-agent-define-harness
+     'custom-peer
+     :sender-fields '((:peer-token . "peerToken"))
+     :external-reply-line (lambda (addr) (format "PeerReply(%s)" addr))
+     :subagent-tool (lambda (name input)
+                      (when (equal name "Spawn") (list :title (and (hash-table-p input) (gethash "label" input)))))
+     :history '(:unavailable-note "Custom history missing"))
+    (let* ((custom (romacs-agent--make :id "cp" :harness 'custom-peer))
+           (codex (romacs-agent--make :id "cx" :harness 'codex))
+           (msg (romacs-agent-make-message "m-1" "external" '(:name "ext" :address "peer-1" :peer-token "tok-9")))
+           (json (romacs-agent--message-json msg)))
+      (should (equal (gethash "peerToken" (gethash "from" json)) "tok-9"))
+      (should (equal (romacs-agent--message-reply-line msg custom) "PeerReply(peer-1)"))
+      (should (string-search "has no reply route" (romacs-agent--message-reply-line msg codex)))
+      (should (equal (romacs-agent-ui--subagent-meta
+                      custom (list :type 'tool :state 'started :id "s1" :name "Spawn"
+                                   :input (romacs-mcp--object "label" "worker")))
+                     '(:title "worker")))
+      (romacs-agent--set-segments custom '((:harness custom-peer :id "seg-1")))
+      (require 'romacs-agent-history)
+      (should (equal (romacs-agent-history-unavailable-note custom) "Custom history missing")))))
+
 (provide 'romacs-agent-driver-tests)
 ;;; romacs-agent-driver-tests.el ends here
