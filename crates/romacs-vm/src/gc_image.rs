@@ -50,7 +50,7 @@ impl Vm {
             return;
         }
         let [conses, closures, cells, objects] = [self.conses.remembered(), self.closures.remembered(), self.cells.remembered(), self.objects.remembered()];
-        self.gc_times.remembered = [conses.len(), closures.len(), cells.len(), objects.len()];
+        self.gc.times.remembered = [conses.len(), closures.len(), cells.len(), objects.len()];
         pending.extend(conses.into_iter().map(|i| Value::reference(i, 3)));
         pending.extend(closures.into_iter().map(|i| Value::reference(i, 4)));
         pending.extend(cells.into_iter().map(|i| Value::reference(i, 5)));

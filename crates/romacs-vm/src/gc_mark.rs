@@ -455,14 +455,14 @@ impl Marking {
         let (conses, closures, cells, objects) = unsafe { (vm.conses.raw(minor), vm.closures.raw(minor), vm.cells.raw(minor), vm.objects.raw(minor)) };
         Self {
             conses, closures, cells, objects,
-            verify: vm.gc_stress.verify, n, graves: threads(vm.gc_stress.threads) > 1, batch: Mutex::default(),
+            verify: vm.gc.stress.verify, n, graves: threads(vm.gc.stress.threads) > 1, batch: Mutex::default(),
             queue: Injector::new(), outstanding: AtomicUsize::new(0),
             stop: AtomicBool::new(false), parked: AtomicUsize::new(0), park: Mutex::new(()), wake: Condvar::new(),
             serial: Mutex::new(Vec::new()), payload: AtomicUsize::new(0),
             #[cfg(test)]
-            faults: vm.gc_stress.faults,
+            faults: vm.gc.stress.faults,
             #[cfg(test)]
-            worker_panics: AtomicBool::new(vm.gc_stress.faults.worker_panics),
+            worker_panics: AtomicBool::new(vm.gc.stress.faults.worker_panics),
             #[cfg(test)]
             buried: AtomicUsize::new(0),
             #[cfg(test)]
@@ -1209,7 +1209,7 @@ mod tests {
         for _ in 0..40 {
             vm.eval_source_raw("(garbage-collect)").unwrap();
         }
-        assert!(vm.gc_times.marked[3] > 10_000, "the fixture filled the heap: {:?}", vm.gc_times.marked);
+        assert!(vm.gc.times.marked[3] > 10_000, "the fixture filled the heap: {:?}", vm.gc.times.marked);
         let length = vm.eval_source_raw("(length (car (cdr pk-kept)))").unwrap();
         assert_eq!(length.as_integer().unwrap(), 3000);
     }
@@ -1235,7 +1235,7 @@ mod tests {
             told.push(vm.eval_source(&format!("(prin1-to-string {step})")).unwrap().display().unwrap());
         }
         if threads > 1 {
-            assert!(vm.gc_stress.buried > 0, "this VM's threaded sweeps buried graves, verify or not");
+            assert!(vm.gc.stress.buried > 0, "this VM's threaded sweeps buried graves, verify or not");
         }
         test::release_graves();
         vm.set_gc_verify(false);
@@ -1371,9 +1371,9 @@ mod tests {
         vm.collect_garbage();
         let collections = vm.heap_stats().collections;
         *test::PANICKED_ON.lock().unwrap() = None;
-        vm.gc_stress.faults.worker_panics = true;
+        vm.gc.stress.faults.worker_panics = true;
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
-        vm.gc_stress.faults.worker_panics = false;
+        vm.gc.stress.faults.worker_panics = false;
         let on = test::PANICKED_ON.lock().unwrap().clone().unwrap_or_default();
         assert!(on.starts_with("romacs-gc-") && !on.starts_with("romacs-gc-graves"), "a pool worker panicked: {on:?}");
         assert!(unwound.is_err(), "the panic reached the coordinator");
@@ -1454,9 +1454,9 @@ mod tests {
             vm.set_gc_threads(threads);
             vm.set_gc_verify(true);
             vm.eval_source_raw(EVERY_KIND).unwrap();
-            vm.gc_stress.faults.skip_properties = true;
+            vm.gc.stress.faults.skip_properties = true;
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
-            vm.gc_stress.faults.skip_properties = false;
+            vm.gc.stress.faults.skip_properties = false;
             let said = said(unwound);
             assert!(said.contains("the reference marker reached"), "at {threads}: {said:?}");
         }
@@ -1471,7 +1471,7 @@ mod tests {
             // The sweep's, which moving stress would replace.
             vm.set_gc_stress(0);
             vm.eval_source_raw("(defvar kept (make-list 1000 nil))").unwrap();
-            if scan { vm.gc_stress.faults.allocate_before_scan = true } else { vm.gc_stress.faults.allocate_before_sweep = true }
+            if scan { vm.gc.stress.faults.allocate_before_scan = true } else { vm.gc.stress.faults.allocate_before_sweep = true }
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
             let said = said(unwound);
             assert!(said.contains("a table changed between its mark and its sweep"), "before the {}: {said:?}", if scan { "scan" } else { "sweep" });
@@ -1504,10 +1504,10 @@ mod tests {
         let mut handed = Vec::new();
         // Each round's collections, the automatic ones its garbage starts too.
         for _ in 0..8 {
-            let before = vm.gc_stress.buried;
+            let before = vm.gc.stress.buried;
             vm.eval_source_raw(garbage).unwrap();
             vm.collect_garbage();
-            handed.push(vm.gc_stress.buried - before);
+            handed.push(vm.gc.stress.buried - before);
         }
         test::SLOW_DROPS.store(false, Ordering::Release);
         assert!(!watchdog.join().unwrap(), "a collection waited for a drop");
@@ -1516,10 +1516,10 @@ mod tests {
         let start = std::time::Instant::now();
         while dropping() && start.elapsed() < Duration::from_secs(20) { std::thread::yield_now(); }
         assert!(!dropping(), "the dropper drained");
-        let before = vm.gc_stress.buried;
+        let before = vm.gc.stress.buried;
         vm.eval_source_raw(garbage).unwrap();
         vm.collect_garbage();
-        assert!(vm.gc_stress.buried > before, "a drained dropper takes a batch again");
+        assert!(vm.gc.stress.buried > before, "a drained dropper takes a batch again");
         assert_eq!(vm.eval_source_raw("(length kept)").unwrap().as_integer().unwrap(), 1000);
     }
 

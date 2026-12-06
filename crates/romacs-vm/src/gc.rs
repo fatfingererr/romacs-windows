@@ -729,31 +729,31 @@ impl Vm {
     /// [`Stress`]: collect at every Nth Lisp entry; 0 turns it off. The
     /// verify and moving modes stay as they are.
     pub fn set_gc_stress(&mut self, every: u32) {
-        let Stress { verify, moving, threads, inplace, minor, .. } = self.gc_stress;
+        let Stress { verify, moving, threads, inplace, minor, .. } = self.gc.stress;
         #[cfg(test)]
-        let (faults, buried) = (self.gc_stress.faults, self.gc_stress.buried);
-        self.gc_stress = Stress { every, verify, moving, threads, inplace, minor, ..Stress::default() };
+        let (faults, buried) = (self.gc.stress.faults, self.gc.stress.buried);
+        self.gc.stress = Stress { every, verify, moving, threads, inplace, minor, ..Stress::default() };
         #[cfg(test)]
-        { (self.gc_stress.faults, self.gc_stress.buried) = (faults, buried); }
+        { (self.gc.stress.faults, self.gc.stress.buried) = (faults, buried); }
     }
     /// Mark on N threads, in this VM, for a test. A process that may fork
     /// must not (`gc_mark::set_workers').
     pub fn set_gc_threads(&mut self, n: usize) {
-        self.gc_stress.threads = n;
+        self.gc.stress.threads = n;
     }
     /// Turn `ROMACS_GC_VERIFY' on or off, for a fixture that needs free
     /// entries reused (or quarantined).
     pub fn set_gc_verify(&mut self, verify: bool) {
-        self.gc_stress.verify = verify;
+        self.gc.stress.verify = verify;
     }
     /// Let automatic collections be minors, or not (`ROMACS_GC_MINOR`).
     pub fn set_gc_minor(&mut self, minor: bool) {
-        self.gc_stress.minor = minor;
+        self.gc.stress.minor = minor;
     }
     /// Make every collection compact, as stress collections do, or return
     /// to compacting on demand (`compacts').
     pub fn set_gc_moving(&mut self, moving: bool) {
-        self.gc_stress.moving = moving;
+        self.gc.stress.moving = moving;
     }
     /// Whether the running engine should poll at its next tick: allocation
     /// passed another `POLL_STEP` since the last settled request, or
@@ -804,7 +804,7 @@ impl Vm {
     }
     /// Whether this VM's automatic collections may be minors at all.
     fn minor_allowed(&self) -> bool {
-        self.gc_stress.minor && !self.will_compact() && self.job_budget.is_none()
+        self.gc.stress.minor && !self.will_compact() && self.job_budget.is_none()
     }
     /// Whether the automatic collection about to run is a minor: allocation
     /// since the last collection alone made it due, or stress forced it
@@ -818,7 +818,7 @@ impl Vm {
         // boundary retires request code and starts the count again.
         let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
             && self.request_code.since_collection >= self.code_collection_threshold();
-        !self.full_due() && !code && (self.minor_due() || (self.gc_stress.shift && self.minor_allowed()))
+        !self.full_due() && !code && (self.minor_due() || (self.gc.stress.shift && self.minor_allowed()))
     }
     /// Whether a full collection is due, by GNU's rule above.
     pub(crate) fn full_due(&self) -> bool {
@@ -835,7 +835,7 @@ impl Vm {
     /// less: so under the budget too, its proportional part (which reads
     /// `gc-cons-percentage`) not computed.
     fn under_threshold(&self, factor: f64) -> bool {
-        self.job_budget.is_none() && self.gc_floor.is_none() && factor * self.allocated_objects() < self.threshold_objects()
+        self.job_budget.is_none() && self.gc.floor.is_none() && factor * self.allocated_objects() < self.threshold_objects()
     }
     /// The objects allocated since the last collection, and how many make
     /// the next automatic one due (GNU's `gc_threshold').
@@ -847,8 +847,8 @@ impl Vm {
             return (allocated, objects.saturating_sub(self.job_live().saturating_sub(base)).max(1) as f64);
         }
         // An embedder's floor overrides, as GNU's memory-full state does.
-        if let Some(floor) = self.gc_floor {
-            return (allocated, self.gc_retained.saturating_mul(2).max(floor).saturating_sub(self.gc_retained) as f64);
+        if let Some(floor) = self.gc.floor {
+            return (allocated, self.gc.retained.saturating_mul(2).max(floor).saturating_sub(self.gc.retained) as f64);
         }
         let threshold = self.threshold_objects();
         let percentage = match self.forwarded.gc_cons_percentage() {
@@ -860,7 +860,7 @@ impl Vm {
         };
         let proportional = percentage.map_or(0.0, |p| {
             // A cons, the unit, traces two slots.
-            let live = self.gc_retained + self.gc_code + self.gc_marked_payload / CONS_BYTES as usize;
+            let live = self.gc.retained + self.gc.code + self.gc.marked_payload / CONS_BYTES as usize;
             deferral(p) * live as f64
         });
         (allocated, threshold.max(proportional))
@@ -881,12 +881,12 @@ impl Vm {
     /// What the last collection kept, in objects at the collector's charge:
     /// the retained objects and the payload allocation charged for them.
     fn job_live(&self) -> usize {
-        self.gc_retained + self.gc_retained_payload / CONS_BYTES as usize
+        self.gc.retained + self.gc.retained_payload / CONS_BYTES as usize
     }
     /// Measure the payload the heap holds now, for `job_live`: a zygote's
     /// baseline, a child's after each collection. One pass over the objects.
     pub(crate) fn measure_retained_payload(&mut self) {
-        self.gc_retained_payload = self.objects.iter().map(crate::data::payload_bytes).sum();
+        self.gc.retained_payload = self.objects.iter().map(crate::data::payload_bytes).sum();
     }
     /// Whether what survived the last collection alone exceeds the job's
     /// budget: the child's memory is exhausted.
@@ -913,7 +913,7 @@ impl Vm {
     /// The objects allocated since the last collection, at the collector's
     /// charge: what `collection_budget` measures against its budget.
     fn allocated_objects(&self) -> f64 {
-        self.heap_objects().saturating_sub(self.gc_retained) as f64 + (self.gc_payload_bytes / CONS_BYTES as usize) as f64
+        self.heap_objects().saturating_sub(self.gc.retained) as f64 + (self.gc.payload_bytes / CONS_BYTES as usize) as f64
     }
     /// `gc-cons-threshold` in objects: the least budget the default rule gives.
     fn threshold_objects(&self) -> f64 {
@@ -935,7 +935,7 @@ impl Vm {
     /// After a collection: no payload charged since, no poll pending, and the
     /// vector slots the live heap keeps, for the proportional rule.
     fn settle_payload(&mut self) {
-        self.gc_payload_bytes = 0;
+        self.gc.payload_bytes = 0;
         self.payload_settled = 0;
         self.allocation.collected_at = self.allocation.allocated;
         self.settle_poll();
@@ -943,8 +943,8 @@ impl Vm {
     }
     /// A forced stress collection is due at this Lisp entry.
     pub(crate) fn stress_due(&mut self) -> bool {
-        let due = self.gc_stress.due();
-        self.gc_stress.shift |= due;
+        let due = self.gc.stress.due();
+        self.gc.stress.shift |= due;
         due
     }
     /// The live objects by kind, counted by a walk of the objects table:
@@ -1163,8 +1163,8 @@ impl Vm {
                 data::Object::Obarray(t) => t.storage_bytes(capacity),
             }
         }
-        let mut s = self.gc_stats;
-        s.allocations += (self.heap_objects() - self.gc_retained) as u64;
+        let mut s = self.gc.stats;
+        s.allocations += (self.heap_objects() - self.gc.retained) as u64;
         s.live_objects = self.heap_objects();
         s.live_bytes = self.table_bytes()
             + self
@@ -1224,7 +1224,7 @@ impl Vm {
     /// Whether the next collection compacts (`compacts'), asking nothing:
     /// a mark twin's check names entries by where they are (`twin.rs').
     pub(crate) fn will_compact(&self) -> bool {
-        self.allocation.compact || (self.gc_stress.every > 0 && !self.gc_stress.inplace) || self.gc_stress.moving
+        self.allocation.compact || (self.gc.stress.every > 0 && !self.gc.stress.inplace) || self.gc.stress.moving
     }
     /// A collection stopped: the tables hold no marks.
     pub(crate) fn clear_marks(&mut self) {
@@ -1239,7 +1239,7 @@ impl Vm {
     pub(crate) fn settle_generations(&mut self) {
         self.store_pool.settle_minor();
         // Everything charged since the last collection is old now.
-        self.payload_settled = self.gc_payload_bytes;
+        self.payload_settled = self.gc.payload_bytes;
         self.conses.settle_old();
         self.closures.settle_old();
         self.cells.settle_old();
@@ -1301,9 +1301,9 @@ impl Vm {
     /// it, IDLE as in `collect_until_key`. One look at the host and one at the
     /// command variable, per collection: a key pays nothing.
     pub(super) fn note_collection(&mut self, elapsed_ns: Option<u64>, idle: bool, minor: bool, late: f64) {
-        let explicit = std::mem::take(&mut self.collection_log.explicit);
-        if self.collection_log.records.len() >= COLLECTION_RECORDS {
-            self.collection_log.dropped += 1;
+        let explicit = std::mem::take(&mut self.gc.collection_log.explicit);
+        if self.gc.collection_log.records.len() >= COLLECTION_RECORDS {
+            self.gc.collection_log.dropped += 1;
             return;
         }
         let command = if self.idle_since.is_none() && !idle { self.command_name() } else { None };
@@ -1314,7 +1314,7 @@ impl Vm {
             .and_then(|_| crate::host::clock().duration_since(std::time::UNIX_EPOCH).ok())
             .map(|since| since.as_secs_f64());
         let (objects, bytes) = (self.private_objects(), self.live_bytes_estimate());
-        self.collection_log.records.push(CollectionRecord { idle, explicit, minor, us, command, key, redisplay, at, objects, bytes, late });
+        self.gc.collection_log.records.push(CollectionRecord { idle, explicit, minor, us, command, key, redisplay, at, objects, bytes, late });
     }
     /// What the tables hold at their entries' own sizes.
     fn table_bytes(&self) -> usize {
@@ -1328,7 +1328,7 @@ impl Vm {
     /// only `heap_stats`, which walks, sees: buffers' text, windows and the
     /// rest; the untraced image's payload; and frozen regions.
     fn live_bytes_estimate(&self) -> usize {
-        self.table_bytes() + self.gc_marked_payload
+        self.table_bytes() + self.gc.marked_payload
     }
     /// The running command's name, or the last one's in the command loop's
     /// tail (`romacs--command-loop-top' has cleared the running one).
@@ -1349,7 +1349,7 @@ impl Vm {
     /// OBJECTS and BYTES what it left live (BYTES an estimate that does not walk),
     /// LATE a float, how far past its trigger it began (`CollectionRecord::late`).
     pub(crate) fn take_collections(&mut self) -> Value {
-        let CollectionLog { records, dropped, .. } = std::mem::take(&mut self.collection_log);
+        let CollectionLog { records, dropped, .. } = std::mem::take(&mut self.gc.collection_log);
         let mut result = Value::NIL;
         for record in records.into_iter().rev() {
             let kind = if record.minor { "minor" } else if record.idle { "idle" } else if record.explicit { "explicit" } else { "automatic" };
@@ -1455,45 +1455,45 @@ impl Vm {
         // Membership by slot, tested for every symbol and slot visited below.
         let own_symbols = self.own_symbols();
         let in_obarray = self.slot_set(&own_symbols);
-        lap.lap(&mut self.gc_times, Phase::Setup);
-        let n = gc_mark::threads(self.gc_stress.threads);
+        lap.lap(&mut self.gc.times, Phase::Setup);
+        let n = gc_mark::threads(self.gc.stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
         // From here the collection changes the heap: the last point a key
         // press ends it. The pages its sweep writes come in first, while a
         // key can still end it.
         if until_key && (!self.fault_in_sweep() || self.host_key_pending()) { return false; }
-        if self.gc_stress.verify && n > 1 {
+        if self.gc.stress.verify && n > 1 {
             marked = self.verify_mark(marked, n, roots, &in_obarray);
         }
         // Before the reference walk, which follows the lists this leaves.
         self.apply_undo_edits(std::mem::take(&mut marked.state.undo.edits));
-        if self.gc_stress.verify {
+        if self.gc.stress.verify {
             self.check_reachable(roots, &marked.code_marks, &marked.state.region_marks, &marked.state.obarray_symbols_live.reached);
         }
         let Marked { marking, own, doomed, code_marks, payload, state } = marked;
         let MarkState { mut native_nodes, nodes_since: _, whole: _, weak_tables, weak_kept: _, live_obarrays, obarray_symbols_live, region_marks, untraced_lists, undo_owners: _, undo: _, undo_strong: _, #[cfg(test)] weak_visits: _, #[cfg(test)] holders_read: _, #[cfg(test)] last_mark } = state;
         #[cfg(test)]
-        { self.gc_stress.last_mark = last_mark; }
-        lap.lap(&mut self.gc_times, Phase::Mark);
-        self.gc_marked_payload = payload;
+        { self.gc.stress.last_mark = last_mark; }
+        lap.lap(&mut self.gc.times, Phase::Mark);
+        self.gc.marked_payload = payload;
         self.settle_cell_pairs();
-        self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
+        self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
         self.doom(&doomed);
-        self.gc_stats.allocations += before.saturating_sub(self.gc_retained) as u64;
-        let pads = self.gc_stress.take_pads();
+        self.gc.stats.allocations += before.saturating_sub(self.gc.retained) as u64;
+        let pads = self.gc.stress.take_pads();
         self.drop_weak(&weak_tables, untraced_lists, &obarray_symbols_live, &region_marks);
         // Both taken here, by the collection they were planted for.
         #[cfg(test)]
-        let (before_scan, before_sweep) = (std::mem::take(&mut self.gc_stress.faults.allocate_before_scan), std::mem::take(&mut self.gc_stress.faults.allocate_before_sweep));
+        let (before_scan, before_sweep) = (std::mem::take(&mut self.gc.stress.faults.allocate_before_scan), std::mem::take(&mut self.gc.stress.faults.allocate_before_sweep));
         #[cfg(test)]
         if before_scan {
             let _ = self.alloc_cons(Value::NIL, Value::NIL);
         }
-        lap.lap(&mut self.gc_times, Phase::Weak);
+        lap.lap(&mut self.gc.times, Phase::Weak);
         self.retire_code(&code_marks);
-        lap.lap(&mut self.gc_times, Phase::Retire);
+        lap.lap(&mut self.gc.times, Phase::Retire);
         // The code this collection traced, for the next one's pacing.
-        self.gc_code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
+        self.gc.code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
             + self.retained_lowered_code();
         // Only a collection with no request running retires live request
         // code; one inside an engine must not postpone the next of those.
@@ -1509,21 +1509,21 @@ impl Vm {
             }
         }
         let compacting = self.compacts();
-        lap.lap(&mut self.gc_times, Phase::Census);
+        lap.lap(&mut self.gc.times, Phase::Census);
         if !compacting {
             self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
-            lap.lap(&mut self.gc_times, Phase::Obarray);
+            lap.lap(&mut self.gc.times, Phase::Obarray);
             #[cfg(test)]
             if before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
             self.sweep_in_place(&marking, own, &self.whole_tables()); self.store_pool.reclaim_dead();
-            lap.lap(&mut self.gc_times, Phase::Sweep);
+            lap.lap(&mut self.gc.times, Phase::Sweep);
             self.shrink_tables();
-            lap.lap(&mut self.gc_times, Phase::Shrink);
+            lap.lap(&mut self.gc.times, Phase::Shrink);
             self.settle_collection(before);
-            lap.lap(&mut self.gc_times, Phase::Settle);
-            if self.gc_stress.verify { self.check_settled(); }
+            lap.lap(&mut self.gc.times, Phase::Settle);
+            if self.gc.stress.verify { self.check_settled(); }
             return true;
         }
         // The dead with side effects end before their entries move: markers
@@ -1673,12 +1673,12 @@ impl Vm {
         self.closures.collector_prepend(fill[1], || Closure { function: 0, captures: vec![], metadata: vec![], document: Value::NIL });
         self.cells.collector_prepend(fill[2], || Value::NIL);
         self.objects.collector_prepend(fill[3], || data::Object::String(Box::new(data::LispString::from_bytes(vec![], true))));
-        lap.lap(&mut self.gc_times, Phase::Rewrite);
+        lap.lap(&mut self.gc.times, Phase::Rewrite);
         self.shrink_tables();
-        lap.lap(&mut self.gc_times, Phase::Shrink);
+        lap.lap(&mut self.gc.times, Phase::Shrink);
         self.settle_collection(before);
-        lap.lap(&mut self.gc_times, Phase::Settle);
-        if self.gc_stress.verify { self.check_settled(); }
+        lap.lap(&mut self.gc.times, Phase::Settle);
+        if self.gc.stress.verify { self.check_settled(); }
         true
     }
     /// A lexical pair's cell takes its value, which marking only read.
@@ -1764,7 +1764,7 @@ impl Vm {
     fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker, runs: &[Vec<std::ops::Range<usize>>; 4]) {
         let cells = &self.cells;
         self.cell_pairs.retain(|i| cells.marked(i));
-        let verify = self.gc_stress.verify;
+        let verify = self.gc.stress.verify;
         own.keep_strings(self.string_pool_room());
         let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own, runs);
         // The dead with side effects, still where they were, end here, on
@@ -1785,7 +1785,7 @@ impl Vm {
         self.keep_strings(kept);
         marking.finish(own);
         #[cfg(test)]
-        { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
+        { self.gc.stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
     }
     /// A minor collection: what was made since the last collection and is
     /// no longer reached is freed, and nothing old is read but what may name
@@ -1818,7 +1818,7 @@ impl Vm {
         } else {
             self.minor(roots);
         }
-        self.gc_stats.collections += 1;
+        self.gc.stats.collections += 1;
         true
     }
     /// Promote all: every entry in use becomes old and clean, and every
@@ -1842,7 +1842,7 @@ impl Vm {
         self.clear_dead_tails();
         let mut lap = Lap::start();
         self.clear_collection_caches();
-        if self.gc_stress.verify {
+        if self.gc.stress.verify {
             self.conses.check_cards("cons");
             self.closures.check_cards("closure");
             self.cells.check_cards("cell");
@@ -1871,36 +1871,36 @@ impl Vm {
         // No symbol is reclaimed: those of obarrays of their own are roots
         // like the rest, read with their names by the slots' cards.
         #[cfg(test)]
-        assert!(!std::mem::take(&mut self.gc_stress.faults.minor_panics), "a planted fault");
+        assert!(!std::mem::take(&mut self.gc.stress.faults.minor_panics), "a planted fault");
         let none = vec![false; self.slots.len()];
         // Setup is the old marked and what is read again gathered; Roots and
         // Mark as a full's; Weak, all that is dropped; then the sweep.
-        lap.lap(&mut self.gc_times, Phase::Setup);
+        lap.lap(&mut self.gc.times, Phase::Setup);
         let Some(marked) = self.mark_heap(&again, &none, MarkFor::Minor, 1, &mut lap) else { unreachable!("no key ends a minor") };
-        lap.lap(&mut self.gc_times, Phase::Mark);
-        if self.gc_stress.verify {
+        lap.lap(&mut self.gc.times, Phase::Mark);
+        if self.gc.stress.verify {
             self.check_minor(roots, &marked.state.region_marks);
         }
         let Marked { marking, own, doomed, payload: marked_payload, state, .. } = marked;
         #[cfg(test)]
-        { self.gc_stress.minor_holders_read = state.holders_read; }
+        { self.gc.stress.minor_holders_read = state.holders_read; }
         let MarkState { weak_tables, untraced_lists, obarray_symbols_live: symbols, region_marks: regions, .. } = state;
         self.settle_cell_pairs();
         self.doom(&doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
         // No weak entry into a young region is left (above).
         self.sweep_young_regions(&regions);
-        lap.lap(&mut self.gc_times, Phase::Weak);
-        self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
+        lap.lap(&mut self.gc.times, Phase::Weak);
+        self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
         self.sweep_in_place(&marking, own, &runs);
         // The next full is paced by what the old generation grew by: the
         // payload the young that survived hold now, beside what earlier
         // minors since the last full promoted. Neither what the dead were
         // charged nor how they changed size since enters it.
-        self.gc_payload_bytes = self.payload_settled.saturating_add(marked_payload.saturating_sub(old_payload));
-        lap.lap(&mut self.gc_times, Phase::Sweep);
-        self.gc_times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
-        if self.gc_stress.verify { self.check_settled(); }
+        self.gc.payload_bytes = self.payload_settled.saturating_add(marked_payload.saturating_sub(old_payload));
+        lap.lap(&mut self.gc.times, Phase::Sweep);
+        self.gc.times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
+        if self.gc.stress.verify { self.check_settled(); }
         self.settle_minor();
     }
     /// The end of a collection, or of a promotion, to what records writes
@@ -1914,10 +1914,10 @@ impl Vm {
     /// from, so what this promoted counts toward the next one.
     fn settle_minor(&mut self) {
         // A forced collection is over (a full's takes its fillers with it).
-        self.gc_stress.shift = false;
+        self.gc.stress.shift = false;
         // What a minor did not free, or a promote-all kept, is old now.
         self.regions.age();
-        self.payload_settled = self.gc_payload_bytes;
+        self.payload_settled = self.gc.payload_bytes;
         self.store_pool.settle_minor();
         self.functions.settle();
         self.slots.settle();
@@ -1930,15 +1930,15 @@ impl Vm {
         self.functions.settle();
         self.slots.settle();
         self.commit_epoch();
-        self.gc_retained = self.heap_objects();
+        self.gc.retained = self.heap_objects();
         self.settle_payload();
         // The one place a job child's growth is measured, whatever asked for
         // the collection: past its budget it ends now, natively, and its
         // spawner replies for the job (VM2-ISOLATE-MEMORY).
         if self.job_over_budget() { crate::isolate::job_memory_exit(); }
-        self.gc_stats.reclaimed += before.saturating_sub(self.gc_retained) as u64;
-        self.gc_stats.collections += 1;
-        self.gc_times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
+        self.gc.stats.reclaimed += before.saturating_sub(self.gc.retained) as u64;
+        self.gc.stats.collections += 1;
+        self.gc.times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
     }
     /// What a collection drops before it marks, and a mark twin's parent
     /// before it forks (phoenix M1): the caches that name objects by value
@@ -1995,7 +1995,7 @@ impl Vm {
         // A minor's old include the image; any other mark reads of the image
         // only what may name what is not of it.
         if minor_changed.is_none() { self.image_roots(&mut pending, &mut code_pending, &mut code_marks); }
-        lap.lap(&mut self.gc_times, Phase::Roots);
+        lap.lap(&mut self.gc.times, Phase::Roots);
         let untraced_lists = self.lambda_lists.keys().copied().collect();
         let undo_strong = keep_weak || matches!(r#for, MarkFor::Minor);
         let mut state = MarkState { region_marks: vec![false; self.regions.len()], untraced_lists, nodes_since: self.allocation.since, whole: true, undo_strong, ..MarkState::default() };
@@ -2308,7 +2308,7 @@ impl Vm {
     /// (image ...), the restored image's entries, and (remembered ...), those
     /// of them the last full read.
     pub(crate) fn gc_phases(&mut self) -> Value {
-        let times = self.gc_times;
+        let times = self.gc.times;
         let counts = |vm: &mut Vm, name: &str, row: [usize; 4]| {
             let mut list = Value::NIL;
             for n in row.into_iter().rev() {
@@ -2555,12 +2555,12 @@ mod tests {
         vm.set_gc_verify(true);
         vm.eval_source_raw("(setq gc-cons-threshold 1000000000 minor-keep nil)").unwrap();
         vm.collect(&mut []);
-        vm.collection_log = CollectionLog::default();
+        vm.gc.collection_log = CollectionLog::default();
         let before = vm.conses.live();
         vm.eval_source_raw("(dotimes (i 1200000) (let ((c (list i i))) (when (= 0 (% i 2000)) (setq minor-keep (cons c minor-keep)))))").unwrap();
-        let minors = vm.collection_log.records.iter().filter(|record| record.minor).count();
+        let minors = vm.gc.collection_log.records.iter().filter(|record| record.minor).count();
         assert!(minors >= 4, "2.4M conses, a minor each 256K objects: {minors}");
-        assert_eq!(vm.collection_log.records.len(), minors, "and no full");
+        assert_eq!(vm.gc.collection_log.records.len(), minors, "and no full");
         assert!(vm.conses.live() < before + 400_000, "the garbage went: {before} to {}", vm.conses.live());
         let kept = vm.eval_source_raw("(equal (list (length minor-keep) (car (car minor-keep)) (car (nth 599 minor-keep))) '(600 1198000 0))").unwrap();
         assert_eq!(kept, Value::TRUE, "what the variable holds survives every minor");
@@ -2578,11 +2578,11 @@ mod tests {
         vm.set_gc_verify(true);
         vm.eval_source_raw("(setq gc-cons-threshold (* 64 1024 1024))").unwrap();
         vm.collect(&mut []);
-        vm.collection_log = CollectionLog::default();
+        vm.gc.collection_log = CollectionLog::default();
         vm.eval_source_raw("(dotimes (_ 8192) (make-string 65536 ?x))").unwrap();
-        let minors = vm.collection_log.records.iter().filter(|record| record.minor).count();
+        let minors = vm.gc.collection_log.records.iter().filter(|record| record.minor).count();
         assert!(minors >= 64, "512 MiB of strings, a minor each 4 MiB: {minors}");
-        assert_eq!(vm.collection_log.records.len(), minors, "and no full");
+        assert_eq!(vm.gc.collection_log.records.len(), minors, "and no full");
     }
 
     /// What a minor leaves charged to the next full is what the young that
@@ -2604,7 +2604,7 @@ mod tests {
             // names until the next full.
             vm.eval_source_raw(&format!("(setq minor-dead {grown}) (dotimes (i 1000) {how}) (setq minor-dead nil minor-kept (make-string (* 3 n) ?k))")).unwrap();
             assert!(vm.collect_minor(&[]));
-            let charged = vm.gc_payload_bytes;
+            let charged = vm.gc.payload_bytes;
             assert!((3 * N..3 * N + N / 4).contains(&charged), "{how}: the kept string, about {} bytes, is what stays charged: {charged}", 3 * N);
         }
     }
@@ -2624,9 +2624,9 @@ mod tests {
         // The full's batch first: one waits at a time.
         let start = std::time::Instant::now();
         while gc_mark::dropping() && start.elapsed() < std::time::Duration::from_secs(10) { std::thread::yield_now(); }
-        let buried = vm.gc_stress.buried;
+        let buried = vm.gc.stress.buried;
         assert!(vm.collect_minor(&[]));
-        assert!(vm.gc_stress.buried >= buried + 2000, "the young strings went to the dropper: {} then {}", buried, vm.gc_stress.buried);
+        assert!(vm.gc.stress.buried >= buried + 2000, "the young strings went to the dropper: {} then {}", buried, vm.gc.stress.buried);
     }
 
     /// The dead whose end has side effects are the sweep's to find: markers
@@ -2662,12 +2662,12 @@ mod tests {
         vm.set_gc_verify(true);
         vm.eval_source_raw("(setq gc-cons-threshold 1000000000) (fset 'entry-caller #'(lambda () (entry-callee)))").unwrap();
         vm.collect(&mut []);
-        vm.collection_log = CollectionLog::default();
+        vm.gc.collection_log = CollectionLog::default();
         // One request: its engine is suspended, code and entry caches whole,
         // when allocation brings the minor.
         let last = vm.eval_source_raw("(progn (fset 'entry-callee #'(lambda () '(1 2))) (entry-caller) (entry-caller)
           (fset 'entry-callee #'(lambda () nil)) (dotimes (i 400000) (list i i)) (entry-caller))").unwrap();
-        assert!(vm.collection_log.records.iter().any(|record| record.minor), "a minor ran inside the request");
+        assert!(vm.gc.collection_log.records.iter().any(|record| record.minor), "a minor ran inside the request");
         assert_eq!(last, Value::NIL, "and the site calls the new one");
         vm.collect(&mut []);
     }
@@ -2797,7 +2797,7 @@ mod tests {
         // An old cons stored into, which the minor will read again, and
         // which only an old and clean cons names.
         vm.eval_source_raw("(setcar (car panic-held) 5)").unwrap();
-        vm.gc_stress.faults.minor_panics = true;
+        vm.gc.stress.faults.minor_panics = true;
         let unwound = vm.catching(|vm| vm.collect_minor(&[]));
         assert!(unwound.is_err(), "the planted fault");
         assert!(vm.generations_settled(), "everything in use is old and clean");
@@ -2901,18 +2901,18 @@ mod tests {
         for _ in 0..2 {
             vm.eval_source_raw(young).unwrap();
             assert!(vm.collect_minor(&[]));
-            assert_eq!(vm.gc_stress.minor_holders_read[0], 0, "a minor read an old buffer nothing was stored into");
+            assert_eq!(vm.gc.stress.minor_holders_read[0], 0, "a minor read an old buffer nothing was stored into");
         }
         vm.eval_source_raw("(put-text-property 5 8 'face (list 'italic) untouched-indirect)").unwrap();
         assert!(vm.collect_minor(&[]));
-        assert_eq!(vm.gc_stress.minor_holders_read[0], 1, "the indirect buffer stored through, alone");
+        assert_eq!(vm.gc.stress.minor_holders_read[0], 1, "the indirect buffer stored through, alone");
         // A char-table write stores into the table's entry, as any write does.
         vm.eval_source_raw("(aset untouched-table ?a (list 'young))").unwrap();
         assert!(vm.collect_minor(&[]));
-        assert!(vm.gc_stress.minor_holders_read[1] > 0, "a char-table write reads the table");
+        assert!(vm.gc.stress.minor_holders_read[1] > 0, "a char-table write reads the table");
         vm.eval_source_raw(young).unwrap();
         assert!(vm.collect_minor(&[]));
-        assert_eq!(vm.gc_stress.minor_holders_read[0], 0);
+        assert_eq!(vm.gc.stress.minor_holders_read[0], 0);
         let kept = vm.eval_source_raw("(equal (list (get-text-property 6 'face untouched-base) (aref untouched-table ?a)) '((italic) (young)))").unwrap();
         assert_eq!(kept, Value::TRUE, "what the stores put in survives");
         vm.collect(&mut []);
@@ -3011,13 +3011,13 @@ mod tests {
         vm.set_gc_verify(true);
         vm.eval_source_raw("(setq gc-cons-threshold 1000000000 stress-keep nil)").unwrap();
         vm.collect(&mut []);
-        vm.collection_log = CollectionLog::default();
-        vm.gc_stress.inplace = true;
+        vm.gc.collection_log = CollectionLog::default();
+        vm.gc.stress.inplace = true;
         vm.set_gc_stress(1);
         vm.eval_source_raw("(dotimes (i 20) (setq stress-keep (cons (list i) stress-keep)))").unwrap();
         vm.set_gc_stress(0);
-        let minors = vm.collection_log.records.iter().filter(|record| record.minor).count();
-        assert!(minors >= 1, "forced collections were minors: {:?}", vm.collection_log.records.iter().map(|record| record.minor).collect::<Vec<_>>());
+        let minors = vm.gc.collection_log.records.iter().filter(|record| record.minor).count();
+        assert!(minors >= 1, "forced collections were minors: {:?}", vm.gc.collection_log.records.iter().map(|record| record.minor).collect::<Vec<_>>());
         assert_eq!(vm.eval_source_raw("(length stress-keep)").unwrap(), Value::integer(20).unwrap());
     }
 
@@ -3271,7 +3271,7 @@ mod tests {
         vm.collect(&mut []);
         // The floor's trigger, as `collection_budget` sets it: twice what the
         // last collection kept, at least the floor, less what it kept.
-        let budget = u32::try_from(vm.gc_retained.saturating_mul(2).max(100_000) - vm.gc_retained).unwrap();
+        let budget = u32::try_from(vm.gc.retained.saturating_mul(2).max(100_000) - vm.gc.retained).unwrap();
         let trigger = |vm: &Vm| vm.collection_budget().1.to_string();
         assert_eq!(trigger(&vm), budget.to_string(), "the floor sets the trigger");
         conses(&mut vm, i64::from(budget / 2));
@@ -3279,7 +3279,7 @@ mod tests {
         assert_eq!(trigger(&vm), budget.to_string(), "dead conses leave the trigger where it was");
         conses(&mut vm, i64::from(budget) + 5_000);
         vm.collect(&mut []);
-        let late: Vec<String> = vm.collection_log.records.iter().map(|record| record.late.to_string()).collect();
+        let late: Vec<String> = vm.gc.collection_log.records.iter().map(|record| record.late.to_string()).collect();
         assert_eq!(late[late.len() - 2..], ["0", "5000"], "below the trigger, then 5,000 past it: {late:?}");
     }
 

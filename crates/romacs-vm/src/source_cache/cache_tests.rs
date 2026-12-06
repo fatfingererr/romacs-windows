@@ -117,7 +117,7 @@ fn a_live_entry_is_traced_once_per_collection() {
     )
     .unwrap();
     vm.collect_garbage();
-    let (rounds, traced) = vm.gc_stress.last_mark;
+    let (rounds, traced) = vm.gc.stress.last_mark;
     assert!(rounds > 5, "the chain must force a round per link: {rounds}");
     assert_eq!(traced, vm.lambda_lists.len(), "each live entry traced once, in {rounds} rounds");
     let late = vm

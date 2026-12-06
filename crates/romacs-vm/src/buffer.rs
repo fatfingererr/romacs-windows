@@ -202,10 +202,10 @@ mod model_tests {
         // A stress collection comes at an engine's entry: each step is one,
         // so collections land among the steps' markers, overlays and windows.
         vm.set_gc_stress(3);
-        let before = vm.gc_stats.collections;
+        let before = vm.gc.stats.collections;
         for i in 0..200 { vm.eval_source_raw(&format!("(ks-step {i})")).unwrap(); }
         vm.set_gc_stress(0);
-        assert!(vm.gc_stats.collections - before >= 50, "{} stress collections", vm.gc_stats.collections - before);
+        assert!(vm.gc.stats.collections - before >= 50, "{} stress collections", vm.gc.stats.collections - before);
         assert_referrers_kept(&vm);
     }
 

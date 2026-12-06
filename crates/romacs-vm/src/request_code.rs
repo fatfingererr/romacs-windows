@@ -44,7 +44,7 @@ impl Vm {
             Err("invalid function".into())
         }
     }
-    pub(super) fn install_code(&mut self, function: Function) -> usize {
+    pub(crate) fn install_code(&mut self, function: Function) -> usize {
         self.install_slot(function, self.request_code.compiling)
     }
     /// Install FUNCTION, request-owned when REQUEST.
@@ -576,7 +576,7 @@ mod tests {
         // Natural collections land anywhere in a round; kept code would grow sites every round.
         assert!(sizes[5] < sizes[1] * 2, "sites grew across rounds: {sizes:?}");
         assert_eq!(vm.eval_source_raw("(retire-keeper 2)").unwrap().as_integer().unwrap(), 3);
-        vm.gc_stress.verify = true;
+        vm.gc.stress.verify = true;
         vm.collect(&mut []);
     }
     /// A native call into Lisp (a macro expander, a reader hook, a watcher)

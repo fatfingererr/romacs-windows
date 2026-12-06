@@ -2713,11 +2713,11 @@ pub(crate) fn site_leaf(d: &PrimDesc, argc: usize) -> Option<LeafBody> {
 /// locals during the call are valid only because nothing in it can collect.
 fn no_collection<R>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> R) -> R {
     #[cfg(debug_assertions)]
-    let before = vm.gc_stats.collections;
+    let before = vm.gc.stats.collections;
     let out = run(vm);
     #[cfg(debug_assertions)]
     assert_eq!(
-        vm.gc_stats.collections, before,
+        vm.gc.stats.collections, before,
         "a primitive leaf reached a collection point"
     );
     out

@@ -84,7 +84,7 @@ fn every() -> u64 {
 /// colours while the parent marks and sweeps them. None of them has a twin.
 pub(crate) fn fork_marks(vm: &mut Vm, roots: &[Value]) -> Option<Pending> {
     let n = every();
-    let collection = vm.gc_stats.collections;
+    let collection = vm.gc.stats.collections;
     if n == 0 || !collection.is_multiple_of(n) || vm.will_compact() || crate::host::mode() == crate::host::Mode::Build
         || crate::world::arena::heap_is_shared() {
         return None;

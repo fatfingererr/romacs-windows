@@ -675,7 +675,7 @@ impl Vm {
         self.isolate_adopt_parent(socket);
         self.random = crate::random::Random::from_entropy();
         self.idle_since = None;
-        self.gc_stress.rearm();
+        self.gc.stress.rearm();
         self.reset_collection_counters();
         // A finalizer runs once: in the zygote, not in each child.
         self.finalizers.clear();

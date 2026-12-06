@@ -196,7 +196,7 @@ impl Vm {
         self.random = crate::random::Random::from_entropy();
         self.doc_file = None;
         self.rooted = crate::handle::RootSet::default();
-        self.gc_stress.rearm();
+        self.gc.stress.rearm();
         self.reset_collection_counters();
         self.forget_system_name();
         self.forget_source_directory();

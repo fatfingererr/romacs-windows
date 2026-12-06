@@ -9,9 +9,9 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 #[test]
 fn a_region_collection_asked_for_in_a_step_runs() {
     let mut vm = Vm::new();
-    let collections = vm.gc_stats.collections;
+    let collections = vm.gc.stats.collections;
     eval(&mut vm, "(let ((s (make-string 3 ?x))) (romacs--test-request-collection) (dotimes (i 1000) (list i)) s)");
-    assert!(vm.gc_stats.collections > collections, "the region collection ran");
+    assert!(vm.gc.stats.collections > collections, "the region collection ran");
     assert!(!vm.allocation.collect_full, "it cleared its request");
 }
 

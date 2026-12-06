@@ -128,7 +128,7 @@ impl Vm {
         // The buffer's own overlay revision, as the window's key reads it.
         let overlays = self.overlay_store(buffer).map_or(0, |store| store.overlay_revision);
         format!("of {name:?} (start {start}, point {point}, modiff {modiff}, overlays {overlays}, collections {})",
-            self.gc_stats.collections)
+            self.gc.stats.collections)
     }
 }
 

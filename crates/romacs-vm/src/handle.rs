@@ -215,7 +215,7 @@ impl Vm {
     /// Collect now. No embedder-held `Local` can exist across this call, so
     /// there is nothing outside the VM to root or rewrite.
     pub fn collect_garbage(&mut self) {
-        self.collection_log.explicit = true;
+        self.gc.collection_log.explicit = true;
         // REENTRY(collect, collector): embedder API: no engine runs and handles are rooted
         self.collect(&mut []);
     }
@@ -382,17 +382,17 @@ impl Vm {
         let start = crate::host::collection_clock();
         // An automatic collection due only by what was made since the last
         // one is a minor; whatever asks for a collection by name gets a full.
-        let minor = !until_key && !self.collection_log.explicit && self.minor_chosen();
+        let minor = !until_key && !self.gc.collection_log.explicit && self.minor_chosen();
         let late = self.collection_late(minor);
-        let last = std::mem::take(&mut self.gc_times);
+        let last = std::mem::take(&mut self.gc.times);
         let collected = if minor { self.collect_minor_rooted(roots) } else { self.collect_rooted(roots, until_key) };
         if !collected {
-            self.gc_times = last;
+            self.gc.times = last;
         }
         if collected && until_key {
             // What it freed goes back while nobody waits. Elsewhere the
             // next allocations want it, and would fault it in again.
-            crate::gc_mark::trim_after_graves(self.gc_stress.threads);
+            crate::gc_mark::trim_after_graves(self.gc.stress.threads);
         }
         let elapsed = start.map(|start| u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
         // The stall watchdog's meter counts a mark given up for a key too:
@@ -580,11 +580,11 @@ mod tests {
         let mut vm = Vm::new();
         let mut kept = [vm.alloc_cons(crate::Value::NIL, crate::Value::NIL)];
         vm.collect(&mut kept);
-        let before = vm.gc_times.entries;
+        let before = vm.gc.times.entries;
         assert_ne!(before, [0; 4], "a report");
         vm.set_host_input(Some(Box::new(KeyAfter(1))));
         assert!(!vm.collect_garbage_until_key());
-        assert_eq!(vm.gc_times.entries, before);
+        assert_eq!(vm.gc.times.entries, before);
         vm.set_host_input(None);
     }
 

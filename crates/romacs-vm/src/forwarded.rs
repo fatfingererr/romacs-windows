@@ -1329,14 +1329,14 @@ impl Vm {
         self.post_gc_due = true;
         let value = self.forwarded.objects[elapsed];
         if value == Value::UNBOUND || matches!(self.object_if(value), Some(data::Object::Float(_))) {
-            self.gc_stats.elapsed_ns += elapsed_ns;
+            self.gc.stats.elapsed_ns += elapsed_ns;
             self.forwarded.objects[elapsed] = Value::UNBOUND;
         }
     }
     /// GNU `init_alloc', at each process's start: no collection done yet.
     pub(crate) fn reset_collection_counters(&mut self) {
-        self.gc_stats.elapsed_ns = 0;
-        self.collection_log = Default::default();
+        self.gc.stats.elapsed_ns = 0;
+        self.gc.collection_log = Default::default();
         let (done, elapsed) = self.forwarded.gc_done;
         self.forwarded.ints[done] = 0;
         self.forwarded.objects[elapsed] = Value::UNBOUND;
@@ -1479,7 +1479,7 @@ impl Vm {
             // build_string: unibyte unless the text has a non-ASCII char.
             Init::Str(text) => self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii()),
             Init::Float(x) => self.allocate_object(data::Object::Float(x)),
-            Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc_stats.elapsed_ns as f64 / 1e9)),
+            Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc.stats.elapsed_ns as f64 / 1e9)),
             Init::Getenv(name, fallback) => {
                 let text = crate::host::per_process_env(name).and_then(|v| v.into_string().ok()).unwrap_or_else(|| fallback.to_owned());
                 self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())

@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn young_cons_survives_minor_gc_and_compaction_eq() {
         let mut vm = Vm::new();
-        vm.gc_stress.verify = true;
+        vm.gc.stress.verify = true;
         // Promote existing objects so a fresh cons is strictly young.
         vm.collect(&mut []);
         let payload = vm.intern("young-marker");
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn dropped_young_handle_reclaimed_at_minor_gc_without_stale_dedup() {
         let mut vm = Vm::new();
-        vm.gc_stress.verify = true;
+        vm.gc.stress.verify = true;
         vm.collect(&mut []);
 
         let c1 = vm.alloc_cons(Value::fixnum(1).unwrap(), Value::NIL);
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn dropping_store_buffer_releases_handles_for_collection() {
         let mut vm = Vm::new();
-        vm.gc_stress.verify = true;
+        vm.gc.stress.verify = true;
         vm.collect(&mut []);
 
         let only_in_store = vm.alloc_cons(Value::fixnum(99).unwrap(), Value::NIL);

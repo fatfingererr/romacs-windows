@@ -966,7 +966,7 @@ impl Vm {
     /// what idle programs' last runs left in their registers, so no stale
     /// register keeps an object alive and none is traced later as a root.
     pub(crate) fn clear_dead_tails(&mut self) {
-        let whole = self.gc_stress.verify || cfg!(debug_assertions);
+        let whole = self.gc.stress.verify || cfg!(debug_assertions);
         clear_registers(&mut self.mutator, &mut self.mutator_rest, &self.functions, whole);
         for turn in self.owner_turns.all_mut() {
             clear_registers(&mut turn.mutator, &mut turn.rest, &self.functions, whole);
@@ -5979,11 +5979,11 @@ fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc:
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
-    let explicit = m.leaf((), |e, ()| std::mem::replace(&mut e.vm.collection_log.explicit, true));
+    let explicit = m.leaf((), |e, ()| std::mem::replace(&mut e.vm.gc.collection_log.explicit, true));
     let collected = lend::collect(&mut m, gc.by_ref(), false);
     let runner = m.leaf((pc.a(), collected, explicit), |e, (dest, collected, explicit)| {
         if !collected {
-            e.vm.collection_log.explicit = explicit;
+            e.vm.gc.collection_log.explicit = explicit;
             e.set_reg(dest, Value::NIL);
             return None;
         }
@@ -7285,13 +7285,13 @@ mod register_tests {
         vm.mutator.external_roots.push(value);
         *vm.mutator.stack.test_vec() = vec![value, function];
         let registers = vm.mutator.stack.as_ptr();
-        let collections = vm.gc_stats.collections;
+        let collections = vm.gc.stats.collections;
         let result = vm.reader_call(function, &[value]).unwrap();
         assert_eq!(vm.cons_pair(result).unwrap().0.as_integer().unwrap(), 42);
         assert_eq!(vm.mutator.external_roots, vec![result]);
         assert_eq!(*vm.mutator.stack, [result, function]);
         assert_eq!(vm.mutator.stack.as_ptr(), registers);
-        assert!(vm.gc_stats.collections > collections);
+        assert!(vm.gc.stats.collections > collections);
     }
 
     #[test]

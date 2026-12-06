@@ -183,7 +183,7 @@ impl Vm {
     #[inline] pub(super) fn bar_known_on(&mut self, k: Known, buf: Value) -> Result<bool> { Ok(!matches!(self.bar_known(k, buf)?, Value::NIL | Value::UNBOUND)) }
 
     fn sync_bar_spec(&mut self, state: &mut BarState) -> Result<()> {
-        let key = (self.known_var(Known::RomacsStatusBarSpecEpoch).0, self.gc_stats.collections);
+        let key = (self.known_var(Known::RomacsStatusBarSpecEpoch).0, self.gc.stats.collections);
         if state.spec_epoch == key { return Ok(()); }
         let mut cur = self.known_var(Known::RomacsStatusBarSegments);
         state.spec.clear();
@@ -215,7 +215,7 @@ impl Vm {
     }
 
     fn sync_bar_icons(&mut self, state: &mut BarState) -> Result<()> {
-        let key = (self.known_var(Known::RomacsStatusBarIconEpoch).0, self.gc_stats.collections);
+        let key = (self.known_var(Known::RomacsStatusBarIconEpoch).0, self.gc.stats.collections);
         if state.icon_epoch == key { return Ok(()); }
         state.icons = Default::default();
         let vec_v = self.known_var(Known::RomacsStatusBarIcons);
@@ -380,7 +380,7 @@ impl Vm {
     #[allow(clippy::too_many_arguments)]
     fn render_builtin_meta(&mut self, which: Builtin, icons: &[String; 7], faces: &mut BarFaces, slow: &mut SlowCache,
                            window: u64, proc_key: ProcKey, owner: &mut Value, buf: &mut Value, columns: usize, table: &super::super::TableRef, out: &mut PieceOut) -> Result<()> {
-        let (ep, gc) = (self.display_state.mode_line_epoch, self.gc_stats.collections);
+        let (ep, gc) = (self.display_state.mode_line_epoch, self.gc.stats.collections);
         match which {
             Builtin::Vc => self.push_vc(icons, faces, *buf, table, out)?,
             Builtin::MajorMode => {

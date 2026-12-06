@@ -1028,7 +1028,7 @@ impl Vm {
     }
     /// Charge BYTES of payload to the next collection (`collection_budget`).
     pub(super) fn charge_payload(&mut self, bytes: usize) {
-        self.gc_payload_bytes = self.gc_payload_bytes.saturating_add(bytes);
+        self.gc.payload_bytes = self.gc.payload_bytes.saturating_add(bytes);
     }
     /// A new object: the lowest free entry of an open card of the table,
     /// else a new one (`table/open.rs'). Every object enters here.

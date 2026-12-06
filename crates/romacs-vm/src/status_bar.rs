@@ -194,7 +194,7 @@ impl Vm {
         let level = self.known_slot(Known::RomacsMinibufLevel);
         let origin = self.known_slot(Known::RomacsMinibufSelectedWindow);
         let key = BarKey {
-            epoch: self.display_state.mode_line_epoch, collections: self.gc_stats.collections,
+            epoch: self.display_state.mode_line_epoch, collections: self.gc.stats.collections,
             faces: (self.display_state.face_revision, table.id()), columns, focused,
             minibuffer: (self.variable_value(level)?.0, self.variable_value(origin)?.0, self.selected_window_value()?.0),
             line,
