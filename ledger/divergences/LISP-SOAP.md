@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-SOAP | Bundled SOAP WSDL client and inspector (`lisp/net/soap-client.el`, `lisp/net/soap-inspect.el`) and the remaining XSD/RNG support files (`lisp/nxml/rng-dt.el`, `rng-util.el`, `rng-xsd.el`, `xsd-regexp.el`) | Ships `soap-client` and `soap-inspect` for calling SOAP web services and inspecting WSDL schemas, backed by `rng-xsd`, `rng-dt`, `rng-util` and `xsd-regexp` under `lisp/nxml/` | `soap-client.el`, `soap-inspect.el` and all remaining `lisp/nxml/` files are deleted (`lisp/nxml/` is gone completely) | **User-observable:** `M-x soap-inspect` is not bundled. **Package-observable:** `(require 'soap-client)`, `(require 'soap-inspect)`, `(require 'rng-xsd)`, `(require 'rng-dt)`, `(require 'rng-util)` and `(require 'xsd-regexp)` signal `file-missing`. Neither SOAP nor XSD validation had any Romacs consumer, and retiring them allows removing `lisp/nxml/` completely | <!-- symbols: soap-client, soap-inspect, soap-load-wsdl, rng-xsd, rng-dt, rng-util, xsd-regexp -->

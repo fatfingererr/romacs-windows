@@ -17,73 +17,9 @@
 ;; loads this file at startup time.
 
 (register-input-method
- "chinese-4corner" "Chinese-BIG5" 'quail-use-package
- "四角" "四角號碼::"
- "quail/4Corner")
-(register-input-method
- "chinese-array30" "Chinese-BIG5" 'quail-use-package
- "３０" "中文【行列３０】"
- "quail/ARRAY30")
-(register-input-method
- "chinese-ccdospy" "Chinese-GB" 'quail-use-package
- "缩拼" "汉字输入∷缩写拼音∷"
- "quail/CCDOSPY")
-(register-input-method
- "chinese-ctlaub" "Chinese-BIG5" 'quail-use-package
- "劉粵" "漢字輸入：劉錫祥式粵音："
- "quail/CTLau-b5")
-(register-input-method
- "chinese-ctlau" "Chinese-GB" 'quail-use-package
- "刘粤" "汉字输入∷刘锡祥式粤音∷"
- "quail/CTLau")
-(register-input-method
- "chinese-ecdict" "Chinese-BIG5" 'quail-use-package
- "英漢" "中文輸入【英漢辭典】"
- "quail/ECDICT")
-(register-input-method
- "chinese-etzy" "Chinese-BIG5" 'quail-use-package
- "倚注" "中文輸入【倚天注音】"
- "quail/ETZY")
-(register-input-method
- "chinese-py-b5" "Chinese-BIG5" 'quail-use-package
- "拼B" "漢字輸入::拼音::"
- "quail/PY-b5")
-(register-input-method
  "chinese-py" "Chinese-GB" 'quail-use-package
  "拼G" "汉字输入∷拼音∷"
  "quail/PY")
-(register-input-method
- "chinese-punct-b5" "Chinese-BIG5" 'quail-use-package
- "標B" "中文輸入【標點符號】"
- "quail/Punct-b5")
-(register-input-method
- "chinese-punct" "Chinese-GB" 'quail-use-package
- "标G" "汉字输入∷标点符号∷\243\240"
- "quail/Punct")
-(register-input-method
- "chinese-qj-b5" "Chinese-BIG5" 'quail-use-package
- "全B" "漢字輸入::全角::"
- "quail/QJ-b5")
-(register-input-method
- "chinese-qj" "Chinese-GB" 'quail-use-package
- "全G" "汉字输入∷全角∷"
- "quail/QJ")
-(register-input-method
- "chinese-sw" "Chinese-GB" 'quail-use-package
- "首尾" "汉字输入∷首尾∷"
- "quail/SW")
-(register-input-method
- "chinese-tonepy" "Chinese-GB" 'quail-use-package
- "调拼" "汉字输入∷带调拼音∷"
- "quail/TONEPY")
-(register-input-method
- "chinese-ziranma" "Chinese-GB" 'quail-use-package
- "自然" "汉字输入∷【自然】∷"
- "quail/ZIRANMA")
-(register-input-method
- "chinese-zozy" "Chinese-BIG5" 'quail-use-package
- "零注" "中文輸入【零壹注音】"
- "quail/ZOZY")
 (register-input-method
  "arabic" "Arabic" 'quail-use-package
  "ع" "Arabic input method."
@@ -941,26 +877,6 @@
  "DVP@" "An English (ASCII) dvorak layout optimized for programming, with for example"
  "quail/programmer-dvorak")
 (register-input-method
- "chinese-py-punct" "Chinese-GB" 'quail-use-package
- "拼符" "汉字输入 拼音方案 and `v' for 标点符号输入"
- "quail/py-punct")
-(register-input-method
- "chinese-tonepy-punct" "Chinese-GB" 'quail-use-package
- "拼符" "汉字输入 带调拼音方案 and `v' for 标点符号输入"
- "quail/py-punct")
-(register-input-method
- "chinese-py-punct-b5" "Chinese-BIG5" 'quail-use-package
- "拼符" "中文輸入【拼音】 and `v' for 標點符號輸入"
- "quail/pypunct-b5")
-(register-input-method
- "chinese-b5-quick" "Chinese-BIG5" 'quail-use-package
- "簡B" "中文輸入【簡易】BIG5"
- "quail/quick-b5")
-(register-input-method
- "chinese-cns-quick" "Chinese-CNS" 'quail-use-package
- "簡C" "中文輸入【簡易】CNS"
- "quail/quick-cns")
-(register-input-method
  "rfc1345" "UTF-8" 'quail-use-package
  "m" "Unicode characters input method using RFC1345 mnemonics (non-ASCII only)."
  "quail/rfc1345")
@@ -1061,14 +977,6 @@
  "ⵣ" "Tifinagh input method."
  "quail/tifinagh")
 (register-input-method
- "chinese-b5-tsangchi" "Chinese-BIG5" 'quail-use-package
- "倉B" "中文輸入【倉頡】BIG5"
- "quail/tsang-b5")
-(register-input-method
- "chinese-cns-tsangchi" "Chinese-CNS" 'quail-use-package
- "倉C" "中文輸入【倉頡】CNS"
- "quail/tsang-cns")
-(register-input-method
  "vietnamese-viqr" "Vietnamese" 'quail-use-package
  "VQ" "Vietnamese input method with VIQR mnemonic system"
  "quail/viqr")
@@ -1084,14 +992,6 @@
  "welsh" "Welsh" 'quail-use-package
  "Ŵ" "Welsh postfix input method"
  "quail/welsh")
-(eval-after-load "quail/PY-b5"
-  '(progn
-     (quail-defrule "ling2" ?〇 nil t)
-     (quail-defrule "wan2" ?○ nil t)))
-(eval-after-load "quail/Punct"
-  '(quail-defrule " " ?　 nil t))
-(eval-after-load "quail/Punct-b5"
-  '(quail-defrule " " ?　 nil t))
 (register-input-method "ucs" "UTF-8" #'ucs-input-activate "U+"
 		       "Unicode input as hex in the form Uxxxx.")
 (register-input-method

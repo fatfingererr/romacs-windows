@@ -400,14 +400,6 @@ When called programmatically, this function expects the `date'
 variable to be globally bound.")
 
 
-;;; Generated autoloads from ol-irc.el
-
-(autoload 'org-irc-store-link "ol-irc"
-"Dispatch to the appropriate function to store a link to an IRC session.
-
-(fn &optional INTERACTIVE?)")
-
-
 ;;; Generated autoloads from org.el
 
 (autoload 'org-dynamic-block-define "org"

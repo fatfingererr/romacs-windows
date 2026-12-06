@@ -449,13 +449,13 @@ fn a_buffer_refuses_a_five_byte_character_loudly() {
     assert!(actual[2].starts_with("(t ") && holds(&actual[2], &["utf-8", "#x36bb8e"]), "rehearsal: {}", actual[2]);
 }
 
-/// A file of GNU's own Lisp holds codes above U+10FFFF (leim's
-/// tsang-cns.el, five of them): `insert-file-contents' decodes it as utf-8
+/// A file of GNU's own Lisp holds codes above U+10FFFF (international's
+/// titdic-cnv.el, five of them): `insert-file-contents' decodes it as utf-8
 /// to what GNU makes, every code and its round trip alike.
 #[test]
 fn a_file_with_codes_beyond_unicode_reads_as_gnus() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/leim/quail/tsang-cns.el").canonicalize().unwrap();
-    hold("tsang", &[format!(r#"(with-temp-buffer
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/international/titdic-cnv.el").canonicalize().unwrap();
+    hold("titdic", &[format!(r#"(with-temp-buffer
       (insert-file-contents "{}")
       (let ((top 0) (above 0) (pos (point-min)))
         (while (< pos (point-max))
