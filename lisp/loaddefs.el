@@ -17107,125 +17107,6 @@ disabled.
 (push '(nerd-icons 0 1 0) package--builtin-versions)
 
 
-;;; Generated autoloads from net/net-utils.el
-
-(autoload 'ifconfig "net-utils"
-"Run `ifconfig-program' and display diagnostic output." t)
-(autoload 'iwconfig "net-utils"
-"Run `iwconfig-program' and display diagnostic output." t)
-(autoload 'netstat "net-utils"
-"Run `netstat-program' and display diagnostic output." t)
-(autoload 'arp "net-utils"
-"Run `arp-program' and display diagnostic output." t)
-(autoload 'route "net-utils"
-"Run `route-program' and display diagnostic output." t)
-(autoload 'traceroute "net-utils"
-"Run `traceroute-program' for TARGET.
-
-(fn TARGET)" t)
-(autoload 'ping "net-utils"
-"Ping HOST using `ping-program'.
-
-The user option `ping-program-options' is passed as flags to
-`ping-program'.  With a \\[universal-argument] prefix arg, prompt the
-user for the flags to pass.
-
-When called from Lisp, the optional argument FLAGS, if non-nil, is a
-list of strings that will be passed as flags for the `ping-program'.  If
-FLAGS is nil, `ping-program-options' will be used.
-
-If your system's ping continues until interrupted, you can try using a
-prefix argument or setting `ping-program-options'.
-
-(fn HOST &optional FLAGS)" t)
-(autoload 'nslookup-host "net-utils"
-"Look up the DNS information for HOST (name or IP address).
-Optional argument NAME-SERVER says which server to use for
-DNS resolution.
-Interactively, prompt for NAME-SERVER if invoked with prefix argument.
-
-This command uses `nslookup-program' for looking up the DNS information.
-
-See also: `nslookup-host-ipv4', `nslookup-host-ipv6' for
-non-interactive versions of this function more suitable for use
-in Lisp code.
-
-(fn HOST &optional NAME-SERVER)" t)
-(autoload 'nslookup-host-ipv4 "net-utils"
-"Return the IPv4 address for HOST (name or IP address).
-Optional argument NAME-SERVER says which server to use for DNS
-resolution.
-
-If FORMAT is `string', returns the IP address as a
-string (default).  If FORMAT is `vector', returns a 4-integer
-vector of octets.
-
-This command uses `nslookup-program' to look up DNS records.
-
-(fn HOST &optional NAME-SERVER FORMAT)")
-(autoload 'nslookup-host-ipv6 "net-utils"
-"Return the IPv6 address for HOST (name or IP address).
-Optional argument NAME-SERVER says which server to use for DNS
-resolution.
-
-If FORMAT is `string', returns the IP address as a
-string (default).  If FORMAT is `vector', returns a 8-integer
-vector of hextets.
-
-This command uses `nslookup-program' to look up DNS records.
-
-(fn HOST &optional NAME-SERVER FORMAT)")
-(autoload 'nslookup "net-utils"
-"Run `nslookup-program'." t)
-(autoload 'dns-lookup-host "net-utils"
-"Look up the DNS information for HOST (name or IP address).
-Optional argument NAME-SERVER says which server to use for
-DNS resolution.
-Interactively, prompt for NAME-SERVER if invoked with prefix argument.
-
-This command uses `dns-lookup-program' for looking up the DNS information.
-
-(fn HOST &optional NAME-SERVER)" t)
-(autoload 'run-dig "net-utils"
-"Look up DNS information for HOST (name or IP address).
-Optional argument NAME-SERVER says which server to use for
-DNS resolution.
-Interactively, prompt for NAME-SERVER if invoked with prefix argument.
-
-This command uses `dig-program' for looking up the DNS information.
-
-(fn HOST &optional NAME-SERVER)" t)
-(make-obsolete 'run-dig 'dig "29.1")
-(autoload 'ftp "net-utils"
-"Run `ftp-program' to connect to HOST.
-
-(fn HOST)" t)
-(autoload 'finger "net-utils"
-"Finger USER on HOST.
-This command uses `finger-X.500-host-regexps'
-and `network-connection-service-alist', which see.
-
-(fn USER HOST)" t)
-(autoload 'whois "net-utils"
-"Send SEARCH-STRING to server defined by the `whois-server-name' variable.
-If `whois-guess-server' is non-nil, then try to deduce the correct server
-from SEARCH-STRING.  With argument, prompt for whois server.
-The port is deduced from `network-connection-service-alist'.
-
-(fn ARG SEARCH-STRING)" t)
-(autoload 'whois-reverse-lookup "net-utils" nil t)
-(autoload 'network-connection-to-service "net-utils"
-"Open a network connection to SERVICE on HOST.
-This command uses `network-connection-service-alist', which see.
-
-(fn HOST SERVICE)" t)
-(autoload 'network-connection "net-utils"
-"Open a network connection to HOST on PORT.
-
-(fn HOST PORT)" t)
-(register-definition-prefixes "net-utils" '("arp-program" "dns-lookup-program" "finger-X.500-host-regexps" "ftp-" "ifconfig-program" "ipconfig" "iwconfig-program" "net" "nslookup-" "ping-program" "route-program" "run-network-program" "smbclient" "traceroute-program" "whois-"))
-
-
 ;;; Generated autoloads from net/network-stream.el
 
 (autoload 'open-network-stream "network-stream"
@@ -29670,19 +29551,6 @@ directories to reflect your edits.
 
 See `wdired-mode'." t)
 (register-definition-prefixes "wdired" '("wdired-"))
-
-
-;;; Generated autoloads from net/webjump.el
-
-(autoload 'webjump "webjump"
-"Jumps to a Web site from a programmable hotlist.
-
-See the documentation for the `webjump-sites' variable for how to customize the
-hotlist.
-
-Please submit bug reports and other feedback to the author, Neil W. Van Dyke
-<nwv@acm.org>." t)
-(register-definition-prefixes "webjump" '("webjump-"))
 
 
 ;;; Generated autoloads from progmodes/which-func.el

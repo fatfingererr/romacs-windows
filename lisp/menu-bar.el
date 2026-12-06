@@ -2462,7 +2462,6 @@ See `menu-bar-mode' for more information."
 	    0 1))
     (menu-bar-mode arg)))
 
-(declare-function x-menu-bar-open "term/x-win" (&optional frame))
 (declare-function w32-menu-bar-open "term/w32-win" (&optional frame))
 (declare-function pgtk-menu-bar-open "term/pgtk-win" (&optional frame))
 (declare-function haiku-menu-bar-open "haikumenu.c" (&optional frame))
@@ -2644,7 +2643,6 @@ If FRAME is nil or not given, use the selected frame."
 		    root
 		  frame)))
     (cond
-     ((eq type 'x) (x-menu-bar-open frame))
      ((eq type 'w32) (w32-menu-bar-open frame))
      ((eq type 'haiku) (haiku-menu-bar-open frame))
      ((eq type 'pgtk) (pgtk-menu-bar-open frame))

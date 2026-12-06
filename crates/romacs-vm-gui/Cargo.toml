@@ -20,7 +20,6 @@ romacs-layout = { path = "../romacs-layout" }
 romacs-display-protocol.workspace = true
 romacs-logo.workspace = true
 romacs-font.workspace = true
-romacs-face.workspace = true
 romacs-imaging.workspace = true
 romacs-renderer-wgpu.workspace = true
 romacs-display-runtime = { path = "../romacs-display-runtime" }

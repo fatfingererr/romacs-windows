@@ -3065,7 +3065,6 @@ monitors."
 		       ,(display-mm-height display)))
 	   (frames . ,(frames-on-display-list display)))))))))
 
-(declare-function x-device-class "term/x-win.el" (name))
 (declare-function pgtk-device-class "term/pgtk-win.el" (name))
 
 (defun device-class (frame name)
@@ -3119,9 +3118,7 @@ It can also be nil, which means the class of the device could not
 be determined.  Individual window systems may also return other
 symbols."
   (let ((frame-type (framep-on-display frame)))
-    (cond ((eq frame-type 'x)
-           (x-device-class name))
-          ((eq frame-type 'pgtk)
+    (cond ((eq frame-type 'pgtk)
            (pgtk-device-class name))
           (t (cond
               ((not name) nil)

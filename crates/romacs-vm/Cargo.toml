@@ -30,7 +30,6 @@ romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
 # Romacs Icons' glyph names (prims/icons.rs).
 romacs-icon-font = { path = "../romacs-icon-font" }
-str_indices = "=0.4.4"
 serde_json = "1"
 num-bigint = "0.4"
 num-integer = "0.1"
@@ -85,8 +84,6 @@ libloading = "0.8"
 libffi = "5.3"
 # A world image's header read from its bytes (world/arena.rs).
 bytemuck = { workspace = true, features = ["min_const_generics"] }
-# Read-only maps of the code-image store's entries (image.rs).
-memmap2.workspace = true
 # errno around wcscoll_l, which reports through it alone (locale_info.rs).
 errno = "0.3"
 # _exit(2), safe and async-signal-safe (host/sys.rs exit_at_once).

@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-NET-WEBJUMP-UTILS | Legacy bundled web hotlist (`lisp/net/webjump.el`) and interactive CLI network wrapper (`lisp/net/net-utils.el`) | Ships `lisp/net/webjump.el` (`M-x webjump`) and `lisp/net/net-utils.el` (`M-x ping`, `M-x finger`, `M-x whois`, `M-x ifconfig`, `M-x netstat`, `M-x traceroute`, `M-x nslookup`, `M-x ftp`, `M-x smbclient`, etc.) | Both `lisp/net/webjump.el` and `lisp/net/net-utils.el` are deleted along with `test/gnu/test/lisp/net/webjump-tests.el` and its baseline; autoloads, `cus-load.el`, `finder-inf.el`, and `ledger/defun-gaps/w32-get-console-output-codepage` are updated accordingly | **User-observable:** `M-x webjump` and `net-utils.el`'s wrapper commands (`ping`, `finger`, `whois`, `ifconfig`, `netstat`, `traceroute`, `nslookup`, `ftp`, `smbclient`, `arp`, `route`) are not bundled. **Package-observable:** `(require 'webjump)` and `(require 'net-utils)` signal `file-missing`. Neither library had any caller in Romacs or bundled packages | <!-- symbols: webjump, net-utils, ping, finger, whois, ifconfig, netstat, traceroute, nslookup, smbclient -->
