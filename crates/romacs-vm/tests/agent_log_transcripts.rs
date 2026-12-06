@@ -1,4 +1,4 @@
-use romacs_agent_log::transcripts::{TranscriptHarness, TranscriptPlace, describe_file, scan_transcripts};
+use romacs_vm::agent_log::transcripts::{TranscriptHarness, TranscriptPlace, describe_file, scan_transcripts};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;

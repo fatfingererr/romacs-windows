@@ -1,4 +1,4 @@
-# crates/romacs-agent-log
+# crates/romacs-vm/src/agent_log
 
 Agent harnesses' own logs read as a chat's transcript, a page at a time:
 the end first, the rest as the chat asks. Pure Rust, no evaluator; it only
@@ -39,10 +39,10 @@ reads files. Claude Code's project transcript is the one harness so far.
 
 ## Tests
 
-- `cargo test -p romacs-agent-log` covers lines, records and pages, the
-  read bounds by the thread's `rchar`, every cut and random orders of
-  fills against rows said by hand; every log in it is made by the test.
-- `crates/romacs-agent-log/examples/first_page.rs` times a log's first page.
+- `cargo test -p romacs-vm --lib agent_log` and `--test all -- agent_log_`
+  cover lines, records, pages, read bounds by `rchar`, every cut and random
+  fill orders against hand-specified rows; every log is built by the test.
+- `crates/romacs-vm/examples/agent_log_first_page.rs` times a log's first page.
 
 ## Traps
 

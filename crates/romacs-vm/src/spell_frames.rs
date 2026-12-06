@@ -117,7 +117,7 @@ impl Vm {
 
     /// Send the unchecked chunks of BUFFER's bytes SHOWN (spans in order),
     /// less the word at POINT (a position) when given, as one check.
-    fn dispatch_window(&self, buffer: Value, shown: Vec<Range<usize>>, point: Option<i64>, wake: &romacs_spell::service::Wake) -> Result<()> {
+    fn dispatch_window(&self, buffer: Value, shown: Vec<Range<usize>>, point: Option<i64>, wake: &crate::spell::service::Wake) -> Result<()> {
         let Some(text) = self.spell_text(buffer) else { return Ok(()) };
         { let spell = text.spell.borrow(); if !spell.on() || spell.out() { return Ok(()); } }
         let chars = |byte: usize| text.char_of_byte(ByteOffset(byte.min(text.len_bytes()))).map(|c| c.0);

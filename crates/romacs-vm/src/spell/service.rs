@@ -3,8 +3,8 @@
 //! waits on one. Requests arrive over a channel; each answer goes to the
 //! requester's own receiver, and a check's arrival calls its WAKE.
 
-use crate::check::{misspelled, suggest};
-use crate::dict::{Dictionary, Language, script_of};
+use super::check::{misspelled, suggest};
+use super::dict::{Dictionary, Language, script_of};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -30,20 +30,22 @@ pub struct Checked {
 
 /// Where a check's answer is put, once: plain data, so a text holding the
 /// slot of a check out is still data a world image may copy.
-pub type Answer = Arc<Mutex<Option<Checked>>>;
+// CELL(Plain): spell check answer slot holding plain character ranges, no Lisp value
+pub type SpellAnswer = Arc<Mutex<Option<Checked>>>;
 
-fn put(answer: &Answer, checked: Checked) {
+fn put(answer: &SpellAnswer, checked: Checked) {
     if let Ok(mut slot) = answer.lock() { *slot = Some(checked); }
 }
 
 /// The answer in ANSWER, if it arrived.
 #[must_use]
-pub fn take(answer: &Answer) -> Option<Checked> {
+pub fn take(answer: &SpellAnswer) -> Option<Checked> {
     answer.lock().ok().and_then(|mut slot| slot.take())
 }
 
+// CELL(Plain): worker request carrying a SpellAnswer slot, no Lisp value
 enum Request {
-    Check { job: Job, answer: Answer, wake: Option<Wake> },
+    Check { job: Job, answer: SpellAnswer, wake: Option<Wake> },
     Suggest { languages: Vec<Language>, word: String, reply: Sender<Vec<String>> },
     Accept { word: String },
 }
@@ -112,6 +114,7 @@ fn requests() -> &'static Sender<Request> {
     static REQUESTS: OnceLock<Sender<Request>> = OnceLock::new();
     REQUESTS.get_or_init(|| {
         let (sender, receiver) = mpsc::channel::<Request>();
+        // HOST(acquisition): spawn the process-wide background spell-checking thread
         let spawned = std::thread::Builder::new().name("spell".into()).spawn(move || {
             let mut worker = Worker::default();
             for request in receiver {
@@ -129,8 +132,8 @@ fn requests() -> &'static Sender<Request> {
 /// the slot returned. With the thread gone, it answers at once, flagging
 /// nothing.
 #[must_use]
-pub fn check(job: Job, wake: Option<Wake>) -> Answer {
-    let answer = Answer::default();
+pub fn check(job: Job, wake: Option<Wake>) -> SpellAnswer {
+    let answer = SpellAnswer::default();
     let request = Request::Check { job, answer: answer.clone(), wake };
     if requests().send(request).is_err() { put(&answer, Checked::default()); }
     answer
@@ -173,7 +176,7 @@ mod tests {
         Language { name: "t".into(), aff: dir.join("t.aff"), dic: dir.join("t.dic"), personal: Some(dir.join("personal")) }
     }
 
-    fn wait(answer: &Answer) -> Checked {
+    fn wait(answer: &SpellAnswer) -> Checked {
         loop {
             if let Some(checked) = take(answer) { return checked; }
             std::thread::sleep(std::time::Duration::from_millis(1));

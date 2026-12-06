@@ -369,7 +369,7 @@ fn scan_candidates<S: BuildHasher + Sync>(
 ) -> io::Result<(usize, Vec<CandidateEntry>)> {
     let names = dir_names(root)?;
     let (mut total, mut out) = (0usize, Vec::new());
-    for (n, chunk) in crate::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter)) {
+    for (n, chunk) in super::par_map_chunks(&names, 256, |chunk| scan_chunk(root_fd, chunk, exclude, filter)) {
         total += n;
         out.extend(chunk);
     }
@@ -617,7 +617,7 @@ pub fn read_candidates<S: BuildHasher + Sync>(
 pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclude: &HashSet<String, S>) -> io::Result<Vec<SessionRow>> {
     let Some(root_fd) = open_root(root)? else { return Ok(Vec::new()) };
     let names = dir_names(root)?;
-    let mut rows: Vec<SessionRow> = crate::par_map_chunks(&names, 256, |chunk| {
+    let mut rows: Vec<SessionRow> = super::par_map_chunks(&names, 256, |chunk| {
         let (mut out, mut rel, mut buf) = (Vec::new(), String::with_capacity(64), Vec::with_capacity(4096));
         for id in chunk {
             if !exclude.contains(id)

@@ -51,7 +51,6 @@ const CRATES: &[&str] = &[
     "crates/romacs-display-protocol",
     "crates/romacs-regex",
     "crates/romacs-gnu-tests",
-    "crates/romacs-agent-log",
 ];
 const BOUNDARY: &str = "crates/romacs-vm/src/host.rs";
 /// host.rs's own modules: its domain submodules and C library calls (`host/sys.rs`).

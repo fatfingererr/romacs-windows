@@ -5,8 +5,8 @@
 //! in a script no dictionary covers is never flagged. Words are put in NFC
 //! first, since no dictionary lists decomposed spellings.
 
-use crate::dict::{Dictionary, script_of};
-use crate::words::words;
+use super::dict::{Dictionary, script_of};
+use super::words::words;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -82,7 +82,7 @@ pub fn suggest(dicts: &[&Dictionary], word: &str) -> Vec<String> {
 #[expect(clippy::single_range_in_vec_init, reason = "one span or one error is a case")]
 mod tests {
     use super::*;
-    use crate::dict::tests::{english, greek};
+    use crate::spell::dict::tests::{english, greek};
 
     #[test]
     fn flags_each_language_only_by_its_own_dictionaries() {
@@ -105,10 +105,10 @@ mod tests {
 
     /// What the VM does after an edit: recheck the unchecked gaps of the
     /// shown text, widened to whole chunks.
-    fn recheck(marks: &mut crate::marks::Marks, dicts: &[&Dictionary], text: &str) {
+    fn recheck(marks: &mut crate::spell::marks::Marks, dicts: &[&Dictionary], text: &str) {
         let chars: Vec<char> = text.chars().collect();
         let spans: Vec<Range<usize>> = marks.unchecked(0..chars.len()).into_iter()
-            .map(|gap| crate::words::chunk_bounds(&chars, gap)).collect();
+            .map(|gap| crate::spell::words::chunk_bounds(&chars, gap)).collect();
         let found: Vec<Vec<Range<usize>>> = spans.iter()
             .map(|r| misspelled(dicts, &text.chars().skip(r.start).take(r.len()).collect::<String>())).collect();
         let id = marks.begin(&spans);
@@ -118,13 +118,13 @@ mod tests {
     #[test]
     fn edits_recheck_whole_chunks() {
         let en = english();
-        let mut marks = crate::marks::Marks::default();
+        let mut marks = crate::spell::marks::Marks::default();
         recheck(&mut marks, &[&en], "hello wrld");
         assert_eq!(marks.errors_in(0..10), [6..10]);
         marks.edit(7, 7, 1);
         recheck(&mut marks, &[&en], "hello world");
         assert!(marks.errors_in(0..11).is_empty());
-        let mut marks = crate::marks::Marks::default();
+        let mut marks = crate::spell::marks::Marks::default();
         recheck(&mut marks, &[&en], "wrld-hello");
         assert_eq!(marks.errors_in(0..10), [0..4]);
         marks.edit(10, 10, 1);

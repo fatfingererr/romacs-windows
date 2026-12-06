@@ -12,11 +12,6 @@ use std::ops::Range;
 pub struct RangeSet(Vec<Range<usize>>);
 
 impl RangeSet {
-    #[must_use]
-    pub fn ranges(&self) -> &[Range<usize>] {
-        &self.0
-    }
-
     /// Add R, merging it with the ranges it touches.
     pub fn insert(&mut self, r: Range<usize>) {
         if r.is_empty() { return; }
@@ -117,12 +112,6 @@ impl Marks {
         self.checked.gaps(r)
     }
 
-    /// Whether a job is out.
-    #[must_use]
-    pub fn pending(&self) -> bool {
-        self.pending.is_some()
-    }
-
     /// A job checking SPANS goes out: its id.
     pub fn begin(&mut self, spans: &[Range<usize>]) -> u64 {
         self.jobs += 1;
@@ -177,9 +166,9 @@ mod tests {
     #[test]
     fn range_set_merges_removes_and_finds_gaps() {
         let mut s = set(&[0..3, 5..8, 3..4]);
-        assert_eq!(s.ranges(), [0..4, 5..8]);
+        assert_eq!(s.0, [0..4, 5..8]);
         s.remove(2..6);
-        assert_eq!(s.ranges(), [0..2, 6..8]);
+        assert_eq!(s.0, [0..2, 6..8]);
         assert_eq!(s.gaps(1..10), [2..6, 8..10]);
         assert_eq!(set(&[]).gaps(0..4), [0..4]);
     }
@@ -188,9 +177,9 @@ mod tests {
     fn range_set_edit_drops_the_edit_and_shifts_the_rest() {
         let mut s = set(&[0..10, 20..30]);
         s.edit(5, 7, 0);
-        assert_eq!(s.ranges(), [0..8, 18..28]);
+        assert_eq!(s.0, [0..8, 18..28]);
         s.edit(2, 2, 3);
-        assert_eq!(s.ranges(), [0..2, 5..11, 21..31]);
+        assert_eq!(s.0, [0..2, 5..11, 21..31]);
     }
 
     fn landed(spans: &[Range<usize>], errors: &[Vec<Range<usize>>]) -> Marks {
@@ -205,7 +194,7 @@ mod tests {
         let m = landed(&[10..30], &[vec![2..5, 8..9]]);
         assert_eq!(m.errors_in(0..100), [12..15, 18..19]);
         assert_eq!(m.unchecked(0..40), [0..10, 30..40]);
-        assert!(!m.pending());
+        assert!(m.pending.is_none());
     }
 
     #[test]

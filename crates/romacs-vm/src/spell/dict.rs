@@ -60,9 +60,16 @@ impl Dictionary {
     /// # Errors
     /// A file that cannot be read, or a dictionary that does not parse.
     pub fn load(language: &Language) -> Result<Dictionary, String> {
-        let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+        let read = |path: &Path| {
+            // HOST(std::fs, pure): read hunspell dictionary files on the spell worker thread
+            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+        };
         let mut dictionary = Self::parse(&language.name, &read(&language.aff)?, &read(&language.dic)?)?;
-        if let Some(personal) = language.personal.as_deref().filter(|p| p.exists()) {
+        let personal = language.personal.as_deref().filter(|p| {
+            // HOST(Path::exists, pure): check whether a personal hunspell dictionary exists
+            p.exists()
+        });
+        if let Some(personal) = personal {
             read(personal)?.lines().map(str::trim).filter(|w| !w.is_empty()).for_each(|w| dictionary.add(w));
         }
         Ok(dictionary)

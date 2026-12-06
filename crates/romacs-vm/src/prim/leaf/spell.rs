@@ -5,8 +5,8 @@
 
 use super::{Fault, Leaf};
 use crate::Value;
-use romacs_spell::dict::Language;
-use romacs_spell::service;
+use crate::spell::dict::Language;
+use crate::spell::service;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -111,7 +111,7 @@ impl Leaf<'_> {
             let text = self.spell_of(buffer)?;
             let (from, to) = (spell_offset(b).saturating_sub(MARGIN), (spell_offset(e) + MARGIN).min(text.len_chars()));
             let chars = self.vm.spell_read(buffer, from..to).map_err(Fault::Error)?;
-            let local = romacs_spell::words::chunk_bounds(&chars, spell_offset(b) - from..spell_offset(e) - from);
+            let local = crate::spell::words::chunk_bounds(&chars, spell_offset(b) - from..spell_offset(e) - from);
             let texts = vec![chars[local.clone()].iter().collect()];
             let span = local.start + from..local.end + from;
             // The loop's wake too: a check C-g leaves out lands when it answers.

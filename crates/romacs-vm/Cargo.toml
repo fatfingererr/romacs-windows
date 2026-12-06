@@ -17,10 +17,14 @@ romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
 romacs-store = { path = "../romacs-store" }
 romacs-json = { path = "../romacs-json" }
-# Spell checking: dictionaries, words, marks, its thread (src/spell.rs).
-romacs-spell = { path = "../romacs-spell" }
-# Agent harnesses' own logs read a page at a time (src/prims/agent_log.rs).
-romacs-agent-log = { path = "../romacs-agent-log" }
+# Pure-Rust hunspell checker (src/spell/); agrees with libhunspell on en_US and
+# on the polytonic el_GR dictionary except hunspell's final-sigma bug.
+spellbook = "=0.4.2"
+# NFC for words typed with combining marks: no dictionary accepts NFD.
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+unicode-script.workspace = true
+unicode-general-category.workspace = true
+serde.workspace = true
 romacs-core = { path = "../romacs-core" }
 romacs-allocator.workspace = true
 romacs-logo = { path = "../romacs-logo" }
@@ -118,6 +122,7 @@ romacs-snapshot = { path = "../romacs-snapshot" }
 # Test sources made when the tests build: the `all` target's module list
 # (tests/all/main.rs) and the primh and varh replay harnesses.
 romacs-vm-test-build = { path = "../romacs-vm-test-build" }
+tempfile.workspace = true
 
 [profile.release]
 opt-level = 3

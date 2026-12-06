@@ -304,7 +304,7 @@ pub fn scan_transcripts<S: BuildHasher>(
             }
         }
     }
-    for part in crate::par_map_chunks(&uncached, 16, |chunk| {
+    for part in super::par_map_chunks(&uncached, 16, |chunk| {
         chunk.iter().map(|c| {
             let h = describe_file(&c.path, c.size, c.harness);
             (c.slot, ScannedTranscript {

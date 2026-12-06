@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
-use crate::claude::{Kind, Record, sniff_shown_for};
-use crate::lines::{Backward, Forward, Frame, Keep, Next, RawLine, Span, ends_line};
+use super::claude::{Kind, Record, sniff_shown_for};
+use super::lines::{Backward, Forward, Frame, Keep, Next, RawLine, Span, ends_line};
 
 /// Which harness JSONL format a `Transcript` parses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

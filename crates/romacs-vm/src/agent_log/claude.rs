@@ -67,11 +67,11 @@ struct RawMessage {
 impl Record {
     /// The record of a transcript line's BYTES for FORMAT, or None for what is
     /// not a JSON object.
-    pub fn parse_for(format: crate::Format, bytes: &[u8]) -> Option<Record> {
+    pub fn parse_for(format: super::Format, bytes: &[u8]) -> Option<Record> {
         match format {
-            crate::Format::Claude => Self::parse(bytes),
-            crate::Format::Codex => Self::parse_codex(bytes),
-            crate::Format::Journal => Self::parse_journal(bytes),
+            super::Format::Claude => Self::parse(bytes),
+            super::Format::Codex => Self::parse_codex(bytes),
+            super::Format::Journal => Self::parse_journal(bytes),
         }
     }
 
@@ -246,11 +246,11 @@ fn begins_turn(content: &Value) -> bool {
 }
 
 /// Whether a record too long to read is one the chat shows for FORMAT.
-pub(crate) fn sniff_shown_for(format: crate::Format, head: &[u8]) -> bool {
+pub(crate) fn sniff_shown_for(format: super::Format, head: &[u8]) -> bool {
     match format {
-        crate::Format::Claude => sniff_shown(head),
-        crate::Format::Codex => sniff_shown_codex(head),
-        crate::Format::Journal => true,
+        super::Format::Claude => sniff_shown(head),
+        super::Format::Codex => sniff_shown_codex(head),
+        super::Format::Journal => true,
     }
 }
 
