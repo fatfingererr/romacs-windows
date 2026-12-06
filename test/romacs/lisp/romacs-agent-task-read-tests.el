@@ -367,8 +367,13 @@ private config dir CFG, bound), its log LOG the first's file, and ROOT."
                                             session "view" "activity" "after" (gethash "nextPosition" page)))))
                 (should (equal (romacs-agent-task-read-tests--field next "text") '("It passes.")))
                 (should (equal (gethash "status" (aref next 0)) "completed")))
-              (add (o "type" "event_msg" "payload" (o "type" "task_complete" "turn_id" "t1"))
-                   (o "type" "event_msg" "payload" (o "type" "task_started" "turn_id" "t2"))
+              ;; Its task_complete is the harness's own: the turn ends,
+              ;; nothing after it.
+              (add (o "type" "event_msg" "payload" (o "type" "task_complete" "turn_id" "t1")))
+              (let ((ended (gethash "items" (romacs-agent-task-read-tests--read session "view" "activity"))))
+                (should (equal (romacs-agent-task-read-tests--field ended "type") '("user" "tool" "assistant" "turn")))
+                (should (equal (gethash "status" (aref ended 3)) "completed")))
+              (add (o "type" "event_msg" "payload" (o "type" "task_started" "turn_id" "t2"))
                    (o "type" "event_msg" "payload" (o "type" "user_message" "message" "Again")))
               (let ((all (gethash "items" (romacs-agent-task-read-tests--read session "view" "activity"))))
                 (should (equal (romacs-agent-task-read-tests--field all "type") '("user" "tool" "assistant" "turn" "user")))
@@ -387,12 +392,15 @@ private config dir CFG, bound), its log LOG the first's file, and ROOT."
       (should (eq (gethash "historyCut" page) t)))))
 
 (ert-deftest romacs-agent-task-read-a-renewed-log-not-yet-written ()
-  ;; Missing, or another harness's still empty, the newest log gives way
-  ;; to the journal, the rest said to be left out.
-  (dolist (newest '(missing empty))
+  ;; Missing, or still empty (of the same harness, read as one run with
+  ;; the old, or of another), the newest log gives way to the journal, the
+  ;; rest said to be left out.
+  (dolist (newest '(missing same-empty empty))
     (romacs-agent-task-read-tests--claude-session session
         '("c1a0de00-0000-4000-8000-000000000041" "c1a0de00-0000-4000-8000-000000000042")
       (write-region (romacs-agent-task-read-tests--claude-turn "Old" "u1" "tool-1" "Old reply.") nil log nil 'silent)
+      (when (eq newest 'same-empty)
+        (write-region "" nil (expand-file-name "projects/-tmp/c1a0de00-0000-4000-8000-000000000042.jsonl" cfg)))
       (when (eq newest 'empty)
         (let ((id "01999999-1111-4111-8111-000000000042"))
           (romacs-agent--set-segments
@@ -559,23 +567,43 @@ records from seq FROM on."
                          '("Review it" "Done." "Next" "Done again.")))
           (should (eq (gethash "historyCut" page) :false)))))))
 
+(defun romacs-agent-task-read-tests--long-turn (dir from n)
+  "Add to DIR's journal one Claude Code turn from seq FROM on: a prompt
+and N messages after it, still going on."
+  (let ((seq (1- from)) (coding-system-for-write 'utf-8-unix))
+    (cl-flet ((record (key value) (romacs-mcp--object key value "seq" (cl-incf seq) "t" (+ 1794600000.25 seq)))
+              (o (&rest fields) (apply #'romacs-mcp--object fields)))
+      (write-region
+       (mapconcat
+        (lambda (record) (concat (romacs-agent--json record) "\n"))
+        (cons (record "in" (o "type" "user" "romacsRequest" from "message" (o "role" "user" "content" "Long")))
+              (mapcar (lambda (k)
+                        (record "out" (o "type" "assistant" "parent_tool_use_id" :null
+                                         "message" (o "id" (format "m%d" k)
+                                                      "content" (vector (o "type" "text" "text" (format "Step %d" k)))))))
+                      (number-sequence 1 n)))
+        "")
+       nil (expand-file-name "journal.jsonl" dir) t 'silent))))
+
 (ert-deftest romacs-agent-task-read-a-long-journal-past-the-seam ()
-  ;; A kept journal running on long past SQLite is read to its end alone.
-  (romacs-agent-task-read-tests--with
-    (let* ((session (romacs-agent-task-read-tests--session
-                     "01dc0000-0000-4000-8000-0000000000dd" :harness 'claude :provider "claude"))
-           (dir (romacs-agent-dir session))
-           (romacs-agent-task-read--records 60))
-      (romacs-agent-task-read-tests--journal dir)
-      (romacs-agent-test-import session t)
-      (dotimes (n 100)
-        (romacs-agent-task-read-tests--more dir (+ 6 (* 3 n)) (format "Prompt %d" n) (format "Reply %d" n)))
-      (let* ((page (romacs-agent-task-read-tests--read session "limit" 100))
-             (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
-        (should (eq (gethash "historyCut" page) t))
-        (should (equal (last texts 2) '("Prompt 99" "Reply 99")))
-        (should (<= (length texts) 40))
-        (should-not (member "Review it" texts))))))
+  ;; An old chat resumed into one long turn: its journal's end is read, a
+  ;; page of it, and neither it nor SQLite is scanned for turns.
+  (dolist (keep '(t nil))
+    (romacs-agent-task-read-tests--with
+      (let* ((session (romacs-agent-task-read-tests--session
+                       "01dc0000-0000-4000-8000-0000000000dd" :harness 'claude :provider "claude"))
+             (dir (romacs-agent-dir session))
+             (romacs-agent-history-view-bytes 8192))
+        (romacs-agent-task-read-tests--journal dir)
+        (romacs-agent-test-import session keep)
+        (romacs-agent-task-read-tests--long-turn dir 6 2000)
+        (cl-letf (((symbol-function 'romacs-agent-tail-start) (lambda (&rest _) (error "Scanned for turns")))
+                  ((symbol-function 'romacs-agent--read-journal-file) (lambda (&rest _) (error "Read whole"))))
+          (let* ((page (romacs-agent-task-read-tests--read session "limit" 100))
+                 (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
+            (should (eq (gethash "historyCut" page) t))
+            (should (equal (car (last texts)) "Step 2000"))
+            (should-not (member "Review it" texts))))))))
 
 (ert-deftest romacs-agent-task-read-defaults-to-the-caller ()
   (romacs-agent-task-read-tests--with
