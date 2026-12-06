@@ -233,28 +233,31 @@ the page."
            (settled (or (null head) (romacs-agent-browser--settle (cdr watch) head now))))
       (if (eq settled t)
           (list (romacs-agent-browser--reply watch head note))
-        (romacs-agent-browser--next-check watch (max settled (+ now 0.01)))))))
+        (let ((at (max settled (+ now 0.01))))
+          (setcdr watch (plist-put (cdr watch) :look-at at))
+          (romacs-agent-browser--next-check watch at))))))
 
 (defun romacs-agent-browser--early-p (watch now)
   "Whether a settling WATCH is woken at NOW before the time it set to
-look again, and nothing ended its page: an event, as every page's wakes
-every wait, which a settling wait does not need."
-  (and (plist-get watch :settle-by) (not (plist-get watch :gone))
-       (< now (- (plist-get watch :deadline) 0.005))))
+look at its page again (:look-at), and nothing ended or stopped the
+page: an event, as every page's wakes every wait, which a settling wait
+does not need."
+  (and (plist-get watch :look-at) (not (plist-get watch :gone)) (not (plist-get watch :asked))
+       (< now (- (plist-get watch :look-at) 0.005))))
 
 (defun romacs-agent-browser--answer (watch)
   "The answer to WATCH, as a list, once its wait is over, else nil."
   (let* ((page (car watch))
          (now (float-time))
-         (verdict (and (not (romacs-agent-browser--early-p (cdr watch) now))
-                       (romacs-agent-browser--verdict
-                        (cdr watch) now
-                        (and (eq (plist-get (cdr watch) :kind) 'session) (plist-get (cdr watch) :loaded)
-                             (romacs-browser-load-ended page) t)))))
+         (verdict (romacs-agent-browser--verdict
+                   (cdr watch) now
+                   (and (eq (plist-get (cdr watch) :kind) 'session) (plist-get (cdr watch) :loaded)
+                        (romacs-browser-load-ended page) t))))
     (pcase verdict
-      ('nil nil)
       ((or 'wait 'extend)
+       (setcdr watch (plist-put (cdr watch) :look-at nil))
        (romacs-agent-browser--next-check watch (romacs-agent-browser--wake-at (cdr watch) verdict now)))
+      ((guard (romacs-agent-browser--early-p (cdr watch) now)) nil)
       (_ (romacs-agent-browser--settled watch verdict now)))))
 
 (defun romacs-agent-browser--watch (page kind start &rest more)
