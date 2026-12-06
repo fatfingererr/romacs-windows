@@ -222,7 +222,7 @@ connection, is answered on catching up."
           (romacs-agent-input-seq session) (plist-get transition :seq))
     (unless own
       (setf (romacs-agent-brief session) nil (romacs-agent-plan-offer session) nil)
-      (when (romacs-agent-title-auto session)
+      (when (eq (romacs-agent-title-auto session) t)
         (romacs-agent--title-from session (plist-get event :text))))))
 
 (defun romacs-agent--apply-completed-turn (session completed)
@@ -434,6 +434,7 @@ clear its stale approvals and mark the turn interrupted so resume ends it."
     ('rolled-back (setf (romacs-agent-plan-offer session) nil))
     ('approval (romacs-agent--apply-approval-event session event))
     ('mode (romacs-agent--mode-seen session (plist-get event :permission-mode)))
+    ('title (romacs-agent--apply-title-event session event))
     ('tool (when (and (eq (plist-get event :state) 'started) (not (plist-get event :parent)))
              (setf (romacs-agent-activity session) (plist-get event :name))))
     ((or 'plan-refused 'mode-refused) (romacs-agent--apply-mode-refused session event))
@@ -463,8 +464,21 @@ stream's increment (`romacs-agent--increments'), which only retimes it."
   (let ((line (romacs-agent--task-line text)))
     (unless (string-empty-p line)
       (setf (romacs-agent-title session) (truncate-string-to-width line 60 nil nil t)
-            (romacs-agent-title-auto session) nil)
+            (romacs-agent-title-auto session) 'prompt)
       (romacs-agent--update-manifest session))))
+
+(defun romacs-agent--apply-title-event (session event)
+  "Apply a harness-supplied title in EVENT when SESSION's title is automatic."
+  (when (romacs-agent-title-auto session)
+    (let* ((raw (plist-get event :title))
+           (line (and (stringp raw) (romacs-agent--task-line raw))))
+      (when (and line (not (string-empty-p line)))
+        (let ((title (truncate-string-to-width line 60 nil nil t)))
+          (unless (and (equal title (romacs-agent-title session))
+                       (eq (romacs-agent-title-auto session) 'harness))
+            (setf (romacs-agent-title session) title
+                  (romacs-agent-title-auto session) 'harness)
+            (romacs-agent--update-manifest session)))))))
 
 (defun romacs-agent-mark-seen (session)
   "SESSION's last turn end has been shown, in its manifest too."

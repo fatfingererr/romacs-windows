@@ -525,5 +525,21 @@ line's `env' sets only its own configuration variable."
         (should (string-search "· completed\n" text))
         (should-not (string-search "completed: done" text))))))
 
+(ert-deftest romacs-agent-claude-title-events ()
+  (let ((session (romacs-agent--make :id "cl-title" :harness 'claude :title "proj cl" :title-auto 'prompt)))
+    (should (equal (romacs-agent--claude-events session (romacs-mcp--object "type" "custom-title" "customTitle" "Custom Name"))
+                   '((:type title :title "Custom Name"))))
+    (should (equal (romacs-agent--claude-events session (romacs-mcp--object "type" "ai-title" "aiTitle" "Generated Name"))
+                   '((:type title :title "Generated Name"))))
+    (should (equal (romacs-agent--claude-events session (romacs-mcp--object "type" "summary" "summary" "Summary Name"))
+                   '((:type title :title "Summary Name"))))
+    (cl-letf (((symbol-function 'romacs-agent--update-manifest) #'ignore))
+      (romacs-agent--apply-event session '(:type title :title "Generated Name"))
+      (should (equal (romacs-agent-title session) "Generated Name"))
+      (should (eq (romacs-agent-title-auto session) 'harness))
+      (setf (romacs-agent-title-auto session) nil)
+      (romacs-agent--apply-event session '(:type title :title "Ignored Name"))
+      (should (equal (romacs-agent-title session) "Generated Name")))))
+
 (provide 'romacs-agent-driver-tests)
 ;;; romacs-agent-driver-tests.el ends here

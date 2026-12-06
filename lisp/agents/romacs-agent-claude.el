@@ -642,15 +642,14 @@ failed compaction's end says no API error of its own."
               ("control_response"
                (romacs-agent--claude-control-response (gethash "response" line) (plist-get context :state)
                                                       (plist-get context :selection) (plist-get context :approval)))
-              ;; Asked for no more; an older run's records may hold one.
-              ("prompt_suggestion" nil)
-              ;; Its instance's usage, after each request.
               ("rate_limit_event" (romacs-agent--claude-rate-limit-event line))
-              ;; A running tool's heartbeat (its seconds so far): its task notices
-              ;; say what it does.
-              ("tool_progress" nil)
-              ;; A queued command's start and end: its input and its turn say it.
-              ("command_lifecycle" nil)
+              ((or "custom-title" "ai-title" "summary")
+               (when-let* ((title (or (romacs-agent--value (gethash "customTitle" line))
+                                      (romacs-agent--value (gethash "aiTitle" line))
+                                      (romacs-agent--value (gethash "summary" line))))
+                           ((stringp title)))
+                 (list (list :type 'title :title title))))
+              ((or "prompt_suggestion" "tool_progress" "command_lifecycle") nil)
               (_ (list (list :type 'unknown :raw line)))))))
 
 ;;; An account's usage, asked without a turn
