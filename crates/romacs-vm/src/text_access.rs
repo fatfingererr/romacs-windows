@@ -15,6 +15,12 @@ use crate::{
 use std::borrow::Cow;
 use std::ops::Range;
 
+/// Text extracted from a buffer during `decide_coding_unwind`.
+pub(crate) enum TakenBufferText {
+    Unibyte(romacs_store::Piece),
+    Multibyte(Vec<u8>),
+}
+
 /// A buffer's text, read.
 #[derive(Clone, Copy)]
 pub(crate) enum TextRef<'a> {
@@ -476,27 +482,18 @@ impl<'a> TextMut<'a> {
         }
         Ok(())
     }
-    /// Empty the buffer without recording a modification and return its text
-    /// as chunk buffers (unibyte octets) or one internal-byte chunk (multibyte).
-    pub(crate) fn take_raw_chunks(&mut self) -> Result<(Vec<Vec<u8>>, bool)> {
-        let read = self.read();
-        let multibyte = read.multibyte();
-        let len = read.len_bytes();
-        let chunks = if multibyte {
-            let bytes = read.internal_bytes(ByteOffset(0)..ByteOffset(len))?.into_owned();
-            if bytes.is_empty() { Vec::new() } else { vec![bytes] }
-        } else {
-            let mut out = Vec::new();
-            if let Ok(iter) = read.store_text().chunks(0..len) {
-                for (slice, _) in iter {
-                    let b = slice.as_bytes();
-                    if !b.is_empty() { out.push(b.to_vec()); }
-                }
+    /// Empty the buffer without recording a modification and return either a
+    /// zero-copy unibyte `Piece` or owned multibyte internal bytes.
+    pub(crate) fn take_piece_or_internal(&mut self) -> Result<TakenBufferText> {
+        match self {
+            Self::Unibyte(b) => Ok(TakenBufferText::Unibyte(b.take_piece_unmodified()?)),
+            Self::Multibyte(_) => {
+                let len = self.read().len_bytes();
+                let bytes = self.read().internal_bytes(ByteOffset(0)..ByteOffset(len))?.into_owned();
+                self.clear_unmodified()?;
+                Ok(TakenBufferText::Multibyte(bytes))
             }
-            out
-        };
-        self.clear_unmodified()?;
-        Ok((chunks, multibyte))
+        }
     }
 }
 

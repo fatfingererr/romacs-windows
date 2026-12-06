@@ -134,10 +134,10 @@ pub(super) enum Object {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     Backing(crate::frozen::Backing),
-    /// Chunked raw bytes read by `insert-file-contents` before coding
-    /// completes, moved zero-copy into `romacs_store::Piece`.
+    /// Transient chunked piece during `insert-file-contents`, never live at rest.
+    #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    FileChunks(Box<Vec<Vec<u8>>>),
+    FileChunks(Box<romacs_store::Piece>),
     /// A free table entry (table.rs `sweep`): no Value names it but a
     /// stale one, which finds no object here. Never in an image, whose
     /// tables are dense (gc.rs `collect_compacting`).

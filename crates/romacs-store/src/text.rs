@@ -32,7 +32,7 @@ pub struct Work {
 const INLINE_MAX: usize = 32;
 
 #[derive(Clone)]
-enum PieceData {
+pub(crate) enum PieceData {
     Inline {
         buf: [u8; INLINE_MAX],
         len: u8,
@@ -46,9 +46,9 @@ enum PieceData {
 /// Cloning is O(1); every insertion into a [`Text`] builds fresh treap priorities.
 #[derive(Clone)]
 pub struct Piece {
-    data: PieceData,
-    summary: TextSummary,
-    multibyte: bool,
+    pub(crate) data: PieceData,
+    pub(crate) summary: TextSummary,
+    pub(crate) multibyte: bool,
 }
 
 impl Default for Piece {
@@ -79,7 +79,7 @@ impl PartialEq for Piece {
 impl Eq for Piece {}
 
 impl Piece {
-    fn empty(multibyte: bool) -> Self {
+    pub(crate) fn empty(multibyte: bool) -> Self {
         Self {
             data: PieceData::Inline {
                 buf: [0; INLINE_MAX],
@@ -116,7 +116,7 @@ impl Piece {
         }
     }
 
-    fn inline_raw(bytes: &[u8], multibyte: bool) -> Self {
+    pub(crate) fn inline_raw(bytes: &[u8], multibyte: bool) -> Self {
         if bytes.is_empty() {
             return Self::empty(multibyte);
         }

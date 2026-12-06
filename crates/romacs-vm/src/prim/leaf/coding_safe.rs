@@ -123,6 +123,137 @@ impl Leaf<'_> {
         let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?;
         text.char_codes(from..to).map_err(Fault::Error)
     }
+    /// Validate buffer positions START..END and return `(from_byte, to_byte, from_char_1based, multibyte, is_ascii)`
+    /// without copying buffer bytes.
+    fn buffer_byte_range(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<(usize, usize, i64, bool, bool), Fault> {
+        let (s, e) = (self.vm.text_property_position(start)?, self.vm.text_property_position(end)?);
+        let (s, e) = if swap { (s.min(e), s.max(e)) } else { (s, e) };
+        let buffer = if swap { Some(self.current_buffer()?) } else { None };
+        let out_of_range = || buffer.map_or_else(|| Fault::Range(start, end), |b| Fault::Range3(b, start, end));
+        if s > e { return Err(out_of_range()); }
+        let text = self.vm.current_text().map_err(Fault::Error)?;
+        if !(1 <= s && e <= text.len_chars() as i64 + 1) { return Err(out_of_range()); }
+        let from = text.byte_of_char(CharOffset(s as usize - 1)).map_err(Fault::Error)?.0;
+        let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?.0;
+        let multibyte = text.multibyte();
+        let is_ascii = !multibyte || (to - from) == (e - s) as usize;
+        Ok((from, to, s, multibyte, is_ascii))
+    }
+
+    /// Collect distinct non-ASCII character codes in buffer byte range `from..to`
+    /// without copying the whole buffer.
+    fn collect_buffer_non_ascii(&mut self, from: usize, to: usize) -> std::result::Result<Vec<u32>, Fault> {
+        let mut seen = std::collections::HashSet::new();
+        let mut distinct = Vec::new();
+        let mut at = from;
+        while at < to {
+            let mut next_at = to;
+            {
+                let text = self.vm.current_text().map_err(Fault::Error)?;
+                let chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
+                for (i, (slice, pos)) in chunks.enumerate() {
+                    if i >= 16 { break; }
+                    match slice {
+                        romacs_store::Slice::Utf8(s) => {
+                            if !s.is_ascii() {
+                                for c in s.chars() {
+                                    let u = c as u32;
+                                    if u >= 0x80 && seen.insert(u) { distinct.push(u); }
+                                }
+                            }
+                            next_at = pos + s.len();
+                        }
+                        romacs_store::Slice::Raw(b) => {
+                            let mut gnu = 0usize;
+                            for &x in b {
+                                if x >= 0x80 {
+                                    let u = crate::lstring::BYTE8_OFFSET + u32::from(x);
+                                    if seen.insert(u) { distinct.push(u); }
+                                    gnu += 2;
+                                } else {
+                                    gnu += 1;
+                                }
+                            }
+                            next_at = pos + gnu;
+                        }
+                        romacs_store::Slice::Verbatim(b) => {
+                            for u in (crate::lstring::StrView { bytes: b, chars: 0, multibyte: true }).chars() {
+                                if u >= 0x80 && seen.insert(u) { distinct.push(u); }
+                            }
+                            next_at = pos + b.len();
+                        }
+                    }
+                }
+            }
+            if next_at <= at { break; }
+            at = next_at;
+            self.native_poll()?;
+        }
+        Ok(distinct)
+    }
+
+    /// Scan buffer byte range `from..to` chunk-by-chunk for up to `wanted` unencodable
+    /// character positions, without copying the whole buffer.
+    fn unencodable_in_buffer(
+        &mut self,
+        from: usize,
+        to: usize,
+        mut char_pos: i64,
+        ascii_compatible: bool,
+        charsets: &[usize],
+        tables: &[Value],
+        mut wanted: i64,
+    ) -> std::result::Result<Vec<Value>, Fault> {
+        let mut positions = Vec::new();
+        let mut at = from;
+        while at < to && wanted > 0 {
+            let chunk_chars: Vec<u32>;
+            let next_at: usize;
+            {
+                let text = self.vm.current_text().map_err(Fault::Error)?;
+                let mut chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
+                let Some((slice, pos)) = chunks.next() else { break };
+                match slice {
+                    romacs_store::Slice::Utf8(s) => {
+                        next_at = pos + s.len();
+                        if ascii_compatible && s.is_ascii() {
+                            char_pos += s.len() as i64;
+                            at = next_at;
+                            continue;
+                        }
+                        chunk_chars = s.chars().map(u32::from).collect();
+                    }
+                    romacs_store::Slice::Raw(b) => {
+                        let mut gnu = 0usize;
+                        let mut v = Vec::with_capacity(b.len());
+                        for &x in b {
+                            if x < 0x80 { v.push(u32::from(x)); gnu += 1; }
+                            else { v.push(crate::lstring::BYTE8_OFFSET + u32::from(x)); gnu += 2; }
+                        }
+                        next_at = pos + gnu;
+                        chunk_chars = v;
+                    }
+                    romacs_store::Slice::Verbatim(b) => {
+                        next_at = pos + b.len();
+                        chunk_chars = (crate::lstring::StrView { bytes: b, chars: 0, multibyte: true }).chars().collect();
+                    }
+                }
+            }
+            for c in chunk_chars {
+                if !((c < 0x80 && ascii_compatible) || self.coding_encodable(charsets, tables, c)?) {
+                    positions.push(Value::integer(char_pos).map_err(Fault::Error)?);
+                    wanted -= 1;
+                    if wanted == 0 { break; }
+                }
+                char_pos += 1;
+            }
+            if next_at <= at { break; }
+            at = next_at;
+            self.native_poll()?;
+        }
+        Ok(positions)
+    }
+
     /// Funencodable_char_position (coding.c:9209) once CODING is defined:
     /// the positions of the first COUNT characters (one when COUNT is nil,
     /// then the position alone) of the current buffer's START..END, or of
@@ -140,11 +271,13 @@ impl Leaf<'_> {
         let charsets = field(self, attrs, 4)?;
         let charsets: Vec<usize> = self.coding_items(charsets)?.iter().filter_map(|id| id.integer_value()).map(|id| id as usize).collect();
         let tables = self.coding_encode_translation(attrs)?;
-        let (codes, from) = if string == Value::NIL {
-            let text = self.text_span(start, end, true)?;
-            if !text.multibyte || (ascii_compatible && text.ascii()) { return Ok(Value::NIL); }
-            let from = self.vm.text_property_position(start)?.min(self.vm.text_property_position(end)?);
-            (text.view().chars().collect::<Vec<u32>>(), from)
+        let wanted = if count == Value::NIL { 1 } else {
+            count.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", count))?
+        };
+        let positions = if string == Value::NIL {
+            let (from, to, char_pos, multibyte, is_ascii) = self.buffer_byte_range(start, end, true)?;
+            if !multibyte || (ascii_compatible && is_ascii) || wanted == 0 { return Ok(Value::NIL); }
+            self.unencodable_in_buffer(from, to, char_pos, ascii_compatible, &charsets, &tables, wanted)?
         } else {
             let (size, multibyte) = self.string_shape(string)?;
             let size = size as i64;
@@ -155,21 +288,19 @@ impl Leaf<'_> {
             };
             let (f, t) = (index(start, 0)?, index(end, size)?);
             if !(0 <= f && f <= t && t <= size) { return Err(Fault::Range3(string, start, end)); }
-            if !multibyte { return Ok(Value::NIL); }
+            if !multibyte || wanted == 0 { return Ok(Value::NIL); }
             let codes: Vec<u32> = self.string_view_from(string, f as usize)?.chars().take((t - f) as usize).collect();
             if ascii_compatible && codes.iter().all(|&c| c < 0x80) { return Ok(Value::NIL); }
-            (codes, f)
+            let mut left = wanted;
+            let mut out = Vec::new();
+            for (i, &c) in codes.iter().enumerate() {
+                if (c < 0x80 && ascii_compatible) || self.coding_encodable(&charsets, &tables, c)? { continue; }
+                out.push(Value::integer(f + i as i64).map_err(Fault::Error)?);
+                left -= 1;
+                if left == 0 { break; }
+            }
+            out
         };
-        let mut wanted = if count == Value::NIL { 1 } else {
-            count.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", count))?
-        };
-        let mut positions = Vec::new();
-        for (i, &c) in codes.iter().enumerate() {
-            if (c < 0x80 && ascii_compatible) || self.coding_encodable(&charsets, &tables, c)? { continue; }
-            positions.push(Value::integer(from + i as i64).map_err(Fault::Error)?);
-            wanted -= 1;
-            if wanted == 0 { break; }
-        }
         Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.coding_list(&positions) })
     }
     /// Ffind_coding_systems_region_internal: t when the text needs no
@@ -177,13 +308,20 @@ impl Leaf<'_> {
     /// `coding-system-list', less EXCLUDE, that encode every character,
     /// then `raw-text' and `no-conversion'.
     pub(crate) fn find_coding_systems_region(&mut self, start: Value, end: Value, exclude: Value) -> super::super::Out {
-        let text = self.text_span(start, end, false)?;
-        if !text.multibyte || text.ascii() { return Ok(Value::TRUE); }
-        let mut chars: Vec<u32> = Vec::with_capacity(text.bytes.len());
-        for part in text.view().char_parts(1 << 14) {
-            chars.extend(part);
-            self.native_poll()?;
-        }
+        let distinct = if let Some(view) = self.vm.str_view(start) {
+            if !view.multibyte || view.chars == view.bytes.len() { return Ok(Value::TRUE); }
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for c in view.chars() {
+                if c >= 0x80 && seen.insert(c) { out.push(c); }
+            }
+            out
+        } else {
+            let (from, to, _, multibyte, is_ascii) = self.buffer_byte_range(start, end, false)?;
+            if !multibyte || is_ascii { return Ok(Value::TRUE); }
+            self.collect_buffer_non_ascii(from, to)?
+        };
+        if distinct.is_empty() { return Ok(Value::TRUE); }
         let list = self.intern("coding-system-list");
         let names = self.variable_value(list)?.unwrap_or(Value::NIL);
         let excluded = if exclude == Value::NIL { Vec::new() } else { self.coding_items(exclude)? };
@@ -199,18 +337,12 @@ impl Leaf<'_> {
             let tables = self.coding_encode_translation(attrs)?;
             candidates.push((name, charsets, tables));
         }
-        let first = chars.iter().position(|&c| c >= 0x80).unwrap_or(chars.len());
-        let last = chars.iter().rposition(|&c| c >= 0x80).map_or(first, |i| i + 1);
-        let mut seen = std::collections::HashSet::new();
-        for part in chars[first..last].chunks(1 << 14) {
-            for &c in part {
-                if c < 0x80 || !seen.insert(c) { continue; }
-                let mut kept = Vec::with_capacity(candidates.len());
-                for candidate in std::mem::take(&mut candidates) {
-                    if self.coding_encodable(&candidate.1, &candidate.2, c)? { kept.push(candidate); }
-                }
-                candidates = kept;
+        for c in distinct {
+            let mut kept = Vec::with_capacity(candidates.len());
+            for candidate in std::mem::take(&mut candidates) {
+                if self.coding_encodable(&candidate.1, &candidate.2, c)? { kept.push(candidate); }
             }
+            candidates = kept;
             self.native_poll()?;
         }
         let mut result = vec![];

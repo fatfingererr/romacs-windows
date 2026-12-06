@@ -99,8 +99,8 @@ fn count(r: &[Value]) -> i64 { r[INSERTED].integer_value().expect("inserted regi
 pub(super) struct Read {
     pub orig: Value,
     pub args: [Value; 4],
-    /// The file's bytes in 32 KiB chunks; None for a visited missing file.
-    pub bytes: Option<Vec<Vec<u8>>>,
+    /// The file's bytes as a zero-copy unibyte store piece; None for a visited missing file.
+    pub bytes: Option<romacs_store::Piece>,
     pub modtime: VisitedModtime,
     pub errno: i32,
     pub empty_undo: bool,
@@ -143,8 +143,8 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     let mut r = vec![Value::NIL; REGISTERS];
     r[ORIG] = read.orig;
     r[VISIT..=REPLACE].copy_from_slice(&read.args);
-    let inserted = read.bytes.as_ref().map_or(0, |chunks| chunks.iter().map(Vec::len).sum());
-    if let Some(chunks) = read.bytes { r[BYTES] = cx.make_file_chunks(chunks); }
+    let inserted = read.bytes.as_ref().map_or(0, romacs_store::Piece::len);
+    if let Some(piece) = read.bytes { r[BYTES] = cx.make_file_chunks(piece); }
     r[INSERTED] = fixnum(inserted as i64)?;
     r[MODTIME] = modtime_value(cx, read.modtime)?;
     r[ERRNO] = fixnum(read.errno.into())?;
@@ -400,8 +400,8 @@ fn decide_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     cx.fileio_set_multibyte_flag(false)?;
     cx.bset("buffer-undo-list", Value::TRUE)?;
     if r[BYTES] != Value::NIL {
-        if let Some(chunks) = cx.take_file_chunks(r[BYTES]) {
-            cx.fileio_fill_piece(romacs_store::Piece::from_raw_chunks(chunks, false))?;
+        if let Some(piece) = cx.take_file_chunks(r[BYTES]) {
+            cx.fileio_fill_piece(piece)?;
         } else {
             let bytes = cx.string_view(r[BYTES])?.bytes().to_vec();
             cx.fileio_fill_raw(&bytes)?;
@@ -430,12 +430,9 @@ fn empty_decided(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 fn undecide_now(cx: &mut Leaf<'_>, data: Value) -> std::result::Result<(), Fault> {
     let (multibyte, rest) = cx.pair(data).ok_or_else(|| Fault::Wrong("consp", data))?;
     let (undo, _) = cx.pair(rest).ok_or_else(|| Fault::Wrong("consp", rest))?;
-    let (chunks, multibyte_text) = cx.fileio_take_chunks()?;
-    // Text Lisp left multibyte goes back as its internal bytes.
-    let bytes = if multibyte_text {
-        cx.make_string(chunks.into_iter().next().unwrap_or_default(), true)
-    } else {
-        cx.make_file_chunks(chunks)
+    let bytes = match cx.fileio_take_piece()? {
+        crate::text_access::TakenBufferText::Multibyte(bytes) => cx.make_string(bytes, true),
+        crate::text_access::TakenBufferText::Unibyte(piece) => cx.make_file_chunks(piece),
     };
     cx.fileio_set_multibyte_flag(multibyte != Value::NIL)?;
     cx.bset("buffer-undo-list", undo)?;
@@ -539,121 +536,25 @@ fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
             return Ok(Step::Call { f, args: vec![Value::NIL], then: made_unibyte, saved: r });
         }
         let mut r = r;
-        if let Some(inserted) = try_stream_insert(cx, &mut r, true)? {
+        let (mut bytes, mut coding, n) = (r[BYTES], r[CODING], count(&r));
+        if let Some(inserted) = super::fileio_stream::try_stream_insert(cx, &mut bytes, &mut coding, n, true)? {
+            (r[BYTES], r[CODING]) = (bytes, coding);
             return after_inserted(cx, r, inserted);
         }
+        (r[BYTES], r[CODING]) = (bytes, coding);
         let decoded = decode(cx, &r)?;
         cx.fileio_set_multibyte_flag(false)?;
         return insert_decoded(cx, r, decoded);
     }
     let mut r = r;
-    if let Some(inserted) = try_stream_insert(cx, &mut r, false)? {
+    let (mut bytes, mut coding, n) = (r[BYTES], r[CODING], count(&r));
+    if let Some(inserted) = super::fileio_stream::try_stream_insert(cx, &mut bytes, &mut coding, n, false)? {
+        (r[BYTES], r[CODING]) = (bytes, coding);
         return after_inserted(cx, r, inserted);
     }
+    (r[BYTES], r[CODING]) = (bytes, coding);
     let decoded = decode(cx, &r)?;
     insert_decoded(cx, r, decoded)
-}
-
-#[derive(Clone, Copy)]
-enum StreamKind {
-    Raw,
-    Utf8,
-}
-
-/// Check whether `r[CODING]` is an identity-on-bytes coding with Unix (or
-/// inhibited/CR-free) EOL so chunks can stream straight into `romacs-store`.
-fn stream_plan(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(StreamKind, Value)>, Fault> {
-    if r[BYTES] == Value::NIL || count(r) == 0 || !cx.is_file_chunks(r[BYTES]) {
-        return Ok(None);
-    }
-    let coding = r[CODING];
-    let spec = cx.coding_spec(coding)?;
-    let attrs = cx.vector_get(spec, fixnum(0)?)?;
-    if cx.vector_get(attrs, fixnum(9)?)? != Value::NIL {
-        return Err(refuse("insert-file-contents with a post-read-conversion coding system"));
-    }
-    if cx.vector_get(attrs, fixnum(6)?)? != Value::NIL {
-        return Err(refuse("insert-file-contents with a decoding translation table"));
-    }
-    if cx.vector_get(attrs, fixnum(7)?)? != Value::NIL
-        || cx.vector_get(attrs, fixnum(10)?)? != Value::NIL
-        || cx.vector_get(attrs, fixnum(24)?)? != Value::NIL
-    {
-        return Ok(None);
-    }
-    let kind = cx.vector_get(attrs, fixnum(3)?)?;
-    let stream_kind = if kind == cx.intern("raw-text") {
-        StreamKind::Raw
-    } else if kind == cx.intern("utf-8") {
-        StreamKind::Utf8
-    } else {
-        return Ok(None);
-    };
-    let eols = cx.vector_get(spec, fixnum(2)?)?;
-    let inhibit_eol = var(cx, "inhibit-eol-conversion")? != Value::NIL;
-    if inhibit_eol || eols == cx.intern("unix") {
-        return Ok(Some((stream_kind, coding)));
-    }
-    if cx.kind(eols) == crate::prim::leaf::Kind::Vector {
-        let Some((has_cr, has_lf)) = cx.file_chunks_scan_eol(r[BYTES]) else { return Ok(None) };
-        if has_cr { return Ok(None); }
-        let final_coding = if has_lf { cx.vector_get(eols, fixnum(0)?)? } else { coding };
-        return Ok(Some((stream_kind, final_coding)));
-    }
-    Ok(None)
-}
-
-/// If a mixed UTF-8/raw piece contains an Emacs-extended `0xf4..=0xfb` raw byte,
-/// recover the exact original octets so the fallback decoder handles `>U+10FFFF`
-/// and five-byte refusals identically to GNU.
-fn extended_utf8_raw_octets(piece: &romacs_store::Piece) -> Option<Vec<u8>> {
-    let internal = piece.to_internal();
-    let has_extended = internal
-        .windows(2)
-        .any(|w| w[0] == 0xc1 && (0xb4..=0xbb).contains(&w[1]));
-    if !has_extended {
-        return None;
-    }
-    let mut raw = Vec::with_capacity(internal.len());
-    let mut i = 0;
-    while i < internal.len() {
-        if matches!(internal[i], 0xc0 | 0xc1) && i + 1 < internal.len() {
-            raw.push(((internal[i] & 1) << 6) | (internal[i + 1] & 0x3f) | 0x80);
-            i += 2;
-        } else {
-            raw.push(internal[i]);
-            i += 1;
-        }
-    }
-    Some(raw)
-}
-
-/// Stream 32 KiB file chunks directly into the current buffer's `romacs-store`
-/// without flattening when the decided coding is identity on bytes.
-fn try_stream_insert(cx: &mut Leaf<'_>, r: &mut [Value], switch_unibyte: bool) -> std::result::Result<Option<usize>, Fault> {
-    let Some((kind, final_coding)) = stream_plan(cx, r)? else { return Ok(None) };
-    let Some(chunks) = cx.take_file_chunks(r[BYTES]) else { return Ok(None) };
-    let target_multibyte = !cx.buffer_shape()?.unibyte && !switch_unibyte;
-    let piece = match kind {
-        StreamKind::Raw => romacs_store::Piece::from_raw_chunks(chunks, target_multibyte),
-        StreamKind::Utf8 => {
-            let piece = romacs_store::Piece::from_bytes_chunks(chunks, target_multibyte);
-            if target_multibyte && piece.has_raw()
-                && let Some(raw) = extended_utf8_raw_octets(&piece)
-            {
-                r[BYTES] = cx.make_string(raw, false);
-                return Ok(None);
-            }
-            piece
-        }
-    };
-    if switch_unibyte {
-        cx.fileio_set_multibyte_flag(false)?;
-    }
-    let inserted = cx.insert_piece_before_point(piece)?;
-    r[CODING] = final_coding;
-    r[BYTES] = Value::NIL;
-    Ok(Some(inserted))
 }
 
 /// fileio.c:4684-4880, REPLACE of a non-empty accessible region: the

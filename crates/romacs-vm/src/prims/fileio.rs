@@ -328,12 +328,11 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
     let inhibit = var(cx, "inhibit-read-only")?; if !visiting && end_offset > beg_offset && replace == Value::NIL { cx.fileio_check_insertion(inhibit)?; } // REPLACE checks the ranges it changes.
     // BEG..END through the boundary, which sees the bytes consumed; a seek
     // or read error discards what was read.
-    let bytes = {
-        let mut file = file;
-        file.read_range_chunks(beg_offset, end_offset - beg_offset, 32 * 1024)
-            .map_err(|e| file_errno(cx, "Read error", orig, &e))?
-    };
-    let tail = auto_coding_tail(bytes.iter().map(Vec::len).sum(), meta.len(), beg_offset, end_offset);
+    let mut file = file;
+    let chunks = file.read_range_chunks(beg_offset, end_offset - beg_offset, romacs_store::CHUNK_BYTES)
+        .map_err(|e| file_errno(cx, "Read error", orig, &e))?;
+    let bytes = romacs_store::Piece::from_raw_chunks(chunks, false);
+    let tail = auto_coding_tail(bytes.len(), meta.len(), beg_offset, end_offset);
     insert_coding::start(cx, read(Some(bytes), metadata_modtime(&meta), 0, tail))
 }
 
@@ -686,41 +685,37 @@ fn refuse_write_conversion(cx: &mut Leaf<'_>, coding: Value) -> std::result::Res
 }
 
 /// The rest of write_region once the coding system R[VAL] is chosen
-/// (fileio.c:5623 onwards): encode, open, write, sync and visit.
+/// (fileio.c:5623 onwards): validate, lock, stream-encode to file, sync, unlock, visit.
 pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     use super::write_coding as w;
     let (start, end, append, coding) = (r[w::START], r[w::END], r[w::APPEND], r[w::VAL]);
     let lcsu = cx.intern("last-coding-system-used");
     cx.store_variable(lcsu, coding)?;
-    let text = if cx.is_string(start) { start } else {
+    if !cx.is_string(start) {
         // A Lisp call during the choice may have edited the buffer.
         let (b, e) = (start.integer_value().unwrap(), end.integer_value().unwrap());
         let shape = cx.buffer_shape()?;
         if !(1 <= b && b <= e && e <= shape.z) { return Err(Fault::Range(start, end)); }
-        let bytes = cx.buffer_text_bytes(b, e)?;
-        cx.make_string(bytes, !shape.unibyte)
-    };
+    }
     refuse_write_conversion(cx, coding)?;
-    let encoded = cx.coding_convert_string(text, coding, Value::TRUE, Value::NIL, true)?;
-    cx.store_variable(lcsu, coding)?;
+    cx.fileio_validate_write_coding(start, end, coding)?;
     // NUMBERP (append): an offset to seek to (fileio.c:5638).
     if append.integer_value().is_some() || cx.kind(append) == Kind::Float { file_offset(cx, append)?; }
     // fileio.c:5629: Flock_file (LOCKNAME) before the file is opened, but
     // for an auto-save.
-    let mut saved = r.to_vec();
-    saved.push(encoded);
+    let saved = r.to_vec();
     if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, &saved); }
     Ok(Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved })
 }
 
-/// The open, write, sync and close, then Funlock_file (LOCKNAME), which
+/// The open, stream-encode, sync and close, then Funlock_file (LOCKNAME), which
 /// GNU calls after the write and before reporting its error (fileio.c:5652,
-/// 5667, 5821). SAVED: the registers, then the encoded text.
+/// 5667, 5821). SAVED: the registers.
 fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     use super::write_coding as w;
-    let (r, encoded) = (&saved[..w::REGISTERS], saved[w::REGISTERS]);
-    let mut saved = saved.to_vec();
-    match write_file(cx, r, encoded) {
+    let r = &saved[..w::REGISTERS];
+    let mut saved = r.to_vec();
+    match write_file(cx, r) {
         Ok(modtime) => saved.extend([Value::NIL, modtime]),
         Err(Fault::Signal(condition, data)) => saved.extend([condition, data]),
         Err(fault) => return Err(fault),
@@ -730,11 +725,11 @@ fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 /// After the unlock: the write's error, else the visit's bookkeeping.
-/// SAVED: the registers, the encoded text, then the error's condition (nil
-/// when none) and its data, or the visited file's modtime.
+/// SAVED: the registers, then the error's condition (nil when none) and
+/// its data, or the visited file's modtime.
 fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     use super::write_coding as w;
-    let (condition, data) = (saved[w::REGISTERS + 1], saved[w::REGISTERS + 2]);
+    let (condition, data) = (saved[w::REGISTERS], saved[w::REGISTERS + 1]);
     if condition != Value::NIL { return Err(Fault::Signal(condition, data)); }
     let (visit, visit_file) = (saved[w::VISIT], saved[w::VISIT_FILE]);
     // fileio.c:5835-5857: an auto-save into the visited file unlocks it.
@@ -769,14 +764,13 @@ fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Va
 
 fn written_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
-/// Write the ENCODED text to the registers' file: its modtime as register
-/// data when visiting, else nil.
-fn write_file(cx: &mut Leaf<'_>, r: &[Value], encoded: Value) -> Out {
+/// Stream-encode and write the registers' region/string to the registers' file:
+/// its modtime as register data when visiting, else nil.
+fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
     use super::write_coding as w;
     let (name, append, visit, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::VISIT], r[w::MUSTBENEW]);
     let visiting = visit == Value::TRUE || cx.is_string(visit);
     let path = file_name_path(cx, name)?;
-    let bytes = cx.string_view(encoded)?.bytes().to_vec();
     let excl = symbol_is(cx, mustbenew, &["excl"]);
     let mut options = crate::host::OpenOptions::new();
     options.write(true);
@@ -807,7 +801,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value], encoded: Value) -> Out {
         if let Some(offset) = offset {
             file.seek(SeekFrom::Start(offset)).map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
         }
-        cx.fileio_write_output(&mut file, &bytes).map_err(|e| file_errno(cx, "Write error", name, &e))?;
+        cx.fileio_write_region(&mut file, r[w::START], r[w::END], r[w::VAL])?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
         // fileio.c:5699: inhibit defaults to t. Retry EINTR; EINVAL means
         // this descriptor does not support fsync (e.g. devices and pipes).
         if auto_save_bits.is_none() && var(cx, "write-region-inhibit-fsync")? == Value::NIL {
