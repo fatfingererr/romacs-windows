@@ -78,9 +78,9 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
 
 (defcustom romacs-mail-thread-view 'tree
   "How opening a thread shows it.
-`tree': a tree of its messages over a pane showing the selected one.
+`tree': a tree of its messages; press RET to open a message in a buffer.
 `flat': every message in one buffer, oldest first."
-  :type '(choice (const :tag "Tree and message pane" tree)
+  :type '(choice (const :tag "Tree" tree)
                  (const :tag "All messages in one buffer" flat))
   :group 'romacs-mail)
 

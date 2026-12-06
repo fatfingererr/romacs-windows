@@ -187,13 +187,14 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                       (with-current-buffer show-buf
                         (should (string-match-p "unique_e2e_token" (buffer-string)))
                         (should (string-match-p "Reply in Alpha Thread" (buffer-string)))))
-                    ;; 3b. The same thread as a tree: reply under its parent, pane on one message.
+                    ;; 3b. The same thread as a tree: reply under its parent, RET opens one message.
                     (let ((tree-buf (romacs-mail-show alpha-id)))
                       (should (romacs-mail-e2e--wait
                                (lambda ()
                                  (with-current-buffer tree-buf
                                    (= (length romacs-mail-tree--visible) 2)))
                                5.0))
+                      (should-not (get-buffer (format "*romacs-mail-message: %s*" alpha-id)))
                       (with-current-buffer tree-buf
                         (should (equal (append (romacs-mail-tree--graphs romacs-mail-tree--visible 12) nil)
                                        '("" "╰─")))
@@ -203,12 +204,16 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                                    (romacs-list-rows-redraw)
                                    (string-match-p "Reply in Alpha Thread" (buffer-string)))
                                  5.0)))
+                      (with-current-buffer tree-buf
+                        (romacs-mail-tree-show-message))
                       (should (romacs-mail-e2e--wait
                                (lambda ()
                                  (with-current-buffer (get-buffer (format "*romacs-mail-message: %s*" alpha-id))
                                    (= (length romacs-mail-show--messages) 1)))
                                5.0))
-                      (romacs-mail-tree-quit)))
+                      (romacs-mail-show-quit)
+                      (should (eq (current-buffer) tree-buf))
+                      (quit-window)))
 
                   ;; 4. Archive Beta Thread (at point) and verify `changed` event schedules redraw.
                   (pop-to-buffer-same-window search-buf)

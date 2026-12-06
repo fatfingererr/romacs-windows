@@ -1097,10 +1097,13 @@ its strip keeps the address and the tree's compact date."
                     ("r" . romacs-mail-show-reply) ("R" . romacs-mail-show-reply-all) ("f" . romacs-mail-show-forward)
                     ("T" . romacs-mail-show-toggle-view) ("TAB" . romacs-mail-show-next-button))
                    (,romacs-mail-tree-mode-map
+                    ("RET" . romacs-mail-tree-show-message)
+                    ("SPC" . scroll-up-command) ("DEL" . scroll-down-command)
                     ("n" . romacs-mail-tree-next-matching) ("N" . romacs-list-next)
                     ("l" . romacs-mail-tree-filter) ("t" . romacs-mail-tree-filter-by-tag)
                     ("*" . romacs-mail-tag-all) ("T" . romacs-mail-tree-toggle-view)
-                    ("TAB" . romacs-mail-tree-next-button) ("}" . romacs-mail-tree-next-unread))
+                    ("TAB" . romacs-mail-tree-toggle-subtree) ("}" . romacs-mail-tree-next-unread)
+                    ("s" . romacs-mail-search) ("j" . romacs-mail-jump) ("q" . quit-window))
                    (,romacs-mail-home-mode-map
                     ("s" . romacs-mail-search) ("G" . romacs-mail-sync) ("U" . romacs-mail-sync)
                     ("=" . romacs-mail-home-refresh) ("j" . romacs-mail-jump) ("m" . romacs-mail-compose))))
@@ -1138,7 +1141,7 @@ its strip keeps the address and the tree's compact date."
   ;; Narrow: one chip a line.
   (should (= (length (split-string (romacs-mail-home--tags-section '(("alpha" . 3) ("beta" . 4)) 12) "\n" t)) 2)))
 
-(ert-deftest romacs-mail-tree-opens-by-default-pane-follows-and-marks-read ()
+(ert-deftest romacs-mail-tree-opens-on-ret-without-auto-showing ()
   (let ((rows (romacs-mail-tests--tree-rows)))
     (romacs-mail-tests--with-daemon
         (lambda (method params id)
@@ -1158,108 +1161,131 @@ its strip keeps the address and the tree's compact date."
             (_ (romacs-mail-tests--default-handler method params id))))
       (save-window-excursion
         (delete-other-windows)
-        (let* ((tree (romacs-mail-show 7))
-               (pane (get-buffer "*romacs-mail-message: 7*")))
+        (let ((tree (romacs-mail-show 7)))
           (should (eq (current-buffer) tree))
           (should (derived-mode-p 'romacs-mail-tree-mode))
-          (should (get-buffer-window pane))
-          ;; Point starts on the first unread message and the pane shows it.
+          ;; Opening the tree does not split a window, create a viewer, fetch a
+          ;; message or mark anything read.
+          (should (one-window-p))
+          (should-not (get-buffer "*romacs-mail-message: 7*"))
           (should (romacs-mail-tests--wait (lambda () (eql (romacs-mail-tree--id-at-point) 4))))
-          (should (romacs-mail-tests--wait
-                   (lambda () (with-current-buffer pane
-                                (string-match-p "Body of 4\\." (buffer-string))))))
-          (with-current-buffer pane
-            (should (string-match-p "▸ 5 quoted lines" (buffer-string)))
-            (should (string-match-p "Tags: " (buffer-string))))
-          (should (romacs-mail-tests--wait
-                   (lambda ()
-                     (cl-some (lambda (r)
-                                (and (equal (car r) "tag")
-                                     (equal (gethash "query" (cadr r)) "id:\"m4@example.org\"")
-                                     (equal (gethash "remove" (cadr r)) ["unread"])))
-                              fake-requests))))
-          ;; Shown read at once, without waiting for the daemon: the
-          ;; `changed' that tag causes is not refetched, the next one is.
-          (should-not (romacs-mail-tree--unread-p (gethash 4 romacs-mail-tree--by-id)))
-          (let ((trees (lambda () (cl-count "tree" fake-requests :key #'car :test #'equal))))
-            (should (= (funcall trees) 1))
-            (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
-            (romacs-mail-tests--wait (lambda () nil) 0.2)
-            (should (= (funcall trees) 1))
-            (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
-            (should (romacs-mail-tests--wait (lambda () (= (funcall trees) 2)))))
+          (romacs-mail-tests--wait (lambda () nil) 0.15)
+          (should-not (assoc "show" fake-requests))
+          (should (romacs-mail-tree--unread-p (gethash 4 romacs-mail-tree--by-id)))
+          ;; Moving in the tree never opens or fetches a message.
           (romacs-mail-tree-next-unread)
           (should (eql (romacs-mail-tree--id-at-point) 3))
-          (romacs-mail-tree-previous-sibling)
-          (should (eql (romacs-mail-tree--id-at-point) 2))
-          (romacs-mail-tree-toggle-subtree)
-          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 2 3 5)))
-          (should (eql (romacs-mail-tree--id-at-point) 2))
-          ;; A refetch redraws in place with new row objects; the fold keeps its count.
-          (let* ((trees (lambda () (cl-count "tree" fake-requests :key #'car :test #'equal)))
-                 (before (funcall trees)))
-            (romacs-mail-tree-refresh)
-            (should (romacs-mail-tests--wait (lambda () (> (funcall trees) before))))
-            (romacs-mail-tests--wait (lambda () nil) 0.1)
-            (should (string-match-p "▸ \\+1" (buffer-string)))
-            (should (eq (aref romacs-mail-tree--visible 1) (gethash 2 romacs-mail-tree--by-id)))
-            (should (string-match-p "\\+1" (aref (funcall romacs-mail-tree--format 1) 4)))
-            (should (eql (romacs-mail-tree--id-at-point) 2)))
-          (romacs-mail-tree-parent)
-          (should (eql (romacs-mail-tree--id-at-point) 1))
-          (romacs-mail-tree-only-author)
-          ;; Ann's reply under the folded message stays folded; its parent is context.
-          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 2)))
-          (should (gethash 2 romacs-mail-tree--context))
-          (romacs-mail-tree-only-author)
-          ;; The filter keeps context and moves point to a match; n skips context.
-          (romacs-mail-tree--set-filter "side")
-          (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 3 5)))
-          (should (eql (romacs-mail-tree--id-at-point) 3))
-          (romacs-mail-tree-next-matching)
-          (should (eql (romacs-mail-tree--id-at-point) 5))
-          (romacs-mail-tree-previous-matching)
-          (romacs-mail-tree-previous-matching)
-          (should (eql (romacs-mail-tree--id-at-point) 3))
-          (should (string-match-p "/ side" (romacs-mail-tree--header-line)))
-          (romacs-mail-tree--set-filter nil)
-          (should (= (length romacs-mail-tree--visible) 4))
-          ;; Tags at point go to the message, `*' to the thread.
-          (romacs-mail-tree--goto 3)
-          (romacs-mail-toggle-flag)
-          (romacs-mail-tag-all '(("seen-all") . nil))
-          (should (romacs-mail-tests--wait
-                   (lambda ()
-                     (and (cl-some (lambda (r) (and (equal (car r) "tag")
-                                                    (equal (gethash "query" (cadr r)) "id:\"m3@example.org\"")
-                                                    (equal (gethash "add" (cadr r)) ["flagged"])))
-                                   fake-requests)
-                          (cl-some (lambda (r) (and (equal (car r) "tag")
-                                                    (equal (gethash "query" (cadr r)) "thread:7")
-                                                    (equal (gethash "add" (cadr r)) ["seen-all"])))
-                                   fake-requests)))))
-          ;; A killed pane comes back on the next load; a leaf has nothing to fold.
-          (kill-buffer pane)
-          (romacs-mail-tree--goto 5)
-          (romacs-mail-tree--load-pane (current-buffer))
-          (setq pane romacs-mail-tree--pane)
-          (should (buffer-live-p pane))
-          (should (get-buffer-window pane))
-          (should-error (romacs-mail-tree-toggle-subtree) :type 'user-error)
-          ;; A pending pane load dies with the view that asked for it.
-          (romacs-mail-tree--goto 3)
-          (romacs-mail-tree--follow)
-          (should (timerp romacs-mail-tree--timer))
-          ;; `T' shows the thread flat, the pane gone.
-          (let ((tree-buffer (current-buffer)))
+          (romacs-mail-tree-previous-unread)
+          (should (eql (romacs-mail-tree--id-at-point) 4))
+          (should-not (assoc "show" fake-requests))
+          (should-not (get-buffer "*romacs-mail-message: 7*"))
+          ;; RET opens the message in the same window and marks it read.
+          (romacs-mail-tree-show-message)
+          (let ((viewer (get-buffer "*romacs-mail-message: 7*")))
+            (should (one-window-p))
+            (should (eq (current-buffer) viewer))
+            (should (derived-mode-p 'romacs-mail-show-mode))
+            (should (romacs-mail-tests--wait
+                     (lambda () (with-current-buffer viewer
+                                  (string-match-p "Body of 4\\." (buffer-string))))))
+            (should (string-match-p "▸ 5 quoted lines" (buffer-string)))
+            (should (string-match-p "Tags: " (buffer-string)))
+            (should (romacs-mail-tests--wait
+                     (lambda ()
+                       (cl-some (lambda (r)
+                                  (and (equal (car r) "tag")
+                                       (equal (gethash "query" (cadr r)) "id:\"m4@example.org\"")
+                                       (equal (gethash "remove" (cadr r)) ["unread"])))
+                                fake-requests))))
+            ;; Stepping with n in the viewer moves the hidden tree and loads the next message;
+            ;; q returns to the tree with point on the stepped-to row.
+            (romacs-mail-show-next)
+            (should (romacs-mail-tests--wait
+                     (lambda () (with-current-buffer viewer
+                                  (string-match-p "Body of 3\\." (buffer-string))))))
+            (romacs-mail-show-quit)
+            (should (eq (current-buffer) tree))
+            (should (eql (romacs-mail-tree--id-at-point) 3))
+            ;; Shown read at once, without waiting for the daemon: the
+            ;; `changed' that tag causes is not refetched, the next one is.
+            (should-not (romacs-mail-tree--unread-p (gethash 4 romacs-mail-tree--by-id)))
+            (should-not (romacs-mail-tree--unread-p (gethash 3 romacs-mail-tree--by-id)))
+            (let ((trees (lambda () (cl-count "tree" fake-requests :key #'car :test #'equal))))
+              (should (= (funcall trees) 1))
+              (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
+              (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
+              (romacs-mail-tests--wait (lambda () nil) 0.2)
+              (should (= (funcall trees) 1))
+              (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
+              (should (romacs-mail-tests--wait (lambda () (= (funcall trees) 2)))))
+            (romacs-mail-tree-previous-sibling)
+            (should (eql (romacs-mail-tree--id-at-point) 2))
+            (romacs-mail-tree-toggle-subtree)
+            (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 2 3 5)))
+            (should (eql (romacs-mail-tree--id-at-point) 2))
+            ;; A refetch redraws in place with new row objects; the fold keeps its count.
+            (let* ((trees (lambda () (cl-count "tree" fake-requests :key #'car :test #'equal)))
+                   (before (funcall trees)))
+              (romacs-mail-tree-refresh)
+              (should (romacs-mail-tests--wait (lambda () (> (funcall trees) before))))
+              (romacs-mail-tests--wait (lambda () nil) 0.1)
+              (should (string-match-p "▸ \\+1" (buffer-string)))
+              (should (eq (aref romacs-mail-tree--visible 1) (gethash 2 romacs-mail-tree--by-id)))
+              (should (string-match-p "\\+1" (aref (funcall romacs-mail-tree--format 1) 4)))
+              (should (eql (romacs-mail-tree--id-at-point) 2)))
+            (romacs-mail-tree-parent)
+            (should (eql (romacs-mail-tree--id-at-point) 1))
+            (romacs-mail-tree-only-author)
+            ;; Ann's reply under the folded message stays folded; its parent is context.
+            (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 2)))
+            (should (gethash 2 romacs-mail-tree--context))
+            (romacs-mail-tree-only-author)
+            ;; The filter keeps context and moves point to a match; n skips context.
+            (romacs-mail-tree--set-filter "side")
+            (should (equal (mapcar (lambda (r) (gethash "id" r)) romacs-mail-tree--visible) '(1 3 5)))
+            (should (eql (romacs-mail-tree--id-at-point) 3))
+            (romacs-mail-tree-next-matching)
+            (should (eql (romacs-mail-tree--id-at-point) 5))
+            (romacs-mail-tree-previous-matching)
+            (romacs-mail-tree-previous-matching)
+            (should (eql (romacs-mail-tree--id-at-point) 3))
+            (should (string-match-p "/ side" (romacs-mail-tree--header-line)))
+            (romacs-mail-tree--set-filter nil)
+            (should (= (length romacs-mail-tree--visible) 4))
+            ;; Tags at point go to the message, `*' to the thread.
+            (romacs-mail-tree--goto 3)
+            (romacs-mail-toggle-flag)
+            (romacs-mail-tag-all '(("seen-all") . nil))
+            (should (romacs-mail-tests--wait
+                     (lambda ()
+                       (and (cl-some (lambda (r) (and (equal (car r) "tag")
+                                                      (equal (gethash "query" (cadr r)) "id:\"m3@example.org\"")
+                                                      (equal (gethash "add" (cadr r)) ["flagged"])))
+                                     fake-requests)
+                            (cl-some (lambda (r) (and (equal (car r) "tag")
+                                                      (equal (gethash "query" (cadr r)) "thread:7")
+                                                      (equal (gethash "add" (cadr r)) ["seen-all"])))
+                                     fake-requests)))))
+            ;; A killed viewer comes back on the next RET; a leaf has nothing to fold.
+            (kill-buffer viewer)
+            (romacs-mail-tree--goto 5)
+            (should-error (romacs-mail-tree-toggle-subtree) :type 'user-error)
+            (romacs-mail-tree-show-message)
+            (setq viewer (with-current-buffer tree romacs-mail-tree--viewer))
+            (should (buffer-live-p viewer))
+            (should (eq (current-buffer) viewer))
+            (should (romacs-mail-tests--wait
+                     (lambda () (string-match-p "Body of 5\\." (buffer-string)))))
+            ;; `x' on the last matching message archives it and quits back to the tree.
+            (romacs-mail-show-archive-then-next-or-exit)
+            (should (eq (current-buffer) tree))
+            ;; `T' shows the thread flat in the same window.
             (romacs-mail-tree-toggle-view)
-            (should-not (buffer-local-value 'romacs-mail-tree--timer tree-buffer)))
-          (should (derived-mode-p 'romacs-mail-show-mode))
-          (should-not (get-buffer-window pane)))))))
-
+            (should (derived-mode-p 'romacs-mail-show-mode))
+            (should (one-window-p))))))))
 
 (ert-deftest romacs-mail-tree-search-reads-query-before-leaving ()
-  "`s' in a tree reads and `j' picks first: \\[keyboard-quit] keeps the tree and its pane."
+  "`s' in a tree reads and `j' picks first: \\[keyboard-quit] keeps the tree."
   (let ((rows (romacs-mail-tests--tree-rows)))
     (romacs-mail-tests--with-daemon
         (lambda (method params id)
@@ -1268,25 +1294,23 @@ its strip keeps the address and the tree's compact date."
             (_ (romacs-mail-tests--default-handler method params id))))
       (save-window-excursion
         (delete-other-windows)
-        (let* ((tree (romacs-mail-show 7))
-               (pane (get-buffer "*romacs-mail-message: 7*"))
-               (searched nil))
-          (should (get-buffer-window pane))
+        (let ((tree (romacs-mail-show 7))
+              (searched nil))
+          (should (one-window-p))
           (cl-letf (((symbol-function 'romacs-mail-read-query) (lambda (&rest _) (signal 'quit nil))))
-            (should (condition-case nil (progn (call-interactively #'romacs-mail-tree-search) nil) (quit t))))
+            (should (condition-case nil (progn (call-interactively #'romacs-mail-search) nil) (quit t))))
+          (should (eq (window-buffer (selected-window)) tree))
           (let ((menu nil))
             (cl-letf (((symbol-function 'keymap-popup) (lambda (map) (setq menu map))))
-              (call-interactively #'romacs-mail-tree-jump))
+              (call-interactively #'romacs-mail-jump))
             (should (eq (window-buffer (selected-window)) tree))
-            (should (get-buffer-window pane))
             (cl-letf (((symbol-function 'romacs-mail-search) (lambda (q) (push q searched))))
               (call-interactively (keymap-lookup menu "i"))))
-          (should (equal searched '("tag:inbox")))
-          (should-not (get-buffer-window pane)))))))
+          (should (equal searched '("tag:inbox"))))))))
 
 (ert-deftest romacs-mail-tree-acts-on-what-shows-and-what-is-selected ()
   "`*' tags only a filter's matches, a filter is worked out again when tags
-change, and a pane acts on the tree's selection before its body comes."
+change, and a message buffer acts on its stepped message before its body comes."
   (let ((rows (romacs-mail-tests--tree-rows)))
     (romacs-mail-tests--with-daemon
         (lambda (method params id)
@@ -1306,10 +1330,8 @@ change, and a pane acts on the tree's selection before its body comes."
             (_ (romacs-mail-tests--default-handler method params id))))
       (save-window-excursion
         (delete-other-windows)
-        (let* ((tree (romacs-mail-show 7))
-               (pane (get-buffer "*romacs-mail-message: 7*")))
-          (should (romacs-mail-tests--wait
-                   (lambda () (with-current-buffer pane (string-match-p "Body of 4\\." (buffer-string))))))
+        (let ((tree (romacs-mail-show 7)))
+          (should (romacs-mail-tests--wait (lambda () (eql (romacs-mail-tree--id-at-point) 4))))
           ;; C1: unfiltered, the thread; filtered, its matches only, not context rows.
           (should (equal (plist-get (romacs-mail-tree--target) :all) "thread:7"))
           (romacs-mail-tree--set-filter "deeper")
@@ -1326,56 +1348,53 @@ change, and a pane acts on the tree's selection before its body comes."
           (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
           (should (romacs-mail-tests--wait (lambda () (= (length romacs-mail-tree--visible) 0))))
           (romacs-mail-tree--set-filter nil)
-          (with-selected-window (get-buffer-window tree)
-            (romacs-mail-tree--goto 4)
-            (setq romacs-mail-tree--wanted 4))
-          ;; C3: a step in the pane retargets at once, before the body comes.
-          (with-current-buffer pane
+          (romacs-mail-tree--goto 4)
+          (romacs-mail-tree-show-message)
+          (let ((viewer (current-buffer)))
+            (should (romacs-mail-tests--wait
+                     (lambda () (with-current-buffer viewer (string-match-p "Body of 4\\." (buffer-string))))))
+            ;; C3: a step in the viewer retargets at once, before the body comes.
             (should (equal (plist-get (romacs-mail--target) :query) "id:\"m4@example.org\""))
-            (romacs-mail-tree-pane-step tree 1)
-            (should (string-match-p "Body of 4\\." (buffer-string)))
-            (should (equal (plist-get (romacs-mail--target) :query) "id:\"m3@example.org\"")))
-          ;; U1: the tree laid out again for a new width keeps the pane's
-          ;; message selected, wherever the buffer's own point was.
-          (romacs-mail-tree-pane-step tree 1)
-          (should (romacs-mail-tests--wait
-                   (lambda () (with-current-buffer pane (string-match-p "Body of 5\\." (buffer-string))))))
-          (let* ((win (get-buffer-window tree))
-                 ;; The batch frame is narrow: lay the tree out wide, as
-                 ;; before a split, so the resize must cross back.
-                 (was (with-current-buffer tree
-                        (setq romacs-list-rows-columns romacs-mail-tree--columns))))
-            (should (romacs-mail-tree--narrow-p (window-body-width win)))
-            (with-current-buffer tree (goto-char (point-min)))
-            (romacs-mail-tree--resized win)
+            (romacs-mail-show-next)
+            (should (string-match-p "Loading message…" (buffer-string)))
+            (should (equal (plist-get (romacs-mail--target) :query) "id:\"m3@example.org\""))
+            (romacs-mail-show-next)
+            (should (romacs-mail-tests--wait
+                     (lambda () (with-current-buffer viewer (string-match-p "Body of 5\\." (buffer-string))))))
+            (should (eql romacs-mail-show--message-id 5))
+            ;; Return to the tree: point stays on 5 across resize and late snippets.
+            (romacs-mail-show-quit)
+            (should (eq (current-buffer) tree))
+            (should (eql (romacs-mail-tree--id-at-point) 5))
+            (let* ((win (get-buffer-window tree))
+                   (was (with-current-buffer tree
+                          (setq romacs-list-rows-columns romacs-mail-tree--columns))))
+              (should (romacs-mail-tree--narrow-p (window-body-width win)))
+              (romacs-mail-tree--resized win)
+              (with-current-buffer tree
+                (should-not (eq romacs-list-rows-columns was))
+                (should (eql (save-excursion (goto-char (window-point win))
+                                             (romacs-mail-tree--id-at-point))
+                             5))))
+            ;; Snippets come after the rows: each fills its row in place,
+            ;; the selection kept, and a refetch keeps them.
+            (fake-send-event "snippets" (romacs-agent-rpc-object
+                                         "thread" 7 "snippets" (romacs-agent-rpc-object "1" "Late snippet.")))
+            (should (romacs-mail-tests--wait
+                     (lambda () (with-current-buffer tree
+                                  (romacs-list-rows-redraw)
+                                  (string-match-p "Late snippet\\." (buffer-string))))))
             (with-current-buffer tree
-              (should-not (eq romacs-list-rows-columns was))
-              (should (eql romacs-mail-tree--wanted 5))
-              (should (eql (save-excursion (goto-char (window-point win))
+              (should (eql (save-excursion (goto-char (window-point (get-buffer-window tree)))
                                            (romacs-mail-tree--id-at-point))
                            5)))
-            (should (eql (buffer-local-value 'romacs-mail-show--message-id pane) 5)))
-          ;; Snippets come after the rows: each fills its row in place,
-          ;; the selection kept, and a refetch keeps them.
-          (fake-send-event "snippets" (romacs-agent-rpc-object
-                                       "thread" 7 "snippets" (romacs-agent-rpc-object "1" "Late snippet.")))
-          ;; The list draws again when idle, which a test never is.
-          (should (romacs-mail-tests--wait
-                   (lambda () (with-current-buffer tree
-                                (romacs-list-rows-redraw)
-                                (string-match-p "Late snippet\\." (buffer-string))))))
-          (with-current-buffer tree
-            (should (eql romacs-mail-tree--wanted 5))
-            (should (eql (save-excursion (goto-char (window-point (get-buffer-window tree)))
-                                         (romacs-mail-tree--id-at-point))
-                         5)))
-          (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
-          (should (romacs-mail-tests--wait
-                   (lambda () (with-current-buffer tree
-                                (romacs-list-rows-redraw)
-                                (and (string-match-p "Late snippet\\." (buffer-string))
-                                     (cl-some (lambda (r) (equal (car r) "tree")) fake-requests))))))
-          (should (with-current-buffer tree (string-match-p "Late snippet\\." (buffer-string)))))))))
+            (fake-send-event "changed" (romacs-agent-rpc-object "threads" [7]))
+            (should (romacs-mail-tests--wait
+                     (lambda () (with-current-buffer tree
+                                  (romacs-list-rows-redraw)
+                                  (and (string-match-p "Late snippet\\." (buffer-string))
+                                       (cl-some (lambda (r) (equal (car r) "tree")) fake-requests))))))
+            (should (with-current-buffer tree (string-match-p "Late snippet\\." (buffer-string))))))))))
 
 (ert-deftest romacs-mail-search-star-under-a-filter-tags-the-rows-it-keeps ()
   "Under `/', `*' narrows the query to every thread the filter keeps, read
@@ -1555,8 +1574,13 @@ words go to the daemon and its lines replace the snippets."
         (should (= (length romacs-mail-tree--visible) 5))
         (should (equal (sort (hash-table-keys romacs-mail-tree--context) #'<) '(1 3 4)))
         (should (eql (romacs-mail-tree--id-at-point) 2))
-        ;; The pane opened on it marks the query's words (its mode came after).
-        (should (equal (buffer-local-value 'romacs-mail-show-terms romacs-mail-tree--pane) '("reply")))
+        (should-not romacs-mail-tree--viewer)
+        ;; Pressing RET opens the message with the query's words marked.
+        (let ((tree (current-buffer)))
+          (romacs-mail-tree-show-message)
+          (should (equal romacs-mail-show-terms '("reply")))
+          (romacs-mail-show-quit)
+          (should (eq (current-buffer) tree)))
         (romacs-mail-tree-next-matching)
         (should (eql (romacs-mail-tree--id-at-point) 5))
         (should (string-match-p "reply or last 2 matches" (romacs-mail-tree--header-line)))
@@ -1571,12 +1595,18 @@ words go to the daemon and its lines replace the snippets."
         (romacs-mail-tree--set-filter nil)
         (should (= (length romacs-mail-tree--visible) 5))
         (should (gethash 1 romacs-mail-tree--context))
-        ;; From the pane, n and p step over the dim rows, as in the tree.
+        ;; From the opened message, n and p step over the dim rows, as in the tree.
         (romacs-mail-tree--goto 2)
-        (romacs-mail-tree-pane-step (current-buffer) 1)
-        (should (eql (romacs-mail-tree--id-at-point) 5))
-        (romacs-mail-tree-pane-step (current-buffer) -1)
-        (should (eql (romacs-mail-tree--id-at-point) 2))
+        (let ((tree (current-buffer)))
+          (romacs-mail-tree-show-message)
+          (romacs-mail-show-next)
+          (should (eql romacs-mail-show--message-id 5))
+          (should (eql (with-current-buffer tree (romacs-mail-tree--id-at-point)) 5))
+          (romacs-mail-show-previous)
+          (should (eql romacs-mail-show--message-id 2))
+          (should (eql (with-current-buffer tree (romacs-mail-tree--id-at-point)) 2))
+          (romacs-mail-show-quit)
+          (should (eq (current-buffer) tree)))
         ;; Filtered, left and opened again from another search: as new.
         (romacs-mail-tree--set-filter "dee")
         (should (romacs-mail-tests--wait (lambda () (eql (romacs-mail-tree--id-at-point) 4))))
