@@ -198,8 +198,11 @@ second of one name left out."
                              env))
           (push (list name command args env) servers))))))
 
-(defcustom romacs-agent-unit-properties '("MemoryMax=8G")
-  "systemd properties of each session's unit."
+(defcustom romacs-agent-unit-properties nil
+  "Additional systemd properties applied to each session's unit.
+Nil imposes no resource cap so sessions can use the full machine.
+Set a list of `KEY=VALUE' strings (for example, `'(\"MemoryMax=8G\")')
+to cap a session's unit explicitly."
   :type '(repeat string) :group 'romacs-agent)
 
 (defvar romacs-agent-event-functions nil
