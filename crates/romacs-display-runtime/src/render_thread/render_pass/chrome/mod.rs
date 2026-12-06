@@ -42,13 +42,12 @@ pub(super) fn render_frame_window_overlays(
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     cursor_visible: bool,
     child_frame_style: &ChildFrameStyle,
-    scroll_indicators_enabled: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
-    // Content overlays are the *editor's* picture — child frames, scroll
-    // indicators — and belong to `scene`, which is where
-    // they are drawn. They open this pass rather than closing `scene` because
-    // both composition strategies call straight from their glyph pass into
-    // this one; moving the call up to them is a change to those two files.
+    // Content overlays are the *editor's* picture — child frames — and belong
+    // to `scene`, which is where they are drawn. They open this pass rather
+    // than closing `scene` because both composition strategies call straight
+    // from their glyph pass into this one; moving the call up to them is a
+    // change to those two files.
     super::scene::render_frame_content_overlays(
         renderer,
         native.content_size(),
@@ -57,7 +56,6 @@ pub(super) fn render_frame_window_overlays(
         frame,
         cursor_visible,
         child_frame_style,
-        scroll_indicators_enabled,
     )?;
 
     frame_bands::draw_titlebar(renderer, native, render, surface_view, frame);

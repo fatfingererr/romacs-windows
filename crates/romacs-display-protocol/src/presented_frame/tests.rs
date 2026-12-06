@@ -51,7 +51,6 @@ fn place_child_preserves_immediate_parent_coordinates_and_composes_nested_ancest
             PresentationId::new(12),
         ))
         .unwrap();
-    assert_eq!(placed.parent_relative(), parent_rect(7.0, 9.0, 100.0, 80.0));
     assert_eq!(placed.root(), DisplayFrameId::new(1));
     assert_eq!(placed.root_relative(), root_rect(127.0, 57.0, 100.0, 80.0));
     assert_eq!(
@@ -123,10 +122,6 @@ fn place_child_preserves_negative_parent_origin_and_clips_it_to_the_root() {
         ))
         .unwrap();
 
-    assert_eq!(
-        (placed.parent_relative().x(), placed.parent_relative().y()),
-        (-5.0, -7.0)
-    );
     assert_eq!(
         (placed.root_relative().x(), placed.root_relative().y()),
         (-5.0, -7.0)

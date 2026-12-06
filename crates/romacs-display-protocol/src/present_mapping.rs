@@ -311,21 +311,6 @@ impl PresentMapping {
         )
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn frame_from_device(
-        self,
-        point: DeviceSurfacePoint,
-    ) -> Option<PresentedFramePoint> {
-        let scale = self.surface.device_scale().get();
-        let surface_point = GeometryPoint::<RootSurfaceSpace, LogicalPixels>::from_px(
-            point.x() / scale,
-            point.y() / scale,
-        )
-        .ok()?;
-        self.frame_from_surface(surface_point)
-    }
-
     pub fn surface_from_frame(
         self,
         point: PresentedFramePoint,

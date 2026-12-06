@@ -189,7 +189,7 @@ pub fn paint(frame: &mut FrameGlyphBuffer, animation: &TextAnimation, cells: &[r
         .map(|id| id.get())
         .max()
         .unwrap_or(0)
-        .max(crate::face::BasicFaceId::SENTINEL)
+        .max(crate::face::FIRST_DYNAMIC_FACE_ID)
         + 1;
     let mut coloured: Vec<(u32, FaceId)> = vec![];
     // Every character's font and glyph as the evaluator's frame resolved it.

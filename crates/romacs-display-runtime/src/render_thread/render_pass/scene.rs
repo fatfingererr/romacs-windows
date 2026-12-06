@@ -117,7 +117,6 @@ pub(super) fn render_frame_content_overlays(
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     cursor_visible: bool,
     child_frame_style: &ChildFrameStyle,
-    scroll_indicators_enabled: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
         let order = render.compositor.child_frames.sorted_for_rendering().to_vec();
@@ -195,18 +194,6 @@ pub(super) fn render_frame_content_overlays(
         atlas.set_current_frame_fonts(frame.font_bindings());
     }
     result?;
-    if render.compositor.renderer_effects.needs_redraw() {
-        render.mark_dirty();
-    }
-
-    if scroll_indicators_enabled {
-        renderer.render_scroll_indicators(
-            surface_view,
-            &frame.window_infos,
-            content_size.0,
-            content_size.1,
-        );
-    }
     if render.compositor.renderer_effects.needs_redraw() {
         render.mark_dirty();
     }

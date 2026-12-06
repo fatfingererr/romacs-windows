@@ -121,7 +121,6 @@ fn present(
         root,
         false,
         &style,
-        false,
     )
     .unwrap();
     if let Some(native) = &result.native {

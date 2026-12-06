@@ -166,7 +166,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
             &root,
             false,
             &style,
-            false,
         )
         .unwrap();
         let data = pixels(&renderer, &target);
@@ -236,7 +235,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
         &root,
         false,
         &style,
-        false,
     )
     .unwrap();
     let data = pixels(&renderer, &target);
@@ -286,7 +284,7 @@ fn a_layer_shows_its_full_glow_on_its_first_frame_and_asks_for_no_more() {
         renderer.set_frame_sample(FrameSample::new(origin.plus(Duration::from_millis(millis)), Duration::ZERO));
         render.compositor.dirty = false;
         draw_root(&mut renderer, render, &view, &root);
-        render_frame_content_overlays(&mut renderer, (W, H), render, &view, &root, false, &style, false)
+        render_frame_content_overlays(&mut renderer, (W, H), render, &view, &root, false, &style)
             .unwrap();
         pixels(&renderer, &target)
     };
@@ -448,8 +446,7 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
             &view,
             &root,
             false,
-            &style,
-            false
+            &style
         ),
         Err(super::super::surface::FrameRenderFailure::WindowNotReady)
     ));
@@ -469,7 +466,6 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
         &root,
         false,
         &style,
-        false,
     )
     .unwrap();
     assert_ne!(pixels(&renderer, &texture), before);

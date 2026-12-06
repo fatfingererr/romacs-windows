@@ -41,7 +41,6 @@ fn image_cache_usage_keeps_texture_and_sequence_domains_distinct() {
     let usage = ImageCacheUsage::new(4_096, 768);
 
     assert_eq!(usage.texture_bytes(), 4_096);
-    assert_eq!(usage.decoded_sequence_bytes(), 768);
     assert_eq!(usage.total_bytes(), 4_864);
 }
 
@@ -68,13 +67,6 @@ fn image_color_context_keeps_foreground_and_background_roles_distinct() {
     // frame -- the layout path, whose face basis carries the default face --
     // replaces it (issue #550).
     assert_eq!(colors.frame_foreground().rgb24(), 0x12_34_56);
-    assert_eq!(
-        colors
-            .with_frame_foreground(0x00_ab_cd_ef)
-            .frame_foreground()
-            .rgb8(),
-        [0xab, 0xcd, 0xef]
-    );
 }
 
 #[test]

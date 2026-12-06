@@ -1,8 +1,7 @@
 //! The fixed xterm 256-color palette used by terminal emulators.
 //!
-//! This is distinct from [`crate::TtyPalette`], which carries GNU Emacs's
-//! mutable, terminal-specific `tty-color-alist`. This module resolves an index
-//! after a terminal has already emitted it using xterm's standard RGB table.
+//! Resolves an index after a terminal has emitted it using xterm's standard RGB
+//! table.
 
 /// Resolve one xterm 256-color palette index to its 8-bit RGB components.
 #[must_use]

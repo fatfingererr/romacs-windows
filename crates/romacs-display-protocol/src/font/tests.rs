@@ -193,7 +193,7 @@ fn fixed_bitmap_replay_round_trips_with_the_resolved_font() {
         sampling: GlyphSampling::Nearest,
         spacing: FixedFontSpacing::MonospaceOrCharacterCell,
     };
-    font.glyph_advance = ResolvedFontAdvance::fixed_cell(8.0);
+    font.glyph_advance = ResolvedFontAdvance::FixedCell(FontAdvancePx::new(8.0).unwrap());
 
     let json = serde_json::to_string(&font).unwrap();
     let back: ResolvedFont = serde_json::from_str(&json).unwrap();
@@ -241,7 +241,7 @@ fn monospace_glyphs_preserve_wide_ligature_and_zero_width_advances() {
         assert_eq!(policy.resolve(measured), expected);
     }
     assert_eq!(
-        ResolvedFontAdvance::fixed_cell(7.0).resolve(14.784),
+        ResolvedFontAdvance::FixedCell(FontAdvancePx::new(7.0).unwrap()).resolve(14.784),
         7.0,
         "fixed-cell bitmap semantics remain distinct"
     );
@@ -257,7 +257,7 @@ fn identity_from_file_builds_stable_key() {
     let identity = ResolvedFontIdentity::from_file("/fonts/a.ttc", 3, None);
     assert_eq!(identity.stable_key, "/fonts/a.ttc#3");
     assert_eq!(identity.file_path.as_deref(), Some("/fonts/a.ttc"));
-    assert_eq!(identity.backend_selector(), 3);
+    assert_eq!(identity.freetype_selector(), Some(3));
     assert_eq!(identity.backend, FontBackendKind::Fontconfig);
 }
 
@@ -266,7 +266,7 @@ fn file_asset_normalizes_a_fontconfig_named_instance_selector() {
     let identity = ResolvedFontIdentity::from_file("/fonts/variable.ttc", 0x0007_0003, None);
     let asset = FontFileAsset::from_identity(&identity).expect("file-backed identity");
 
-    assert_eq!(identity.backend_selector(), 0x0007_0003);
+    assert_eq!(identity.freetype_selector(), Some(0x0007_0003));
     assert_eq!(asset.face_index(), 3);
 }
 
@@ -277,11 +277,9 @@ fn fontconfig_identity_distinguishes_backend_and_file_face_indices() {
     // 3 and apply the requested variation attributes separately.
     let identity = ResolvedFontIdentity::from_file("/fonts/variable.ttc", 0x0007_0003, None);
 
-    assert_eq!(identity.backend_selector(), 0x0007_0003);
+    assert_eq!(identity.freetype_selector(), Some(0x0007_0003));
     assert_eq!(identity.file_face_index(), 3);
-    assert_eq!(identity.named_instance_index(), Some(7));
 
     let ordinary_collection_face = ResolvedFontIdentity::from_file("/fonts/ordinary.ttc", 12, None);
     assert_eq!(ordinary_collection_face.file_face_index(), 12);
-    assert_eq!(ordinary_collection_face.named_instance_index(), None);
 }

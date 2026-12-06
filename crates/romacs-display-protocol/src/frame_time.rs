@@ -77,13 +77,6 @@ impl EventTime {
         EventTime(self.0 + after)
     }
 
-    #[cfg(test)]
-    /// As [`EventTime::plus`], but `None` rather than panicking on overflow.
-    #[must_use]
-    pub(crate) fn checked_plus(self, after: Duration) -> Option<EventTime> {
-        self.0.checked_add(after).map(EventTime)
-    }
-
     /// Unwrap to a raw [`Instant`](std::time::Instant).
     ///
     /// ADAPTER BOUNDARY ONLY. This exists for the handful of places that must

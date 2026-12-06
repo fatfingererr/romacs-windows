@@ -141,12 +141,12 @@ fn a_fractional_source_extent_is_compared_with_its_ceiling() {
         ImageIntrinsicExtent::new(width, height).expect("positive finite test extent")
     };
 
-    assert!(limit.permits_intrinsic(intrinsic(100.0, 99.5)));
+    assert!(limit.permits(intrinsic(100.0, 99.5).native_ceiling()));
     assert!(
-        !limit.permits_intrinsic(intrinsic(100.5, 10.0)),
+        !limit.permits(intrinsic(100.5, 10.0).native_ceiling()),
         "100.5 rasterizes to 101 pixels"
     );
-    assert!(!limit.permits_intrinsic(intrinsic(10.0, 100.5)));
+    assert!(!limit.permits(intrinsic(10.0, 100.5).native_ceiling()));
 }
 
 /// The diagnostic is GNU's, character for character.

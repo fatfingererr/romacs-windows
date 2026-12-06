@@ -4,7 +4,6 @@ use crate::geometry::{DeviceScale, LogicalPixels};
 use crate::types::{Color, FaceId};
 use bitflags::bitflags;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
-use strum::{EnumString, IntoStaticStr};
 
 /// The realized face table a frame presentation carries, keyed by face id.
 ///
@@ -204,47 +203,7 @@ pub enum BoxVerticalEdges {
     Both,
 }
 
-/// Whether a glyph participates in a boxed face run.
-///
-/// This is deliberately independent from [`BoxVerticalEdges`]: an interior
-/// glyph in a continuing run owns neither vertical side, while an unboxed
-/// glyph also owns neither.  Bidi reordering needs this typed fact to rebuild
-/// terminals from visual boxed/unboxed adjacency without guessing from edge
-/// bits or face identity.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
-)]
-pub enum BoxRunMembership {
-    #[default]
-    Unboxed,
-    Boxed,
-}
-
-impl BoxRunMembership {
-    pub const fn from_boxed(boxed: bool) -> Self {
-        if boxed { Self::Boxed } else { Self::Unboxed }
-    }
-
-    pub const fn is_boxed(self) -> bool {
-        matches!(self, Self::Boxed)
-    }
-}
-
 impl BoxVerticalEdges {
-    pub const fn membership(self) -> BoxRunMembership {
-        BoxRunMembership::from_boxed(!matches!(self, Self::Unboxed))
-    }
-
-    pub const fn with_membership(self, membership: BoxRunMembership) -> Self {
-        match membership {
-            BoxRunMembership::Unboxed => Self::Unboxed,
-            BoxRunMembership::Boxed => match self {
-                Self::Unboxed => Self::Neither,
-                edges => edges,
-            },
-        }
-    }
-
     pub const fn from_ownership(left: bool, right: bool) -> Self {
         match (left, right) {
             (false, false) => Self::Neither,
@@ -260,17 +219,6 @@ impl BoxVerticalEdges {
 
     pub const fn owns_right(self) -> bool {
         matches!(self, Self::Right | Self::Both)
-    }
-
-    /// Convert logical source-side ownership to physical ownership when a
-    /// whole display row is reversed. GNU's `append_stretch_glyph` performs
-    /// the same start/end swap for R2L rows.
-    pub const fn reversed(self) -> Self {
-        if matches!(self, Self::Unboxed) {
-            Self::Unboxed
-        } else {
-            Self::from_ownership(self.owns_right(), self.owns_left())
-        }
     }
 
     /// Merge adjacent glyph contributions into one run: only the first
@@ -316,18 +264,12 @@ pub struct BoxLineWidth(i32);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxLineGeometry {
     paint_thickness: LogicalPixels,
-    row_expansion_per_edge: LogicalPixels,
 }
 
 impl BoxLineGeometry {
     #[must_use]
     pub const fn paint_thickness(self) -> LogicalPixels {
         self.paint_thickness
-    }
-
-    #[must_use]
-    pub const fn row_expansion_per_edge(self) -> LogicalPixels {
-        self.row_expansion_per_edge
     }
 }
 
@@ -336,32 +278,17 @@ impl BoxLineWidth {
         Self(value)
     }
 
-    pub const fn gnu_value(self) -> i32 {
-        self.0
-    }
-
     pub const fn is_visible(self) -> bool {
         self.0 != 0
-    }
-
-    pub const fn expands_row_height(self) -> bool {
-        self.0 > 0
     }
 
     /// Resolve this GNU device-pixel width into logical layout/render geometry.
     #[must_use]
     pub fn logical_geometry(self, device_scale: DeviceScale) -> BoxLineGeometry {
         let paint_thickness = self.0.unsigned_abs() as f32 / device_scale.get();
-        let row_expansion_per_edge = if self.expands_row_height() {
-            paint_thickness
-        } else {
-            0.0
-        };
         BoxLineGeometry {
             paint_thickness: LogicalPixels::new(paint_thickness)
                 .expect("a finite box width divided by a valid scale stays finite"),
-            row_expansion_per_edge: LogicalPixels::new(row_expansion_per_edge)
-                .expect("box row expansion is finite"),
         }
     }
 }
@@ -421,77 +348,14 @@ impl BoxBorderStyle {
     }
 }
 
-/// Basic face IDs — fixed cache slots matching GNU's `enum face_id`.
-///
-/// Realized at frame creation via `realize_basic_faces()` in GNU
-/// (`src/xfaces.c`).  Romacs mirrors this: basic faces always occupy
-/// IDs 0–19 in every frame's face cache; dynamic faces start at
-/// [`BasicFaceId::SENTINEL`].
-#[repr(u32)]
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    EnumString,
-    IntoPrimitive,
-    IntoStaticStr,
-    TryFromPrimitive,
-)]
-#[strum(serialize_all = "kebab-case")]
-pub(crate) enum BasicFaceId {
-    Default = 0,
-    ModeLineActive = 1,
-    ModeLineInactive = 2,
-    ToolBar = 3,
-    Fringe = 4,
-    HeaderLineActive = 5,
-    HeaderLineInactive = 6,
-    ScrollBar = 7,
-    Border = 8,
-    Cursor = 9,
-    Mouse = 10,
-    Menu = 11,
-    VerticalBorder = 12,
-    WindowDivider = 13,
-    WindowDividerFirstPixel = 14,
-    WindowDividerLastPixel = 15,
-    InternalBorder = 16,
-    ChildFrameBorder = 17,
-    TabBar = 18,
-    TabLine = 19,
-}
-
-impl BasicFaceId {
-    /// One past the last basic face.  Dynamic face IDs start here.
-    pub(crate) const SENTINEL: u32 = 20;
-
-    #[cfg(test)]
-    /// Look up a basic face by its canonical name.
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        name.parse().ok()
-    }
-
-    /// Return GNU's fixed `enum face_id` value.
-    pub fn gnu_code(self) -> u32 {
-        self.into()
-    }
-}
-
-/// Basic faces occupy their fixed cache slot in every frame's face table.
-impl From<BasicFaceId> for FaceId {
-    fn from(basic: BasicFaceId) -> Self {
-        FaceId::new(basic.gnu_code())
-    }
-}
+/// One past the last GNU basic face id; dynamic face ids start here.
+pub(crate) const FIRST_DYNAMIC_FACE_ID: u32 = 20;
 
 impl FaceId {
     /// The default face's slot in every frame's face table.
     #[must_use]
-    pub fn of_default() -> Self {
-        BasicFaceId::Default.into()
+    pub const fn of_default() -> Self {
+        FaceId::new(0)
     }
 }
 
@@ -508,50 +372,8 @@ pub struct Face {
     /// Background color
     pub background: Color,
 
-    /// What a TERMINAL frame writes for [`Self::foreground`]: the index
-    /// `tty-color-desc` returned, which is the whole of GNU's
-    /// `face->foreground` on a tty frame (`map_tty_color`,
-    /// src/xfaces.c:6620-6694) and the only thing `turn_on_face` emits
-    /// (src/term.c:2093-2117).
-    ///
-    /// `None` on a GUI frame, and on a tty for a colour `tty-color-desc` could
-    /// not resolve -- GNU's `FACE_TTY_DEFAULT_COLOR`, which
-    /// `face_tty_specified_color` (src/dispextern.h:1933-1936) rejects, so the
-    /// writer emits no colour rather than one it invented.
-    #[serde(default)]
-    pub terminal_foreground: Option<crate::terminal_color::TerminalColor>,
-
-    /// What a TERMINAL frame writes for [`Self::background`]; see
-    /// [`Self::terminal_foreground`].
-    #[serde(default)]
-    pub terminal_background: Option<crate::terminal_color::TerminalColor>,
-
-    /// Use the terminal's default foreground instead of `foreground`.
-    pub use_default_foreground: bool,
-
-    /// Use the terminal's default background instead of `background`.
-    pub use_default_background: bool,
-
     /// Underline color (if different from foreground)
     pub underline_color: Option<Color>,
-
-    /// What a TERMINAL frame writes for the underline colour: GNU's
-    /// `face->underline_color` (src/dispextern.h:1811), realized through the
-    /// same `map_tty_color` as the foreground and the background
-    /// (src/xfaces.c:6748 and :6777) and emitted by `turn_on_face` through
-    /// `TF_set_underline_color` (src/term.c:2119-2126).
-    ///
-    /// It is NOT [`Self::underline_color`] quantized.  That field is the GUI's,
-    /// and it defaults to the face's foreground so a `:underline t` draws in
-    /// the text colour; GNU's terminal slot is 0 in exactly that case and
-    /// `turn_on_face` then emits nothing.  Keeping them apart is what stops a
-    /// plain underline from acquiring a colour on a terminal.
-    ///
-    /// `None` on a GUI frame, for an underline with no `:color` of its own, and
-    /// for `(:color foreground-color)` -- GNU zeroes the slot for all three
-    /// (src/xfaces.c:6741, :6756, :6772-6773).
-    #[serde(default)]
-    pub terminal_underline_color: Option<crate::terminal_color::TerminalColor>,
 
     /// Overline color
     pub overline_color: Option<Color>,
@@ -625,11 +447,7 @@ pub struct Face {
 
     /// Lisp face name this realized face came from (e.g.
     /// "font-lock-keyword-face"), when known. `None` for anonymous faces
-    /// realized from raw attribute plists. Basic faces (id 0-19) fall back
-    /// to their canonical [`BasicFaceId`] name at snapshot time.
-    ///
-    /// NOTE: new fields append AFTER this one so the `#[repr(C)]` prefix
-    /// layout stays stable for existing readers.
+    /// realized from raw attribute plists.
     pub lisp_name: Option<String>,
 
     /// The face's primary resolved font, referencing the frame's resolved
@@ -657,12 +475,7 @@ impl Default for Face {
             id: FaceId::new(0),
             foreground: Color::WHITE,
             background: Color::BLACK,
-            terminal_foreground: None,
-            terminal_background: None,
-            use_default_foreground: false,
-            use_default_background: false,
             underline_color: None,
-            terminal_underline_color: None,
             overline_color: None,
             strike_through_color: None,
             box_color: None,
@@ -701,27 +514,9 @@ impl Face {
         }
     }
 
-    #[cfg(test)]
-    /// Check if face is bold
-    pub(crate) fn is_bold(&self) -> bool {
-        self.attributes.contains(FaceAttributes::BOLD) || self.font_weight >= 700
-    }
-
-    #[cfg(test)]
-    /// Check if face is italic
-    pub(crate) fn is_italic(&self) -> bool {
-        self.attributes.contains(FaceAttributes::ITALIC)
-    }
-
     /// Check if face has underline
     pub fn has_underline(&self) -> bool {
         self.underline_style != UnderlineStyle::None
-    }
-
-    #[cfg(test)]
-    /// Get the underline color (foreground if not explicitly set)
-    pub(crate) fn get_underline_color(&self) -> Color {
-        self.underline_color.unwrap_or(self.foreground)
     }
 }
 

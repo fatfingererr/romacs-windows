@@ -103,16 +103,6 @@ impl TransitionEasing {
         }
     }
 
-    // Inherent infallible parser that defaults on an unknown name; deliberately
-    // not `FromStr` (which would return `Result`), so the name collision is fine.
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Self {
-        s.to_lowercase()
-            .replace('_', "-")
-            .parse()
-            .unwrap_or(Self::EaseOutQuad)
-    }
-
     pub fn as_str(&self) -> &'static str {
         (*self).into()
     }
@@ -132,8 +122,6 @@ pub enum MotionSpecError {
     NotFinite,
     /// A value that must be strictly positive was zero or negative.
     NotPositive,
-    /// A value that must not be negative was negative.
-    Negative,
 }
 
 impl fmt::Display for MotionSpecError {
@@ -142,7 +130,6 @@ impl fmt::Display for MotionSpecError {
             Self::ZeroDuration => "motion duration must be non-zero (use MotionSpec::Instant)",
             Self::NotFinite => "motion parameter must be finite",
             Self::NotPositive => "motion parameter must be strictly positive",
-            Self::Negative => "motion parameter must not be negative",
         })
     }
 }
@@ -192,53 +179,6 @@ impl MotionDuration {
     #[must_use]
     pub fn as_secs_f32(self) -> f32 {
         self.0.as_secs_f32()
-    }
-}
-
-/// A progress or mixing value clamped to `[0, 1]`.
-///
-/// Used for opacity and for the previous/destination content mix during a
-/// transition. Displacement is deliberately *not* a `UnitInterval`: a spring
-/// overshoots past its target, and clamping that would silently remove the
-/// overshoot the spring exists to produce.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, serde::Serialize)]
-#[serde(transparent)]
-pub struct UnitInterval(f32);
-
-impl UnitInterval {
-    pub const ZERO: Self = Self(0.0);
-    pub const ONE: Self = Self(1.0);
-
-    /// The total constructor used on sampling paths.
-    ///
-    /// Values outside `[0, 1]` saturate. `NaN` becomes `ZERO`: a sampler that
-    /// has gone numerically unstable should render the un-progressed frame
-    /// rather than propagate `NaN` into a vertex buffer.
-    #[must_use]
-    pub fn clamp(value: f32) -> Self {
-        if value.is_nan() {
-            Self::ZERO
-        } else {
-            Self(value.clamp(0.0, 1.0))
-        }
-    }
-
-    /// The checked constructor used at configuration boundaries.
-    ///
-    /// # Errors
-    /// [`MotionSpecError::NotFinite`] if `value` is `NaN` or infinite.
-    pub fn new(value: f32) -> Result<Self, MotionSpecError> {
-        if value.is_finite() {
-            Ok(Self(value.clamp(0.0, 1.0)))
-        } else {
-            Err(MotionSpecError::NotFinite)
-        }
-    }
-
-    #[must_use]
-    pub const fn get(self) -> f32 {
-        self.0
     }
 }
 
@@ -311,16 +251,6 @@ impl<'de> serde::Deserialize<'de> for MotionDuration {
         D: serde::Deserializer<'de>,
     {
         let value = <Duration as serde::Deserialize>::deserialize(deserializer)?;
-        Self::new(value).map_err(serde::de::Error::custom)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for UnitInterval {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = <f32 as serde::Deserialize>::deserialize(deserializer)?;
         Self::new(value).map_err(serde::de::Error::custom)
     }
 }

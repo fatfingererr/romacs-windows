@@ -465,8 +465,6 @@ pub(super) struct RenderApp {
 
     pub(super) child_frame_style: ChildFrameStyle,
 
-    pub(super) scroll_indicators_enabled: bool,
-
     pub(super) shared_monitors: Option<SharedMonitorInfo>,
     pub(super) monitors_populated: bool,
     pub(super) last_monitor_snapshot: Vec<MonitorInfo>,
@@ -657,7 +655,6 @@ impl RenderApp {
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),
-            scroll_indicators_enabled: false,
             shared_monitors: Some(shared_monitors),
             monitors_populated: false,
             last_monitor_snapshot: Vec::new(),

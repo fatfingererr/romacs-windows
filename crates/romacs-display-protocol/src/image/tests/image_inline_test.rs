@@ -172,14 +172,11 @@ fn fractional_realization_has_one_layout_and_raster_rounding_policy() {
 
     assert_eq!(realization.layout_dimension(24), 18);
     assert_eq!(realization.raster_dimension(18), 32);
-    // report recovers GNU image pixels from logical layout.
-    assert_eq!(realization.image_pixel_dimension(18), 32);
 }
 
 #[test]
 fn report_scale_one_leaves_layout_as_image_pixels() {
     let realization = ImageRealization::with_device_scale(1.0, 1.25);
-    assert_eq!(realization.image_pixel_dimension(333), 333);
     assert_eq!(realization.raster_dimension(333), 417); // ceil(333*1.25)
 }
 
