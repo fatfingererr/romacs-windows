@@ -5593,23 +5593,19 @@ See `dired-click-to-select-mode' for more details."
                            dired-marker-char))))))))))
 
 (defun dired-enable-click-to-select-mode (event)
-  "Enable `dired-click-to-select-mode' and mark the file under EVENT.
-If there is no file under EVENT, call `touch-screen-hold' with
-EVENT instead."
+  "Enable `dired-click-to-select-mode' and mark the file under EVENT."
   (interactive "e" dired-mode)
   (let* ((posn (event-start event))
          (window (posn-window posn))
          (point (posn-point posn)))
-    (if (and window point
-             (get-text-property point 'dired-filename
-                                (window-buffer window)))
-        (progn (beep)
-               (touch-screen-inhibit-drag)
-               (with-selected-window window
-                 (goto-char point)
-                 (save-excursion (dired-mark 1))
-                 (dired-click-to-select-mode 1)))
-      (touch-screen-hold event))))
+    (when (and window point
+               (get-text-property point 'dired-filename
+                                  (window-buffer window)))
+      (beep)
+      (with-selected-window window
+        (goto-char point)
+        (save-excursion (dired-mark 1))
+        (dired-click-to-select-mode 1)))))
 
 (define-minor-mode dired-click-to-select-mode
   "Toggle click-to-select inside this Dired buffer.

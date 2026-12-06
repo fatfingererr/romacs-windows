@@ -1,7 +1,7 @@
 //! Romacs is built without xwidgets, as GNU is without `--with-xwidgets`:
-//! the `xwidget-internal` feature is absent and none of xwidget.c's
-//! primitives is defined, so xwidget.el's commands report the missing
-//! support themselves. There is no embedded-browser backend to reach.
+//! the `xwidget-internal` feature is absent, none of xwidget.c's
+//! primitives is defined, and `xwidget.el` is not bundled. There is no
+//! embedded-browser backend to reach.
 use romacs_vm::Vm;
 
 #[test]

@@ -1,6 +1,1 @@
 xwidgets: not built (no embedded WebKitGTK widgets)
-called: lisp/xwidget.el xwidget-webkit-bookmark-make-record
-called: lisp/xwidget.el xwidget-webkit-callback
-called: lisp/xwidget.el xwidget-webkit-clone-and-split-below
-called: lisp/xwidget.el xwidget-webkit-clone-and-split-right
-called: lisp/xwidget.el xwidget-webkit-current-url
