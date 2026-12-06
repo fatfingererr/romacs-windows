@@ -79,7 +79,7 @@ of elements and characters of text one call gives at most.")
 page id to the agent that opened it (`romacs-agent-browser--caller').")
 
 (defvar romacs-agent-browser--downloads (make-hash-table)
-  "The downloads agents' answers told: download id to t.")
+  "The running downloads agents' answers told: download id to t.")
 
 (defvar romacs-agent-browser--timer nil
   "The timer that closes agents' unused pages, while there are any.")
@@ -326,8 +326,11 @@ act waiting on PAGE then waits a moment for a load to start, not more."
 (defun romacs-agent-browser--hear (page type plist)
   "Tell the waits on PAGE its event TYPE with PLIST; forget it once closed.
 A page an agent opened, or one a tool waits on, tells the pages it opens
-and the downloads it starts; a download's later changes tell nothing."
+and the downloads it starts; a download's later changes tell nothing,
+and its id is forgotten once it ends, or once a page dies, as a new
+browser counts ids from 1 again."
   (when (eq type 'closed) (romacs-agent-browser--forget page))
+  (when (eq type 'dead) (clrhash romacs-agent-browser--downloads))
   (let* ((told (or (gethash page romacs-agent-browser--owners) (cl-find page romacs-agent-browser--watches :key #'car)))
          (id (plist-get plist :download))
          (started (and (eq type 'download) (not (member (plist-get plist :path) '(nil "")))
@@ -341,6 +344,8 @@ and the downloads it starts; a download's later changes tell nothing."
                      (puthash id t romacs-agent-browser--downloads)
                      (let ((file (plist-get plist :path)))
                        (romacs-agent-browser--tell page :downloads file (format "download: %s" file)))))))
+    (when (and (eq type 'download) (memq (plist-get plist :status) '(complete canceled interrupted)))
+      (remhash id romacs-agent-browser--downloads))
     (unless (or (and (eq type 'prompt) (romacs-agent-browser--answers-p page plist))
                 (and (eq type 'download) (not started)))
       (let ((woken nil))
@@ -380,7 +385,8 @@ is in; the refs it gave stay."
                (romacs-agent-browser--show page))
       (romacs-agent-browser--keep page buffer (romacs-agent-browser--caller)))
     (romacs-agent-browser--listen)
-    (romacs-agent-browser--wait (romacs-agent-browser--watch page 'session nil :read read :new-document t
+    (romacs-agent-browser--wait (romacs-agent-browser--watch page 'session nil :read read
+                                                             :new-document (romacs-agent-browser--new-document-p url nil)
                                                              :label "browser_open"))))
 
 (defun romacs-agent-browser--pages (_arguments)
@@ -500,16 +506,20 @@ did is in."
          (url (romacs-agent-browser--arg arguments "url"))
          (go (romacs-agent-browser--arg arguments "go"))
          (read (romacs-agent-browser--read-options arguments nil))
-         (watch (progn (romacs-agent-browser--check-move url go (romacs-browser-page-state page))
-                       (romacs-agent-browser--listen)
+         (state (romacs-browser-page-state page))
+         (target (progn (romacs-agent-browser--check-move url go state)
+                        (and url (romacs-browser-url-from-input url))))
+         (watch (progn (romacs-agent-browser--listen)
                        (romacs-agent-browser--watch page 'session nil
                                                     :before (romacs-agent-browser--head page) :read read
-                                                    :new-document (or url (equal go "reload"))
+                                                    :new-document (or (equal go "reload")
+                                                                      (romacs-agent-browser--new-document-p
+                                                                       target (plist-get state :url)))
                                                     :label (format "browser_navigate %s"
                                                                    (or (romacs-agent-browser--clip-url url) go))))))
     (condition-case err
         (if url
-            (romacs-browser-navigate page (romacs-browser-url-from-input url))
+            (romacs-browser-navigate page target)
           (romacs-browser--go page (intern go)))
       ((error quit) (romacs-agent-browser--unwatch watch) (signal (car err) (cdr err))))
     (romacs-agent-browser--wait watch)))
@@ -565,20 +575,33 @@ result as one, waiting TIMEOUT seconds at most."
 (defun romacs-agent-browser--close (arguments)
   "Close the page ARGUMENTS name, and its buffer."
   (let ((page (romacs-agent-browser--page arguments t)))
-    (remhash page romacs-agent-browser--opened)
-    (remhash page romacs-agent-browser--owners)
-    (remhash page romacs-agent-browser--late)
     (kill-buffer (romacs-agent-browser--buffer page))
+    (romacs-agent-browser--forget page)
     (romacs-mcp--object "page" page "closed" t)))
 
 ;;;; The tools
+
+(defun romacs-agent-browser--schema (properties required)
+  "A closed object schema of PROPERTIES, each (NAME . TYPE), TYPE a JSON
+type's name or a schema, and REQUIRED, their names."
+  (romacs-mcp--object
+   "type" "object"
+   "properties" (apply #'romacs-mcp--object
+                       (cl-loop for (name . type) in properties
+                                append (list name (if (hash-table-p type) type (romacs-mcp--object "type" type)))))
+   "required" (vconcat required) "additionalProperties" :false))
+
+(defconst romacs-agent-browser--fill-schema
+  (romacs-mcp--object "anyOf" (vector (romacs-mcp--object "type" "object")
+                                      (romacs-mcp--object "type" "array" "items" (romacs-mcp--object))))
+  "The schema of an act's fill: an object, or an array of pairs.")
 
 (defmacro romacs-agent-browser--tool (name description properties required function &rest annotations)
   "Register browser tool NAME, which FUNCTION answers."
   (declare (indent 1))
   `(romacs-mcp-register-tool
     ,name ,description
-    (romacs-mcp--schema (append '(("instance" . "string")) ,properties) ,required)
+    (romacs-agent-browser--schema (append '(("instance" . "string")) ,properties) ,required)
     (lambda (arguments) (romacs-mcp--instance arguments) (,function arguments))
     ,@annotations))
 
@@ -637,8 +660,8 @@ the element ref focuses, else to the one that has the focus); select (the option
 dialog: accept or dismiss a confirm or prompt the act brings up on a hidden page (default: alerts accepted, the \
 rest dismissed); a click's text is what an accepted prompt answers. " romacs-agent-browser--inline
           romacs-agent-browser--which)
-  (append '(("page" . "integer") ("ref" . "integer") ("action" . "string") ("text" . "string")
-            ("fill" . ["object" "array"]) ("dialog" . "string"))
+  (append `(("page" . "integer") ("ref" . "integer") ("action" . "string") ("text" . "string")
+            ("fill" . ,romacs-agent-browser--fill-schema) ("dialog" . "string"))
           romacs-agent-browser--reading)
   nil romacs-agent-browser--act)
 

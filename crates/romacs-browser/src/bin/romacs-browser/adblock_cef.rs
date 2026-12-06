@@ -191,9 +191,6 @@ wrap_resource_request_handler! {
         ) -> ReturnValue {
             let Some(request) = request else { return ReturnValue::CONTINUE };
             let rtype = request.resource_type();
-            if matches!(rtype, ResourceType::XHR) {
-                crate::network::started(self.page, request.identifier());
-            }
             if is_main_resource(rtype) {
                 return ReturnValue::CONTINUE;
             }
@@ -213,20 +210,6 @@ wrap_resource_request_handler! {
                 ReturnValue::CANCEL
             } else {
                 ReturnValue::CONTINUE
-            }
-        }
-
-        fn on_resource_load_complete(
-            &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            request: Option<&mut Request>,
-            _response: Option<&mut Response>,
-            _status: UrlrequestStatus,
-            _received_content_length: i64,
-        ) {
-            if let Some(request) = request {
-                crate::network::ended(self.page, request.identifier());
             }
         }
 

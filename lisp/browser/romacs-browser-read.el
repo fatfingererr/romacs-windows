@@ -108,15 +108,23 @@
   };
   const disabled = (el) => !!el.disabled || el.getAttribute('aria-disabled') === 'true';
   const footnote = (el, text) => /^(\\[[^\\]]{1,6}\\]|\\^|\\u2191|[a-z])$/i.test(text) && (el.getAttribute('href') || '').startsWith('#');
-  const ids = new WeakMap(), elements = new Map();
+  const ids = new WeakMap(), elements = new Map(), keys = new Map();
   let nextId = 0;
-  const refOf = (el) => {
+  const keyOf = (item) => `${item.role}|${item.name}|${item.href || ''}`;
+  const refOf = (el, key) => {
     if (!ids.has(el)) { ids.set(el, nextId); elements.set(nextId, new WeakRef(el)); nextId++; }
-    return ids.get(el);
+    const ref = ids.get(el);
+    if (key) keys.set(ref, key);
+    return ref;
   };
   const elementOf = (ref) => {
     const el = elements.has(ref) && elements.get(ref).deref();
-    return el && el.isConnected ? el : null;
+    if (el && el.isConnected) return el;
+    const same = keys.has(ref) ? items().filter((item) => keyOf(item) === keys.get(ref)) : [];
+    if (same.length !== 1) return null;
+    ids.set(same[0].el, ref);
+    elements.set(ref, new WeakRef(same[0].el));
+    return same[0].el;
   };
   const hrefOf = (el) => {
     if (typeof el.href === 'string') return el.href;
@@ -153,7 +161,7 @@
   };
   const line = (item) => {
     const s = state(item.el);
-    let text = `${refOf(item.el)} ${item.role}`;
+    let text = `${refOf(item.el, keyOf(item))} ${item.role}`;
     if (item.name) text += ` ${item.name}`;
     if (item.href) text += ` -> ${clip(short(item.href), 120)}`;
     if ('checked' in s) text += s.checked ? ' [x]' : ' [ ]';
@@ -185,16 +193,26 @@
     const root = document.querySelector('main, [role=main]');
     return root && (root.innerText || '').trim().length > 200 ? root : document.body;
   };
+  const viewer = (area, first, root) => {
+    let box = area.parentElement;
+    for (let hops = 0; box && box !== root && hops < 4; hops++, box = box.parentElement) {
+      const shown = box.innerText;
+      if (shown.includes(first)) {
+        return !box.querySelector('h1, h2, h3, h4, h5, h6') && shown.length <= 2 * area.value.length + 400 ?
+          shown.trim() : '';
+      }
+    }
+    return '';
+  };
   const code = (text, root) => {
     for (const area of root.querySelectorAll('textarea[readonly], textarea[aria-readonly=true]')) {
-      const first = area.value.split('\\n').map((l) => l.trim()).find((l) => l.length > 8);
-      if (!first) continue;
-      let box = area.parentElement;
-      while (box && box !== root && !box.innerText.includes(first)) box = box.parentElement;
-      const shown = box && box !== root ? box.innerText.trim() : '';
+      const value = area.value;
+      if (!value.trim()) continue;
+      const first = value.split('\\n').map((l) => l.trim()).find((l) => l.length > 8);
+      const shown = first ? viewer(area, first, root) : '';
       const i = shown ? text.indexOf(shown) : -1;
-      text = i >= 0 ? text.slice(0, i) + area.value + text.slice(i + shown.length)
-        : text.includes(first) ? text : `${text}\\n\\n${area.value}`;
+      text = i >= 0 ? text.slice(0, i) + value + text.slice(i + shown.length)
+        : text.includes(first || value.trim()) ? text : `${text}\\n\\n${value}`;
     }
     return text;
   };
@@ -276,8 +294,11 @@
     const el = document.activeElement;
     return el && el !== document.body && el !== document.documentElement ? lineOf(el) : null;
   };
-  const head = () => ({url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last),
-                       token, focus: focused()});
+  const head = (focus) => {
+    const out = {url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token};
+    if (focus) out.focus = focused();
+    return out;
+  };
   const opensPage = (target) => !!target && !/^_(self|top|parent)$/i.test(target);
   const page = (url) => String(url).split('#')[0];
   const click = (el) => {
@@ -342,7 +363,6 @@
     token,
     read(o) {
       const out = head();
-      delete out.focus;
       const list = (o.find || o.include !== 'text') ? items() : [];
       const doc = (o.find || o.include !== 'elements' || o.section != null) ? reading() : null;
       const part = o.section != null ? section(doc, o.section) : (doc && {start: 0, end: doc.text.length});
@@ -442,12 +462,15 @@ when there is no element REF any more."
   "PAGE's element REF as an elements line, (:line LINE), or (:gone t)."
   (romacs-browser--read-call page nil nil "state" ref))
 
-(defun romacs-browser-read-head (page &optional timeout)
+(defun romacs-browser-read-head (page &optional timeout focus)
   "PAGE's :url and :title as its document says them, how many changes
 the document had (:mutations) and for how many milliseconds it has had
-none (:quiet), and the :token of the world that read them, a new one
-for each document; in TIMEOUT seconds at most (10 when nil)."
-  (romacs-browser--read-call page nil timeout "head"))
+none (:quiet), the :token of the world that read them, a new one for
+each document, and with FOCUS the line of the element that has the
+:focus, or nil; in TIMEOUT seconds at most (10 when nil)."
+  (if focus
+      (romacs-browser--read-call page nil timeout "head" t)
+    (romacs-browser--read-call page nil timeout "head")))
 
 (provide 'romacs-browser-read)
 ;;; romacs-browser-read.el ends here

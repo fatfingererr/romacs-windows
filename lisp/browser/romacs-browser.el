@@ -198,13 +198,6 @@ an error with the browser's message when the call fails."
                                     timeout)))
     (json-parse-string json :object-type 'plist :null-object nil :false-object nil)))
 
-(defun romacs-browser-network (page &optional timeout)
-  "PAGE's own requests in flight (its scripts' fetch and XHR), waiting
-TIMEOUT seconds at most: a plist, :pending how many milliseconds ago
-each started, :quiet how many since one last started or ended (nil
-when none did).  Signals an error when the browser cannot say."
-  (romacs-browser-call page "Romacs.page.network" nil timeout))
-
 ;;;; Isolated worlds
 
 (defvar romacs-browser--worlds (make-hash-table :test #'equal)

@@ -17,9 +17,11 @@
 ;; Then an answer waits until the document had no change for
 ;; `romacs-agent-browser--quiet' milliseconds, for the title and content
 ;; its scripts put in, at most `romacs-agent-browser--settle-seconds'; a
-;; page a click routed, until it no longer fetches what the click asked
-;; for (`romacs-browser-network'); a load that left the document as it
-;; was, until a download starts.
+;; page a click routed, until its title changes, or the document stayed
+;; quiet `romacs-agent-browser--title-wait' more, else its answer says the
+;; title may be the one before; a load that left the document as it was,
+;; until a download starts.  Nothing waits on the network: a page's
+;; long-lived requests (mail, chat, streams) would hold every answer.
 ;;
 ;; What a page does while a tool waits on it (a dialog it answered, a
 ;; download, a page it opened) is that tool's answer's; what it does
@@ -34,9 +36,8 @@
 
 (declare-function romacs-browser-load-ended "romacs-browser" (page))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
-(declare-function romacs-browser-read-head "romacs-browser-read" (page &optional timeout))
+(declare-function romacs-browser-read-head "romacs-browser-read" (page &optional timeout focus))
 (declare-function romacs-browser-read "romacs-browser-read" (page options &optional timeout))
-(declare-function romacs-browser-network "romacs-browser" (page &optional timeout))
 
 (defconst romacs-agent-browser--load-seconds 30 "Seconds a tool waits for a load before it answers anyway.")
 
@@ -58,21 +59,14 @@ start once it is answered.")
   "Seconds an answer waits at most for its page to settle, but one a
 click routed (`romacs-agent-browser--route-seconds').")
 
-(defconst romacs-agent-browser--route-seconds 5
-  "Seconds an answer waits at most for a page a click routed to settle:
-for what the route fetches, and its title.")
+(defconst romacs-agent-browser--route-seconds 2.5
+  "Seconds an answer waits at most for a page a click routed to settle,
+and take its new title.")
 
-(defconst romacs-agent-browser--fetch-seconds 3
-  "Seconds past its act or load an answer waits at most for the fetches
-they started, but a routed click's (`romacs-agent-browser--route-seconds').")
-
-(defconst romacs-agent-browser--network-quiet 250
-  "Milliseconds no request starts or ends before a page that fetched
-counts as done: a page may chain one fetch on another's end.")
-
-(defconst romacs-agent-browser--title-wait 800
+(defconst romacs-agent-browser--title-wait 1500
   "Milliseconds after its document went quiet an answer waits at most for
-the new title of a page a click routed to another URL.")
+the new title of a page a click routed to another URL: a router may
+fetch the page that long before it renders it.")
 
 (defconst romacs-agent-browser--head-seconds 0.5
   "Seconds a wait gives its page to say its head: the editor waits
@@ -81,7 +75,8 @@ meanwhile.")
 (defconst romacs-agent-browser--look-again 0.1
   "Seconds between two looks at a page that settles.")
 
-(defconst romacs-agent-browser--read-seconds 3 "Seconds an answer gives its page to be read.")
+(defconst romacs-agent-browser--read-seconds 1
+  "Seconds an answer gives its page to be read: the editor waits meanwhile.")
 
 (defconst romacs-agent-browser--outline-budget 1500
   "Bytes of outline an answer about a new document gives at most.")
@@ -113,8 +108,8 @@ events update (`romacs-agent-browser--heard').")
   "PAGE's answer: its URL and title as its document's HEAD (as
 `romacs-browser-read-head' gives it) says them, else as its STATE does,
 whether it loads, and NOTE; what it TOLD, a plist: the :questions it
-answered, the pages it :opened (objects), its :downloads, the element
-that has the :focus, and what came :earlier, lines; what changed since
+answered, the pages it :opened (objects), its :downloads, and the
+element that has the :focus, lines; what changed since
 the head BEFORE an act (a new document with the same URL is new
 content), and the act's FIELDS, lines."
   (let ((answer (romacs-mcp--object "page" page
@@ -136,18 +131,19 @@ content), and the act's FIELDS, lines."
     (when (plist-get told :opened) (puthash "opened" (vconcat (plist-get told :opened)) answer))
     (when (plist-get told :downloads) (puthash "downloads" (string-join (plist-get told :downloads) "\n") answer))
     (when (plist-get told :focus) (puthash "focus" (plist-get told :focus) answer))
-    (when (plist-get told :earlier) (puthash "earlier" (string-join (plist-get told :earlier) "\n") answer))
     (when note (puthash "note" note answer))
     answer))
 
 (defun romacs-agent-browser--inline (watch changed)
   "What the answer to WATCH reads of its page, `romacs-browser-read'
 options, or nil: what its tool asked for (WATCH's :read), else, when it
-is about a new document (a load the session asked for, or an act whose
-answer says CHANGED \"url\"), its outline."
+is about a new document (a load the session asked for that did not
+become a download, or an act whose answer says CHANGED \"url\"), its
+outline."
   (let ((read (plist-get watch :read)))
     (cond ((eq read 'none) nil)
           (read read)
+          ((plist-get watch :downloaded) nil)
           ((or (eq (plist-get watch :kind) 'session) (equal changed "url"))
            (list :include "outline" :budget romacs-agent-browser--outline-budget)))))
 
@@ -241,6 +237,14 @@ document's HEAD's, without a load: another page, not another fragment."
     (and (plist-get watch :routes) (not (plist-get watch :started)) before
          (not (equal (car (split-string (plist-get head :url) "#")) (car (split-string before "#")))))))
 
+(defun romacs-agent-browser--new-document-p (url before)
+  "Whether loading URL leaves a page at URL BEFORE (nil for a new page)
+for a new document, unless it becomes a download: neither about:blank
+nor another fragment of BEFORE's."
+  (and url (not (equal url "about:blank"))
+       (not (and before (string-search "#" url)
+                 (equal (car (split-string url "#")) (car (split-string before "#")))))))
+
 (defun romacs-agent-browser--same-document-p (watch head)
   "Whether a load WATCH waits for left its page's document, HEAD's, as it
 was: a navigation that became a download, or none."
@@ -250,59 +254,33 @@ was: a navigation that became a download, or none."
              (equal (plist-get head :token) (plist-get before :token))
            (member (plist-get head :url) '("" "about:blank"))))))
 
-(defun romacs-agent-browser--fetching-p (watch network now)
-  "Whether a page still fetches, as its NETWORK (`romacs-browser-network')
-says, what the act or load WATCH waits on asked for: a request that
-started since WATCH's :since has not ended, or one started or ended
-since then less than `romacs-agent-browser--network-quiet' ms ago."
-  (let ((since (* 1000 (- now (plist-get watch :since))))
-        (quiet (plist-get network :quiet)))
-    (or (cl-some (lambda (age) (< age since)) (plist-get network :pending))
-        (and (natnump quiet) (< quiet romacs-agent-browser--network-quiet) (< quiet since)))))
-
-(defun romacs-agent-browser--settle (watch head network now)
+(defun romacs-agent-browser--settle (watch head now)
   "Whether WATCH's page, whose document's HEAD is as it is at NOW, has
 settled: t, else when to look again, a `float-time', or `capped' at
-WATCH's :settle-by, or while the page fetches what WATCH asked for,
-`romacs-agent-browser--fetch-seconds' past its :since, a routed click's
-`romacs-agent-browser--route-seconds'.  It has once its
-document had no change for `romacs-agent-browser--quiet' milliseconds;
-a load that left the
-document as it was, once a download started; once its NETWORK
-\(`romacs-browser-network', nil when not asked or the browser cannot
-say) no longer fetches what WATCH asked for, as a router moves the URL
-and a page fills in once their fetches end; a page a click routed
+WATCH's :settle-by.  It has once its document had no change for
+`romacs-agent-browser--quiet' milliseconds; a load that left the
+document as it was, once a download started; a page a click routed
 \(`romacs-agent-browser--routed-p'), once its title is no longer the one
 before, else once the document was quiet
 `romacs-agent-browser--title-wait' milliseconds more."
   (let ((quiet (plist-get head :quiet))
-        (by (plist-get watch :settle-by))
-        (again (+ now romacs-agent-browser--look-again)))
-    (cond ((>= now (if (and network (romacs-agent-browser--fetching-p watch network now))
-                       (max by (+ (plist-get watch :since)
-                                  (if (plist-get watch :routes) romacs-agent-browser--route-seconds
-                                    romacs-agent-browser--fetch-seconds)))
-                     by))
-           'capped)
+        (by (plist-get watch :settle-by)))
+    (cond ((>= now by) 'capped)
           ((< quiet romacs-agent-browser--quiet) (min by (+ now (/ (- romacs-agent-browser--quiet quiet) 1000.0))))
-          ((and (romacs-agent-browser--same-document-p watch head) (not (plist-get watch :downloaded))) again)
-          ((and network (romacs-agent-browser--fetching-p watch network now)) again)
-          ((not (romacs-agent-browser--routed-p watch head)) t)
-          ((not (equal (plist-get head :title) (plist-get (plist-get watch :before) :title))) t)
-          ((< quiet (+ romacs-agent-browser--quiet romacs-agent-browser--title-wait)) again)
+          ((or (and (romacs-agent-browser--same-document-p watch head) (not (plist-get watch :downloaded)))
+               (and (romacs-agent-browser--routed-p watch head)
+                    (equal (plist-get head :title) (plist-get (plist-get watch :before) :title))
+                    (< quiet (+ romacs-agent-browser--quiet romacs-agent-browser--title-wait))))
+           (min by (+ now romacs-agent-browser--look-again)))
           (t t))))
 
-(defun romacs-agent-browser--settle-note (watch head network now)
-  "What the answer to WATCH says of its page, HEAD's, as it settled at NOW:
-nil, but for a page that still fetched what WATCH asked for, as its
-NETWORK says, or a page a click routed that kept its title, which may be
+(defun romacs-agent-browser--settle-note (watch head)
+  "What the answer to WATCH says of its page, HEAD's, once it settled:
+nil, but for a page a click routed that kept its title, which may be
 the one before."
-  (cond ((and network (romacs-agent-browser--fetching-p watch network now))
-         (format "The page still fetched after %s s: what it shows may change"
-                 (if (plist-get watch :routes) romacs-agent-browser--route-seconds romacs-agent-browser--fetch-seconds)))
-        ((and (romacs-agent-browser--routed-p watch head)
-              (equal (plist-get head :title) (plist-get (plist-get watch :before) :title)))
-         "The page's title may be the one before: it did not change")))
+  (and (romacs-agent-browser--routed-p watch head)
+       (equal (plist-get head :title) (plist-get (plist-get watch :before) :title))
+       "The page's title may be the one before: it did not change"))
 
 ;;;; Waiting
 
@@ -335,42 +313,42 @@ URL and title as its state says them, else the URL it opened at."
                                (if (member (plist-get state :url) '(nil "" "about:blank")) (cdr opened) (plist-get state :url)))
                         "title" (or (plist-get state :title) ""))))
 
-(defun romacs-agent-browser--network (page)
-  "PAGE's requests in flight (`romacs-browser-network'), or nil when the
-browser cannot say."
-  (ignore-errors (romacs-browser-network page romacs-agent-browser--head-seconds)))
-
-(defun romacs-agent-browser--head (page &optional timeout)
-  "PAGE's document head (`romacs-browser-read-head'), in TIMEOUT seconds
-at most (`romacs-agent-browser--head-seconds' when nil), or nil when
-PAGE is gone, dead, held by a question it asks the user, or slow."
+(defun romacs-agent-browser--head (page &optional timeout focus)
+  "PAGE's document head (`romacs-browser-read-head'), with the line of
+the element that has the focus when FOCUS, in TIMEOUT seconds at most
+\(`romacs-agent-browser--head-seconds' when nil), or nil when PAGE is
+gone, dead, held by a question it asks the user, or slow."
   (let ((state (romacs-agent-browser--state page)))
     (and state (not (plist-get state :dead))
-         (ignore-errors (romacs-browser-read-head page (or timeout romacs-agent-browser--head-seconds))))))
+         (ignore-errors (romacs-browser-read-head page (or timeout romacs-agent-browser--head-seconds) focus)))))
 
 (defun romacs-agent-browser--reply (watch head note)
   "The answer to WATCH: its page with HEAD, NOTE and the act's own note,
-what the page did meanwhile and before, and the page read as WATCH says
-\(`romacs-agent-browser--inline') unless it is gone, asks the user, or
-NOTE says why it has no HEAD."
+what the page did meanwhile and before, and, when it has HEAD and is
+neither gone nor asking the user, the page read as WATCH says
+\(`romacs-agent-browser--inline').  What came before is told once the
+read is in: a quit meanwhile leaves it for the next answer."
   (let* ((page (car watch))
          (w (cdr watch))
-         (earlier (romacs-agent-browser--take-late page))
          (notes (delq nil (list note (plist-get w :note))))
          (answer (romacs-agent-browser--answer-object
                   page (romacs-agent-browser--state page) head (and notes (string-join notes ". "))
                   (list :questions (plist-get w :questions) :downloads (plist-get w :downloads)
                         :opened (mapcar #'romacs-agent-browser--opened-object (plist-get w :opened))
-                        :focus (and (plist-get w :press) (plist-get head :focus)) :earlier earlier)
+                        :focus (and (plist-get w :press) (plist-get head :focus)))
                   (plist-get w :before) (plist-get w :fields)))
-         (read (and (or head (not note)) (not (plist-get w :gone)) (not (plist-get w :asked))
-                    (romacs-agent-browser--inline w (gethash "changed" answer)))))
-    (puthash page (plist-get w :label) romacs-agent-browser--last)
-    (if (not read)
-        answer
-      (romacs-agent-browser--with-read
-       answer (condition-case err (romacs-browser-read page read romacs-agent-browser--read-seconds)
-                (error (list :error (format "The page could not be read: %s" (error-message-string err)))))))))
+         (read (and head (not (plist-get w :gone)) (not (plist-get w :asked))
+                    (romacs-agent-browser--inline w (gethash "changed" answer))))
+         (answer (if (not read)
+                     answer
+                   (romacs-agent-browser--with-read
+                    answer (condition-case err (romacs-browser-read page read romacs-agent-browser--read-seconds)
+                             (error (list :error (format "The page could not be read: %s"
+                                                         (error-message-string err))))))))
+         (earlier (romacs-agent-browser--take-late page)))
+    (when earlier (puthash "earlier" (string-join earlier "\n") answer))
+    (unless (plist-get w :gone) (puthash page (plist-get w :label) romacs-agent-browser--last))
+    answer))
 
 (defun romacs-agent-browser--next-check (watch at)
   "Have WATCH's wait look again at AT, a `float-time'; nil."
@@ -379,9 +357,10 @@ NOTE says why it has no HEAD."
   nil)
 
 (defun romacs-agent-browser--settled (watch verdict now)
-  "The answer to WATCH, whose load wait ended as VERDICT at NOW, once its
-page settled (`romacs-agent-browser--settle'), in
-`romacs-agent-browser--settle-seconds' at most; else nil.  An answer
+  "The answer to WATCH, whose load wait ended as VERDICT at NOW (taken
+again once the page said its head), once its page settled
+\(`romacs-agent-browser--settle'), in `romacs-agent-browser--settle-seconds'
+at most; else nil.  An answer
 with a note (the page closed, asks the user, still loads) does not ask
 the page."
   (let ((note (romacs-agent-browser--note (cdr watch) verdict)))
@@ -389,13 +368,12 @@ the page."
       (setcdr watch (plist-put (cdr watch) :settle-by
                                (+ now (if (plist-get (cdr watch) :routes) romacs-agent-browser--route-seconds
                                         romacs-agent-browser--settle-seconds)))))
-    (let* ((head (and (not note) (romacs-agent-browser--head (car watch))))
-           (network (and head (>= (plist-get head :quiet) romacs-agent-browser--quiet)
-                         (romacs-agent-browser--network (car watch))))
-           (settled (or (null head) (romacs-agent-browser--settle (cdr watch) head network now))))
+    (let* ((head (and (not note) (romacs-agent-browser--head (car watch) nil (plist-get (cdr watch) :press))))
+           (now (float-time))
+           (settled (or (null head) (romacs-agent-browser--settle (cdr watch) head now))))
       (if (memq settled '(t capped))
           (list (romacs-agent-browser--reply
-                 watch head (or note (and head (romacs-agent-browser--settle-note (cdr watch) head network now)))))
+                 watch head (or note (and head (romacs-agent-browser--settle-note (cdr watch) head)))))
         (let ((at (max settled (+ now 0.01))))
           (setcdr watch (plist-put (cdr watch) :look-at at))
           (romacs-agent-browser--next-check watch at))))))
@@ -406,6 +384,7 @@ look at its page again (:look-at), and nothing ended or stopped the
 page: an event, as every page's wakes every wait, which a settling wait
 does not need."
   (and (plist-get watch :look-at) (not (plist-get watch :gone)) (not (plist-get watch :asked))
+       (not (plist-get watch :downloaded))
        (< now (- (plist-get watch :look-at) 0.005))))
 
 (defun romacs-agent-browser--answer (watch)

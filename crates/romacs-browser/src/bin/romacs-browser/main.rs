@@ -22,7 +22,6 @@ mod downloads;
 mod ffi;
 mod gui;
 mod keys;
-mod network;
 mod paint;
 mod pointer;
 mod popups;
