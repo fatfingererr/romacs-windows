@@ -96,8 +96,8 @@
     return !target || target === '_self';
   };
   const clickLoads = (el) => {
-    let loads = false, submitted = null;
-    const hear = (e) => { if (!e.destination.sameDocument && !e.downloadRequest) loads = true; };
+    let navigated = null, submitted = null;
+    const hear = (e) => { if (!e.destination.sameDocument && !e.downloadRequest) navigated = e; };
     const submit = (e) => { submitted = e; };
     if (window.navigation) navigation.addEventListener('navigate', hear);
     addEventListener('submit', submit, true);
@@ -105,7 +105,7 @@
       if (window.navigation) navigation.removeEventListener('navigate', hear);
       removeEventListener('submit', submit, true);
     }
-    return loads || submits(submitted);
+    return (!!navigated && !navigated.defaultPrevented) || submits(submitted);
   };
   const role = (el) => el.getAttribute('role') || el.tagName.toLowerCase();
   const typesText = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||

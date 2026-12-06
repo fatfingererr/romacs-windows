@@ -138,6 +138,17 @@ page is dead and its `start-failed' event says what to do."
   (puthash page buffer romacs-browser--buffers)
   (with-current-buffer buffer (setq romacs-browser-page page)))
 
+(defun romacs-browser-page-buffer (page)
+  "The live buffer that owns PAGE, or nil."
+  (let ((buffer (gethash page romacs-browser--buffers)))
+    (and (buffer-live-p buffer) buffer)))
+
+(defun romacs-browser-pages ()
+  "The pages live buffers own, by id."
+  (let ((pages nil))
+    (maphash (lambda (page buffer) (when (buffer-live-p buffer) (push page pages))) romacs-browser--buffers)
+    (sort pages #'<)))
+
 (defun romacs-browser-navigate (page url)
   "Load URL in PAGE."
   (romacs-browser--navigate page url))

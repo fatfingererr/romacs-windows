@@ -45,13 +45,10 @@
 (declare-function romacs-browser-hint-act "romacs-browser-hint" (page element action &optional value))
 (declare-function romacs-browser-hint-world-gone-p "romacs-browser-hint" (err))
 (declare-function romacs-browser-url-from-input "romacs-browser-url" (input))
-(declare-function romacs-browser-mode "romacs-browser-mode" ())
-(declare-function romacs-browser-view-attach "romacs-browser-view" (page))
-(declare-function romacs-browser--on-own-event "romacs-browser-mode" (type plist))
-(declare-function romacs-browser--sync-views "romacs-browser-view" (&rest _))
-(defvar romacs-browser--buffers)
+(declare-function romacs-browser-page-buffer "romacs-browser" (page))
+(declare-function romacs-browser-pages "romacs-browser" ())
+(declare-function romacs-browser-show-page-in-buffer "romacs-browser-show" (buffer))
 (defvar romacs-browser-page)
-(defvar romacs-browser--hint-context)
 
 (defcustom romacs-agent-browser-idle-close 1800
   "Seconds a page an agent opened, and never showed, may go unused before
@@ -225,7 +222,9 @@ what it asks the user."
               (if (plist-get watch :started) (plist-put watch :loaded t) watch)))
     ((or 'load-finished 'load-failed) (plist-put (plist-put watch :started t) :loaded t))
     ((or 'crashed 'dead 'closed 'start-failed) (plist-put watch :gone type))
-    ('prompt (plist-put watch :asked (or (plist-get plist :message) (format "%s" (plist-get plist :type)))))
+    ('prompt (plist-put watch :asked (let ((message (plist-get plist :message)))
+                                       (if (and message (not (string-empty-p message))) message
+                                         (format "%s" (plist-get plist :type))))))
     (_ watch)))
 
 (defun romacs-agent-browser--verdict (watch now ended)
@@ -268,8 +267,7 @@ seconds at NOW."
 
 (defun romacs-agent-browser--buffer (page)
   "The live buffer that owns PAGE, or nil."
-  (let ((buffer (gethash page romacs-browser--buffers)))
-    (and (buffer-live-p buffer) buffer)))
+  (romacs-browser-page-buffer page))
 
 (defun romacs-agent-browser--seen ()
   "The pages the windows show, the one the user works in first."
@@ -323,13 +321,15 @@ seconds, and forget those whose buffer is gone."
 
 (defun romacs-agent-browser--claim (opener plist)
   "Keep the page OPENER opened, PLIST's :popup-page, hidden as OPENER is
-when OPENER is an agent's hidden page: its buffer, else nil."
-  (let ((page (plist-get plist :popup-page)))
-    (when (and (gethash opener romacs-agent-browser--opened) (romacs-agent-browser--state page))
+when OPENER is an agent's hidden page: its buffer, else nil.  A dead
+one is an agent's too, for browser_pages to say so."
+  (let* ((page (plist-get plist :popup-page))
+         (state (romacs-agent-browser--state page)))
+    (when (and state (gethash opener romacs-agent-browser--opened))
       (let ((buffer (generate-new-buffer " *agent web*")))
         (romacs-browser-own-page page buffer)
         (romacs-agent-browser--keep page buffer)
-        (romacs-browser--hidden page nil)
+        (unless (plist-get state :dead) (romacs-browser--hidden page nil))
         buffer))))
 
 (defun romacs-agent-browser--hear (page type plist)
@@ -350,22 +350,9 @@ when OPENER is an agent's hidden page: its buffer, else nil."
 (defun romacs-agent-browser--show (page)
   "Make PAGE's buffer a browser buffer and show it beside what the user
 is in; the refs of its last snapshot stay."
-  (require 'romacs-browser-mode)
-  (let ((buffer (romacs-agent-browser--buffer page)))
-    (with-current-buffer buffer
-      (unless (derived-mode-p 'romacs-browser-mode)
-        (let ((world romacs-browser--hint-context))
-          (rename-buffer (generate-new-buffer-name "*web*"))
-          (romacs-browser-mode)
-          (setq romacs-browser--hint-context world)
-          (romacs-browser-view-attach page)
-          (romacs-browser--on-own-event 'state (romacs-browser-page-state page)))))
-    (remhash page romacs-agent-browser--opened)
-    (unless (get-buffer-window buffer 'visible)
-      (save-selected-window
-        (display-buffer buffer '((display-buffer-reuse-window display-buffer-use-some-window display-buffer-pop-up-window)
-                                 (inhibit-same-window . t)))))
-    (romacs-browser--sync-views)))
+  (require 'romacs-browser-show)
+  (remhash page romacs-agent-browser--opened)
+  (romacs-browser-show-page-in-buffer (romacs-agent-browser--buffer page)))
 
 ;;;; Answers
 
@@ -376,7 +363,7 @@ state's, and why as the note."
   (let ((state (romacs-agent-browser--state page)))
     (if (null state)
         (romacs-mcp--object "page" page "note" (or note "The page closed"))
-      (let ((document (unless (plist-get state :dead)
+      (let ((document (unless (or note (plist-get state :dead))
                         (condition-case err
                             (plist-get (plist-get (romacs-browser-call page "Runtime.evaluate"
                                                                        '(:expression "[location.href, document.title]"
@@ -428,21 +415,19 @@ asked for) or `act' (one an act starts, which has START seconds to)."
          (buffer (generate-new-buffer " *agent web*"))
          (page (condition-case err (romacs-browser-open-page url buffer)
                  (error (kill-buffer buffer) (signal (car err) (cdr err))))))
-    (romacs-agent-browser--keep page buffer)
-    (prog1 (romacs-agent-browser--wait (romacs-agent-browser--watch page 'session nil))
-      (when (eq (romacs-agent-browser--arg arguments "show") t) (romacs-agent-browser--show page)))))
+    (if (eq (romacs-agent-browser--arg arguments "show") t)
+        (romacs-agent-browser--show page)
+      (romacs-agent-browser--keep page buffer))
+    (romacs-agent-browser--wait (romacs-agent-browser--watch page 'session nil))))
 
 (defun romacs-agent-browser--pages (_arguments)
   "The pages there are: the user's browser buffers' and agents'."
   (require 'romacs-browser)
-  (let ((seen (romacs-agent-browser--seen)) (pages nil))
-    (maphash (lambda (page buffer)
-               (when-let* (((buffer-live-p buffer)) (state (romacs-agent-browser--state page)))
-                 (push (cons page state) pages)))
-             romacs-browser--buffers)
+  (let ((seen (romacs-agent-browser--seen)))
     (romacs-mcp--object
-     "pages" (vconcat (cl-loop for (page . state) in (sort pages (lambda (a b) (< (car a) (car b))))
-                               collect (romacs-mcp--object
+     "pages" (vconcat (cl-loop for page in (romacs-browser-pages)
+                               for state = (romacs-agent-browser--state page)
+                               when state collect (romacs-mcp--object
                                         "page" page "url" (plist-get state :url) "title" (plist-get state :title)
                                         "shown" (if (memq page seen) t :false)
                                         "hidden" (if (gethash page romacs-agent-browser--opened) t :false)
@@ -505,7 +490,7 @@ hides holds those until it is shown."
       (let* ((asked nil)
              (result (condition-case err (romacs-agent-browser--perform page action ref text)
                        (error (unless (romacs-browser-asking-error-p err) (signal (car err) (cdr err)))
-                              (setq asked "The act ran, and the page asks the user a question, which they answer in Romacs"))))
+                              (setq asked "The page asks the user a question, which they answer in Romacs"))))
              (start (and (not asked) (romacs-agent-browser--act-start action result))))
         (if start
             (romacs-agent-browser--wait (romacs-agent-browser--watch page 'act start))

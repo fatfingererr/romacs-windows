@@ -81,27 +81,22 @@ its own, shown as `romacs-browser-popup-action' says for PLIST's
 :disposition, unless one of `romacs-browser-popup-claim-functions' took
 it; the `popup' event's handler.  Returns the buffer, or nil when the
 page is gone already (it closed in the same batch of events)."
-  (or (run-hook-with-args-until-success 'romacs-browser-popup-claim-functions opener plist)
-      (romacs-browser-popup--own plist)))
-
-(defun romacs-browser-popup--own (plist)
-  "Give the page a page opened, PLIST's :popup-page, a browser buffer
-shown as `romacs-browser-popup-action' says: `romacs-browser-popup-open'."
   ;; The mode needs this file: it loads here, not at its top.
   (require 'romacs-browser-mode)
-  (let* ((page (plist-get plist :popup-page))
-         (state (ignore-errors (romacs-browser-page-state page)))
-         (buffer (and state (generate-new-buffer "*web*"))))
-    (when buffer
-      (with-current-buffer buffer
-        (romacs-browser-mode)
-        (setq romacs-browser-popup-p t)
-        (romacs-browser-view-attach page)
-        ;; Its first states came before its buffer did.
-        (romacs-browser--on-own-event 'state state))
-      (romacs-browser-popup--show buffer (romacs-browser-popup--action (plist-get plist :disposition)))
-      (romacs-browser--sync-views))
-    buffer))
+  (or (run-hook-with-args-until-success 'romacs-browser-popup-claim-functions opener plist)
+      (let* ((page (plist-get plist :popup-page))
+             (state (ignore-errors (romacs-browser-page-state page)))
+             (buffer (and state (generate-new-buffer "*web*"))))
+        (when buffer
+          (with-current-buffer buffer
+            (romacs-browser-mode)
+            (setq romacs-browser-popup-p t)
+            (romacs-browser-view-attach page)
+            ;; Its first states came before its buffer did.
+            (romacs-browser--on-own-event 'state state))
+          (romacs-browser-popup--show buffer (romacs-browser-popup--action (plist-get plist :disposition)))
+          (romacs-browser--sync-views))
+        buffer)))
 
 (defun romacs-browser-popup-closed ()
   "Apply `romacs-browser-popup-close-action' to this buffer after its

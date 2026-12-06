@@ -247,5 +247,27 @@
       (romacs--browser-dispatch)
       (delete-directory dir t))))
 
+(ert-deftest romacs-agent-browser-show-keeps-the-refs-on-cef ()
+  (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
+  (unless (file-executable-p (expand-file-name "romacs-browser" invocation-directory)) (ert-skip "no browser helper"))
+  (let ((file (make-temp-file "romacs-agent-browser" nil ".html" "<!doctype html><title>One</title><input>"))
+        (romacs-browser-cef-path '("/usr/lib/cef"))
+        page)
+    (unwind-protect
+        (let* ((opened (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (concat "file://" file)))
+               (snapshot (progn (setq page (gethash "page" opened))
+                                (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page))))
+          (romacs-agent-browser-tests--call #'romacs-agent-browser--show-tool "page" page)
+          (should (eq (buffer-local-value 'major-mode (romacs-agent-browser--buffer page)) 'romacs-browser-mode))
+          (should-not (string-prefix-p " " (buffer-name (romacs-agent-browser--buffer page))))
+          (should-not (gethash page romacs-agent-browser--opened))
+          (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "type"
+                                            "ref" (romacs-agent-browser-tests--ref snapshot "input") "text" "kept")
+          (should (equal (romacs-agent-browser-tests--value page "document.querySelector('input').value") "kept")))
+      (when-let* ((buffer (and page (romacs-agent-browser--buffer page)))) (kill-buffer buffer))
+      (romacs-browser-shutdown)
+      (romacs--browser-dispatch)
+      (delete-file file))))
+
 (provide 'romacs-agent-browser-tests)
 ;;; romacs-agent-browser-tests.el ends here
