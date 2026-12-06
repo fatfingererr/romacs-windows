@@ -678,6 +678,21 @@ Do \\[describe-key] on the following bindings to discover what they do.
   (setq-local hs-c-start-regexp "<!--")
   (setq-local hs-forward-sexp-function #'sgml-skip-tag-forward))
 
+;;;###autoload
+(define-derived-mode xml-mode sgml-mode "XML"
+  "Major mode for editing XML documents.
+SGML mode with `sgml-xml-mode' on, whatever the file's prolog says."
+  (setq-local sgml-xml-mode t)
+  (kill-local-variable 'skeleton-transformation-function)
+  ;; <pre> is HTML's; XML leaves only comments and tags alone.
+  (setq-local tildify-foreach-region-function
+              (apply-partially 'tildify-foreach-ignore-environments
+                               '(("<! *--" . "-- *>") ("<" . ">")))))
+
+;; GNU's nxml-mode is gone; code that names it gets XML mode.
+;;;###autoload
+(defalias 'nxml-mode #'xml-mode)
+
 (defun sgml-comment-indent ()
   (if (looking-at "--") comment-column 0))
 

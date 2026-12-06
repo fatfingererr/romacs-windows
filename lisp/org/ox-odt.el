@@ -136,7 +136,6 @@
 (declare-function org-create-math-formula "org" (latex-frag &optional mathml-file))
 (declare-function browse-url-file-url "browse-url" (file))
 
-(defvar nxml-auto-insert-xml-declaration-flag) ; nxml-mode.el
 (defvar archive-zip-extract)		       ; arc-mode.el
 (defvar hfy-end-span-handler)		       ; htmlfontify.el
 (defvar hfy-begin-span-handler)		       ; htmlfontify.el
@@ -154,13 +153,11 @@ This affects IDs that are determined from the ID property.")
 (defconst org-odt-lib-dir
   (file-name-directory (or load-file-name (buffer-file-name)))
   "Location of ODT exporter.
-Use this to infer values of `org-odt-styles-dir' and
-`org-odt-schema-dir'.")
+Use this to infer the value of `org-odt-styles-dir'.")
 
 (defvar org-odt-data-dir (expand-file-name "../../etc/" org-odt-lib-dir)
   "Data directory for ODT exporter.
-Use this to infer values of `org-odt-styles-dir' and
-`org-odt-schema-dir'.")
+Use this to infer the value of `org-odt-styles-dir'.")
 
 (defconst org-odt-special-string-regexps
   '(("\\\\-" . "&#x00ad;\\1")		; shy
@@ -176,13 +173,6 @@ Use this to infer values of `org-odt-styles-dir' and
                (?\N{U+10000} . ?\N{U+10FFFF}))))
   "Regexp matching forbidden XML1.0 characters.
 https://www.w3.org/TR/REC-xml/#charsets")
-
-(defconst org-odt-schema-dir-list
-  (list (expand-file-name "./schema/" org-odt-data-dir))
-  "List of directories to search for OpenDocument schema files.
-Use this list to set the default value of `org-odt-schema-dir'.
-The entries in this list are populated heuristically based on the
-values of `org-odt-lib-dir' and `org-odt-data-dir'.")
 
 (defconst org-odt-styles-dir-list
   (list
@@ -396,64 +386,6 @@ regular use.  Turn this on if you need to examine the xml
 visually."
   :version "24.1"
   :type 'boolean)
-
-
-;;;; Document schema
-
-(require 'rng-loc)
-(defcustom org-odt-schema-dir
-  (cl-find-if
-   (lambda (dir)
-     (and dir
-	  (file-expand-wildcards
-	   (expand-file-name "od-manifest-schema*.rnc" dir))
-	  (file-expand-wildcards (expand-file-name "od-schema*.rnc" dir))
-	  (file-readable-p (expand-file-name "schemas.xml" dir))))
-   org-odt-schema-dir-list)
-  "Directory that contains OpenDocument schema files.
-
-This directory contains:
-1. rnc files for OpenDocument schema
-2. a \"schemas.xml\" file that specifies locating rules needed
-   for auto validation of OpenDocument XML files.
-
-Use the customize interface to set this variable.  This ensures
-that `rng-schema-locating-files' is updated and auto-validation
-of OpenDocument XML takes place based on the value
-`rng-nxml-auto-validate-flag'.
-
-The default value of this variable varies depending on the
-version of org in use and is initialized from
-`org-odt-schema-dir-list'.  The OASIS schema files are available
-only in the org's private git repository.  It is *not* bundled
-with GNU ELPA tar or standard Emacs distribution."
-  :type '(choice
-	  (const :tag "Not set" nil)
-	  (directory :tag "Schema directory"))
-  :version "24.1"
-  :set
-  (lambda (var value)
-    "Set `org-odt-schema-dir'.
-Also add it to `rng-schema-locating-files'."
-    (let ((schema-dir value))
-      (set-default-toplevel-value var
-	   (if (and
-		(file-expand-wildcards
-		 (expand-file-name "od-manifest-schema*.rnc" schema-dir))
-		(file-expand-wildcards
-		 (expand-file-name "od-schema*.rnc" schema-dir))
-		(file-readable-p
-		 (expand-file-name "schemas.xml" schema-dir)))
-	       schema-dir
-	     (when value
-	       (message "Error (ox-odt): %s has no OpenDocument schema files"
-			value))
-	     nil)))
-    (when org-odt-schema-dir
-      (eval-after-load 'rng-loc
-	'(add-to-list 'rng-schema-locating-files
-		      (expand-file-name "schemas.xml"
-					org-odt-schema-dir))))))
 
 
 ;;;; Document styles
@@ -4100,8 +4032,7 @@ INFO is the communication channel."
   (make-directory (concat org-odt-zip-dir "META-INF"))
   (let ((manifest-file (concat org-odt-zip-dir "META-INF/manifest.xml")))
     (with-current-buffer
-	(let ((nxml-auto-insert-xml-declaration-flag nil))
-	  (find-file-noselect manifest-file t))
+	(find-file-noselect manifest-file t)
       (insert
        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
      <manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">\n")
@@ -4261,11 +4192,8 @@ MathML source to kill ring depending on the value of
 		       (file-name-directory buffer-file-name)))))
     (org-odt--export-wrap
      filename
-     (let* ((buffer (progn
-		      (require 'nxml-mode)
-		      (let ((nxml-auto-insert-xml-declaration-flag nil))
-			(find-file-noselect (concat org-odt-zip-dir
-						    "content.xml") t))))
+     (let* ((buffer (find-file-noselect (concat org-odt-zip-dir
+						"content.xml") t))
 	    (coding-system-for-write 'utf-8)
 	    (save-buffer-coding-system 'utf-8))
        (set-buffer buffer)
@@ -4330,11 +4258,8 @@ Return output file's name."
 	       ;; Initialize content.xml and kick-off the export
 	       ;; process.
 	       (let ((out-buf
-		      (progn
-			(require 'nxml-mode)
-			(let ((nxml-auto-insert-xml-declaration-flag nil))
-			  (find-file-noselect
-			   (concat org-odt-zip-dir "content.xml") t))))
+		      (find-file-noselect
+		       (concat org-odt-zip-dir "content.xml") t))
 		     (output (org-export-as
 			      'odt ,subtreep ,visible-only nil ,ext-plist)))
 		 (with-current-buffer out-buf
@@ -4351,11 +4276,8 @@ Return output file's name."
 	      (hfy-user-sheet-assoc nil))
 	 ;; Initialize content.xml and kick-off the export process.
 	 (let ((output (org-export-as 'odt subtreep visible-only nil ext-plist))
-	       (out-buf (progn
-			  (require 'nxml-mode)
-			  (let ((nxml-auto-insert-xml-declaration-flag nil))
-			    (find-file-noselect
-			     (concat org-odt-zip-dir "content.xml") t)))))
+	       (out-buf (find-file-noselect
+			 (concat org-odt-zip-dir "content.xml") t)))
 	   (with-current-buffer out-buf (erase-buffer) (insert output))))))))
 
 
