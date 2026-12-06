@@ -72,7 +72,9 @@ fn logical_lines_to_the_goal_column() {
 }
 
 /// Folded text: both kinds of motion step over hidden lines;
-/// `line-move-ignore-invisible` nil counts them in logical motion.
+/// `line-move-ignore-invisible` nil counts them in logical motion, and
+/// `move-to-column` on the hidden line then skips its hidden text to the
+/// newline that shows, as pinned GNU lands (19).
 #[test]
 fn folded_lines_are_skipped() {
     let text = r#"(insert "a1" (propertize "\nhidden1\nhidden2" 'invisible t) "\nb1\n")"#;
@@ -83,7 +85,7 @@ fn folded_lines_are_skipped() {
     assert_eq!(line_move(&mut h, 1, "nil", false), "(t 21)", "logical");
     assert_eq!(line_move(&mut h, -1, "next-line", false), "(t 2)", "logical, up");
     h.eval("(setq line-move-ignore-invisible nil)");
-    assert_eq!(line_move(&mut h, 1, "nil", false), "(t 5)", "hidden lines counted");
+    assert_eq!(line_move(&mut h, 1, "nil", false), "(t 19)", "hidden lines counted");
 }
 
 /// Logical motion into another field is held at its edge, as

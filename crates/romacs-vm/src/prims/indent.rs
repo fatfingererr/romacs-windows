@@ -82,12 +82,12 @@ fn indent_to(cx, column: Value; optional minimum: Value) -> Step {
 defsubr! { name = "move-to-column", gnu = "indent.c:1112", effect = Global,
 fn move_to_column(cx, column: Value; optional force: Value) -> Step {
     let goal = column.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", column))?;
-    let (reached, prev_byte, prev_column, prev_char) = cx.scan_to_column(goal as usize)?;
-    let reached = reached as i64;
+    let scan = cx.quittable(|cx| cx.scan_to_column(goal as usize))?;
+    let (reached, (prev_pos, prev_column, prev_char)) = (scan.column as i64, scan.prev);
     let goal_value = Value::integer(goal).unwrap();
-    if force != Value::NIL && reached > goal && prev_char == Some('\t') && (prev_column as i64) < goal {
+    if force != Value::NIL && reached > goal && prev_char == Some('\t') && (prev_column as i64) < goal && prev_pos < scan.pos {
         // Spaces before the tab first, so a marker after the tab moves.
-        cx.set_point_byte(prev_byte)?;
+        cx.goto_char_position(prev_pos)?;
         let spaces = Value::integer(goal - prev_column as i64).unwrap();
         let insert = cx.intern("insert-char");
         return Ok(Step::Call { f: insert, args: vec![Value::integer(32).unwrap(), spaces, Value::TRUE],

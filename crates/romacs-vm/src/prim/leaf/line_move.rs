@@ -110,14 +110,17 @@ impl Leaf<'_> {
         let (at, moved) = self.vm.visible_line_motion(window, buffer, byte, arg, o.hide_invisible).map_err(|e| self.rows_fault(e))?;
         self.goto_char_position(self.position_of(buffer, at)?)?;
         if moved != arg {
-            if arg > 0 { self.scan_to_column(usize::MAX)?; }
+            if arg > 0 {
+                let end = self.line_field_position(Value::NIL, true)?.integer_value().unwrap_or(opoint);
+                self.goto_char_position(end)?;
+            }
             return Ok(false);
         }
         let column = o.goal_column.or_else(|| self.number(goal)).unwrap_or(0.0);
         let to_eol = o.goal_column.is_none() && goal == ends;
         let rows = o.visual && o.interactive && self.vm.window_options_wrap(window, buffer).map_err(Fault::Error)? != romacs_layout_input::LineWrap::Truncate;
         if to_eol || !rows {
-            self.scan_to_column(if to_eol { usize::MAX } else { column.max(0.0) as usize })?;
+            self.line_move_to_column(if to_eol { usize::MAX } else { column.max(0.0) as usize }, o.hide_invisible)?;
         } else {
             let column = self.float(column);
             let motion = self.cons(column, Value::integer(0).map_err(Fault::Error)?);
@@ -125,6 +128,58 @@ impl Leaf<'_> {
         }
         self.keep_field(buffer, opoint)?;
         Ok(true)
+    }
+
+    /// simple.el `line-move-to-column`: point to column GOAL of its line
+    /// (the line's start for 0). Where that leaves it after hidden text
+    /// and IGNORE (`line-move-ignore-invisible`) is on, hidden text after
+    /// it is passed when that reaches a later column, toward GOAL again;
+    /// else point goes back before the hidden text, as far as the line's
+    /// start.
+    fn line_move_to_column(&mut self, mut goal: usize, ignore: bool) -> std::result::Result<(), Fault> {
+        loop {
+            self.native_poll()?;
+            if goal == 0 { self.goto_line_edge(false)?; } else { self.scan_to_column(goal)?; }
+            let (normal, start) = (self.point()?, self.line_edge(false)?);
+            if !ignore || normal == start || self.invisible_at(normal - 1)? == 0 { return Ok(()); }
+            let column = self.column_number()?;
+            let zv = self.buffer_shape()?.zv;
+            let past = self.hidden_change(normal, zv)?;
+            self.goto_char_position(past)?;
+            let reached = self.column_number()?;
+            if reached > column { goal = (reached + goal).saturating_sub(column); continue; }
+            let before = self.hidden_change(normal, start)?;
+            return self.goto_char_position(before);
+        }
+    }
+
+    /// From AT toward LIMIT (either way), the first position where hidden
+    /// text stops: forward, one not hidden; back, one not after hidden.
+    fn hidden_change(&mut self, mut at: i64, limit: i64) -> std::result::Result<i64, Fault> {
+        let key = self.known_symbol(Known::Invisible);
+        let forward = limit > at;
+        while at != limit && self.invisible_at(if forward { at } else { at - 1 })? != 0 {
+            let (pos, end) = (Value::integer(at).map_err(Fault::Error)?, Value::integer(limit).map_err(Fault::Error)?);
+            let next = if forward { self.next_single_char_property_change(pos, key, Value::NIL, end)? }
+                else { self.previous_single_char_property_change(pos, key, Value::NIL, end)? };
+            at = next.integer_value().unwrap_or(limit);
+        }
+        Ok(at)
+    }
+
+    /// The position of point's line's start (or, with END, its end),
+    /// newlines alone deciding.
+    fn line_edge(&mut self, end: bool) -> std::result::Result<i64, Fault> {
+        Ok(self.line_boundary_position(Value::NIL, end)?.integer_value().unwrap_or(0))
+    }
+    /// Point to `line_edge`.
+    fn goto_line_edge(&mut self, end: bool) -> std::result::Result<(), Fault> {
+        let at = self.line_edge(end)?;
+        self.goto_char_position(at)
+    }
+    /// Point's `current-column`.
+    fn column_number(&mut self) -> std::result::Result<usize, Fault> {
+        Ok(self.native_current_column()?.integer_value().and_then(|c| usize::try_from(c).ok()).unwrap_or(0))
     }
 
     /// Whether byte AT of BUFFER is at a line's end and at its start.
