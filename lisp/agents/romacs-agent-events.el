@@ -244,6 +244,20 @@ that is short, or nil."
                 ((integerp seq)))
       seq)))
 
+(defun romacs-agent-events-journal-records (items)
+  "`journal.jsonl' Rust page ITEMS (`romacs--harness-log-fill') as records
+to replay: a line's JSON hash table, a record too long to read its
+`large' event."
+  (delq nil (mapcar (lambda (item)
+                      (pcase item
+                        (`(line ,_ ,_ ,text)
+                         (let ((rec (ignore-errors
+                                      (json-parse-string text :object-type 'hash-table
+                                                         :null-object :null :false-object :false))))
+                           (and (hash-table-p rec) rec)))
+                        (`(large ,seg ,off ,bytes) (list :type 'large :bytes bytes :at (cons seg off)))))
+                    items)))
+
 (defun romacs-agent-events-journal-turn-p (items)
   "Whether journal page ITEMS hold a prompt: an imported session's first
 page read alone shows a turn (`romacs-agent-events-journal-page'), else

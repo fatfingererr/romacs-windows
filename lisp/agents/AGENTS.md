@@ -12,8 +12,9 @@ drivers, the MCP bridge, and the chat/board UI.
   (pure JSON-RPC, mode, and image helpers), `lisp/agents/romacs-agent-pools.el`
   (account pools, usage polling, sign-in refusals), `lisp/agents/romacs-agent-queue.el`
   (draft submission and queue editing), `lisp/agents/romacs-agent-kept.el`
-  (state snapshots and restore), and `lisp/agents/romacs-agent-fold.el`
-  (background journal folding and lazy loading).
+  (state snapshots and restore), `lisp/agents/romacs-agent-fold.el`
+  (background journal folding and lazy loading), and
+  `lisp/agents/romacs-agent-task-read.el` (a task's progress and history for MCP).
 - Each harness lives in one driver file (`lisp/agents/romacs-agent-claude.el`,
   `lisp/agents/romacs-agent-codex.el`, `lisp/agents/romacs-agent-agy.el`)
   that owns its own `defcustom` options and calls `romacs-agent-define-harness`.

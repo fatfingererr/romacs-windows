@@ -1109,6 +1109,7 @@ def tour(work, delegate_target):
                                   'target': delegate_target['target'], 'clientRequestId': 'tour-review'},
          lambda t: '"completed"' in t and 'APPROVE' in t),
         ('romacs_task_status', {'taskId': '<the taskId romacs_delegate_task returned>'}, lambda t: '"completed"' in t),
+        ('romacs_task_read', {'taskId': '<the same taskId>', 'view': 'activity'}, lambda t: '"items"' in t),
         ('romacs_task_list', {}, lambda t: '"tasks"' in t),
         ('romacs_task_watch', {'taskId': '<the same taskId>', 'file': 'tour.txt', 'stop': True}, lambda t: '"watching":[]' in t),
         ('romacs_task_switch', {'taskId': '<the same taskId>', 'effort': 'low'}, lambda t: '"taskId"' in t),
@@ -2678,7 +2679,7 @@ def mcp_tour(args, base):
                     errors[name] = text[:200]
                 return text
 
-            on_task = ('romacs_task_status', 'romacs_task_send', 'romacs_task_switch', 'romacs_task_cancel')
+            on_task = ('romacs_task_status', 'romacs_task_read', 'romacs_task_send', 'romacs_task_switch', 'romacs_task_cancel')
             # A restart would end the tour's server: the `restart' workflows call it.
             elsewhere = ('romacs_restart',)
             for name in [n for n in names if n not in on_task + ('romacs_restart_request',) + elsewhere]:

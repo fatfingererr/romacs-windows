@@ -81,6 +81,7 @@
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-journal-page "romacs-agent-events" (session items more))
 (declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
+(declare-function romacs-agent-events-journal-records "romacs-agent-events" (items))
 (declare-function romacs-agent-events-note-seq "romacs-agent-events" (session type end))
 (declare-function romacs-agent--claude-questions "romacs-agent-claude" (input))
 (declare-function romacs-agent--codex-questions "romacs-agent-codex" (params))
@@ -2084,19 +2085,6 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
 (defconst romacs-agent-log--journal-budget '(6 524288 4194304)
   "Rust pager budget `(LINES BYTES SCAN)' for tail-first `journal.jsonl' pages.")
 
-(defun romacs-agent-log--journal-records (items)
-  "`journal.jsonl' Rust page ITEMS as records for `romacs-agent-log--replay-ring':
-a line's JSON hash table, a record too long to read its `large' event."
-  (delq nil (mapcar (lambda (item)
-                      (pcase item
-                        (`(line ,_ ,_ ,text)
-                         (let ((rec (ignore-errors
-                                      (json-parse-string text :object-type 'hash-table
-                                                         :null-object :null :false-object :false))))
-                           (and (hash-table-p rec) rec)))
-                        (`(large ,seg ,off ,bytes) (list :type 'large :bytes bytes :at (cons seg off)))))
-                    items)))
-
 (defun romacs-agent-log--journal-earlier (session handle)
   "Draw one earlier Rust-paged `journal.jsonl' page above the current chat."
   (let* ((page (apply #'romacs--harness-log-fill handle 'up romacs-agent-log--journal-budget))
@@ -2114,7 +2102,7 @@ a line's JSON hash table, a record too long to read its `large' event."
        session next-from
        (lambda ()
          (when read (funcall (car read)))
-         (when items (romacs-agent-log--replay-ring session (romacs-agent-log--journal-records items) nil)))))))
+         (when items (romacs-agent-log--replay-ring session (romacs-agent-events-journal-records items) nil)))))))
 
 (defun romacs-agent-log--transcript-earlier (session)
   "Draw the page of SESSION's harness transcript above what the chat shows."
@@ -2384,7 +2372,7 @@ imported session's holds no turn past SQLite's records
                 (romacs-agent-log-draw-imported session (romacs-agent-imported session)))
               (when items
                 (romacs-agent-log--replay-ring
-                 session (romacs-agent-log--journal-records items)
+                 session (romacs-agent-events-journal-records items)
                  (memq (romacs-agent-state session) '(running waiting-approval))))
               (romacs-agent-log--sync-asks session)
               t))

@@ -32,6 +32,7 @@
 (require 'romacs-agent-issues)
 (require 'romacs-agent-attachments)
 (require 'romacs-agent-limits)
+(require 'romacs-agent-task-read)
 
 
 (defcustom romacs-agent-eval-budget 5000
@@ -337,9 +338,10 @@ it only on failure, or never, may end and leave it asleep."
     (_ "Its end wakes you with its result, so end your turn now: do not wait on it or poll it.")))
 
 (defun romacs-agent-tools--task (summary)
-  "The session SUMMARY says (`romacs-agent-summary') as a task record; one
-still running says what to do next, and one whose plan offer waits on its
-user says so (planOffered)."
+  "The session SUMMARY says (`romacs-agent-summary') as a task record, with
+what it does now (`romacs-agent-task-read-progress'); one still running
+says what to do next, and one whose plan offer waits on its user says so
+\(planOffered)."
   (let* ((null (lambda (v) (or v :null)))
          (status (romacs-agent-tools--status summary))
          (task (romacs-mcp--object
@@ -361,6 +363,7 @@ user says so (planOffered)."
                 "limit" (romacs-agent-tools--limit-object summary)
                 "next" (if (equal status "running") (romacs-agent-tools--running-next summary) :null))))
     (when (romacs-agent-summary-plan-offer-waits summary) (puthash "planOffered" t task))
+    (maphash (lambda (key value) (puthash key value task)) (romacs-agent-task-read-progress summary))
     task))
 
 (defconst romacs-agent-tools--ack-keys
@@ -1794,30 +1797,63 @@ refused otherwise.  Its transcript is found as the history finds one."
 (defconst romacs-agent-tools--row-result 300
   "The most of a task's result a row of romacs_task_list carries.")
 
+(defconst romacs-agent-tools--row-dropped '("next" "workers" "activity" "turnStartedAt" "contextUsed" "contextWindow")
+  "The fields of a task's record (`romacs-agent-tools--task') a row of
+romacs_task_list leaves out: advice, and progress romacs_task_status has.")
+
 (defun romacs-agent-tools--row (summary)
   "The task record of the session SUMMARY says, as romacs_task_list shows
-it: its result's head and length, and no advice."
+it: its result's head and length, its workers counted (workerCount, and
+activeWorkers still going on), and no advice."
   (let* ((task (romacs-agent-tools--task summary)) (result (gethash "result" task)))
-    (remhash "next" task)
+    (dolist (key romacs-agent-tools--row-dropped) (remhash key task))
+    (puthash "workerCount" (length (romacs-agent-summary-children-rows summary)) task)
+    (puthash "activeWorkers" (romacs-agent-task-read-workers-active summary) task)
     (when (stringp result)
       (puthash "resultChars" (length result) task)
       (when (> (length result) romacs-agent-tools--row-result)
         (puthash "result" (concat (substring result 0 romacs-agent-tools--row-result) "…") task)))
     task))
 
-(defun romacs-agent-tools--list (arguments)
-  "The caller's tasks, or with all every session's, most recently active
-first, as rows (`romacs-agent-tools--row'), from their summaries
-\(`romacs-agent-summary'): a restarted server lists them all, those left
-unloaded as their rows have them."
-  (romacs-mcp--instance arguments)
+(defun romacs-agent-tools--list-filter (arguments)
+  "A predicate on summaries for romacs_task_list's ARGUMENTS: status, a
+status or state key or a list of them (active: running, waiting or
+watching), and titleContains, a part of the title in any case."
+  (let* ((status (gethash "status" arguments))
+         (wanted (mapcan (lambda (word) (if (equal word "active") (list "running" "waiting" "watching") (list word)))
+                         (cond ((stringp status) (list status)) ((vectorp status) (append status nil)))))
+         (part (let ((part (gethash "titleContains" arguments))) (and (stringp part) (downcase part)))))
+    (lambda (summary)
+      (and (or (null wanted)
+               (member (romacs-agent-tools--status summary) wanted)
+               (member (symbol-name (or (romacs-agent-summary-state-key summary) 'idle)) wanted))
+           (or (null part) (string-search part (downcase (or (romacs-agent-summary-title summary) ""))))))))
+
+(defun romacs-agent-tools--list-tasks (arguments)
+  "The summaries romacs_task_list's ARGUMENTS ask for, filtered
+\(`romacs-agent-tools--list-filter'), not yet sorted: parent's children
+\(a task id, exact or a prefix), else the caller's tasks, or with all
+every delegated task."
   (let* ((caller (romacs-agent-tools--caller))
          (all (eq (gethash "all" arguments) t))
-         (limit (max 1 (min 200 (or (gethash "limit" arguments) romacs-agent-tools--list-page))))
+         (parent (let ((parent (gethash "parent" arguments)))
+                   (and (stringp parent) (romacs-agent-tools--resolve parent))))
+         (keep (romacs-agent-tools--list-filter arguments)))
+    (cl-remove-if-not (lambda (summary)
+                        (and (or parent (romacs-agent-tools--listed-p summary caller all)) (funcall keep summary)))
+                      ;; An agent's own tasks alone: others' rows are passed over on disk.
+                      (romacs-agent-tools--listing (or parent (and (not all) caller))))))
+
+(defun romacs-agent-tools--list (arguments)
+  "The caller's tasks, or with all every session's, or with parent that
+task's own, filtered as ARGUMENTS ask (`romacs-agent-tools--list-tasks'),
+most recently active first, as rows (`romacs-agent-tools--row'), from
+their summaries (`romacs-agent-summary'): a restarted server lists them
+all, those left unloaded as their rows have them."
+  (romacs-mcp--instance arguments)
+  (let* ((limit (max 1 (min 200 (or (gethash "limit" arguments) romacs-agent-tools--list-page))))
          (offset (max 0 (or (gethash "offset" arguments) 0)))
-         ;; An agent's own tasks alone: others' rows are passed over on disk.
-         (tasks (cl-remove-if-not (lambda (summary) (romacs-agent-tools--listed-p summary caller all))
-                                  (romacs-agent-tools--listing (and (not all) caller))))
+         (tasks (romacs-agent-tools--list-tasks arguments))
          ;; Stable: those as recent stay in the listing's order.
          (sorted (sort tasks (lambda (a b) (> (or (romacs-agent-summary-last-time a) 0)
                                               (or (romacs-agent-summary-last-time b) 0)))))
@@ -2848,12 +2884,61 @@ result. Talk to a running task with romacs_task_send; romacs_task_list finds you
 (romacs-mcp-register-tool
  "romacs_task_status"
  "A delegated task's status (running, waiting, completed, failed, cancelled), provider, model, turns, cost and its \
-last result, whole: the tools that act on a task answer only its length (resultChars)."
+last result, whole: the tools that act on a task answer only its length (resultChars). What it does now: stateKey (as \
+its chat shows it: working, waiting, watching, approval, question, completed, failed, idle...), activity, activeTool \
+(its running turn's tool), turnStartedAt, lastActivityAt, watchUnit, contextUsed of contextWindow, and workers: its \
+delegated threads (taskId) and its harness's own subagents and commands, each with kind, title, state and stateKey. \
+romacs_task_read reads its messages and tool calls."
  (romacs-mcp--schema '(("instance" . "string") ("taskId" . "string")) '("taskId"))
  (lambda (arguments)
    (romacs-mcp--instance arguments)
    (romacs-agent-tools--told (romacs-agent-tools--resolve (gethash "taskId" arguments))
                              (lambda (id) (romacs-agent-tools--task (romacs-agent-summary id)))))
+ (romacs-mcp--object "readOnlyHint" t))
+
+(defun romacs-agent-tools--read (arguments)
+  "romacs_task_read: a page of the history of the task ARGUMENTS name
+\(taskId, exact or a prefix; default the caller's own session), as
+`romacs-agent-task-read' pages it, under its task record without its
+result (resultChars says its length)."
+  (romacs-mcp--instance arguments)
+  (let* ((named (gethash "taskId" arguments))
+         (id (if (stringp named) (romacs-agent-tools--resolve named)
+               (or (romacs-agent-tools--caller) (user-error "Name a taskId: this caller is no session"))))
+         (session (or (romacs-agent-get id) (user-error "No task %s" id)))
+         (page (romacs-agent-task-read session arguments))
+         (task (romacs-agent-tools--task (romacs-agent-summary id)))
+         (result (gethash "result" task)))
+    (puthash "resultChars" (if (stringp result) (length result) 0) task)
+    (remhash "result" task)
+    (puthash "task" task page)
+    page))
+
+(romacs-mcp-register-tool
+ "romacs_task_read"
+ "Read a task's latest history (taskId, default your own session), as T3 Code's thread_read: task, its record \
+(romacs_task_status's, its result's length alone), and items, chronological, each {position, itemId, type, status, \
+title, text, textTruncated, nextTextOffset, time}. view messages (default): prompts, messages from other sessions, \
+wakes, assistant messages (one still streaming says so); activity adds tool calls (name and argument, status, output), \
+turn ends and notices (errors, compactions, renewals). The latest limit items (default 20, at most 100); before \
+earlierPosition reads older ones (null: none older), after nextPosition newer ones (after -1 from the start; hasMore: \
+newer ones remain). Text past maxCharsPerItem (default 4000, at most 20000) is cut: itemId with textOffset \
+nextTextOffset reads on. Read from the harness's own log, a message shows once the harness writes it. Positions count \
+from the read's start, the history's own unless historyCut (a long one is read from its end); itemIds name records, so \
+they hold as the log grows."
+ (romacs-mcp--object
+  "type" "object"
+  "properties" (romacs-mcp--object
+                "instance" (romacs-mcp--object "type" "string") "taskId" (romacs-mcp--object "type" "string")
+                "view" (romacs-mcp--object "type" "string" "enum" ["messages" "activity"])
+                "limit" (romacs-mcp--object "type" "integer" "description" "Max 100.")
+                "before" (romacs-mcp--object "type" "integer")
+                "after" (romacs-mcp--object "type" "integer" "description" "-1 reads from the start.")
+                "maxCharsPerItem" (romacs-mcp--object "type" "integer" "description" "Max 20000.")
+                "itemId" (romacs-mcp--object "type" "string")
+                "textOffset" (romacs-mcp--object "type" "integer"))
+  "additionalProperties" :false)
+ #'romacs-agent-tools--read
  (romacs-mcp--object "readOnlyHint" t))
 
 (romacs-mcp-register-tool
@@ -2900,12 +2985,25 @@ Answers the reply's messageId and the sender's short record, as romacs_task_send
 
 (romacs-mcp-register-tool
  "romacs_task_list"
- "The tasks you delegated (with all, every session's), most recently active first: each task's record with the \
-first 300 characters of its result and resultChars, its whole length. They are kept on disk, so a restarted Romacs \
-or a lead that lost its context finds them again. A page at a time: limit rows (default 50, at most 200) from offset; \
-total counts them all and nextOffset reads on. Read one whole with romacs_task_status; talk to one with \
-romacs_task_send."
- (romacs-mcp--schema '(("instance" . "string") ("all" . "boolean") ("limit" . "integer") ("offset" . "integer")) nil)
+ "The tasks you delegated (with all, every session's; with parent, that task's own), most recently active first: \
+each task's record with the first 300 characters of its result and resultChars, its whole length, its stateKey, \
+activeTool, watchUnit, lastActivityAt, workerCount and activeWorkers. status keeps those whose status or stateKey is \
+one given (active: running, waiting or watching); titleContains those whose title has it, in any case. They are kept \
+on disk, so a restarted Romacs or a lead that lost its context finds them again. A page at a time: limit rows \
+(default 50, at most 200) from offset; total counts them all and nextOffset reads on. Read one whole with \
+romacs_task_status, its history with romacs_task_read; talk to one with romacs_task_send."
+ (romacs-mcp--object
+  "type" "object"
+  "properties" (romacs-mcp--object
+                "instance" (romacs-mcp--object "type" "string") "all" (romacs-mcp--object "type" "boolean")
+                "parent" (romacs-mcp--object "type" "string" "description" "A task id: list the tasks it delegated.")
+                "status" (romacs-mcp--object
+                          "anyOf" (vector (romacs-mcp--object "type" "string")
+                                          (romacs-mcp--object "type" "array" "items" (romacs-mcp--object "type" "string")))
+                          "description" "A status or stateKey, or several; active for running, waiting or watching.")
+                "titleContains" (romacs-mcp--object "type" "string")
+                "limit" (romacs-mcp--object "type" "integer") "offset" (romacs-mcp--object "type" "integer"))
+  "additionalProperties" :false)
  #'romacs-agent-tools--list
  (romacs-mcp--object "readOnlyHint" t))
 
