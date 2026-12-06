@@ -18,8 +18,8 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   `count`, daemon Tags, `romacs-working` per account); a saved search's `:key`
   works under `j` (a popup of the searches), never as a top-level key.
 - `lisp/mail/romacs-mail-search.el`: the `romacs-list-rows-mode` thread list; `s`
-  previews as typed, with `romacs-mail-find.el`'s reader (people from `addresses`,
-  `tag:`, `date:`; hit lines; `romacs-mail-find-capable-p` gates new requests).
+  previews as typed, `/` and `l` filter in place over the base query (`L` clears),
+  with `romacs-mail-find.el`'s reader (`addresses`, `tag:`, `date:`; `hits`).
 - `lisp/mail/romacs-mail-show.el`: viewer (flat, or one message opened from a tree),
   quote folding, `part` fetching, `mm-decode`/EPG crypto; `romacs-mail-thread-view` picks.
 - `lisp/mail/romacs-mail-tree.el`: `tree` rows in a `romacs-rows-sequence` list, reply
@@ -37,8 +37,8 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   forms in user init.
 - Keys follow notmuch 0.40's maps and meanings; extras sit on keys notmuch
   leaves free; the keymaps are the reference.  Deviations: show's `TAB` is
-  next button and `RET` folds; tree fold `H`, only-author `O`; flat/tree `T`;
-  flag/spam under `k`; unread jumps `}` `{`.  Not done: `e`, `B` `F` `b`, `Z` `U`.
+  next button and `RET` folds; tree fold `H`/`TAB`, only-author `O`; clear filter `L`;
+  flat/tree `T`; flag/spam under `k`; unread jumps `}` `{`.  Not done: `e`, `B` `F` `b`, `Z` `U`.
 
 ## Tests
 

@@ -83,10 +83,11 @@ Then run `romacs-mail-tags-functions'."
 (defvar romacs-mail-query-history nil "Mail queries read.")
 (defvar romacs-mail-tag-history nil "Mail tags read.")
 
-(defun romacs-mail-read-query (prompt &optional initial on-change)
+(defun romacs-mail-read-query (prompt &optional initial on-change allow-empty)
   "Read a mail query with PROMPT, completing each term; INITIAL is its start.
-ON-CHANGE hears the query as it is typed (`romacs-mail-find-read-query')."
-  (romacs-mail-find-read-query prompt initial on-change))
+ON-CHANGE hears the query as it is typed (`romacs-mail-find-read-query'),
+including empty input when ALLOW-EMPTY is non-nil."
+  (romacs-mail-find-read-query prompt initial on-change allow-empty))
 
 (defun romacs-mail-read-tags (prompt candidates)
   "Read tags with PROMPT, completing over CANDIDATES; a leading +/- is dropped."

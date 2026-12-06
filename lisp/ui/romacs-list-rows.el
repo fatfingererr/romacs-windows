@@ -627,31 +627,41 @@ region, whose rows these are no more, is not active."
               romacs-list-rows--due due romacs-list-rows--rests rests romacs-list-rows--asked asked)
         (romacs-list-rows--schedule)))))
 
+(defvar-local romacs-list-rows-filter-command nil
+  "When non-nil, command that owns filtering for this list buffer.
+`romacs-list-rows-filter' delegates to it instead of applying a local row view.")
+
+(defun romacs-list-rows-filter-text ()
+  "Return the active row filter text for the current list, or nil."
+  (plist-get romacs-list-rows--view :filter))
+
 (defun romacs-list-rows-filter ()
   "Read words and show only the rows that match them, as they are typed
 \(`romacs-match-rows').  Quitting shows what was shown."
   (interactive nil romacs-list-rows-mode)
-  (let* ((list (current-buffer))
-         (before (or (plist-get romacs-list-rows--view :filter) ""))
-         (spots (romacs-list-rows--window-spots))
-         (shown before) (done nil))
-    (cl-flet ((show (text)
-                (when (buffer-live-p list)
-                  (with-current-buffer list
-                    (unless (equal text shown)
-                      (romacs-list-rows--filter text spots)
-                      (setq shown text))
-                    ;; What failed goes on.
-                    (romacs-list-rows--schedule)))))
-      (unwind-protect
-          (progn (show (minibuffer-with-setup-hook
-                           (lambda ()
-                             (add-hook 'post-command-hook
-                                       (lambda () (with-demoted-errors "Filter: %S" (show (minibuffer-contents-no-properties))))
-                                       nil t))
-                         (read-from-minibuffer "Filter: " before)))
-                 (setq done t))
-        (unless done (show before))))))
+  (if romacs-list-rows-filter-command
+      (call-interactively romacs-list-rows-filter-command)
+    (let* ((list (current-buffer))
+           (before (or (plist-get romacs-list-rows--view :filter) ""))
+           (spots (romacs-list-rows--window-spots))
+           (shown before) (done nil))
+      (cl-flet ((show (text)
+                  (when (buffer-live-p list)
+                    (with-current-buffer list
+                      (unless (equal text shown)
+                        (romacs-list-rows--filter text spots)
+                        (setq shown text))
+                      ;; What failed goes on.
+                      (romacs-list-rows--schedule)))))
+        (unwind-protect
+            (progn (show (minibuffer-with-setup-hook
+                             (lambda ()
+                               (add-hook 'post-command-hook
+                                         (lambda () (with-demoted-errors "Filter: %S" (show (minibuffer-contents-no-properties))))
+                                         nil t))
+                           (read-from-minibuffer "Filter: " before)))
+                   (setq done t))
+          (unless done (show before)))))))
 
 (defun romacs-list-rows-search ()
   "Filter a list of more than `romacs-list-rows-search-limit' rows; search

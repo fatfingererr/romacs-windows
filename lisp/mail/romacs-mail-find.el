@@ -213,12 +213,13 @@ that asks it."
                                        "Mail query terms as their table found them."))
 (add-to-list 'completion-category-defaults '(romacs-mail-query (styles romacs-mail-find--style)))
 
-(defun romacs-mail-find-read-query (prompt &optional initial on-change)
+(defun romacs-mail-find-read-query (prompt &optional initial on-change allow-empty)
   "Read a mail query with PROMPT, completing its last term; INITIAL is its
 start.  ON-CHANGE, when given, is called with the query typed so far
-each time typing rests (`romacs-mail-find-live-delay').  RET takes the
-query as typed; a completion is taken with the completion UI's insert."
-  (let ((sent nil))
+each time typing rests (`romacs-mail-find-live-delay'), including empty
+input when ALLOW-EMPTY is non-nil.  RET takes the query as typed; a
+completion is taken with the completion UI's insert."
+  (let ((sent (if initial (string-trim initial) (and allow-empty ""))))
     (minibuffer-with-setup-hook
         (lambda ()
           (setq-local romacs-complete-preselect 'prompt)
@@ -229,7 +230,8 @@ query as typed; a completion is taken with the completion UI's insert."
             (add-hook 'post-command-hook
                       (lambda ()
                         (let ((query (string-trim (minibuffer-contents-no-properties))))
-                          (unless (or (string-empty-p query) (equal query sent))
+                          (unless (or (and (not allow-empty) (string-empty-p query))
+                                      (equal query sent))
                             (when (sit-for romacs-mail-find-live-delay)
                               (setq sent query)
                               (funcall on-change query)))))
@@ -268,6 +270,119 @@ or \"...\" while that is asked."
 (defun romacs-mail-find-count (n one many)
   "N things, ONE or MANY of them: \"1 thread\", \"12 threads\"."
   (format "%d %s" n (if (= n 1) one many)))
+
+(defun romacs-mail-find-combine-query (base filter)
+  "Combine BASE query and optional FILTER into the effective mail query."
+  (let ((base (string-trim (or base "*")))
+        (filter (and filter (string-trim filter))))
+    (cond
+     ((or (null filter) (string-empty-p filter)) (if (string-empty-p base) "*" base))
+     ((or (string-empty-p base) (equal base "*")) filter)
+     (t (format "(%s) and (%s)" base filter)))))
+
+(defun romacs-mail-find-escape-header (text)
+  "Escape literal `%' in header-line TEXT so `format-mode-line' keeps it literal."
+  (replace-regexp-in-string "%" "%%" text t t))
+
+(defun romacs-mail-find-filter-badge (filter &optional max-w face)
+  "Format active FILTER for a mail header line, cut to MAX-W columns in FACE."
+  (if (and (stringp filter) (not (string-empty-p filter)))
+      (let ((text (if max-w (romacs-mail-truncate-width filter (max 1 max-w)) filter)))
+        (concat "  " (propertize "/" 'face 'romacs-mail-selected-mark) " "
+                (propertize text 'face (or face 'romacs-mail-header-subject))))
+    ""))
+
+(defun romacs-mail-find-compact-filter (filter budget &optional face)
+  "Format FILTER as a `/FILTER' badge fitting within BUDGET columns in FACE."
+  (cond ((>= budget 5) (romacs-mail-find-filter-badge filter (- budget 4) face))
+        ((>= budget 3)
+         (concat " " (propertize "/" 'face 'romacs-mail-selected-mark)
+                 (propertize (romacs-mail-truncate-width filter (- budget 2))
+                             'face (or face 'romacs-mail-header-subject))))
+        (t "")))
+
+(defun romacs-mail-find--only-badge (only budget &optional compact)
+  "Format author-only filter ONLY within BUDGET columns, COMPACT when tight."
+  (cond ((and (not compact) (>= budget 8))
+         (concat "  " (propertize (concat "only " (romacs-mail-truncate-width only (- budget 7)))
+                                  'face 'romacs-mail-header-subject)))
+        ((>= budget 3)
+         (concat " " (propertize (concat "@" (romacs-mail-truncate-width only (- budget 2)))
+                                 'face 'romacs-mail-header-subject)))
+        (t "")))
+
+(defun romacs-mail-find-search-lead (icon base filter badge-face p-str b-str avail)
+  "Build search header-line lead (ICON, BASE, FILTER, P-STR, B-STR) in AVAIL."
+  (let* ((icon-str (if (or (string-empty-p icon) (and filter (< avail 9))) " " (concat " " icon " ")))
+         (lead-avail (max 0 (- avail (string-width icon-str))))
+         (min-badge (if filter (min lead-avail 8) 0))
+         (suffix (cond ((<= (+ (string-width p-str) (string-width b-str)) (- lead-avail min-badge))
+                        (concat p-str b-str))
+                       ((<= (string-width p-str) (- lead-avail min-badge)) p-str)
+                       (t "")))
+         (rem (max 0 (- lead-avail (string-width suffix))))
+         (base-room (if filter (max 0 (min (/ rem 2) (- rem min-badge))) rem))
+         (base-fit (if (> base-room 0) (romacs-mail-truncate-width base base-room) ""))
+         (badge (if filter (romacs-mail-find-compact-filter filter (- rem (string-width base-fit)) badge-face) "")))
+    (concat icon-str (propertize base-fit 'face 'romacs-mail-header-subject) badge suffix)))
+
+(defun romacs-mail-find-min-badge-width (filter only query avail)
+  "Minimum columns to reserve for active FILTER, ONLY, or QUERY within AVAIL."
+  (min avail (cond ((and filter only) 15) (only 10) ((or filter query) 8) (t 0))))
+
+(defun romacs-mail-find-header-badges (filter only query matches budget)
+  "Format tree filter badges for FILTER, ONLY, QUERY and MATCHES within BUDGET."
+  (let* ((budget (max 0 (or budget 48)))
+         (add-count (lambda (text)
+                      (if matches
+                          (let ((cnt (propertize (concat " " (romacs-mail-find-count matches "match" "matches"))
+                                                 'face 'romacs-mail-count)))
+                            (if (<= (+ (string-width text) (string-width cnt)) budget)
+                                (concat text cnt)
+                              text))
+                        text))))
+    (cond
+     ((and filter only)
+      (let* ((compact (< budget 13))
+             (f-str (if compact (romacs-mail-find-compact-filter filter (min 4 (/ budget 2)))
+                      (romacs-mail-find-filter-badge filter (max 1 (/ (- budget 11) 2)))))
+             (o-str (romacs-mail-find--only-badge only (- budget (string-width f-str)) compact)))
+        (funcall add-count (concat f-str o-str))))
+     (filter (funcall add-count (romacs-mail-find-compact-filter filter budget)))
+     (only (romacs-mail-find--only-badge only budget))
+     (query
+      (let* ((lead (concat "  " (romacs-mail-icon 'search 'romacs-mail-header-subject) " "))
+             (q-room (min 30 (- budget (string-width lead)))))
+        (if (>= q-room 1)
+            (funcall add-count
+                     (concat lead (propertize (romacs-mail-truncate-width query q-room)
+                                              'face 'romacs-mail-header-subject)))
+          "")))
+     (t ""))))
+
+(defun romacs-mail-find-truncate-px (text max-px)
+  "Truncate TEXT so its pixel width does not exceed MAX-PX, using `»'."
+  (if (<= (string-pixel-width text) max-px)
+      text
+    (let* ((target (max 0 (- max-px (string-pixel-width "»"))))
+           (lo 0) (hi (length text)))
+      (while (< lo hi)
+        (let ((mid (/ (+ lo hi 1) 2)))
+          (if (<= (string-pixel-width (substring text 0 mid)) target)
+              (setq lo mid)
+            (setq hi (1- mid)))))
+      (concat (substring text 0 lo) "»"))))
+
+(defun romacs-mail-find-sender-name (from)
+  "The name of FROM (`Name <address>'), else its address."
+  (if (string-match "\\`\\s-*\"?\\([^\"<]*?\\)\"?\\s-*<\\([^>]*\\)>" from)
+      (let ((name (match-string 1 from)))
+        (if (string-empty-p name) (match-string 2 from) name))
+    (string-trim from)))
+
+(defun romacs-mail-find-first-name (authors)
+  "The first word of the first of AUTHORS (as the daemon joins them)."
+  (or (car (split-string (car (split-string authors "," t)) "[ \t]" t)) ""))
 
 ;;; Hit lines
 
