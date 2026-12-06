@@ -74,7 +74,43 @@
   ;; Seven 40-column words at 100 columns: two a row, four rows, 286 characters.
   (with-temp-buffer
     (insert (mapconcat (lambda (_) (make-string 40 ?w)) (number-sequence 1 7) " "))
-    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 100 10) 4))))
+    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 100 10) 4)))
+  ;; A tab stops at the line's columns, not its row's: after 71 columns
+  ;; and an `a' it goes to column 80, and 63 `b's no longer fit the row.
+  (let ((tab-width 8))
+    (should (= (romacs-agent-composer--wrapped-lines
+                (concat (make-string 72 ?a) "\t" (make-string 63 ?b)) 71)
+               3)))
+  ;; Wide characters take two columns: four to a 9-column row.
+  (should (= (string-width "漢") 2))
+  (should (= (romacs-agent-composer--wrapped-lines (make-string 13 ?漢) 9) 4)))
+
+(ert-deftest romacs-agent-composer-counts-display-strings-as-shown ()
+  ;; Where overlays overlap, each position shows the one that wins there:
+  ;; "0123" shows X, then "45" the long one, then "6789".
+  (with-temp-buffer
+    (insert "0123456789")
+    (overlay-put (make-overlay 1 5) 'display "X")
+    (overlay-put (make-overlay 3 7) 'display (make-string 30 ?y))
+    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 4))
+    (should (equal (car (romacs-agent-composer--display-line (point-min)))
+                   (concat "X" (make-string 30 ?y) "6789"))))
+  ;; The higher-priority overlay shows.
+  (with-temp-buffer
+    (insert "0123456789")
+    (overlay-put (make-overlay 1 5) 'display "s")
+    (let ((long (make-overlay 1 5)))
+      (overlay-put long 'display (make-string 30 ?y))
+      (overlay-put long 'priority 10))
+    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 4))
+    (should (equal (car (romacs-agent-composer--display-line (point-min)))
+                   (concat (make-string 30 ?y) "456789"))))
+  ;; An overlay over a newline joins its lines and shows once.
+  (with-temp-buffer
+    (insert "ab\ncd\nef")
+    (overlay-put (make-overlay 2 5) 'display "Z")
+    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 2))
+    (should (equal (romacs-agent-composer--display-line (point-min)) '("aZd" . 6)))))
 
 (ert-deftest romacs-agent-composer-numbers-no-lines ()
   ;; Global line numbers would take the columns the draft's wrapping counts on.
@@ -112,6 +148,19 @@
           (set-window-start comp-win 5)
           (romacs-agent-composer-fit comp)
           (should (= (window-start comp-win) 1))
+          ;; So it does when the geometry is unchanged, with any scroll.
+          (let ((shown 0))
+            (cl-letf (((symbol-function 'romacs-layer-show) (lambda (&rest _) (cl-incf shown))))
+              (set-window-start comp-win 5)
+              (set-window-hscroll comp-win 3)
+              (set-window-vscroll comp-win 2 t)
+              (should (= (window-hscroll comp-win) 3))
+              (should (> (window-vscroll comp-win t) 0))
+              (romacs-agent-composer-fit comp)
+              (should (= shown 0))
+              (should (= (window-start comp-win) 1))
+              (should (= (window-hscroll comp-win) 0))
+              (should (= (window-vscroll comp-win t) 0))))
           ;; A draft longer than the composer keeps its scrolled view.
           (with-current-buffer comp
             (dotimes (i 20) (insert (format "\nline %d" i))))

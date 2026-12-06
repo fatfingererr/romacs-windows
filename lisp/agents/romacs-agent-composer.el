@@ -363,17 +363,22 @@ and the keys that fit."
 COLUMNS, at most LIMIT.  As `word-wrap' breaks rows (`row_break' in
 crates/romacs-layout/src/wrap.rs): a row ends where its next glyph would
 pass COLUMNS, at its last wrap point (the first non-blank after a blank),
-or at that glyph when the row has none."
+or at that glyph when the row has none.  A tab stops at the line's
+columns, the rows before carrying the width up to each break (a tab
+breaking a row with no wrap point, all COLUMNS)."
   (let ((cols (max 1 columns)) (len (length text))
-        (i 0) (start 0) (x 0) (rows 1) (blank nil) (wrap nil))
+        (i 0) (start 0) (x 0) (carry 0) (rows 1) (blank nil) (wrap nil))
     (while (and (< i len) (or (not limit) (< rows limit)))
       (let* ((ch (aref text i))
              (white (memq ch '(?\s ?\t)))
-             (advance (if (eq ch ?\t) (- tab-width (% x tab-width)) (char-width ch))))
-        (when (and blank (not white)) (setq wrap i))
+             (advance (if (eq ch ?\t)
+                          (- tab-width (% (+ carry x) tab-width))
+                        (char-width ch))))
+        (when (and blank (not white)) (setq wrap (cons i x)))
         (setq blank white)
         (if (and (> i start) (> (+ x advance) cols))
-            (setq rows (1+ rows) i (or wrap i) start i x 0 blank nil wrap nil)
+            (setq carry (+ carry (cond (wrap (cdr wrap)) ((eq ch ?\t) cols) (t x)))
+                  rows (1+ rows) i (if wrap (car wrap) i) start i x 0 blank nil wrap nil)
           (setq x (+ x advance) i (1+ i)))))
     rows))
 
@@ -407,41 +412,42 @@ row); non-image file chips occupy 1 text row per wrapped line."
                  (rows (max 1 (ceiling (max 1 (1+ w)) (float cols)))))
             (if has-thumb (1+ (* rows 2)) rows)))))))
 
-(defun romacs-agent-composer--line-display-text (bol eol)
-  "The current buffer's line BOL..EOL as it shows: its text with string
-`display' overlays, such as shortened image attachment links, in place of
-the text they cover."
-  (let ((parts nil) (pos bol))
-    (dolist (ov (sort (overlays-in bol eol) (lambda (a b) (< (overlay-start a) (overlay-start b)))))
-      (let ((disp (overlay-get ov 'display))
-            (ob (max bol (overlay-start ov)))
-            (oe (min eol (overlay-end ov))))
-        (when (and (stringp disp) (<= pos ob) (< ob oe))
-          (push (buffer-substring-no-properties pos ob) parts)
-          (push disp parts)
-          (setq pos oe))))
-    (push (buffer-substring-no-properties pos eol) parts)
-    (apply #'concat (nreverse parts))))
+(defun romacs-agent-composer--display-line (pos)
+  "The current buffer's line from POS as it shows, as (TEXT . END): its
+text with string `display' values, such as shortened image attachment
+links, in place of the text they cover; END the newline ending it, or the
+buffer's end.  As redisplay reads them (`handle_stop' in
+crates/romacs-vm/src/prim/leaf/display_elements.rs): at each position the
+highest-priority value there, its text skipped to its overlay's end, so
+an overlay over a newline joins two lines and shows once."
+  (let ((parts nil))
+    (while (and (< pos (point-max)) (not (eq (char-after pos) ?\n)))
+      (pcase-let ((`(,disp . ,ov) (get-char-property-and-overlay pos 'display)))
+        (if (stringp disp)
+            (setq parts (cons disp parts)
+                  pos (if ov (overlay-end ov) (next-single-char-property-change pos 'display)))
+          (let ((next (next-single-char-property-change
+                       pos 'display nil (save-excursion (goto-char pos) (line-end-position)))))
+            (setq parts (cons (buffer-substring-no-properties pos next) parts)
+                  pos next)))))
+    (cons (apply #'concat (nreverse parts)) pos)))
 
 (defun romacs-agent-composer--buffer-lines (buffer columns limit)
   "Visual line count of BUFFER (including attachment tray) wrapped to COLUMNS,
 stopping once LIMIT is reached."
   (with-current-buffer buffer
-    (save-excursion
-      (save-restriction
-        (widen)
-        (goto-char (point-min))
-        (let ((total (romacs-agent-composer--attach-lines buffer columns))
-              (done nil))
-          (while (and (not done) (< total limit))
-            (let* ((eol (line-end-position))
-                   (line (romacs-agent-composer--line-display-text (point) eol)))
-              (setq total (+ total (romacs-agent-composer--line-rows line columns (- limit total))))
-              (goto-char eol)
-              (if (eobp)
-                  (setq done t)
-                (forward-char 1))))
-          (max 1 (min total limit)))))))
+    (save-restriction
+      (widen)
+      (let ((total (romacs-agent-composer--attach-lines buffer columns))
+            (pos (point-min))
+            (done nil))
+        (while (and (not done) (< total limit))
+          (pcase-let ((`(,line . ,end) (romacs-agent-composer--display-line pos)))
+            (setq total (+ total (romacs-agent-composer--line-rows line columns (- limit total))))
+            (if (>= end (point-max))
+                (setq done t)
+              (setq pos (1+ end)))))
+        (max 1 (min total limit))))))
 
 (defun romacs-agent-composer--geometry (window-width char-width border text min-lines max-lines)
   "Compute (COLUMNS LINES . FITS) for a floating composer over WINDOW-WIDTH pixels.
