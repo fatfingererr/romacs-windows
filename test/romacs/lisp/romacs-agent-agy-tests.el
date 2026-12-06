@@ -296,6 +296,19 @@ assistant message chunk) or :tool (a tool call run and ended)."
     (should-not (romacs-agent-tools--wakes-p nil (list 5 (plist-get done :text) nil)
                                              (romacs-agent-summary--make :wake-rule "end")))))
 
+(ert-deftest romacs-agent-agy-live-load-keeps-the-open-message-s-reply ()
+  ;; Loaded live mid-message, its state has no `:reply-msg' yet: the open
+  ;; message is the reply's, and its next chunk appends to it.
+  (romacs-agent-agy-tests--with (:state 'running :reply "Final report: "
+                                 :driver-state '(:initialized t :session "s" :prompt "session/prompt:1"
+                                                 :msg-open "session/prompt:1:1" :msg-part 1))
+    (let ((seen nil))
+      (add-hook 'romacs-agent-event-functions (lambda (_s ev) (push ev seen)))
+      (update "sessionUpdate" "agent_message_chunk" "content" (romacs-mcp--object "type" "text" "text" "PASS"))
+      (out "jsonrpc" "2.0" "id" "session/prompt:1" "result" (romacs-mcp--object "stopReason" "end_turn"))
+      (should (equal (plist-get (cl-find 'done seen :key (lambda (e) (plist-get e :type))) :text)
+                     "Final report: PASS")))))
+
 (ert-deftest romacs-agent-agy-permissions-and-unsupported-request ()
   (romacs-agent-agy-tests--with ()
     (let ((romacs-agent-approval-policy 'ask)

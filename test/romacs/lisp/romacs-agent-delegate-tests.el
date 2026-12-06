@@ -136,6 +136,9 @@ recorded in a private directory; `delivered' collects what wakes it."
   (should (romacs-agent-tools--quiet-p "  \n"))
   (should-not (romacs-agent-tools--quiet-p "[quiet] Waiting...\n\nTrack 4a is complete."))
   (should-not (romacs-agent-tools--quiet-p "Report.\n\n[quiet] nothing more"))
+  ;; CRLF paragraphs are paragraphs too.
+  (should-not (romacs-agent-tools--quiet-p "[quiet] Waiting\r\n\r\nFinal report"))
+  (should (romacs-agent-tools--quiet-p "[quiet] A\r\n\r\n[quiet] B\r\n"))
   (let ((summary (romacs-agent-summary--make :wake-rule "end")))
     (should (romacs-agent-tools--wakes-p nil '(5 "[quiet] Waiting...\n\nTrack 4a is complete." nil) summary))
     (should-not (romacs-agent-tools--wakes-p nil '(7 "[quiet] Waiting for background tasks..." nil) summary))

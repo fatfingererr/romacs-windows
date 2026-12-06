@@ -347,7 +347,7 @@ together, wake it once.")
 harness's own turn), or each paragraph starts with [quiet], so a report
 after a quiet note still wakes it.  romacs_task_status still has it."
   (cl-every (lambda (paragraph) (string-prefix-p "[quiet]" paragraph))
-            (split-string (or result "") "\n[ \t]*\n" t "[ \t\n]+")))
+            (split-string (or result "") "\r?\n[ \t\r]*\n" t "[ \t\r\n]+")))
 
 (defun romacs-agent-tools--wakes-p (child end &optional summary)
   "Whether CHILD's turn END, (SEQ RESULT FAILED), wakes its parent: a

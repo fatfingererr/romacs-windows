@@ -1190,18 +1190,18 @@ subagent back into `:subagents'."
 
 (defun romacs-agent--agy-message-chunk (context state update)
   "Decode an `agent_message_chunk' UPDATE.  The turn's reply is its last
-message with words, as Codex's (`:reply-msg' names it): not earlier steps'."
+message with words, as Codex's: `:reply-msg', else an open message (live load)."
   (let ((text (romacs-agent--agy-content-text (gethash "content" update))))
     (unless (string-empty-p text)
       (let* ((open (plist-get state :msg-open))
              (part (if open (or (plist-get state :msg-part) 0) (1+ (or (plist-get state :msg-part) 0))))
              (msg-id (or open (format "%s:%d" (or (plist-get state :prompt) "m") part)))
-             (own (equal msg-id (plist-get state :reply-msg)))
+             (own (if (plist-get state :reply-msg) (equal msg-id (plist-get state :reply-msg)) open))
              (words (not (string-blank-p text)))
              (reply (cond (own (concat (plist-get context :reply) text)) (words text) (t (plist-get context :reply))))
              (notice (romacs-agent--agy-quota-notice text))
              (patch (append (unless open (list :msg-open msg-id :msg-part part))
-                            (when (and words (not own)) (list :reply-msg msg-id))
+                            (when (and words (not (equal msg-id (plist-get state :reply-msg)))) (list :reply-msg msg-id))
                             (when (plist-get state :waiting-bg) '(:waiting-bg nil))
                             (cond (notice (list :limit-notice notice))
                                   ((and (plist-get state :limit-notice) words) (list :limit-notice nil))))))
