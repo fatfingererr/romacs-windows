@@ -1435,6 +1435,59 @@ class Mail(unittest.TestCase):
         self.assertIn('| mail cold index | run |', text)
         self.assertIn('0.25x', text)
 
+    def test_verify_index_parity_passes_and_rejects_mismatches(self):
+        rm_ok = 'indexed 1000/1000\n{"messages": 1000, "threads": 200}\n'
+        self.assertEqual(pb.verify_index_parity('cold', 1000, 200, rm_ok, 1000, 200), '1000/200')
+        with self.assertRaisesRegex(pb.Refused, 'index count mismatch'):
+            pb.verify_index_parity('cold', 999, 200, rm_ok, 1000, 200)
+        with self.assertRaisesRegex(pb.Refused, 'index count mismatch'):
+            pb.verify_index_parity('cold', 1000, 200, '{"messages": 1000, "threads": 199}', 1000, 200)
+        with self.assertRaisesRegex(pb.Refused, 'no JSON summary'):
+            pb.verify_index_parity('cold', 1000, 200, 'not json', 1000, 200)
+
+    def test_verify_search_parity_checks_counts_and_normalized_subjects(self):
+        nm_ok = json.dumps([{'subject': 'Re: Perfbench topic 1'}, {'subject': 'Perfbench topic 2'}])
+        rm_ok = json.dumps([{'subject': 'Perfbench topic 1'}, {'subject': 'Perfbench topic 2'}])
+        self.assertEqual(pb.verify_search_parity('search', nm_ok, rm_ok, 2), '2 threads')
+        with self.assertRaisesRegex(pb.Refused, 'row count mismatch'):
+            pb.verify_search_parity('search', '[]', rm_ok, 2)
+        rm_diff = json.dumps([{'subject': 'Different topic'}, {'subject': 'Perfbench topic 2'}])
+        with self.assertRaisesRegex(pb.Refused, 'subjects differ'):
+            pb.verify_search_parity('search', nm_ok, rm_diff, 2)
+
+    def test_verify_show_parity_checks_count_message_ids_bodies_and_token(self):
+        def make_pair(count=5, rm_id0='msg-0@bench', body0=f'hello {pb.RARE_TOKEN}'):
+            nm_msgs = [
+                {'id': f'msg-{i}@bench', 'headers': {'Subject': 'S'},
+                 'body': [{'content': body0 if i == 0 else f'body {i}'}]}
+                for i in range(count)
+            ]
+            nm_out = json.dumps([[[[m, []] for m in nm_msgs]]])
+            rm_out = json.dumps({'messages': [
+                {'message_id': rm_id0 if i == 0 else f'msg-{i}@bench',
+                 'body': body0 if i == 0 else f'body {i}'}
+                for i in range(count)
+            ]})
+            return nm_out, rm_out
+
+        nm_ok, rm_ok = make_pair()
+        self.assertEqual(pb.verify_show_parity(nm_ok, rm_ok, 5, pb.RARE_TOKEN), '5 msgs')
+        with self.assertRaisesRegex(pb.Refused, 'message count mismatch'):
+            pb.verify_show_parity(*make_pair(count=4), 5, pb.RARE_TOKEN)
+        with self.assertRaisesRegex(pb.Refused, 'Message-ID mismatch'):
+            pb.verify_show_parity(*make_pair(rm_id0='wrong@bench'), 5, pb.RARE_TOKEN)
+        with self.assertRaisesRegex(pb.Refused, 'empty message body'):
+            pb.verify_show_parity(*make_pair(body0='   '), 5, pb.RARE_TOKEN)
+        with self.assertRaisesRegex(pb.Refused, pb.RARE_TOKEN):
+            pb.verify_show_parity(*make_pair(body0='plain text without token'), 5, pb.RARE_TOKEN)
+
+    def test_verify_tag_parity_checks_mutation_and_restore(self):
+        self.assertEqual(pb.verify_tag_parity('tag', 300, 0, 299, 1, 300, 0), 'inbox 300->299->300')
+        with self.assertRaisesRegex(pb.Refused, 'tag mutation did not apply'):
+            pb.verify_tag_parity('tag', 300, 0, 300, 0, 300, 0)
+        with self.assertRaisesRegex(pb.Refused, 'tag restore did not apply'):
+            pb.verify_tag_parity('tag', 300, 0, 299, 1, 299, 1)
+
 
 class Baseline(unittest.TestCase):
     def test_baseline_loads_from_file_or_run_directory_and_formats_campaign_summary(self):
@@ -1505,17 +1558,31 @@ class FailFastPrompt(unittest.TestCase):
 
 
 class ReuseRuntime(unittest.TestCase):
+    def _make_verified_install(self, root, *, with_build_json=True, sha_override=None, el_mtime=1000.0, rlc_mtime=2000.0):
+        prefix = root / 'build'
+        current = installation(prefix)
+        binary = current.resolve()
+        lisp_file = prefix / 'share/romacs/lisp/subr.el'
+        lisp_file.write_text('(provide \'subr)\n')
+        os.utime(lisp_file, (el_mtime, el_mtime))
+        os.utime(prefix / 'share/romacs/lisp/bundled.json', (el_mtime, el_mtime))
+        if with_build_json:
+            sha = sha_override if sha_override is not None else hashlib.sha256(binary.read_bytes()).hexdigest()
+            (prefix / 'build.json').write_text(json.dumps({'commit': 'c' * 40, 'binary_sha256': sha}))
+        else:
+            (prefix / 'build.json').unlink(missing_ok=True)
+        store = binary.with_name(f'{binary.name}.lisp')
+        (store / 'gen/key').mkdir(parents=True)
+        rlc = store / 'gen/key/subr.rlc'
+        rlc.write_bytes(b'rlc')
+        os.utime(rlc, (rlc_mtime, rlc_mtime))
+        return prefix, binary, store, lisp_file
+
     def test_reuse_runtime_uses_matching_compiled_store_without_staging(self):
         with tempfile.TemporaryDirectory() as directory:
-            prefix = Path(directory) / 'build'
-            current = installation(prefix)
-            binary = current.resolve()
-            sha = hashlib.sha256(binary.read_bytes()).hexdigest()
-            (prefix / 'build.json').write_text(json.dumps({'commit': 'c' * 40, 'binary_sha256': sha}))
-            store = binary.with_name(f'{binary.name}.lisp')
-            (store / 'gen/key').mkdir(parents=True)
-            (store / 'gen/key/subr.rlc').write_bytes(b'rlc')
-            cache = Path(directory) / 'cache'
+            root = Path(directory)
+            prefix, binary, store, _ = self._make_verified_install(root)
+            cache = root / 'cache'
             cache.mkdir()
             with mock.patch.object(pb.staging, 'stage_install', side_effect=AssertionError('must not stage')), \
                  contextlib.redirect_stdout(io.StringIO()):
@@ -1527,15 +1594,48 @@ class ReuseRuntime(unittest.TestCase):
             self.assertTrue(meta['reused'])
             self.assertEqual(meta['files'], 1)
 
+    def test_reuse_runtime_refuses_missing_build_metadata_and_stages_anew(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix, binary, _, _ = self._make_verified_install(root, with_build_json=False)
+            reused, reason = pb.verify_reusable_runtime(binary, prefix / 'share/romacs')
+            self.assertIsNone(reused)
+            self.assertIn('build.json', reason)
+            cache = root / 'cache'
+            cache.mkdir()
+            staged_bin = root / 'staged/romacs-vm-gui'
+            with mock.patch.object(pb.staging, 'stage_install', return_value=(staged_bin, {'files': 1})) as stage, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                got_bin, *_ = pb.resolve_romacs_runtime(cache, binary, prefix / 'share/romacs', reuse_runtime=True)
+            stage.assert_called_once()
+            self.assertEqual(got_bin, staged_bin)
+            self.assertIn('staging anew', err.getvalue())
+
     def test_reuse_runtime_falls_back_to_staging_on_sha_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
-            prefix = Path(directory) / 'build'
-            binary = installation(prefix).resolve()
-            (prefix / 'build.json').write_text(json.dumps({'commit': 'c' * 40, 'binary_sha256': '0' * 64}))
-            store = binary.with_name(f'{binary.name}.lisp')
-            (store / 'gen/key').mkdir(parents=True)
-            (store / 'gen/key/subr.rlc').write_bytes(b'rlc')
+            root = Path(directory)
+            prefix, binary, _, _ = self._make_verified_install(root, sha_override='0' * 64)
+            reused, reason = pb.verify_reusable_runtime(binary, prefix / 'share/romacs')
+            self.assertIsNone(reused)
+            self.assertIn('sha256', reason)
             self.assertIsNone(pb.try_reuse_runtime(binary, prefix / 'share/romacs'))
+
+    def test_reuse_runtime_refuses_newer_el_source_in_runtime_lisp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix, binary, _, lisp_file = self._make_verified_install(root, el_mtime=1000.0, rlc_mtime=2000.0)
+            os.utime(lisp_file, (3000.0, 3000.0))
+            reused, reason = pb.verify_reusable_runtime(binary, prefix / 'share/romacs')
+            self.assertIsNone(reused)
+            self.assertIn('subr.el is newer than compiled store', reason)
+            cache = root / 'cache'
+            cache.mkdir()
+            staged_bin = root / 'staged/romacs-vm-gui'
+            with mock.patch.object(pb.staging, 'stage_install', return_value=(staged_bin, {'files': 1})) as stage, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                got_bin, *_ = pb.resolve_romacs_runtime(cache, binary, prefix / 'share/romacs', reuse_runtime=True)
+            stage.assert_called_once()
+            self.assertEqual(got_bin, staged_bin)
 
     def test_prepare_batch_world_recognizes_prebuilt_worlds_beside_binary(self):
         with tempfile.TemporaryDirectory() as directory:

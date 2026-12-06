@@ -130,22 +130,71 @@ def _reusable_compile_summary(binary, store):
     return {'files': compiled, 'not_compiled': 0, 'seconds': 0.0, 'reused': True}
 
 
-def try_reuse_runtime(binary, runtime):
-    """Return (binary, runtime, store, install_meta) when BINARY already sits
-    beside a compiled `.lisp' store matching its SHA-256, else None."""
+def _recorded_lisp_dir(build):
+    """Return the recorded lisp directory from build.json's world_build recipe, or None."""
+    for entry in build.get('world_build') or ():
+        for line in entry.get('recipe') or ():
+            if isinstance(line, str) and line.startswith('lisp '):
+                return Path(line[5:]).resolve()
+    return None
+
+
+def _runtime_matches_install(binary, runtime, build):
+    """Whether RUNTIME matches BINARY's recorded installation provenance."""
+    recorded_lisp = _recorded_lisp_dir(build)
+    if recorded_lisp is not None:
+        return (runtime / 'lisp').resolve() == recorded_lisp
+    expected = (binary.parent.parent / 'share/romacs', binary.parent)
+    return any(candidate.is_dir() and runtime == candidate.resolve() for candidate in expected)
+
+
+def _stale_lisp_source(runtime, store):
+    """Return the first runtime/lisp source newer than the compiled STORE, or None."""
+    rlc_files = list(store.glob('*/*/*.rlc'))
+    if not rlc_files:
+        return 'compiled store has no .rlc artifacts'
+    store_cutoff = min(path.stat().st_mtime for path in rlc_files)
+    lisp_dir = (runtime / 'lisp').resolve()
+    el_files = sorted(lisp_dir.rglob('*.el'))
+    if not el_files:
+        return 'runtime/lisp has no .el sources'
+    for src in el_files:
+        if src.stat().st_mtime > store_cutoff:
+            return f'runtime/lisp/{src.relative_to(lisp_dir)} is newer than compiled store'
+    bundled = lisp_dir / 'bundled.json'
+    if bundled.is_file() and bundled.stat().st_mtime > store_cutoff:
+        return 'runtime/lisp/bundled.json is newer than compiled store'
+    return None
+
+
+def verify_reusable_runtime(binary, runtime):
+    """Verify whether BINARY + RUNTIME can safely reuse BINARY's compiled `.lisp'
+    store without staging.  Fails closed: returns ((binary, runtime, store, meta), None)
+    only when build.json provenance, binary SHA-256, runtime match, and store
+    freshness all pass; otherwise returns (None, reason)."""
     binary = Path(binary).resolve()
     runtime = Path(runtime).resolve()
     store = binary.with_name(f'{binary.name}.lisp')
-    if not store.is_dir() or not any(store.glob('*/*/*.rlc')):
-        return None
-    if any(not (runtime / tree).resolve().is_dir() for tree in common.INSTALL_TREES):
-        return None
+    if not store.is_dir():
+        return None, f'missing compiled store {store}'
+    if missing := [t for t in common.INSTALL_TREES if not (runtime / t).resolve().is_dir()]:
+        return None, f'runtime missing {", ".join(missing)}'
     build = _build_json(binary)
-    if build and build.get('binary_sha256'):
-        actual = hashlib.sha256(binary.read_bytes()).hexdigest()
-        if build['binary_sha256'] != actual:
-            return None
-    return binary, runtime, store, _reusable_compile_summary(binary, store)
+    if not isinstance(build, dict) or not build.get('binary_sha256'):
+        return None, 'missing build.json with binary_sha256 provenance'
+    actual = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if build['binary_sha256'] != actual:
+        return None, 'binary sha256 does not match build.json'
+    if not _runtime_matches_install(binary, runtime, build):
+        return None, f'runtime {runtime} does not match installation of {binary}'
+    if stale := _stale_lisp_source(runtime, store):
+        return None, stale
+    return (binary, runtime, store, _reusable_compile_summary(binary, store)), None
+
+
+def try_reuse_runtime(binary, runtime):
+    """Return (binary, runtime, store, install_meta) when verified reusable, else None."""
+    return verify_reusable_runtime(binary, runtime)[0]
 
 
 def stage_install(cache, binary, runtime):
@@ -199,12 +248,11 @@ def resolve_romacs_runtime(cache, binary, runtime, *, romacs_source=False, reuse
     if romacs_source:
         return binary, runtime, None, None
     if reuse_runtime:
-        reused = try_reuse_runtime(binary, runtime)
+        reused, reason = verify_reusable_runtime(binary, runtime)
         if reused is not None:
             print(f'reusing pre-compiled runtime at {reused[2]}', flush=True)
             return reused
-        print('perfbench: --reuse-runtime requested, but no matching compiled store found beside binary; staging',
-              file=sys.stderr)
+        print(f'perfbench: --reuse-runtime refused ({reason}); staging anew', file=sys.stderr)
     staged, install = stage_install(cache, binary, runtime)
     return staged, staged.parent, staged.with_name(f'{staged.name}.lisp'), install
 
@@ -309,5 +357,5 @@ __all__ = [
     'boot_instructions', 'c_grammar', 'commit_of', 'compile_report', 'fixtures',
     'grammar_versions', 'headline_package', 'prepare_batch_world', 'prepare_headline',
     'profile_of', 'resolve_romacs_runtime', 'runtime_of', 'stage_install',
-    'try_reuse_runtime', 'verify_headline_package', 'wait_for_world',
+    'try_reuse_runtime', 'verify_headline_package', 'verify_reusable_runtime', 'wait_for_world',
 ]

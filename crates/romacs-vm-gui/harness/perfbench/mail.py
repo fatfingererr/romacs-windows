@@ -25,7 +25,7 @@ MAIL_ROWS = [
 ]
 DEFAULT_MESSAGES, DEFAULT_THREADS = 5000, 1000
 QUICK_MESSAGES, QUICK_THREADS = 1000, 200
-INCREMENTAL_MESSAGES = 100
+INCREMENTAL_MESSAGES, INCREMENTAL_THREADS = 100, 100
 RARE_TOKEN = 'perfbenchunique77'
 COMMON_TOKEN = 'perfbenchcommon'
 SMTP_DELAY_SECONDS = 0.05
@@ -146,17 +146,156 @@ def _measure_cli(argv, env, cwd, runs, scratch, timeout=180):
 
 
 def _parse_romacs_count(output):
-    return json.loads(output.strip().splitlines()[-1])['count']
+    return int(json.loads(output.strip().splitlines()[-1])['count'])
 
 
 def _parse_romacs_first_thread(output):
     rows = json.loads(output.strip().splitlines()[-1])
-    return str(rows[0]['id']) if rows else '1'
+    if not rows:
+        raise common.Refused('romacs-mail search returned no threads')
+    return str(rows[0]['id'])
 
 
 def _parse_notmuch_first_thread(output):
     rows = json.loads(output.strip())
-    return rows[0]['thread'] if rows else ''
+    if not rows:
+        raise common.Refused('notmuch search returned no threads')
+    return rows[0]['thread']
+
+
+def _norm_subject(text):
+    return re.sub(r'^(?:re:\s*)+', '', (text or '').strip(), flags=re.I).strip()
+
+
+def _norm_msg_id(text):
+    return (text or '').strip().strip('<>').strip()
+
+
+def _flatten_notmuch_show(node, out):
+    """Flatten notmuch show's nested thread forest into a flat list of message dicts."""
+    if isinstance(node, dict):
+        if 'id' in node and 'headers' in node:
+            out.append(node)
+    elif isinstance(node, list):
+        for item in node:
+            _flatten_notmuch_show(item, out)
+
+
+def _notmuch_body_text(msg):
+    """Extract concatenated text content from a notmuch show message dict."""
+    parts = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            content = node.get('content')
+            if isinstance(content, str):
+                parts.append(content)
+            elif isinstance(content, list):
+                walk(content)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(msg.get('body'))
+    return '\n'.join(parts)
+
+
+def verify_index_parity(label, nm_msgs, nm_threads, rm_index_output, expected_msgs, expected_threads):
+    """Verify both notmuch and romacs-mail indexed the exact expected message & thread counts."""
+    lines = [line for line in rm_index_output.strip().splitlines() if line.strip().startswith('{')]
+    if not lines:
+        raise common.Refused(f'{label}: romacs-mail index produced no JSON summary')
+    rm_data = json.loads(lines[-1])
+    rm_msgs, rm_threads = int(rm_data.get('messages', -1)), int(rm_data.get('threads', -1))
+    want = (expected_msgs, expected_threads)
+    if (nm_msgs, nm_threads) != want or (rm_msgs, rm_threads) != want:
+        raise common.Refused(
+            f'{label}: index count mismatch: expected {want}, notmuch {(nm_msgs, nm_threads)}, '
+            f'romacs-mail {(rm_msgs, rm_threads)}')
+    return f'{expected_msgs}/{expected_threads}'
+
+
+def verify_search_parity(label, nm_output, rm_output, expected_count):
+    """Verify search row counts and normalized subjects match across notmuch and romacs-mail."""
+    nm_rows = json.loads(nm_output.strip() or '[]')
+    rm_lines = [line for line in rm_output.strip().splitlines() if line.strip().startswith('[')]
+    if not rm_lines:
+        raise common.Refused(f'{label}: romacs-mail search produced no JSON array')
+    rm_rows = json.loads(rm_lines[-1])
+    if len(nm_rows) != expected_count or len(rm_rows) != expected_count:
+        raise common.Refused(
+            f'{label}: search row count mismatch: expected {expected_count}, '
+            f'notmuch {len(nm_rows)}, romacs-mail {len(rm_rows)}')
+    nm_subjects = [_norm_subject(r.get('subject')) for r in nm_rows]
+    rm_subjects = [_norm_subject(r.get('subject')) for r in rm_rows]
+    if any(not s for s in nm_subjects + rm_subjects):
+        raise common.Refused(f'{label}: empty subject in search output')
+    if nm_subjects != rm_subjects:
+        raise common.Refused(
+            f'{label}: search subjects differ: notmuch {nm_subjects[:3]!r}, romacs-mail {rm_subjects[:3]!r}')
+    return f'{expected_count} threads'
+
+
+def verify_show_parity(nm_output, rm_output, expected_msgs=5, required_token=RARE_TOKEN):
+    """Verify show thread output has exact message count, matching Message-IDs,
+    non-empty bodies, and REQUIRED_TOKEN present in both engines."""
+    nm_msgs = []
+    _flatten_notmuch_show(json.loads(nm_output.strip() or '[]'), nm_msgs)
+    rm_lines = [line for line in rm_output.strip().splitlines() if line.strip().startswith('{')]
+    if not rm_lines:
+        raise common.Refused('mail show thread: romacs-mail show produced no JSON object')
+    rm_msgs = json.loads(rm_lines[-1]).get('messages') or []
+    if len(nm_msgs) != expected_msgs or len(rm_msgs) != expected_msgs:
+        raise common.Refused(
+            f'mail show thread: message count mismatch: expected {expected_msgs}, '
+            f'notmuch {len(nm_msgs)}, romacs-mail {len(rm_msgs)}')
+    nm_ids = {_norm_msg_id(m.get('id')) for m in nm_msgs}
+    rm_ids = {_norm_msg_id(m.get('message_id')) for m in rm_msgs}
+    if not nm_ids or '' in nm_ids or nm_ids != rm_ids:
+        raise common.Refused(f'mail show thread: Message-ID mismatch: notmuch {sorted(nm_ids)!r}, romacs-mail {sorted(rm_ids)!r}')
+    nm_bodies = [_notmuch_body_text(m).strip() for m in nm_msgs]
+    rm_bodies = [(m.get('body') or '').strip() for m in rm_msgs]
+    if any(not b for b in nm_bodies) or any(not b for b in rm_bodies):
+        raise common.Refused('mail show thread: empty message body in show output')
+    if required_token and (not any(required_token in b for b in nm_bodies) or not any(required_token in b for b in rm_bodies)):
+        raise common.Refused(f'mail show thread: missing {required_token!r} in thread body')
+    return f'{expected_msgs} msgs'
+
+
+def verify_tag_parity(label, before_inbox, before_archived, after_inbox, after_archived,
+                      restored_inbox, restored_archived):
+    """Verify -inbox +archived and +inbox -archived tag mutations took effect identically."""
+    if before_archived != 0:
+        raise common.Refused(f'{label}: expected 0 archived threads initially, got {before_archived}')
+    if after_archived != 1 or after_inbox != before_inbox - 1:
+        raise common.Refused(
+            f'{label}: tag mutation did not apply cleanly: before=({before_inbox},{before_archived}) '
+            f'after=({after_inbox},{after_archived})')
+    if restored_archived != 0 or restored_inbox != before_inbox:
+        raise common.Refused(
+            f'{label}: tag restore did not apply cleanly: before=({before_inbox},{before_archived}) '
+            f'restored=({restored_inbox},{restored_archived})')
+    return f'inbox {before_inbox}->{after_inbox}->{restored_inbox}'
+
+
+def _cli_out(argv, env, cwd, timeout=60):
+    """Run an untimed verification CLI command and return its stdout."""
+    out, _, _ = common.run(argv, env, cwd, timeout, check=True)
+    return out
+
+
+def _notmuch_counts(notmuch, nm_env, work):
+    msgs = int(_cli_out([notmuch, 'count', '*'], nm_env, work).strip())
+    threads = int(_cli_out([notmuch, 'count', '--output=threads', '*'], nm_env, work).strip())
+    return msgs, threads
+
+
+def _engine_tag_counts(notmuch, romacs_mail, sock, nm_env, rm_env, work):
+    nm_inb = int(_cli_out([notmuch, 'count', '--output=threads', 'tag:inbox'], nm_env, work).strip())
+    nm_arch = int(_cli_out([notmuch, 'count', '--output=threads', 'tag:archived'], nm_env, work).strip())
+    rm_inb = _parse_romacs_count(_cli_out([romacs_mail, 'count', '--socket', str(sock), 'tag:inbox'], rm_env, work))
+    rm_arch = _parse_romacs_count(_cli_out([romacs_mail, 'count', '--socket', str(sock), 'tag:archived'], rm_env, work))
+    return (nm_inb, nm_arch), (rm_inb, rm_arch)
 
 
 def _start_daemon(romacs_mail, idx, sock, tmpd, env):
@@ -339,13 +478,16 @@ def _index_cold_and_inc(ctx, notmuch, romacs_mail, work, messages, threads, nm_e
 
     nm_walls, nm_instrs, rm_walls, rm_instrs = [], [], [], []
     nm_db_bytes = rm_db_bytes = 0
+    cold_check = None
     for _ in range(ctx.runs):
         shutil.rmtree(maildir / '.notmuch', ignore_errors=True)
         for p in (idx, Path(f'{idx}-wal'), Path(f'{idx}-shm')):
             p.unlink(missing_ok=True)
         nm_fig, _ = _measure_cli([notmuch, 'new', '--quiet'], nm_env, work, 1, ctx.scratch)
-        rm_fig, _ = _measure_cli([romacs_mail, 'index', '--root', str(maildir), '--ignore', '.notmuch',
-                                  '--index', str(idx)], rm_env, work, 1, ctx.scratch)
+        rm_fig, rm_out = _measure_cli([romacs_mail, 'index', '--root', str(maildir), '--ignore', '.notmuch',
+                                       '--index', str(idx)], rm_env, work, 1, ctx.scratch)
+        nm_msgs, nm_threads = _notmuch_counts(notmuch, nm_env, work)
+        cold_check = verify_index_parity('mail cold index', nm_msgs, nm_threads, rm_out, messages, threads)
         nm_walls.append(nm_fig['wall'])
         nm_instrs.append(nm_fig['instructions'])
         rm_walls.append(rm_fig['wall'])
@@ -357,23 +499,27 @@ def _index_cold_and_inc(ctx, notmuch, romacs_mail, work, messages, threads, nm_e
                  f'DB size notmuch {format_mib(nm_db_bytes)}, romacs-mail {format_mib(rm_db_bytes)}')
     cold = common.row('mail cold index', 'mail', 'run',
                       {'instructions': common.median(nm_instrs), 'wall': common.median(nm_walls),
-                       'db_bytes': nm_db_bytes, 'check': messages},
+                       'db_bytes': nm_db_bytes, 'check': cold_check},
                       {'instructions': common.median(rm_instrs), 'wall': common.median(rm_walls),
-                       'db_bytes': rm_db_bytes, 'check': messages},
+                       'db_bytes': rm_db_bytes, 'check': cold_check},
                       ctx.runs, cold_note)
 
-    # Incremental +100 messages
-    write_maildir_batch(maildir, INCREMENTAL_MESSAGES, max(1, INCREMENTAL_MESSAGES // 5), start_index=messages)
+    # Incremental +100 messages (+100 single-message threads)
+    write_maildir_batch(maildir, INCREMENTAL_MESSAGES, INCREMENTAL_THREADS, start_index=messages)
     nm_inc, _ = _measure_cli([notmuch, 'new', '--quiet'], nm_env, work, 1, ctx.scratch)
-    rm_inc, _ = _measure_cli([romacs_mail, 'index', '--root', str(maildir), '--ignore', '.notmuch',
-                              '--index', str(idx)], rm_env, work, 1, ctx.scratch)
+    rm_inc, rm_inc_out = _measure_cli([romacs_mail, 'index', '--root', str(maildir), '--ignore', '.notmuch',
+                                       '--index', str(idx)], rm_env, work, 1, ctx.scratch)
+    inc_msgs, inc_threads = messages + INCREMENTAL_MESSAGES, threads + INCREMENTAL_THREADS
+    nm_inc_m, nm_inc_t = _notmuch_counts(notmuch, nm_env, work)
+    inc_check = verify_index_parity('mail incremental +100 index', nm_inc_m, nm_inc_t, rm_inc_out, inc_msgs, inc_threads)
+    nm_inc['check'] = rm_inc['check'] = inc_check
     inc = common.row('mail incremental +100 index', 'mail', 'run', nm_inc, rm_inc, 1,
                      f'+{INCREMENTAL_MESSAGES} new messages on {messages}-msg corpus')
-    return cold, inc, nm_env, idx
+    return cold, inc, nm_env, idx, inc_threads
 
 
-def _query_rows(ctx, notmuch, romacs_mail, work, nm_env, rm_env, idx, wanted):
-    """Run interactive mail query rows against the indexed corpus."""
+def _query_rows(ctx, notmuch, romacs_mail, work, nm_env, rm_env, idx, wanted, expected_threads):
+    """Run interactive mail query rows against the indexed corpus with parity checks."""
     sock = ctx.work / 'm.sock'
     sock.unlink(missing_ok=True)
     tmpd = work / 'tmp'
@@ -381,64 +527,80 @@ def _query_rows(ctx, notmuch, romacs_mail, work, nm_env, rm_env, idx, wanted):
     daemon = _start_daemon(romacs_mail, idx, sock, tmpd, rm_env)
     rows = []
     try:
-        # Discover a deterministic thread id in each engine matching RARE_TOKEN
-        _, nm_probe = _measure_cli([notmuch, 'search', '--format=json', '--limit=5', RARE_TOKEN],
-                                   nm_env, work, 1, ctx.scratch)
-        _, rm_probe = _measure_cli([romacs_mail, 'search', '--socket', str(sock), '--limit', '5', RARE_TOKEN],
-                                   rm_env, work, 1, ctx.scratch)
+        nm_probe = _cli_out([notmuch, 'search', '--format=json', '--limit=5', RARE_TOKEN], nm_env, work)
+        rm_probe = _cli_out([romacs_mail, 'search', '--socket', str(sock), '--limit', '5', RARE_TOKEN], rm_env, work)
         nm_tid = _parse_notmuch_first_thread(nm_probe)
         rm_tid = _parse_romacs_first_thread(rm_probe)
 
         specs = [
-            ('mail search tag:inbox',
+            ('mail search tag:inbox', 'search', 50,
              [notmuch, 'search', '--format=json', '--limit=50', 'tag:inbox'],
              [romacs_mail, 'search', '--socket', str(sock), '--limit', '50', 'tag:inbox'],
              'top 50 inbox threads'),
-            ('mail search rare FTS',
+            ('mail search rare FTS', 'search', 3,
              [notmuch, 'search', '--format=json', '--limit=50', RARE_TOKEN],
              [romacs_mail, 'search', '--socket', str(sock), '--limit', '50', RARE_TOKEN],
              f'rare FTS token ({RARE_TOKEN})'),
-            ('mail search common FTS',
+            ('mail search common FTS', 'search', 50,
              [notmuch, 'search', '--format=json', '--limit=50', COMMON_TOKEN],
              [romacs_mail, 'search', '--socket', str(sock), '--limit', '50', COMMON_TOKEN],
              f'common FTS token ({COMMON_TOKEN}, ~20% corpus)'),
-            ('mail count tag:inbox',
+            ('mail count tag:inbox', 'count', expected_threads,
              [notmuch, 'count', '--output=threads', 'tag:inbox'],
              [romacs_mail, 'count', '--socket', str(sock), 'tag:inbox'],
              'count matching inbox threads'),
-            ('mail show thread',
+            ('mail show thread', 'show', 5,
              [notmuch, 'show', '--format=json', f'thread:{nm_tid}'],
              [romacs_mail, 'show', '--socket', str(sock), rm_tid],
              'full thread render (5 messages)'),
         ]
-        for name, nm_cmd, rm_cmd, note in specs:
+        for name, kind, expected, nm_cmd, rm_cmd, note in specs:
             if name not in wanted:
                 continue
             nm_fig, nm_out = _measure_cli(nm_cmd, nm_env, work, ctx.runs, ctx.scratch)
             rm_fig, rm_out = _measure_cli(rm_cmd, rm_env, work, ctx.runs, ctx.scratch)
-            if name == 'mail count tag:inbox':
-                nm_fig['check'] = int(nm_out.strip())
-                rm_fig['check'] = _parse_romacs_count(rm_out)
-                note = common.check_note({'gnu': nm_fig, 'romacs': rm_fig}, note)
+            if kind == 'search':
+                check = verify_search_parity(name, nm_out, rm_out, expected)
+                nm_fig['check'] = rm_fig['check'] = check
+            elif kind == 'count':
+                nm_c, rm_c = int(nm_out.strip()), _parse_romacs_count(rm_out)
+                if nm_c != expected or rm_c != expected:
+                    raise common.Refused(f'{name}: count mismatch: expected {expected}, notmuch {nm_c}, romacs-mail {rm_c}')
+                nm_fig['check'], rm_fig['check'] = nm_c, rm_c
+            elif kind == 'show':
+                check = verify_show_parity(nm_out, rm_out, expected_msgs=expected, required_token=RARE_TOKEN)
+                nm_fig['check'] = rm_fig['check'] = check
             rows.append(common.row(name, 'mail', 'query', nm_fig, rm_fig, ctx.runs, note))
 
         if 'mail tag query' in wanted:
             nm_walls, nm_instrs, rm_walls, rm_instrs = [], [], [], []
+            tag_check = None
             for _ in range(ctx.runs):
-                f_nm, _ = _measure_cli([notmuch, 'tag', '+benchtag', '--', RARE_TOKEN], nm_env, work, 1, ctx.scratch)
-                _measure_cli([notmuch, 'tag', '-benchtag', '--', RARE_TOKEN], nm_env, work, 1, ctx.scratch)
-                f_rm, _ = _measure_cli([romacs_mail, 'tag', '--socket', str(sock), '+benchtag', '--', RARE_TOKEN],
+                (nm_inb0, nm_arch0), (rm_inb0, rm_arch0) = _engine_tag_counts(
+                    notmuch, romacs_mail, sock, nm_env, rm_env, work)
+                f_nm, _ = _measure_cli([notmuch, 'tag', '-inbox', '+archived', '--', f'thread:{nm_tid}'],
+                                       nm_env, work, 1, ctx.scratch)
+                f_rm, _ = _measure_cli([romacs_mail, 'tag', '--socket', str(sock), '-inbox', '+archived', '--', f'thread:{rm_tid}'],
                                        rm_env, work, 1, ctx.scratch)
-                _measure_cli([romacs_mail, 'tag', '--socket', str(sock), '-benchtag', '--', RARE_TOKEN],
-                             rm_env, work, 1, ctx.scratch)
+                (nm_inb1, nm_arch1), (rm_inb1, rm_arch1) = _engine_tag_counts(
+                    notmuch, romacs_mail, sock, nm_env, rm_env, work)
+                _cli_out([notmuch, 'tag', '+inbox', '-archived', '--', f'thread:{nm_tid}'], nm_env, work)
+                _cli_out([romacs_mail, 'tag', '--socket', str(sock), '+inbox', '-archived', '--', f'thread:{rm_tid}'], rm_env, work)
+                (nm_inb2, nm_arch2), (rm_inb2, rm_arch2) = _engine_tag_counts(
+                    notmuch, romacs_mail, sock, nm_env, rm_env, work)
+                nm_chk = verify_tag_parity('mail tag query (notmuch)', nm_inb0, nm_arch0, nm_inb1, nm_arch1, nm_inb2, nm_arch2)
+                rm_chk = verify_tag_parity('mail tag query (romacs-mail)', rm_inb0, rm_arch0, rm_inb1, rm_arch1, rm_inb2, rm_arch2)
+                if nm_chk != rm_chk:
+                    raise common.Refused(f'mail tag query: transition mismatch: notmuch {nm_chk}, romacs-mail {rm_chk}')
+                tag_check = nm_chk
                 nm_walls.append(f_nm['wall'])
                 nm_instrs.append(f_nm['instructions'])
                 rm_walls.append(f_rm['wall'])
                 rm_instrs.append(f_rm['instructions'])
             rows.append(common.row('mail tag query', 'mail', 'query',
-                                   {'instructions': common.median(nm_instrs), 'wall': common.median(nm_walls), 'check': None},
-                                   {'instructions': common.median(rm_instrs), 'wall': common.median(rm_walls), 'check': None},
-                                   ctx.runs, f'+benchtag on rare query ({RARE_TOKEN})'))
+                                   {'instructions': common.median(nm_instrs), 'wall': common.median(nm_walls), 'check': tag_check},
+                                   {'instructions': common.median(rm_instrs), 'wall': common.median(rm_walls), 'check': tag_check},
+                                   ctx.runs, '-inbox +archived on target thread (verified & restored)'))
     finally:
         daemon.terminate()
         try:
@@ -469,7 +631,7 @@ def mail_rows(ctx, wanted):
         rm_env = common.private_env(work, 'rm', {})
         needs_index = any(n != 'mail smtp send UI block' for n in selected)
         if needs_index:
-            cold, inc, nm_cfg_env, idx = _index_cold_and_inc(
+            cold, inc, nm_cfg_env, idx, total_threads = _index_cold_and_inc(
                 ctx, notmuch, romacs_mail, work, messages, threads, nm_env, rm_env)
             if 'mail cold index' in wanted:
                 rows.append(cold)
@@ -477,15 +639,16 @@ def mail_rows(ctx, wanted):
                 rows.append(inc)
             if any(n not in ('mail cold index', 'mail incremental +100 index', 'mail smtp send UI block')
                    for n in selected):
-                rows.extend(_query_rows(ctx, notmuch, romacs_mail, work, nm_cfg_env, rm_env, idx, wanted))
+                rows.extend(_query_rows(ctx, notmuch, romacs_mail, work, nm_cfg_env, rm_env, idx, wanted, total_threads))
         if 'mail smtp send UI block' in wanted:
             rows.append(_smtp_send_row(ctx, romacs_mail, work))
     return rows
 
 
 __all__ = [
-    'COMMON_TOKEN', 'DEFAULT_MESSAGES', 'DEFAULT_THREADS', 'INCREMENTAL_MESSAGES', 'LoopbackSmtp',
-    'MAIL_ROWS', 'QUICK_MESSAGES', 'QUICK_THREADS', 'RARE_TOKEN', 'SMTP_DELAY_SECONDS',
-    'discover_binaries', 'format_mib', 'mail_rows', 'missing_reason', 'path_bytes',
-    'write_maildir_batch',
+    'COMMON_TOKEN', 'DEFAULT_MESSAGES', 'DEFAULT_THREADS', 'INCREMENTAL_MESSAGES',
+    'INCREMENTAL_THREADS', 'LoopbackSmtp', 'MAIL_ROWS', 'QUICK_MESSAGES', 'QUICK_THREADS',
+    'RARE_TOKEN', 'SMTP_DELAY_SECONDS', 'discover_binaries', 'format_mib', 'mail_rows',
+    'missing_reason', 'path_bytes', 'verify_index_parity', 'verify_search_parity',
+    'verify_show_parity', 'verify_tag_parity', 'write_maildir_batch',
 ]
