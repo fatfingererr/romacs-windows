@@ -198,8 +198,11 @@ second of one name left out."
                              env))
           (push (list name command args env) servers))))))
 
-(defcustom romacs-agent-unit-properties '("MemoryMax=8G")
-  "systemd properties of each session's unit."
+(defcustom romacs-agent-unit-properties nil
+  "Additional systemd properties applied to each session's unit.
+Nil imposes no resource cap so sessions can use the full machine.
+Set a list of `KEY=VALUE' strings (for example, `'(\"MemoryMax=8G\")')
+to cap a session's unit explicitly."
   :type '(repeat string) :group 'romacs-agent)
 
 (defvar romacs-agent-event-functions nil
@@ -594,10 +597,9 @@ one.  nil: each harness once, its pool choosing the account
 lists the accounts once."
   :type 'boolean :group 'romacs-agent)
 
-(defcustom romacs-agent-image-max-bytes (* 20 1024 1024)
-  "The largest image that may be attached or sent: one goes whole into a
-message, on the main VM, and a harness refuses what is far beyond this."
-  :type 'natnum :group 'romacs-agent)
+(defcustom romacs-agent-image-max-bytes nil
+  "Largest image that may be attached or sent, in bytes, or nil for no cap."
+  :type '(choice (const :tag "Unlimited" nil) natnum) :group 'romacs-agent)
 
 (defun romacs-agent--uuid-p (id)
   "Whether ID is a UUID, as Claude Code's and Codex's conversations are named."

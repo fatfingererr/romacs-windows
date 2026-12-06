@@ -45,9 +45,9 @@ impl JobHandle {
     }
 }
 
-/// The pool size for `cores` available threads: half of them, 2 to 8.
+/// The pool size for `cores` available threads: half of them, at least 2.
 fn pool_size(cores: usize) -> usize {
-    (cores / 2).clamp(2, 8)
+    (cores / 2).max(2)
 }
 
 impl Default for Engine {
@@ -294,9 +294,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pool_takes_half_the_cores_between_two_and_eight() {
+    fn the_pool_takes_half_the_cores_at_least_two() {
         assert_eq!(pool_size(1), 2);
         assert_eq!(pool_size(6), 3);
-        assert_eq!(pool_size(32), 8);
+        assert_eq!(pool_size(32), 16);
     }
 }

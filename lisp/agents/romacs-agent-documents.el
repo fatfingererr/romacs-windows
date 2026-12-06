@@ -41,7 +41,6 @@
   "The languages tesseract reads a page in, as its -l takes them."
   :type 'string :group 'documents)
 
-(defconst romacs-agent-documents--read-limit 20 "The most pages one call reads.")
 (defconst romacs-agent-documents--search-time 20 "Seconds a search reads before it answers what it has.")
 (defconst romacs-agent-documents--search-step 64 "Pages a search reads at a time.")
 
@@ -165,12 +164,11 @@ Answer how often TEXT is there."
          (pages (romacs-agent-documents--pages buffer))
          (range (documents-parse-pages (or (romacs-agent-documents--arg arguments "pages")
                                            (number-to-string (buffer-local-value 'documents--page buffer)))
-                                       pages))
-         (last (min (cdr range) (+ (car range) romacs-agent-documents--read-limit -1))))
+                                       pages)))
     (if (eq (romacs-agent-documents--arg arguments "ocr") t)
         (romacs-agent-documents--ocr buffer (car range))
       (romacs-mcp--object
-       "pages" (vconcat (cl-loop for page from (car range) to last
+       "pages" (vconcat (cl-loop for page from (car range) to (cdr range)
                                  collect (romacs-agent-documents--text
                                           buffer page (with-current-buffer buffer (documents-query (list 'text page))))))
        "of" pages))))
@@ -186,7 +184,7 @@ Answer how often TEXT is there."
   "The path of a picture of the page ARGUMENTS name."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
          (page (romacs-agent-documents--page buffer arguments))
-         (made (romacs-agent-documents--picture buffer page (max 100 (min 4000 (or (romacs-agent-documents--arg arguments "width") 1400))))))
+         (made (romacs-agent-documents--picture buffer page (max 100 (or (romacs-agent-documents--arg arguments "width") 1400)))))
     (romacs-mcp--object "page" page "path" (car made) "width" (plist-get (cdr made) :width) "height" (plist-get (cdr made) :height))))
 
 (defun romacs-agent-documents--ocr (buffer page)
@@ -221,7 +219,7 @@ Answer how often TEXT is there."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
          (text (romacs-agent-documents--arg arguments "text"))
          (pages (romacs-agent-documents--pages buffer))
-         (limit (max 1 (min 50 (or (romacs-agent-documents--arg arguments "limit") 20))))
+         (limit (max 1 (or (romacs-agent-documents--arg arguments "limit") 20)))
          (until (+ (float-time) romacs-agent-documents--search-time))
          (page (max 1 (or (romacs-agent-documents--arg arguments "from") 1)))
          hits)
@@ -313,7 +311,7 @@ selected, and the first one's page text."
   nil nil romacs-agent-documents--view (romacs-mcp--object "readOnlyHint" t))
 
 (romacs-agent-documents--tool "document_read"
-  "The text of pages of a document, \"N\" or \"N-M\" (numbers in the file, at most 20; default the page shown), \
+  "The text of pages of a document, \"N\" or \"N-M\" (numbers in the file; default the page shown), \
 without showing it. file: default the one the user looks at. Empty text means a scan: ocr true reads page N with \
 tesseract, or look at document_page_image."
   '(("file" . "string") ("pages" . "string") ("ocr" . "boolean")) nil romacs-agent-documents--read

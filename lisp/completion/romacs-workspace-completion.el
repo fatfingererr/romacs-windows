@@ -130,8 +130,7 @@ TYPED is accepted for GNU calling compatibility without binding suggestions."
 
 (defun romacs-complete--files (directory)
   "Return the candidates of a file name read relative to DIRECTORY.
-A directory candidate ends in a slash.  A directory above 4096 entries is
-refused rather than completed from a misleading truncated listing."
+A directory candidate ends in a slash."
   (lambda (input)
     (let* ((default-directory directory)
            (full (romacs-find-file-local-name input))
@@ -140,10 +139,8 @@ refused rather than completed from a misleading truncated listing."
                      (concat full "/") full))
            (parent (file-name-directory full))
            (prefix (file-name-nondirectory full))
-           (entries (directory-files parent nil nil nil 4097))
+           (entries (directory-files parent))
            (names nil))
-      (when (> (length entries) 4096)
-        (signal 'file-error (list "Completion directory exceeds 4096 entries" parent)))
       (while entries
         (let ((entry (car entries)))
           (when (and (not (member entry '("." "..")))

@@ -40,9 +40,6 @@ pub fn compile_tree(jobs: usize) -> std::result::Result<Json, String> {
         return Err(format!("{}: this process may not compile into the store", config.store.display()));
     }
     private_dir(&config.store)?;
-    if !store::room(&config.store) {
-        return Err(format!("{}: no room on the store's filesystem", config.store.display()));
-    }
     let mut files = tree_files(&config.runtime);
     // The longest compiles first: the run ends soonest.
     files.sort_by_key(|path| std::cmp::Reverse(host::metadata(path).map(|m| m.len()).unwrap_or(0)));

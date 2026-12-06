@@ -32,14 +32,14 @@
 ;; session, and only while a harness the reaper watches runs: never a
 ;; timer a session.
 
-(defcustom romacs-agent-reap-after 600
+(defcustom romacs-agent-reap-after nil
   "Seconds a delegated task may sit idle after a turn before its harness
 is stopped to sleep, or nil to keep every task's harness.  Its
 conversation stays, and its next message resumes it."
   :type '(choice (const :tag "Never" nil) number)
   :group 'romacs-agent)
 
-(defcustom romacs-agent-sleep-after 3600
+(defcustom romacs-agent-sleep-after nil
   "Seconds a user's own session may sit idle after a turn before its
 harness is stopped to sleep, or nil to keep it running.  Its
 conversation stays, and its next message resumes it.  An hour is as long

@@ -17,14 +17,11 @@ use std::sync::mpsc;
 
 use romacs_display_protocol::model::ModelMeshSpec;
 
-use super::obj::read_obj_file_within;
+use super::obj::read_obj_file;
 use super::scene::{ModelScene, remaining_limits};
 
 /// Most requests waiting behind the one being loaded.
 pub(crate) const MAX_QUEUED_LOADS: usize = 4;
-/// Most bytes one model may read over all its files: bounds the input work
-/// of 255 files of mostly comments, not only the accepted geometry.
-pub(crate) const MAX_MODEL_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// One model to load. `token` is the store's identity for this load; a
 /// result whose (id, token) is no longer live is dropped by the caller.
@@ -42,8 +39,7 @@ pub(crate) struct LoadResult {
     pub outcome: Result<Arc<ModelScene>, String>,
 }
 
-/// Load `meshes` into a scene, within the model caps and the aggregate
-/// input-byte allowance, polling `cancel` through reading, parsing and
+/// Load `meshes` into a scene, polling `cancel` through reading, parsing and
 /// scene construction.
 pub(crate) fn load_scene(
     meshes: &[ModelMeshSpec],
@@ -57,17 +53,14 @@ pub(crate) fn load_scene(
     }
     let cancelled = || cancel.load(Ordering::Relaxed);
     let mut parsed = Vec::with_capacity(meshes.len());
-    let mut allowance = MAX_MODEL_INPUT_BYTES;
     for spec in meshes {
-        let (mesh, read) = read_obj_file_within(
+        let mesh = read_obj_file(
             &spec.path,
             spec.sha256.as_ref(),
             remaining_limits(&parsed),
-            allowance,
             &cancelled,
         )
         .map_err(|e| format!("{}: {e}", spec.path.display()))?;
-        allowance = allowance.saturating_sub(read);
         parsed.push(mesh);
     }
     // The scene's own polls report its phase to a test observer.

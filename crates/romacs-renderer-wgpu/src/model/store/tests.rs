@@ -1019,35 +1019,22 @@ fn deliver(
     );
 }
 
-/// The reviewer's case: five valid 2,000,000-triangle scenes exceed the
-/// 8,000,000 live triangle cap; with no renderer at all (no byte budget
-/// runs) the fifth must still be refused, and freeing one admits it.
+/// Live models are admitted by GPU host capacity, not a fixed aggregate
+/// triangle count.
 #[test]
-fn the_live_triangle_cap_holds_without_a_renderer() {
+fn live_models_have_no_fixed_aggregate_triangle_cap() {
     let big = geometry(3, crate::model::scene::MAX_MODEL_TRIANGLES);
     let mut store = ModelStore::new();
-    for id in 1..=4 {
+    for id in 1..=5 {
         deliver(&mut store, id, &big, None);
-        assert!(store.entries[&id].scene.is_some(), "model {id} at the cap");
+        assert!(store.entries[&id].scene.is_some(), "model {id} admitted");
     }
-    store.take_events();
-    deliver(&mut store, 5, &big, None);
-    assert_eq!(store.status(5), Some(ModelStatus::Failed));
-    let events = store.take_events();
-    assert_eq!(kinds(&events), ["failed"]);
-    assert!(store.entries[&5].scene.is_none(), "not retained");
-    // The refused one holds nothing; freeing a live one releases its share.
-    store.free(5, None);
-    store.free(1, None);
-    deliver(&mut store, 6, &big, None);
-    assert!(store.entries[&6].scene.is_some(), "admitted after a free");
 }
 
-/// Both caps at their exact boundary: 8,000,000 is admitted, one more is
-/// not; a failed model releases its reservation; an admitted scene
-/// uploads, a refused one never reaches the GPU.
+/// Live models have no fixed aggregate vertex cap, and a failed GPU upload
+/// releases its entry so later uploads still succeed.
 #[test]
-fn the_live_vertex_cap_is_exact_and_released_on_failure() {
+fn failed_upload_does_not_block_later_large_models() {
     let big = geometry(crate::model::scene::MAX_MODEL_VERTICES, 1);
     let small = geometry(3, 1);
     let mut host = FakeHost::default();
@@ -1056,17 +1043,8 @@ fn the_live_vertex_cap_is_exact_and_released_on_failure() {
         deliver(&mut store, id, &big, h(&mut host));
         assert_eq!(store.status(id), Some(ModelStatus::Ready), "model {id}");
     }
-    host.log.clear();
     deliver(&mut store, 5, &small, h(&mut host));
-    assert_eq!(store.status(5), Some(ModelStatus::Failed));
-    assert!(
-        !host.log.iter().any(|l| l == "upload 5"),
-        "refused before uploading: {:?}",
-        host.log
-    );
-    // A model that fails later (its upload refused) gives its share back.
-    store.free(5, h(&mut host));
-    store.free(4, h(&mut host));
+    assert_eq!(store.status(5), Some(ModelStatus::Ready));
     host.refuse_upload = true;
     deliver(&mut store, 6, &big, h(&mut host));
     assert_eq!(store.status(6), Some(ModelStatus::Failed));

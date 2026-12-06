@@ -686,12 +686,12 @@ fn decoded_dimensionless_svg_scales_document_coordinates_to_requested_size() {
 }
 
 #[test]
-fn oversized_svg_input_is_rejected_before_parsing() {
+fn large_svg_input_is_decoded_without_size_cap() {
     let mut data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">"#.to_vec();
-    data.resize(crate::svg::MAX_SVG_INPUT_SIZE + 1, b' ');
+    data.resize(8 * 1024 * 1024 + 1, b' ');
     data.extend_from_slice(b"</svg>");
 
-    assert!(ImageCache::query_data_dimensions(&data).is_none());
+    assert_eq!(ImageCache::query_data_dimensions(&data), Some(ImageNativeExtent::new(1, 1)));
     assert!(
         ImageCache::decode_data_with_metadata(
             &data,
@@ -699,16 +699,16 @@ fn oversized_svg_input_is_rejected_before_parsing() {
             ImageRotation::None,
             (0, 0)
         )
-        .is_none()
+        .is_some()
     );
 }
 
 #[test]
-fn svgz_expanding_past_the_svg_input_limit_is_rejected() {
+fn large_svgz_input_is_decoded_without_size_cap() {
     use std::io::Write;
 
     let mut svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">"#.to_vec();
-    svg.resize(crate::svg::MAX_SVG_INPUT_SIZE + 1, b' ');
+    svg.resize(8 * 1024 * 1024 + 1, b' ');
     svg.extend_from_slice(b"</svg>");
 
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
@@ -719,7 +719,7 @@ fn svgz_expanding_past_the_svg_input_limit_is_rejected() {
         "fixture must be a compact SVGZ"
     );
 
-    assert!(ImageCache::query_data_dimensions(&compressed).is_none());
+    assert_eq!(ImageCache::query_data_dimensions(&compressed), Some(ImageNativeExtent::new(1, 1)));
     assert!(
         ImageCache::decode_data_with_metadata(
             &compressed,
@@ -727,7 +727,7 @@ fn svgz_expanding_past_the_svg_input_limit_is_rejected() {
             ImageRotation::None,
             (0, 0)
         )
-        .is_none()
+        .is_some()
     );
 }
 

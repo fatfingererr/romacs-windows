@@ -63,8 +63,6 @@ struct RootGeometry {
 }
 
 const DEFAULT_DPI: f64 = 96.0;
-pub const MAX_SVG_INPUT_SIZE: usize = 8 * 1024 * 1024;
-const MAX_SVG_RASTER_BYTES: usize = 64 * 1024 * 1024;
 const FALLBACK_VIEWPORT_SIZE: f32 = 0.001;
 
 pub fn query_intrinsic_extent(data: &[u8]) -> Option<ImageIntrinsicExtent> {
@@ -144,9 +142,6 @@ fn decode_inner(
     let raster_bytes = (raster_width as usize)
         .checked_mul(raster_height as usize)?
         .checked_mul(4)?;
-    if raster_bytes > MAX_SVG_RASTER_BYTES {
-        return None;
-    }
 
     let mut pixmap = tiny_skia::Pixmap::new(raster_width, raster_height)?;
     // Render in the document's measured coordinate space, then scale that
@@ -278,22 +273,17 @@ fn inject_root_face_color<'a>(
     Cow::Owned(painted)
 }
 
-/// The document bytes a decode may see: UTF-8-bounded and size-bounded,
-/// gunzipped when the source is compressed.
+/// The document bytes a decode sees, gunzipped when the source is compressed.
 pub fn bounded_svg_data(data: &[u8]) -> Option<Cow<'_, [u8]>> {
-    if data.len() > MAX_SVG_INPUT_SIZE {
-        return None;
-    }
     if !data.starts_with(&[0x1f, 0x8b]) {
         return Some(Cow::Borrowed(data));
     }
 
     let mut decoded = Vec::new();
     flate2::read::GzDecoder::new(data)
-        .take((MAX_SVG_INPUT_SIZE + 1) as u64)
         .read_to_end(&mut decoded)
         .ok()?;
-    (decoded.len() <= MAX_SVG_INPUT_SIZE).then_some(Cow::Owned(decoded))
+    Some(Cow::Owned(decoded))
 }
 
 fn normalize_root_dimensions(
@@ -801,12 +791,8 @@ fn resolve_relative_raster(href: &str, base_directory: Option<&Path>) -> Option<
     let mut data = Vec::new();
     std::fs::File::open(candidate)
         .ok()?
-        .take((MAX_SVG_INPUT_SIZE + 1) as u64)
         .read_to_end(&mut data)
         .ok()?;
-    if data.len() > MAX_SVG_INPUT_SIZE {
-        return None;
-    }
     validate_embedded_raster(&data)?;
     raster_image_from_magic(Arc::new(data))
 }
@@ -816,10 +802,6 @@ pub fn resolve_embedded_image(
     data: Arc<Vec<u8>>,
     options: &usvg::Options<'_>,
 ) -> Option<usvg::ImageKind> {
-    if data.len() > MAX_SVG_INPUT_SIZE {
-        return None;
-    }
-
     let raster = match mime {
         "image/jpg" | "image/jpeg" => Some(usvg::ImageKind::JPEG(Arc::clone(&data))),
         "image/png" => Some(usvg::ImageKind::PNG(Arc::clone(&data))),
@@ -855,8 +837,8 @@ fn raster_image_from_magic(data: Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
 
 fn validate_embedded_raster(data: &[u8]) -> Option<()> {
     let size = imagesize::blob_size(data).ok()?;
-    let bytes = size.width.checked_mul(size.height)?.checked_mul(4)?;
-    (size.width <= 4096 && size.height <= 4096 && bytes <= MAX_SVG_RASTER_BYTES).then_some(())
+    size.width.checked_mul(size.height)?.checked_mul(4)?;
+    Some(())
 }
 
 fn fallback_dimensions(tree: &usvg::Tree) -> Option<ImageIntrinsicExtent> {

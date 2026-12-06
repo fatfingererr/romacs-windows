@@ -19,19 +19,23 @@ fn number<T: std::str::FromStr>(args: &[String], flag: &str) -> Result<Option<T>
     value(args, flag).map(|v| v.parse().map_err(|_| format!("{flag}: not a number: {v}"))).transpose()
 }
 
-/// Limit this process's data segment to BYTES, so a hostile image fails
-/// here rather than in the session.
-fn limit_memory(bytes: u64) {
+/// Limit this process's data segment to BYTES when `--memory-limit` is requested.
+fn limit_memory(bytes: u64) -> Result<(), String> {
     let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
     // SAFETY: setrlimit reads the struct it is given.
-    unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) };
+    if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) } != 0 {
+        return Err(format!("--memory-limit: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<serde_json::Value, String> {
     let into = || value(args, "--into").map(PathBuf::from).ok_or("--into DIR is required");
     match args.first().map(String::as_str) {
         Some("prepare") => {
-            limit_memory(number(args, "--memory-limit")?.unwrap_or(2 << 30));
+            if let Some(bytes) = number(args, "--memory-limit")? {
+                limit_memory(bytes)?;
+            }
             let src = PathBuf::from(args.get(1).ok_or("prepare SRC")?);
             let mut options = prepare::Options {
                 max_edge: number(args, "--max-edge")?,

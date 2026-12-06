@@ -1,21 +1,19 @@
 use super::*;
 
  // Start the command ARGV, a list of strings, in the background in DIRECTORY, with the
- // string INPUT on its standard input, killed after SECONDS.  Returns its id, a number that
- // `romacs--process-result' and `romacs--process-forget' take.  Signals an error with 16
- // commands kept already, an empty program, a relative DIRECTORY, an INPUT over 1 MiB, or
- // SECONDS outside 1 to 120.
+ // string INPUT on its standard input, killed after SECONDS (0 for no timeout).  Returns its
+ // id, a number that `romacs--process-result' and `romacs--process-forget' take.  Signals an
+ // error on an empty program, a relative DIRECTORY, or a negative SECONDS.
  defsubr! { name = "romacs--process-start", gnu = "romacs:process", effect = Global,
 fn process_start(cx, argv: Value, input: Value, directory: Value, seconds: Integer) {
     cx.process_start(argv, input, directory, seconds.0)
 }}
 
 // The result of background command ID once it has finished: (STATUS STDOUT STDERR
-// ERROR), STATUS its exit code or nil, STDOUT and STDERR its output as strings, each cut at
-// 4 MiB of bytes and decoded as UTF-8, invalid bytes replaced, ERROR a string when it could
-// not run, timed out, was cancelled, wrote more than 4 MiB to either stream, or its pipes
-// or the watch over it failed, else nil.  nil while it still runs.  The result stays until
-// `romacs--process-forget'; an unknown ID signals an error.
+// ERROR), STATUS its exit code or nil, STDOUT and STDERR its output as strings decoded as
+// UTF-8 with invalid bytes replaced, ERROR a string when it could not run, timed out, was
+// cancelled, or its pipes or the watch over it failed, else nil.  nil while it still runs.
+// The result stays until `romacs--process-forget'; an unknown ID signals an error.
 defsubr! { name = "romacs--process-result", gnu = "romacs:process", effect = Global,
 fn process_result(cx, id: Integer) { cx.process_result(id.0) }}
 

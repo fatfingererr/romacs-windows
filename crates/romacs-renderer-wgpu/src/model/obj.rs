@@ -16,7 +16,6 @@ pub(crate) use romacs_display_protocol::model::obj::{
     MAX_SIGNIFICANT, SCAN_WINDOW, parse_number, parse_obj, parse_obj_cancellable,
 };
 
-#[cfg(test)]
 /// Read and parse the OBJ file at `path`.
 pub(crate) fn read_obj_file(
     path: &Path,

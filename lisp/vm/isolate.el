@@ -98,33 +98,29 @@ other worker does too, so a job sees the same state on any.
 What FUNCTION loads is part of the preparation: it does not count as a job
 changing the features.  An error in FUNCTION is ignored.")
 
-(defvar isolate-job-memory-headroom (* 64 1024 1024)
-  "Bytes a job on a forked child may grow its heap by.
-Allocation below this runs no collection, whose garbage dies with the
-child.  A child runs under the value its zygote was made with, from its
-fork for its whole life: a collection that finds live growth past it ends
-the child at once, and the job's reply is an `isolate-memory-exhausted'
-error whose data is (BUDGET), that budget in bytes.  The job's handlers,
-finalizers, `post-gc-hook' and cleanups never see it.  The commands it
-reported get SIGHUP to their groups at its death, as at any worker's; one
-it could not report or cannot reach, or one that ignores SIGHUP, outlives
-it, as after a crash.")
+(defvar isolate-job-memory-headroom nil
+  "Bytes a job on a forked child may grow its heap by, or nil for no cap.
+When set, allocation below this runs no collection, whose garbage dies
+with the child.  A child runs under the value its zygote was made with:
+live growth past it ends the child at once with `isolate-memory-exhausted'
+(data (BUDGET)).  The job's handlers, finalizers, `post-gc-hook' and
+cleanups never see it.  The commands it reported get SIGHUP to their
+groups at its death, as at any worker's; one it could not report or
+cannot reach, or one that ignores SIGHUP, outlives it, as after a crash.")
 
-(defvar isolate-pool-memory-limit (* 1024 1024 1024)
-  "Bytes the pool may hold, sampled as proportional memory, with
-`isolate-job-memory-headroom' reserved for each running job.
-A job that would pass it waits for room.")
+(defvar isolate-pool-memory-limit nil
+  "Bytes the pool may hold (proportional memory plus running jobs'
+`isolate-job-memory-headroom'), or nil for no cap.  A job past it waits.")
 
-(defvar isolate-zygote-limit 4
-  "How many zygotes may live at once; the least recently used one goes first.")
+(defvar isolate-zygote-limit nil
+  "How many zygotes may live at once, or nil for no cap; LRU goes first.")
 
 (defvar isolate-process-limit nil
   "How many worker processes may run at once, whatever their role:
 zygotes, their spare and job children, pooled and created workers, and
 those retired or ended but not yet reaped.  A pooled job past it waits; a
 worker asked for outright (`isolate-create', `:fresh') signals
-`isolate-process-limit'.  nil means the pool's width, a zygote and a spare
-for each of `isolate-zygote-limit', and 4 more.")
+`isolate-process-limit'.  nil means no cap.")
 
 (defvar isolate-refuse-degraded nil
   "Non-nil: a job that would run other than this VM asks
@@ -135,8 +131,9 @@ future settling with the error.")
 (defvar romacs--isolate-zygote-headroom (* 1024 1024)
   "Heap entries a zygote reserves room for, so its children grow no table.")
 
-(defvar isolate-queue-limit 64
-  "Jobs and messages a worker may have waiting before `isolate-queue-full'.")
+(defvar isolate-queue-limit nil
+  "Jobs and messages a worker may have waiting before `isolate-queue-full',
+or nil for no cap.")
 
 (defvar isolate-kill-timeout 1.0
   "Seconds `isolate-kill' gives a worker to exit on SIGTERM before SIGKILL.")
@@ -533,7 +530,7 @@ pool has room, else one still preparing for its first job.  If its queue
 is full or an ending worker can free room, return IF-BUSY.  Otherwise
 return nil when no worker can take the job.
 Unlike `isolate-spawn', never kill a worker of other features to make room."
-  (when (> isolate-queue-limit 0)
+  (when (or (null isolate-queue-limit) (> isolate-queue-limit 0))
     (let* ((key (romacs--isolate-zygote-key require))
            (worker (or (isolate-idle-worker require)
                       (condition-case nil (romacs--isolate-zygote-worker key t)
@@ -542,7 +539,7 @@ Unlike `isolate-spawn', never kill a worker of other features to make room."
                            ;; A worker that cannot start, or prepare, is none.
                            (condition-case nil (romacs--isolate-warm-pooled require) (error nil)))
                       (romacs--isolate-with-features (romacs--isolate-unspent) require))))
-      (cond ((and worker (< (isolate-pending worker) isolate-queue-limit)) worker)
+      (cond ((and worker (or (null isolate-queue-limit) (< (isolate-pending worker) isolate-queue-limit))) worker)
             ((or worker (romacs--isolate-ending-p)) if-busy)))))
 
 (defun romacs--isolate-with-features (isolates require)
@@ -557,7 +554,7 @@ Unlike `isolate-spawn', never kill a worker of other features to make room."
   "Queue (apply FUNCTION ARGS) on ISOLATE: its future."
   (unless (isolate-live-p isolate)
     (signal 'isolate-died (list isolate)))
-  (when (>= (length (aref isolate 5)) isolate-queue-limit)
+  (when (and isolate-queue-limit (>= (length (aref isolate 5)) isolate-queue-limit))
     (signal 'isolate-queue-full (list isolate)))
   (when (eq (aref isolate 10) 'job)
     ;; A forked child runs one job, in the spawner's directory unless the
@@ -613,7 +610,7 @@ for: its worker retired before running it."
 (defun romacs--isolate-enqueue (function args bindings require directory)
   "Queue (apply FUNCTION ARGS) for room in the pool: its future, on no
 isolate until it is dispatched."
-  (when (>= (length romacs--isolate-waiting) isolate-queue-limit)
+  (when (and isolate-queue-limit (>= (length romacs--isolate-waiting) isolate-queue-limit))
     (signal 'isolate-queue-full (list require)))
   (let ((future (romacs--isolate-future nil 0 (freeze (list function args bindings require
                                                             (or directory default-directory))))))
@@ -871,11 +868,12 @@ its death delivered or not (`romacs--isolate-transition')."
 
 (defun romacs--isolate-zygote-evict ()
   "Retire the least recently used zygote while `isolate-zygote-limit' are live."
-  (while (>= (hash-table-count romacs--isolate-zygotes) (max 1 isolate-zygote-limit))
-    (let (oldest)
-      (maphash (lambda (_ zygote) (when (or (null oldest) (< (aref zygote 10) (aref oldest 10))) (setq oldest zygote)))
-               romacs--isolate-zygotes)
-      (romacs--isolate-zygote-retire oldest))))
+  (when isolate-zygote-limit
+    (while (>= (hash-table-count romacs--isolate-zygotes) (max 1 isolate-zygote-limit))
+      (let (oldest)
+        (maphash (lambda (_ zygote) (when (or (null oldest) (< (aref zygote 10) (aref oldest 10))) (setq oldest zygote)))
+                 romacs--isolate-zygotes)
+        (romacs--isolate-zygote-retire oldest)))))
 
 (defun romacs--isolate-zygote-fork (zygote)
   "A new child of ZYGOTE, for one job; `isolate-process-limit' without
@@ -898,7 +896,7 @@ forked with."
   (let ((bytes 0))
     (dolist (isolate romacs--isolates bytes)
       (when (and (eq (aref isolate 10) 'job) (aref isolate 5))
-        (setq bytes (+ bytes (aref (aref isolate 11) 13)))))))
+        (setq bytes (+ bytes (or (aref (aref isolate 11) 13) 0)))))))
 
 (defun romacs--isolate-room-p (&optional zygote)
   "Whether one more forked job fits, on ZYGOTE if given: fewer than the
@@ -908,8 +906,9 @@ ever let it in."
   (let ((busy (romacs--isolate-busy-children)))
     (or (= busy 0)
         (and (< busy (isolate--pool-size zygote))
-             (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved) isolate-job-memory-headroom)
-                 isolate-pool-memory-limit)))))
+             (or (null isolate-pool-memory-limit)
+                 (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved) (or isolate-job-memory-headroom 0))
+                     isolate-pool-memory-limit))))))
 
 (defun romacs--isolate-zygote-live-p (key)
   "Whether KEY's zygote (`romacs--isolate-zygote-key') prepares or is
@@ -941,9 +940,8 @@ with it."
   (not (eq (aref isolate 10) 'owner)))
 
 (defun isolate--process-limit ()
-  "The bound on worker processes (`isolate-process-limit')."
-  (or isolate-process-limit
-      (+ (isolate--pool-size) (* 2 (max 1 isolate-zygote-limit)) 4)))
+  "The bound on worker processes (`isolate-process-limit'), or nil."
+  isolate-process-limit)
 
 (defun romacs--isolate-ending-p ()
   "Whether a worker process will end without being asked: one retired, or
@@ -979,8 +977,9 @@ out, an idle worker of features other than REQUIRE is ended to make it
          (limit (isolate--process-limit))
          (ending (romacs--isolate-ending-p))
          (room (and (eq kind 'start) ending
-                    (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved))
-                        isolate-pool-memory-limit)))
+                    (or (null isolate-pool-memory-limit)
+                        (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved))
+                            isolate-pool-memory-limit))))
          (decision (romacs--isolate-admission kind count (or need 1) limit ending room)))
     (cond ((eq decision 'admit) t)
           ((memq decision '(wait refuse)) nil)

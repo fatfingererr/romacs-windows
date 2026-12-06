@@ -19,9 +19,6 @@
 
 (declare-function romacs-agent-tools--caller "romacs-agent-delegate")
 
-(defconst romacs-agent-attachments--limit 16
-  "The most files one call attaches.")
-
 (defconst romacs-agent-attachments--hash-limit (* 1024 1024 1024)
   "The largest file hashed: a larger one is attached with no sha256.")
 
@@ -129,8 +126,6 @@ wait."
         (paths (append (gethash "paths" arguments) nil))
         (compare (append (gethash "compare" arguments) nil)))
     (unless (and paths (cl-every #'stringp paths)) (user-error "paths is a non-empty array of absolute paths"))
-    (when (> (length paths) romacs-agent-attachments--limit)
-      (user-error "At most %d files at once" romacs-agent-attachments--limit))
     (when compare
       (unless (and (= (length compare) 2) (cl-every (lambda (p) (member p paths)) compare))
         (user-error "compare is [before, after], two of paths")))

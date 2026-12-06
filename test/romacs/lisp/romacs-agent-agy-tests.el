@@ -1277,7 +1277,7 @@ assistant message chunk) or :tool (a tool call run and ended)."
                agy-home "antigravity-acp" root-sid "r-sym" "child-sym" root-sid "2026-12-01T09:14:10Z")
               (romacs-agent-agy-tests--write-msg
                agy-home "antigravity-acp" root-sid "r-bad" "child-bad" root-sid "2026-12-01T09:14:10Z")
-              ;; Oversized (> 1048576 bytes) reply in parent inbox must be skipped, failing closed.
+              ;; Large (> 1048576 bytes) reply in parent inbox is read and completes normally.
               (let ((big-path (expand-file-name
                                (format "antigravity-acp/brain/%s/.system_generated/messages/r-big.json" root-sid)
                                agy-home)))
@@ -1308,7 +1308,7 @@ assistant message chunk) or :tool (a tool call run and ended)."
                       (should (equal (plist-get (gethash "sa-no-inbox" (romacs-agent-subagents session)) :state) "completed"))
                       (should (equal (plist-get (gethash "sa-sym" (romacs-agent-subagents session)) :state) "running"))
                       (should (equal (plist-get (gethash "sa-amb" (romacs-agent-subagents session)) :state) "running"))
-                      (should (equal (plist-get (gethash "sa-big" (romacs-agent-subagents session)) :state) "running"))
+                      (should (equal (plist-get (gethash "sa-big" (romacs-agent-subagents session)) :state) "completed"))
                       (should (equal (plist-get (gethash "sa-bad" (romacs-agent-subagents session)) :state) "running")))
                   (delete-file sym-target))))))
       (delete-directory agy-home t))))
