@@ -179,7 +179,7 @@ Omitted REGIONS use legacy rectangles; omitted POLICY keeps legacy fields."
                               (should (= (length rects) (+ (length mask-widths) (length cues))))
                               (should (equal mask-widths (mapcar (lambda (mask) (dom-attr mask 'width)) masks)))
                               (dolist (mask masks)
-                                (should (equal (dom-attr mask 'fill) "#202020"))
+                                (should (equal (dom-attr mask 'fill) (gnosis-image--color 'gnosis-image-mask 'background)))
                                 (should (= (dom-attr mask 'fill-opacity) 1))))
                             (if correct label "Other answer"))))
                  (should (eq correct (car (gnosis-review-image-occlusion id))))

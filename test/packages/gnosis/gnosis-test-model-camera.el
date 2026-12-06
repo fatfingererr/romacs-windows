@@ -41,14 +41,19 @@
 
 (ert-deftest gnosis-model-camera-rejects-off-picture-target ()
   "A target near the picture edge keeps only views that leave it framed."
-  (let* ((geometry '(("target" . [((0.95 0 0.5) (0.951 0 0.5) (0.95 0.001 0.5))])))
-         (points '((0.95 0 0.5)))
-         (views (gnosis-model-camera-views geometry '((0 0 0) . 1) '(0 0 1.2) '(25 0 0)
-                                           '("target") points)))
-    (should (equal (gnosis-model-camera-visibility nil '(0 0 1.2) points) '(1 . 1)))
-    (should (member '(-25.0 0.0 1.2) views))
-    (should-not (member '(25.0 0.0 1.2) views))
-    (should (equal (gnosis-model-camera-visibility nil '(25 0 1.2) points) '(0 . 0)))))
+  (gnosis-test-with-db
+    (let* ((reference (gnosis-test-model-camera--import
+                       "edge"
+                       '(("target" . "v 0.95 0 0.5\nv 0.951 0 0.5\nv 0.95 0.001 0.5\nf 1 2 3\n")
+                         ("anchor" . "v -0.95 0 -0.5\nv 0 0.001 0\nv 0 -0.001 0\nf 1 2 3\n"))))
+           (views (plist-get
+                   (plist-get (gnosis-model-fields
+                               "model-name" (list reference "target" "0" "0" "1.2")
+                               '("Target") nil '(25 0 0))
+                              :verified)
+                   :views)))
+      (should (member '(-25.0 0.0 1.2) views))
+      (should-not (member '(25.0 0.0 1.2) views)))))
 
 (defun gnosis-test-model-camera--occluder-scene ()
   "Import a low-poly scene whose single wall hides the target at negative yaw.
@@ -129,27 +134,33 @@ its vertices projects inside the nearer wall triangle."
 
 (ert-deftest gnosis-model-camera-occlusion-uses-triangle-coverage ()
   "The wall's centroid lies elsewhere; its area still hides the target."
-  (let* ((geometry '(("target" . [((-0.01 -0.01 0) (0.01 -0.01 0) (0 0.01 0))])
-                     ("wall" . [((0.05 -0.5 0.5) (0.8 -0.5 0.5) (0.05 0.5 0.5))])))
-         (frame '((0 0 0) . 1))
-         (points (gnosis-model-camera-target-points (cdr (assoc "target" geometry)) frame))
-         (occluders (gnosis-model-camera-occluders geometry frame '("target") points
-                                                   '((0 0 1) (-25 0 1)))))
-    (should (= (length occluders) 1))
-    (should (equal (gnosis-model-camera-visibility occluders '(0 0 1) points)
-                   (cons (length points) (length points))))
-    (should (zerop (car (gnosis-model-camera-visibility occluders '(-25 0 1) points))))
-    (should (equal (gnosis-model-camera-views geometry frame '(0 0 1) '(25 0 0) '("target") points)
-                   '((25.0 0.0 1.0) (15.0 0.0 1.0) (10.0 0.0 1.0))))))
+  (gnosis-test-with-db
+    (let* ((reference (gnosis-test-model-camera--import
+                       "coverage"
+                       '(("target" . "v -0.01 -0.01 0\nv 0.01 -0.01 0\nv 0 0.01 0\nf 1 2 3\n")
+                         ("wall" . "v 0.05 -0.5 0.5\nv 0.8 -0.5 0.5\nv 0.05 0.5 0.5\nf 1 2 3\n"))))
+           (views (plist-get
+                   (plist-get (gnosis-model-fields
+                               "model-name" (list reference "target" "0" "0" "1")
+                               '("Target") nil '(25 0 0))
+                              :verified)
+                   :views)))
+      (should (equal views '((25.0 0.0 1.0) (15.0 0.0 1.0) (10.0 0.0 1.0)))))))
 
 (ert-deftest gnosis-model-camera-hidden-authored-target-has-no-views ()
   "Without a visible baseline nothing is known, so keep the authored camera."
-  (let* ((geometry '(("target" . [((-0.01 -0.01 0) (0.01 -0.01 0) (0 0.01 0))])
-                     ("wall" . [((-0.5 -0.5 0.5) (0.5 -0.5 0.5) (0 0.5 0.5))])))
-         (frame '((0 0 0) . 1)))
-    (should-not (gnosis-model-camera-views
-                 geometry frame '(0 0 1) '(25 0 0) '("target")
-                 (gnosis-model-camera-target-points (cdr (assoc "target" geometry)) frame)))))
+  (gnosis-test-with-db
+    (let* ((reference (gnosis-test-model-camera--import
+                       "hidden"
+                       '(("target" . "v -0.01 -0.01 0\nv 0.01 -0.01 0\nv 0 0.01 0\nf 1 2 3\n")
+                         ("wall" . "v -0.5 -0.5 0.5\nv 0.5 -0.5 0.5\nv 0 0.5 0.5\nf 1 2 3\n"))))
+           (views (plist-get
+                   (plist-get (gnosis-model-fields
+                               "model-name" (list reference "target" "0" "0" "1")
+                               '("Target") nil '(25 0 0))
+                              :verified)
+                   :views)))
+      (should-not views))))
 
 (ert-deftest gnosis-model-camera-candidates-respect-fractional-bounds ()
   "Non-grid authored cameras never move further than the bounds allow."
@@ -170,26 +181,24 @@ its vertices projects inside the nearer wall triangle."
   (should (equal (car (gnosis-model-camera-candidates '(10.24 -90.24 1.004) '(25 15 0.1)))
                  '(35.24 -90.24 1.004))))
 
-(ert-deftest gnosis-model-camera-occluders-are-bounded ()
-  "Surfaces off every line of sight are skipped; too many others refuse."
-  (let* ((tiny (lambda (x y z) (list (list x y z) (list (+ x 0.001) y z) (list x (+ y 0.001) z))))
-         (geometry `(("target" . [((-0.01 -0.01 0) (0.01 -0.01 0) (0 0.01 0))])
-                     ;; Behind the target, and beside it beyond the bounds' angle.
-                     ("behind" . ,(make-vector 500 (funcall tiny 0 0 -0.5)))
-                     ("beside" . ,(make-vector 500 (funcall tiny 0.9 0 0.1)))
-                     ("wall" . [((0.05 -0.5 0.5) (0.8 -0.5 0.5) (0.05 0.5 0.5))])))
-         (frame '((0 0 0) . 1))
-         (points (gnosis-model-camera-target-points (cdr (assoc "target" geometry)) frame)))
-    (should (= 1 (length (gnosis-model-camera-occluders
-                          geometry frame '("target") points
-                          (cons '(0 0 1) (gnosis-model-camera-candidates '(0 0 1) '(25 15 0.1)))))))
-    ;; Views facing opposite ways see past the target from behind too.
-    (should (= 1001 (length (gnosis-model-camera-occluders
-                             geometry frame '("target") points '((0 0 1) (180 0 1))))))
-    (should (gnosis-model-camera-views geometry frame '(0 0 1) '(25 15 0.1) '("target") points))
-    (let ((gnosis-model-camera--occluders 0))
-      (should-not (gnosis-model-camera-views geometry frame '(0 0 1) '(25 15 0.1)
-                                             '("target") points)))))
+(ert-deftest gnosis-model-camera-handles-dense-occluders-natively ()
+  "Native Rust occlusion testing handles >20k occluder triangles without bailout."
+  (gnosis-test-with-db
+    (let* ((wall-obj (concat "v 0.05 -0.5 0.5\nv 0.8 -0.5 0.5\nv 0.05 0.5 0.5\n"
+                             (mapconcat (lambda (_) "f 1 2 3\n")
+                                        (number-sequence 1 21000) "")))
+           (reference (gnosis-test-model-camera--import
+                       "dense-21k"
+                       `(("target" . "v -0.01 -0.01 0\nv 0.01 -0.01 0\nv 0 0.01 0\nf 1 2 3\n")
+                         ("wall" . ,wall-obj))))
+           (views (plist-get
+                   (plist-get (gnosis-model-fields
+                               "model-name" (list reference "target" "0" "0" "1")
+                               '("Target") nil '(25 0 0))
+                              :verified)
+                   :views)))
+      (should (member '(25.0 0.0 1.0) views))
+      (should-not (seq-find (lambda (view) (< (car view) 0)) views)))))
 
 (ert-deftest gnosis-model-review-view-requires-current-bounds ()
   "Views prepared under other bounds fall back to the authored camera."

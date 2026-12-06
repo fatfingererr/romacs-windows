@@ -64,18 +64,18 @@
     (let ((id (gnosis-test--add-basic-thema "Question" "Answer")))
       (gnosis-test-dashboard--with-view
         (gnosis-dashboard-output-themata (list id))
-        (should (equal "No" (aref (tabulated-list-get-entry) 5)))
+        (should (equal "New" (aref (tabulated-list-get-entry) 5)))
         (with-temp-buffer
           (gnosis-toggle-suspend-themata (list id) 1 t)
           (gnosis-study-flag id))
         (call-interactively (local-key-binding (kbd "g")))
-        (should (equal "Yes" (aref (tabulated-list-get-entry) 5)))
+        (should (equal "Suspended" (aref (tabulated-list-get-entry) 5)))
         (should (string-search "needs_work" (aref (tabulated-list-get-entry) 3)))
         (with-temp-buffer
           (gnosis-toggle-suspend-themata (list id) 0 t)
           (gnosis-study-flag id t))
         (call-interactively (local-key-binding (kbd "g")))
-        (should (equal "No" (aref (tabulated-list-get-entry) 5)))
+        (should (equal "New" (aref (tabulated-list-get-entry) 5)))
         (should-not (string-search "needs_work" (aref (tabulated-list-get-entry) 3)))))))
 
 (ert-deftest gnosis-dashboard-hardening-refresh-external-deletion ()
@@ -296,10 +296,10 @@
              (snapshot (copy-tree old-entries t)))
         (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
           (call-interactively (local-key-binding (kbd "s"))))
-        (should (equal '("Suspend") tabulated-list-sort-key))
+        (should (equal '("Due") tabulated-list-sort-key))
         (should (equal '(101 100 102 103) (gnosis-test-dashboard--visible-ids)))
         (should (equal '(101 100 102 103) (mapcar #'car tabulated-list-entries)))
-        (should (equal '("No" "Yes" "Yes" "Yes")
+        (should (equal '("New" "Suspended" "Suspended" "Suspended")
                        (mapcar (lambda (entry) (aref (cadr entry) 5))
                                tabulated-list-entries)))
         (should (equal tabulated-list-entries
@@ -334,7 +334,7 @@
                        (gnosis-test-dashboard--visible-entries)))
         (should (equal 3 (tabulated-list-get-id)))
         (should (= 2 (current-column)))
-        (should (equal "Yes" (aref (tabulated-list-get-entry) 5)))
+        (should (equal "Suspended" (aref (tabulated-list-get-entry) 5)))
         (should (equal snapshot entries))
         (should (equal pending-snapshot pending))
         (should-not gnosis-dashboard--pending-entries)
@@ -554,14 +554,14 @@
                              (gnosis-test-dashboard--visible-entries)))
               (should (= (cdr step) (gnosis-get 'suspended 'scheduler-state
                                                '(= thema-id 801))))
-              (should (equal (if (= (cdr step) 1) "Yes" "No")
+              (should (equal (if (= (cdr step) 1) "Suspended" "New")
                              (aref (tabulated-list-get-entry) 5)))
               (should (equal "alpha beta and gamma"
                              (aref (tabulated-list-get-entry) 0)))
               (should (equal "first hint" (aref (tabulated-list-get-entry) 1)))
               (should (equal "alpha beta" (aref (tabulated-list-get-entry) 2)))
               (should (member "two lines"
-                              (split-string (aref (tabulated-list-get-entry) 3) ",")))
+                              (split-string (aref (tabulated-list-get-entry) 3) ", ")))
               (should (equal '("alpha\nbeta")
                              (gnosis-get 'answer 'themata '(= id 801))))
               (should (equal '("first\nhint")

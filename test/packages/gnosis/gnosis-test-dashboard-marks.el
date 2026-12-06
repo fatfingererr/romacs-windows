@@ -11,6 +11,7 @@
 ;;; Code:
 
 (require 'gnosis-test-dashboard-hardening)
+(require 'gnosis-dashboard-table)
 
 (defun gnosis-test-dashboard--marked-ids ()
   "Return visibly highlighted row IDs in display order."
@@ -37,7 +38,7 @@
     (cl-loop for id from 1 to 4
              for question in '("Zulu" "Alpha" "Charlie" "Bravo")
              do (gnosis-test--add-basic-thema question "Answer" nil nil id))
-    (dolist (sort-command '(tabulated-list-sort gnosis-tl-sort))
+    (dolist (sort-command '(tabulated-list-sort gnosis-dashboard-table-sort))
       (dolist (selection '((1) (1 2) all))
         (gnosis-test-dashboard--with-view
           (gnosis-dashboard-output-themata '(1 2 3 4))
@@ -81,7 +82,7 @@
       (gnosis-update 'themata '(= keimenon "Updated") '(= id 1))
       (gnosis-dashboard-update-entry 1)
       (gnosis-test-dashboard--assert-marks '(1 2))
-      (gnosis-tl-print t)
+      (gnosis-dashboard-table-print t)
       (gnosis-test-dashboard--assert-marks '(1 2))
       (tabulated-list-print t)
       (gnosis-test-dashboard--assert-marks '(1 2))
@@ -240,7 +241,7 @@
       (gnosis-dashboard-output-tags '("z" "a" "b"))
       (gnosis-dashboard--goto-id "z")
       (call-interactively (local-key-binding (kbd "m")))
-      (dolist (sort-command '(tabulated-list-sort gnosis-tl-sort))
+      (dolist (sort-command '(tabulated-list-sort gnosis-dashboard-table-sort))
         (let ((current-prefix-arg 0)) (call-interactively sort-command))
         (should (equal '("z") gnosis-dashboard--selected-ids))
         (should (equal '("z") (gnosis-test-dashboard--marked-ids))))

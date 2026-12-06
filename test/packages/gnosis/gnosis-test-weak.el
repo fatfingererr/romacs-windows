@@ -225,7 +225,7 @@ Bind `file' and `buffer'."
       (should gnosis-weak-mode)
       (let ((text (buffer-string))
             (bytes (with-temp-buffer (insert-file-contents-literally file) (buffer-string))))
-        (should (equal '((8 . " ● 1")) (gnosis-test-weak--indicators)))
+        (should (equal '((8 . "  ● 1")) (gnosis-test-weak--indicators)))
         (let* ((ov (seq-find (lambda (ov) (overlay-get ov 'gnosis-weak))
                              (overlays-in (point-min) (point-max))))
                (label (overlay-get ov 'after-string))
@@ -630,7 +630,7 @@ Return the matching note text."
                    (lambda () (cl-incf walks) (funcall walk))))
           (gnosis-weak-refresh))
         (should (= 1 walks))
-        (should (equal '((8 . " ● 1")) (gnosis-test-weak--indicators)))
+        (should (equal '((8 . "  ● 1")) (gnosis-test-weak--indicators)))
         ;; A note with no node IDs is walked once too.
         (with-temp-buffer
           (org-mode)
@@ -739,6 +739,12 @@ Return the matching note text."
       (gnosis-test-weak--with-note
         (goto-char (point-max))
         (should-error (gnosis-weak-practice) :type 'user-error)))))
+
+(ert-deftest gnosis-weak-indicator-follows-heading-text ()
+  "The indicator sits two spaces after the heading, not at the window edge."
+  (let ((mild (gnosis-weak--indicator '(:node "a" :weak 2 :themata 3 :score 0.4 :items nil))))
+    (should (string-prefix-p "  ○" mild))
+    (should-not (text-property-not-all 0 (length mild) 'display nil mild))))
 
 (provide 'gnosis-test-weak)
 ;;; gnosis-test-weak.el ends here

@@ -69,7 +69,7 @@
 (defface gnosis-weak '((t :inherit warning :weight normal))
   "Indicator for a node with weak themata.")
 
-(defface gnosis-weak-severe '((t :inherit error :weight normal))
+(defface gnosis-weak-severe '((t :inherit error :weight bold))
   "Indicator for a node whose weakest thema is severely weak.")
 
 ;;; Scoring (pure)
@@ -299,13 +299,13 @@ KEYS is the key hint, computed when nil."
    (or keys (gnosis-weak--keys-help))))
 
 (defun gnosis-weak--indicator (node &optional help)
-  "Return the right-aligned indicator string for weak NODE.
-HELP is its details text, computed when nil.  A filled dot marks severe
-weakness, a hollow one ordinary weakness, so the distinction survives
-themes whose warning and error colors are similar."
+  "Return the indicator string for weak NODE, shown after its heading.
+HELP is its details text, computed when nil.  A filled, bold dot marks
+severe weakness, a hollow one ordinary weakness, so the distinction
+survives themes whose warning and error colors are similar."
   (let* ((severe (>= (plist-get node :score) gnosis-weak-severe-threshold))
          (label (format "%s %d" (if severe "●" "○") (plist-get node :weak))))
-    (concat (propertize " " 'display `(space :align-to (- right ,(1+ (string-width label)))))
+    (concat "  "
             (propertize label 'face (if severe 'gnosis-weak-severe 'gnosis-weak)
                         'help-echo (or help (gnosis-weak--help node))
                         'gnosis-weak-node (plist-get node :node)))))
@@ -572,7 +572,7 @@ With prefix SUBTREE, include descendant nodes.  Not-due themata are skipped."
 ;;;###autoload
 (define-minor-mode gnosis-weak-mode
   "Mark nodes whose linked themata are weak, without changing the note.
-A right-aligned dot with the weak count follows each weak node's heading:
+A dot with the weak count follows each weak node's heading text:
 filled when severe, hollow otherwise; healthy nodes show nothing.  Hover,
 or use \\[display-local-help] on the heading, for details.  Scores are read
 at idle time after opening, saving or showing the note; editing only

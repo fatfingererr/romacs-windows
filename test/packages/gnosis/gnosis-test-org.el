@@ -613,6 +613,33 @@
                        '(("target" . "root"))))
         (should (= calls 1))))))
 
+(ert-deftest gnosis-test-org-parse-buffer-refreshes-and-resets-todo-options ()
+  "Reusable parse buffer honours per-file `#+TODO:' without leaking across files."
+  (let* ((dir (make-temp-file "gnosis-org-todo-" t))
+         (custom-file (expand-file-name "custom.org" dir))
+         (normal-file (expand-file-name "normal.org" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file custom-file
+            (insert "#+TITLE: Cardiology\n"
+                    "#+todo: LEARN | MASTERED\n\n"
+                    "* LEARN Murmurs\n"
+                    ":PROPERTIES:\n:ID: murmur-1\n:END:\n"))
+          (with-temp-file normal-file
+            (insert "#+TITLE: General\n\n"
+                    "* LEARN Something\n"
+                    ":PROPERTIES:\n:ID: normal-1\n:END:\n"))
+          (gnosis-org-with-parse-buffer
+            (let* ((custom-info (gnosis-org-get-file-info custom-file))
+                   (custom-entry (car custom-info))
+                   (normal-info (gnosis-org-get-file-info normal-file))
+                   (normal-entry (car normal-info)))
+              (should (equal (plist-get custom-entry :id) "murmur-1"))
+              (should (equal (plist-get custom-entry :title) "Murmurs"))
+              (should (equal (plist-get normal-entry :id) "normal-1"))
+              (should (equal (plist-get normal-entry :title) "LEARN Something")))))
+      (delete-directory dir t))))
+
 (provide 'gnosis-test-org)
 
 ;;; gnosis-test-org.el ends here

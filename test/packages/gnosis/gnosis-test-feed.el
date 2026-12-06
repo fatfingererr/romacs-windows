@@ -486,5 +486,18 @@ of the outcome, the residue and the probe's leftover timers."
       (should (string-match-p "Stopped early" (buffer-string))))
     (should (equal 1 (plist-get (gnosis-feed-snapshot) :reviewed)))))
 
+(ert-deftest gnosis-feed-flash-tints-toward-success ()
+  "The flash tints the header a quarter of the way to `success', from
+the theme, and adds nothing where the colours are unknown."
+  (cl-letf (((symbol-function 'face-background) (lambda (&rest _) "#000000"))
+            ((symbol-function 'face-foreground) (lambda (&rest _) "#ffffff")))
+    (should (equal (gnosis-feed--flash-tint)
+                   (list :background (apply #'color-rgb-to-hex
+                                            (append (color-blend '(1 1 1) '(0 0 0) 0.25) '(2))))))
+    (should-not (member (plist-get (gnosis-feed--flash-tint) :background) '("#000000" "#ffffff"))))
+  (cl-letf (((symbol-function 'face-background) (lambda (&rest _) "unspecified-bg"))
+            ((symbol-function 'face-foreground) (lambda (&rest _) "#ffffff")))
+    (should-not (gnosis-feed--flash-tint))))
+
 (provide 'gnosis-test-feed)
 ;;; gnosis-test-feed.el ends here

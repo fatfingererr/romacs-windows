@@ -12,10 +12,9 @@
 (require 'gnosis-review)
 (require 'gnosis-export-import)
 
-;; Romacs does not ship canvas-3d for now.  These tests drive Gnosis's side of
-;; the boundary against a stand-in: renderer state declared here, and a
-;; configured directory that holds no renderer.
-(setq gnosis-model-renderer-directory "/nonexistent-canvas-3d/")
+;; Batch tests drive Gnosis's review/authoring boundary against a tiny
+;; deterministic stand-in backend defined here (production code uses only
+;; Romacs's native GPU backend).
 (defvar canvas-3d-mode-map (make-sparse-keymap))
 (defvar canvas-3d--process nil)
 (defvar canvas-3d--image nil)
@@ -23,11 +22,86 @@
 (defvar canvas-3d--frame nil)
 (defvar canvas-3d--busy nil)
 (defvar canvas-3d--dirty nil)
+(defvar canvas-3d--size 512)
 (defvar-local canvas-3d--question-target nil)
 (defvar canvas-3d-selected-id nil)
 (defvar canvas-3d--yaw 0)
 (defvar canvas-3d--pitch 0)
 (defvar canvas-3d--zoom 1)
+(defvar canvas-3d--status "Starting")
+
+(defun gnosis-test-model--val (symbol &optional default)
+  "Return SYMBOL's value when bound, else DEFAULT."
+  (if (boundp symbol) (symbol-value symbol) default))
+
+(defun gnosis-test-model--mock-snapshot ()
+  "Return the test stand-in backend observation."
+  (let* ((owner (gnosis-test-model--val 'canvas-3d--process))
+         (frame (gnosis-test-model--val 'canvas-3d--frame))
+         (live (and (process-live-p owner) t))
+         (dirty (gnosis-test-model--val 'canvas-3d--dirty)))
+    (list :owner owner
+          :attachment (gnosis-test-model--val 'canvas-3d--image)
+          :live live
+          :ready (and live (eq (plist-get frame :owner) owner)
+                      (not (gnosis-test-model--val 'canvas-3d--busy))
+                      (not dirty))
+          :dirty dirty :frame (plist-get frame :seq)
+          :view (mapcar #'gnosis-test-model--val
+                        '(canvas-3d--yaw canvas-3d--pitch canvas-3d--zoom))
+          :status (gnosis-test-model--val 'canvas-3d--status "Starting")
+          :selection (copy-tree (gnosis-test-model--val 'canvas-3d--selection))
+          :selected-id (gnosis-test-model--val 'canvas-3d-selected-id)
+          :question-target (copy-tree (gnosis-test-model--val 'canvas-3d--question-target))
+          :keymap (gnosis-test-model--val 'canvas-3d-mode-map))))
+
+(defun gnosis-test-model--mock-detach (owner attachment &optional _keep-picture)
+  "Detach the stand-in test backend when OWNER and ATTACHMENT match."
+  (let ((process (gnosis-test-model--val 'canvas-3d--process)))
+    (when (and (or attachment (and owner process))
+               (eq attachment (gnosis-test-model--val 'canvas-3d--image))
+               (or (null process) (eq owner process))
+               (fboundp 'canvas-3d-detach))
+      (canvas-3d-detach))))
+
+(defun gnosis-test-model--mock-highlight (target selected-id)
+  "Display TARGET and SELECTED-ID on the stand-in test backend."
+  (setq-local canvas-3d--question-target (copy-tree target))
+  (setq canvas-3d-selected-id selected-id)
+  (when (fboundp 'canvas-3d--request) (canvas-3d--request)))
+
+(defun gnosis-test-model--mock-set-view (view)
+  "Request camera VIEW on the stand-in test backend."
+  (setq canvas-3d--yaw (nth 0 view) canvas-3d--pitch (nth 1 view)
+        canvas-3d--zoom (nth 2 view))
+  (when (fboundp 'canvas-3d--request) (canvas-3d--request)))
+
+(defun gnosis-test-model--mock-reveal (owner attachment reveal)
+  "Reveal REVEAL's :target on the stand-in test backend."
+  (let ((size (plist-get reveal :size))
+        (target (plist-get reveal :target))
+        (process (gnosis-test-model--val 'canvas-3d--process))
+        requested)
+    (when (and (process-live-p process) (eq owner process)
+               (eq attachment (gnosis-test-model--val 'canvas-3d--image)))
+      (when target
+        (setq-local canvas-3d--question-target (copy-tree target))
+        (setq canvas-3d-selected-id nil requested t))
+      (when (and size (< size canvas-3d--size))
+        (setq canvas-3d--size size requested t))
+      (when (and requested (fboundp 'canvas-3d--request))
+        (canvas-3d--request))
+      requested)))
+
+(defconst gnosis-test-model--backend
+  '(:snapshot gnosis-test-model--mock-snapshot
+    :detach gnosis-test-model--mock-detach
+    :highlight gnosis-test-model--mock-highlight
+    :set-view gnosis-test-model--mock-set-view
+    :reveal gnosis-test-model--mock-reveal)
+  "Test-only stand-in backend plist for batch ERT suites.")
+
+(setq-default gnosis-model-backend--implementation gnosis-test-model--backend)
 
 (defun gnosis-test-model--scene ()
   "Create a tiny licensed source scene in the current disposable directory."
@@ -48,12 +122,8 @@
     id))
 
 (defun gnosis-test-model--require-canvas ()
-  "Load canvas-3d, or skip the test: Romacs does not ship it for now."
-  (let ((directory (gnosis-model--renderer-directory)))
-    (unless (file-readable-p (expand-file-name "canvas-3d.el" directory))
-      (ert-skip "canvas-3d is off in Romacs"))
-    (let ((load-path (cons directory load-path)))
-      (require 'canvas-3d))))
+  "Skip legacy canvas-3d tests: Romacs uses only its native GPU backend."
+  (ert-skip "canvas-3d was removed from Romacs"))
 
 (defun gnosis-test-model--canvas (_path _view &optional _size inline _question-target _verified)
   "Create a deterministic stand-in for the optional canvas boundary.
@@ -196,7 +266,7 @@ If FAULT is non-nil, refuse resource drift first and retry after restoration."
            (context (list :buffer (current-buffer) :mode major-mode
                           :tick (buffer-chars-modified-tick) :database gnosis-db
                           :depth 0 :scene scene :directory directory
-                          :geometry (gnosis-model--validate-targets scene directory)
+                          :counts (gnosis-model--validate-targets scene directory)
                           :serial 0 :used-ids '("whole" "tip" "patch")
                           :objects (gnosis-model--targets scene) :target "tip"
                           :process process :reference resource :view '(0 0 1)

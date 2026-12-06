@@ -13,7 +13,7 @@
 (require 'ert)
 (require 'gnosis)
 (require 'gnosis-review)
-(require 'gnosis-tl)
+(require 'gnosis-dashboard-table)
 (require 'gnosis-dashboard)
 
 (defvar gnosis-dashboard--history)
@@ -118,7 +118,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
          (funcall gnosis-dashboard-module-average-rev)
          (should (string-search "Studied today: 6 attempts" (buffer-string)))
          (should (string-search "Reviews per active day: 4.00" (buffer-string)))
-         (should (string-search "Review streak: 2 day(s)" (buffer-string))))
+         (should (string-search "Review streak: 2 days" (buffer-string))))
        (unwind-protect
            (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
              (gnosis-dashboard-history)
@@ -201,20 +201,40 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
         (should e1)
         ;; Keimenon is first field
         (should (string-search "What is 2+2?" (aref vec1 0)))
-        ;; Type is "basic"
-        (should (equal (aref vec1 4) "basic"))
-        ;; Not suspended → "No"
-        (should (equal (aref vec1 5) "No")))))))
+        (should (equal (aref vec1 1) ""))
+        (should (equal (aref vec1 4) "Basic"))
+        ;; Never reviewed → "New"
+        (should (equal (aref vec1 5) "New")))))))
+
+(ert-deftest gnosis-test-dashboard-output-themata-due ()
+  "Reviewed themata distinguish overdue dates from due-today and future dates."
+  (gnosis-test-with-db
+   (gnosis-test-with-dashboard-state
+    (let ((id (gnosis-test--add-basic-thema "Q?" "A")))
+      (dolist (case '((-1 . gnosis-dashboard-overdue)
+                      (0 . gnosis-dashboard-due)
+                      (3 . nil)))
+        (let ((offset (car case))
+              (expected-face (cdr case)))
+          (gnosis-sqlite-execute
+           gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
+           (list (gnosis--date-to-int (gnosis-date offset)) id))
+          (let ((due (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))
+            (should (equal due (apply #'format "%04d-%02d-%02d" (gnosis-date offset))))
+            (should (eq expected-face (get-text-property 0 'face due))))))))))
 
 (ert-deftest gnosis-test-dashboard-output-themata-suspended ()
-  "Suspended themata show \"Yes\" in suspend column."
+  "Suspended themata say so in the due column, every cell dimmed."
   (gnosis-test-with-db
    (gnosis-test-with-dashboard-state
     (let* ((id1 (gnosis-test--add-basic-thema "Q?" "A" '("t") nil nil 1))
            (entries (gnosis-dashboard--output-themata (list id1)))
            (e1 (cl-find id1 entries :key #'car))
            (vec1 (cadr e1)))
-      (should (equal (aref vec1 5) "Yes"))))))
+      (should (equal (aref vec1 5) "Suspended"))
+      (seq-doseq (cell vec1)
+        (unless (string-empty-p cell)
+          (should (eq 'gnosis-dashboard-dim (get-text-property 0 'face cell)))))))))
 
 (ert-deftest gnosis-test-dashboard-scheduler-only-themata-remain-visible ()
   "Read fresh rows without legacy scheduler records."
@@ -225,11 +245,11 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
          "basic" "Scheduler only" '("") '("A") "" '("test")
          1 nil nil id)
         (should (equal
-                 "Yes"
+                 "Suspended"
                  (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))
         (gnosis-update 'scheduler-state '(= suspended 0) `(= thema-id ,id))
         (should (equal
-                 "No"
+                 "New"
                  (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)))))))
 
 (ert-deftest gnosis-test-dashboard-suspend-tag-refreshes-entry ()
@@ -239,7 +259,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (let ((id (gnosis-test--add-basic-thema "Q?" "A" '("math"))))
       (should (equal
                (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)
-               "No"))
+               "New"))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
         (let ((current-prefix-arg nil))
           (gnosis-dashboard-output-tags)
@@ -248,7 +268,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
                              `(= thema-id ,id)) 1))
       (should (equal
                (aref (cadar (gnosis-dashboard--output-themata (list id))) 5)
-               "Yes"))))))
+               "Suspended"))))))
 
 (ert-deftest gnosis-test-dashboard-output-themata-list-tags ()
   "List-valued tags are joined with commas."
@@ -661,74 +681,68 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
           (should (= (point) (point-min))))))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl pure function tests
+;; gnosis-dashboard-table geometry tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-column-specs-basic ()
-  "Column specs extracts name, width, pad-right from format vector."
-  (let ((specs (gnosis-tl--column-specs [("Name" 20 t) ("Age" 5 t)])))
-    (should (= (length specs) 2))
-    ;; First column: pad-right defaults to 1
-    (should (equal (plist-get (nth 0 specs) :name) "Name"))
-    (should (= (plist-get (nth 0 specs) :width) 20))
-    (should (= (plist-get (nth 0 specs) :pad-right) 1))
-    ;; Last column: pad-right forced to 0
-    (should (equal (plist-get (nth 1 specs) :name) "Age"))
-    (should (= (plist-get (nth 1 specs) :pad-right) 0))))
+(defun gnosis-test-dashboard-table--draw (format padding cells)
+  "Draw one row of CELLS by FORMAT and PADDING; return its line."
+  (with-temp-buffer
+    (tabulated-list-mode)
+    (setq tabulated-list-format format
+          tabulated-list-padding padding)
+    (gnosis-dashboard-table-insert (list (list 42 cells)))
+    (buffer-string)))
 
-(ert-deftest gnosis-test-tl-column-specs-single ()
-  "Single column gets pad-right 0."
-  (let ((specs (gnosis-tl--column-specs [("Only" 10 t)])))
-    (should (= (length specs) 1))
-    (should (= (plist-get (nth 0 specs) :pad-right) 0))))
+(ert-deftest gnosis-test-dashboard-table-pads-and-separates ()
+  "Padding, then each cell padded to its width, one space between."
+  (should (equal "  hi         world\n"
+                 (substring-no-properties
+                  (gnosis-test-dashboard-table--draw
+                   [("Col1" 10 t) ("Col2" 5 t)] 2 ["hi" "world"])))))
 
-(ert-deftest gnosis-test-tl-column-specs-custom-pad ()
-  "Custom :pad-right is respected for non-last columns."
-  (let ((specs (gnosis-tl--column-specs [("A" 10 t :pad-right 3) ("B" 5 t)])))
-    (should (= (plist-get (nth 0 specs) :pad-right) 3))
-    (should (= (plist-get (nth 1 specs) :pad-right) 0))))
+(ert-deftest gnosis-test-dashboard-table-cuts-with-ellipsis ()
+  "A long cell is cut to its width, ending in the ellipsis."
+  (let ((truncate-string-ellipsis "..."))
+    (should (equal "a ve... x\n"
+                   (substring-no-properties
+                    (gnosis-test-dashboard-table--draw
+                     [("A" 7 t) ("B" 1 t)] 0 ["a very long string" "x"]))))))
 
-(ert-deftest gnosis-test-tl-pad-column-short-text ()
-  "Short text is padded to width."
-  (let ((result (gnosis-tl--pad-column "hi" 10 1 nil)))
-    ;; "hi" + 8 spaces padding + 1 pad-right = 11 chars
-    (should (= (length result) 11))
-    (should (string-prefix-p "hi" result))))
+(ert-deftest gnosis-test-dashboard-table-right-align ()
+  "A right-aligned cell is padded on its left."
+  (should (equal "        hi x\n"
+                 (substring-no-properties
+                  (gnosis-test-dashboard-table--draw
+                   [("A" 10 t :right-align t) ("B" 1 t)] 0 ["hi" "x"])))))
 
-(ert-deftest gnosis-test-tl-pad-column-truncation ()
-  "Long text is truncated with ellipsis."
-  (let ((result (gnosis-tl--pad-column "a very long string" 8 1 nil)))
-    (should (string-search "..." result))
-    ;; Total visual width: 8 (column) + 1 (pad-right) = 9
-    (should (= (string-width result) 9))))
+(ert-deftest gnosis-test-dashboard-table-last-column-whole ()
+  "The last column is drawn whole; right aligned, it keeps its width."
+  (should (equal "ab longer than its width\n"
+                 (substring-no-properties
+                  (gnosis-test-dashboard-table--draw
+                   [("A" 2 t) ("B" 3 t)] 0 ["ab" "longer than its width"]))))
+  (should (equal "ab    7\n"
+                 (substring-no-properties
+                  (gnosis-test-dashboard-table--draw
+                   [("A" 2 t) ("B" 4 t :right-align t)] 0 ["ab" "7"])))))
 
-(ert-deftest gnosis-test-tl-pad-column-right-align ()
-  "Right-aligned text has leading spaces."
-  (let ((result (gnosis-tl--pad-column "hi" 10 0 t)))
-    ;; 8 spaces + "hi" = 10 chars
-    (should (= (string-width result) 10))
-    (should (string-suffix-p "hi" result))))
-
-(ert-deftest gnosis-test-tl-format-line-properties ()
-  "Format-line attaches tabulated-list-id and tabulated-list-entry properties."
-  (let* ((tabulated-list-padding 2)
-         (specs (gnosis-tl--column-specs [("Col1" 10 t) ("Col2" 5 t)]))
-         (cols (vector "hello" "world"))
-         (line (gnosis-tl--format-line 42 cols specs)))
-    ;; Has the right text properties
-    (should (equal (get-text-property 0 'tabulated-list-id line) 42))
-    (should (equal (get-text-property 0 'tabulated-list-entry line) cols))
-    ;; Ends with newline
-    (should (string-suffix-p "\n" line))
-    ;; Contains the column text
-    (should (string-search "hello" line))
-    (should (string-search "world" line))))
+(ert-deftest gnosis-test-dashboard-table-line-properties ()
+  "A row carries its id, entry and list row; a cell its column name."
+  (let* ((cols (vector "hello" "world"))
+         (line (gnosis-test-dashboard-table--draw [("Col1" 10 t) ("Col2" 5 t)] 2 cols)))
+    (should (equal 42 (get-text-property 0 'tabulated-list-id line)))
+    (should (equal cols (get-text-property 0 'tabulated-list-entry line)))
+    (should (equal '(:id 42 :kind entry) (get-text-property 0 'romacs-list-row line)))
+    (should (equal "Col1" (get-text-property 2 'tabulated-list-column-name line)))
+    (should (equal "Col2" (get-text-property (string-search "world" line)
+                                             'tabulated-list-column-name line)))
+    (should (equal 42 (get-text-property (1- (length line)) 'tabulated-list-id line)))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl entry operation tests
+;; gnosis-dashboard-table entry operation tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-replace-entry ()
+(ert-deftest gnosis-test-dashboard-table-replace-entry ()
   "Replace-entry swaps a single line without full re-render."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -744,7 +758,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (goto-char (point-min))
     (should (search-forward "Bob" nil t))
     ;; Replace Bob's entry
-    (gnosis-tl-replace-entry 2 ["Robert" "250"])
+    (gnosis-dashboard-table-replace 2 ["Robert" "250"])
     ;; Bob is gone, Robert is present
     (goto-char (point-min))
     (should-not (search-forward "Bob" nil t))
@@ -764,7 +778,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     ;; Total line count unchanged (3 entries)
     (should (= (count-lines (point-min) (point-max)) 3))))
 
-(ert-deftest gnosis-test-tl-replace-entry-preserves-point ()
+(ert-deftest gnosis-test-dashboard-table-replace-entry-preserves-point ()
   "Replace-entry preserves cursor position."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -781,10 +795,10 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (forward-line 2)
     (should (equal (tabulated-list-get-id) 3))
     ;; Replace Alice (line 1) -- cursor should stay on Carol
-    (gnosis-tl-replace-entry 1 ["Alicia"])
+    (gnosis-dashboard-table-replace 1 ["Alicia"])
     (should (equal (tabulated-list-get-id) 3))))
 
-(ert-deftest gnosis-test-tl-replace-entry-nonexistent ()
+(ert-deftest gnosis-test-dashboard-table-replace-entry-nonexistent ()
   "Replace-entry with nonexistent ID is a no-op."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -794,10 +808,10 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (setq tabulated-list-entries '((1 ["Alice"])))
     (tabulated-list-print)
     (let ((before (buffer-string)))
-      (gnosis-tl-replace-entry 999 ["Ghost"])
+      (gnosis-dashboard-table-replace 999 ["Ghost"])
       (should (equal (buffer-string) before)))))
 
-(ert-deftest gnosis-test-tl-delete-entry ()
+(ert-deftest gnosis-test-dashboard-table-delete-entry ()
   "Delete-entry removes a single line without full re-render."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -811,7 +825,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (tabulated-list-print)
     (should (= (count-lines (point-min) (point-max)) 3))
     ;; Delete Bob
-    (gnosis-tl-delete-entry 2)
+    (gnosis-dashboard-table-delete 2)
     ;; Bob is gone
     (goto-char (point-min))
     (should-not (search-forward "Bob" nil t))
@@ -828,7 +842,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (forward-line 1)
     (should (equal (tabulated-list-get-id) 3))))
 
-(ert-deftest gnosis-test-tl-delete-entry-preserves-point ()
+(ert-deftest gnosis-test-dashboard-table-delete-entry-preserves-point ()
   "Delete-entry preserves cursor position."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -845,10 +859,10 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (forward-line 2)
     (should (equal (tabulated-list-get-id) 3))
     ;; Delete Alice (line 1) -- cursor should stay on Carol
-    (gnosis-tl-delete-entry 1)
+    (gnosis-dashboard-table-delete 1)
     (should (equal (tabulated-list-get-id) 3))))
 
-(ert-deftest gnosis-test-tl-delete-entry-nonexistent ()
+(ert-deftest gnosis-test-dashboard-table-delete-entry-nonexistent ()
   "Delete-entry with nonexistent ID is a no-op."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -858,15 +872,15 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (setq tabulated-list-entries '((1 ["Alice"])))
     (tabulated-list-print)
     (let ((before (buffer-string)))
-      (gnosis-tl-delete-entry 999)
+      (gnosis-dashboard-table-delete 999)
       (should (equal (buffer-string) before)))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl-print tests
+;; gnosis-dashboard-table-print tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-print-basic ()
-  "gnosis-tl-print renders entries into the buffer."
+(ert-deftest gnosis-test-dashboard-table-print-basic ()
+  "gnosis-dashboard-table-print renders entries into the buffer."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
@@ -876,7 +890,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
           '((1 ["Alice" "100"])
             (2 ["Bob" "200"])
             (3 ["Carol" "300"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; All entries present
     (goto-char (point-min))
     (should (search-forward "Alice" nil t))
@@ -894,8 +908,8 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (forward-line 1)
     (should (equal (get-text-property (point) 'tabulated-list-id) 3))))
 
-(ert-deftest gnosis-test-tl-print-sorting ()
-  "gnosis-tl-print sorts entries by tabulated-list-sort-key."
+(ert-deftest gnosis-test-dashboard-table-print-sorting ()
+  "gnosis-dashboard-table-print sorts entries by tabulated-list-sort-key."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
@@ -907,7 +921,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
             (3 ["Bob" "200"])))
     ;; Sort by Name ascending (flip=nil)
     (setq tabulated-list-sort-key (cons "Name" nil))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; First entry should be Alice
     (goto-char (point-min))
     (should (equal (get-text-property (point) 'tabulated-list-id) 2))
@@ -918,8 +932,8 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (forward-line 1)
     (should (equal (get-text-property (point) 'tabulated-list-id) 1))))
 
-(ert-deftest gnosis-test-tl-print-sorting-descending ()
-  "gnosis-tl-print respects descending sort (flip=t)."
+(ert-deftest gnosis-test-dashboard-table-print-sorting-descending ()
+  "gnosis-dashboard-table-print respects descending sort (flip=t)."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
@@ -931,7 +945,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
             (3 ["Charlie" "300"])))
     ;; Sort by Name descending (flip=t)
     (setq tabulated-list-sort-key (cons "Name" t))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; First entry should be Charlie
     (goto-char (point-min))
     (should (equal (get-text-property (point) 'tabulated-list-id) 3))
@@ -940,8 +954,8 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (forward-line 1)
     (should (equal (get-text-property (point) 'tabulated-list-id) 1))))
 
-(ert-deftest gnosis-test-tl-print-remember-pos ()
-  "gnosis-tl-print restores cursor to saved entry ID."
+(ert-deftest gnosis-test-dashboard-table-print-remember-pos ()
+  "gnosis-dashboard-table-print restores cursor to saved entry ID."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t)])
@@ -951,29 +965,29 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
           '((1 ["Alice"])
             (2 ["Bob"])
             (3 ["Carol"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Position on Bob
     (goto-char (point-min))
     (forward-line 1)
     (should (equal (tabulated-list-get-id) 2))
     ;; Re-render with remember-pos
-    (gnosis-tl-print t)
+    (gnosis-dashboard-table-print t)
     ;; Should still be on Bob
     (should (equal (tabulated-list-get-id) 2))))
 
-(ert-deftest gnosis-test-tl-print-empty ()
-  "gnosis-tl-print with no entries produces empty buffer."
+(ert-deftest gnosis-test-dashboard-table-print-empty ()
+  "gnosis-dashboard-table-print with no entries produces empty buffer."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t)])
     (setq tabulated-list-padding 2)
     (tabulated-list-init-header)
     (setq tabulated-list-entries nil)
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     (should (= (buffer-size) 0))))
 
-(ert-deftest gnosis-test-tl-print-remember-pos-column ()
-  "gnosis-tl-print restores both entry and column position."
+(ert-deftest gnosis-test-dashboard-table-print-remember-pos-column ()
+  "gnosis-dashboard-table-print restores both entry and column position."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)]
@@ -983,7 +997,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
           '((1 ["Alice" "100"])
             (2 ["Bob" "200"])
             (3 ["Carol" "300"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Position on Bob, move into the line
     (goto-char (point-min))
     (forward-line 1)
@@ -991,13 +1005,13 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
     (let ((col (current-column)))
       (should (equal (tabulated-list-get-id) 2))
       ;; Re-render with remember-pos
-      (gnosis-tl-print t)
+      (gnosis-dashboard-table-print t)
       ;; Same entry and column
       (should (equal (tabulated-list-get-id) 2))
       (should (= (current-column) col)))))
 
-(ert-deftest gnosis-test-tl-print-sorted-same-as-tabulated-list ()
-  "gnosis-tl-print with sort key produces same order as tabulated-list-print."
+(ert-deftest gnosis-test-dashboard-table-print-sorted-same-as-tabulated-list ()
+  "gnosis-dashboard-table-print with sort key produces same order as tabulated-list-print."
   (let ((entries '((1 ["Charlie" "300"])
                    (2 ["Alice" "100"])
                    (3 ["Bob" "200"]))))
@@ -1016,7 +1030,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
           (push (tabulated-list-get-id) tl-ids)
           (forward-line 1))
         (setq tl-ids (nreverse tl-ids)))
-      ;; gnosis-tl-print with same sort
+      ;; gnosis-dashboard-table-print with same sort
       (let (our-ids)
         (with-temp-buffer
           (tabulated-list-mode)
@@ -1025,7 +1039,7 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
                 tabulated-list-sort-key (cons "Name" nil)
                 tabulated-list-entries (copy-sequence entries))
           (tabulated-list-init-header)
-          (gnosis-tl-print)
+          (gnosis-dashboard-table-print)
           (goto-char (point-min))
           (while (not (eobp))
             (push (tabulated-list-get-id) our-ids)
@@ -1034,85 +1048,101 @@ Includes `gnosis-test-with-dashboard-state' for isolation."
         (should (equal tl-ids our-ids))))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl-render-lines tests
+;; gnosis-dashboard-table-insert tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-render-lines-basic ()
-  "render-lines returns a propertized string with all entries."
-  (let* ((fmt [("Name" 20 t) ("Val" 10 t)])
-         (entries '((1 ["Alice" "100"])
-                    (2 ["Bob" "200"])))
-         (result (gnosis-tl-render-lines entries fmt 2)))
-    ;; Returns a string
-    (should (stringp result))
-    ;; Contains both entries
-    (should (string-search "Alice" result))
-    (should (string-search "Bob" result))
-    ;; Has text properties
-    (should (equal (get-text-property 0 'tabulated-list-id result) 1))
-    ;; Two newlines (one per entry)
-    (should (= (cl-count ?\n result) 2))))
+(ert-deftest gnosis-test-dashboard-table-insert-basic ()
+  "Insert draws every entry, one line each, with its properties."
+  (with-temp-buffer
+    (tabulated-list-mode)
+    (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)]
+          tabulated-list-padding 2)
+    (gnosis-dashboard-table-insert '((1 ["Alice" "100"]) (2 ["Bob" "200"])))
+    (should (string-search "Alice" (buffer-string)))
+    (should (string-search "Bob" (buffer-string)))
+    (should (equal 1 (get-text-property (point-min) 'tabulated-list-id)))
+    (should (= 2 (count-lines (point-min) (point-max))))))
 
-(ert-deftest gnosis-test-tl-render-lines-empty ()
-  "render-lines with no entries returns empty string."
-  (let ((result (gnosis-tl-render-lines nil [("Name" 20 t)] 2)))
-    (should (equal result ""))))
+(ert-deftest gnosis-test-dashboard-table-insert-empty ()
+  "Inserting no entries leaves the buffer empty."
+  (with-temp-buffer
+    (tabulated-list-mode)
+    (setq tabulated-list-format [("Name" 20 t)])
+    (gnosis-dashboard-table-insert nil)
+    (should (equal "" (buffer-string)))))
 
-(ert-deftest gnosis-test-tl-render-lines-padding ()
-  "render-lines respects padding parameter."
-  (let* ((fmt [("Name" 20 t)])
-         (entries '((1 ["Alice"])))
-         (result-0 (gnosis-tl-render-lines entries fmt 0))
-         (result-4 (gnosis-tl-render-lines entries fmt 4)))
-    ;; result-4 should be 4 chars longer (leading spaces)
-    (should (= (- (length result-4) (length result-0)) 4))))
+(ert-deftest gnosis-test-dashboard-table-insert-padding ()
+  "Padding adds that many leading columns."
+  (dolist (padding '(0 1 4))
+    (should (equal (concat (make-string padding ?\s) "Alice\n")
+                   (substring-no-properties
+                    (gnosis-test-dashboard-table--draw [("Name" 20 t)] padding ["Alice"]))))))
+
+(ert-deftest gnosis-test-dashboard-table-insert-lisp-rows ()
+  "A row the primitive leaves draws in Lisp, the same as the rest."
+  (with-temp-buffer
+    (tabulated-list-mode)
+    (setq tabulated-list-format [("Name" 8 t) ("Val" 3 t)]
+          tabulated-list-padding 2)
+    (gnosis-dashboard-table-insert
+     (list (list 1 (vector "plain" "1"))
+           (list 2 (vector (propertize "shown" 'display "shown") "2"))
+           (list 3 (vector "tab\there" "3"))
+           (list 4 (vector "plain" "4"))))
+    (should (equal (concat "  plain    1\n  shown    2\n  tab here 3\n"
+                           "  plain    4\n")
+                   (buffer-substring-no-properties (point-min) (point-max))))
+    (goto-char (point-min))
+    (forward-line 2)
+    (should (= 3 (tabulated-list-get-id)))
+    (should (equal "Val" (get-text-property (+ (point) 11) 'tabulated-list-column-name)))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl--get-sorter tests
+;; gnosis-dashboard-table--sorter tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-get-sorter-nil-key ()
+(ert-deftest gnosis-test-dashboard-table-get-sorter-nil-key ()
   "No sorter when tabulated-list-sort-key is nil."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
     (setq tabulated-list-sort-key nil)
-    (should (null (gnosis-tl--get-sorter)))))
+    (should (null (gnosis-dashboard-table--sorter)))))
 
-(ert-deftest gnosis-test-tl-get-sorter-unsortable ()
+(ert-deftest gnosis-test-dashboard-table-get-sorter-unsortable ()
   "No sorter when column has nil (not sortable) predicate."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 nil) ("Val" 10 t)])
     (setq tabulated-list-sort-key (cons "Name" nil))
-    (should (null (gnosis-tl--get-sorter)))))
+    (should (null (gnosis-dashboard-table--sorter)))))
 
-(ert-deftest gnosis-test-tl-get-sorter-default-ascending ()
+(ert-deftest gnosis-test-dashboard-table-get-sorter-default-ascending ()
   "Default sorter (t predicate) sorts by string< ascending."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
     (setq tabulated-list-sort-key (cons "Name" nil))
-    (let ((sorter (gnosis-tl--get-sorter)))
+    (let ((sorter (gnosis-dashboard-table--sorter)))
       (should (functionp sorter))
       ;; "Alice" < "Bob"
       (should (funcall sorter '(1 ["Alice" "x"]) '(2 ["Bob" "y"])))
       ;; "Bob" NOT < "Alice"
       (should-not (funcall sorter '(2 ["Bob" "y"]) '(1 ["Alice" "x"]))))))
 
-(ert-deftest gnosis-test-tl-get-sorter-default-descending ()
+(ert-deftest gnosis-test-dashboard-table-get-sorter-default-descending ()
   "Default sorter with flip=t reverses to descending."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
     (setq tabulated-list-sort-key (cons "Name" t))
-    (let ((sorter (gnosis-tl--get-sorter)))
+    (let ((sorter (gnosis-dashboard-table--sorter)))
       (should (functionp sorter))
       ;; Flipped: "Bob" before "Alice"
       (should (funcall sorter '(2 ["Bob" "y"]) '(1 ["Alice" "x"])))
       (should-not (funcall sorter '(1 ["Alice" "x"]) '(2 ["Bob" "y"]))))))
 
-(ert-deftest gnosis-test-tl-get-sorter-equal-elements ()
+(ert-deftest gnosis-test-dashboard-table-get-sorter-equal-elements ()
   "Sorter returns nil for equal elements in both directions.
 This is the critical bug fix: (not nil) => t was wrong."
   (with-temp-buffer
@@ -1120,14 +1150,14 @@ This is the critical bug fix: (not nil) => t was wrong."
     (setq tabulated-list-format [("Name" 20 t)])
     ;; Ascending: equal elements
     (setq tabulated-list-sort-key (cons "Name" nil))
-    (let ((sorter (gnosis-tl--get-sorter)))
+    (let ((sorter (gnosis-dashboard-table--sorter)))
       (should-not (funcall sorter '(1 ["Alice"]) '(2 ["Alice"]))))
     ;; Descending: equal elements must ALSO return nil
     (setq tabulated-list-sort-key (cons "Name" t))
-    (let ((sorter (gnosis-tl--get-sorter)))
+    (let ((sorter (gnosis-dashboard-table--sorter)))
       (should-not (funcall sorter '(1 ["Alice"]) '(2 ["Alice"]))))))
 
-(ert-deftest gnosis-test-tl-get-sorter-custom-predicate ()
+(ert-deftest gnosis-test-dashboard-table-get-sorter-custom-predicate ()
   "Custom function predicate is called correctly."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -1137,12 +1167,12 @@ This is the critical bug fix: (not nil) => t was wrong."
                          (< (string-to-number (aref (cadr a) 1))
                             (string-to-number (aref (cadr b) 1)))))])
     (setq tabulated-list-sort-key (cons "Count" nil))
-    (let ((sorter (gnosis-tl--get-sorter)))
+    (let ((sorter (gnosis-dashboard-table--sorter)))
       (should (funcall sorter '(1 ["x" "5"]) '(2 ["y" "10"])))
       (should-not (funcall sorter '(2 ["y" "10"]) '(1 ["x" "5"]))))))
 
-(ert-deftest gnosis-test-tl-get-sorter-matches-tabulated-list ()
-  "gnosis-tl--get-sorter produces same sort order as tabulated-list--get-sorter."
+(ert-deftest gnosis-test-dashboard-table-get-sorter-matches-tabulated-list ()
+  "gnosis-dashboard-table--sorter produces same sort order as tabulated-list--get-sorter."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)])
@@ -1152,21 +1182,21 @@ This is the critical bug fix: (not nil) => t was wrong."
                      (4 ["Alice" "050"]))))
       ;; Ascending
       (setq tabulated-list-sort-key (cons "Name" nil))
-      (let ((our (sort (copy-sequence entries) (gnosis-tl--get-sorter)))
+      (let ((our (sort (copy-sequence entries) (gnosis-dashboard-table--sorter)))
             (theirs (sort (copy-sequence entries) (tabulated-list--get-sorter))))
         (should (equal (mapcar #'car our) (mapcar #'car theirs))))
       ;; Descending
       (setq tabulated-list-sort-key (cons "Name" t))
-      (let ((our (sort (copy-sequence entries) (gnosis-tl--get-sorter)))
+      (let ((our (sort (copy-sequence entries) (gnosis-dashboard-table--sorter)))
             (theirs (sort (copy-sequence entries) (tabulated-list--get-sorter))))
         (should (equal (mapcar #'car our) (mapcar #'car theirs)))))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl-sort tests
+;; gnosis-dashboard-table-sort tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-sort-by-column-name ()
-  "gnosis-tl-sort detects column at point and sorts."
+(ert-deftest gnosis-test-dashboard-table-sort-by-column-name ()
+  "gnosis-dashboard-table-sort detects column at point and sorts."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)]
@@ -1176,11 +1206,11 @@ This is the critical bug fix: (not nil) => t was wrong."
           '((1 ["Charlie" "300"])
             (2 ["Alice" "100"])
             (3 ["Bob" "200"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Move past padding to column text
     (goto-char (point-min))
     (move-to-column 2)
-    (gnosis-tl-sort)
+    (gnosis-dashboard-table-sort)
     ;; After sorting by Name ascending, Alice should be first
     (goto-char (point-min))
     (should (equal (tabulated-list-get-id) 2))
@@ -1188,8 +1218,8 @@ This is the critical bug fix: (not nil) => t was wrong."
     (should (equal (car tabulated-list-sort-key) "Name"))
     (should-not (cdr tabulated-list-sort-key))))
 
-(ert-deftest gnosis-test-tl-sort-toggle-direction ()
-  "Pressing gnosis-tl-sort twice on same column flips direction."
+(ert-deftest gnosis-test-dashboard-table-sort-toggle-direction ()
+  "Pressing gnosis-dashboard-table-sort twice on same column flips direction."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)]
@@ -1199,23 +1229,23 @@ This is the critical bug fix: (not nil) => t was wrong."
           '((1 ["Alice" "100"])
             (2 ["Bob" "200"])
             (3 ["Charlie" "300"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Move past padding to column text
     (goto-char (point-min))
     (move-to-column 2)
     ;; First sort: ascending
-    (gnosis-tl-sort)
+    (gnosis-dashboard-table-sort)
     (goto-char (point-min))
     (should (equal (tabulated-list-get-id) 1))  ;; Alice first
     ;; Move past padding again for second sort
     (move-to-column 2)
     ;; Second sort: descending
-    (gnosis-tl-sort)
+    (gnosis-dashboard-table-sort)
     (goto-char (point-min))
     (should (equal (tabulated-list-get-id) 3))))  ;; Charlie first
 
-(ert-deftest gnosis-test-tl-sort-by-column-number ()
-  "gnosis-tl-sort with numeric prefix sorts by column index."
+(ert-deftest gnosis-test-dashboard-table-sort-by-column-number ()
+  "gnosis-dashboard-table-sort with numeric prefix sorts by column index."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t) ("Val" 10 t)]
@@ -1225,9 +1255,9 @@ This is the critical bug fix: (not nil) => t was wrong."
           '((1 ["Charlie" "100"])
             (2 ["Alice" "300"])
             (3 ["Bob" "200"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Sort by column 1 ("Val") ascending
-    (gnosis-tl-sort 1)
+    (gnosis-dashboard-table-sort 1)
     (goto-char (point-min))
     ;; "100" < "200" < "300" (string<)
     (should (equal (tabulated-list-get-id) 1))   ;; Charlie "100"
@@ -1236,8 +1266,8 @@ This is the critical bug fix: (not nil) => t was wrong."
     (forward-line 1)
     (should (equal (tabulated-list-get-id) 2)))) ;; Alice "300"
 
-(ert-deftest gnosis-test-tl-sort-preserves-position ()
-  "gnosis-tl-sort preserves cursor on the same entry."
+(ert-deftest gnosis-test-dashboard-table-sort-preserves-position ()
+  "gnosis-dashboard-table-sort preserves cursor on the same entry."
   (with-temp-buffer
     (tabulated-list-mode)
     (setq tabulated-list-format [("Name" 20 t)]
@@ -1247,17 +1277,17 @@ This is the critical bug fix: (not nil) => t was wrong."
           '((1 ["Charlie"])
             (2 ["Alice"])
             (3 ["Bob"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Position on Bob (line 3)
     (goto-char (point-min))
     (forward-line 2)
     (should (equal (tabulated-list-get-id) 3))
     ;; Sort — Bob should still be under cursor
-    (gnosis-tl-sort 0)
+    (gnosis-dashboard-table-sort 0)
     (should (equal (tabulated-list-get-id) 3))))
 
-(ert-deftest gnosis-test-tl-sort-same-as-tabulated-list-sort ()
-  "gnosis-tl-sort produces same entry order as tabulated-list-sort."
+(ert-deftest gnosis-test-dashboard-table-sort-same-as-tabulated-list-sort ()
+  "gnosis-dashboard-table-sort produces same entry order as tabulated-list-sort."
   (let ((entries '((1 ["Charlie" "300"])
                    (2 ["Alice" "100"])
                    (3 ["Bob" "200"]))))
@@ -1278,7 +1308,7 @@ This is the critical bug fix: (not nil) => t was wrong."
           (push (tabulated-list-get-id) tl-ids)
           (forward-line 1))
         (setq tl-ids (nreverse tl-ids)))
-      ;; Sort with gnosis-tl-sort
+      ;; Sort with gnosis-dashboard-table-sort
       (let (our-ids)
         (with-temp-buffer
           (tabulated-list-mode)
@@ -1287,9 +1317,9 @@ This is the critical bug fix: (not nil) => t was wrong."
                 tabulated-list-sort-key nil
                 tabulated-list-entries (copy-sequence entries))
           (tabulated-list-init-header)
-          (gnosis-tl-print)
+          (gnosis-dashboard-table-print)
           (goto-char (point-min))
-          (gnosis-tl-sort 0)
+          (gnosis-dashboard-table-sort 0)
           (goto-char (point-min))
           (while (not (eobp))
             (push (tabulated-list-get-id) our-ids)
@@ -1298,11 +1328,11 @@ This is the critical bug fix: (not nil) => t was wrong."
         (should (equal tl-ids our-ids))))))
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl-print equivalence tests
+;; gnosis-dashboard-table-print equivalence tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-print-same-ids-as-tabulated-list-print ()
-  "gnosis-tl-print produces the same entry IDs per line as tabulated-list-print."
+(ert-deftest gnosis-test-dashboard-table-print-same-ids-as-tabulated-list-print ()
+  "gnosis-dashboard-table-print produces the same entry IDs per line as tabulated-list-print."
   (let* ((fmt [("Name" 20 t) ("Val" 10 t)])
          (entries '((1 ["Alice" "100"])
                     (2 ["Bob" "200"])
@@ -1322,7 +1352,7 @@ This is the critical bug fix: (not nil) => t was wrong."
           (push (tabulated-list-get-id) tl-ids)
           (forward-line 1))
         (setq tl-ids (nreverse tl-ids)))
-      ;; Render with gnosis-tl-print
+      ;; Render with gnosis-dashboard-table-print
       (let (our-ids)
         (with-temp-buffer
           (tabulated-list-mode)
@@ -1331,7 +1361,7 @@ This is the critical bug fix: (not nil) => t was wrong."
                 tabulated-list-sort-key nil
                 tabulated-list-entries (copy-sequence entries))
           (tabulated-list-init-header)
-          (gnosis-tl-print)
+          (gnosis-dashboard-table-print)
           (goto-char (point-min))
           (while (not (eobp))
             (push (tabulated-list-get-id) our-ids)
@@ -1351,7 +1381,7 @@ This is the critical bug fix: (not nil) => t was wrong."
     (should (= (length fmt) 6))
     ;; Column names
     (should (equal (car (aref fmt 0)) "Keimenon"))
-    (should (equal (car (aref fmt 5)) "Suspend"))
+    (should (equal (car (aref fmt 5)) "Due"))
     ;; Widths are positive
     (dotimes (i 6)
       (should (> (nth 1 (aref fmt i)) 0)))))
@@ -1362,13 +1392,13 @@ This is the critical bug fix: (not nil) => t was wrong."
     ;; Minimums enforced
     (should (>= (nth 1 (aref fmt 0)) 10))  ;; Keimenon
     (should (>= (nth 1 (aref fmt 4)) 5))   ;; Type
-    (should (>= (nth 1 (aref fmt 5)) 3)))) ;; Suspend
+    (should (>= (nth 1 (aref fmt 5)) 3)))) ;; Due
 
 ;; ──────────────────────────────────────────────────────────
-;; gnosis-tl-append-entries tests
+;; gnosis-dashboard-table-append tests
 ;; ──────────────────────────────────────────────────────────
 
-(ert-deftest gnosis-test-tl-append-entries-basic ()
+(ert-deftest gnosis-test-dashboard-table-append-entries-basic ()
   "Append-entries adds lines at the end of the buffer."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -1379,10 +1409,10 @@ This is the critical bug fix: (not nil) => t was wrong."
     (setq tabulated-list-entries
           '((1 ["Alice" "100"])
             (2 ["Bob" "200"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     (should (= (count-lines (point-min) (point-max)) 2))
     ;; Append more entries
-    (gnosis-tl-append-entries '((3 ["Carol" "300"])
+    (gnosis-dashboard-table-append '((3 ["Carol" "300"])
                                 (4 ["Dave" "400"])))
     ;; Now 4 lines
     (should (= (count-lines (point-min) (point-max)) 4))
@@ -1396,7 +1426,7 @@ This is the critical bug fix: (not nil) => t was wrong."
     (forward-line 1)
     (should (equal (tabulated-list-get-id) 4))))
 
-(ert-deftest gnosis-test-tl-append-entries-preserves-point ()
+(ert-deftest gnosis-test-dashboard-table-append-entries-preserves-point ()
   "Append-entries does not move point."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -1404,16 +1434,16 @@ This is the critical bug fix: (not nil) => t was wrong."
           tabulated-list-padding 2)
     (tabulated-list-init-header)
     (setq tabulated-list-entries '((1 ["Alice"]) (2 ["Bob"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     ;; Position on Bob
     (goto-char (point-min))
     (forward-line 1)
     (should (equal (tabulated-list-get-id) 2))
     ;; Append — cursor should stay on Bob
-    (gnosis-tl-append-entries '((3 ["Carol"])))
+    (gnosis-dashboard-table-append '((3 ["Carol"])))
     (should (equal (tabulated-list-get-id) 2))))
 
-(ert-deftest gnosis-test-tl-append-entries-empty ()
+(ert-deftest gnosis-test-dashboard-table-append-entries-empty ()
   "Append-entries with empty list is a no-op."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -1421,12 +1451,12 @@ This is the critical bug fix: (not nil) => t was wrong."
           tabulated-list-padding 2)
     (tabulated-list-init-header)
     (setq tabulated-list-entries '((1 ["Alice"])))
-    (gnosis-tl-print)
+    (gnosis-dashboard-table-print)
     (let ((before (buffer-string)))
-      (gnosis-tl-append-entries nil)
+      (gnosis-dashboard-table-append nil)
       (should (equal (buffer-string) before)))))
 
-(ert-deftest gnosis-test-tl-append-entries-to-empty-buffer ()
+(ert-deftest gnosis-test-dashboard-table-append-entries-to-empty-buffer ()
   "Append-entries works on an empty buffer."
   (with-temp-buffer
     (tabulated-list-mode)
@@ -1435,7 +1465,7 @@ This is the critical bug fix: (not nil) => t was wrong."
     (tabulated-list-init-header)
     (let ((inhibit-read-only t))
       (erase-buffer))
-    (gnosis-tl-append-entries '((1 ["Alice" "100"])))
+    (gnosis-dashboard-table-append '((1 ["Alice" "100"])))
     (should (= (count-lines (point-min) (point-max)) 1))
     (goto-char (point-min))
     (should (equal (tabulated-list-get-id) 1))))
@@ -1577,7 +1607,7 @@ This is the critical bug fix: (not nil) => t was wrong."
 ;; ──────────────────────────────────────────────────────────
 
 (ert-deftest gnosis-test-dashboard-print-entry-benchmark ()
-  "Benchmark gnosis-tl-print vs tabulated-list-print at various sizes."
+  "Benchmark gnosis-dashboard-table-print vs tabulated-list-print at various sizes."
   (let ((fmt [("Keimenon" 30 t) ("Hypothesis" 20 t) ("Answer" 20 t)
               ("Tags" 15 t) ("Type" 10 t) ("Suspend" 10 t)])
         (cols ["A sample keimenon text" "some hypothesis"
@@ -1598,7 +1628,7 @@ This is the critical bug fix: (not nil) => t was wrong."
             (message "tabulated-list-print x%d: %.3fs (%.0fus/entry)"
                      n (- (float-time) start)
                      (* 1e6 (/ (- (float-time) start) n)))))
-        ;; gnosis-tl-print
+        ;; gnosis-dashboard-table-print
         (with-temp-buffer
           (tabulated-list-mode)
           (setq tabulated-list-format fmt
@@ -1607,16 +1637,11 @@ This is the critical bug fix: (not nil) => t was wrong."
                 tabulated-list-entries entries)
           (tabulated-list-init-header)
           (let ((start (float-time)))
-            (gnosis-tl-print)
-            (message "gnosis-tl-print x%d: %.3fs (%.0fus/entry)"
+            (gnosis-dashboard-table-print)
+            (message "gnosis-dashboard-table-print x%d: %.3fs (%.0fus/entry)"
                      n (- (float-time) start)
                      (* 1e6 (/ (- (float-time) start) n)))))
-        ;; gnosis-tl-render-lines (pure, no buffer)
-        (let ((start (float-time)))
-          (gnosis-tl-render-lines entries fmt 2)
-          (message "gnosis-tl-render-lines x%d: %.3fs (%.0fus/entry)"
-                   n (- (float-time) start)
-                   (* 1e6 (/ (- (float-time) start) n))))))
+))
     (should t)))
 
 ;; ──────────────────────────────────────────────────────────

@@ -62,34 +62,99 @@
   (secure-hash 'sha256
                (gnosis-sqlite--serialize (gnosis--draft-content (gnosis--ensure-db) id))))
 
-(defun gnosis-agent-content--record (id)
-  "Read structured content for integer ID, or return a missing receipt."
-  (if-let* ((row (car (gnosis-select
-                      '[type keimenon hypothesis answer accepted-aliases rubric]
-                      'themata `(= id ,id)))))
-      (pcase-let* ((`(,type ,question ,hypothesis ,answer ,aliases ,rubric) row)
+(defun gnosis-agent-content--select-in (db sql ids)
+  "Execute raw SELECT SQL on DB for batched IDS, concatenating rows.
+SQL must contain a single %s placeholder for the IN clause."
+  (when ids
+    (let ((batch-size (gnosis-sqlite--max-variable-number db)))
+      (cl-loop for chunk in (seq-partition ids batch-size)
+               append (sqlite-select
+                       db (format sql (mapconcat (lambda (_) "?") chunk ", "))
+                       chunk)))))
+
+(defun gnosis-agent-content--fetch-raw (db ids)
+  "Bulk-fetch raw content tables from DB for integer IDS in 4 queries.
+Return (THEMATA EXTRAS TAGS LINKS) hash tables keyed by integer ID."
+  (let* ((seen (make-hash-table :test #'eql))
+         (unique (cl-loop for id in ids
+                          unless (gethash id seen)
+                          do (puthash id t seen)
+                          and collect id))
+         (themata (make-hash-table :test #'eql))
+         (extras (make-hash-table :test #'eql))
+         (tags (make-hash-table :test #'eql))
+         (links (make-hash-table :test #'eql)))
+    (when unique
+      (dolist (row (gnosis-agent-content--select-in
+                    db "SELECT id, type, keimenon, hypothesis, answer, accepted_aliases, rubric
+                          FROM themata WHERE id IN (%s)" unique))
+        (puthash (car row) (cdr row) themata))
+      (dolist (row (gnosis-agent-content--select-in
+                    db "SELECT id, parathema, review_image FROM extras WHERE id IN (%s)" unique))
+        (puthash (car row) (cdr row) extras))
+      (dolist (row (gnosis-agent-content--select-in
+                    db "SELECT thema_id, tag FROM thema_tag WHERE thema_id IN (%s)
+                         ORDER BY thema_id, tag" unique))
+        (push (list (cadr row)) (gethash (car row) tags)))
+      (dolist (row (gnosis-agent-content--select-in
+                    db "SELECT source, dest FROM thema_links WHERE source IN (%s)
+                         ORDER BY source, dest" unique))
+        (let ((key (if (stringp (car row)) (string-to-number (car row)) (car row))))
+          (push (list (cadr row)) (gethash key links))))
+      (maphash (lambda (k v) (puthash k (nreverse v) tags)) tags)
+      (maphash (lambda (k v) (puthash k (nreverse v) links)) links))
+    (list themata extras tags links)))
+
+(defun gnosis-agent-content--record-from-raw (id tables)
+  "Build a structured content record for integer ID from bulk raw TABLES."
+  (pcase-let* ((`(,themata ,extras ,tags-ht ,links-ht) tables)
+               (raw-thema (gethash id themata)))
+    (if (null raw-thema)
+        (list :id (number-to-string id) :status "missing")
+      (pcase-let* ((raw-extra (gethash id extras))
+                   (raw-tags (gethash id tags-ht))
+                   (raw-links (gethash id links-ht))
+                   (draft (list (list raw-thema) (when raw-extra (list raw-extra))
+                                raw-tags raw-links))
+                   (revision (secure-hash 'sha256 (gnosis-sqlite--serialize draft)))
+                   (`(,type ,question ,hypothesis ,answer ,aliases ,rubric)
+                    (mapcar #'gnosis-sqlite--decode raw-thema))
+                   (parathema (and raw-extra (gnosis-sqlite--decode (nth 0 raw-extra))))
+                   (review-image (and raw-extra (gnosis-sqlite--decode (nth 1 raw-extra))))
                    (cloze (member type '("cloze" "mc-cloze")))
                    (rendered (if cloze
                                  (car (gnosis-cloze--render
                                        question answer
                                        (number-sequence 0 (1- (length answer)))
                                        (and (equal type "cloze") hypothesis)))
-                               question)))
+                               question))
+                   (dec-tags (sort (mapcar (lambda (r) (gnosis-sqlite--decode (car r)))
+                                           raw-tags)
+                                   #'string<))
+                   (dec-links (sort (mapcar (lambda (r) (gnosis-sqlite--decode (car r)))
+                                            raw-links)
+                                    #'string<)))
         (list :id (number-to-string id) :status "found" :type type
-              :revision (gnosis-agent-content--revision id)
+              :revision revision
               :question question :recall-question (substring-no-properties rendered)
               :answers (vconcat answer) :hypothesis (vconcat hypothesis)
               :hints (if (member type '("basic" "cloze" "agent-eval"))
                          (vconcat hypothesis) [])
               :accepted-aliases (vconcat aliases) :rubric rubric
-              :parathema (gnosis-get 'parathema 'extras `(= id ,id))
-              :review-image (gnosis-get 'review-image 'extras `(= id ,id))
-              :tags (vconcat (sort (gnosis-select 'tag 'thema-tag `(= thema-id ,id) t) #'string<))
-              :source-ids (vconcat (sort (gnosis-select 'dest 'thema-links `(= source ,id) t) #'string<))
+              :parathema parathema :review-image review-image
+              :tags (vconcat dec-tags) :source-ids (vconcat dec-links)
               :authored-source-ids
-              (vconcat (gnosis--thema-expected-links
-                        question (or (gnosis-get 'parathema 'extras `(= id ,id)) "")))))
-    (list :id (number-to-string id) :status "missing")))
+              (vconcat (gnosis--thema-expected-links question (or parathema ""))))))))
+
+(defun gnosis-agent-content--records (db ids)
+  "Return structured content records from DB for integer IDS in request order."
+  (when ids
+    (let ((tables (gnosis-agent-content--fetch-raw db ids)))
+      (mapcar (lambda (id) (gnosis-agent-content--record-from-raw id tables)) ids))))
+
+(defun gnosis-agent-content--record (id)
+  "Read structured content for integer ID, or return a missing receipt."
+  (car (gnosis-agent-content--records (gnosis--ensure-db) (list id))))
 
 (defun gnosis-agent-content-fetch (ids)
   "Return content records for decimal-string IDS, a vector of at most 500.
@@ -107,7 +172,7 @@ The :owner identifies the exact open connection, not just its filename."
   (let ((numbers (mapcar #'gnosis-agent-content--id ids)))
     (gnosis-sqlite-with-transaction (gnosis--ensure-db)
       (list :api-version 1 :owner (gnosis-agent-content--owner)
-            :items (vconcat (mapcar #'gnosis-agent-content--record numbers))))))
+            :items (vconcat (gnosis-agent-content--records (gnosis--ensure-db) numbers))))))
 
 (defun gnosis-agent-content--epoch ()
   "Return the revision following local or external database writes."
@@ -175,7 +240,7 @@ LIMIT bounds returned records, not the number of calls required."
               (push (car row) items))))
         (setq done (null remaining)))
       (gnosis-agent-content--page
-       (mapcar #'gnosis-agent-content--record (nreverse items)) (not done)
+       (gnosis-agent-content--records (gnosis--ensure-db) (nreverse items)) (not done)
        (and after (number-to-string after)) scope))))
 
 (cl-defun gnosis-agent-content-vocabulary (kind &key (limit 100) cursor)
@@ -558,23 +623,104 @@ A card repeating an earlier card's identity is an error."
                                (concat "agent:key:" (plist-get card :key)))
                     nil (error-message-string err)))))))
 
+(defconst gnosis-agent-content--org-line-trigger-re
+  (rx (or (seq bos (any "*#|:+-"))
+          (seq bos (+ (any "0-9A-Za-z")) (any ".)") (or eos " "))
+          (seq bos (or "%%(" "CLOCK:" "SCHEDULED:" "DEADLINE:" "CLOSED:"))))
+  "Regexp matching line starts that Org parses as structural elements.")
+
+(defconst gnosis-agent-content--org-inline-trigger-re
+  (rx (or (any "\r\t\f\v[]<>\\") "{{{" "@@" "src_" "call_"
+          "//" (seq bow alpha (* (any alnum "+.-")) ":")))
+  "Regexp matching characters or tokens that Org may rewrite on export.")
+
+(defun gnosis-agent-content--single-line-p (text &optional forbid-prefix-re)
+  "Return non-nil when TEXT is a nonempty trimmed single line.
+When FORBID-PREFIX-RE is non-nil, reject strings matching it."
+  (and (stringp text)
+       (not (string-empty-p text))
+       (equal text (string-trim text))
+       (not (string-match-p "[\r\n]" text))
+       (or (null forbid-prefix-re)
+           (not (string-match-p forbid-prefix-re text)))))
+
+(defun gnosis-agent-content--plain-org-text-p (text &optional allow-empty)
+  "Return non-nil when TEXT is guaranteed lossless through Org export/parse.
+When ALLOW-EMPTY is non-nil, accept the empty string."
+  (cond
+   ((equal text "") allow-empty)
+   ((not (and (stringp text)
+              (equal text (string-trim text))
+              (not (string-match-p gnosis-agent-content--org-inline-trigger-re text))
+              (not (string-search "\n\n" text))))
+    nil)
+   (t
+    (cl-every
+     (lambda (line)
+       (and (not (string-empty-p line))
+            (equal line (string-trim line))
+            (not (string-match-p gnosis-agent-content--org-line-trigger-re line))))
+     (split-string text "\n")))))
+
+(defun gnosis-agent-content--plain-kept-p (kept)
+  "Return non-nil when KEPT is guaranteed lossless through the Org editor."
+  (pcase-let ((`(,type ,question ,hints ,answer ,aliases ,rubric ,parathema ,tags ,_links)
+               kept))
+    (and (member type '("basic" "mcq" "cloze" "mc-cloze" "agent-eval"))
+         (gnosis-agent-content--plain-org-text-p question)
+         (gnosis-agent-content--plain-org-text-p parathema t)
+         (or (equal hints '(""))
+             (and (consp hints)
+                  (cl-every
+                   (lambda (h)
+                     (and (gnosis-agent-content--single-line-p h)
+                          (not (string-search " :: " h))
+                          (gnosis-agent-content--plain-org-text-p h)))
+                   hints)))
+         (if (equal type "agent-eval")
+             (and (= (length answer) 1)
+                  (gnosis-agent-content--single-line-p (car answer) "\\`[*#,]")
+                  (or (null rubric)
+                      (gnosis-agent-content--single-line-p rubric "\\`[*#,]")))
+           (and (null rubric)
+                (consp answer)
+                (cl-every #'gnosis-agent-content--single-line-p answer)))
+         (or (null aliases)
+             (cl-every #'gnosis-agent-content--single-line-p aliases))
+         (let ((tag-re (concat "\\`" org-tag-re "\\'")))
+           (cl-every (lambda (tag) (and (stringp tag) (string-match-p tag-re tag)))
+                     tags)))))
+
+(defun gnosis-agent-content--kept-from-raw (id tables)
+  "Return `gnosis-agent-content--kept' tuple for ID from bulk raw TABLES."
+  (pcase-let* ((`(,themata ,extras ,tags-ht ,links-ht) tables)
+               (raw-thema (gethash id themata))
+               (raw-extra (gethash id extras))
+               (`(,type ,question ,hints ,answer ,aliases ,rubric)
+                (mapcar #'gnosis-sqlite--decode raw-thema)))
+    (list type question (mapcar (lambda (hint) (or hint "")) hints) answer aliases rubric
+          (and raw-extra (gnosis-sqlite--decode (nth 0 raw-extra)))
+          (sort (mapcar (lambda (r) (gnosis-sqlite--decode (car r)))
+                        (gethash id tags-ht))
+                #'string<)
+          (sort (mapcar (lambda (r) (gnosis-sqlite--decode (car r)))
+                        (gethash id links-ht))
+                #'string<))))
+
 (defun gnosis-agent-content--draft-themata (ids)
   "Return themata IDS as the editor reads its draft of them back."
   (with-temp-buffer
-    (delay-mode-hooks (org-mode))
+    (let ((org-element-use-cache nil))
+      (delay-mode-hooks (org-mode)))
+    (setq-local org-element-use-cache nil)
     (gnosis-export--insert-themata ids)
     (gnosis-export-parse-themata)))
 
 (defun gnosis-agent-content--kept (id)
   "Return what the editor shows and saves of thema ID.
 An absent hint reads as an empty one: Gnosis stores either for none."
-  (pcase-let ((`(,type ,question ,hints ,answer ,aliases ,rubric)
-               (car (gnosis-select '[type keimenon hypothesis answer accepted-aliases rubric]
-                                   'themata `(= id ,id)))))
-    (list type question (mapcar (lambda (hint) (or hint "")) hints) answer aliases rubric
-          (gnosis-get 'parathema 'extras `(= id ,id))
-          (sort (gnosis-select 'tag 'thema-tag `(= thema-id ,id) t) #'string<)
-          (sort (gnosis-select 'dest 'thema-links `(= source ,id) t) #'string<))))
+  (gnosis-agent-content--kept-from-raw
+   id (gnosis-agent-content--fetch-raw (gnosis--ensure-db) (list id))))
 
 (defconst gnosis-agent-content--kept-fields
   '("type" "question" "hints or choices" "answer" "aliases" "rubric" "parathema" "tags" "links")
@@ -596,17 +742,12 @@ by what the editor treats as the same (an absent hint read as empty)."
                    return (format "the editor reads its %s as Org structure and would keep %S"
                                   field new)))))))
 
-(defun gnosis-agent-content--editor-losses (ids)
-  "Return (ID . WHY) for each of IDS that would not survive the editor.
-Write their draft as the editor opens it, read it back and save each, as
-reopening and saving them would, and require what it keeps unchanged.
-One draft holds them all; only when it does not read back whole is each
-thema drafted alone, to say which."
-  (let* ((before (mapcar (lambda (id) (cons id (gnosis-agent-content--kept id))) ids))
-         (themata (and ids (condition-case nil (gnosis-agent-content--draft-themata ids)
-                             (error nil)))))
+(defun gnosis-agent-content--editor-losses-org (ids before)
+  "Run the exact Org editor round-trip on suspect IDS against BEFORE alist."
+  (let ((themata (condition-case nil (gnosis-agent-content--draft-themata ids)
+                   (error nil))))
     (delq nil
-          (if (or (null ids) (and themata (= (length themata) (length ids))))
+          (if (and themata (= (length themata) (length ids)))
               (mapcar (lambda (thema)
                         (let ((id (string-to-number (car thema))))
                           (when-let* ((why (gnosis-agent-content--resave
@@ -624,6 +765,24 @@ thema drafted alone, to say which."
                         (error (cons id (format "the editor could not read it back: %s"
                                                 (error-message-string err))))))
                     ids)))))
+
+(defun gnosis-agent-content--editor-losses (ids)
+  "Return (ID . WHY) for each of IDS that would not survive the editor.
+Cards whose text contains no Org structural triggers pass without booting
+`org-mode'; any card with potential Org syntax runs the exact Org editor
+draft, parse and resave check."
+  (when ids
+    (let* ((tables (gnosis-agent-content--fetch-raw (gnosis--ensure-db) ids))
+           (default-sep (equal gnosis-export-separator "\n- "))
+           (before nil)
+           (suspect nil))
+      (dolist (id ids)
+        (let ((kept (gnosis-agent-content--kept-from-raw id tables)))
+          (unless (and default-sep (gnosis-agent-content--plain-kept-p kept))
+            (push (cons id kept) before)
+            (push id suspect))))
+      (when suspect
+        (gnosis-agent-content--editor-losses-org (nreverse suspect) before)))))
 
 (defun gnosis-agent-content--result (db entry existing dry-run)
   "Return ENTRY's result in DB, saving its thema unless EXISTING holds it.

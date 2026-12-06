@@ -269,13 +269,15 @@
   (gnosis-test-with-db
     (gnosis-inbox-add (list (gnosis-test-inbox--draft)))
     ;; Simulate a crash after the database commit but before the file write.
-    (gnosis-inbox-apply (car (gnosis-test-inbox--entries)))
-    (let ((rows (gnosis-test-inbox--rows)))
-      (gnosis-test-inbox--ui
-        (should (string-match-p "already in collection" (buffer-string)))
-        (gnosis-inbox-accept))
-      (should (equal rows (gnosis-test-inbox--rows)))
-      (should (eq (plist-get (car (gnosis-test-inbox--entries)) :state) 'duplicate)))))
+    (let ((saved-ids (gnosis-inbox-apply (car (gnosis-test-inbox--entries)))))
+      (let ((rows (gnosis-test-inbox--rows)))
+        (gnosis-test-inbox--ui
+          (should (string-match-p "already in collection" (buffer-string)))
+          (gnosis-inbox-accept))
+        (should (equal rows (gnosis-test-inbox--rows)))
+        (let ((closed (car (gnosis-test-inbox--entries))))
+          (should (eq (plist-get closed :state) 'applied))
+          (should (equal (plist-get closed :themata) saved-ids)))))))
 
 (ert-deftest gnosis-inbox-edit-saves-through-native-editor ()
   (gnosis-test-with-db
@@ -778,6 +780,170 @@ renamed back only so `gnosis-test-inbox--ui' can clean it up."
             (should (= exit 2))
             (should (string-match-p "GNOSIS_DIR" (plist-get json :error))))))
       (should-not (file-exists-p (gnosis-inbox-file))))))
+
+(ert-deftest gnosis-inbox-edited-approval-crash-reconciles-by-proposal-key ()
+  "A crash after an edited DB commit reconciles via `inbox:key:' as `applied'."
+  (gnosis-test-with-db
+    (gnosis-inbox-add (list (gnosis-test-inbox--draft)))
+    (gnosis-test-inbox--ui
+      (gnosis-inbox-edit)
+      (goto-char (point-min))
+      (search-forward "condenses glycine")
+      (replace-match "joins glycine")
+      ;; Simulate a crash between DB commit and rewriting inbox.org.
+      (cl-letf (((symbol-function 'gnosis-inbox--settle)
+                 (lambda (&rest _) (error "Simulated crash before inbox rewrite"))))
+        (gnosis-inbox-draft-save)))
+    ;; DB has the edited thema stamped with inbox:key:, while inbox.org is still pending.
+    (should (= 1 (length (gnosis-select 'id 'themata nil t))))
+    (should (= 1 (gnosis-inbox-count)))
+    (let ((rows (gnosis-test-inbox--rows))
+          (entry (car (gnosis-test-inbox--entries))))
+      ;; Reopening the inbox detects the committed proposal key despite edited text.
+      (gnosis-test-inbox--ui
+        (should (string-match-p "already in collection" (buffer-string)))
+        (gnosis-inbox-accept))
+      (should (equal rows (gnosis-test-inbox--rows)))
+      (let ((closed (car (gnosis-test-inbox--entries))))
+        (should (eq 'applied (plist-get closed :state)))
+        (should (= 1 (length (plist-get closed :themata))))
+        (should (equal (plist-get closed :key) (plist-get entry :key))))
+      (should (= 1 (plist-get (gnosis-inbox-entries 'applied) :total)))
+      (should (= 0 (plist-get (gnosis-inbox-entries 'duplicate) :total))))))
+
+(ert-deftest gnosis-inbox-distinguishes-proposal-receipt-from-preexisting-duplicate ()
+  "An exact `inbox:key:' receipt settles as `applied'; a separate card settles as `duplicate'."
+  (gnosis-test-with-db
+    (gnosis-inbox-add (list (gnosis-test-inbox--draft) (gnosis-test-inbox--mcq)))
+    (let* ((entries (gnosis-test-inbox--entries))
+           (draft-entry (nth 0 entries))
+           (mcq-entry (nth 1 entries))
+           ;; Entry 1: commit via accept, then fail inbox.org rewrite.
+           (committed-id
+            (car (gnosis-inbox-apply draft-entry)))
+           ;; Entry 2: separately save an identical card without this proposal's inbox:key: receipt.
+           (preexisting-id
+            (car (gnosis-save-thema (gnosis-inbox--effective-thema mcq-entry) t))))
+      (let ((rows (gnosis-test-inbox--rows)))
+        (gnosis-test-inbox--ui
+          ;; Accept entry 1 (own receipt -> applied), then entry 2 (separate card -> duplicate).
+          (gnosis-inbox-accept)
+          (gnosis-inbox-accept))
+        (should (equal rows (gnosis-test-inbox--rows)))
+        (let* ((after (gnosis-test-inbox--entries))
+               (e1 (nth 0 after))
+               (e2 (nth 1 after)))
+          (should (eq 'applied (plist-get e1 :state)))
+          (should (equal (list committed-id) (plist-get e1 :themata)))
+          (should (eq 'duplicate (plist-get e2 :state)))
+          (should (equal (list preexisting-id) (plist-get e2 :themata)))
+          (let ((applied (gnosis-inbox-entries 'applied))
+                (dup (gnosis-inbox-entries 'duplicate)))
+            (should (= 1 (plist-get applied :total)))
+            (should (equal (plist-get draft-entry :key)
+                           (plist-get (car (plist-get applied :entries)) :key)))
+            (should (= 1 (plist-get dup :total)))
+            (should (equal (plist-get mcq-entry :key)
+                           (plist-get (car (plist-get dup :entries)) :key)))))))))
+
+(ert-deftest gnosis-inbox-commit-retry-is-idempotent-for-multi-thema-split ()
+  "Retrying `gnosis-inbox--commit' for a committed proposal key returns its IDs without duplicating."
+  (gnosis-test-with-db
+    (let ((target (gnosis-test--add-basic-thema "Long card" "ans")))
+      (gnosis-inbox-propose-rework
+       target (list (list :type "basic" :keimenon "Part 1" :answer '("a")))
+       :kind "rework-split" :agent "claude/test" :reason "split")
+      (let* ((entry (car (gnosis-test-inbox--entries)))
+             (t1 (gnosis-inbox--effective-thema entry))
+             (t2 (copy-sequence t1)))
+        (setf (nth 2 t2) "Part 2" (nth 4 t2) '("b"))
+        (let* ((first-ids (gnosis-inbox--commit entry (list t1 t2)))
+               (rows (gnosis-test-inbox--rows))
+               (retry-ids (gnosis-inbox--commit entry (list t1 t2))))
+          (should (= 2 (length first-ids)))
+          (should (equal (sort (copy-sequence first-ids) #'<) retry-ids))
+          (should (equal rows (gnosis-test-inbox--rows))))))))
+
+(ert-deftest gnosis-inbox-entries-inspects-without-opening-db ()
+  "`gnosis-inbox-entries' returns counts and ordered proposals without opening `gnosis-db'."
+  (let* ((dir (make-temp-file "gnosis-inbox-entries-" t))
+         (gnosis-dir (file-name-as-directory dir))
+         (gnosis-db nil))
+    (unwind-protect
+        (progn
+          (gnosis-inbox-add (list (gnosis-test-inbox--draft) (gnosis-test-inbox--mcq)))
+          (let ((all (gnosis-inbox-entries))
+                (only-one (gnosis-inbox-entries 'pending 1)))
+            (should-not gnosis-db)
+            (should (equal (plist-get all :counts)
+                           '(:pending 2 :applied 0 :rejected 0 :duplicate 0)))
+            (should (= 2 (plist-get all :total)))
+            (should (= 2 (length (plist-get all :entries))))
+            (should (= 1 (length (plist-get only-one :entries))))
+            (should-error (gnosis-inbox-entries 'bogus) :type 'user-error)))
+      (delete-directory dir t))))
+
+(ert-deftest gnosis-inbox-refuses-open-db-mismatching-gnosis-dir ()
+  "Opening or restoring inbox refuses when live `gnosis-db' belongs to another `gnosis-dir'."
+  (gnosis-test-with-db
+    (let* ((dir-a gnosis-dir)
+           (db-a (gnosis--ensure-db))
+           (dir-b (file-name-as-directory (make-temp-file "gnosis-inbox-b-" t))))
+      (unwind-protect
+          (progn
+            ;; Stage a draft in collection B while collection A's DB handle stays open.
+            (let ((gnosis-dir dir-b))
+              (gnosis-inbox-add (list (gnosis-test-inbox--draft)))
+              (should-error (gnosis-inbox) :type 'user-error)
+              (should-not (get-buffer "*Gnosis Inbox*"))
+              ;; Passive restore also detects live DB mismatch and leaves buffer unbound.
+              (let ((buf (generate-new-buffer " *gnosis-restore-mismatch*")))
+                (unwind-protect
+                    (progn
+                      (gnosis-inbox--restore-buffer
+                       buf (gnosis-inbox-file) nil (gnosis-inbox--canonical-db-path dir-b))
+                      (with-current-buffer buf
+                        (should-not (gnosis-inbox--live-p))
+                        (should (string-match-p "not restored" (buffer-string)))))
+                  (kill-buffer buf))))
+            ;; Collection A's DB received zero writes from collection B.
+            (should (eq gnosis-db db-a))
+            (should (equal dir-a gnosis-dir))
+            (should-not (gnosis-select 'id 'themata nil t)))
+        (delete-directory dir-b t)))))
+
+(ert-deftest gnosis-inbox-rework-annotate-crash-reconciles-as-applied ()
+  "A `rework-annotate' whose DB edit committed before inbox rewrite settles as `applied'."
+  (gnosis-test-with-db
+    (let* ((target (gnosis-test--add-basic-thema "Rate-limiting enzyme of heme synthesis?"
+                                                "ALA synthase" '("test") "Base note."))
+           (rev (gnosis-inbox--revision target))
+           (draft (list :type "basic"
+                        :keimenon "Rate-limiting enzyme of heme synthesis?"
+                        :answer '("ALA synthase")
+                        :parathema "Base note.\n\nMnemonic: ALA leads the way."
+                        :tags '("test")
+                        :target-revision rev)))
+      (gnosis-inbox-propose-rework
+       target (list draft) :kind "rework-annotate" :agent "claude/tutor" :reason "mnemonic")
+      (let* ((entry (car (gnosis-test-inbox--entries)))
+             (ids (gnosis-inbox-apply entry)))
+        ;; DB updated and durable receipt recorded, while inbox.org is still pending.
+        (should (equal ids (list target)))
+        (should (= 1 (gnosis-inbox-count)))
+        (should (string-match-p "Mnemonic: ALA leads the way\\."
+                                (gnosis-get 'parathema 'extras `(= id ,target))))
+        (let ((rows (gnosis-test-inbox--rows)))
+          ;; Retrying accept in UI reconciles the committed receipt as `applied', not `duplicate'.
+          (gnosis-test-inbox--ui
+            (gnosis-inbox-accept))
+          (should (equal rows (gnosis-test-inbox--rows)))
+          (let ((closed (car (gnosis-test-inbox--entries))))
+            (should (eq 'applied (plist-get closed :state)))
+            (should (equal (list target) (plist-get closed :themata)))
+            (should (equal (plist-get entry :key) (plist-get closed :key))))
+          (should (= 1 (plist-get (gnosis-inbox-entries 'applied) :total)))
+          (should (= 0 (plist-get (gnosis-inbox-entries 'duplicate) :total))))))))
 
 (provide 'gnosis-test-inbox)
 ;;; gnosis-test-inbox.el ends here

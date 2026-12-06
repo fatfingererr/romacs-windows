@@ -289,6 +289,23 @@ Padding is a `before-string' stretch: Neomacs ignores overlay `line-prefix'."
     (gnosis-display-basic-answer "Inferior angle" nil "Right humerus")
     (should (string-match-p "Your answer: Right humerus" (buffer-string)))))
 
+(ert-deftest gnosis-review-layout-correct-and-reference-labels-differ ()
+  "Accepted typed answers show Correct Answer highlighted; ungraded
+self-grade reveals show Reference in neutral prose."
+  (gnosis-test-review-layout--with-buffer
+    (gnosis-display-basic-answer "pericardiocentesis" t "pericardiocentesis")
+    (should (string-match-p "Correct Answer: pericardiocentesis" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "pericardiocentesis")
+    (should (eq 'gnosis-face-correct (get-text-property (match-beginning 0) 'face))))
+  (gnosis-test-review-layout--with-buffer
+    (gnosis-display-basic-answer "pericardiocentesis" t nil "Reference")
+    (should (string-match-p "Reference: pericardiocentesis" (buffer-string)))
+    (should-not (string-match-p "Correct Answer:\\|\\bAnswer:" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "pericardiocentesis")
+    (should-not (get-text-property (match-beginning 0) 'face))))
+
 (ert-deftest gnosis-review-layout-answer-blocks-preserve-media-and-literals ()
   "Keep media geometry and literal typed links when formatting feedback."
   (dolist (center '(nil t))
@@ -478,6 +495,19 @@ Padding is a `before-string' stretch: Neomacs ignores overlay `line-prefix'."
             (should (= (* 27 line) (gnosis-review--feedback-picture-size window))))
           (let ((gnosis-review--feedback-popup-height (cons (window-frame window) (* 39 line))))
             (should (= 128 (gnosis-review--feedback-picture-size window)))))))))
+
+(ert-deftest gnosis-review-layout-header-count-is-not-an-error ()
+  "The header's count reads as progress, not as an error."
+  (with-temp-buffer
+    (setq-local gnosis-review--state
+                (gnosis-review-state-create :reviewed 0 :total 1 :remaining '(1)))
+    (let* ((header (gnosis-review--header-line))
+           (faces (cl-loop for i below (length header)
+                           append (ensure-list (get-text-property i 'face header)))))
+      (should (string-match-p "0 / 1" header))
+      (should (memq 'gnosis-face-header-count faces))
+      (should-not (memq 'gnosis-face-false faces))
+      (should-not (memq 'error faces)))))
 
 (provide 'gnosis-test-review-layout)
 ;;; gnosis-test-review-layout.el ends here

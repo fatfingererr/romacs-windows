@@ -21,8 +21,7 @@
 (defvar gnosis-model-backend--implementation)
 (defvar gnosis-model-backend-selection-hook)
 (defvar gnosis-model-backend-pick-radius)
-(defvar gnosis-model-pick-color)
-(defvar gnosis-model-cue-color)
+(declare-function gnosis-model-backend-color "gnosis-model-backend" (role))
 (declare-function gnosis-model-backend-marker-radius "gnosis-model-backend" (radius zoom size))
 (defvar gnosis-model-backend-romacs)
 (defvar gnosis-model-backend-romacs-map)
@@ -233,10 +232,11 @@ Return non-nil on retirement; a stale claim never touches a successor."
 
 (defun gnosis-model-backend-romacs--cue-layers ()
   "Return highlight layers painting the current cues."
-  (mapcar (lambda (cue)
-            (list :target (gnosis-model-backend-romacs--spec cue)
-                  :color gnosis-model-cue-color))
-          gnosis-model-backend-romacs--cues))
+  (let ((color (gnosis-model-backend-color 'cue)))
+    (mapcar (lambda (cue)
+              (list :target (gnosis-model-backend-romacs--spec cue)
+                    :color color))
+            gnosis-model-backend-romacs--cues)))
 
 ;; The renderer paints at most `romacs-model-max-highlight-layers'.  A cue
 ;; set is painted whole or not at all (`gnosis-model-show-cues'): one
@@ -305,8 +305,9 @@ otherwise select the picked mesh.  Cues stay beneath."
                      (gnosis-model-backend-marker-radius
                       radius (nth 2 (romacs-model-view model))
                       gnosis-model-backend-romacs--size))))
-         (mark (cond (spot (list :target spot :color gnosis-model-pick-color))
-                     (mesh (list :mesh mesh :color gnosis-model-pick-color)))))
+         (pick-color (gnosis-model-backend-color 'pick))
+         (mark (cond (spot (list :target spot :color pick-color))
+                     (mesh (list :mesh mesh :color pick-color)))))
     (cond ((and layers gnosis-model-backend-romacs--cues)
            (list :layers (gnosis-model-backend-romacs--fit-layers
                           (gnosis-model-backend-romacs--cue-layers) (delq nil (list mark)))))

@@ -6,23 +6,31 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Attach a local raster or asynchronously rendered physical PDF page to a
+;; Attach a local raster or natively rendered physical document page to a
 ;; native draft's Parathema.  Only the extracted raster is managed; citations
 ;; retain the external original, which is never bundled or fetched.
 
 ;;; Code:
 
+(require 'cl-lib)
+(require 'documents)
 (require 'gnosis-image)
 (require 'ol)
 (require 'org-element)
 (require 'url-util)
 
-(declare-function gnosis--draft-check-owner "gnosis")
+(declare-function gnosis--draft-check-owner "gnosis" ())
 (declare-function gnosis-export-parse-themata "gnosis-export-import" (&optional separator))
-(declare-function pdf-view-goto-page "pdf-view" (page &optional window))
-(declare-function documents-goto-page "documents" (page &optional y center))
+(declare-function pdf-view-goto-page "ext:pdf-view" (page &optional window))
+(declare-function romacs-document-query "prims/document.rs" (path password query))
 
 (define-error 'gnosis-lecture-error "Lecture media unavailable" 'user-error)
+
+(defconst gnosis-lecture--max-edge 1800
+  "Maximum pixel length of the longest edge of a rendered document page.")
+
+(defconst gnosis-lecture--probe-width 64
+  "Pixel width used to probe a document page's aspect ratio before rendering.")
 
 (defvar-local gnosis-lecture--job nil
   "Current lecture attachment job, or nil.")
@@ -37,48 +45,104 @@
 
 (defun gnosis-lecture--digest (file)
   "Return literal SHA256 of local FILE, bounded to 100 MiB."
-  (gnosis-lecture--file file)
-  (when (> (file-attribute-size (file-attributes file)) (* 100 1024 1024))
-    (user-error "Lecture source exceeds 100 MiB"))
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file)
-    (secure-hash 'sha256 (current-buffer))))
+  (let ((file (gnosis-lecture--file file)))
+    (when (> (file-attribute-size (file-attributes file)) (* 100 1024 1024))
+      (user-error "Lecture source exceeds 100 MiB"))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally file)
+      (secure-hash 'sha256 (current-buffer)))))
+
+(defun gnosis-lecture--path (file &optional page)
+  "Return canonical lecture link path for local FILE and optional PAGE."
+  (format "%d:%s" (or page 0) (url-hexify-string file)))
 
 (defun gnosis-lecture--citation (file page)
   "Return an actionable local FILE citation, optionally to physical PAGE."
   (org-link-make-string
-   (format "gnosis-lecture:%d:%s" (or page 0) (url-hexify-string file))
+   (concat "gnosis-lecture:" (gnosis-lecture--path file page))
    (format "%s%s" (file-name-nondirectory file)
            (if page (format ", physical page %d" page) ""))))
 
-(defun gnosis-lecture--target (path)
-  "Decode a lecture link PATH as (FILE PAGE), with nil for raster pages."
-  (unless (string-match "\\`\\([0-9]+\\):\\(.+\\)\\'" path)
-    (user-error "Malformed lecture source link"))
-  (let ((page (string-to-number (match-string 1 path)))
-        (file (decode-coding-string (url-unhex-string (match-string 2 path)) 'utf-8)))
-    (unless (and (file-name-absolute-p file) (not (file-remote-p file)))
+(defun gnosis-lecture--docview-target (path)
+  "Decode a docview or pdfview link PATH as (FILE PAGE)."
+  (unless (string-match "\\`\\(.+?\\)\\(?:::\\([0-9]+\\)\\(?:\\+\\+.*\\)?\\)?\\'" path)
+    (user-error "Malformed document source link"))
+  (let ((raw (match-string 1 path))
+        (page-str (match-string 2 path)))
+    (unless (and (file-name-absolute-p raw) (not (file-remote-p raw)))
       (user-error "Lecture source must be an absolute local file"))
-    (list file (and (> page 0) page))))
+    (let ((page (and page-str (string-to-number page-str))))
+      (when (and page (<= page 0))
+        (user-error "Physical page must be a positive integer"))
+      (list (expand-file-name raw) page))))
+
+(defun gnosis-lecture--target (path)
+  "Decode lecture or docview link PATH as (FILE PAGE), nil for raster pages."
+  (cond
+   ((string-match "\\`\\(?:docview\\|pdfview\\):\\(.+\\)\\'" path)
+    (gnosis-lecture--docview-target (match-string 1 path)))
+   ((string-match "\\`\\([0-9]+\\):\\(.+\\)\\'" path)
+    (let ((page (string-to-number (match-string 1 path)))
+          (file (decode-coding-string (url-unhex-string (match-string 2 path)) 'utf-8)))
+      (unless (and (file-name-absolute-p file) (not (file-remote-p file)))
+        (user-error "Lecture source must be an absolute local file"))
+      (list file (and (> page 0) page))))
+   (t (user-error "Malformed lecture source link"))))
 
 (defun gnosis-lecture--check-page (file page)
-  "Require physical PAGE to exist in local PDF FILE using Poppler."
-  (unless (executable-find "pdfinfo")
-    (user-error "Install Poppler (pdfinfo) to verify the original PDF page"))
-  (with-temp-buffer
-    (let ((process-environment (cons "LC_ALL=C" process-environment)))
-      (unless (and (= 0 (process-file "pdfinfo" nil t nil file))
-                   (progn (goto-char (point-min))
-                          (re-search-forward "^Pages:[ \t]+\\([0-9]+\\)" nil t))
-                   (<= page (string-to-number (match-string 1))))
-        (user-error "Original PDF page unavailable; verify the physical page and source")))))
+  "Require physical PAGE to exist in local document FILE."
+  (unless (fboundp 'romacs-document-query)
+    (user-error "Native document engine is unavailable"))
+  (unless (and (integerp page) (> page 0))
+    (user-error "Physical page must be a positive integer"))
+  (let ((pages (condition-case nil
+                   (plist-get (documents-query-file file '(info)) :pages)
+                 (document-error nil))))
+    (unless (and (integerp pages) (<= page pages))
+      (user-error "Original document page unavailable; verify the physical page and source"))))
+
+(defun gnosis-lecture--render-width (width height max-edge &optional pad)
+  "Return pixel width to fit WIDTH x HEIGHT within MAX-EDGE.
+When PAD is non-nil, add half a pixel to HEIGHT for probe rounding."
+  (let ((effective-height (+ (float height) (if pad 0.5 0.0))))
+    (if (and (> width 0) (> effective-height width))
+        (max 16 (min max-edge (floor (* (float max-edge) width) effective-height)))
+      max-edge)))
+
+(defun gnosis-lecture--picture (file page width output)
+  "Render PAGE of FILE at pixel WIDTH into PNG OUTPUT."
+  (condition-case err
+      (documents-query-file file (list 'picture page width output))
+    (document-error
+     (user-error "Document page unavailable: %s" (error-message-string err)))))
+
+(defun gnosis-lecture--render-page (file page directory)
+  "Render physical PAGE of local document FILE into DIRECTORY as PNG.
+Return the PNG path, fitting its longest edge within
+`gnosis-lecture--max-edge'."
+  (gnosis-lecture--check-page file page)
+  (let* ((probe (expand-file-name "probe.png" directory))
+         (output (expand-file-name "page.png" directory))
+         (sample (gnosis-lecture--picture file page gnosis-lecture--probe-width probe))
+         (width (gnosis-lecture--render-width (or (plist-get sample :width) 0)
+                                              (or (plist-get sample :height) 0)
+                                              gnosis-lecture--max-edge t))
+         (size (gnosis-lecture--picture file page width output)))
+    (when (file-exists-p probe) (delete-file probe))
+    (let ((rw (or (plist-get size :width) 0))
+          (rh (or (plist-get size :height) 0)))
+      (when (> rh gnosis-lecture--max-edge)
+        (let ((narrow (gnosis-lecture--render-width rw rh gnosis-lecture--max-edge)))
+          (when (< narrow rw)
+            (gnosis-lecture--picture file page narrow output)))))
+    output))
 
 (defun gnosis-lecture-open (path &optional _argument validate)
-  "Open original lecture link PATH at its physical page.
+  "Open original lecture or document link PATH at its physical page.
 Missing external originals are media errors; managed illustrations remain
-usable.  Native DocView or an already configured pdf-tools handles PDFs.
-Call optional VALIDATE through navigation before changing the page."
+usable.  Native `documents-mode' or an already configured pdf-tools handles
+documents.  Call optional VALIDATE through navigation before changing the page."
   (pcase-let ((`(,file ,page) (gnosis-lecture--target path)))
     (condition-case err
         (progn
@@ -94,24 +158,89 @@ Call optional VALIDATE through navigation before changing the page."
     (when page
       (cond ((derived-mode-p 'pdf-view-mode) (pdf-view-goto-page page))
             ((derived-mode-p 'documents-mode) (documents-goto-page page))
-            (t (signal 'gnosis-lecture-error '("PDF source requires the document viewer or pdf-tools")))))
+            (t (signal 'gnosis-lecture-error
+                       '("Document source requires the document viewer or pdf-tools")))))
     (when validate (funcall validate))))
 
 (org-link-set-parameters "gnosis-lecture" :follow #'gnosis-lecture-open)
 
+(defun gnosis-lecture--source-candidate (type path)
+  "Return a source completion candidate for Org link TYPE and PATH, or nil."
+  (let ((target (pcase type
+                  ("gnosis-lecture" (gnosis-lecture--target path))
+                  ((or "docview" "pdfview")
+                   (condition-case nil (gnosis-lecture--docview-target path)
+                     (user-error nil)))
+                  ("fuzzy"
+                   (when (string-match "\\`\\(?:docview\\|pdfview\\):\\(.+\\)\\'" path)
+                     (condition-case nil (gnosis-lecture--docview-target (match-string 1 path))
+                       (user-error nil)))))))
+    (when target
+      (pcase-let ((`(,file ,page) target))
+        (cons (format "Lecture: %s%s" file
+                      (if page (format " (page %d)" page) ""))
+              (cons 'lecture (gnosis-lecture--path file page)))))))
+
 (defun gnosis-lecture-sources (text)
-  "Return source completion candidates from authored TEXT."
+  "Return source completion candidates from authored TEXT.
+Recognize `gnosis-lecture:', `docview:', and `pdfview:' Org links."
   (with-temp-buffer
     (insert (or text ""))
     (org-mode)
     (org-element-map (org-element-parse-buffer) 'link
       (lambda (link)
-        (when (equal (org-element-property :type link) "gnosis-lecture")
-          (let* ((path (org-element-property :path link))
-                 (target (gnosis-lecture--target path)))
-            (cons (format "Lecture: %s%s" (car target)
-                          (if (cadr target) (format " (page %d)" (cadr target)) ""))
-                  (cons 'lecture path))))))))
+        (gnosis-lecture--source-candidate (org-element-property :type link)
+                                          (org-element-property :path link))))))
+
+(defun gnosis-lecture--document-buffer-p (buffer)
+  "Return non-nil when BUFFER is a live `documents-mode' buffer on a local file."
+  (and (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (and (derived-mode-p 'documents-mode)
+              buffer-file-name
+              (not (file-remote-p buffer-file-name))))))
+
+(defun gnosis-lecture--visible-document-buffers ()
+  "Return live local `documents-mode' buffers shown in windows, deduplicated."
+  (delete-dups
+   (cl-loop for window in (window-list nil 'no-minibuffer)
+            for buffer = (window-buffer window)
+            when (gnosis-lecture--document-buffer-p buffer)
+            collect buffer)))
+
+(defun gnosis-lecture--document-buffers ()
+  "Return live local `documents-mode' buffers, visible windows first."
+  (let* ((visible (gnosis-lecture--visible-document-buffers))
+         (others (cl-loop for buffer in (buffer-list)
+                          when (and (gnosis-lecture--document-buffer-p buffer)
+                                    (not (memq buffer visible)))
+                          collect buffer)))
+    (append visible others)))
+
+(defun gnosis-lecture--document-place (buffer)
+  "Return (FILE . PAGE) for `documents-mode' BUFFER."
+  (with-current-buffer buffer
+    (cons (expand-file-name buffer-file-name) (documents-current-page))))
+
+(defun gnosis-lecture--visible-document ()
+  "Return (FILE . PAGE) for the first visible `documents-mode' buffer, or nil."
+  (when-let* ((buffer (car (gnosis-lecture--visible-document-buffers))))
+    (gnosis-lecture--document-place buffer)))
+
+(defun gnosis-lecture--draft-position ()
+  "Return insertion point at the end of this single draft's Parathema section."
+  (save-restriction
+    (widen)
+    (let* ((document (org-element-parse-buffer))
+           (sections (org-element-map document 'headline
+                       (lambda (h)
+                         (when (and (= (org-element-property :level h) 2)
+                                    (equal (org-element-property :raw-value h) "Parathema"))
+                           h)))))
+      (unless (and (= (length (gnosis-export-parse-themata)) 1)
+                   (= (length sections) 1))
+        (user-error "Attach in a single thema draft with a Parathema section"))
+      (org-element-property :end (car sections)))))
 
 (defun gnosis-lecture--check (job)
   "Require JOB to retain its original draft and database."
@@ -127,7 +256,7 @@ Call optional VALIDATE through navigation before changing the page."
     (with-current-buffer buffer (gnosis--draft-check-owner))))
 
 (defun gnosis-lecture--cleanup (job)
-  "Retire JOB before cancelling its process and deleting private files."
+  "Retire JOB and delete its private staging directory."
   (let ((buffer (plist-get job :buffer)))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
@@ -136,12 +265,6 @@ Call optional VALIDATE through navigation before changing the page."
           (remove-hook 'kill-buffer-hook #'gnosis-lecture-cancel t)
           (remove-hook 'change-major-mode-hook #'gnosis-lecture-cancel t)
           (remove-hook 'after-set-visited-file-name-hook #'gnosis-lecture-cancel t)))))
-  (when-let* ((timer (plist-get job :timer))) (cancel-timer timer))
-  (when-let* ((process (plist-get job :process)))
-    (set-process-sentinel process #'ignore)
-    (when (process-live-p process) (delete-process process)))
-  (when-let* ((output (plist-get job :output)))
-    (when (buffer-live-p output) (kill-buffer output)))
   (when-let* ((directory (plist-get job :directory)))
     (when (file-directory-p directory) (delete-directory directory t))))
 
@@ -171,103 +294,114 @@ Call optional VALIDATE through navigation before changing the page."
             (insert (format "\n[[gnosis-image:%s]]\n%s\n" reference citation))))))
     reference))
 
-(defun gnosis-lecture--finished (job process)
-  "Settle JOB after PROCESS exits, without selecting any window."
-  (when (memq (process-status process) '(exit signal))
-    (unwind-protect
-        (condition-case err
-            (progn
-              (gnosis-lecture--check job)
-              (unless (= (process-exit-status process) 0)
-                (user-error "PDF page unavailable; check the physical page and PDF (pdftoppm failed)"))
-              (gnosis-lecture--publish job
-                                       (expand-file-name "page.png" (plist-get job :directory)))
-              (message "Lecture page attached to Parathema"))
-          ((error quit) (message "Lecture media: %s" (error-message-string err))))
-      (gnosis-lecture--cleanup job))))
+(defun gnosis-lecture--read-source (file page)
+  "Resolve local FILE and optional physical PAGE, prompting when nil.
+Return (FILE PAGE DOCUMENT-P)."
+  (let* ((visible (gnosis-lecture--visible-document))
+         (chosen (or file
+                     (if visible
+                         (read-file-name
+                          (format "Lecture image or document (default %s): "
+                                  (file-name-nondirectory (car visible)))
+                          (file-name-directory (car visible))
+                          (car visible) t)
+                       (read-file-name "Lecture image or document: " nil nil t))))
+         (resolved (gnosis-lecture--file chosen))
+         (document (documents-viewable-p resolved))
+         (default-page (if (and visible (file-exists-p (car visible))
+                                (file-equal-p resolved (car visible)))
+                           (cdr visible)
+                         1))
+         (resolved-page (and document
+                             (or page (read-number "Physical page (1-based): " default-page)))))
+    (list resolved resolved-page document)))
+
+(defun gnosis-lecture--stage-image (job)
+  "Copy raster FILE of JOB into its staging directory and verify its digest."
+  (let ((image (expand-file-name "image" (plist-get job :directory))))
+    (copy-file (plist-get job :file) image)
+    (unless (equal (plist-get job :digest) (gnosis-lecture--digest image))
+      (user-error "Lecture image changed while copying; attach again"))
+    image))
+
+(defun gnosis-lecture--begin-job ()
+  "Initialize and register a lecture attachment job for the current draft."
+  (unless (derived-mode-p 'gnosis-edit-mode) (user-error "Open a Gnosis draft first"))
+  (gnosis--draft-check-owner)
+  (when gnosis-lecture--job (user-error "Lecture attachment pending; cancel it first"))
+  (let ((job (list :buffer (current-buffer)
+                   :database (gnosis--ensure-db)
+                   :tick (buffer-chars-modified-tick)
+                   :position (gnosis-lecture--draft-position)
+                   :directory nil :file nil :page nil :digest nil)))
+    (setq gnosis-lecture--job job)
+    (add-hook 'kill-buffer-hook #'gnosis-lecture-cancel nil t)
+    (add-hook 'change-major-mode-hook #'gnosis-lecture-cancel nil t)
+    (add-hook 'after-set-visited-file-name-hook #'gnosis-lecture-cancel nil t)
+    job))
 
 ;;;###autoload
 (defun gnosis-lecture-attach (&optional file page)
-  "Attach local image FILE or physical PDF PAGE to this draft's Parathema.
-Prompt for FILE and a 1-based physical PAGE when interactive.  PNG and JPEG
-are copied to managed storage.  PDFs require Poppler's pdftoppm; rendering
-runs asynchronously, with a 60-second deadline.  Editing the draft while it
-runs refuses late insertion.  Cancel with `gnosis-lecture-cancel'.
-Only the illustration is bundled by content export, never the original PDF."
+  "Attach local image FILE or physical document PAGE to this draft's Parathema.
+Prompt for FILE and a 1-based physical PAGE when interactive, defaulting to a
+visible `documents-mode' buffer when one is shown.  PNG and JPEG are copied to
+managed storage.  Supported documents (PDF, EPUB, XPS, CBZ, etc.) are rendered
+natively through `romacs-document-query'.  Only the illustration is bundled by
+content export, never the original document."
+  (interactive nil gnosis-edit-mode)
+  (let ((job (gnosis-lecture--begin-job)))
+    (unwind-protect
+        (pcase-let ((`(,resolved ,resolved-page ,document)
+                     (gnosis-lecture--read-source file page)))
+          (gnosis-lecture--check job)
+          (when (and document (not (and (integerp resolved-page) (> resolved-page 0))))
+            (user-error "Physical page must be a positive integer"))
+          (setf (plist-get job :file) resolved
+                (plist-get job :page) resolved-page
+                (plist-get job :digest) (gnosis-lecture--digest resolved)
+                (plist-get job :directory) (make-temp-file "gnosis-lecture-" t))
+          (let ((image (if document
+                           (gnosis-lecture--render-page resolved resolved-page
+                                                        (plist-get job :directory))
+                         (gnosis-lecture--stage-image job))))
+            (gnosis-lecture--publish job image)
+            (message (if document "Lecture page attached to Parathema"
+                       "Lecture image attached to Parathema")))
+          job)
+      (gnosis-lecture--cleanup job))))
+
+(defun gnosis-lecture--pick-document ()
+  "Return (FILE . PAGE) for a visible or open `documents-mode' buffer."
+  (let ((pool (or (gnosis-lecture--visible-document-buffers)
+                  (gnosis-lecture--document-buffers))))
+    (unless pool (user-error "No open document buffer"))
+    (if (null (cdr pool))
+        (gnosis-lecture--document-place (car pool))
+      (let* ((choices (cl-loop for buf in pool for index from 1
+                               for place = (gnosis-lecture--document-place buf)
+                               collect (cons (format "[%d] %s (page %d)"
+                                                     index (buffer-name buf) (cdr place))
+                                             place)))
+             (picked (completing-read "Attach page from document: " choices nil t)))
+        (or (cdr (assoc picked choices)) (user-error "No document selected"))))))
+
+;;;###autoload
+(defun gnosis-lecture-attach-from-document ()
+  "Attach the current page of a visible or open `documents-mode' buffer.
+When a single document buffer is visible, attach its current page without
+prompting; otherwise choose among open document buffers."
   (interactive nil gnosis-edit-mode)
   (unless (derived-mode-p 'gnosis-edit-mode) (user-error "Open a Gnosis draft first"))
   (gnosis--draft-check-owner)
   (when gnosis-lecture--job (user-error "Lecture attachment pending; cancel it first"))
   (let* ((buffer (current-buffer))
-         (database (gnosis--ensure-db))
          (tick (buffer-chars-modified-tick))
-         (position
-          (save-restriction
-            (widen)
-            (let* ((document (org-element-parse-buffer))
-                   (sections (org-element-map document 'headline
-                               (lambda (h)
-                                 (when (and (= (org-element-property :level h) 2)
-                                            (equal (org-element-property :raw-value h) "Parathema"))
-                                   h)))))
-              (unless (and (= (length (gnosis-export-parse-themata)) 1)
-                           (= (length sections) 1))
-                (user-error "Attach in a single thema draft with a Parathema section"))
-              (org-element-property :end (car sections)))))
-         (job (list :buffer buffer :database database :tick tick :position position
-                    :process nil :timer nil :output nil :directory nil
-                    :file nil :page nil :digest nil)))
-    (setq gnosis-lecture--job job)
-    (add-hook 'kill-buffer-hook #'gnosis-lecture-cancel nil t)
-    (add-hook 'change-major-mode-hook #'gnosis-lecture-cancel nil t)
-    (add-hook 'after-set-visited-file-name-hook #'gnosis-lecture-cancel nil t)
-    (condition-case err
-        (let* ((file (gnosis-lecture--file (or file (read-file-name "Lecture image or PDF: " nil nil t))))
-               (pdf (equal (downcase (or (file-name-extension file) "")) "pdf"))
-               (page (and pdf (or page (read-number "Physical PDF page (1-based): " 1)))))
-          (gnosis-lecture--check job)
-          (when (and pdf (not (and (integerp page) (> page 0))))
-            (user-error "Physical PDF page must be a positive integer"))
-          (when (and pdf (not (executable-find "pdftoppm")))
-            (user-error "Install Poppler (pdftoppm) to attach PDF pages"))
-          (setf (plist-get job :file) file
-                (plist-get job :page) page
-                (plist-get job :digest) (gnosis-lecture--digest file)
-                (plist-get job :directory) (make-temp-file "gnosis-lecture-" t))
-          (if pdf
-              (let* ((directory (plist-get job :directory))
-                     (output (generate-new-buffer " *Gnosis PDF extraction*")))
-                (setf (plist-get job :output) output)
-                ;; Render a private snapshot; verify the source again at publication.
-                (copy-file file (expand-file-name "source.pdf" directory))
-                (unless (equal (plist-get job :digest)
-                               (gnosis-lecture--digest (expand-file-name "source.pdf" directory)))
-                  (user-error "Lecture source changed while copying; attach again"))
-                (setf (plist-get job :process)
-                      (make-process
-                       :name "gnosis-lecture" :buffer output :noquery t
-                       :command (list (executable-find "pdftoppm") "-f" (number-to-string page)
-                                      "-l" (number-to-string page) "-singlefile" "-scale-to" "1800"
-                                      "-png" (expand-file-name "source.pdf" directory)
-                                      (expand-file-name "page" directory))
-                       :sentinel (lambda (process _event) (gnosis-lecture--finished job process)))
-                      (plist-get job :timer)
-                      (run-at-time 60 nil
-                                   (lambda ()
-                                     (gnosis-lecture--cleanup job)
-                                     (message "Lecture media: PDF extraction timed out; try another page"))))
-                (message "Rendering lecture page; continue editing to discard, or cancel attachment"))
-            (let ((image (expand-file-name "image" (plist-get job :directory))))
-              (copy-file file image)
-              (unless (equal (plist-get job :digest) (gnosis-lecture--digest image))
-                (user-error "Lecture image changed while copying; attach again"))
-              (gnosis-lecture--publish job image)
-              (gnosis-lecture--cleanup job)
-              (message "Lecture image attached to Parathema")))
-          job)
-      ((error quit)
-       (gnosis-lecture--cleanup job)
-       (signal (car err) (cdr err))))))
+         (place (gnosis-lecture--pick-document)))
+    (unless (and (eq buffer (current-buffer))
+                 (derived-mode-p 'gnosis-edit-mode)
+                 (= (buffer-chars-modified-tick) tick))
+      (user-error "Lecture draft changed; attach again"))
+    (gnosis-lecture-attach (car place) (cdr place))))
 
 (provide 'gnosis-lecture)
 ;;; gnosis-lecture.el ends here

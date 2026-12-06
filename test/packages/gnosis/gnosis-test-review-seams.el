@@ -311,5 +311,44 @@ Return (POPUPS EVENTS STATE)."
               (should-not (plist-get snap :kind))))
         (setf (gnosis-review-state-database state) gnosis-db)))))
 
+(ert-deftest gnosis-test-review-basic-typed-vs-self-grade-labels ()
+  "Accepted typed basic answers show Correct Answer highlighted; ungraded
+self-grade reveals show Reference in neutral prose before grading."
+  (gnosis-test-seams
+    (let ((buf (gnosis-review--setup-buffer '(101)))
+          (gnosis-center-content nil)
+          (gnosis-review-basic-input 'typed))
+      (unwind-protect
+          (with-current-buffer buf
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "alpha")))
+              (should (car (gnosis-review-basic 101))))
+            (should (string-match-p "Correct Answer: alpha" (buffer-string)))
+            (goto-char (point-min))
+            (search-forward "Correct Answer: ")
+            (should (eq 'gnosis-face-correct (get-text-property (point) 'face))))
+        (kill-buffer buf))))
+  (gnosis-test-seams
+    (let ((buf (gnosis-review--setup-buffer '(101)))
+          (gnosis-center-content nil)
+          (gnosis-review-basic-input 'self-grade)
+          revealed-text revealed-face)
+      (unwind-protect
+          (with-current-buffer buf
+            (cl-letf (((symbol-function 'read-char-choice)
+                       (lambda (prompt &rest _)
+                         (cond ((string-prefix-p "Recall first" prompt) ?\s)
+                               (t
+                                (setq revealed-text (buffer-string))
+                                (save-excursion
+                                  (goto-char (point-min))
+                                  (when (search-forward "Reference: " nil t)
+                                    (setq revealed-face (get-text-property (point) 'face))))
+                                ?y)))))
+              (should (car (gnosis-review-basic 101))))
+            (should (string-match-p "Reference: alpha" revealed-text))
+            (should-not (string-match-p "Correct Answer:\\|\\bAnswer:" revealed-text))
+            (should-not revealed-face))
+        (kill-buffer buf)))))
+
 (provide 'gnosis-test-review-seams)
 ;;; gnosis-test-review-seams.el ends here

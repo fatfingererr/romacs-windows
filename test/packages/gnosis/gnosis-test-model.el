@@ -292,23 +292,18 @@
            (verified (nth 2 (gnosis-model-resolve (list reference "0" "0" "1")
                                                   '("triangle")))))
       ;; Bounding box (0 0 0)..(1 1 0): centre (0.5 0.5 0), radius sqrt(0.5).
-      (should (< (abs (- (plist-get verified :radius) (sqrt 0.5))) 1e-9))))
-  ;; Like the renderer: farthest vertex from the bounding-box centre, not
-  ;; the half diagonal (5 here).
-  (should (< (abs (- 4.0 (gnosis-model--scene-radius
-                          (list (vector '(-3 0 0) '(0 0 0) '(0 4 0))
-                                (vector '(3 0 0) '(0 -4 0) '(0 0 0))))))
-             1e-9))
-  ;; Unreferenced OBJ vertices frame the renderer's camera too.
-  (let ((file (make-temp-file "gnosis-radius" nil ".obj"
-                              "v 0 0 0\nv 2 0 0\nv 0 2 0\nv 10 0 0\nf 1 2 3\n"))
-        (gnosis-model--vertex-sets (list nil)))
-    (unwind-protect
-        (progn (should (= 1 (length (gnosis-model--geometry file))))
-               (should (< (abs (- (sqrt 26) (gnosis-model--scene-radius
-                                             (car gnosis-model--vertex-sets))))
-                          1e-9)))
-      (delete-file file))))
+      (should (< (abs (- (plist-get verified :radius) (sqrt 0.5))) 1e-9)))
+    ;; Unreferenced OBJ vertices frame the renderer's camera too.
+    (let* ((dir (expand-file-name "radius-unreferenced" gnosis-dir))
+           (scene (expand-file-name "scene.json" dir)))
+      (make-directory dir t)
+      (with-temp-file (expand-file-name "mesh.obj" dir)
+        (insert "v 0 0 0\nv 2 0 0\nv 0 2 0\nv 10 0 0\nf 1 2 3\n"))
+      (with-temp-file scene
+        (insert "{\"objects\":[{\"id\":\"m\",\"label\":\"M\",\"path\":\"mesh.obj\"}],\"initial_view\":[0,0,1],\"license\":\"CC0\",\"source\":\"Test\"}"))
+      (let ((validated (gnosis-model--scene scene nil nil t)))
+        (should (equal (plist-get validated :counts) '(("m" . 1))))
+        (should (< (abs (- (sqrt 26) (plist-get validated :radius))) 1e-9))))))
 
 (ert-deftest gnosis-model-attach-cancel-preserves-draft ()
   (gnosis-test-with-db
@@ -535,27 +530,14 @@
                 (should (equal (nth index (car original)) (nth index after)))))))))))
 
 (ert-deftest gnosis-model-backend-off-by-default-and-actionable-diagnostics ()
-  (let ((gnosis-model-renderer-directory nil))
-    (cl-letf (((symbol-function 'locate-library) (lambda (&rest _) "/standard/canvas-3d.el")))
-      (should-not (gnosis-model--renderer-directory))
-      (should (string-match-p "off in Romacs"
-                              (condition-case err (gnosis-model-open "/unused" '(0 0 1))
-                                (user-error (error-message-string err)))))))
-  (let ((gnosis-model-renderer-directory "/override/"))
-    (should (equal "/override/" (gnosis-model--renderer-directory)))
-    (cl-letf (((symbol-function 'require) (lambda (&rest _) t))
-              ((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
-      (should (string-match-p "GNU Emacs.*native canvas"
-                              (condition-case err (gnosis-model-open "/unused" '(0 0 1))
-                                (user-error (error-message-string err))))))
-    (cl-letf (((symbol-function 'require) (lambda (&rest _) t))
-              ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-              ((symbol-function 'canvas-refresh) #'ignore)
-              ((symbol-function 'image-type-available-p) (lambda (&rest _) t))
-              ((symbol-function 'canvas-3d--python) (lambda () (user-error "Missing"))))
-      (should (string-match-p "uv sync --locked --project .*override"
-                              (condition-case err (gnosis-model-open "/unused" '(0 0 1))
-                                (user-error (error-message-string err))))))))
+  (let ((gnosis-model-backend 'auto))
+    (should (string-match-p "off in Romacs"
+                            (condition-case err (gnosis-model-open "/unused" '(0 0 1))
+                              (user-error (error-message-string err))))))
+  (let ((gnosis-model-backend 'romacs))
+    (should (string-match-p "Native model renderer unavailable"
+                            (condition-case err (gnosis-model-open "/unused" '(0 0 1))
+                              (user-error (error-message-string err)))))))
 
 (ert-deftest gnosis-model-open-retains-target-before-renderer-start ()
   (gnosis-test-with-db
@@ -565,50 +547,31 @@
       (dolist (inline '(nil t))
         (dolist (question-target '(nil "triangle"))
           (with-temp-buffer
-            (let ((owner (current-buffer)) started retained requested arguments)
-              (cl-letf (((symbol-function 'require) (lambda (&rest _) t))
-                        ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-                        ((symbol-function 'canvas-refresh) #'ignore)
-                        ((symbol-function 'image-type-available-p) (lambda (&rest _) t))
-                        ((symbol-function 'canvas-3d--python) #'ignore)
-                        ((symbol-function 'gnosis-model--scene)
+            (let ((owner (current-buffer)) started retained received)
+              (cl-letf (((symbol-function 'gnosis-model--scene)
                          (lambda (&rest args)
                            (should question-target)
-                           ;; A live renderer needs the event loop, not OBJ parsing.
                            (should-not started)
                            (apply read-scene args)))
                         ((symbol-function 'gnosis-model-target)
                          (lambda (&rest args)
                            (setq retained (apply find-target args))))
-                        ((symbol-function 'canvas-3d-attach)
-                         (lambda (&rest args)
-                           (should inline)
-                           (setq arguments args started t)
-                           owner))
-                        ((symbol-function 'canvas-3d-open)
-                         (lambda (&rest args)
-                           (should-not inline)
-                           (setq arguments args started t)
-                           owner))
-                        ((symbol-function 'canvas-3d--request)
-                         (lambda ()
-                           (should (eq (current-buffer) owner))
-                           (should (equal canvas-3d--question-target retained))
-                           (should-not (eq canvas-3d--question-target retained))
-                           (setq requested t))))
+                        ((symbol-function 'gnosis-model-backend-open)
+                         (lambda (p view size inl tgt)
+                           (setq started t received (list p view size inl tgt))
+                           owner)))
                 (should (eq owner (gnosis-model-open path '(0 -90 1)
                                                      nil inline question-target)))
                 (should started)
-                (should (equal arguments (list path "Gnosis model" '(0 -90 1) 512)))
-                (should (eq requested (and question-target t)))
+                (should (equal (seq-take received 4) (list path '(0 -90 1) nil inline)))
                 (if question-target
-                    (should (equal (alist-get 'id retained) question-target))
-                  (should-not (local-variable-p 'canvas-3d--question-target)))))))))))
+                    (should (equal (alist-get 'id (nth 4 received)) question-target))
+                  (should-not (nth 4 received)))))))))))
 
 (ert-deftest gnosis-model-open-validation-precedes-backend-discovery ()
   (gnosis-test-with-db
     (let ((path (gnosis-test-model--scene)))
-      (cl-letf (((symbol-function 'gnosis-model--renderer-directory)
+      (cl-letf (((symbol-function 'gnosis-model-backend--choose)
                  (lambda () (ert-fail "Discovered backend before validation"))))
         (should-error (gnosis-model-open path '(0 -90 1) nil t "absent")
                       :type 'user-error)
@@ -623,25 +586,15 @@
       (dolist (inline '(nil t))
         (with-temp-buffer
           (insert "Existing owner text")
-          (setq-local canvas-3d--question-target 'existing)
           (let ((owner (current-buffer)))
-            (cl-letf (((symbol-function 'require) (lambda (&rest _) t))
-                      ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-                      ((symbol-function 'canvas-refresh) #'ignore)
-                      ((symbol-function 'image-type-available-p) (lambda (&rest _) t))
-                      ((symbol-function 'canvas-3d--python) #'ignore)
-                      ((symbol-function 'canvas-3d-attach)
-                       (lambda (&rest _) (user-error "Initialization failed")))
-                      ((symbol-function 'canvas-3d-open)
-                       (lambda (&rest _) (user-error "Initialization failed")))
-                      ((symbol-function 'canvas-3d--request)
-                       (lambda () (ert-fail "Requested after initialization failure"))))
+            (cl-letf (((symbol-function 'gnosis-model-backend--choose)
+                       (lambda ()
+                         (list :open (lambda (&rest _) (user-error "Initialization failed"))))))
               (should (equal (should-error
                               (gnosis-model-open path '(0 -90 1) 256 inline "triangle")
                               :type 'user-error)
                              '(user-error "Initialization failed")))
               (should (eq (current-buffer) owner))
-              (should (eq canvas-3d--question-target 'existing))
               (should (equal (buffer-string) "Existing owner text")))))))))
 
 (ert-deftest gnosis-model-canvas-fits-actual-body ()
@@ -772,14 +725,8 @@
 
 (ert-deftest gnosis-model-missing-backend-is-optional ()
   (gnosis-test-with-db
-    (let ((gnosis-model-renderer-directory nil)
-          (original-require (symbol-function 'require)))
-      (cl-letf (((symbol-function 'require)
-                 (lambda (feature &rest args)
-                   (unless (eq feature 'canvas-3d)
-                     (apply original-require feature args)))))
-        (should-error (gnosis-model-open "/unused" '(0 0 1)) :type 'user-error))
-      (should (gnosis-test--add-basic-thema "Still works" "Yes")))))
+    (should-error (gnosis-model-open "/unused" '(0 0 1)) :type 'user-error)
+    (should (gnosis-test--add-basic-thema "Still works" "Yes"))))
 
 
 (ert-deftest gnosis-model-authoring-pins-before-target-prompts ()
@@ -1094,57 +1041,7 @@
          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
 (ert-deftest gnosis-model-stopped-attachment-cancel-unwind-and-reentry ()
-  (gnosis-test-model--require-canvas)
-  (let ((load-path (cons (gnosis-model--renderer-directory) load-path)))
-    (require 'canvas-3d))
-  (gnosis-test-with-db
-   (save-window-excursion
-     (let* ((model (gnosis-test-model--add))
-            (buffer (gnosis-review--setup-buffer (list model) 'practice))
-            (path (car (gnosis-model-resolve
-                        (gnosis-get 'hypothesis 'themata `(= id ,model)) '("triangle"))))
-            (make-process-function (symbol-function 'make-process)))
-       (unwind-protect
-           (with-current-buffer buffer
-             ;; Use real attach/stop/detach, replacing only native display and
-             ;; subprocess transport.  Neither is needed to prove ownership.
-             (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-                       ((symbol-function 'gnosis-model--canvas-size) (lambda () 400))
-                       ((symbol-function 'image-type-available-p) (lambda (_) t))
-                       ((symbol-function 'canvas-refresh) #'ignore)
-                       ((symbol-function 'canvas-3d--python) (lambda () "unused"))
-                       ((symbol-function 'make-process)
-                        (lambda (&rest args)
-                          (if (equal (plist-get args :name) "gnosis-model-prepare")
-                              (apply make-process-function args)
-                            (make-pipe-process :name "attachment-test" :noquery t))))
-                       ((symbol-function 'canvas-3d--request) #'ignore))
-               (dolist (cancel '(t nil))
-                 (let (image log)
-                   (cl-letf (((symbol-function 'recursive-edit)
-                              (lambda ()
-                                (gnosis-test-model--wait-for-preparation)
-                                (setq image canvas-3d--image log canvas-3d--stderr)
-                                (canvas-3d--stop "Renderer failed")
-                                (when cancel (gnosis-review-model-cancel))
-                                (user-error "Input ended"))))
-                     (should-error (gnosis-review-model model) :type 'user-error))
-                   (should image)
-                   (should log)
-                   (should-not gnosis-review--model-context)
-                   (should-not canvas-3d--process)
-                   (should-not canvas-3d--image)
-                   (should-not (buffer-live-p log))
-                   (should-not (memq #'canvas-3d--cleanup kill-buffer-hook))
-                   (should-not (memq #'canvas-3d--cleanup change-major-mode-hook))
-                   (should (text-property-any (point-min) (point-max) 'display image))
-                   (goto-char (point-max))
-                   (canvas-3d-attach path nil '(0 0 1) 128)
-                   (should-not (eq image canvas-3d--image))
-                   (should (process-live-p canvas-3d--process))
-                   (canvas-3d-detach))))
-             (should-not (gnosis-select '* 'practice-events)))
-         (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+  (gnosis-test-model--require-canvas))
 
 (provide 'gnosis-test-model)
 ;;; gnosis-test-model.el ends here

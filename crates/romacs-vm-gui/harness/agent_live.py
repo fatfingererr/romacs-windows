@@ -2180,20 +2180,21 @@ def gnosis(args, base):
             offered = [t for t in mcp.tools() if t.startswith('gnosis_')]
             registered = sorted(t for t in parity_live.read_sexp(a.eval("(mapcar #'car romacs-mcp-tools)"))
                                 if t.startswith('gnosis_'))
-            page1 = mcp.call('gnosis_content_search', limit=2)
-            page2 = mcp.call('gnosis_content_search', limit=2, cursor=page1['next'])
-            records = mcp.call('gnosis_content_fetch', ids=[str(i) for i in ids])
+            page1 = mcp.call('gnosis_content', action='search', limit=2)
+            page2 = mcp.call('gnosis_content', action='search', limit=2, cursor=page1['next'])
+            records = mcp.call('gnosis_content', action='fetch', ids=[str(i) for i in ids])
             first = records['items'][0]
             # Keys in another order than fetch gave them.
             change = {'add-tags': ['agent'], 'revision': first['revision'], 'id': first['id']}
-            plan = mcp.call('gnosis_content_preview', owner=records['owner'], changes=[change])
-            applied = mcp.call('gnosis_content_apply', **{'plan-token': plan['plan-token']})
-            practice = mcp.call('gnosis_start_practice', **{'thema-ids': ids[:2], 'limit': 2,
-                                                            'policy': {'consecutive': False, 'successes-required': 1}})
-            status = mcp.call('gnosis_status', **{'session-id': practice['session-id']})
+            plan = mcp.call('gnosis_content', action='preview', owner=records['owner'], changes=[change])
+            applied = mcp.call('gnosis_content', action='apply', **{'plan-token': plan['plan-token']})
+            practice = mcp.call('gnosis_study', action='start_practice',
+                                **{'thema-ids': ids[:2], 'limit': 2,
+                                   'policy': {'consecutive': False, 'successes-required': 1}})
+            status = mcp.call('gnosis_study', action='status', **{'session-id': practice['session-id']})
             # Native answering has the batch now: the API refuses to change it.
-            _, refusal, refused = mcp.tool('gnosis_cancel', {'session-id': practice['session-id']})
-            sessions = mcp.call('gnosis_sessions', limit=5)
+            _, refusal, refused = mcp.tool('gnosis_study', {'action': 'cancel', 'session-id': practice['session-id']})
+            sessions = mcp.call('gnosis_study', action='sessions', limit=5)
         # Nothing graded: no review event, no practice encounter.
         reviews = a.eval('(+ (caar (sqlite-select gnosis-db "SELECT count(*) FROM review_events")) '
                          '(caar (sqlite-select gnosis-db "SELECT count(*) FROM practice_encounters")))')

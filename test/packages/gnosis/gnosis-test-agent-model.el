@@ -105,20 +105,17 @@
     (should (string-match-p "Native model renderer unavailable"
                             (condition-case err (gnosis-model-backend--choose)
                               (user-error (error-message-string err))))))
-  (let ((gnosis-model-backend 'auto) (gnosis-model-renderer-directory nil))
+  (let ((gnosis-model-backend 'auto))
     (should (string-match-p "off in Romacs: .*text cards still work"
                             (condition-case err (gnosis-model-backend--choose)
-                              (user-error (error-message-string err))))))
-  (let ((gnosis-model-backend 'auto) (gnosis-model-renderer-directory "/canvas/"))
-    (should (eq (gnosis-model-backend--choose) gnosis-model-backend-canvas))))
+                              (user-error (error-message-string err)))))))
 
 (ert-deftest gnosis-agent-model-hit-targets-name-every-containing-target ()
   (gnosis-test-with-db
     (let* ((file (gnosis-test-model-targets--fixture))
-           (scene (gnosis-model--scene file))
-           (geometry (gnosis-model--validate-targets scene (file-name-directory file)))
-           (points (list (cons "tip" (gnosis-model--point (gnosis-model-target scene "tip")
-                                                          (cdr (assoc "mesh" geometry)))))))
+           (validated (gnosis-model--scene file nil nil t))
+           (scene (plist-get validated :manifest))
+           (points (plist-get validated :points)))
       (should (equal (mapcar (lambda (target) (alist-get 'id target))
                              (gnosis-model-hit-targets scene '(:mesh "mesh" :face 0 :point (8 4 0)) points))
                      '("tip" "whole")))
@@ -137,17 +134,18 @@
                      (romacs-mcp--arguments (plist-get tool :schema) arguments)
                      (json-parse-string (funcall (plist-get tool :handler) arguments)
                                         :object-type 'plist :false-object :false :null-object nil))))
-           (plan (funcall call "gnosis_model_card_preview" "resource" resource "type" "find"
-                          "target" "other" "tags" ["anatomy"])))
+           (plan (funcall call "gnosis_model" "action" "card_preview" "resource" resource
+                          "type" "find" "target" "other" "tags" ["anatomy"])))
       (should (equal (plist-get plan :question) "Click the other triangle."))
       (should-not (gnosis-select 'id 'themata nil t))
-      (let ((saved (funcall call "gnosis_model_card_save" "plan-token" (plist-get plan :plan-token))))
+      (let ((saved (funcall call "gnosis_model" "action" "card_save"
+                            "plan-token" (plist-get plan :plan-token))))
         (should (equal (plist-get (plist-get saved :item) :answers) ["other"]))
-        (should (equal (plist-get (funcall call "gnosis_model_card_save" "plan-token"
-                                           (plist-get plan :plan-token))
+        (should (equal (plist-get (funcall call "gnosis_model" "action" "card_save"
+                                           "plan-token" (plist-get plan :plan-token))
                                   :thema-id)
                        (plist-get saved :thema-id))))
-      (should (eq (plist-get (funcall call "gnosis_model_status") :available) :false)))))
+      (should (eq (plist-get (funcall call "gnosis_model" "action" "status") :available) :false)))))
 
 (provide 'gnosis-test-agent-model)
 ;;; gnosis-test-agent-model.el ends here

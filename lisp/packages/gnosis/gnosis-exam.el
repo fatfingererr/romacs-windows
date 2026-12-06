@@ -351,16 +351,25 @@ Keys: :name :exam-day :days-left :target :total :unseen :due :scheduled
 
 (defface gnosis-exam-title '((t :inherit bold :height 1.1))
   "Exam names in the coverage view.")
+;; Meanings, not syntax colours: a theme may draw its warning and error
+;; alike (Matte Black's are both red), so neighbouring bar segments differ
+;; in shade too (`gnosis-exam--segments').
 (defface gnosis-exam-unseen '((t :inherit shadow))
   "Unseen bucket in the coverage view.")
-(defface gnosis-exam-at-risk '((t :inherit warning))
-  "At-risk bucket in the coverage view.")
-(defface gnosis-exam-due '((t :inherit font-lock-keyword-face))
-  "Due bucket in the coverage view.")
-(defface gnosis-exam-scheduled '((t :inherit font-lock-constant-face))
-  "Review-scheduled-before-exam bucket in the coverage view.")
-(defface gnosis-exam-on-track '((t :inherit success))
-  "On-track bucket in the coverage view.")
+(defface gnosis-exam-at-risk '((t :inherit error :weight bold))
+  "At-risk bucket in the coverage view: recall at the exam is predicted
+below target.")
+(defface gnosis-exam-due '((t :inherit completions-common-part :weight normal))
+  "Due bucket in the coverage view: routine review work to do now.
+Uses a non-error accent face so due items never read as errors even in
+themes whose `warning' shares red with `error'.")
+(defface gnosis-exam-scheduled '((t :inherit default))
+  "Review-scheduled-before-exam bucket in the coverage view: nothing to
+do yet, so the theme's plain foreground.")
+(defface gnosis-exam-on-track '((t :inherit font-lock-string-face))
+  "On-track bucket in the coverage view.
+Distinct in hue from `gnosis-exam-due' and `gnosis-exam-at-risk' across
+light, dark, high-contrast and monochrome-accent themes.")
 
 (defconst gnosis-exam-buffer-name "*Gnosis Exams*"
   "Name of the exam coverage buffer.")
@@ -377,10 +386,15 @@ mode reassociation retires the view permanently.")
   "Non-nil once this buffer stopped being an exam view.")
 
 (defconst gnosis-exam--segments
-  '((:on-track gnosis-exam-on-track ?█) (:scheduled gnosis-exam-scheduled ?█)
-    (:due gnosis-exam-due ?█) (:at-risk gnosis-exam-at-risk ?█)
-    (:unseen gnosis-exam-unseen ?░))
-  "Bar segments in display order: coverage key, face and character.")
+  '((:due gnosis-exam-due ?█ "due")
+    (:at-risk gnosis-exam-at-risk ?█ "at risk")
+    (:scheduled gnosis-exam-scheduled ?▓ "scheduled before exam")
+    (:on-track gnosis-exam-on-track ?▒ "on track")
+    (:unseen gnosis-exam-unseen ?░ "unseen"))
+  "Bar segments and legend buckets in identical left-to-right order:
+coverage key, face, bar character and legend label.  Urgent buckets
+\(`:due' and `:at-risk') draw solid blocks; quieter buckets use lighter
+shades.")
 
 (defun gnosis-exam--bar (coverage width)
   "Return a bar of WIDTH cells for the partitioned COVERAGE."
@@ -388,7 +402,7 @@ mode reassociation retires the view permanently.")
         (used 0)
         (last (caar (last gnosis-exam--segments))))
     (mapconcat
-     (pcase-lambda (`(,key ,face ,char))
+     (pcase-lambda (`(,key ,face ,char ,_label))
        (let ((cells (if (eq key last)
                         (- width used)
                       (round (* width (/ (float (length (plist-get coverage key)))
@@ -413,8 +427,9 @@ mode reassociation retires the view permanently.")
   (let* ((coverage (gnosis-exam-exam-coverage exam gnosis-exam--database today))
          (days (gnosis-exam-days-until today (plist-get exam :exam-day)))
          (count (lambda (key face label)
-                  (propertize (format "%d %s" (length (plist-get coverage key)) label)
-                              'face face)))
+                  (let ((n (length (plist-get coverage key))))
+                    (propertize (format "%d %s" n label)
+                                'face (if (zerop n) 'shadow face)))))
          (start (point)))
     (insert (propertize (plist-get exam :name) 'face 'gnosis-exam-title)
             (propertize
@@ -431,15 +446,28 @@ mode reassociation retires the view permanently.")
             "\n  " (gnosis-exam--bar coverage 40) "\n  "
             (format "%d in scope: " (plist-get coverage :total))
             (string-join
-             (list (funcall count :due 'gnosis-exam-due "due")
-                   (funcall count :at-risk 'gnosis-exam-at-risk "at risk")
-                   (funcall count :scheduled 'gnosis-exam-scheduled
-                            "scheduled before exam")
-                   (funcall count :on-track 'gnosis-exam-on-track "on track")
-                   (funcall count :unseen 'gnosis-exam-unseen "unseen"))
+             (mapcar (pcase-lambda (`(,key ,face ,_char ,label))
+                       (funcall count key face label))
+                     gnosis-exam--segments)
              "   ")
             "\n")
     (put-text-property start (point) 'gnosis-exam exam)))
+
+(defun gnosis-exam--hints ()
+  "The legend and key hints under the exams: keys as `help-key-binding'
+\(`substitute-command-keys'), the prose dim."
+  (let ((text (substitute-command-keys
+               (concat
+                "\\<gnosis-exam-mode-map>"
+                "At risk: no review before the exam, and recall there without one\n"
+                "is predicted below target or unknown.\n\n"
+                "\\[gnosis-exam-cram] due, then at risk (not today's)  "
+                "\\[gnosis-exam-review-due] due  \\[gnosis-exam-review-at-risk] at risk early  "
+                "\\[gnosis-exam-review-unseen] unseen  \\[gnosis-exam-add] add/edit  "
+                "\\[gnosis-exam-set-target] target  \\[gnosis-exam-delete-at-point] delete  "
+                "\\[gnosis-exam-refresh] refresh"))))
+    (add-face-text-property 0 (length text) 'shadow t text)
+    text))
 
 (defun gnosis-exam--render ()
   "Render every exam into the current coverage buffer."
@@ -453,13 +481,7 @@ mode reassociation retires the view permanently.")
       (dolist (exam exams)
         (gnosis-exam--insert-exam exam today)
         (insert "\n")))
-    (insert (propertize
-             (concat
-              "At risk: no review before the exam, and recall there without one\n"
-              "is predicted below target or unknown.\n"
-              "RET due, then at risk (not today's)  d due  r at risk early  n unseen"
-              "  a add/edit  t target  k delete  g refresh")
-             'face 'shadow))
+    (insert (gnosis-exam--hints))
     (goto-char (point-min))
     (forward-line (1- line))))
 

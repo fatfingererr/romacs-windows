@@ -400,20 +400,18 @@ Params are pre-encoded for use with `gnosis-sqlite--execute-compiled'."
                  (if (and (listp values) (vectorp (car values)))
                      values
                    (list values))))
-         (param-list nil)
+         (params nil)
          (row-strings
           (mapcar
            (lambda (row)
-             (let* ((elts (append row nil))
-                    (placeholders (mapconcat (lambda (_) "?") elts ", ")))
-               (setq param-list
-                     (append param-list
-                             (mapcar #'gnosis-sqlite--encode-param
-                                     elts)))
-               (format "(%s)" placeholders)))
+             (let (placeholders)
+               (seq-doseq (elt row)
+                 (push "?" placeholders)
+                 (push (gnosis-sqlite--encode-param elt) params))
+               (format "(%s)" (mapconcat #'identity placeholders ", "))))
            rows)))
     (cons (mapconcat #'identity row-strings ", ")
-          param-list)))
+          (nreverse params))))
 
 (provide 'gnosis-sqlite)
 ;;; gnosis-sqlite.el ends here

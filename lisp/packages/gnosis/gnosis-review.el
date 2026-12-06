@@ -286,18 +286,19 @@ PROPERTIES take precedence over the common ones.  Do nothing unless
                      :t-ms (gnosis-review--now-ms)))
        "Gnosis review event"))))
 
+(defface gnosis-face-header-count
+  '((t :inherit bold))
+  "Face for the number of themata reviewed in the review header.
+The slash and the batch's total are dim (`shadow').")
+
 (defun gnosis-review--header-line ()
   "Return centered header string derived from `gnosis-review--state'."
   (when gnosis-review--state
     (let ((reviewed (gnosis-review-state-reviewed gnosis-review--state))
 	  (total (gnosis-review-state-total gnosis-review--state)))
       (gnosis-center-string
-       (format "%s %s %s"
-	       (propertize (number-to-string reviewed)
-			   'face 'font-lock-type-face)
-	       (propertize "/" 'face 'font-lock-comment-face)
-	       (propertize (number-to-string total)
-			   'face 'gnosis-face-false))))))
+       (concat (propertize (number-to-string reviewed) 'face 'gnosis-face-header-count)
+               (propertize (format " / %d" total) 'face 'shadow))))))
 
 (defun gnosis-review--setup-buffer (themata &optional mode)
   "Create or reset the review buffer for THEMATA.
@@ -582,16 +583,19 @@ requests failed feedback instead of masking remaining blanks."
 
 (defun gnosis-display-basic-answer (answer success user-input &optional label)
   "Display ANSWER and, unless SUCCESS, the literal USER-INPUT.
-A nil USER-INPUT omits the response line.  LABEL defaults to Answer; an
-explicit label leaves reference prose uncolored."
+A nil USER-INPUT omits the response line.  Without LABEL, a correct
+result is labelled Correct Answer and an incorrect one Answer, with
+`gnosis-face-correct' on ANSWER; an explicit LABEL (such as Reference)
+leaves reference prose uncolored."
   (with-current-buffer (or gnosis-review--display-buffer gnosis-review-buffer-name)
     (let ((validate (gnosis-review--display-validator)))
       (if-let* ((custom (gnosis-review--verdict
                          (list :part 'answer :answer answer :success success
                                :response user-input :label label))))
           (gnosis-review--append-section custom validate "")
-        (let* ((text (gnosis-review--format-string
-                      (concat (propertize (concat (or label "Answer") ":") 'face 'gnosis-face-directions)
+        (let* ((heading (or label (if success "Correct Answer" "Answer")))
+               (text (gnosis-review--format-string
+                      (concat (propertize (concat heading ":") 'face 'gnosis-face-directions)
                               " " (propertize (gnosis-image-format-string answer)
                                               'face (unless label 'gnosis-face-correct))) t))
                (wrong (unless (or success (null user-input))
@@ -777,7 +781,8 @@ When non-nil, call VALIDATE before and after navigation callbacks."
     (unless candidates (user-error "No indexed source for this thema"))
     (let ((node (if (null (cdr candidates))
                     (cdar candidates)
-                  (cdr (assoc (completing-read "Source: " candidates nil t)
+                  (cdr (assoc (gnosis--with-bottom-prompt
+                                (completing-read "Source: " candidates nil t))
                               candidates)))))
       (unless node (user-error "No source selected"))
       (when validate (funcall validate))
@@ -1092,6 +1097,25 @@ Nil retains the legacy one-retry session policy."
   (when-let* ((data (gnosis-get 'data 'study-session '(= id 1))))
     (gnosis-review--decode-session data)))
 
+(defvar gnosis-review--stored-session-cache nil
+  "((DB . RAW) . DATA): the retained session's normalized data, or nil,
+decoded from raw `study_session' column value RAW on database DB.")
+
+(defun gnosis-review--stored-session-data ()
+  "The retained session's normalized data, or nil.
+Fetch the raw `study_session' text column and skip `read-from-string' and
+session decoding while both the connection and stored text match the cache."
+  (let* ((db (gnosis--ensure-db))
+         (raw (caar (sqlite-select db "SELECT data FROM study_session WHERE id = 1")))
+         (cached gnosis-review--stored-session-cache))
+    (if (and cached (eq db (caar cached)) (equal raw (cdar cached)))
+        (cdr cached)
+      (let ((data (when-let* ((decoded (gnosis-sqlite--decode raw)))
+                    (gnosis-review--state-data
+                     (gnosis-review--decode-session decoded)))))
+        (setq gnosis-review--stored-session-cache (cons (cons db raw) data))
+        data))))
+
 (defun gnosis-review--session-target ()
   "Return the current database and normalized checkpoint, ignoring buffers."
   (cons (gnosis--ensure-db)
@@ -1339,7 +1363,7 @@ Read no options, database or clock; leave STATE and its snapshots unchanged."
       (when persistent
 	(gnosis-review--copy-state state (gnosis-review--read-session)))
       (when gnosis-due-themata-total
-	(setq gnosis-due-themata-total (length (gnosis-review-get-due-themata))))
+	(setq gnosis-due-themata-total (gnosis-review-count-due)))
       accepted)))
 
 ;;; Model encounters
@@ -2198,9 +2222,8 @@ RESULT permits an identical retry of the last committed persistent attempt."
                           (equal (plist-get result :event-id)
                                  (gnosis-review-state-last-event state))))
                  (or (null state) (not (gnosis-review-state-persistent-p state))
-                     (when-let* ((stored (gnosis-review--read-session)))
-                       (equal (gnosis-review--state-data state)
-                              (gnosis-review--state-data stored))))
+                     (when-let* ((stored (gnosis-review--stored-session-data)))
+                       (equal (gnosis-review--state-data state) stored)))
                  (or (gnosis-review--edited-content-p id result)
                      (equal (nth 1 owner) (gnosis-review--content-thema id))))
       (signal 'gnosis-review-content-changed
@@ -2233,11 +2256,14 @@ RESULT permits an identical retry of the last committed persistent attempt."
            (success
             (if self-grade
                 (progn
-                  (read-char-choice "Recall first; press SPC to reveal: " '(?\s))
+                  (gnosis--with-bottom-prompt
+                    (read-char-choice "Recall first; press SPC to reveal: " '(?\s)))
                   (gnosis-review--content-check id owner)
-                  (gnosis-display-basic-answer answer t "")
+                  (gnosis-display-basic-answer answer t nil "Reference")
                   (gnosis-display-parathema parathema)
-                  (= (read-char-choice "Recalled the checklist?  y yes, n no: " '(?y ?n)) ?y))
+                  (= (gnosis--with-bottom-prompt
+                       (read-char-choice "Recalled the checklist?  y yes, n no: " '(?y ?n)))
+                     ?y))
               (gnosis-answer-match-p answer user-input aliases tolerance)))
            (_ (gnosis-review--content-check id owner))
            (result (gnosis-review-algorithm id success)))
@@ -2328,8 +2354,8 @@ Returns a cons; ='(position . user-input) if correct,
 	 (user-input)
 	 (success))
     (gnosis-display-cloze-string keimenon cloze nil nil nil)
-    (setq user-input (gnosis-completing-read "Select answer: "
-					     (copy-sequence options)))
+    (setq user-input (gnosis--with-bottom-prompt
+                       (gnosis-completing-read "Select answer: " (copy-sequence options))))
     (gnosis-review--content-check id owner)
     (if (string= user-input (car cloze))
 	(progn
@@ -2596,7 +2622,7 @@ or granting summary actions authority over a different current connection."
            (summary (gnosis-review-summary projection))
            (backlog (let ((gnosis-db database)
                           (gnosis-new-themata-limit nil))
-                      (length (gnosis-review-get-due-themata))))
+                      (gnosis-review-count-due)))
            (progress (when (gnosis-review-state-policy state)
                        (let ((gnosis-db database))
 			 (gnosis-review-policy-summary projection))))
@@ -3211,9 +3237,10 @@ the review session."
 (defun gnosis-review-action--suspend (success thema result)
   "Suspend/unsuspend THEMA, returning unchanged (SUCCESS . RESULT)."
   (gnosis-review--collection-action-check ?s result)
-  (gnosis-toggle-suspend-themata
-   (list thema) nil nil
-   (lambda () (gnosis-review--check-result-content thema result)))
+  (gnosis--with-bottom-prompt
+    (gnosis-toggle-suspend-themata
+     (list thema) nil nil
+     (lambda () (gnosis-review--check-result-content thema result))))
   (cons success result))
 
 (defun gnosis-review-action--override (success thema result &optional alternate)
@@ -3274,7 +3301,8 @@ Return unchanged (SUCCESS . RESULT) after source navigation."
             (throw 'accepted accepted))
         (gnosis-review-content-changed (signal (car err) (cdr err)))
         (error
-         (unless (y-or-n-p (format "%s; retry this grade? " (error-message-string err)))
+         (unless (gnosis--with-bottom-prompt
+                   (y-or-n-p (format "%s; retry this grade? " (error-message-string err))))
            (signal (car err) (cdr err))))))))
 
 (defvar-local gnosis-review--feedback nil
@@ -3564,8 +3592,9 @@ Customize `gnosis-review-feedback-mode-map' to change feedback bindings."
 			 (?o (gnosis-review-action--override
                               success id result (plist-get context :alternate)))
 			 (?s (gnosis-review-action--suspend success id result))
-			 (?d (when (gnosis-delete-thema
-                                    id nil (lambda () (gnosis-review--check-result-content id result)))
+			 (?d (when (gnosis--with-bottom-prompt
+                                     (gnosis-delete-thema
+                                      id nil (lambda () (gnosis-review--check-result-content id result))))
                                (throw 'done :deleted)))
 			 (?f (gnosis-review--check-result-content id result)
                              (gnosis-study-flag id) nil)

@@ -125,8 +125,10 @@ window's rows covers none of them while it offers no candidates; bind
 it around such a read.  The panel is otherwise the same in each: centred
 across the frame, `romacs-complete-center-width' of it wide, glass
 \(`romacs-layer-glass'), its input on top and its candidates below.
-Its input stays where the tallest panel would start, so it grows
-downward as candidates come and go."
+At `top' and `center' its input stays where the tallest panel would
+start, so it grows downward as candidates come and go; at `bottom' it is
+as tall as what it shows, its bottom edge a line above the mode line, so
+a prompt alone is one line there and the panel grows upward."
   :type '(choice (const top) (const center) (const bottom) (const window)))
 
 (defcustom romacs-complete-center-width 0.42
@@ -1043,6 +1045,12 @@ large font gets a panel as wide as the frame."
   "The widest line of the shown prompt-only minibuffer, as painted, in
 pixels; nil for a completion one (`romacs-complete--measure-prompt').")
 
+(defvar romacs-complete--prompt-lines nil
+  "Line count of the shown prompt-only minibuffer, or nil.")
+
+(defvar romacs-complete--prompt-height nil
+  "Minibuffer window pixel height last placed for a prompt-only layer, or nil.")
+
 (defun romacs-complete--prompt-room (frame)
   "The widest FRAME's layer can be, in pixels: its root frame's text width
 less the layer's borders."
@@ -1090,23 +1098,63 @@ room rather than wrap them); no line is read once one has filled ROOM."
 read-from-minibuffer menu (notmuch-jump, read-multiple-choice, y-or-n-p)."
   (and (buffer-live-p buffer) (not (local-variable-p 'romacs-complete--input buffer))))
 
+(defun romacs-complete--prompt-clear-metrics ()
+  "Reset cached prompt-only minibuffer geometry metrics."
+  (setq romacs-complete--prompt-width nil
+        romacs-complete--prompt-lines nil
+        romacs-complete--prompt-height nil))
+
+(defun romacs-complete--prompt-record (frame buffer)
+  "Record BUFFER's prompt-only width, line count and minibuffer height for FRAME."
+  (let ((root (frame-parent frame)))
+    (setq romacs-complete--prompt-width
+          (romacs-complete--measure-prompt
+           buffer (frame-char-width root) (romacs-complete--prompt-room frame))
+          romacs-complete--prompt-lines
+          (with-current-buffer buffer (count-lines (point-min) (point-max)))
+          romacs-complete--prompt-height
+          (window-pixel-height (minibuffer-window root)))))
+
+(defun romacs-complete--refit-panel (panel rows)
+  "Place PANEL for ROWS candidates, refitting if the minibuffer height changes."
+  (romacs-complete--place panel rows)
+  (when (romacs--resize-mini-window)
+    (romacs-complete--place panel rows)))
+
 (defun romacs-complete--prompt-follow (buffer)
-  "Record BUFFER's prompt width when it is prompt-only, else none, and
-place the shown layer for it when that changed; nothing while the mode
-is off or its layer is gone (the mode never makes a layer here)."
+  "Record BUFFER's prompt geometry when it is prompt-only, else none, and
+place the shown layer when width, line count or minibuffer height changed;
+nothing while the mode is off or its layer is gone."
   (let ((frame romacs-complete--layer))
     (when (and romacs-complete-mode (frame-live-p frame))
-      (let ((width (and (romacs-complete--prompt-only-p buffer)
-                        (romacs-complete--measure-prompt buffer (frame-char-width (frame-parent frame))
-                                                         (romacs-complete--prompt-room frame)))))
-        (unless (equal width romacs-complete--prompt-width)
-          (setq romacs-complete--prompt-width width)
-          (when (frame-visible-p frame) (romacs-complete--place frame 0)))))))
+      (let* ((root (frame-parent frame))
+             (prompt-only (romacs-complete--prompt-only-p buffer))
+             (width (and prompt-only
+                         (romacs-complete--measure-prompt
+                          buffer (frame-char-width root)
+                          (romacs-complete--prompt-room frame))))
+             (lines (and prompt-only
+                         (with-current-buffer buffer
+                           (count-lines (point-min) (point-max)))))
+             (resized (and (frame-visible-p frame) (romacs--resize-mini-window)))
+             (height (and prompt-only (window-pixel-height (minibuffer-window root))))
+             (changed (or resized
+                          (not (equal width romacs-complete--prompt-width))
+                          (not (equal lines romacs-complete--prompt-lines))
+                          (not (equal height romacs-complete--prompt-height)))))
+        (setq romacs-complete--prompt-width width
+              romacs-complete--prompt-lines lines
+              romacs-complete--prompt-height height)
+        (when (and changed (frame-visible-p frame))
+          (romacs-complete--refit-panel frame 0)
+          (when prompt-only
+            (setq romacs-complete--prompt-height
+                  (window-pixel-height (minibuffer-window root)))))))))
 
 (defun romacs-complete--prompt-hooks-off ()
   "Take the prompt width's edit hook out of every minibuffer, as the mode
 turns off."
-  (setq romacs-complete--prompt-width nil)
+  (romacs-complete--prompt-clear-metrics)
   (dolist (buffer (buffer-list))
     (when (string-prefix-p " *Minibuf-" (buffer-name buffer))
       (with-current-buffer buffer (remove-hook 'after-change-functions #'romacs-complete--prompt-edited t)))))
@@ -1132,7 +1180,8 @@ layer anchored at ROOT's bottom ends when that window is elsewhere
 
 (defun romacs-complete--panel-top (root tallest ch)
   "The panel's outer top in ROOT for `romacs-complete-position', the
-panel TALLEST pixels at most, with CH-pixel lines."
+panel TALLEST pixels at most (as tall as it is at `bottom'), with
+CH-pixel lines."
   (let ((height (frame-text-height root)) (inset (frame-internal-border-width root)))
     (pcase romacs-complete-position
       ('center (+ inset (/ (- height tallest) 2)))
@@ -1153,6 +1202,12 @@ above, but at least one."
                     (* 2 (or (frame-parameter frame 'child-frame-border-width) 0)))))
       (max 1 (min romacs-complete-count (/ room ch))))))
 
+(defun romacs-complete--anchor-rows (rows)
+  "The candidate rows the panel is placed for when it shows ROWS: the
+most it shows (`romacs-complete--rows'), so its input stays put, but
+ROWS at `bottom', where its bottom edge stays put instead."
+  (if (eq romacs-complete-position 'bottom) rows (romacs-complete--rows)))
+
 (defun romacs-complete--window-placement (frame rows)
   "FRAME's (LEFT TOP WIDTH HEIGHT) for `window' with ROWS candidate rows:
 its input over the header line of the window the minibuffer was entered
@@ -1172,8 +1227,10 @@ as the window; the candidates below it.  Nil without that window."
 (defun romacs-complete--placement (frame rows)
   "Where FRAME goes with ROWS candidate rows below the minibuffer
 window: (LEFT TOP WIDTH HEIGHT) in pixels, the outer position in the
-root frame and the text size.  It is placed at its tallest, so it grows
-downward and its input stays put."
+root frame and the text size.  It is placed for
+`romacs-complete--anchor-rows': at its tallest, so it grows downward and
+its input stays put, but at `bottom' as tall as it is, so it grows
+upward from the mode line."
   (let* ((root (frame-parent frame))
          (border (or (frame-parameter frame 'child-frame-border-width) 0))
          (ch (frame-char-height root)) (cw (frame-char-width root))
@@ -1187,7 +1244,7 @@ downward and its input stays put."
          ;; continuation glyph's and the cursor's), up to the room.
          (prompt (and (= rows 0) romacs-complete--prompt-width))
          (width (if (and prompt (> (+ prompt (* 2 cw)) normal)) (min room (+ prompt (* 2 cw))) normal))
-         (tallest (+ (* (romacs-complete--rows) ch) mini (* 2 border))))
+         (tallest (+ (* (romacs-complete--anchor-rows rows) ch) mini (* 2 border))))
     ;; Centred on the frame: child frames are placed from its native
     ;; origin, outside the internal border round the windows.
     (list (/ (- (frame-native-width root) width (* 2 border)) 2)
@@ -1322,17 +1379,27 @@ SELECTION the row of the current one, if any."
     (romacs-complete--preview-clear)))
 
 (defun romacs-complete--preview-resize (frame)
-  "Refit the active file prompt and its preview when FRAME resizes."
+  "Refit the active prompt panel and any file preview when FRAME resizes."
   (when-let* ((panel romacs-complete--layer)
               ((frame-live-p panel))
+              ((frame-visible-p panel))
               ((eq frame (frame-parent panel)))
               (mini (active-minibuffer-window)))
     (with-current-buffer (window-buffer mini)
-      (when romacs-complete--file-preview
-        (let ((rows (length romacs-complete--lines)))
-          (romacs-complete--place panel rows)
-          (when (romacs--resize-mini-window) (romacs-complete--place panel rows)))
-        (romacs-complete--preview)))))
+      (cond
+       ((romacs-complete--prompt-only-p (current-buffer))
+        (when (or (eq romacs-complete-position 'bottom)
+                  romacs-complete--prompt-width)
+          (romacs-complete--prompt-record panel (current-buffer))
+          (romacs-complete--refit-panel panel 0)
+          (setq romacs-complete--prompt-height
+                (window-pixel-height (minibuffer-window frame)))))
+       ((or romacs-complete--file-preview
+            (eq romacs-complete-position 'bottom))
+        (let ((rows (min (length romacs-complete--lines) (romacs-complete--rows))))
+          (romacs-complete--refit-panel panel rows))
+        (when romacs-complete--file-preview
+          (romacs-complete--preview)))))))
 
 (defun romacs-complete--minibuffer-setup ()
   "Hide the message toasts, as the minibuffer replaces the echo area's
@@ -1342,15 +1409,15 @@ one records no prompt width."
   (romacs-complete--hide-message)
   (romacs-complete--preview-clear)
   (if (local-variable-p 'romacs-complete--input)
-      (setq romacs-complete--prompt-width nil)
+      (romacs-complete--prompt-clear-metrics)
     (let ((frame (romacs-complete--frame)))
-      (setq romacs-complete--prompt-width
-            (romacs-complete--measure-prompt (current-buffer) (frame-char-width (frame-parent frame))
-                                             (romacs-complete--prompt-room frame))))
-    (add-hook 'after-change-functions #'romacs-complete--prompt-edited nil t)
-    (let ((buffer (romacs-complete--candidates-buffer)))
-      (with-current-buffer buffer (let ((inhibit-read-only t)) (erase-buffer)))
-      (romacs-complete--show buffer 0))))
+      (romacs-complete--prompt-record frame (current-buffer))
+      (add-hook 'after-change-functions #'romacs-complete--prompt-edited nil t)
+      (let ((buffer (romacs-complete--candidates-buffer)))
+        (with-current-buffer buffer (let ((inhibit-read-only t)) (erase-buffer)))
+        (romacs-complete--show buffer 0))
+      (setq romacs-complete--prompt-height
+            (window-pixel-height (minibuffer-window (frame-parent frame)))))))
 
 (defun romacs-complete--minibuffer-exit ()
   "Hide the minibuffer's layer as the outermost minibuffer exits; else
@@ -1358,17 +1425,16 @@ show the enclosing minibuffer's candidates again."
   (romacs-complete--preview-clear)
   (when (frame-live-p romacs-complete--layer)
     (if (<= (minibuffer-depth) 1)
-        (progn (setq romacs-complete--prompt-width nil)
+        (progn (romacs-complete--prompt-clear-metrics)
                (make-frame-invisible romacs-complete--layer))
       (let* ((depth (1- (minibuffer-depth)))
              (outer (get-buffer (format " *romacs-complete-%d*" depth)))
              (outer-minibuffer (get-buffer (format " *Minibuf-%d*" depth))))
         ;; This hook runs before the outer minibuffer is current again:
         ;; measure the outer one's own buffer, not this one.
-        (setq romacs-complete--prompt-width
-              (and (romacs-complete--prompt-only-p outer-minibuffer)
-                   (romacs-complete--measure-prompt outer-minibuffer (frame-char-width (frame-parent romacs-complete--layer))
-                                                    (romacs-complete--prompt-room romacs-complete--layer))))
+        (if (romacs-complete--prompt-only-p outer-minibuffer)
+            (romacs-complete--prompt-record romacs-complete--layer outer-minibuffer)
+          (romacs-complete--prompt-clear-metrics))
         (when outer
           (romacs-complete--show outer (with-current-buffer outer
                                          (if (= (buffer-size) 0) 0 (count-lines (point-min) (point-max)))))

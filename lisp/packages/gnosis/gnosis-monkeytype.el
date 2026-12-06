@@ -37,8 +37,7 @@
 
 
 (defface gnosis-monkeytype-face-dimmed
-  '((((class color) (background light)) :foreground "grey50")
-    (((class color) (background  dark)) :foreground "grey50"))
+  '((t :inherit shadow))
   "Face for untyped text."
   :group 'gnosis)
 

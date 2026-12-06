@@ -68,7 +68,9 @@
   (gnosis-test-with-db
     (let* ((file (gnosis-test-model-targets--fixture))
            (scene (gnosis-model--scene file))
-           (geometry (gnosis-model--validate-targets scene (file-name-directory file)))
+           (tri (romacs-model-obj-triangle
+                 (expand-file-name "surface.obj" (file-name-directory file)) 0))
+           (geometry (list (cons "mesh" (vector tri))))
            (tip (gnosis-model-target scene "tip"))
            (targets (cl-loop for (id bary) in '(("c" (0.1 0.5 0.4)) ("b" (0.2 0.4 0.4)) ("a" (0.3 0.3 0.4)))
                              collect (let ((target (copy-tree tip)))
@@ -125,9 +127,12 @@
 (ert-deftest gnosis-test-model-numeric-candidate-policy-and-values ()
   (gnosis-test-with-db
     (let* ((file (gnosis-test-model-targets--fixture))
-           (scene (gnosis-model--scene file))
-           (geometry (gnosis-model--validate-targets scene (file-name-directory file)))
-           (points (list (cons "tip" (gnosis-model--point (gnosis-model-target scene "tip") (cdar geometry)))))
+           (validated (gnosis-model--scene file nil nil t))
+           (scene (plist-get validated :manifest))
+           (tri (romacs-model-obj-triangle
+                 (expand-file-name "surface.obj" (file-name-directory file)) 0))
+           (geometry (list (cons "mesh" (vector tri))))
+           (points (plist-get validated :points))
            (before (copy-tree (list scene geometry points) t)))
       (dolist (verified '(nil t))
         (dolist (case '(("whole" (:mesh "mesh" :face 0) "whole")
@@ -163,7 +168,9 @@
              (call-interactively #'gnosis-model-author-move)
              (let* ((context gnosis-model--author-context)
                     (target (gnosis-model-target (plist-get context :scene) (plist-get context :target)))
-                    (point (gnosis-model--point target (cdar (plist-get context :geometry)))))
+                    (tri (gnosis-model--author-triangle context (alist-get 'mesh target)
+                                                        (alist-get 'face target)))
+                    (point (gnosis-model--point target (vector tri))))
                (should (equal "landmark-1" (alist-get 'id target)))
                (should (= 0 (alist-get 'face target)))
                (should (= 2 (alist-get 'tolerance target)))
@@ -193,10 +200,12 @@
                       (scene (gnosis-model--scene (expand-file-name reference (gnosis-assets-root))))
                       (id (alist-get 'id (car (gnosis-model--targets scene))))
                       (resolved (gnosis-model-resolve (list reference "0" "0" "1") (list id)))
-                      (geometry (gnosis-model--validate-targets scene (file-name-directory (car resolved)))))
+                      (obj (expand-file-name (alist-get 'path (car (alist-get 'objects scene)))
+                                             (file-name-directory (car resolved))))
+                      (tri (romacs-model-obj-triangle obj 0)))
                  (cl-mapc (lambda (actual expected)
                             (cl-mapc (lambda (a b) (should (= a b))) actual expected))
-                          (aref (cdar geometry) 0)
+                          tri
                           (append (nthcdr cycle triangle) (seq-take triangle cycle))))))))
 
 (ert-deftest gnosis-test-model-numeric-oblique-cyclic-author-save-reopen ()
@@ -232,7 +241,9 @@
                       (should (= 2 (alist-get 'tolerance target)))
                       (should (equal (alist-get 'barycentric target)
                                      (append (nthcdr cycle weights) (seq-take weights cycle))))
-                      (should (equal point (gnosis-model--point target (cdar (plist-get context :geometry)))))))
+                      (let ((tri (gnosis-model--author-triangle context (alist-get 'mesh target)
+                                                                (alist-get 'face target))))
+                        (should (equal point (gnosis-model--point target (vector tri)))))))
                   type))))))
 
 (ert-deftest gnosis-test-model-numeric-oblique-cyclic-scale-and-projection ()

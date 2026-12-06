@@ -60,22 +60,67 @@ asynchronous insertion.  Reservations do not establish stored content.")
 
 ;;; Connection
 
-(defun gnosis-db--open (directory)
+(defvar gnosis-db--failed-integrity (make-hash-table :test 'equal)
+  "Canonical database paths that failed integrity verification.
+Any path present here must pass `gnosis-db-verify' on subsequent opens
+before its entry is cleared and its connection is published.")
+
+(defvar gnosis-db--opening-path nil
+  "Canonical path of the database currently being opened by `gnosis-db--open'.")
+
+(defun gnosis-db--canonical-path (path)
+  "Return canonical file path for PATH."
+  (let ((expanded (expand-file-name path)))
+    (or (ignore-errors (file-truename expanded)) expanded)))
+
+(defun gnosis-db--file-path (db)
+  "Return canonical main file path of SQLite connection DB, or nil."
+  (when db
+    (let ((file (ignore-errors
+                  (nth 2 (seq-find (lambda (row) (equal (nth 1 row) "main"))
+                                   (sqlite-select db "PRAGMA database_list"))))))
+      (when (and (stringp file) (not (string-empty-p file)))
+        (gnosis-db--canonical-path file)))))
+
+(defun gnosis-db--record-integrity-failure (path)
+  "Record canonical database PATH as requiring integrity verification."
+  (when (and (stringp path) (not (string-empty-p path)))
+    (puthash (gnosis-db--canonical-path path) t gnosis-db--failed-integrity)))
+
+(defun gnosis-db--open (directory &optional verify)
   "Return a validated database connection for DIRECTORY without publishing it.
-Create DIRECTORY if needed.  Close the candidate on any nonlocal exit."
+Create DIRECTORY if needed.  When VERIFY is non-nil, or when DIRECTORY's
+canonical database path previously failed integrity verification, run
+`gnosis-db-verify' (schema, foreign-key, and `PRAGMA quick_check' checks)
+before clearing the failure record and returning.  Close the candidate on
+any nonlocal exit."
   (let ((gnosis-dir (expand-file-name directory)))
     (unless (file-directory-p gnosis-dir)
       (make-directory gnosis-dir t))
-    (let ((candidate (gnosis-sqlite-open
-                      (expand-file-name "gnosis.db" gnosis-dir)))
-          ready)
+    (let* ((db-file (expand-file-name "gnosis.db" gnosis-dir))
+           (canon (gnosis-db--canonical-path db-file))
+           (must-verify (or verify (gethash canon gnosis-db--failed-integrity)))
+           (gnosis-db--opening-path canon)
+           (candidate nil)
+           ready)
       (unwind-protect
           (progn
+            (setq candidate (gnosis-sqlite-open db-file))
             ;; Recursive query helpers see the candidate only during init.
-            (let ((gnosis-db candidate)) (gnosis-db-init))
+            (let ((gnosis-db candidate))
+              (when (and must-verify (gnosis--db-has-tables-p))
+                (gnosis-db--check-integrity candidate))
+              (gnosis-db-init)
+              (when must-verify
+                (gnosis-db-verify candidate)))
+            (when must-verify
+              (remhash canon gnosis-db--failed-integrity))
             (setq ready t)
             candidate)
-        (unless ready (gnosis-sqlite-close candidate))))))
+        (unless ready
+          (when must-verify
+            (gnosis-db--record-integrity-failure canon))
+          (when candidate (gnosis-sqlite-close candidate)))))))
 
 (defun gnosis--ensure-db ()
   "Return the gnosis database connection, opening it if necessary.
@@ -533,6 +578,15 @@ Used for fresh databases only."
       (gnosis-db--create-scheduler-guards db)
       (gnosis--db-set-version gnosis-db-version))))
 
+(defconst gnosis-db--practice-indexes
+  '(("idx_practice_events_session"
+     . "CREATE INDEX IF NOT EXISTS idx_practice_events_session
+        ON practice_events(session_id, attempt)")
+    ("idx_practice_events_time"
+     . "CREATE INDEX IF NOT EXISTS idx_practice_events_time
+        ON practice_events(reviewed_at_us)"))
+  "Performance indexes on `practice_events', shared by creation and open.")
+
 (defun gnosis--db-create-indexes (db)
   "Create all performance indexes on DB."
   (dolist (stmt '("CREATE INDEX IF NOT EXISTS idx_thema_tag_thema_id
@@ -566,6 +620,9 @@ Used for fresh databases only."
      db
      "CREATE INDEX IF NOT EXISTS idx_review_events_day
         ON review_events(review_day)"))
+  (when (gnosis-table-exists-p 'practice-events)
+    (pcase-dolist (`(,_name . ,sql) gnosis-db--practice-indexes)
+      (gnosis-sqlite-execute db sql)))
   ;; source_guid index: created by v8 migration for existing DBs,
   ;; or here for fresh DBs where the column already exists
   (gnosis-sqlite-execute db
@@ -815,61 +872,82 @@ schemas before 11 lack rubric."
            (equal actual '(("source" "TEXT" 0 nil 0)
                            ("dest" "TEXT" 0 nil 0))))))))
 
+(defconst gnosis-db--guard-token-re
+  (rx (or (seq "'" (* (or "''" (not (any "'")))) "'")
+          (seq "\"" (* (or "\"\"" (not (any "\"")))) "\"")
+          (+ (any alnum "_"))
+          (not (any " \t\r\n"))))
+  "Regexp matching a single SQL token for evidence guard validation.")
+
 (defun gnosis-db--guard-tokens (sql)
   "Return comparable tokens for a supported evidence guard SQL declaration.
 Ignore whitespace and unquoted case; preserve string literals.  Accept the
 quoted identifiers SQLite emits when renaming tables.  This is deliberately
 not a general SQL equivalence test: unknown guard definitions are refused."
-  (with-temp-buffer
-    (insert sql)
-    (goto-char (point-min))
-    (cl-loop
-     while (re-search-forward
-            (rx (or (seq "'" (* (or "''" (not (any "'")))) "'")
-                    (seq "\"" (* (or "\"\"" (not (any "\"")))) "\"")
-                    (+ (any alnum "_"))
-                    (not (any " \t\r\n"))))
-            nil t)
-     for token = (match-string-no-properties 0)
-     collect (pcase (aref token 0)
-               (?' token)
-               (?\" (downcase (string-replace "\"\"" "\"" (substring token 1 -1))))
-               (_ (downcase token))))))
+  (let ((pos 0)
+        (len (length sql))
+        tokens)
+    (while (and (< pos len)
+                (string-match gnosis-db--guard-token-re sql pos))
+      (let ((token (match-string 0 sql)))
+        (setq pos (match-end 0))
+        (push (pcase (aref token 0)
+                (?' token)
+                (?\" (downcase (string-replace "\"\"" "\"" (substring token 1 -1))))
+                (_ (downcase token)))
+              tokens)))
+    (nreverse tokens)))
 
-(defun gnosis-db--check-schema (db version)
-  "Check DB's tables, columns, ownership and evidence guards at VERSION.
-This is a compatibility check, not an exact DDL fingerprint or a check of
-all application values.  Reject damaged required objects before any writes."
-  (let ((tables (mapcar #'car (sqlite-select db
-                  "SELECT name FROM sqlite_master WHERE type = 'table'")))
-        (triggers (sqlite-select db
-                   "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")))
+(defconst gnosis-db--expected-guards-v9
+  (mapcar (lambda (sql)
+            (let ((tokens (gnosis-db--guard-tokens sql)))
+              (cons (nth 2 tokens) tokens)))
+          (append gnosis-db--scheduler-guards gnosis-db--study-guards))
+  "Pre-tokenized required evidence guards for schema 9 and later.")
+
+(defconst gnosis-db--expected-guards-v10
+  (append gnosis-db--expected-guards-v9
+          (mapcar (lambda (sql)
+                    (let ((tokens (gnosis-db--guard-tokens sql)))
+                      (cons (nth 2 tokens) tokens)))
+                  gnosis-db--encounter-guards))
+  "Pre-tokenized required evidence guards for schema 10 and later.")
+
+(defun gnosis-db--check-tables (db version tables)
+  "Validate required and unexpected TABLES on DB for schema VERSION."
+  (let ((required (gnosis-db--schemata-for-version version)))
     (when (< version gnosis-db-version)
       (dolist (entry gnosis-db--schemata)
-        (unless (assq (car entry) (gnosis-db--schemata-for-version version))
+        (unless (assq (car entry) required)
           (when (member (gnosis-sqlite--ident (car entry)) tables)
-            (error "Unexpected current table in released schema %d: %s" version (car entry))))))
-    (pcase-dolist (`(,table ,schema) (gnosis-db--schemata-for-version version))
-        (let ((name (gnosis-sqlite--ident table)))
-          (unless (and (member name tables)
-                       (gnosis-db--compatible-columns-p
-                        table schema
-                        (mapcar (lambda (row)
-                                  (list (nth 1 row) (upcase (nth 2 row))
-                                        (nth 3 row) (nth 4 row) (nth 5 row)))
-                                (sqlite-select db (format "PRAGMA table_info(%s)" name)))
-                        version))
-            (error "Invalid Gnosis schema %d: required table/columns %s" version name))))
-    (when (>= version 9)
-      (dolist (sql (append gnosis-db--scheduler-guards gnosis-db--study-guards
-                           (when (>= version 10) gnosis-db--encounter-guards)))
-        (let* ((expected (gnosis-db--guard-tokens sql))
-               (name (nth 2 expected))
-               (actual (cadr (assoc-string name triggers t))))
-          (unless (and actual (equal expected (gnosis-db--guard-tokens actual)))
-            (error "Invalid Gnosis schema %d: missing or changed guard %s"
-                   version name))))))
-  ;; Row integrity alone cannot detect a missing deletion cascade.
+            (error "Unexpected current table in released schema %d: %s"
+                   version (car entry))))))
+    (pcase-dolist (`(,table ,schema) required)
+      (let ((name (gnosis-sqlite--ident table)))
+        (unless (and (member name tables)
+                     (gnosis-db--compatible-columns-p
+                      table schema
+                      (mapcar (lambda (row)
+                                (list (nth 1 row) (upcase (nth 2 row))
+                                      (nth 3 row) (nth 4 row) (nth 5 row)))
+                              (sqlite-select db (format "PRAGMA table_info(%s)" name)))
+                      version))
+          (error "Invalid Gnosis schema %d: required table/columns %s" version name))))))
+
+(defun gnosis-db--check-guards (version triggers)
+  "Validate required evidence guard TRIGGERS for schema VERSION."
+  (when (>= version 9)
+    (pcase-dolist (`(,name . ,expected)
+                   (if (>= version 10)
+                       gnosis-db--expected-guards-v10
+                     gnosis-db--expected-guards-v9))
+      (let ((actual (cadr (assoc-string name triggers t))))
+        (unless (and actual (equal expected (gnosis-db--guard-tokens actual)))
+          (error "Invalid Gnosis schema %d: missing or changed guard %s"
+                 version name))))))
+
+(defun gnosis-db--check-ownership (db version)
+  "Validate deletion-cascade foreign keys and config rows on DB for VERSION."
   (when (>= version 9)
     (pcase-dolist
         (`(,table ,parent ,column ,parent-column)
@@ -885,23 +963,68 @@ all application values.  Reject damaged required objects before any writes."
              (cons (list 0 parent column parent-column "NO ACTION" "CASCADE" "NONE")
                    (when (member table '("scheduler_state" "review_events"))
                      '((0 "scheduler_config" "config_id" "id" "NO ACTION" "NO ACTION" "NONE")))))
-            ;; Constraint numbers and declaration order are not ownership.
-            ;; Keep sequence numbers so composite keys cannot pass as singles.
             (actual (mapcar #'cdr (sqlite-select
                                   db (format "PRAGMA foreign_key_list(%s)" table)))))
         (unless (and (= (length expected) (length actual))
                      (seq-every-p (lambda (key) (member key actual)) expected))
-          (error "Invalid %s ownership constraint" table)))))
-  (when (and (>= version 9)
-             (not (equal '((1)) (sqlite-select db "SELECT id FROM scheduler_config WHERE id = 1"))))
-    (error "Gnosis database is missing its baseline scheduler configuration"))
-  (when (and (>= version 9)
-             (not (equal '((1)) (sqlite-select db "SELECT id FROM scheduler_active"))))
-    (error "Gnosis database must have one active scheduler configuration"))
-  (unless (equal '(("ok")) (sqlite-select db "PRAGMA quick_check"))
-    (error "Gnosis database integrity check failed"))
-  (when (sqlite-select db "PRAGMA foreign_key_check")
-    (error "Gnosis database has foreign-key violations")))
+          (error "Invalid %s ownership constraint" table))))
+    (unless (equal '((1)) (sqlite-select db "SELECT id FROM scheduler_config WHERE id = 1"))
+      (error "Gnosis database is missing its baseline scheduler configuration"))
+    (unless (equal '((1)) (sqlite-select db "SELECT id FROM scheduler_active"))
+      (error "Gnosis database must have one active scheduler configuration"))))
+
+(defun gnosis-db--check-integrity (db)
+  "Run SQLite B-tree integrity check (`PRAGMA quick_check') on DB.
+Record DB's canonical file path in `gnosis-db--failed-integrity' on failure."
+  (let ((path (or gnosis-db--opening-path (gnosis-db--file-path db)))
+        ok)
+    (unwind-protect
+        (progn
+          (unless (equal '(("ok")) (sqlite-select db "PRAGMA quick_check"))
+            (error "Gnosis database integrity check failed"))
+          (setq ok t))
+      (unless ok
+        (gnosis-db--record-integrity-failure path)))))
+
+(defun gnosis-db--ensure-practice-indexes (db)
+  "Create missing `practice_events' indexes on DB without a schema bump."
+  (let ((existing (mapcar #'car
+                          (sqlite-select
+                           db "SELECT name FROM sqlite_master WHERE type = 'index'
+                                AND tbl_name = 'practice_events'"))))
+    (pcase-dolist (`(,name . ,sql) gnosis-db--practice-indexes)
+      (unless (member name existing)
+        (gnosis-sqlite-execute db sql)))))
+
+(defun gnosis-db--check-schema (db version)
+  "Check DB's tables, columns, ownership, guards and foreign keys at VERSION.
+This is a compatibility check, not an exact DDL fingerprint or a check of
+all application values.  Reject damaged required objects before any writes."
+  (let ((tables (mapcar #'car (sqlite-select db
+                  "SELECT name FROM sqlite_master WHERE type = 'table'")))
+        (triggers (sqlite-select db
+                   "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")))
+    (gnosis-db--check-tables db version tables)
+    (gnosis-db--check-guards version triggers)
+    (gnosis-db--check-ownership db version)
+    (when (sqlite-select db "PRAGMA foreign_key_check")
+      (error "Gnosis database has foreign-key violations"))))
+
+;;;###autoload
+(defun gnosis-db-verify (&optional db)
+  "Verify schema, foreign-key constraints, and SQLite B-tree health of DB.
+Runs `gnosis-db--check-schema' and `PRAGMA quick_check' on DB (default
+the active Gnosis database).  Return t when all checks pass."
+  (interactive)
+  (let* ((db (or db (gnosis--ensure-db)))
+         (version (caar (gnosis-sqlite-select db "PRAGMA user_version"))))
+    (gnosis-db--check-schema db version)
+    (gnosis-db--check-integrity db)
+    (when-let* ((path (gnosis-db--file-path db)))
+      (remhash path gnosis-db--failed-integrity))
+    (when (called-interactively-p 'interactive)
+      (message "Gnosis database v%d passed schema and integrity checks" version))
+    t))
 
 (defun gnosis-db-init ()
   "Initialize a fresh database or validate and upgrade a supported schema.
@@ -914,11 +1037,16 @@ Reject unknown versions and incomplete required schemas without migrating."
         (user-error "Unsupported Gnosis schema %d (supported %d–%d); preserve a backup and use matching source"
                     version gnosis-db-min-version gnosis-db-version))
       (gnosis-db--check-schema db version)
-      (gnosis-sqlite-with-transaction db
-        (gnosis--db-run-migrations version t)
-        (gnosis-db--check-schema db gnosis-db-version))
-      (when (< version gnosis-db-version)
-        (gnosis--commit-migration version gnosis-db-version)))))
+      (if (< version gnosis-db-version)
+          (progn
+            (gnosis-db--check-integrity db)
+            (gnosis-sqlite-with-transaction db
+              (gnosis--db-run-migrations version t)
+              (gnosis-db--ensure-practice-indexes db)
+              (gnosis-db--check-schema db gnosis-db-version)
+              (gnosis-db--check-integrity db))
+            (gnosis--commit-migration version gnosis-db-version))
+        (gnosis-db--ensure-practice-indexes db)))))
 
 (provide 'gnosis-db)
 ;;; gnosis-db.el ends here

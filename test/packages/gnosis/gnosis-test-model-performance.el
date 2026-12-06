@@ -9,40 +9,45 @@
     (save-window-excursion
       (let* ((model (gnosis-test-model--add))
              (buffer (gnosis-review--setup-buffer (list model) 'practice))
-             (parse (symbol-function 'gnosis-model--geometry))
-             (parses 0))
+             (validate (symbol-function 'romacs-model-validate-scene))
+             (validations 0))
         (unwind-protect
             (with-current-buffer buffer
-              (cl-letf (((symbol-function 'gnosis-model--geometry)
-                         (lambda (file) (cl-incf parses) (funcall parse file))))
+              (cl-letf (((symbol-function 'romacs-model-validate-scene)
+                         (lambda (&rest args) (cl-incf validations) (apply validate args))))
                 (let* ((display (gnosis-test-model--encounter
+                                  ;; Only the single preparation call validates topology.
+                                  (should (= 1 validations))
                                   (gnosis-review-model-submit)))
                        (pair (cadr display)))
                   (gnosis-review-result model (car pair) (cdr pair))
-                  ;; All topology preparation belongs to a child, never input,
-                  ;; picking, submission, or acceptance in the editor.
-                  (should (= 0 parses)))))
+                  ;; Picking, submission and acceptance never reparse geometry.
+                  (should (= 1 validations)))))
           (kill-buffer buffer))))))
 
 (ert-deftest gnosis-model-preparation-validates-topology-once-and-detects-mutation ()
   (gnosis-test-with-db
     (let* ((model (gnosis-test-model--add))
            (row (car (gnosis-review--answer-thema model)))
-           (parser (symbol-function 'gnosis-model--geometry))
-           (parses 0))
-      (cl-letf (((symbol-function 'gnosis-model--geometry)
-                 (lambda (file) (cl-incf parses) (funcall parser file))))
+           (validate (symbol-function 'romacs-model-validate-scene))
+           (validations 0))
+      (cl-letf (((symbol-function 'romacs-model-validate-scene)
+                 (lambda (&rest args) (cl-incf validations) (apply validate args))))
         (let* ((fields (gnosis-model-fields (nth 0 row) (nth 2 row) (nth 3 row)))
                (verified (plist-get fields :verified)))
-          (should (= parses (length (alist-get 'objects (plist-get verified :manifest)))))
+          (should (= validations 1))
+          (should (equal (plist-get verified :revision)
+                         (gnosis-assets-revision (file-name-directory (plist-get fields :scene))
+                                                 (plist-get verified :names))))
           (should (gnosis-model-check-fields fields))
-          (should (= parses (length (plist-get verified :counts))))))
-      (cl-letf (((symbol-function 'gnosis-model--geometry)
-                 (lambda (file)
-                   (prog1 (funcall parser file)
-                     (write-region "\n# mutated during validation\n" nil file t 'silent)))))
-        (should-error (gnosis-model-fields (nth 0 row) (nth 2 row) (nth 3 row))
-                      :type 'user-error)))))
+          (should (= validations 1))
+          (write-region "\n# mutated after validation\n" nil
+                        (expand-file-name "triangle.obj"
+                                          (file-name-directory (plist-get fields :scene)))
+                        t 'silent)
+          (should-error (gnosis-model-check-fields fields) :type 'user-error)
+          (should-error (gnosis-model-fields (nth 0 row) (nth 2 row) (nth 3 row))
+                        :type 'user-error))))))
 
 (ert-deftest gnosis-model-loading-public-cancel-retires-child-and-preserves-session ()
   (gnosis-test-with-db
@@ -62,8 +67,8 @@
                              (lambda ()
                                (setq depth 1 context gnosis-review--model-context
                                      job (plist-get context :preparation))
-                               (should (process-live-p (plist-get job :process)))
-                               (should (integerp (process-id (plist-get job :process))))
+                               (should (timerp (plist-get job :timer)))
+                               (should (memq (plist-get job :timer) timer-list))
                                (should (string-match-p "Model  Loading…" (gnosis-review--model-header)))
                                (let ((case-fold-search nil))
                                  (should-not (string-match-p "Triangle" (buffer-string))))
@@ -74,9 +79,8 @@
                   (should (eq map (current-local-map)))
                   (should (equal header header-line-format))
                   (should (equal snapshot (gnosis-review--state-data gnosis-review--state)))
-                  (should-not (process-live-p (plist-get job :process)))
-                  (should-not (buffer-live-p (plist-get job :output)))
-                  (should-not (buffer-live-p (plist-get job :errors)))
+                  (should (plist-get job :cancelled))
+                  (should-not (memq (plist-get job :timer) timer-list))
                   ;; A queued completion after cancellation cannot install anything.
                   (gnosis-review--model-prepared context nil "Late result")
                   (should-not gnosis-review--model-context)))
@@ -128,17 +132,17 @@
               (with-current-buffer buffer (setq gnosis-review--model-context nil))
               (kill-buffer buffer)))
           (should-not opened)
-          (should-not (process-live-p (plist-get job :process)))
+          (should (plist-get job :cancelled))
+          (should-not (memq (plist-get job :timer) timer-list))
           (should-not (gnosis-select '* 'practice-events))
           (should-not (gnosis-select '* 'review-events)))))))
 
 (ert-deftest gnosis-model-loading-native-command-loop-remains-cancellable ()
-  (skip-unless (memq system-type '(gnu/linux darwin berkeley-unix)))
   (gnosis-test-with-db
     (save-window-excursion
       (let* ((model (gnosis-test-model--add))
              (buffer (gnosis-review--setup-buffer (list model) 'practice))
-             (make-child (symbol-function 'make-process)))
+             (schedule (symbol-function 'run-at-time)))
         (unwind-protect
             (progn
               (switch-to-buffer buffer)
@@ -154,14 +158,13 @@
                                               (lambda () (setq unread-command-events (list key)))))))
                   (use-local-map map)
                   (unwind-protect
-                      (cl-letf (((symbol-function 'make-process)
-                                 (lambda (&rest args)
-                                   (let ((process (apply make-child args)))
-                                     ;; Hold the real child, not Emacs, at a deterministic
-                                     ;; preparation boundary until a native key cancels it.
-                                     (when (equal (plist-get args :name) "gnosis-model-prepare")
-                                       (signal-process process 'SIGSTOP))
-                                     process))))
+                      (cl-letf (((symbol-function 'run-at-time)
+                                 (lambda (time repeat function &rest args)
+                                   ;; Hold the deferred preparation timer until a native key cancels it.
+                                   (apply schedule
+                                          (if (eq function #'gnosis-model--deliver-preparation)
+                                              3600 time)
+                                          repeat function args))))
                         (setq send (run-at-time 0.02 nil
                                                 (lambda () (setq unread-command-events (list ?z))))
                               watchdog (run-at-time 3 nil
@@ -171,7 +174,8 @@
                         (should (condition-case nil (gnosis-review-model model) (quit t)))
                         (should command-ran)
                         (should-not timed-out)
-                        (should-not (process-live-p (plist-get job :process)))
+                        (should (plist-get job :cancelled))
+                        (should-not (memq (plist-get job :timer) timer-list))
                         (should-not gnosis-review--model-context))
                     (when send (cancel-timer send))
                     (when watchdog (cancel-timer watchdog)))))

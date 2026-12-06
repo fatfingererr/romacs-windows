@@ -8,6 +8,7 @@
 
 ;;; Code:
 (require 'gnosis-test-dashboard-native)
+(require 'gnosis-dashboard-table)
 
 (ert-deftest gnosis-dashboard-native-hscroll ()
   "Native column lookup, movement and width keys agree on scrolled fast rows."
@@ -24,13 +25,13 @@
         (tabulated-list-init-header)
         (pcase (car case)
           ('native (tabulated-list-print))
-          ('bulk (gnosis-tl-print))
+          ('bulk (gnosis-dashboard-table-print))
           ('append
            (let ((inhibit-read-only t)) (erase-buffer))
-           (gnosis-tl-append-entries tabulated-list-entries))
+           (gnosis-dashboard-table-append tabulated-list-entries))
           ('replace
-           (gnosis-tl-print)
-           (gnosis-tl-replace-entry 1 (cadar tabulated-list-entries))))
+           (gnosis-dashboard-table-print)
+           (gnosis-dashboard-table-replace 1 (cadar tabulated-list-entries))))
         (goto-char (point-min))
         (move-to-column 8)
         (let ((auto-hscroll-mode nil))
@@ -51,7 +52,7 @@
             (should (= 18 (cadr (aref tabulated-list-format 0)))))
           (should (= 1 (tabulated-list-get-id)))
           (execute-kbd-macro (kbd "M-<right>"))
-          (should (equal "Text" (get-text-property (point) 'tabulated-list-column-name)))
+          (should (equal "Text" (gnosis-dashboard-table-column-at-point)))
           (redisplay t)
           (should (= 5 (window-hscroll))))))))
 

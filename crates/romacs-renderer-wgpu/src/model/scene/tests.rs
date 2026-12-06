@@ -10,9 +10,9 @@ fn frame_is_bbox_midpoint_and_max_distance_over_all_vertices() {
     // The unused vertex (10,0,0) still shapes the frame, as in canvas-3d.
     let scene =
         ModelScene::new(vec![mesh("v 0 0 0\nv 2 0 0\nv 0 2 0\nv 10 0 0\nf 1 2 3\n")]).unwrap();
-    assert_eq!(scene.centre, [5.0, 1.0, 0.0]);
+    assert_eq!(scene.centre(), [5.0, 1.0, 0.0]);
     let expected = (25.0f64 + 1.0).sqrt();
-    assert!((scene.radius - expected).abs() < 1e-12);
+    assert!((scene.radius() - expected).abs() < 1e-12);
     assert_eq!(scene.normalise([5.0, 1.0, 0.0]), [0.0, 0.0, 0.0]);
 }
 
@@ -23,7 +23,7 @@ fn frame_spans_every_mesh() {
         mesh("v 3 0 0\nv 4 0 0\nv 3 1 0\nf 1 2 3\n"),
     ])
     .unwrap();
-    assert_eq!(scene.centre, [2.0, 0.5, 0.0]);
+    assert_eq!(scene.centre(), [2.0, 0.5, 0.0]);
     assert_eq!(scene.triangle_count(), 2);
 }
 
