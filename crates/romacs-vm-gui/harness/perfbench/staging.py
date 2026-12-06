@@ -116,16 +116,28 @@ def _build_json(binary):
     return None
 
 
-def _reusable_compile_summary(binary, store):
-    """Summary metadata for a reused compiled store beside BINARY."""
-    for candidate in (binary.parent / 'compile-lisp.json', binary.parent.parent / 'compile-lisp.json'):
+def _compile_report_json(binary):
+    """Read the compile-lisp-tree JSON report beside BINARY or its install root, or None."""
+    for candidate in (binary.parent / 'compile-lisp.json', binary.parent.parent / 'compile-lisp.json',
+                      binary.parent / 'compile-lisp.log', binary.parent.parent / 'compile-lisp.log'):
         if candidate.is_file():
             try:
-                data = json.loads(candidate.read_text())
-                if isinstance(data, dict) and 'files' in data:
-                    return {**data, 'reused': True}
+                lines = [l.strip() for l in candidate.read_text(errors='replace').splitlines() if l.strip()]
+                if lines and lines[-1].startswith('{'):
+                    data = json.loads(lines[-1])
+                    if isinstance(data, dict) and 'files' in data:
+                        return data
             except (OSError, json.JSONDecodeError):
                 pass
+    return None
+
+
+def _reusable_compile_summary(binary, store, report=None):
+    """Summary metadata for a reused compiled store beside BINARY."""
+    if isinstance(report, dict) and 'files' in report:
+        not_compiled = len(report.get('source_only') or ()) + len(report.get('errors') or ())
+        return {'files': report['files'], 'not_compiled': not_compiled,
+                'seconds': 0.0, 'store_bytes': report.get('store_bytes', 0), 'reused': True}
     compiled = sum(1 for _ in store.glob('*/*/*.rlc'))
     return {'files': compiled, 'not_compiled': 0, 'seconds': 0.0, 'reused': True}
 
@@ -148,30 +160,79 @@ def _runtime_matches_install(binary, runtime, build):
     return any(candidate.is_dir() and runtime == candidate.resolve() for candidate in expected)
 
 
-def _stale_lisp_source(runtime, store):
-    """Return the first runtime/lisp source newer than the compiled STORE, or None."""
-    rlc_files = list(store.glob('*/*/*.rlc'))
-    if not rlc_files:
-        return 'compiled store has no .rlc artifacts'
-    store_cutoff = min(path.stat().st_mtime for path in rlc_files)
+def _id_cache_name(st):
+    """Filename format used by romacs-vm's compiled_lisp store `ids/' cache."""
+    return (f'{st.st_dev}-{st.st_ino}-{st.st_size}-'
+            f'{st.st_mtime_ns // 10**9}.{st.st_mtime_ns % 10**9:09d}-'
+            f'{st.st_ctime_ns // 10**9}.{st.st_ctime_ns % 10**9:09d}')
+
+
+def _inspect_rlc_store(store, report):
+    """Verify compiled store artifacts: RLC7 magic, byte floor, count floor, and covered `.el' paths."""
+    rlcs = list(store.glob('*/*/*.rlc'))
+    if not rlcs:
+        return None, None, 'compiled store has no .rlc artifacts'
+    if report.get('store') and Path(report['store']).resolve() != store:
+        return None, None, f'compile report store {report["store"]} does not match {store}'
+    min_count = int(report.get('compiled', 0)) + int(report.get('compiled_before', 0))
+    if min_count > 0 and len(rlcs) < min_count:
+        return None, None, f'compiled store has {len(rlcs)} .rlc files, expected at least {min_count}'
+    total_bytes = sum(p.stat().st_size for p in rlcs)
+    min_bytes = int(report.get('artifact_bytes', 0))
+    if min_bytes > 0 and total_bytes < min_bytes:
+        return None, None, f'compiled store has {total_bytes} artifact bytes, expected at least {min_bytes}'
+    covered = set()
+    store_cutoff = None
+    for rlc in rlcs:
+        mtime = rlc.stat().st_mtime
+        store_cutoff = mtime if store_cutoff is None else min(store_cutoff, mtime)
+        with rlc.open('rb') as handle:
+            head = handle.read(512)
+        if not head.startswith(b'RLC7\n'):
+            return None, None, f'corrupt artifact without RLC7 magic: {rlc.name}'
+        idx = head.find(b'\x00/lisp/')
+        if idx != -1:
+            end = head.find(b'.el', idx)
+            if end != -1:
+                covered.add(head[idx + 7:end + 3].decode('utf-8', 'replace'))
+    return covered, store_cutoff, None
+
+
+def _verify_lisp_sources(runtime, store, report, covered, store_cutoff):
+    """Verify every runtime/lisp `.el' source is fresh, content-hashed in `ids/', and covered by `.rlc'."""
     lisp_dir = (runtime / 'lisp').resolve()
     el_files = sorted(lisp_dir.rglob('*.el'))
     if not el_files:
         return 'runtime/lisp has no .el sources'
-    for src in el_files:
-        if src.stat().st_mtime > store_cutoff:
-            return f'runtime/lisp/{src.relative_to(lisp_dir)} is newer than compiled store'
+    ids_dir = store / 'ids'
+    if not ids_dir.is_dir():
+        return 'compiled store missing ids/ content-hash cache'
+    source_only = {Path(e['file']).resolve() for e in (report.get('source_only') or ()) if isinstance(e, dict) and e.get('file')}
     bundled = lisp_dir / 'bundled.json'
     if bundled.is_file() and bundled.stat().st_mtime > store_cutoff:
         return 'runtime/lisp/bundled.json is newer than compiled store'
+    for src in el_files:
+        resolved = src.resolve()
+        rel = str(resolved.relative_to(lisp_dir))
+        st = resolved.stat()
+        if st.st_mtime > store_cutoff:
+            return f'runtime/lisp/{rel} is newer than compiled store'
+        id_file = ids_dir / _id_cache_name(st)
+        if not id_file.is_file():
+            return f'runtime/lisp/{rel} has no matching ids/ content hash entry'
+        actual_sha = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        if id_file.read_text().strip() != actual_sha:
+            return f'runtime/lisp/{rel} content sha256 disagrees with compiled store ids/ cache'
+        if resolved not in source_only and rel not in covered:
+            return f'missing compiled artifact for runtime/lisp/{rel}'
     return None
 
 
 def verify_reusable_runtime(binary, runtime):
     """Verify whether BINARY + RUNTIME can safely reuse BINARY's compiled `.lisp'
     store without staging.  Fails closed: returns ((binary, runtime, store, meta), None)
-    only when build.json provenance, binary SHA-256, runtime match, and store
-    freshness all pass; otherwise returns (None, reason)."""
+    only when build.json provenance, binary SHA-256, compile report completeness,
+    runtime match, RLC7 artifact coverage, and per-file `.el' SHA-256 hashes all pass."""
     binary = Path(binary).resolve()
     runtime = Path(runtime).resolve()
     store = binary.with_name(f'{binary.name}.lisp')
@@ -187,9 +248,15 @@ def verify_reusable_runtime(binary, runtime):
         return None, 'binary sha256 does not match build.json'
     if not _runtime_matches_install(binary, runtime, build):
         return None, f'runtime {runtime} does not match installation of {binary}'
-    if stale := _stale_lisp_source(runtime, store):
-        return None, stale
-    return (binary, runtime, store, _reusable_compile_summary(binary, store)), None
+    report = _compile_report_json(binary)
+    if not isinstance(report, dict) or 'artifact_bytes' not in report:
+        return None, 'missing compile-lisp report provenance (compile-lisp.log or compile-lisp.json)'
+    covered, store_cutoff, store_err = _inspect_rlc_store(store, report)
+    if store_err:
+        return None, store_err
+    if src_err := _verify_lisp_sources(runtime, store, report, covered, store_cutoff):
+        return None, src_err
+    return (binary, runtime, store, _reusable_compile_summary(binary, store, report)), None
 
 
 def try_reuse_runtime(binary, runtime):

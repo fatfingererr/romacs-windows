@@ -171,6 +171,10 @@ def _norm_msg_id(text):
     return (text or '').strip().strip('<>').strip()
 
 
+def _norm_body(text):
+    return (text or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+
+
 def _flatten_notmuch_show(node, out):
     """Flatten notmuch show's nested thread forest into a flat list of message dicts."""
     if isinstance(node, dict):
@@ -216,7 +220,7 @@ def verify_index_parity(label, nm_msgs, nm_threads, rm_index_output, expected_ms
 
 
 def verify_search_parity(label, nm_output, rm_output, expected_count):
-    """Verify search row counts and normalized subjects match across notmuch and romacs-mail."""
+    """Verify search row counts and normalized (subject, total) tuples match across engines."""
     nm_rows = json.loads(nm_output.strip() or '[]')
     rm_lines = [line for line in rm_output.strip().splitlines() if line.strip().startswith('[')]
     if not rm_lines:
@@ -226,19 +230,19 @@ def verify_search_parity(label, nm_output, rm_output, expected_count):
         raise common.Refused(
             f'{label}: search row count mismatch: expected {expected_count}, '
             f'notmuch {len(nm_rows)}, romacs-mail {len(rm_rows)}')
-    nm_subjects = [_norm_subject(r.get('subject')) for r in nm_rows]
-    rm_subjects = [_norm_subject(r.get('subject')) for r in rm_rows]
-    if any(not s for s in nm_subjects + rm_subjects):
-        raise common.Refused(f'{label}: empty subject in search output')
-    if nm_subjects != rm_subjects:
+    nm_pairs = [(_norm_subject(r.get('subject')), int(r.get('total', -1))) for r in nm_rows]
+    rm_pairs = [(_norm_subject(r.get('subject')), int(r.get('total', -1))) for r in rm_rows]
+    if any(not subj or total <= 0 for subj, total in nm_pairs + rm_pairs):
+        raise common.Refused(f'{label}: empty subject or invalid thread total in search output')
+    if nm_pairs != rm_pairs:
         raise common.Refused(
-            f'{label}: search subjects differ: notmuch {nm_subjects[:3]!r}, romacs-mail {rm_subjects[:3]!r}')
+            f'{label}: search (subject, total) differ: notmuch {nm_pairs[:3]!r}, romacs-mail {rm_pairs[:3]!r}')
     return f'{expected_count} threads'
 
 
 def verify_show_parity(nm_output, rm_output, expected_msgs=5, required_token=RARE_TOKEN):
     """Verify show thread output has exact message count, matching Message-IDs,
-    non-empty bodies, and REQUIRED_TOKEN present in both engines."""
+    matching normalized body text per Message-ID, and REQUIRED_TOKEN present."""
     nm_msgs = []
     _flatten_notmuch_show(json.loads(nm_output.strip() or '[]'), nm_msgs)
     rm_lines = [line for line in rm_output.strip().splitlines() if line.strip().startswith('{')]
@@ -249,15 +253,19 @@ def verify_show_parity(nm_output, rm_output, expected_msgs=5, required_token=RAR
         raise common.Refused(
             f'mail show thread: message count mismatch: expected {expected_msgs}, '
             f'notmuch {len(nm_msgs)}, romacs-mail {len(rm_msgs)}')
-    nm_ids = {_norm_msg_id(m.get('id')) for m in nm_msgs}
-    rm_ids = {_norm_msg_id(m.get('message_id')) for m in rm_msgs}
-    if not nm_ids or '' in nm_ids or nm_ids != rm_ids:
-        raise common.Refused(f'mail show thread: Message-ID mismatch: notmuch {sorted(nm_ids)!r}, romacs-mail {sorted(rm_ids)!r}')
-    nm_bodies = [_notmuch_body_text(m).strip() for m in nm_msgs]
-    rm_bodies = [(m.get('body') or '').strip() for m in rm_msgs]
-    if any(not b for b in nm_bodies) or any(not b for b in rm_bodies):
+    nm_by_id = {_norm_msg_id(m.get('id')): _norm_body(_notmuch_body_text(m)) for m in nm_msgs}
+    rm_by_id = {_norm_msg_id(m.get('message_id')): _norm_body(m.get('body')) for m in rm_msgs}
+    if len(nm_by_id) != expected_msgs or '' in nm_by_id or set(nm_by_id) != set(rm_by_id):
+        raise common.Refused(
+            f'mail show thread: Message-ID mismatch: notmuch {sorted(nm_by_id)!r}, romacs-mail {sorted(rm_by_id)!r}')
+    if any(not b for b in nm_by_id.values()) or any(not b for b in rm_by_id.values()):
         raise common.Refused('mail show thread: empty message body in show output')
-    if required_token and (not any(required_token in b for b in nm_bodies) or not any(required_token in b for b in rm_bodies)):
+    for mid in sorted(nm_by_id):
+        if nm_by_id[mid] != rm_by_id[mid]:
+            raise common.Refused(
+                f'mail show thread: body mismatch for {mid}: notmuch {nm_by_id[mid][:60]!r}, '
+                f'romacs-mail {rm_by_id[mid][:60]!r}')
+    if required_token and not any(required_token in b for b in nm_by_id.values()):
         raise common.Refused(f'mail show thread: missing {required_token!r} in thread body')
     return f'{expected_msgs} msgs'
 

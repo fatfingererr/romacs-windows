@@ -176,7 +176,7 @@ It takes from its sending to the first tick after its command ended."
     (let ((inhibit-message t))
       (write-region (format "(:error %S)\n" reason) nil perfbench-session--file nil 'silent)))
   (setq perfbench-session--state nil perfbench-session--started nil)
-  (run-with-timer 0.6 nil #'perfbench-gui-resume))
+  (run-with-timer 0.6 nil (lambda () (when (fboundp 'perfbench-gui-resume) (perfbench-gui-resume)))))
 
 (defun perfbench-session--unexpected-prompt (prompt &rest _args)
   "Signal immediately when a session command asks for unexpected input."
