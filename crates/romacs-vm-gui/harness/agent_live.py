@@ -1092,7 +1092,7 @@ def browser_tour(work):
     return [
         ('browser_open', {'url': url}, lambda t: '"title":"Tour"' in t and '"page"' in t),
         ('browser_pages', {}, lambda t: 'tour.html' in t),
-        ('browser_snapshot', {'page': OPENED_PAGE}, lambda t: 'a toured page' in t and '"ref":0' in t),
+        ('browser_snapshot', {'page': OPENED_PAGE}, lambda t: 'a toured page' in t and '"elements":"0 link ' in t),
         ('browser_act', {'page': OPENED_PAGE, 'ref': 0, 'action': 'click'}, lambda t: '"title":"Tour two"' in t),
         ('browser_navigate', {'page': OPENED_PAGE, 'go': 'back'}, lambda t: '"title":"Tour"' in t),
         ('browser_show', {'page': OPENED_PAGE}, lambda t: 'tour.html' in t),

@@ -3,30 +3,37 @@
 
 ;;; Commentary:
 
-;; The tools' checks, shapes and waits as plain data, and one journey
-;; through them on the system's CEF (skipped without it): open, snapshot
-;; (no password's value), type and clear a field, choose an option, click
-;; what asks the user, open a popup that stays hidden, press RET to submit
-;; on a hidden page, click a submit button and a link, go back, close.
+;; The tools' checks, shapes, waits and question answers as plain data,
+;; and journeys through them on the system's CEF (skipped without it):
+;; a page read as its elements, text, outline and found words (no
+;; password's value, no footnote marks, no repeated links); fields
+;; filled in one act and read back; a hidden page's alert and confirm
+;; answered without the user; a popup it opens told and kept hidden; RET
+;; pressed on a hidden page; a submit button, a link, back; a shown page
+;; keeping its refs.
 
 ;;; Code:
 
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-agent-browser)
-(require 'romacs-browser-hint)
+(require 'romacs-browser-read)
 
 (declare-function romacs-browser--hidden "prims/browser.rs" (id flag))
+(defvar romacs-browser-dialogs--queue)
 
 ;;;; Checks and shapes
 
 (ert-deftest romacs-agent-browser-check-act-refuses-what-cannot-be-done ()
-  (should-error (romacs-agent-browser--check-act "hover" 1 nil) :type 'user-error)
-  (should-error (romacs-agent-browser--check-act "click" nil nil) :type 'user-error)
-  (should-error (romacs-agent-browser--check-act "type" 1 nil) :type 'user-error)
-  (should-error (romacs-agent-browser--check-act "select" 1 nil) :type 'user-error)
-  (should-not (romacs-agent-browser--check-act "click" 0 nil))
-  (should-not (romacs-agent-browser--check-act "press" nil "RET")))
+  (should-error (romacs-agent-browser--check-act "hover" 1 nil nil nil) :type 'user-error)
+  (should-error (romacs-agent-browser--check-act "click" nil nil nil nil) :type 'user-error)
+  (should-error (romacs-agent-browser--check-act "type" 1 nil nil nil) :type 'user-error)
+  (should-error (romacs-agent-browser--check-act nil nil nil nil nil) :type 'user-error)
+  (should-error (romacs-agent-browser--check-act "click" 1 nil nil "maybe") :type 'user-error)
+  (should-error (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object "name" "x") nil) :type 'user-error)
+  (should-not (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object "3" "x") nil))
+  (should-not (romacs-agent-browser--check-act "click" 0 nil nil "accept"))
+  (should-not (romacs-agent-browser--check-act "press" nil "RET" nil nil)))
 
 (ert-deftest romacs-agent-browser-check-move-needs-one-way-it-can-go ()
   (should-error (romacs-agent-browser--check-move nil nil nil) :type 'user-error)
@@ -34,78 +41,67 @@
   (should-error (romacs-agent-browser--check-move nil "sideways" nil) :type 'user-error)
   (should-error (romacs-agent-browser--check-move nil "back" '(:can-go-back nil)) :type 'user-error)
   (should-not (romacs-agent-browser--check-move nil "back" '(:can-go-back t)))
-  (should-not (romacs-agent-browser--check-move nil "reload" nil))
   (should-not (romacs-agent-browser--check-move "https://example.org" nil nil)))
 
-(ert-deftest romacs-agent-browser-keys-are-emacs-keys ()
-  (should (equal (romacs-agent-browser--keys "RET") '(13)))
-  (should (equal (romacs-agent-browser--keys "a <down>") '(97 down)))
-  (should-error (romacs-agent-browser--keys "") :type 'user-error))
+(ert-deftest romacs-agent-browser-fill-values-are-what-a-page-takes ()
+  (should (equal (romacs-agent-browser--fill-value "x") "x"))
+  (should (equal (romacs-agent-browser--fill-value 7) "7"))
+  (should (eq (romacs-agent-browser--fill-value :false) :false))
+  (should-error (romacs-agent-browser--fill-value :null) :type 'user-error))
 
-(ert-deftest romacs-agent-browser-key-presses-are-the-pages ()
-  (cl-flet ((press (keys) (romacs-agent-browser--key-press (aref (key-parse keys) 0))))
-    (should (equal (press "RET") '("Enter" 13 "\r" 0)))
-    (should (equal (press "<down>") '("ArrowDown" 40 nil 0)))
-    (should (equal (press "A") '("A" 65 "A" 8)))
-    (should (equal (press "C-a") '("a" 65 nil 2)))
-    (should (equal (press "C-RET") '("Enter" 13 nil 2)))
-    (should (equal (press "M-RET") '("Enter" 13 nil 1)))
-    (should (equal (press "C-TAB") '("Tab" 9 nil 2)))
-    (should (equal (press "<C-return>") '("Enter" 13 nil 2)))
-    (should (equal (press "<backtab>") '("Tab" 9 "\t" 8)))
-    (should (equal (press "<f5>") '("F5" 116 nil 0)))
-    (should (equal (press "SPC") '(" " 32 " " 0)))
-    (should (equal (press "!") '("!" 49 "!" 8)))
-    (should (equal (press "?") '("?" #xBF "?" 8)))
-    (should (equal (press "é") '("é" 0 "é" 0)))
-    (should-error (press "s-a") :type 'user-error)
-    (should-error (press "<mouse-1>") :type 'user-error)))
+(ert-deftest romacs-agent-browser-a-read-is-its-object ()
+  (let ((read (romacs-agent-browser--read-object
+               3 '(:loading t) '(:url "u" :title "T" :mutations 4 :quiet 9 :elements "0 link a" :next_from nil))))
+    (should (equal (gethash "title" read) "T"))
+    (should (eq (gethash "loading" read) t))
+    (should (equal (gethash "elements" read) "0 link a"))
+    (should (eq (gethash "next_from" read) :null))
+    (should-not (gethash "quiet" read))))
 
-(ert-deftest romacs-agent-browser-element-keeps-what-it-has ()
-  (let ((link (romacs-agent-browser--element '(:ref 0 :role "a" :name "Home" :href "https://x/")))
-        (box (romacs-agent-browser--element '(:ref 1 :role "input" :name "" :checked nil)))
-        (list (romacs-agent-browser--element '(:ref 2 :role "select" :name "" :value "b" :options ["a" "b"]))))
-    (should (equal (gethash "href" link) "https://x/"))
-    (should (eq (gethash "checked" box) :false))
-    (should-not (gethash "href" box))
-    (should-not (gethash "value" box))
-    (should (equal (gethash "options" list) ["a" "b"]))))
+(ert-deftest romacs-agent-browser-an-answer-says-what-changed ()
+  (let ((before '(:url "u" :title "T" :mutations 4)))
+    (should (equal (gethash "changed" (romacs-agent-browser--answer-object 3 nil '(:url "v" :mutations 9) nil nil before nil))
+                   "url"))
+    (should (equal (gethash "changed" (romacs-agent-browser--answer-object 3 nil '(:url "u" :mutations 9) nil nil before nil))
+                   "content"))
+    (should (equal (gethash "changed" (romacs-agent-browser--answer-object 3 nil '(:url "u" :mutations 4) nil nil before nil))
+                   "nothing")))
+  (let ((answer (romacs-agent-browser--answer-object 3 '(:url "s" :title "S") nil "n"
+                                                     '(:questions ("alert: hi (accepted)") :opened (7))
+                                                     nil '("1 text q = x"))))
+    (should (equal (gethash "title" answer) "S"))
+    (should (equal (gethash "note" answer) "n"))
+    (should (equal (gethash "dialogs" answer) "alert: hi (accepted)"))
+    (should (equal (gethash "opened" answer) [7]))
+    (should (equal (gethash "fields" answer) "1 text q = x"))
+    (should-not (gethash "changed" answer)))
+  (should (string-prefix-p "The page is dead"
+                           (gethash "note" (romacs-agent-browser--answer-object 3 '(:dead t) nil nil nil nil nil)))))
 
-(ert-deftest romacs-agent-browser-snapshot-pages-its-text-and-elements ()
-  (let ((shaped (romacs-agent-browser--snapshot-object
-                 3 '(:loading nil) '(:url "u" :title "T" :elements [(:ref 0 :role "a" :name "x")] :next 1
-                                     :text "abc" :textLength 10)
-                 4)))
-    (should (equal (gethash "text" shaped) "abc"))
-    (should (= (gethash "offset" shaped) 4))
-    (should (= (gethash "next" shaped) 7))
-    (should (= (gethash "next_from" shaped) 1))
-    (should (= (length (gethash "elements" shaped)) 1))
-    (should (eq (gethash "loading" shaped) :false)))
-  (let ((last (romacs-agent-browser--snapshot-object 3 '(:loading t) '(:text "abc" :textLength 7 :elements []) 4)))
-    (should (eq (gethash "next" last) :null))
-    (should (eq (gethash "next_from" last) :null))
-    (should (eq (gethash "loading" last) t))))
-
-(ert-deftest romacs-agent-browser-head-prefers-the-document ()
-  (let ((head (romacs-agent-browser--head-object 3 '(:url "u" :title "" :loading nil) ["u2" "T"] nil)))
-    (should (equal (gethash "title" head) "T"))
-    (should (eq (gethash "loading" head) :false)))
-  (let ((head (romacs-agent-browser--head-object 3 '(:url "u" :title "S" :loading t) nil "asks")))
-    (should (equal (gethash "title" head) "S"))
-    (should (equal (gethash "note" head) "asks")))
-  (should (string-prefix-p "The page is dead" (gethash "note" (romacs-agent-browser--head-object 3 '(:url "u" :dead t) nil "x")))))
+(ert-deftest romacs-agent-browser-a-hidden-page-answers-its-questions ()
+  (should (romacs-agent-browser--question-answer '(:type alert) nil))
+  (should (romacs-agent-browser--question-answer '(:type before-unload) nil))
+  (should-not (romacs-agent-browser--question-answer '(:type confirm) nil))
+  (should (romacs-agent-browser--question-answer '(:type confirm) "accept"))
+  (should-not (romacs-agent-browser--question-answer '(:type prompt) "dismiss"))
+  (should-not (romacs-agent-browser--question-answer '(:type permission) "accept"))
+  (should (equal (romacs-agent-browser--question-line '(:type confirm :message "Sure?") nil) "confirm: Sure? (dismissed)")))
 
 (ert-deftest romacs-agent-browser-a-watch-hears-its-page ()
   (let ((heard (lambda (watch &rest events)
                  (dolist (event events watch)
                    (setq watch (romacs-agent-browser--heard watch (car event) (cdr event)))))))
-    (should (equal (funcall heard nil '(state :loading nil)) nil))
-    (should (equal (funcall heard nil '(state :loading t)) '(:started t)))
+    (should-not (funcall heard nil '(state :loading nil)))
+    (should (plist-get (funcall heard nil '(state :loading t)) :seen-loading))
     (should (plist-get (funcall heard nil '(state :loading t) '(state :loading nil)) :loaded))
+    (should-not (plist-get (funcall heard nil '(load-finished) '(state :loading t)) :loaded))
     (should (plist-get (funcall heard nil '(load-failed)) :loaded))
+    (should (plist-get (funcall heard '(:before (:url "a")) '(state :url "b")) :moved))
+    (should-not (plist-get (funcall heard '(:before (:url "a")) '(state :url "a")) :moved))
+    (should (plist-get (funcall heard nil '(popup :popup-page 9)) :opened))
     (should (eq (plist-get (funcall heard nil '(crashed)) :gone) 'crashed))
-    (should (equal (plist-get (funcall heard nil '(prompt :message "Sure?")) :asked) "Sure?"))))
+    (should (equal (plist-get (funcall heard nil '(prompt :message "Sure?")) :asked) "Sure?"))
+    (should (equal (plist-get (funcall heard nil '(prompt :message "" :type alert)) :asked) "alert"))))
 
 (ert-deftest romacs-agent-browser-a-wait-ends-on-its-load-or-its-deadline ()
   (let ((session '(:kind session :until 30 :until-start 30))
@@ -113,9 +109,12 @@
     (should (eq (romacs-agent-browser--verdict session 1 nil) 'wait))
     (should (eq (romacs-agent-browser--verdict (append '(:loaded t) session) 1 nil) 'wait))
     (should (eq (romacs-agent-browser--verdict (append '(:loaded t) session) 1 t) 'done))
+    (should (eq (romacs-agent-browser--verdict (append '(:loaded t :seen-loading t) session) 1 nil) 'done))
     (should (eq (romacs-agent-browser--verdict session 30 nil) 'late))
     (should (eq (romacs-agent-browser--verdict act 1 nil) 'wait))
     (should (eq (romacs-agent-browser--verdict act 2 nil) 'done))
+    (should (eq (romacs-agent-browser--verdict (append '(:opened t) act) 1 nil) 'done))
+    (should (eq (romacs-agent-browser--verdict (append '(:moved t) act) 1 nil) 'done))
     (should (eq (romacs-agent-browser--verdict (append '(:started t) act) 3 nil) 'extend))
     (should (eq (romacs-agent-browser--verdict (append '(:started t) act) 30 nil) 'late))
     (should (eq (romacs-agent-browser--verdict (append '(:started t :loaded t) act) 3 nil) 'done))
@@ -125,17 +124,26 @@
     (should (string-prefix-p "Still loading" (romacs-agent-browser--note nil 'late)))
     (should-not (romacs-agent-browser--note nil 'done))))
 
-(ert-deftest romacs-agent-browser-only-loading-acts-wait ()
-  (should (= (romacs-agent-browser--act-start "click" 'loads) romacs-agent-browser--click-start))
-  (should-not (romacs-agent-browser--act-start "click" t))
-  (should-not (romacs-agent-browser--act-start "type" t))
-  (should-not (romacs-agent-browser--act-start "select" t))
-  (should (= (romacs-agent-browser--act-start "press" nil) romacs-agent-browser--press-start)))
+(ert-deftest romacs-agent-browser-an-answer-waits-for-its-page-to-settle ()
+  (let ((watch '(:settle-by 10.0 :before (:title "Old"))))
+    (should (eq (romacs-agent-browser--settle watch '(:quiet 500) 1.0) t))
+    (should (= (romacs-agent-browser--settle watch '(:quiet 50) 1.0) 1.1))
+    (should (eq (romacs-agent-browser--settle watch '(:quiet 0) 10.0) t))
+    (should (= (romacs-agent-browser--settle (append '(:moved t) watch) '(:quiet 500 :title "Old") 1.0) 10.0))
+    (should (eq (romacs-agent-browser--settle (append '(:moved t) watch) '(:quiet 500 :title "New") 1.0) t))))
+
+(ert-deftest romacs-agent-browser-only-what-may-load-waits-for-a-load ()
+  (should (= (romacs-agent-browser--act-start "click" '(:loads t) nil) romacs-agent-browser--click-start))
+  (should (= (romacs-agent-browser--act-start "click" '(:routes t) nil) romacs-agent-browser--click-start))
+  (should (= (romacs-agent-browser--act-start "click" nil nil) 0))
+  (should (= (romacs-agent-browser--act-start nil nil nil) 0))
+  (should (= (romacs-agent-browser--act-start "click" nil t) romacs-agent-browser--question-start))
+  (should (= (romacs-agent-browser--act-start "press" nil nil) romacs-agent-browser--press-start)))
 
 (ert-deftest romacs-agent-browser-idle-pages-are-the-unused ()
   (should (equal (romacs-agent-browser--idle '((1 . 0.0) (2 . 90.0)) 100.0 50) '(1))))
 
-;;;; A journey on the system's CEF
+;;;; Journeys on the system's CEF
 
 (defun romacs-agent-browser-tests--answer (result)
   "RESULT, a tool's value or deferred answer, once it is in."
@@ -154,120 +162,131 @@
   "FUNCTION's answer to the arguments PAIRS make."
   (romacs-agent-browser-tests--answer (funcall function (apply #'romacs-mcp--object pairs))))
 
-(defun romacs-agent-browser-tests--ref (snapshot role &optional name)
-  "The ref of SNAPSHOT's first element of ROLE, named NAME when given."
-  (gethash "ref" (seq-find (lambda (element) (and (equal (gethash "role" element) role)
-                                                  (or (not name) (equal (gethash "name" element) name))))
-                           (gethash "elements" snapshot))))
+(defun romacs-agent-browser-tests--ref (lines regexp)
+  "The ref of the first of LINES, elements lines, REGEXP matches."
+  (let ((line (seq-find (lambda (line) (string-match-p regexp line)) (split-string (or lines "") "\n" t))))
+    (and line (string-to-number line))))
 
 (defun romacs-agent-browser-tests--value (page expression)
   "The value of EXPRESSION on PAGE."
   (gethash "value" (romacs-agent-browser-tests--call #'romacs-agent-browser--eval "page" page "expression" expression)))
 
-(defun romacs-agent-browser-tests--dispatch (seconds)
-  "Deliver the pages' events for SECONDS."
-  (let ((until (+ (float-time) seconds)))
-    (while (< (float-time) until) (romacs--browser-dispatch) (sleep-for 0.02))))
+(defmacro romacs-agent-browser-tests--on-cef (files &rest body)
+  "Run BODY with `url', a function of a file's name, over FILES, an
+alist (NAME . HTML), on the system's CEF; skip without it."
+  (declare (indent 1))
+  `(progn
+     (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
+     (unless (file-executable-p (expand-file-name "romacs-browser" invocation-directory)) (ert-skip "no browser helper"))
+     (let* ((dir (make-temp-file "romacs-agent-browser" t))
+            (url (lambda (name) (concat "file://" (expand-file-name name dir))))
+            (romacs-browser-cef-path '("/usr/lib/cef")))
+       (pcase-dolist (`(,name . ,html) ,files) (write-region html nil (expand-file-name name dir)))
+       (unwind-protect (progn ,@body)
+         (dolist (page (romacs-browser-pages))
+           (when-let* ((buffer (romacs-agent-browser--buffer page))) (kill-buffer buffer)))
+         (romacs-browser-shutdown)
+         (romacs--browser-dispatch)
+         (delete-directory dir t)))))
+
+(defconst romacs-agent-browser-tests--one
+  (concat "<!doctype html><title>One</title><main><h1>One</h1><p>first page, long enough to be the main part of "
+          "this document, as a reader takes the part a page marks main for its text.</p>"
+          "<div><h2>Section</h2><a href=\"#section\">edit</a></div><p>second words<a href=\"#n1\">[1]</a></p>"
+          "<form action=\"two.html\"><input name=q aria-label=Query><input type=password name=pw value=secret123>"
+          "<input type=time name=at aria-label=When><label><input type=checkbox name=c> Box</label>"
+          "<select id=s aria-label=Fruit><option value=a>Apple</option><option value=b>Banana</option></select>"
+          "<button>Send</button></form>"
+          "<a href=\"two.html\">go two</a> <a href=\"two.html\">two again</a> "
+          "<a href=\"two.html\" target=\"_blank\">pop</a>"
+          "<button type=button onclick=\"alert('hi')\">warn</button>"
+          "<button type=button onclick=\"document.title = confirm('Sure?') ? 'yes' : 'no'\">ask</button>"
+          "<div tabindex=0>1\n2\n3</div></main>"))
 
 (ert-deftest romacs-agent-browser-journey-on-cef ()
-  (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
-  (unless (file-executable-p (expand-file-name "romacs-browser" invocation-directory)) (ert-skip "no browser helper"))
-  (let* ((dir (make-temp-file "romacs-agent-browser" t))
-         (url (lambda (name) (concat "file://" (expand-file-name name dir))))
-         (romacs-browser-cef-path '("/usr/lib/cef"))
-         (pages nil))
-    (write-region "<!doctype html><title>Two</title><p>second page</p><a href=\"one.html\">home</a>" nil
-                  (expand-file-name "two.html" dir))
-    (write-region (concat "<!doctype html><title>One</title><p>first page</p>"
-                          "<form action=\"two.html\"><input name=q><input type=password name=pw value=secret123>"
-                          "<button>Send</button></form><a href=\"two.html\">go two</a>"
-                          "<a href=\"two.html\" target=\"_blank\">pop</a>"
-                          "<button type=button onclick=\"alert('hi')\">warn</button>"
-                          "<select id=s><option value=a>Apple</option><option value=b>Banana</option></select>")
-                  nil (expand-file-name "one.html" dir))
-    (unwind-protect
-        (let* ((opened (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "one.html")))
-               (page (gethash "page" opened)))
-          (push page pages)
-          (should (equal (gethash "title" opened) "One"))
-          (should (gethash page romacs-agent-browser--opened))
-          (should (memq page (append (mapcar (lambda (p) (gethash "page" p))
-                                             (gethash "pages" (romacs-agent-browser--pages nil)))
-                                     nil)))
-          (let* ((snapshot (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page))
-                 (field (romacs-agent-browser-tests--ref snapshot "input"))
-                 (act (lambda (&rest pairs)
-                        (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs))))
-            (should (string-match-p "first page" (gethash "text" snapshot)))
-            (should-not (string-match-p "secret123" (json-serialize snapshot)))
-            (funcall act "action" "type" "ref" field "text" "zz")
-            (funcall act "action" "type" "ref" field "text" "")
-            (should (equal (romacs-agent-browser-tests--value page "document.forms[0].q.value") ""))
-            (funcall act "action" "type" "ref" field "text" "hello")
-            (funcall act "action" "select" "ref" (romacs-agent-browser-tests--ref snapshot "select") "text" "Banana")
-            (should (equal (romacs-agent-browser-tests--value page "document.querySelector('#s').value") "b"))
-            (let ((warned (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref snapshot "button" "warn"))))
-              (should (string-match-p "asks" (gethash "note" warned))))
-            (romacs-agent-browser-tests--dispatch 0.5)
-            (let ((popped (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref snapshot "a" "pop"))))
-              (should (equal (gethash "title" popped) "One")))
-            (romacs-agent-browser-tests--dispatch 2)
-            (let ((popup (seq-find (lambda (p) (and (/= (gethash "page" p) page) (eq (gethash "hidden" p) t)))
-                                   (gethash "pages" (romacs-agent-browser--pages nil)))))
-              (should popup)
-              (push (gethash "page" popup) pages)
-              (should (string-suffix-p "two.html" (gethash "url" popup))))
-            ;; A page the session hides holds the browser's own keys: a press is no such key.
-            (romacs-browser--hidden page t)
-            (let ((pressed (funcall act "action" "press" "ref" field "text" "RET")))
-              (should (equal (gethash "title" pressed) "Two"))
-              (should (string-match-p "two.html\\?q=hello" (gethash "url" pressed)))))
-          (let* ((snapshot (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "go" "back"))
-                 (snapshot (progn (should (equal (gethash "title" snapshot) "One"))
-                                  (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page)))
-                 (sent (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "click"
-                                                         "ref" (romacs-agent-browser-tests--ref snapshot "button" "Send"))))
-            (should (equal (gethash "title" sent) "Two")))
-          (let* ((snapshot (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page))
-                 (clicked (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "click"
-                                                            "ref" (romacs-agent-browser-tests--ref snapshot "a"))))
-            (should (equal (gethash "title" clicked) "One")))
-          (should (equal (gethash "title" (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate
-                                                                            "page" page "go" "back"))
-                         "Two"))
-          (let ((shot (gethash "path" (romacs-agent-browser-tests--call #'romacs-agent-browser--screenshot "page" page))))
-            (should (file-exists-p shot))
-            (delete-file shot))
-          (romacs-agent-browser-tests--call #'romacs-agent-browser--close "page" page)
-          (should-not (romacs-agent-browser--buffer page))
-          (should-not (gethash page romacs-agent-browser--opened)))
-      (dolist (page pages)
-        (when-let* ((buffer (romacs-agent-browser--buffer page))) (kill-buffer buffer)))
-      (romacs-browser-shutdown)
-      (romacs--browser-dispatch)
-      (delete-directory dir t))))
+  (romacs-agent-browser-tests--on-cef
+      `(("two.html" . "<!doctype html><title>Two</title><p>second page</p><a href=\"one.html\">home</a>")
+        ("one.html" . ,romacs-agent-browser-tests--one))
+    (let* ((opened (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "one.html")))
+           (page (gethash "page" opened))
+           (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs))))
+      (should (equal (gethash "title" opened) "One"))
+      (let ((listed (seq-find (lambda (p) (eql (gethash "page" p) page))
+                              (gethash "pages" (romacs-agent-browser--pages nil)))))
+        (should (eq (gethash "mine" listed) t))
+        (should (eq (gethash "hidden" listed) t)))
+      (let* ((read (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page))
+             (lines (gethash "elements" read))
+             (field (romacs-agent-browser-tests--ref lines "text Query")))
+        (should (string-match-p "^## Section$" (gethash "text" read)))
+        (should-not (string-match-p "Section edit\\|Sectionedit" (gethash "text" read)))
+        (should-not (string-match-p "secret123\\|\\[1\\]\\|tabindex\\|clickable" lines))
+        (should (string-match-p "link go two -> " lines))
+        (should-not (string-match-p "two again" lines))
+        (should (string-match-p "link pop -> " lines))
+        (should (string-match-p "^@[0-9]+ ## Section$"
+                                (gethash "outline" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                                                     "page" page "include" "outline"))))
+        (let ((found (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page "find" "second")))
+          (should (= (gethash "matchCount" found) 1))
+          (should (string-match-p "second words" (gethash "matches" found))))
+        (let ((filled (funcall act "fill" (romacs-mcp--object (number-to-string field) "hello"
+                                                              (number-to-string (romacs-agent-browser-tests--ref lines "time When")) "19:30"
+                                                              (number-to-string (romacs-agent-browser-tests--ref lines "checkbox Box")) t
+                                                              (number-to-string (romacs-agent-browser-tests--ref lines "select Fruit")) "Banana"))))
+          (should (equal (split-string (gethash "fields" filled) "\n")
+                         (list (format "%d text Query = hello" field)
+                               (format "%d time When = 19:30" (romacs-agent-browser-tests--ref lines "time When"))
+                               (format "%d checkbox Box [x]" (romacs-agent-browser-tests--ref lines "checkbox Box"))
+                               (format "%d select Fruit = Banana {Apple|Banana}" (romacs-agent-browser-tests--ref lines "select Fruit")))))
+          (should (equal (romacs-agent-browser-tests--value page "document.querySelector('#s').value") "b")))
+        (funcall act "action" "type" "ref" field "text" "")
+        (should (equal (romacs-agent-browser-tests--value page "document.forms[0].q.value") ""))
+        (funcall act "action" "type" "ref" field "text" "hello")
+        (let ((warned (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button warn"))))
+          (should (equal (gethash "dialogs" warned) "alert: hi (accepted)"))
+          (should-not romacs-browser-dialogs--queue))
+        (let ((asked (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button ask") "dialog" "accept")))
+          (should (equal (gethash "dialogs" asked) "confirm: Sure? (accepted)"))
+          (should (equal (gethash "title" asked) "yes")))
+        (let* ((popped (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "link pop")))
+               (popup (aref (gethash "opened" popped) 0)))
+          (should (equal (gethash "title" popped) "yes"))
+          (should (gethash popup romacs-agent-browser--opened)))
+        ;; A page the session hides holds the browser's own keys: a press is no such key.
+        (romacs-browser--hidden page t)
+        (let ((pressed (funcall act "action" "press" "ref" field "text" "RET")))
+          (should (equal (gethash "title" pressed) "Two"))
+          (should (equal (gethash "changed" pressed) "url"))
+          (should (string-match-p "two.html\\?q=hello" (gethash "url" pressed)))))
+      ;; Back restores the document as it was, or loads it again.
+      (should (member (gethash "title" (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "go" "back"))
+                      '("yes" "One")))
+      (let ((lines (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                                         "page" page "include" "elements"))))
+        (should (equal (gethash "title" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Send")))
+                       "Two")))
+      (let ((lines (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page "find" "home"))))
+        (should (equal (gethash "title" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "link home")))
+                       "One")))
+      (let ((shot (gethash "path" (romacs-agent-browser-tests--call #'romacs-agent-browser--screenshot "page" page))))
+        (should (file-exists-p shot))
+        (delete-file shot))
+      (romacs-agent-browser-tests--call #'romacs-agent-browser--close "page" page)
+      (should-not (romacs-agent-browser--buffer page))
+      (should-not (gethash page romacs-agent-browser--opened)))))
 
 (ert-deftest romacs-agent-browser-show-keeps-the-refs-on-cef ()
-  (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
-  (unless (file-executable-p (expand-file-name "romacs-browser" invocation-directory)) (ert-skip "no browser helper"))
-  (let ((file (make-temp-file "romacs-agent-browser" nil ".html" "<!doctype html><title>One</title><input>"))
-        (romacs-browser-cef-path '("/usr/lib/cef"))
-        page)
-    (unwind-protect
-        (let* ((opened (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (concat "file://" file)))
-               (snapshot (progn (setq page (gethash "page" opened))
-                                (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page))))
-          (romacs-agent-browser-tests--call #'romacs-agent-browser--show-tool "page" page)
-          (should (eq (buffer-local-value 'major-mode (romacs-agent-browser--buffer page)) 'romacs-browser-mode))
-          (should-not (string-prefix-p " " (buffer-name (romacs-agent-browser--buffer page))))
-          (should-not (gethash page romacs-agent-browser--opened))
-          (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "type"
-                                            "ref" (romacs-agent-browser-tests--ref snapshot "input") "text" "kept")
-          (should (equal (romacs-agent-browser-tests--value page "document.querySelector('input').value") "kept")))
-      (when-let* ((buffer (and page (romacs-agent-browser--buffer page)))) (kill-buffer buffer))
-      (romacs-browser-shutdown)
-      (romacs--browser-dispatch)
-      (delete-file file))))
+  (romacs-agent-browser-tests--on-cef '(("one.html" . "<!doctype html><title>One</title><input aria-label=Q>"))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "one.html"))))
+           (lines (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page))))
+      (romacs-agent-browser-tests--call #'romacs-agent-browser--show-tool "page" page)
+      (should (eq (buffer-local-value 'major-mode (romacs-agent-browser--buffer page)) 'romacs-browser-mode))
+      (should-not (string-prefix-p " " (buffer-name (romacs-agent-browser--buffer page))))
+      (should-not (gethash page romacs-agent-browser--opened))
+      (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "type"
+                                        "ref" (romacs-agent-browser-tests--ref lines "text Q") "text" "kept")
+      (should (equal (romacs-agent-browser-tests--value page "document.querySelector('input').value") "kept")))))
 
 (provide 'romacs-agent-browser-tests)
 ;;; romacs-agent-browser-tests.el ends here

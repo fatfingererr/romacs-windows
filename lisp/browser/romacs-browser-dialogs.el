@@ -50,11 +50,18 @@ as the permission questions' session choices leave them.")
 (defvar romacs-browser-dialogs--asking nil
   "Non-nil while a question is being asked and answered.")
 
+(defvar romacs-browser-dialogs-claim-functions nil
+  "Functions called with (PAGE PLIST) for PAGE's question PLIST, a
+`prompt' event's, before it is asked: the first that returns non-nil
+has answered it (`romacs-browser-answer'), and the user is not asked.")
+
 ;;;###autoload
 (defun romacs-browser-dialogs-handle (page plist)
-  "Queue PAGE's question PLIST, a `prompt' event's, to be asked soon."
-  (setq romacs-browser-dialogs--queue (append romacs-browser-dialogs--queue (list (cons page plist))))
-  (romacs-browser-dialogs--schedule))
+  "Queue PAGE's question PLIST, a `prompt' event's, to be asked soon,
+unless one of `romacs-browser-dialogs-claim-functions' answered it."
+  (unless (run-hook-with-args-until-success 'romacs-browser-dialogs-claim-functions page plist)
+    (setq romacs-browser-dialogs--queue (append romacs-browser-dialogs--queue (list (cons page plist))))
+    (romacs-browser-dialogs--schedule)))
 
 ;;;###autoload
 (defun romacs-browser-dialogs-forget (_page plist)

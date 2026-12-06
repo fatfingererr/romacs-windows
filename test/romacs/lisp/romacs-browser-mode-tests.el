@@ -28,6 +28,7 @@
   (let ((romacs-browser-default-search-engine "ddg"))
     (should (equal (romacs-browser-url-from-input " https://gnu.org/x ") "https://gnu.org/x"))
     (should (equal (romacs-browser-url-from-input "about:blank") "about:blank"))
+    (should (equal (romacs-browser-url-from-input "data:text/html,<p>hi there</p>") "data:text/html,<p>hi there</p>"))
     (should (equal (romacs-browser-url-from-input "file:///tmp/a.html") "file:///tmp/a.html"))
     (should (equal (romacs-browser-url-from-input "gnu.org") "https://gnu.org"))
     (should (equal (romacs-browser-url-from-input "en.wikipedia.org/wiki/Emacs?a=1") "https://en.wikipedia.org/wiki/Emacs?a=1"))

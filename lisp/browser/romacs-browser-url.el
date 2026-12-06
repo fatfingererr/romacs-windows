@@ -91,8 +91,8 @@ when `romacs-browser-search-engines' has no such engine."
 
 (defun romacs-browser-url-from-input (input)
   "The URL to open for INPUT, text typed at the URL prompt.
-Only text with no space in it is a URL or a host.  A URL with a scheme
-is itself.  A host (with a port or path) gets
+Only text with no space in it is a URL or a host, but a data: URL.  A
+URL with a scheme is itself.  A host (with a port or path) gets
 https://, or http:// when it is localhost or an IP address.  `KEYWORD
 TERMS' searches TERMS with the engine of `romacs-browser-search-engines'
 KEYWORD names; any other text searches the default engine.  Signals a
@@ -100,7 +100,7 @@ KEYWORD names; any other text searches the default engine.  Signals a
   (let* ((text (string-trim input))
          (one-word (not (string-match-p "[[:space:]]" text))))
     (cond ((string-empty-p text) (user-error "No URL"))
-          ((and one-word (string-match-p romacs-browser--scheme-regexp text)) text)
+          ((and (or one-word (string-prefix-p "data:" text)) (string-match-p romacs-browser--scheme-regexp text)) text)
           ((and one-word (string-match-p romacs-browser--host-regexp text))
            (concat (if (romacs-browser--local-host-p text) "http://" "https://") text))
           ((and (string-match "\\`\\(\\S-+\\)\\s-+\\(.+\\)\\'" text)

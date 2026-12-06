@@ -6,7 +6,7 @@
 
 ;; A page can live in a buffer of no browser mode, out of sight, as an
 ;; agent's page does (lisp/agents/romacs-agent-browser.el).  Showing it
-;; makes that buffer a browser buffer like any other, its hints kept.
+;; makes that buffer a browser buffer like any other.
 
 ;;; Code:
 
@@ -14,14 +14,13 @@
 
 (defun romacs-browser-show-page-in-buffer (buffer)
   "Make BUFFER, which owns a page out of sight, a browser buffer named
-for the web, keeping its page's hints, and show it beside the selected
-window without selecting it."
+for the web, and show it beside the selected window without selecting
+it."
   (with-current-buffer buffer
     (unless (derived-mode-p 'romacs-browser-mode)
-      (let ((page romacs-browser-page) (world romacs-browser--hint-context))
+      (let ((page romacs-browser-page))
         (rename-buffer (generate-new-buffer-name "*web*"))
         (romacs-browser-mode)
-        (setq romacs-browser--hint-context world)
         (romacs-browser-view-attach page)
         (romacs-browser--on-own-event 'state (romacs-browser-page-state page)))))
   (unless (get-buffer-window buffer 'visible)

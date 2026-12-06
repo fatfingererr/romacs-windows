@@ -22,13 +22,6 @@
 ;; The world lives as long as the page's document: a pushState or a
 ;; fragment change keeps it, a navigation destroys it, and the next index
 ;; makes another.
-;;
-;; The same world reads a page for what drives it without the user's
-;; keys (the agents' browser tools): `romacs-browser-snapshot' gives the
-;; whole document's elements with their fields' values (never a
-;; password's) and its text in one call, and `romacs-browser-hint-act'
-;; also fills a field and chooses an option, and says when a click
-;; starts loading another document.
 
 ;;; Code:
 
@@ -65,48 +58,7 @@
     if (s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) === 0) return null;
     return [Math.max(0, r.left), Math.max(0, r.top), r.width, r.height];
   };
-  const buttonLike = (el) => el.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(el.type);
-  const name = (el) => (el.getAttribute('aria-label') || (el.tagName === 'SELECT' ? '' : el.innerText) ||
-    (buttonLike(el) ? el.value : '') || el.title || el.alt || el.placeholder ||
-    (el.labels && el.labels[0] ? el.labels[0].innerText : '') || el.getAttribute('name') || '').trim().slice(0, 200);
-  const clip = (text, n) => text.length > n ? text.slice(0, n - 1) + '\\u2026' : text;
-  const field = (el) => {
-    if (el.tagName === 'SELECT')
-      return {value: clip(el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '', 80),
-              options: [...el.options].slice(0, 30).map((o) => clip(o.text.trim(), 80))};
-    if (/^(checkbox|radio)$/i.test(el.type)) return {checked: el.checked};
-    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !buttonLike(el) && !/^password$/i.test(el.type)))
-      return {value: clip(el.value, 200)};
-    return {};
-  };
-  const shown = (el) => el.checkVisibility ? el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : el.getClientRects().length > 0;
-  const bytes = new TextEncoder();
-  const choose = (el, value) => {
-    if (el.tagName !== 'SELECT') return 'not-select';
-    const option = [...el.options].find((o) => o.value === value) || [...el.options].find((o) => o.text.trim() === value);
-    if (!option) return 'no-option';
-    el.value = option.value;
-    el.dispatchEvent(new Event('input', {bubbles: true}));
-    el.dispatchEvent(new Event('change', {bubbles: true}));
-    return true;
-  };
-  const submits = (e) => {
-    if (!e || e.defaultPrevented) return false;
-    const target = (e.submitter && e.submitter.getAttribute('formtarget')) || e.target.getAttribute('target');
-    return !target || target === '_self';
-  };
-  const clickLoads = (el) => {
-    let navigated = null, submitted = null;
-    const hear = (e) => { if (!e.destination.sameDocument && !e.downloadRequest) navigated = e; };
-    const submit = (e) => { submitted = e; };
-    if (window.navigation) navigation.addEventListener('navigate', hear);
-    addEventListener('submit', submit, true);
-    try { el.click(); } finally {
-      if (window.navigation) navigation.removeEventListener('navigate', hear);
-      removeEventListener('submit', submit, true);
-    }
-    return (!!navigated && !navigated.defaultPrevented) || submits(submitted);
-  };
+  const name = (el) => (el.getAttribute('aria-label') || el.innerText || el.value || el.title || el.alt || el.placeholder || '').trim().slice(0, 200);
   const role = (el) => el.getAttribute('role') || el.tagName.toLowerCase();
   const typesText = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
     (el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type)));
@@ -162,40 +114,18 @@
       host = null; labels = [];
       return true;
     },
-    act(ref, action, value) {
+    act(ref, action) {
       const el = refs[ref];
       if (!el || !el.isConnected) return false;
-      if (action === 'select') return choose(el, value);
-      const loads = action === 'follow' && clickLoads(el);
-      if (action !== 'follow' || el.matches(selectors.inputs)) el.focus();
-      if (action === 'fill') {
-        if (el.select) el.select();
-        else if (el.isContentEditable) getSelection().selectAllChildren(el);
-      }
-      return loads ? 'loads' : typesText(document.activeElement) ? 'editable' : true;
-    },
-    snapshot(from, budget, offset, textLimit) {
-      if (from === 0 || !refs.length) refs = [...document.querySelectorAll(selectors.all)].filter(shown);
-      const elements = [];
-      let used = 0, at = from;
-      for (; at < refs.length; at++) {
-        const el = refs[at];
-        const item = {ref: at, role: role(el), name: clip(name(el), 100), ...(el.href ? {href: clip(el.href, 200)} : {}), ...field(el)};
-        const size = bytes.encode(JSON.stringify(item)).length;
-        if (elements.length && used + size > budget) break;
-        used += size;
-        elements.push(item);
-      }
-      const text = document.body ? document.body.innerText : '';
-      return {url: location.href, title: document.title, elements, next: at < refs.length ? at : null,
-              text: text.slice(offset, offset + textLimit), textLength: text.length};
+      if (action !== 'focus') el.click();
+      if (action === 'focus' || el.matches(selectors.inputs)) el.focus();
+      return typesText(document.activeElement) ? 'editable' : true;
     }
   };
   return true;
 })()"
   "The hint functions, installed once in the hint world as
-`window.__romacsHints': `index', `draw', `filter', `remove', `act' and
-`snapshot'.")
+`window.__romacsHints': `index', `draw', `filter', `remove' and `act'.")
 
 (defvar-local romacs-browser--hint-context nil
   "This buffer's hint world, its execution context id: valid while the
@@ -250,39 +180,18 @@ when PAGE has no hint world, or its document is gone."
 return its value (`romacs-browser--hint-invoke')."
   (romacs-browser--hint-invoke page nil function args))
 
-(defun romacs-browser-hint-world-gone-p (err)
-  "Whether ERR, an error a hint world's call signalled, says the world
-is gone with its document, or was never made."
-  (string-match-p "No hint world\\|Cannot find context\\|context was destroyed" (error-message-string err)))
-
-(defun romacs-browser--hint-ensure (page function args)
-  "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, and
-return its value; a world gone with its document, or not made yet, is
-made first.  Any other failure (a page that does not answer, or asks
-the user a question) is the call's error."
-  (condition-case err
-      (romacs-browser--hint-invoke page nil function args)
-    (error (unless (romacs-browser-hint-world-gone-p err) (signal (car err) (cdr err)))
-           (setq romacs-browser--hint-context (romacs-browser--hint-new-world page))
-           (romacs-browser--hint-invoke page nil function args))))
-
 (defun romacs-browser-elements (page group)
   "The interactive elements of GROUP in PAGE's viewport, as plists
 \(:ref N :role R :name S :href URL :rect [X Y W H]), in document order.
 GROUP is `links', `inputs' or `all'.  Each :ref names its element in the
-hint world until the next index."
-  (append (romacs-browser--hint-ensure page "index" (list (symbol-name group))) nil))
-
-(defun romacs-browser-snapshot (page from budget offset text-limit)
-  "PAGE's document as a plist: its :url and :title; its interactive
-:elements, the whole document's in document order, each (:ref N :role R
-:name S), with :href for a link, :value for a field (never a
-password's), :options for a list and :checked for a box, from the FROMth
-on while their JSON takes BUDGET bytes at most, and :next, the index of
-the rest, or nil; and TEXT-LIMIT characters of the :text it shows from
-OFFSET, of :textLength in all.  FROM 0 indexes the document afresh; a
-later FROM goes on with that index, so refs stay the same."
-  (romacs-browser--hint-ensure page "snapshot" (list from budget offset text-limit)))
+hint world until the next index.  A world gone with its document, or
+not made yet, is made first."
+  (let ((expression (romacs-browser--hint-expression "index" (list (symbol-name group)))))
+    (append (condition-case nil
+                (romacs-browser--hint-eval page (or romacs-browser--hint-context (error "No world")) expression)
+              (error (setq romacs-browser--hint-context (romacs-browser--hint-new-world page))
+                     (romacs-browser--hint-eval page romacs-browser--hint-context expression)))
+            nil)))
 
 (defun romacs-browser--hint-remove (page)
   "Remove the labels from PAGE, waiting
@@ -387,22 +296,12 @@ The labels are removed however the read ends."
                           (and label (nth (seq-position labels label) elements))))
                (romacs-browser--hint-remove page))))))
 
-(defun romacs-browser-hint-act (page element action &optional value)
-  "Do ACTION to ELEMENT of PAGE as the user's own act: `follow' clicks it,
-`focus' focuses it, `fill' focuses it with its text selected, so what is
-typed next replaces it, and `select' chooses its option whose value or
-text is VALUE.  Returns `loads' when the click started loading another
-document, `editable' when the page's focus is then in a text field, nil
-when the element is gone, `not-select' or `no-option' when it has no
-option to choose, else t."
-  (let ((result (romacs-browser--hint-invoke page t "act" (list (plist-get element :ref) (symbol-name action)
-                                                                  (or value :null)))))
-    (pcase result
-      ("loads" 'loads)
-      ("editable" 'editable)
-      ("not-select" 'not-select)
-      ("no-option" 'no-option)
-      (_ result))))
+(defun romacs-browser-hint-act (page element action)
+  "Do ACTION to ELEMENT of PAGE: `follow' clicks it, `focus' focuses it,
+as the user's own act.  Returns `editable' when the page's focus is
+then in a text field, nil when the element is gone, else t."
+  (let ((result (romacs-browser--hint-invoke page t "act" (list (plist-get element :ref) (symbol-name action)))))
+    (if (equal result "editable") 'editable result)))
 
 (provide 'romacs-browser-hint)
 ;;; romacs-browser-hint.el ends here
