@@ -8,11 +8,9 @@ use super::cursor_presentation::{InverseVideoCell, PresentedCursorPaint, Resolve
 use super::frame_pass::{BoxSpan, FrameParams, FramePassCtx};
 use super::scissor::SurfaceScissor;
 use romacs_display_protocol::FrameFaceMap;
-use romacs_display_protocol::PointerAppearanceSelection;
 use romacs_display_protocol::face::Face;
 use romacs_display_protocol::frame_glyphs::{
     CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
-    WindowCursor,
 };
 use romacs_display_protocol::gradient::{ColorStop, Gradient};
 use romacs_display_protocol::types::FaceId;
@@ -413,178 +411,8 @@ pub(super) fn log_rendered_char_overlaps(
     unexpected_total
 }
 
-fn cursor_glyph_slot_rect(
-    frame_glyphs: &FrameGlyphBuffer,
-    cursor: &WindowCursor,
-) -> (f32, f32, f32, f32) {
-    frame_glyphs.cursor_draw_rect(
-        cursor.slot_id,
-        cursor.style,
-        cursor.ascent,
-        (cursor.x, cursor.y, cursor.width, cursor.height),
-    )
-}
-
-/// The relationship a resolved cursor rectangle must have to its owning cell.
-///
-/// This deliberately models cursor geometry, not glyph ink.  Font ink may be
-/// smaller than its cell or overhang it, while GNU Emacs draws bar cursors as
-/// independent rectangles on a cell edge. Row spacing and other faces can
-/// enlarge the advance cell beyond the layout-resolved cursor height.
-/// Keeping the style-to-contract
-/// mapping exhaustive makes a new cursor style a compile-time decision here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CursorCellContract {
-    FullWidthWithinRow,
-    VerticalLeadingEdge(CursorInlineDirection),
-}
-
-/// Physical leading edge selected by the glyph's resolved bidi level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CursorInlineDirection {
-    LeftToRight,
-    RightToLeft,
-}
-
-impl CursorInlineDirection {
-    fn from_bidi_level(level: Option<u8>) -> Self {
-        if level.is_some_and(|level| level & 1 != 0) {
-            Self::RightToLeft
-        } else {
-            Self::LeftToRight
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CursorCellAlignment {
-    Aligned,
-    Misaligned { expected: CursorCellContract },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ResolvedCursorRect(Rect);
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct GlyphCellRect(Rect);
-
-impl CursorCellContract {
-    fn for_style(style: CursorStyle, direction: CursorInlineDirection) -> Self {
-        match style {
-            CursorStyle::FilledBox | CursorStyle::Hbar(_) | CursorStyle::Hollow => {
-                Self::FullWidthWithinRow
-            }
-            CursorStyle::Bar(_) => Self::VerticalLeadingEdge(direction),
-        }
-    }
-
-    fn accepts(
-        self,
-        ResolvedCursorRect(cursor): ResolvedCursorRect,
-        GlyphCellRect(cell): GlyphCellRect,
-        tolerance: f32,
-    ) -> bool {
-        let lies_within_row = cursor.height > 0.0
-            && cursor.y >= cell.y - tolerance
-            && cursor.bottom() <= cell.bottom() + tolerance;
-        match self {
-            Self::FullWidthWithinRow => {
-                lies_within_row
-                    && approx_eq(cursor.x, cell.x, tolerance)
-                    && approx_eq(cursor.right(), cell.right(), tolerance)
-            }
-            Self::VerticalLeadingEdge(direction) => {
-                let lies_within_cell = cursor.x >= cell.x - tolerance
-                    && cursor.right() <= cell.right() + tolerance
-                    && cursor.width > 0.0
-                    && cursor.width <= cell.width + tolerance;
-                let touches_leading_edge = match direction {
-                    CursorInlineDirection::LeftToRight => approx_eq(cursor.x, cell.x, tolerance),
-                    CursorInlineDirection::RightToLeft => {
-                        approx_eq(cursor.right(), cell.right(), tolerance)
-                    }
-                };
-
-                lies_within_row && lies_within_cell && touches_leading_edge
-            }
-        }
-    }
-}
-
-fn cursor_cell_alignment(
-    style: CursorStyle,
-    direction: CursorInlineDirection,
-    cursor: ResolvedCursorRect,
-    cell: GlyphCellRect,
-    tolerance: f32,
-) -> CursorCellAlignment {
-    let expected = CursorCellContract::for_style(style, direction);
-    if expected.accepts(cursor, cell, tolerance) {
-        CursorCellAlignment::Aligned
-    } else {
-        CursorCellAlignment::Misaligned { expected }
-    }
-}
-
 fn approx_eq(left: f32, right: f32, tolerance: f32) -> bool {
     (left - right).abs() <= tolerance
-}
-
-pub(super) fn log_cursor_glyph_alignment(
-    frame_id: u64,
-    pass_name: &str,
-    frame_glyphs: &FrameGlyphBuffer,
-    chars: &[RenderedCharBounds],
-) {
-    let Some(cursor) = frame_glyphs.active_cursor() else {
-        return;
-    };
-    let Some(glyph) = chars.iter().find(|bounds| bounds.slot_id == cursor.slot_id) else {
-        return;
-    };
-    let (cx, cy, cw, ch) = cursor_glyph_slot_rect(frame_glyphs, cursor);
-    let tol = 1.0_f32;
-    let cursor_rect = ResolvedCursorRect(Rect::new(cx, cy, cw, ch));
-    let cell_rect = GlyphCellRect(glyph.geometry.cell);
-    let direction = CursorInlineDirection::from_bidi_level(
-        frame_glyphs
-            .slot_glyph(cursor.slot_id)
-            .and_then(FrameGlyph::bidi_level),
-    );
-    let CursorCellAlignment::Misaligned { expected } =
-        cursor_cell_alignment(cursor.style, direction, cursor_rect, cell_rect, tol)
-    else {
-        return;
-    };
-
-    tracing::error!(
-        "cursor_glyph_mismatch frame_id={} pass={} cursor_slot=({}, {}) style={:?} \
-             contract={:?} \
-             cursor=({:.1},{:.1},{:.1}x{:.1}) \
-             cell=({:.1},{:.1},{:.1}x{:.1}) \
-             bitmap=({:.1},{:.1},{:.1}x{:.1}) label={:?} face={} font={:.1}",
-        frame_id,
-        pass_name,
-        cursor.slot_id.row,
-        cursor.slot_id.col,
-        cursor.style,
-        expected,
-        cx,
-        cy,
-        cw,
-        ch,
-        glyph.geometry.cell.x,
-        glyph.geometry.cell.y,
-        glyph.geometry.cell.width,
-        glyph.geometry.cell.height,
-        glyph.geometry.bitmap.x,
-        glyph.geometry.bitmap.y,
-        glyph.geometry.bitmap.width,
-        glyph.geometry.bitmap.height,
-        glyph.label,
-        glyph.face_id,
-        glyph.font_size,
-    );
 }
 
 fn lerp_color(a: Color, b: Color, t: f32) -> Color {
@@ -1046,7 +874,7 @@ impl WgpuRenderer {
         }
         let paint =
             PresentedCursorPaint::resolve(ResolvedCursorPaint::new(cursor.color, cursor.cursor_fg));
-        Some(InverseVideoCell { slot_id: cursor.slot_id, paint })
+        Some(InverseVideoCell { cursor: *cursor, paint })
     }
 
     /// Draw one window's cursor at RECT, where its frame puts it, in its
@@ -1142,7 +970,7 @@ impl WgpuRenderer {
     pub(super) fn sample_face_paint_background(
         face: Option<&Face>,
         fallback: Option<Color>,
-        paint: super::pointer_override::FacePaint,
+        paint: super::clip::FacePaint,
     ) -> Option<Color> {
         let domain = paint.domain();
         Self::sample_face_background(
@@ -1251,7 +1079,7 @@ impl WgpuRenderer {
         vertices: &mut Vec<RectVertex>,
         face: Option<&Face>,
         fallback: &Color,
-        paint: super::pointer_override::FacePaint,
+        paint: super::clip::FacePaint,
         offset_x: f32,
         offset_y: f32,
     ) {
@@ -1272,7 +1100,7 @@ impl WgpuRenderer {
             y: clip.y + offset_y,
             ..clip
         });
-        super::pointer_override::clip_new_rect_vertices(vertices, start, clip.as_ref());
+        super::clip::clip_new_rect_vertices(vertices, start, clip.as_ref());
     }
 
     pub(super) fn add_stipple_paint(
@@ -1280,7 +1108,7 @@ impl WgpuRenderer {
         vertices: &mut Vec<RectVertex>,
         fg: &Color,
         pattern: &romacs_display_protocol::StipplePattern,
-        paint: super::pointer_override::FacePaint,
+        paint: super::clip::FacePaint,
         offset_x: f32,
         offset_y: f32,
     ) {
@@ -1300,7 +1128,7 @@ impl WgpuRenderer {
             y: clip.y + offset_y,
             ..clip
         });
-        super::pointer_override::clip_new_rect_vertices(vertices, start, clip.as_ref());
+        super::clip::clip_new_rect_vertices(vertices, start, clip.as_ref());
     }
 
     /// Render frame glyphs to a texture view
@@ -1316,7 +1144,6 @@ impl WgpuRenderer {
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
-        pointer_selection: Option<PointerAppearanceSelection>,
     ) {
         self.render_frame_glyphs_impl(
             view,
@@ -1325,7 +1152,6 @@ impl WgpuRenderer {
             mapping,
             cursor_visible,
             hovered_scroll_bar,
-            pointer_selection,
             false,
             None,
         );
@@ -1340,7 +1166,6 @@ impl WgpuRenderer {
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
-        pointer_selection: Option<PointerAppearanceSelection>,
         load_existing: bool,
         scissor: Option<(u32, u32, u32, u32)>,
     ) {
@@ -1426,7 +1251,7 @@ impl WgpuRenderer {
         //   3. Non-overlay text (with cursor_fg swap for char at cursor position)
         //   4. Overlay backgrounds (mode-line/echo bg)
         //   5. Overlay text (mode-line/echo text)
-        //   6. Inline media (images, videos, xwidgets)
+        //   6. Inline media (images, shader surfaces)
         //   7. Front cursors (bar, hbar, hollow) and borders
         //
         // Filled box cursor (style 0) is split across steps 2-3 for inverse video.
@@ -1436,10 +1261,6 @@ impl WgpuRenderer {
 
         let params = FrameParams {
             frame_glyphs,
-            pointer_override: super::pointer_override::PointerOverrideResolver::new(
-                frame_glyphs,
-                pointer_selection,
-            ),
             faces,
             cursor_visible,
             cursor_inverse_video: self.active_cursor_inverse_video(frame_glyphs, cursor_visible),
@@ -1616,10 +1437,6 @@ impl WgpuRenderer {
         let (logical_w, _, draw) = self.prepare_frame_uniforms(mapping);
         let params = FrameParams {
             frame_glyphs,
-            pointer_override: super::pointer_override::PointerOverrideResolver::new(
-                frame_glyphs,
-                None,
-            ),
             faces: &frame_glyphs.faces,
             cursor_visible,
             cursor_inverse_video: None,

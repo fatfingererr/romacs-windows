@@ -2255,21 +2255,15 @@ impl<'a> Windows<'a> {
         let (begv, zv) = (char_at(accessible.start)?, char_at(accessible.end)?);
         Ok((w, b.len_chars() as i64 + 1 - distance, top.clamp(begv, zv)))
     }
-    /// Live WINDOW and its buffer, mirrored for display, once a hosted
-    /// frame has its layout host: what [`Self::text_area`] checks first.
-    pub(crate) fn shown_buffer(&mut self, window: Value, caller: &str) -> std::result::Result<(Value, Value), Fault> {
-        let w = self.live(window)?;
-        if self.vm.display_state.hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
-        let buffer = self.get(w)?.buffer;
-        self.vm.mirror_shown(buffer).map_err(internal)?;
-        Ok((w, buffer))
-    }
     /// decode_live_window and what xdisp.c init_iterator reads of the
     /// window. The terminal frame model holds until a host lays the frame
     /// out; then the host's layout answers, if one is attached (VM2-WTPS1).
     pub(crate) fn text_area(&mut self, window: Value, caller: &str) -> std::result::Result<TextArea, Fault> {
-        let w = self.shown_buffer(window, caller)?.0;
+        let w = self.live(window)?;
         let hosted = self.vm.display_state.hosted;
+        if hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
+        let buffer = self.get(w)?.buffer;
+        self.vm.mirror_shown(buffer).map_err(internal)?;
         let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
         let mut mode_line = if wants_mode_line { i64::from(self.vm.window_state.line) } else { 0 };
         if hosted && mode_line != 0 {

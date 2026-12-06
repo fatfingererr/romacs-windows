@@ -48,7 +48,7 @@
 (defvar romacs-shader-playground--idle-timer nil)
 
 (defconst romacs-shader-playground--template
-  "// Shader playground — press C-c C-c to compile, C-c C-l for live mode.
+  "// Shader playground — press %s to compile, %s for live mode.
 // On a compile error the preview keeps the last good shader.
 //
 // Contract: define  fn mainImage(fragCoord: vec2<f32>) -> vec4<f32>
@@ -135,7 +135,9 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
       (unless (derived-mode-p 'romacs-shader-playground-mode)
         (romacs-shader-playground-mode))
       (when (zerop (buffer-size))
-        (insert romacs-shader-playground--template)))
+        (insert (format romacs-shader-playground--template
+                        (substitute-command-keys "\\[romacs-shader-playground-compile]" t)
+                        (substitute-command-keys "\\[romacs-shader-playground-live-mode]" t)))))
     (pop-to-buffer buffer '((display-buffer-reuse-window
                              display-buffer-same-window)))
     (romacs-shader-playground-compile)))

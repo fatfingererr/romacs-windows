@@ -2,7 +2,7 @@
 //! cursor paint and what the renderer draws, the box and the glyph it
 //! covers in inverse video.
 
-use romacs_display_protocol::frame_glyphs::DisplaySlotId;
+use romacs_display_protocol::frame_glyphs::{FrameGlyph, WindowCursor};
 use romacs_display_protocol::types::Color;
 
 /// GNU-compatible paint resolved by layout from the cursor face, glyph face,
@@ -40,9 +40,16 @@ impl PresentedCursorPaint {
     }
 }
 
-/// The glyph cell a filled box covers, drawn in the cursor's inverse video.
+/// The filled box whose covered characters draw in its inverse video.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct InverseVideoCell {
-    pub(super) slot_id: DisplaySlotId,
+    pub(super) cursor: WindowCursor,
     pub(super) paint: PresentedCursorPaint,
+}
+
+impl InverseVideoCell {
+    /// Whether GLYPH draws in the inverse video (`WindowCursor::covers`).
+    pub(super) fn covers(&self, glyph: &FrameGlyph) -> bool {
+        self.cursor.covers(glyph)
+    }
 }

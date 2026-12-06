@@ -9,8 +9,7 @@
 //! Postcard. The font and image ids a picture names are in its owner's
 //! slot k: its fonts from `owner_slot_base(k)`, its images in
 //! `ImageIdSpace::Owner(k)`. Fonts and images are separate spaces, each
-//! split between the master and the owner slots, and images also with the
-//! renderer.
+//! split between the master and the owner slots.
 use crate::face::FrameFaceMap;
 use crate::font::{
     CharFontTable, FontCatalogGeneration, FontOutlineAsset, ResolvedFontId, ResolvedFontTable,
@@ -24,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 /// The format word: bytes 0..2 of every encoding, little-endian, before the
 /// Postcard body. A change to the picture's shape takes a new one.
-pub const PANE_PICTURE_FORMAT: u16 = 1;
+pub const PANE_PICTURE_FORMAT: u16 = 2;
 
 /// The largest width or height a picture's box may have, logical px.
 pub const PANE_BOX_LIMIT: u32 = 16_384;
@@ -56,13 +55,11 @@ fn in_slot(id: u32, slot: u8) -> bool {
 }
 
 /// Who allocates an image id: the `u32` [`ImageId`] split so that no two
-/// allocators share one. The renderer's own (its toolbar) are
-/// `[1, 1 << 24)`, the master VM's `[1 << 24, 1 << 31)`, and owner slot
-/// k's `[(1 << 31) + k * 2^23, (1 << 31) + (k + 1) * 2^23)`; slot 255 has
-/// none.
+/// allocators share one. The master VM's range is `[1 << 24, 1 << 31)`,
+/// and owner slot k's `[(1 << 31) + k * 2^23, (1 << 31) + (k + 1) * 2^23)`;
+/// slot 255 has none. No allocator uses `[0, 1 << 24)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageIdSpace {
-    Renderer,
     Master,
     Owner(u8),
 }
@@ -75,7 +72,6 @@ impl ImageIdSpace {
     /// The space's first id and how many it holds; None for slot 255.
     fn bounds(self) -> Option<(u32, u32)> {
         match self {
-            Self::Renderer => Some((1, MASTER_IMAGE_BASE - 1)),
             Self::Master => Some((MASTER_IMAGE_BASE, OWNER_IMAGE_BASE - MASTER_IMAGE_BASE)),
             Self::Owner(slot) => (slot <= LAST_OWNER_SLOT)
                 .then(|| (OWNER_IMAGE_BASE + u32::from(slot) * OWNER_IMAGE_SPAN, OWNER_IMAGE_SPAN)),
@@ -168,7 +164,7 @@ pub enum PictureError {
     /// Postcard could not write the picture.
     Unencodable(postcard::Error),
     UnknownFormat(u16),
-    /// A video, xwidget, surface or terminal glyph: what a pane does not
+    /// A surface or terminal glyph: what a pane does not
     /// draw.
     UnsupportedGlyph,
     /// A font whose outline is held in memory, whose bytes would travel in
@@ -188,7 +184,7 @@ impl std::fmt::Display for PictureError {
             Self::Malformed(error) => write!(f, "malformed pane picture: {error}"),
             Self::Unencodable(error) => write!(f, "pane picture could not be encoded: {error}"),
             Self::UnknownFormat(word) => write!(f, "unknown pane picture format {word}"),
-            Self::UnsupportedGlyph => write!(f, "pane picture has a video, xwidget, surface or terminal glyph"),
+            Self::UnsupportedGlyph => write!(f, "pane picture has a surface or terminal glyph"),
             Self::MemoryFont => write!(f, "pane picture has a memory-backed font"),
             Self::MissingFace(face) => write!(f, "pane picture glyph names face {face}, not in its faces"),
             Self::FontOutsideSlot(font) => write!(f, "pane picture font {} is outside its owner's slot", font.0),
@@ -216,10 +212,7 @@ impl PanePicture {
         let cursor = std::mem::take(&mut laid.window_cursors)
             .into_iter()
             .find(|cursor| cursor.window_id == own_id)
-            .map(|mut cursor| {
-                relabel_cursor(&mut cursor, master);
-                cursor
-            });
+            .map(|cursor| WindowCursor { window_id: master, ..cursor });
         let mut fringe_bitmaps: Vec<_> = std::mem::take(&mut laid.fringe_bitmaps).into_iter().collect();
         fringe_bitmaps.sort_unstable_by_key(|&(index, _)| index);
         let (own, window) = (own_id.get().cast_unsigned(), head.window);
@@ -285,7 +278,7 @@ impl PanePicture {
     /// # Errors
     ///
     /// Refused: bytes too short or unreadable, another format word, a box
-    /// over `PANE_BOX_LIMIT` either way, a video, xwidget, surface or
+    /// over `PANE_BOX_LIMIT` either way, a surface or
     /// terminal glyph, a glyph's face not in `faces`, a memory-backed
     /// font, a font id (in `fonts`' keys and records, `char_fonts`,
     /// `shaped_clusters`, faces' primary fonts) outside slot SLOT's, or an
@@ -353,7 +346,7 @@ impl PanePicture {
     }
 }
 
-/// Whether a pane draws GLYPH: not a video, xwidget, surface or terminal,
+/// Whether a pane draws GLYPH: not a surface or terminal,
 /// whose players and views live in the master.
 fn drawn_in_panes(glyph: &FrameGlyph) -> bool {
     match glyph {
@@ -364,7 +357,7 @@ fn drawn_in_panes(glyph: &FrameGlyph) -> bool {
         | FrameGlyph::Border { .. }
         | FrameGlyph::ScrollBar { .. }
         | FrameGlyph::Background { .. } => true,
-        FrameGlyph::Video { .. } | FrameGlyph::Xwidget { .. } | FrameGlyph::Surface { .. } => false,
+        FrameGlyph::Surface { .. } => false,
         #[cfg(feature = "romacs-term")]
         FrameGlyph::Terminal { .. } => false,
     }
@@ -378,11 +371,6 @@ fn relabel_glyph(glyph: &mut FrameGlyph, own: DisplayWindowId, master: DisplayWi
     if let Some(slot) = glyph.slot_id_mut().filter(|slot| slot.window_id == own) {
         slot.window_id = master;
     }
-}
-
-fn relabel_cursor(cursor: &mut WindowCursor, master: DisplayWindowId) {
-    cursor.window_id = master;
-    cursor.slot_id.window_id = master;
 }
 
 /// ENTRY, an animation and its key, moved from window OWN to MASTER; None

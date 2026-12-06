@@ -90,8 +90,6 @@ fn text_face(frame: &mut FrameGlyphBuffer, id: u32, bg: Color) {
 /// EXTRAS.
 #[expect(
     clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
     clippy::too_many_lines,
     reason = "one view's whole frame, built in one place from a test's few rows and columns"
 )]
@@ -210,20 +208,17 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
         }
     }
     let (row, col) = view.cursor;
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: window,
-        charpos: 0,
-        row,
-        col: col as u16,
-        slot_id: DisplaySlotId { window_id: window, row: (cursor_y / ROW).round() as u32, col: col as u16 },
         x: 2.0 + col as f32 * CELL,
         y: cursor_y,
         width: CELL,
         height: height(view.first + row),
-        ascent: 6.0,
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + col as f32 * CELL, width: CELL, byte: None }),
     });
     frame
 }
@@ -283,7 +278,7 @@ fn scrolled_through_picture_equals_whole(scale: f32, extras: Extras) {
         let mapping = mapping_for_scale(&frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
-        h.renderer.render_frame_glyphs(&whole_view, &frame, &mut h.atlas, mapping, true, None, None);
+        h.renderer.render_frame_glyphs(&whole_view, &frame, &mut h.atlas, mapping, true, None);
         let whole = read_tex(&h.renderer, &whole_texture);
         let (texture, view) = make_tex(&h.renderer, "through-picture");
         let target = PaintTarget { view: &view, mapping, cursor_visible: true };
@@ -426,7 +421,7 @@ fn drawn_whole(h: &mut Harness, frame: &FrameGlyphBuffer) -> Vec<u8> {
     let mapping = mapping_for_scale(frame, W, H, 1.0);
     h.atlas.set_current_frame_fonts(frame.font_bindings());
     let (texture, view) = make_tex(&h.renderer, "whole");
-    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping, false, None, None);
+    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping, false, None);
     read_tex(&h.renderer, &texture)
 }
 
@@ -440,7 +435,7 @@ fn through_picture(h: &mut Harness, frames: &[FrameGlyphBuffer], scale: f32) -> 
         let mapping = mapping_for_scale(frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
-        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, false, None, None);
+        h.renderer.render_frame_glyphs(&whole_view, frame, &mut h.atlas, mapping, false, None);
         let whole = read_tex(&h.renderer, &whole_texture);
         let (texture, view) = make_tex(&h.renderer, "through-picture");
         let target = PaintTarget { view: &view, mapping, cursor_visible: false };

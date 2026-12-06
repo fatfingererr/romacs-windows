@@ -35,21 +35,6 @@ impl WgpuRenderer {
         self.caches.image.memory_usage()
     }
 
-    /// Realize chrome using its owning window's scale, not the last drawn window.
-    pub fn load_toolbar_icon(&mut self, key: &romacs_display_protocol::ToolBarIconKey) -> ImageId {
-        match key.source() {
-            romacs_display_protocol::ToolBarImageSource::File { path } => {
-                self.caches.image.load_file(
-                    path,
-                    key.size_spec(),
-                    ImageRotation::None,
-                    key.colors(),
-                    key.realization().device_scale(),
-                )
-            }
-        }
-    }
-
     /// Load image from data with pre-allocated ID (for threaded mode)
     #[allow(clippy::too_many_arguments)]
     pub fn load_image_data_with_id(
@@ -197,7 +182,7 @@ impl WgpuRenderer {
         height: u32,
         animate: bool,
         fps: Option<u32>,
-        channel0: Option<crate::shader_surface::SurfaceChannelSource>,
+        channel0: Option<u32>,
         recreatable: bool,
     ) -> Result<(), String> {
         let layout = self.caches.image.bind_group_layout();
@@ -396,30 +381,13 @@ impl WgpuRenderer {
     }
 
     /// Render pending shader-surface passes (call each frame before the main
-    /// pass samples the surface textures). Image/video channels resolve here,
-    /// where every cache is visible; missing/not-ready sources fall back to
-    /// transparent black inside the surface cache.
+    /// pass samples the surface textures).
     pub fn process_shader_surfaces(&mut self) {
-        use crate::shader_surface::SurfaceChannelSource;
         let sample = self.frame_sample;
         self.reconcile_media_budget();
-        let sources = self.caches.surface.external_channel_sources();
-        let mut external = std::collections::HashMap::new();
-        for source in sources {
-            let view = match source {
-                SurfaceChannelSource::Surface(_) => None,
-                SurfaceChannelSource::Image(id) => {
-                    self.caches.image.get(id).map(|cached| cached.view.clone())
-                }
-                SurfaceChannelSource::Video(_) => None,
-            };
-            if let Some(view) = view {
-                external.insert(source, view);
-            }
-        }
         self.caches
             .surface
-            .render_pending(&self.device, &self.queue, &external, sample);
+            .render_pending(&self.device, &self.queue, sample);
     }
 
     /// Whether any animated shader surface was composited recently — drives

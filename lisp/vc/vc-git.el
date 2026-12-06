@@ -3047,4 +3047,15 @@ Also note that there are git stash commands available in the
 
 (provide 'vc-git)
 
+;; Romacs's own git backend for the vc views, one file per view.
+(require 'vc-git-change)
+(require 'vc-git-review)
+(require 'vc-git-status)
+(require 'vc-git-log)
+(require 'vc-git-ops)
+(require 'vc-git-blame)
+(require 'vc-git-reflog)
+(require 'vc-git-bisect)
+(require 'vc-git-rebase)
+
 ;;; vc-git.el ends here

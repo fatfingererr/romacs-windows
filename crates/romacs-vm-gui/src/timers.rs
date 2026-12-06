@@ -46,6 +46,8 @@ pub struct Idle {
 /// typed as it began or left by a timer (`with-local-quit`), is the next
 /// key read, and the pass counts as having run.
 pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
+    // The watchdog counts the idle rounds of the evaluator's time awake.
+    romacs_vm_gui::watchdog::idle_round();
     let Some(round) = vm.idle_round(auto_save)? else {
         return Ok(Idle { ran: true, message: false, delay: None });
     };

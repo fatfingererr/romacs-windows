@@ -81,9 +81,10 @@ mod control_tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn hot_handlers_are_fetch_aligned() {
         use audited::*;
-        let typed: [Handler; 21] = [
+        let typed: [Handler; 28] = [
             t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
             t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
+            t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell,
         ];
         for handler in typed.into_iter().chain([mul as Handler]) {
             assert_eq!((handler as usize) % 64, 0);
@@ -1770,6 +1771,7 @@ impl Vm {
         };
         // A leaf's Lisp comes here, by pending variables, `safe_call' and
         // watchers: it sees the leaf's frame, whichever way it came.
+        // REENTRY(leaf_lisp, rooted): FUNCTION and ARGS, on the native stack, become the trampoline's registers at its entry, before anything can collect
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
             // REENTRY(execute_args_once, suspended): the caller set its engine aside; ARGS become the callee's registers before it can collect
@@ -2401,42 +2403,8 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.handler = unbind;
             i.a = a;
         }
-        Op::ReadCell(a, b) => {
-            i.handler = read_cell;
-            i.a = a;
-            i.b = b;
-        }
-        Op::WriteCell(a, b) => {
-            i.handler = write_cell;
-            i.a = a;
-            i.b = b;
-        }
-        Op::BindLate(a, b) => {
-            i.handler = bind_late;
-            i.a = a;
-            i.b = b;
-        }
-        Op::UnbindLate(a) => {
-            i.handler = unbind_late;
-            i.a = a;
-        }
-        Op::ReadLate(a, b, c) => {
-            i.handler = read_late;
-            i.a = a;
-            i.b = b;
-            i.c = code::narrow(c);
-        }
-        Op::LateForwarded(a, b) => {
-            i.handler = late_forwarded;
-            i.a = a;
-            i.b = b;
-        }
-        Op::WriteLate(a, b, c) => {
-            i.handler = write_late;
-            i.a = a;
-            i.b = b;
-            i.c = code::narrow(c);
-        }
+        // A late binding's or a capture cell's handler and operands are
+        // validation's too (`code::install_typed`).
         // A branch's target is `Inst::branch`, its handler validation's; a
         // jump has no operand to lower.
         Op::Unless(a, _) => i.a = a,
@@ -2779,98 +2747,6 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             return cold(e, r, pc);
         }
         *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
-}
-// Late bindings (Op::BindLate): the common case, a binding made lexically,
-// stays on the hot path; a dynamic one goes cold.
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn bind_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        if e.vm.slot_is_special((*pc).a) { return cold(e, r, pc); }
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn unbind_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        if !late_read(&e, *r.add((*pc).a)).is_some_and(|v| v != Value::UNBOUND) { return cold(e, r, pc); }
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn read_late(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        match late_read(&e, *r.add((*pc).b)) {
-            Some(v) if v != Value::UNBOUND => *r.add((*pc).a) = v,
-            _ => return cold(e, r, pc),
-        }
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn late_forwarded(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        *r.add((*pc).a) = if late_get(&e, *r.add((*pc).b)) == Value::UNBOUND { Value::TRUE } else { Value::NIL };
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn write_late(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        if late_get(&e, *r.add((*pc).a)) == Value::UNBOUND { return cold(e, r, pc); }
-        let value = *r.add((*pc).b);
-        if !late_set_cell(&mut e, *r.add((*pc).a), value) { *r.add((*pc).a) = value; }
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn read_cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let v = *r.add((*pc).b);
-        if !v.tag_is(5) {
-            return fail(&mut e, "cell required");
-        }
-        *r.add((*pc).a) = e.vm.read_capture_cell(v.payload() as usize);
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn write_cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let v = *r.add((*pc).a);
-        if !v.tag_is(5) {
-            return fail(&mut e, "cell required");
-        }
-        e.vm.write_capture_cell(v.payload() as usize, *r.add((*pc).b));
         advance(e, r, pc)
     }
 }
@@ -4588,10 +4464,15 @@ unsafe fn generated_step(
             debug_assert_eq!(r, e.regs, "a call runs in the current frame");
             return Continue::Read(Box::new((Pc::new(pc), Imm::new(e.vm, target).expect("a primitive"), base + start, argc)));
         }
+        // A leaf that runs Lisp (`Vm::leaf_lisp`: `eval`'s expansion, a
+        // watcher) nests at this engine's depth, as a lend does: published
+        // for the call, the old one back after it.
+        let saved_depth = e.swap_eval_depth();
         let step = {
             let _native = crate::stall_sample::NativeGuard::enter(target.0);
             e.vm.call_generated(target, base + start, argc)
         };
+        e.vm.mutator.eval_depth = saved_depth;
         // A poll the call asked for (`Vm::poll_requested`) is `leave_native`'s,
         // which every way out of the step reaches: its value, a collection, an
         // escape (`route_escape`), or a call step's last continuation.
@@ -5895,14 +5776,6 @@ fn write_failed(e: &mut Engine<'_>, outcome: Result<()>, value: Value) -> Result
 #[inline(always)]
 fn late_get(e: &Engine<'_>, v: Value) -> Value {
     if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
-}
-/// `late_get` of the value V a late binding's register holds, without a
-/// call: V itself, or an unpaired cell's value; None for a paired cell,
-/// whose read is `cold`'s. The late handlers' common case, kept free of
-/// calls so it saves no registers.
-#[inline(always)]
-fn late_read(e: &Engine<'_>, v: Value) -> Option<Value> {
-    if v.tag_is(5) { e.vm.unpaired_cell(v.payload() as usize) } else { Some(v) }
 }
 /// `late_get` in the current frame, bounds-checked: for orchestration.
 fn late_value(e: &Engine<'_>, reg: usize) -> Value {

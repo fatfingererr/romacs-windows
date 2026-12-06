@@ -78,12 +78,10 @@ impl RenderApp {
                         emacs_frame_id: frame_id.get(),
                     },
                 );
-                if let Some(presentation) = transition.replaced.and_then(|replaced| {
-                    primary_frame.route_presentation_retirement(replaced.get())
-                }) {
+                if let Some(replaced) = transition.replaced {
                     self.comms.send_input(
                         crate::thread_comm::InputEvent::PresentationRetired {
-                            presentation,
+                            presentation: replaced.get(),
                         },
                     );
                 }
@@ -123,14 +121,10 @@ impl RenderApp {
                             emacs_frame_id: frame_id.get(),
                         },
                     );
-                    if let Some(presentation) =
-                        transition.replaced.and_then(|replaced| {
-                            ws.render.route_presentation_retirement(replaced.get())
-                        })
-                    {
+                    if let Some(replaced) = transition.replaced {
                         self.comms.send_input(
                             crate::thread_comm::InputEvent::PresentationRetired {
-                                presentation,
+                                presentation: replaced.get(),
                             },
                         );
                     }
@@ -157,23 +151,6 @@ impl RenderApp {
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     ) -> Option<ActivePresentationTransition> {
-        use romacs_display_protocol::frame_chrome::FrameChromeKind;
-        if frame.frame_chrome.band(FrameChromeKind::MenuBar).is_none() {
-            render.chrome.interaction.clear_menu_bar();
-        }
-        if frame.frame_chrome.band(FrameChromeKind::ToolBar).is_none() {
-            render.chrome.interaction.clear_toolbar();
-        }
-        if frame
-            .frame_chrome
-            .band(FrameChromeKind::CompactBar)
-            .is_none()
-        {
-            render.chrome.interaction.clear_compact_bar();
-        }
-        if frame.frame_chrome.band(FrameChromeKind::TabBar).is_none() {
-            render.chrome.interaction.clear_tab_bar();
-        }
         let presentation = render.set_current_frame(Some(frame));
         Self::sync_render_cursor(render);
         render.mark_dirty();
@@ -191,18 +168,9 @@ impl RenderApp {
         if active_cursor.is_none() {
             for entry in render.compositor.child_frames.frames.values() {
                 if let Some(cursor) = entry.frame.active_cursor() {
-                    // Resolve through the shared cursor_draw_rect (where the
-                    // static cursor draws), not the grid-approximate cursor
-                    // geometry; see cursor_target_for_frame.
-                    let (x, y, width, height) = entry.frame.cursor_draw_rect(
-                        cursor.slot_id,
-                        cursor.style,
-                        cursor.ascent,
-                        (cursor.x, cursor.y, cursor.width, cursor.height),
-                    );
                     active_cursor = Some(CursorTarget::new(
                         cursor.window_id.get(),
-                        (x, y, width, height),
+                        cursor.rect(),
                         entry.frame_id,
                     ));
                     break;

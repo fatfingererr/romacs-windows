@@ -1140,5 +1140,22 @@ error event raised on a session, newest first, and `sent' each line written."
       (should-not (romacs-agent-queue session))
       (should-not (romacs-agent-store-queued id)))))
 
+(ert-deftest romacs-agent-a-message-brings-a-settled-session-back ()
+  ;; The user's message, or another session's, makes a settled session
+  ;; active again; Romacs's own prompt leaves it settled.
+  (let (sent)
+   (romacs-agent-queue-tests--writing sent
+    (let ((session (romacs-agent-test-attach
+                    (romacs-agent--make :id "77777777-6666-4777-8888-999999999999" :harness 'claude :state 'running)
+                    t)))
+      (romacs-agent-settle session)
+      (romacs-agent--admit session (romacs-agent-item "own" :own "renew-note" :kind 'next))
+      (should (romacs-agent-settled-p session))
+      (romacs-agent-send-later session "from the user" nil nil nil nil t)
+      (should-not (romacs-agent-settled-p session))
+      (romacs-agent-settle session)
+      (romacs-agent-send-later session "from a child" nil nil #'always '((:from "child")))
+      (should-not (romacs-agent-settled-p session))))))
+
 (provide 'romacs-agent-queue-tests)
 ;;; romacs-agent-queue-tests.el ends here

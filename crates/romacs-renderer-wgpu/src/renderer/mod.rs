@@ -43,7 +43,8 @@ mod layer_media;
 mod layer_text;
 mod media;
 mod models;
-mod pointer_override;
+mod clip;
+mod overhang;
 mod resources;
 mod root_picture;
 pub use root_picture::{Painted, PaintTarget, RootPicture};
@@ -183,9 +184,6 @@ impl WgpuRenderer {
             scale_factor,
         )
     }
-
-    /// Create a renderer whose native video adapters share this render
-    /// thread's wake source and device generation.
 
     /// Internal helper that creates the renderer with the given device/queue.
     ///
@@ -555,10 +553,6 @@ impl WgpuRenderer {
         // Create image cache (also creates its bind group layout)
         let image_cache = ImageCache::new(&device);
 
-        // Create video cache
-
-        // Create the WebView texture cache.
-
         // Create shader-surface cache
         let shader_surface_cache = crate::shader_surface_cache::ShaderSurfaceCache::new(&device);
 
@@ -753,7 +747,7 @@ impl WgpuRenderer {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &rounded_rect_shader,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some("fs_stencil"),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: target_format,
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -1362,10 +1356,6 @@ impl WgpuRenderer {
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }
-
-    // =========== Image Loading Methods ===========
-
-    // =========== Video Loading Methods ===========
 
     /// Get the surface format
     pub fn surface_format(&self) -> wgpu::TextureFormat {

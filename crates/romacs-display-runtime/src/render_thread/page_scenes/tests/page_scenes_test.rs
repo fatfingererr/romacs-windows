@@ -15,6 +15,7 @@ pub(super) fn frame(window: u64, rows: u32, cols: u16) -> FrameGlyphBuffer {
                 window_id: DisplayWindowId::new(window as i64),
                 row_role: GlyphRowRole::Text,
                 clip_rect: None,
+                ink_clip: None,
                 slot_id: DisplaySlotId { window_id: DisplayWindowId::new(window as i64), row, col },
                 bidi_level: 0,
                 char: ' ',
@@ -27,6 +28,7 @@ pub(super) fn frame(window: u64, rows: u32, cols: u16) -> FrameGlyphBuffer {
                 ascent: 16.0,
                 face_id: FaceId::new(3),
                 box_vertical_edges: BoxVerticalEdges::Both,
+                byte: None,
             });
         }
     }

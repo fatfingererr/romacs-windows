@@ -684,10 +684,7 @@ are now: what changed since stays."
 
 (defun romacs-attach-edit-caption (caption)
   "Caption the selected chip CAPTION (empty for none)."
-  (interactive
-   ;; The prompt reads with edit mode's keys suspended: its RET ends the read.
-   (let ((overriding-terminal-local-map nil))
-     (list (read-string "Caption: " (plist-get (nth (or (romacs-attach--index) 0) romacs-attach-items) :caption)))))
+  (interactive (list (romacs-attach--read-caption)))
   (romacs-attach-set-items (romacs-attach-caption romacs-attach-items romacs-attach--selected
                                                   (and (not (string-empty-p caption)) caption))))
 
@@ -730,6 +727,22 @@ one of them opened (a caption's prompt)."
         (and (not (eq this-command quit))
              (seq-some (lambda (map) (eq this-command (lookup-key (symbol-value map) (this-command-keys-vector)))) maps)))))
 
+(defvar romacs-attach--edit-exit nil
+  "The function that ends edit mode's transient map while edit mode lasts,
+else nil.")
+
+(defun romacs-attach--read-caption ()
+  "Read the selected chip's caption with edit mode's map set aside, so the
+prompt's keys (RET) are the minibuffer's, and put the map back after only
+when the same edit mode outlived the read: a command outside the prompt
+ends it, and its map then stays gone."
+  (let ((exit romacs-attach--edit-exit))
+    (internal-pop-keymap romacs-attach-edit-map 'overriding-terminal-local-map)
+    (unwind-protect
+        (read-string "Caption: " (plist-get (nth (or (romacs-attach--index) 0) romacs-attach-items) :caption))
+      (when (and exit (eq exit romacs-attach--edit-exit))
+        (internal-push-keymap romacs-attach-edit-map 'overriding-terminal-local-map)))))
+
 ;;;###autoload
 (defun romacs-attach-edit (&optional id)
   "Edit the current tray's chips, from chip ID (the last by default).
@@ -738,17 +751,20 @@ runs as usual.  Removed owned files are deleted when it ends."
   (interactive)
   (unless romacs-attach-items (user-error "No attachments"))
   (let ((buffer (current-buffer)))
+    (when romacs-attach--edit-exit (funcall romacs-attach--edit-exit))
     (romacs-attach--select (or id (plist-get (car (last romacs-attach-items)) :id)))
     ;; The viewer opened from a chip keeps the mode while it shows.
-    (set-transient-map romacs-attach-edit-map
-                       (romacs-attach--in-maps '(romacs-attach-edit-map romacs-attach-view-map)
-                                               #'romacs-attach-edit-quit)
-                       (lambda ()
-                         (when (buffer-live-p buffer)
-                           (with-current-buffer buffer
-                             (romacs-attach-delete-owned (mapcar #'cdr romacs-attach--removed))
-                             (setq romacs-attach--removed nil)
-                             (romacs-attach--select nil)))))))
+    (setq romacs-attach--edit-exit
+          (set-transient-map romacs-attach-edit-map
+                             (romacs-attach--in-maps '(romacs-attach-edit-map romacs-attach-view-map)
+                                                     #'romacs-attach-edit-quit)
+                             (lambda ()
+                               (setq romacs-attach--edit-exit nil)
+                               (when (buffer-live-p buffer)
+                                 (with-current-buffer buffer
+                                   (romacs-attach-delete-owned (mapcar #'cdr romacs-attach--removed))
+                                   (setq romacs-attach--removed nil)
+                                   (romacs-attach--select nil))))))))
 
 (defun romacs-attach-delete-backward (fallback)
   "At ANCHOR's position with items, enter edit mode on the last chip;

@@ -231,18 +231,6 @@ impl BoxRunMembership {
 }
 
 impl BoxVerticalEdges {
-    #[cfg(test)]
-    /// Stable compact representation for retained-row identity.
-    pub(crate) const fn hash_code(self) -> u8 {
-        match self {
-            Self::Unboxed => 0,
-            Self::Neither => 4,
-            Self::Left => 5,
-            Self::Right => 6,
-            Self::Both => 7,
-        }
-    }
-
     pub const fn membership(self) -> BoxRunMembership {
         BoxRunMembership::from_boxed(!matches!(self, Self::Unboxed))
     }
@@ -486,16 +474,6 @@ impl BasicFaceId {
         name.parse().ok()
     }
 
-    /// Look up a basic face by GNU's fixed `enum face_id` value.
-    pub fn from_gnu_code(code: u32) -> Option<Self> {
-        Self::try_from(code).ok()
-    }
-
-    /// Return the canonical basic face name.
-    pub fn name(self) -> &'static str {
-        self.into()
-    }
-
     /// Return GNU's fixed `enum face_id` value.
     pub fn gnu_code(self) -> u32 {
         self.into()
@@ -654,8 +632,8 @@ pub struct Face {
     /// layout stays stable for existing readers.
     pub lisp_name: Option<String>,
 
-    /// The face's primary resolved font, referencing the frame state's
-    /// resolved font table (`FrameDisplayState::fonts`). When present, the
+    /// The face's primary resolved font, referencing the frame's resolved
+    /// font table (`FrameGlyphBuffer::fonts`). When present, the
     /// renderer must rasterize with exactly this font instead of re-running
     /// semantic selection from `font_family`/`font_weight`/attributes.
     pub default_resolved_font_id: Option<crate::font::ResolvedFontId>,

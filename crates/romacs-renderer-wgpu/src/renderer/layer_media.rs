@@ -1,12 +1,12 @@
 //! Inline media draw phases of `render_frame_glyphs` (z-order step 7):
-//! images, videos, and WebKit xwidget views.
+//! images and shader surfaces.
 
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use romacs_display_protocol::types::Rect;
 
 use crate::shader_surface_cache::ShaderSurfaceCache;
 
-use super::super::vertex::{GlyphVertex, RectVertex};
+use super::super::vertex::GlyphVertex;
 use super::WgpuRenderer;
 use super::frame_pass::FramePassCtx;
 
@@ -219,15 +219,6 @@ pub(super) fn textured_quad_vertices_uv(
     ]
 }
 
-
-/// Resolve scene geometry and native sampling metadata together from one
-/// immutable preparation. Root and child-frame paths share this operation so
-/// neither re-queries video state between vertex generation and binding.
-
-/// One canonical preparation for root and child inline-video passes. It owns
-/// ID discovery, generation-checked frame preparation, clipping, and native
-/// sampling transforms so the two render targets cannot drift.
-
 impl WgpuRenderer {
     /// Draw inline images on top of text.
     pub(super) fn draw_inline_images(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
@@ -235,9 +226,8 @@ impl WgpuRenderer {
         // Gather quads for images with a ready texture (same skip logic the
         // per-quad draw used), then upload once and draw per-image ranges.
         let mut quads = Vec::new();
-        let mut relief_vertices: Vec<RectVertex> = Vec::new();
 
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for glyph in &frame_glyphs.glyphs {
             if let FrameGlyph::Image {
                 image_id,
                 source_rect,
@@ -364,25 +354,6 @@ impl WgpuRenderer {
                         tex_v_max,
                     ),
                 });
-                if let Some(override_paint) =
-                    ctx.params.pointer_override.image_override(glyph_index)
-                    && let romacs_display_protocol::PointerDrawMode::ImageRelief(relief) =
-                        override_paint.mode()
-                {
-                    let relief_clip = ctx
-                        .params
-                        .pointer_override
-                        .image_clip(glyph_index, clip_rect.as_ref());
-                    super::pointer_override::append_clipped_relief(
-                        &mut relief_vertices,
-                        *x,
-                        *y,
-                        *width,
-                        *height,
-                        relief,
-                        relief_clip.as_ref(),
-                    );
-                }
             }
         }
 
@@ -395,7 +366,7 @@ impl WgpuRenderer {
             .image
             .upload(&self.device, &self.queue, &all_vertices);
 
-        // Pipeline + uniforms are set even with zero images: the inline-video
+        // Pipeline + uniforms are set even with zero images: the surface
         // phase that follows inherits this pipeline state.
         let render_pass = &mut ctx.pass;
         render_pass.set_pipeline(&self.pipelines.image);
@@ -409,14 +380,7 @@ impl WgpuRenderer {
                 render_pass.draw((i * 6) as u32..(i * 6 + 6) as u32, 0..1);
             }
         }
-        self.draw_rect_vertex_layer(&mut ctx.pass, &relief_vertices);
-        // Feature-gated video rendering intentionally inherits the image
-        // pipeline from this phase, so restore it after relief edges.
-        ctx.pass.set_pipeline(&self.pipelines.image);
     }
-
-    /// Draw inline videos (inherits the image pipeline set by the inline
-    /// image phase).
 
     /// Draw inline shader surfaces (image pipeline, alpha blended; a
     /// premultiplied surface through the composition pipeline). Also

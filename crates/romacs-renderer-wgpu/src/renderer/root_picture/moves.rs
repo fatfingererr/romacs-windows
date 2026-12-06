@@ -289,43 +289,20 @@ fn moved_glyph(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> bool {
 /// whether NEW is OLD moved DY down, its slot aside, compared field by field
 /// (every field named, so one added to the glyph is compared here too).
 fn moved_text(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
+    moved_char(old, new, dy).or_else(|| moved_stretch(old, new, dy))
+}
+
+/// `moved_text` for two characters.
+fn moved_char(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
     let same = |a: f32, b: f32| a.to_bits() == b.to_bits();
     match (old, new) {
         (
-            FrameGlyph::Char {
-                window_id,
-                row_role,
-                clip_rect,
-                slot_id: _,
-                bidi_level,
-                char,
-                composed,
-                x,
-                y,
-                baseline,
-                width,
-                height,
-                ascent,
-                face_id,
-                box_vertical_edges,
-            },
-            FrameGlyph::Char {
-                window_id: window_id2,
-                row_role: row_role2,
-                clip_rect: clip_rect2,
-                slot_id: _,
-                bidi_level: bidi_level2,
-                char: char2,
-                composed: composed2,
-                x: x2,
-                y: y2,
-                baseline: baseline2,
-                width: width2,
-                height: height2,
-                ascent: ascent2,
-                face_id: face_id2,
-                box_vertical_edges: box_vertical_edges2,
-            },
+            FrameGlyph::Char { window_id, row_role, clip_rect, ink_clip, slot_id: _, bidi_level, char, composed,
+                               x, y, baseline, width, height, ascent, face_id, box_vertical_edges, byte },
+            FrameGlyph::Char { window_id: window_id2, row_role: row_role2, clip_rect: clip_rect2, ink_clip: ink_clip2, slot_id: _,
+                               bidi_level: bidi_level2, char: char2, composed: composed2, x: x2, y: y2, baseline: baseline2,
+                               width: width2, height: height2, ascent: ascent2, face_id: face_id2, box_vertical_edges: box_vertical_edges2,
+                               byte: byte2 },
         ) => Some(
             char == char2
                 && same(*x, *x2)
@@ -338,10 +315,20 @@ fn moved_text(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
                 && window_id == window_id2
                 && row_role == row_role2
                 && clip_rect == clip_rect2
+                && ink_clip == ink_clip2
                 && bidi_level == bidi_level2
                 && composed == composed2
-                && box_vertical_edges == box_vertical_edges2,
+                && box_vertical_edges == box_vertical_edges2
+                && byte == byte2,
         ),
+        _ => None,
+    }
+}
+
+/// `moved_text` for two stretches.
+fn moved_stretch(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
+    let same = |a: f32, b: f32| a.to_bits() == b.to_bits();
+    match (old, new) {
         (
             FrameGlyph::Stretch {
                 window_id,

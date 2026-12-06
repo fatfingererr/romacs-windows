@@ -13,16 +13,6 @@ pub fn decode_xbm_data(data: &[u8], fg: [u8; 4], bg: [u8; 4]) -> Option<(u32, u3
     constrain_and_return(width, height, rgba)
 }
 
-/// Decode XBM image from a file path.
-pub fn decode_xbm_file(
-    path: &std::path::Path,
-    fg: [u8; 4],
-    bg: [u8; 4],
-) -> Option<(u32, u32, Vec<u8>)> {
-    let data = std::fs::read(path).ok()?;
-    decode_xbm_data(&data, fg, bg)
-}
-
 /// Query XBM dimensions without full decode (header only).
 pub fn query_xbm_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     let text = std::str::from_utf8(data).ok()?;

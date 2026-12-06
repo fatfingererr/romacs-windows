@@ -3,12 +3,15 @@
 //! display a framed helper is told of, and the thread that reads its paints
 //! from a frame socket, as the render thread runs it.
 
+#[cfg(feature = "browser-testing")]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+#[cfg(feature = "browser-testing")]
 use std::sync::Arc;
 
 use romacs_renderer_wgpu::gpu_policy::test_gpu;
 
+#[cfg(feature = "browser-testing")]
 use super::{Gpu, Shared, run};
 
 /// The renderer's device, when it imports DMA-BUFs.
@@ -30,12 +33,15 @@ pub fn helper_binary() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// An import thread's state on the renderer's device.
+/// An import thread's state on the renderer's device, for a test outside
+/// this crate.
+#[cfg(feature = "browser-testing")]
 pub struct Import {
     shared: Arc<Shared>,
     display: romacs_dmabuf::Display,
 }
 
+#[cfg(feature = "browser-testing")]
 impl Import {
     /// On the renderer's device; None when it imports no DMA-BUFs.
     #[must_use]

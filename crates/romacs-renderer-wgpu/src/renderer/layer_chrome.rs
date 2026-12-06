@@ -154,31 +154,23 @@ impl WgpuRenderer {
             cursor_glow: cursor_glow_vertices,
             cursors: cursor_vertices,
         };
-        // One entry per window (selected window's entry is `active`); every
-        // cursor draws through the shared cursor_draw_rect, so a non-selected
-        // window's box lands on its glyph cell just like the selected one,
-        // under line numbers or scaled fonts.
+        // One entry per window (selected window's entry is `active`), each
+        // drawn at the exact rect layout gave it.
         for cursor in &frame_glyphs.window_cursors {
-            self.emit_window_cursor(frame_glyphs, cursor, cursor_visible, &mut layers);
+            self.emit_window_cursor(cursor, cursor_visible, &mut layers);
         }
         layers
     }
 
-    /// CURSOR of FRAME's visuals into LAYERS.
+    /// CURSOR's visuals into LAYERS.
     fn emit_window_cursor(
         &mut self,
-        frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
         cursor: &romacs_display_protocol::frame_glyphs::WindowCursor,
         cursor_visible: bool,
         layers: &mut ChromeLayerVertices,
     ) {
         self.emit_cursor_visual(
-            frame.cursor_draw_rect(
-                cursor.slot_id,
-                cursor.style,
-                cursor.ascent,
-                (cursor.x, cursor.y, cursor.width, cursor.height),
-            ),
+            cursor.rect(),
             cursor.style,
             &cursor.color,
             cursor.cursor_fg,
@@ -207,7 +199,7 @@ impl WgpuRenderer {
                     cursor_glow: Vec::new(),
                     cursors: Vec::new(),
                 };
-                self.emit_window_cursor(frame, cursor, cursor_visible, &mut layers);
+                self.emit_window_cursor(cursor, cursor_visible, &mut layers);
                 bounding_box(
                     layers
                         .cursor_bg

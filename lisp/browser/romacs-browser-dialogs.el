@@ -172,7 +172,8 @@ an existing file is replaced only if the user says so, else nil."
 answer or a directory: their names, in order."
   (let ((files nil) (done nil))
     (while (not done)
-      (let ((file (read-file-name (format "%s[%d chosen, RET to finish] " prompt (length files)) dir "" t)))
+      (let ((file (read-file-name (format "%s[%d chosen, %s to finish] " prompt (length files)
+                                                  (substitute-command-keys "\\<minibuffer-local-map>\\[exit-minibuffer]")) dir "" t)))
         (if (or (string-empty-p file) (file-directory-p file))
             (setq done t)
           (push file files)

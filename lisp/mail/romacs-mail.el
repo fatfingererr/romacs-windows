@@ -126,8 +126,9 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   "Face for message header values."
   :group 'romacs-mail)
 
-(defface romacs-mail-header-subject '((t :inherit bold :height 1.1))
-  "Face for the thread subject banner."
+(defface romacs-mail-header-subject '((t :inherit (bold romacs-mail-subject) :height 1.1))
+  "Face for the thread subject banner: the text's foreground, never the
+grey of an unselected window's header line."
   :group 'romacs-mail)
 
 (defface romacs-mail-header-strip '((t :inherit mode-line-inactive :box nil :extend t))
@@ -481,23 +482,6 @@ cannot show, unless there are none."
         (cond ((<= (+ (string-width line) (if (string-empty-p line) 0 1) (string-width tail)) max-cols)
                (concat line (if (string-empty-p line) "" " ") tail))
               ((= whole 0) (if (string-empty-p line) "" line)))))))
-
-(defun romacs-mail-fit-key-hints (pairs max-cols &optional label-face)
-  "Format whole key-hint PAIRS joined by ` · ' fitting within MAX-COLS columns.
-Each element of PAIRS is passed to `romacs-key-hint' with LABEL-FACE."
-  (let ((face (or label-face 'romacs-mail-muted))
-        (kept nil)
-        (used 0))
-    (while pairs
-      (let* ((piece (romacs-key-hint (car pairs) face))
-             (pw (string-width piece))
-             (sep (if kept 3 0)))
-        (if (<= (+ used sep pw) max-cols)
-            (progn (push piece kept)
-                   (setq used (+ used sep pw)
-                         pairs (cdr pairs)))
-          (setq pairs nil))))
-    (mapconcat #'identity (nreverse kept) (propertize " · " 'face face))))
 
 (defun romacs-mail-truncate-width (text max-cols)
   "Truncate TEXT to at most MAX-COLS display columns using `…'.

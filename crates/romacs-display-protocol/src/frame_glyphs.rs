@@ -9,11 +9,8 @@ use crate::face::{
     BoxBorderStyle, BoxType, BoxVerticalEdges, Face, FaceAttributes, UnderlineStyle,
 };
 use crate::types::{
-    Color, DisplayFrameId, DisplayWindowId, FaceId, ImageId, Px, Rect, SurfaceId, VideoId,
-    WebViewId, XwidgetId,
+    Color, DisplayFrameId, DisplayWindowId, FaceId, ImageId, Px, Rect, SurfaceId,
 };
-use crate::xwidget_extent::XwidgetPresentationGeometry;
-use crate::FrameSpace;
 use rustc_hash::FxHashMap as HashMap;
 
 pub use crate::cursor::{CursorKind, CursorSpec, CursorStyle};
@@ -42,6 +39,9 @@ pub enum GlyphRowRole {
     TabBar,
     /// Frame-level status bar row (VM2-STATUS-BAR).
     StatusBar,
+    /// A text row's line-number gutter: drawn with the text, but no
+    /// character of the buffer.
+    LineNumber,
 }
 
 impl GlyphRowRole {
@@ -52,14 +52,18 @@ impl GlyphRowRole {
             Self::TabLine | Self::HeaderLine | Self::ModeLine | Self::TabBar | Self::StatusBar
         )
     }
+
+    /// True for a window's text rows, their line-number gutter included.
+    #[must_use]
+    pub fn is_text_row(self) -> bool {
+        matches!(self, Self::Text | Self::LineNumber)
+    }
 }
 
-/// Stable identity for one materialized display slot within a frame.
-///
-/// This is the shared contract between layout and rendering for
-/// "the thing under point": the cursor points at a slot id, and the
-/// renderer can target that exact slot instead of re-discovering it
-/// from geometry.
+/// Stable identity for one materialized display slot within a frame: the
+/// grid cell a glyph occupies, which text animation and retained pictures
+/// key glyphs by. A cursor is never placed by it; layout gives each cursor
+/// its exact rect ([`WindowCursor`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct DisplaySlotId {
     /// Window that owns the slot.
@@ -110,9 +114,8 @@ impl Default for DisplaySlotId {
 ///
 /// These fields were previously inlined on every character glyph as pure
 /// denormalization of the glyph's `face_id`. They are now resolved on demand
-/// from the frame face table by [`FrameGlyphBuffer::resolved_face`] (and the
-/// identical layout-side [`crate::glyph_matrix::FrameDisplayState`] resolver),
-/// keeping the per-glyph payload small.
+/// from the frame face table by [`FrameGlyphBuffer::resolved_face`], keeping
+/// the per-glyph payload small.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaterializedFaceData {
     pub fg: Color,
@@ -170,6 +173,11 @@ pub enum FrameGlyph {
         row_role: GlyphRowRole,
         /// Authoritative clip rect in frame coordinates.
         clip_rect: Option<Rect>,
+        /// Where the character's own raster may draw, when wider than
+        /// `clip_rect`, which still bounds its face paint (background, box,
+        /// decorations): ink past the text area into its window's fringe.
+        #[serde(default)]
+        ink_clip: Option<Rect>,
         /// Stable identity of the covered display slot.
         slot_id: DisplaySlotId,
         /// Bidirectional resolved level for this displayed glyph.
@@ -198,10 +206,10 @@ pub enum FrameGlyph {
         /// Foreground/background colors, font weight/size, italic, and the
         /// underline/strike-through/overline/overstrike decorations are NOT
         /// stored per glyph; they are resolved from the frame face table by
-        /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. Both
-        /// build paths (`materialize` and `set_face`/`set_face_with_font`)
-        /// populate `FrameGlyphBuffer::faces` for every emitted `face_id`, so
-        /// the lookup is always valid.
+        /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. The
+        /// build path (`set_face`/`set_face_with_font`) populates
+        /// `FrameGlyphBuffer::faces` for every emitted `face_id`, so the
+        /// lookup is always valid.
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
         ///
@@ -209,6 +217,11 @@ pub enum FrameGlyph {
         /// `left_box_line_p` / `right_box_line_p` flags independently control
         /// only the two terminal sides.
         box_vertical_edges: BoxVerticalEdges,
+        /// The byte, from its row's start, of the buffer character it
+        /// shows (GNU's glyph charpos, row-relative so an edit leaves
+        /// other rows' glyphs equal); none for a glyph no buffer
+        /// character makes (bands, line numbers, truncation glyphs).
+        byte: Option<u32>,
     },
 
     /// Stretch (whitespace) glyph
@@ -258,39 +271,7 @@ pub enum FrameGlyph {
         box_vertical_edges: BoxVerticalEdges,
     },
 
-    /// Video glyph (inline in buffer)
-    Video {
-        window_id: DisplayWindowId,
-        row_role: GlyphRowRole,
-        clip_rect: Option<Rect>,
-        slot_id: Option<DisplaySlotId>,
-        video_id: VideoId,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        /// Compositor alpha in the closed interval 0..=1.
-        opacity: f32,
-        face_id: FaceId,
-        box_vertical_edges: BoxVerticalEdges,
-    },
 
-    /// Xwidget glyph (inline in buffer).
-    ///
-    /// [`XwidgetPresentationGeometry`] keeps GNU's three distinct geometries
-    /// together: intrinsic widget content, possibly cropped glyph advance,
-    /// and the window clip.  Native placement, Linux composition, cursor
-    /// geometry, and hit-testing all consume that one typed contract.
-    Xwidget {
-        window_id: DisplayWindowId,
-        row_role: GlyphRowRole,
-        slot_id: Option<DisplaySlotId>,
-        xwidget_id: XwidgetId,
-        webview_id: WebViewId,
-        presentation: XwidgetPresentationGeometry<FrameSpace>,
-        face_id: FaceId,
-        box_vertical_edges: BoxVerticalEdges,
-    },
 
     /// Shader-surface glyph (inline in buffer): a texture the compositor
     /// renders from a user-supplied WGSL shader or uploaded pixels
@@ -400,8 +381,6 @@ impl FrameGlyph {
             FrameGlyph::Char { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Stretch { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Image { row_role, .. } => row_role.is_chrome(),
-            FrameGlyph::Video { row_role, .. } => row_role.is_chrome(),
-            FrameGlyph::Xwidget { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Surface { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::FringeBitmap { row_role, .. } => row_role.is_chrome(),
             FrameGlyph::Border { row_role, .. } => row_role.is_chrome(),
@@ -422,8 +401,6 @@ impl FrameGlyph {
                 Some(*slot_id)
             }
             FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Video { slot_id, .. }
-            | FrameGlyph::Xwidget { slot_id, .. }
             | FrameGlyph::Surface { slot_id, .. } => *slot_id,
             _ => None,
         }
@@ -434,8 +411,6 @@ impl FrameGlyph {
         match self {
             FrameGlyph::Char { slot_id, .. } | FrameGlyph::Stretch { slot_id, .. } => Some(slot_id),
             FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Video { slot_id, .. }
-            | FrameGlyph::Xwidget { slot_id, .. }
             | FrameGlyph::Surface { slot_id, .. } => slot_id.as_mut(),
             _ => None,
         }
@@ -463,12 +438,6 @@ impl FrameGlyph {
             | FrameGlyph::Image {
                 box_vertical_edges, ..
             }
-            | FrameGlyph::Video {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Xwidget {
-                box_vertical_edges, ..
-            }
             | FrameGlyph::Surface {
                 box_vertical_edges, ..
             } => Some(*box_vertical_edges),
@@ -476,35 +445,8 @@ impl FrameGlyph {
         }
     }
 
-    pub(crate) fn set_box_vertical_edges(&mut self, edges: BoxVerticalEdges) {
-        match self {
-            FrameGlyph::Char {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Stretch {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Image {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Video {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Xwidget {
-                box_vertical_edges, ..
-            }
-            | FrameGlyph::Surface {
-                box_vertical_edges, ..
-            } => *box_vertical_edges = edges,
-            _ => {}
-        }
-    }
-
-    /// Pixel rect `(x, y, width, height)` of the cell this glyph occupies. This
-    /// is the authoritative position at which a cursor sitting on the glyph is
-    /// drawn; the cursor's grid-derived `PhysCursor` geometry is only an
-    /// approximation that diverges from the glyph under scaled fonts. Returns
-    /// `None` for glyph kinds that do not occupy a cursor cell (backgrounds,
+    /// Pixel rect `(x, y, width, height)` of the cell this glyph occupies.
+    /// Returns `None` for glyph kinds that occupy no cell (backgrounds,
     /// borders, scroll bars).
     pub fn cell_rect(&self) -> Option<(f32, f32, f32, f32)> {
         match self {
@@ -522,13 +464,6 @@ impl FrameGlyph {
                 height,
                 ..
             }
-            | FrameGlyph::Video {
-                x,
-                y,
-                width,
-                height,
-                ..
-            }
             | FrameGlyph::Surface {
                 x,
                 y,
@@ -536,10 +471,6 @@ impl FrameGlyph {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            FrameGlyph::Xwidget { presentation, .. } => {
-                let slot = presentation.layout_slot_rect();
-                Some((slot.x(), slot.y(), slot.width(), slot.height()))
-            }
             FrameGlyph::Image { slot_rect, .. } => {
                 Some((slot_rect.x, slot_rect.y, slot_rect.width, slot_rect.height))
             }
@@ -595,13 +526,11 @@ impl FrameGlyph {
             FrameGlyph::Char { window_id, .. }
             | FrameGlyph::Stretch { window_id, .. }
             | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Video { window_id, .. }
-            | FrameGlyph::Xwidget { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
             | FrameGlyph::Border { window_id, .. }
             | FrameGlyph::ScrollBar { window_id, .. } => Some(*window_id),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -612,8 +541,6 @@ impl FrameGlyph {
             FrameGlyph::Char { window_id, .. }
             | FrameGlyph::Stretch { window_id, .. }
             | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Video { window_id, .. }
-            | FrameGlyph::Xwidget { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
             | FrameGlyph::Border { window_id, .. }
@@ -631,13 +558,11 @@ impl FrameGlyph {
             FrameGlyph::Char { row_role, .. }
             | FrameGlyph::Stretch { row_role, .. }
             | FrameGlyph::Image { row_role, .. }
-            | FrameGlyph::Video { row_role, .. }
-            | FrameGlyph::Xwidget { row_role, .. }
             | FrameGlyph::Surface { row_role, .. }
             | FrameGlyph::FringeBitmap { row_role, .. }
             | FrameGlyph::Border { row_role, .. }
             | FrameGlyph::ScrollBar { row_role, .. } => Some(*row_role),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
         }
     }
 
@@ -647,15 +572,21 @@ impl FrameGlyph {
             FrameGlyph::Char { clip_rect, .. }
             | FrameGlyph::Stretch { clip_rect, .. }
             | FrameGlyph::Image { clip_rect, .. }
-            | FrameGlyph::Video { clip_rect, .. }
             | FrameGlyph::Surface { clip_rect, .. }
             | FrameGlyph::FringeBitmap { clip_rect, .. }
             | FrameGlyph::Border { clip_rect, .. }
             | FrameGlyph::ScrollBar { clip_rect, .. } => *clip_rect,
-            FrameGlyph::Xwidget { presentation, .. } => presentation
-                .clip_rect()
-                .map(|clip| Rect::new(clip.x(), clip.y(), clip.width(), clip.height())),
-            _ => None,
+            FrameGlyph::Background { .. } => None,
+        }
+    }
+
+    /// The clip a character's raster draws under: its `ink_clip`, or its
+    /// `clip_rect` where it has none; another glyph's `clip_rect`.
+    #[must_use]
+    pub fn ink_clip(&self) -> Option<Rect> {
+        match self {
+            FrameGlyph::Char { ink_clip: Some(ink), .. } => Some(*ink),
+            _ => self.clip_rect(),
         }
     }
 
@@ -680,13 +611,6 @@ impl FrameGlyph {
                 ..
             }
             | FrameGlyph::Image {
-                x,
-                y,
-                width,
-                height,
-                ..
-            }
-            | FrameGlyph::Video {
                 x,
                 y,
                 width,
@@ -721,10 +645,6 @@ impl FrameGlyph {
                 height,
                 ..
             } => Some(Rect::new(*x, *y, *width, *height)),
-            FrameGlyph::Xwidget { presentation, .. } => {
-                let slot = presentation.layout_slot_rect();
-                Some(Rect::new(slot.x(), slot.y(), slot.width(), slot.height()))
-            }
             FrameGlyph::Background { bounds, .. } => Some(*bounds),
             #[cfg(feature = "romacs-term")]
             FrameGlyph::Terminal {
@@ -743,8 +663,6 @@ impl FrameGlyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
             | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Video { face_id, .. }
-            | FrameGlyph::Xwidget { face_id, .. }
             | FrameGlyph::Surface { face_id, .. } => Some(*face_id),
             _ => None,
         }
@@ -770,58 +688,21 @@ impl FrameGlyph {
             FrameGlyph::Char { face_id, .. }
             | FrameGlyph::Stretch { face_id, .. }
             | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Video { face_id, .. }
-            | FrameGlyph::Xwidget { face_id, .. }
             | FrameGlyph::Surface { face_id, .. } => Some(face_id),
             _ => None,
         }
     }
 }
 
-/// Authoritative physical cursor snapshot for a frame.
-///
-/// This mirrors GNU's `phys_cursor` / `phys_cursor_*` split at the
-/// display-protocol level: layout owns the cursor slot and geometry,
-/// the renderer only consumes it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PhysCursor {
-    /// Window that owns the cursor.
-    pub window_id: DisplayWindowId,
-    /// Buffer position covered by the cursor slot.
-    pub charpos: usize,
-    /// Matrix row that owns the cursor.
-    pub row: usize,
-    /// Column within the owning row.
-    pub col: u16,
-    /// Stable identity of the covered display slot.
-    pub slot_id: DisplaySlotId,
-    /// Frame-absolute cursor origin.
-    pub x: f32,
-    pub y: f32,
-    /// Cursor rectangle dimensions in pixels.
-    pub width: f32,
-    pub height: f32,
-    /// Pixels above the baseline.
-    pub ascent: f32,
-    /// Visual cursor style.
-    pub style: CursorStyle,
-    /// Cursor color.
-    pub color: Color,
-    /// Foreground color to use when redrawing the covered slot.
-    pub cursor_fg: Color,
-}
-
 /// Unified per-window cursor emitted by layout.
 ///
 /// Exactly one entry per window exists in `FrameGlyphBuffer::window_cursors`.
-/// The selected window's entry has `active: true` (the former
-/// `FrameGlyphBuffer::phys_cursor`); non-selected windows are decorative.
-/// Geometry (x/y/width/height) lives here so animation/spacing/bidi code can
-/// adjust every cursor uniformly.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The selected window's entry has `active: true`; non-selected windows are
+/// decorative. Layout owns the geometry: x/y/width/height is the exact,
+/// frame-absolute rect the cursor is drawn at, never re-derived from glyphs.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WindowCursor {
     pub window_id: DisplayWindowId,
-    pub slot_id: DisplaySlotId,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -831,10 +712,63 @@ pub struct WindowCursor {
     /// Foreground for the glyph under a box cursor. Default Color::BLACK for
     /// non-selected/decorative cursors that never invert text.
     pub cursor_fg: Color,
-    /// Pixels above the baseline. 0.0 for decorative cursors.
-    pub ascent: f32,
     /// True for the selected window's cursor.
     pub active: bool,
+    /// The character the cursor shows on, which its box draws inverse:
+    /// layout names it, as the cursor may be clamped off it (a character
+    /// partly scrolled out on the left) or share its place with another
+    /// (a zero-width mark). None on no character (a line's end, a
+    /// stretch, an image).
+    pub char_cell: Option<CharCell>,
+}
+
+/// The character glyph a cursor shows on: where its cell starts, x
+/// frame-absolute and unclipped, how wide it is, and the `byte` its glyph
+/// carries (none for a truncation glyph).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CharCell {
+    pub x: f32,
+    pub width: f32,
+    pub byte: Option<u32>,
+}
+
+impl WindowCursor {
+    /// The draw rect `(x, y, width, height)`.
+    #[must_use]
+    pub const fn rect(&self) -> (f32, f32, f32, f32) {
+        (self.x, self.y, self.width, self.height)
+    }
+
+    /// Where the character the box draws inverse may be: its cell's
+    /// columns, half a pixel to the left for float rounding and at least
+    /// a pixel wide for a zero-width mark, by the cursor's rows. Every
+    /// glyph [`Self::covers`] takes overlaps it.
+    #[must_use]
+    pub fn inverse_bounds(&self) -> Option<Rect> {
+        self.char_cell.map(|cell| Rect::new(cell.x - 0.5, self.y, cell.width.max(1.0), self.height))
+    }
+
+    /// Whether GLYPH is the buffer character this cursor's box draws
+    /// inverse: a body character of its window showing the char cell's
+    /// byte, whose x is in the cell's columns (the first of a character's
+    /// glyphs) and whose cell holds the box's top edge. The byte tells
+    /// apart glyphs sharing a place (a zero-width mark and the character
+    /// after it); a gutter digit or band character never is one.
+    #[must_use]
+    pub fn covers(&self, glyph: &FrameGlyph) -> bool {
+        let (Some(cell), Some(bounds), FrameGlyph::Char { window_id, row_role: GlyphRowRole::Text, x, y, height, byte, .. }) =
+            (self.char_cell, self.inverse_bounds(), glyph)
+        else {
+            return false;
+        };
+        let top = self.y + 0.5;
+        *window_id == self.window_id
+            && *byte == cell.byte
+            && *x >= bounds.x
+            && *x < bounds.x + bounds.width
+            && top >= *y
+            && top < *y + *height
+    }
 }
 
 /// Which fringe a [`FrameGlyph::FringeBitmap`] belongs to.
@@ -1010,7 +944,7 @@ pub struct RoundedFill {
 pub struct FrameGlyphBuffer {
     pub scroll_input_policy: crate::ScrollInputPolicy,
     /// Evaluator interaction snapshot paired with these exact pixels.
-    pub presentation_id: crate::frame_chrome::PresentationId,
+    pub presentation_id: crate::PresentationId,
     /// Canonical frame ancestry/placement for this presentation.
     pub frame_placement: crate::presented_frame::PresentedFramePlacement,
     /// Frame dimensions
@@ -1053,17 +987,6 @@ pub struct FrameGlyphBuffer {
     /// All glyphs to render this frame, shared by its copies until one
     /// edits them (`Glyphs`).
     pub glyphs: Glyphs,
-
-    /// Authoritative frame-level chrome bands and interaction geometry.
-    pub frame_chrome: crate::frame_chrome::FrameChrome,
-
-    /// Validated pointer hit regions and transient paint overrides.
-    presented_pointer: crate::presented_pointer::PresentedPointerMap,
-    /// Stable slot ownership used when compositor painting changes primitive indices.
-    presented_pointer_source: Option<std::sync::Arc<crate::PresentedPointerSourceMap>>,
-
-    /// Presentation-qualified semantic regions and exact text positions.
-    presented_hit_index: crate::presented_pointer::PresentedHitIndex,
 
     /// Per-window metadata
     pub window_infos: Vec<WindowInfo>,
@@ -1189,7 +1112,6 @@ impl FrameGlyphBuffer {
             font_pixel_size,
             background,
             background_alpha,
-            frame_chrome,
             panes,
             status_bar,
             rounded_fills,
@@ -1209,9 +1131,6 @@ impl FrameGlyphBuffer {
             presentation_id: _,
             frame_placement: _,
             layout_identity: _,
-            presented_pointer: _,
-            presented_pointer_source: _,
-            presented_hit_index: _,
             scroll_input_policy: _,
             status_bar_places: _,
             // Read only by passes that are not a frame's own glyph pass
@@ -1244,7 +1163,6 @@ impl FrameGlyphBuffer {
             && font_pixel_size.to_bits() == other.font_pixel_size.to_bits()
             && *background == other.background
             && background_alpha.to_bits() == other.background_alpha.to_bits()
-            && *frame_chrome == other.frame_chrome
             && *panes == other.panes
             && *status_bar == other.status_bar
             && *rounded_fills == other.rounded_fills
@@ -1267,7 +1185,6 @@ impl FrameGlyphBuffer {
             font_pixel_size: self.font_pixel_size,
             background: self.background,
             background_alpha: self.background_alpha,
-            frame_chrome: self.frame_chrome.clone(),
             panes: self.panes.clone(),
             status_bar: self.status_bar,
             rounded_fills: self.rounded_fills.clone(),
@@ -1311,102 +1228,13 @@ impl FrameGlyphBuffer {
         self.shaped_clusters.clone_from(&source.shaped_clusters);
     }
 
-    /// Resolve semantic ownership and interaction/appearance from one point.
-    /// Interactive paint without semantic ownership is rejected as a producer
-    /// coherence violation instead of allowing independent maps to disagree.
-    pub fn resolve_presented_hit(
-        &self,
-        query: crate::presented_pointer::PresentedHitQuery,
-    ) -> Result<
-        Option<crate::presented_pointer::PresentedUnifiedHit>,
-        crate::presented_pointer::PresentedHitError,
-    > {
-        self.presented_hit_index.resolve_unified(query)
-    }
-
-    #[cfg(test)]
-    /// Semantic hit index installed for this exact rendered presentation.
-    pub(crate) fn presented_hit_index(&self) -> &crate::presented_pointer::PresentedHitIndex {
-        &self.presented_hit_index
-    }
-
-    pub fn install_presented_hit_index(
-        &mut self,
-        mut index: crate::presented_pointer::PresentedHitIndex,
-    ) -> Result<(), crate::presented_pointer::PresentedHitError> {
-        if index.presentation() != self.presentation_id {
-            return Err(
-                crate::presented_pointer::PresentedHitError::StalePresentation {
-                    expected: self.presentation_id,
-                    requested: index.presentation(),
-                },
-            );
-        }
-        if !self.presented_pointer.is_empty() {
-            index.bind_pointer_regions(self.presented_pointer.regions())?;
-        }
-        self.presented_hit_index = index;
-        Ok(())
-    }
-
-    /// Validated pointer metadata installed for this exact frame snapshot.
-    /// Keep the glyphs KEEP says, in order, and the presented pointer's
-    /// paint spans on those that stay (`PresentedPointerMap::remap_glyphs'):
-    /// the one place glyphs leave a laid-out frame.
+    /// Keep the glyphs KEEP says, in order: the one place glyphs leave a
+    /// laid-out frame.  A frame that keeps every glyph is left unshared.
     pub fn retain_glyphs(&mut self, mut keep: impl FnMut(&FrameGlyph) -> bool) {
-        let mut next = 0u32;
-        let new_index: Vec<Option<u32>> = self.glyphs.iter().map(|glyph| keep(glyph).then(|| { next += 1; next - 1 })).collect();
-        if new_index.iter().all(Option::is_some) { return; }
+        let kept: Vec<bool> = self.glyphs.iter().map(&mut keep).collect();
+        if kept.iter().all(|kept| *kept) { return; }
         let mut at = 0;
-        self.glyphs.retain(|_| { at += 1; new_index[at - 1].is_some() });
-        self.presented_pointer.remap_glyphs(&new_index);
-    }
-
-    pub fn presented_pointer(&self) -> &crate::presented_pointer::PresentedPointerMap {
-        &self.presented_pointer
-    }
-
-    /// Validate and install pointer metadata after final glyph materialization.
-    pub fn install_presented_pointer(
-        &mut self,
-        regions: Vec<crate::presented_pointer::PresentedPointerRegion>,
-        appearances: Vec<crate::presented_pointer::PresentedPointerAppearance>,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let map = crate::presented_pointer::PresentedPointerMap::from_parts(regions, appearances)?;
-        self.install_presented_pointer_map(map)
-    }
-
-    /// Attach a transported pointer map after validating it against this frame.
-    ///
-    /// Deserialization establishes intrinsic map validity only; this operation
-    /// atomically establishes renderer-safe contextual validity before storing.
-    pub(crate) fn install_presented_pointer_map(
-        &mut self,
-        mut map: crate::presented_pointer::PresentedPointerMap,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let context =
-            crate::presented_pointer::PointerMapValidationContext::from_frame_buffer(self)?;
-        map.validate_against(context)?;
-        map.rebuild_damage_bounds();
-        let mut hit_index = self.presented_hit_index.clone();
-        if !hit_index.is_empty() {
-            hit_index.bind_pointer_regions(map.regions())?;
-        }
-        self.presented_hit_index = hit_index;
-        self.presented_pointer = map;
-        self.presented_pointer_source = None;
-        Ok(())
-    }
-
-    /// Resolve source slots against this canonical primitive table and install.
-    pub(crate) fn install_presented_pointer_source_map(
-        &mut self,
-        source: &crate::presented_pointer::PresentedPointerSourceMap,
-    ) -> Result<(), crate::presented_pointer::PresentedPointerMapError> {
-        let (regions, appearances) = source.resolve_against(self)?;
-        self.install_presented_pointer(regions, appearances)?;
-        self.presented_pointer_source = Some(std::sync::Arc::new(source.clone()));
-        Ok(())
+        self.glyphs.retain(|_| { at += 1; kept[at - 1] });
     }
 
     fn synthesize_face(
@@ -1509,7 +1337,7 @@ impl FrameGlyphBuffer {
     fn unreserved() -> Self {
         Self {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
-            presentation_id: crate::frame_chrome::PresentationId::default(),
+            presentation_id: crate::PresentationId::default(),
             frame_placement: crate::presented_frame::PresentedFramePlacement::default(),
             width: 0.0,
             height: 0.0,
@@ -1528,10 +1356,6 @@ impl FrameGlyphBuffer {
             layer: crate::layer::Layer::default(),
             layout_identity: 0,
             glyphs: Glyphs::default(),
-            frame_chrome: crate::frame_chrome::FrameChrome::default(),
-            presented_pointer: crate::presented_pointer::PresentedPointerMap::empty(),
-            presented_pointer_source: None,
-            presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
             busy_logo_text_area: None,
@@ -1573,11 +1397,6 @@ impl FrameGlyphBuffer {
     /// Called at the start of each frame by the matrix walker.
     pub(crate) fn clear_all(&mut self) {
         self.glyphs.clear();
-        self.frame_chrome = crate::frame_chrome::FrameChrome::default();
-        self.presented_pointer = crate::presented_pointer::PresentedPointerMap::empty();
-        self.presented_pointer_source = None;
-        self.presented_hit_index =
-            crate::presented_pointer::PresentedHitIndex::empty(self.presentation_id);
         self.window_infos.clear();
         self.panes.clear();
         self.busy_logo_text_area = None;
@@ -1767,13 +1586,11 @@ impl FrameGlyphBuffer {
 
     /// Resolve the face-derived visual attributes for `face_id`.
     ///
-    /// Returns exactly what `materialize` previously inlined onto every
-    /// [`FrameGlyph::Char`]: foreground/background colors, font weight/size,
-    /// italic, and the decoration codes/colors. The body is identical to the
-    /// layout-side `FrameDisplayState::resolve_face_for_materialize`, but reads
-    /// from this buffer's own `faces`, `background`, and `font_pixel_size`. The
-    /// not-found fallback matches materialization: white fg, frame background,
-    /// font weight 400, the frame font pixel size, and no decorations.
+    /// Returns what every [`FrameGlyph::Char`] draws with: foreground/background colors, font weight/size,
+    /// italic, and the decoration codes/colors, read from this buffer's own
+    /// `faces`, `background`, and `font_pixel_size`. The not-found fallback is
+    /// white fg, frame background, font weight 400, the frame font pixel size,
+    /// and no decorations.
     pub fn resolved_face(&self, face_id: FaceId) -> MaterializedFaceData {
         if let Some(face) = self.faces.get(&face_id) {
             MaterializedFaceData {
@@ -1862,6 +1679,7 @@ impl FrameGlyphBuffer {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
+            ink_clip: None,
             slot_id: DisplaySlotId { window_id: self.current_window_id, row, col },
             bidi_level: 0,
             char,
@@ -1874,6 +1692,7 @@ impl FrameGlyphBuffer {
             ascent,
             face_id,
             box_vertical_edges,
+            byte: None,
         });
     }
 
@@ -1894,6 +1713,7 @@ impl FrameGlyphBuffer {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
+            ink_clip: None,
             slot_id: self.current_slot_id(x, y),
             bidi_level: 0,
             char: base_char,
@@ -1906,8 +1726,20 @@ impl FrameGlyphBuffer {
             ascent,
             face_id: self.current_face_id,
             box_vertical_edges: BoxVerticalEdges::Both,
+            byte: None,
         };
         self.glyphs.push(glyph);
+    }
+
+    /// Name BYTE, a buffer character's from its row's start, as what
+    /// the characters from glyph FROM on show: the glyphs layout just
+    /// made of it.
+    pub fn set_char_bytes(&mut self, from: usize, byte: Option<u32>) {
+        for k in from..self.glyphs.len() {
+            if let Some(FrameGlyph::Char { byte: at, .. }) = self.glyphs.get_mut(k) {
+                *at = byte;
+            }
+        }
     }
 
     /// Get current font size
@@ -1995,24 +1827,6 @@ impl FrameGlyphBuffer {
         self.glyphs.push(glyph);
     }
 
-    /// Add a video glyph
-    pub fn add_video(&mut self, video_id: VideoId, x: f32, y: f32, width: f32, height: f32) {
-        let glyph = FrameGlyph::Video {
-            window_id: self.current_window_id,
-            row_role: self.current_row_role,
-            clip_rect: self.current_clip_rect,
-            slot_id: Some(self.current_slot_id(x, y)),
-            video_id,
-            x,
-            y,
-            width,
-            height,
-            opacity: 1.0,
-            face_id: self.current_face_id,
-            box_vertical_edges: BoxVerticalEdges::Both,
-        };
-        self.glyphs.push(glyph);
-    }
 
     /// Add a shader-surface glyph.
     pub fn add_surface(&mut self, surface_id: SurfaceId, x: f32, y: f32, width: f32, height: f32) {
@@ -2066,7 +1880,7 @@ impl FrameGlyphBuffer {
         });
     }
 
-    /// Add cursor
+    /// Add a decorative cursor at the exact rect layout gives it.
     pub fn add_cursor(
         &mut self,
         window_id: DisplayWindowId,
@@ -2077,24 +1891,18 @@ impl FrameGlyphBuffer {
         style: CursorStyle,
         color: Color,
     ) {
+        // A cursor is at least a pixel each way.
         self.window_cursors.push(WindowCursor {
             window_id,
-            slot_id: DisplaySlotId::from_pixels(
-                window_id,
-                Px(x),
-                Px(y),
-                Px(self.char_width),
-                Px(self.char_height),
-            ),
             x,
             y,
-            width,
-            height,
+            width: width.max(1.0),
+            height: height.max(1.0),
             style,
             color,
             cursor_fg: Color::BLACK,
-            ascent: 0.0,
             active: false,
+            char_cell: None,
         });
     }
 
@@ -2152,256 +1960,6 @@ impl FrameGlyphBuffer {
             char_height,
             buffer_name,
         });
-    }
-
-    /// Set the authoritative physical cursor for the frame.
-    pub fn set_phys_cursor(&mut self, mut cursor: PhysCursor) {
-        if let Some(
-            FrameGlyph::Image { .. }
-            | FrameGlyph::Video { .. }
-            | FrameGlyph::Xwidget { .. }
-            | FrameGlyph::Surface { .. },
-        ) = self.slot_glyph(cursor.slot_id)
-        {
-            cursor.style = CursorStyle::Hollow;
-        }
-        let (x, y, width, height) = self.cursor_draw_rect(
-            cursor.slot_id,
-            cursor.style,
-            cursor.ascent,
-            (cursor.x, cursor.y, cursor.width, cursor.height),
-        );
-        cursor.x = x;
-        cursor.y = y;
-        cursor.width = width;
-        cursor.height = height;
-        cursor.ascent = cursor.ascent.min(height).max(1.0);
-        let entry = WindowCursor {
-            window_id: cursor.window_id,
-            slot_id: cursor.slot_id,
-            x: cursor.x,
-            y: cursor.y,
-            width: cursor.width,
-            height: cursor.height,
-            style: cursor.style,
-            color: cursor.color,
-            cursor_fg: cursor.cursor_fg,
-            ascent: cursor.ascent,
-            active: true,
-        };
-        // Exactly one active entry per window: replace an existing active entry
-        // for this window rather than duplicating it.
-        if let Some(existing) = self
-            .window_cursors
-            .iter_mut()
-            .find(|c| c.active && c.window_id == entry.window_id)
-        {
-            *existing = entry;
-        } else {
-            self.window_cursors.push(entry);
-        }
-    }
-
-    /// Look up the text or stretch glyph occupying a given display slot.
-    pub fn slot_glyph(&self, slot_id: DisplaySlotId) -> Option<&FrameGlyph> {
-        self.glyphs
-            .iter()
-            .find(|glyph| glyph.slot_id().is_some_and(|slot| slot == slot_id))
-    }
-
-    /// The position of the glyph [`Self::cursor_draw_rect`] reads to place a
-    /// cursor on `slot_id`: the slot's own glyph, else the nearest glyph
-    /// before it in its row. A frame that holds it places the cursor where
-    /// this one does.
-    #[must_use]
-    pub fn cursor_anchor(&self, slot_id: DisplaySlotId) -> Option<usize> {
-        self.cursor_anchor_and_slot(slot_id).0
-    }
-
-    /// The cursor's anchor index and the glyphs occupying its slot in frame
-    /// order. For an empty slot the iterator is empty even if there is a
-    /// preceding glyph to use as the anchor.
-    #[inline]
-    #[must_use]
-    pub fn cursor_anchor_and_slot(
-        &self,
-        slot_id: DisplaySlotId,
-    ) -> (Option<usize>, impl Iterator<Item = &FrameGlyph>) {
-        let mut glyphs = self.glyphs.iter().enumerate();
-        let mut preceding = None;
-        let first = glyphs.find_map(|(at, glyph)| {
-            let slot = glyph.slot_id()?;
-            if slot == slot_id {
-                return Some((at, glyph));
-            }
-            if slot.window_id == slot_id.window_id
-                && slot.row == slot_id.row
-                && slot.col < slot_id.col
-                && preceding.is_none_or(|(col, _)| slot.col >= col)
-                && glyph.cell_rect().is_some()
-            {
-                // Equal columns use the last glyph, like row_pen_x_before.
-                preceding = Some((slot.col, at));
-            }
-            None
-        });
-        let anchor = first.map(|(at, _)| at).or(preceding.map(|(_, at)| at));
-        let in_slot = first.into_iter().map(|(_, glyph)| glyph).chain(
-            glyphs.filter_map(move |(_, glyph)| (glyph.slot_id() == Some(slot_id)).then_some(glyph)),
-        );
-        (anchor, in_slot)
-    }
-
-    /// The pixel x where a glyph in `slot_id`'s column would begin: the right
-    /// edge of the nearest glyph in the same window+row with a smaller column.
-    /// Used to place a cursor that occupies an empty slot (a blank line or the
-    /// end of a line) flush with the text column -- where the next glyph would
-    /// start -- instead of at a grid-approximate `col * average_width` x. This
-    /// mirrors GNU's end-of-line cursor, which sits at `row->x` plus the row's
-    /// used pixel widths. Returns None when nothing precedes the slot (e.g. an
-    /// empty line with no line-number gutter), leaving the caller's fallback x.
-    fn row_pen_x_before(&self, slot_id: DisplaySlotId) -> Option<f32> {
-        self.glyphs
-            .iter()
-            .filter_map(|glyph| {
-                let slot = glyph.slot_id()?;
-                if slot.window_id == slot_id.window_id
-                    && slot.row == slot_id.row
-                    && slot.col < slot_id.col
-                {
-                    let (gx, _gy, gw, _gh) = glyph.cell_rect()?;
-                    Some((slot.col, gx + gw))
-                } else {
-                    None
-                }
-            })
-            .max_by_key(|(col, _)| *col)
-            .map(|(_, right_edge)| right_edge)
-    }
-
-    #[cfg(test)]
-    /// Return the glyph's pixel cell rect, or the layout-supplied fallback
-    /// when the slot is empty.
-    pub(crate) fn cursor_cell_rect(
-        &self,
-        slot_id: DisplaySlotId,
-        fallback: (f32, f32, f32, f32),
-    ) -> (f32, f32, f32, f32) {
-        self.slot_glyph(slot_id)
-            .and_then(FrameGlyph::cell_rect)
-            .unwrap_or(fallback)
-    }
-
-    /// The full pixel rect `(x, y, width, height)` at which a cursor on
-    /// `slot_id` with the given `style` is drawn. Resolves the glyph occupying
-    /// the slot (its cell `x`, and full rect for media glyphs), keeping the
-    /// layout's row `y`/`height`, applying the box/bar/stretch width policy, and
-    /// shifting bar/hollow cursors to the right edge on RTL glyphs. `fallback`
-    /// (the layout's grid-derived geometry) is used when no glyph occupies the
-    /// slot, e.g. an empty line.
-    ///
-    /// Static and per-window cursor draws share this placement computation.
-    pub fn cursor_draw_rect(
-        &self,
-        slot_id: DisplaySlotId,
-        style: CursorStyle,
-        ascent: f32,
-        fallback: (f32, f32, f32, f32),
-    ) -> (f32, f32, f32, f32) {
-        let mut x = fallback.0;
-        // Position is derived from the matrix glyph at draw, like GNU draws the
-        // cursor over the glyph at (vpos, hpos): x = the glyph cell's x, and the
-        // cursor top y = the glyph baseline minus the cursor ascent (which
-        // already encodes the tall-glyph baseline shift). For a slot with no
-        // Char glyph (stretch, image, empty line) the layout fallback stands in.
-        let mut y = fallback.1;
-        let mut width = fallback.2.max(1.0);
-        let height = fallback.3.max(1.0);
-
-        if let Some(slot) = self.slot_glyph(slot_id) {
-            match slot {
-                FrameGlyph::Char {
-                    x: slot_x,
-                    baseline,
-                    width: slot_width,
-                    ..
-                } => {
-                    x = *slot_x;
-                    y = *baseline - ascent;
-                    if !matches!(style, CursorStyle::Bar(_)) {
-                        width = slot_width.max(1.0);
-                    }
-                }
-                FrameGlyph::Stretch { .. } => {
-                    // Layout owns the cursor geometry for stretch slots.  A
-                    // stretch can be a row-wide face extension whose origin is
-                    // the window edge, not the text position represented by the
-                    // slot, so it must not replace the layout-supplied x.  The
-                    // stretch-cursor width policy is likewise already resolved
-                    // into the fallback width by layout.
-                }
-                FrameGlyph::Image { slot_rect, .. } => {
-                    return (
-                        slot_rect.x,
-                        slot_rect.y,
-                        slot_rect.width.max(1.0),
-                        slot_rect.height.max(1.0),
-                    );
-                }
-                FrameGlyph::Video {
-                    x: slot_x,
-                    y: slot_y,
-                    width: slot_width,
-                    height: slot_height,
-                    ..
-                }
-                | FrameGlyph::Surface {
-                    x: slot_x,
-                    y: slot_y,
-                    width: slot_width,
-                    height: slot_height,
-                    ..
-                } => {
-                    return (*slot_x, *slot_y, slot_width.max(1.0), slot_height.max(1.0));
-                }
-                FrameGlyph::Xwidget { presentation, .. } => {
-                    let slot = presentation.layout_slot_rect();
-                    return (
-                        slot.x(),
-                        slot.y(),
-                        slot.width().max(1.0),
-                        slot.height().max(1.0),
-                    );
-                }
-                _ => {}
-            }
-        } else if let Some(end_x) = self.row_pen_x_before(slot_id) {
-            // No glyph occupies the slot (a blank line or the end of a line).
-            // Snap to the right edge of the nearest preceding glyph in the row
-            // -- where the next glyph would start -- rather than the layout's
-            // grid-approximate fallback x, so the cursor is flush with the text
-            // column instead of landing a few pixels into the line-number
-            // gutter. GNU's end-of-line cursor likewise sits at the row's used
-            // pixel width.
-            x = end_x;
-        }
-
-        if matches!(
-            style,
-            CursorStyle::Bar(_) | CursorStyle::Hbar(_) | CursorStyle::Hollow
-        ) && let Some(slot) = self.slot_glyph(slot_id)
-            && slot.bidi_level().is_some_and(|level| level & 1 != 0)
-        {
-            let slot_width = match slot {
-                FrameGlyph::Char { width, .. } | FrameGlyph::Stretch { width, .. } => *width,
-                _ => width,
-            };
-            if slot_width > width {
-                x += slot_width - width;
-            }
-        }
-
-        (x, y, width, height)
     }
 
     /// Add border

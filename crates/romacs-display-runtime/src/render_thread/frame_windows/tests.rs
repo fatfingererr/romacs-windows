@@ -291,74 +291,6 @@ fn set_parent_offset(frame: &mut FrameGlyphBuffer, x: f32, y: f32) {
     );
 }
 
-fn install_pointer_region(
-    frame: &mut FrameGlyphBuffer,
-    interaction: Option<romacs_display_protocol::InteractionId>,
-    visual: bool,
-) {
-    use romacs_display_protocol::{
-        FaceId, FrameRect, PointerAppearanceId, PointerDrawMode, PresentedPaintSpan,
-        PresentedPointerAppearance, PresentedPointerRegion, PresentedPrimitiveKind,
-        PresentedRegionId, PresentedRegionKind,
-    };
-
-    let appearance = visual.then(|| {
-        let face = FaceId::new(7);
-        frame.set_face(
-            face,
-            Color::WHITE,
-            None,
-            400,
-            false,
-            0,
-            None,
-            0,
-            None,
-            0,
-            None,
-        );
-        frame.add_char('x', 0.0, 0.0, 10.0, 10.0, 8.0, false);
-        PresentedPointerAppearance::new(
-            vec![PresentedPaintSpan::new(
-                PresentedPrimitiveKind::Glyph,
-                0,
-                1,
-                FrameRect::new(0.0, 0.0, 20.0, 20.0).unwrap(),
-            )],
-            PointerDrawMode::Face(face),
-            PointerDrawMode::Face(face),
-        )
-    });
-    frame
-        .install_presented_pointer(
-            vec![PresentedPointerRegion::new_owned(
-                PresentedRegionId::new(None, PresentedRegionKind::TabBar),
-                FrameRect::new(0.0, 0.0, 20.0, 20.0).unwrap(),
-                interaction,
-                appearance
-                    .as_ref()
-                    .map(|_| PointerAppearanceId::try_from(0usize).unwrap()),
-            )],
-            appearance.into_iter().collect(),
-        )
-        .unwrap();
-    frame
-        .install_presented_hit_index(
-            romacs_display_protocol::PresentedHitIndex::from_parts(
-                frame.presentation_id,
-                vec![romacs_display_protocol::PresentedHitRegion::new(
-                    None,
-                    romacs_display_protocol::PresentedRegionKind::TabBar,
-                    romacs_display_protocol::FrameRect::new(0.0, 0.0, 20.0, 20.0).unwrap(),
-                    0,
-                )],
-                vec![],
-            )
-            .unwrap(),
-        )
-        .unwrap();
-}
-
 fn make_test_device() -> Option<wgpu::Device> {
     romacs_renderer_wgpu::gpu_policy::test_gpu::device(&wgpu::DeviceDescriptor {
         label: Some("frame windows test device"),
@@ -370,24 +302,17 @@ fn make_test_device() -> Option<wgpu::Device> {
 #[test]
 fn secondary_frame_cursor_target_uses_top_level_frame_identity() {
     let mut frame = make_frame(0x42, 0);
-    frame.set_phys_cursor(romacs_display_protocol::frame_glyphs::PhysCursor {
+    frame.window_cursors.push(romacs_display_protocol::frame_glyphs::WindowCursor {
         window_id: romacs_display_protocol::types::DisplayWindowId::new(7),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: romacs_display_protocol::frame_glyphs::DisplaySlotId {
-            window_id: romacs_display_protocol::types::DisplayWindowId::new(7),
-            row: 0,
-            col: 0,
-        },
         x: 10.0,
         y: 20.0,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: CursorStyle::Bar(2.0),
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
 
     let target = GuiFrameWindowManager::cursor_target_for_frame(0x42, &frame).expect("cursor");
@@ -495,10 +420,10 @@ fn displayed_presentations_include_root_and_children_for_atomic_retirement() {
         false,
     );
     let mut root = make_frame(0x42, 0);
-    root.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(7);
+    root.presentation_id = romacs_display_protocol::PresentationId::new(7);
     render.set_current_frame(Some(root));
     let mut child = make_frame(0x99, 0x42);
-    child.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(8);
+    child.presentation_id = romacs_display_protocol::PresentationId::new(8);
     render.compositor.child_frames.update_frame(child);
 
     assert_eq!(
@@ -506,190 +431,6 @@ fn displayed_presentations_include_root_and_children_for_atomic_retirement() {
         std::collections::HashSet::from([7, 8])
     );
     assert_eq!(render.child_presentation(0x99), Some(8));
-}
-
-#[test]
-fn presented_pointer_hit_selects_the_displayed_root_or_child_map_in_local_coordinates() {
-    use romacs_display_protocol::{
-        InteractionId, PointerAppearanceId, frame_chrome::PresentationId,
-    };
-
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-    );
-    let mut root = make_frame(0x42, 0);
-    root.presentation_id = PresentationId::new(21);
-    install_pointer_region(&mut root, None, true);
-    render.set_current_frame(Some(root));
-
-    let mut child = make_frame(0x99, 0x42);
-    child.presentation_id = PresentationId::new(22);
-    set_parent_offset(&mut child, 100.0, 80.0);
-    install_pointer_region(&mut child, Some(InteractionId::new(5)), false);
-    assert!(render.update_child_frame(child));
-
-    let root_hit = render
-        .presented_pointer_hit(0x42, 5.0, 5.0)
-        .unwrap()
-        .expect("root visual-only hit");
-    assert_eq!(root_hit.presentation(), PresentationId::new(21));
-    assert_eq!(root_hit.interaction(), None);
-    assert_eq!(
-        root_hit.appearance_key().map(|key| key.appearance()),
-        Some(PointerAppearanceId::try_from(0usize).unwrap())
-    );
-
-    let child_hit = render
-        .presented_pointer_hit(0x99, 5.0, 5.0)
-        .unwrap()
-        .expect("child click-only local hit");
-    assert_eq!(child_hit.presentation(), PresentationId::new(22));
-    assert_eq!(child_hit.interaction(), Some(InteractionId::new(5)));
-    assert_eq!(child_hit.appearance_key(), None);
-    assert!(
-        render
-            .presented_pointer_hit(0x99, 105.0, 85.0)
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
-fn replacing_a_frame_clears_pointer_appearance_from_the_retired_presentation() {
-    use crate::render_thread::state::{
-        PresentedAppearanceKey, PresentedInteractionKey, PresentedPressCapture,
-    };
-    use romacs_display_protocol::{
-        InteractionId, PointerAppearanceId, frame_chrome::PresentationId,
-    };
-
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-    );
-    let mut old = make_frame(0x42, 0);
-    old.presentation_id = PresentationId::new(7);
-    render.set_current_frame(Some(old));
-    render
-        .pointer_appearance
-        .hover(Some(PresentedAppearanceKey::new(
-            PresentationId::new(7),
-            PointerAppearanceId::try_from(2usize).unwrap(),
-        )));
-    render.pointer_appearance.press();
-    let captured = PresentedInteractionKey::new(PresentationId::new(7), InteractionId::new(42));
-    render.capture_presented(Some(captured));
-
-    let mut replacement = make_frame(0x42, 0);
-    replacement.presentation_id = PresentationId::new(8);
-    render.set_current_frame(Some(replacement));
-
-    assert_eq!(render.pointer_appearance.active(), None);
-    assert_eq!(render.pointer_appearance.pressed(), None);
-    assert_eq!(
-        render.presented_capture(),
-        Some(PresentedPressCapture::new(Some(captured))),
-        "frame replacement retires visual state but keeps input capture until release"
-    );
-}
-
-#[test]
-fn replacing_or_removing_a_child_clears_only_its_pointer_appearance() {
-    use crate::render_thread::state::PresentedAppearanceKey;
-    use romacs_display_protocol::{PointerAppearanceId, frame_chrome::PresentationId};
-
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-    );
-    let mut root = make_frame(0x42, 0);
-    root.presentation_id = PresentationId::new(7);
-    render.set_current_frame(Some(root));
-    let mut child = make_frame(0x99, 0x42);
-    child.presentation_id = PresentationId::new(17);
-    assert!(render.update_child_frame(child));
-    render
-        .pointer_appearance
-        .hover(Some(PresentedAppearanceKey::new(
-            PresentationId::new(17),
-            PointerAppearanceId::try_from(1usize).unwrap(),
-        )));
-
-    let mut root_replacement = make_frame(0x42, 0);
-    root_replacement.presentation_id = PresentationId::new(8);
-    render.set_current_frame(Some(root_replacement));
-    assert_eq!(
-        render.pointer_appearance.active().unwrap().presentation(),
-        PresentationId::new(17),
-        "retiring the root must not clear a child presentation's appearance"
-    );
-
-    let mut replacement = make_frame(0x99, 0x42);
-    replacement.presentation_id = PresentationId::new(18);
-    assert!(render.update_child_frame(replacement));
-    assert_eq!(render.pointer_appearance.active(), None);
-
-    render
-        .pointer_appearance
-        .hover(Some(PresentedAppearanceKey::new(
-            PresentationId::new(18),
-            PointerAppearanceId::try_from(1usize).unwrap(),
-        )));
-    assert!(render.remove_child_frame(0x99));
-    assert_eq!(render.pointer_appearance.active(), None);
-}
-
-#[test]
-fn runtime_semantic_hit_query_uses_target_frame_presentation_and_rejects_stale_ids() {
-    use romacs_display_protocol::{
-        DisplayWindowId, FrameRect, PresentedHitError, PresentedHitIndex, PresentedHitRegion,
-        PresentedRegionKind, PresentedTextPosition, frame_chrome::PresentationId,
-    };
-
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-    );
-    let presentation = PresentationId::new(7);
-    let window = DisplayWindowId::new(9);
-    let mut root = make_frame(0x42, 0);
-    root.presentation_id = presentation;
-    root.install_presented_hit_index(
-        PresentedHitIndex::from_parts(
-            presentation,
-            vec![PresentedHitRegion::new(
-                Some(window),
-                PresentedRegionKind::TextBody,
-                FrameRect::new(10.0, 20.0, 80.0, 40.0).unwrap(),
-                0,
-            )],
-            vec![PresentedTextPosition::new(
-                window,
-                FrameRect::new(10.0, 20.0, 8.0, 16.0).unwrap(),
-                55,
-                0,
-                0,
-            )],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    render.set_current_frame(Some(root));
-
-    let hit = render
-        .presented_region_hit(0x42, presentation, 12.0, 22.0)
-        .unwrap()
-        .unwrap();
-    assert_eq!(hit.region().kind(), PresentedRegionKind::TextBody);
-    assert_eq!(hit.text_position().unwrap().buffer_position(), 55);
-    assert_eq!(
-        render.presented_region_hit(0x42, PresentationId::new(6), 12.0, 22.0),
-        Err(PresentedHitError::StalePresentation {
-            expected: presentation,
-            requested: PresentationId::new(6),
-        })
-    );
 }
 
 #[test]

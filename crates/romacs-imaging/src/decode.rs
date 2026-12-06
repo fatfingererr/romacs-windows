@@ -13,7 +13,6 @@ use romacs_display_protocol::{
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::image_bands::{
@@ -529,116 +528,6 @@ impl DecodeFailureSource {
 pub struct Decode;
 
 impl Decode {
-    /// Decode image file with size constraints
-    #[allow(clippy::too_many_arguments)]
-    pub fn decode_file(
-        path: &str,
-        size: ImageSizeSpec,
-        rotation: ImageRotation,
-        colors: ImageColorContext,
-        realization: ImageRealization,
-        mask: ImageMaskPolicy,
-        animation: ImageAnimationPolicy,
-        frame: ImageFrameIndex,
-        sequence_cache: &ImageSequenceCache,
-        sequence: ImageSequenceId,
-        sink: Option<BandSink<'_>>,
-    ) -> Option<DecodedPixels> {
-        // The bytes the decode will read, owned here and handed to the decode
-        // chain by handle: `std::fs::read` gives the buffer, `EncodedBytes`
-        // moves it, and the fallbacks below still have the handle they need.
-        // The one clone is the atomic a decode job pays for the attempt to
-        // hold the bytes while this copy keeps them for the fallbacks.
-        let encoded = std::fs::read(path).ok().map(EncodedBytes::new);
-        if let Some(pixels) = encoded.as_ref().and_then(|data| {
-            Self::decode_raster_data(
-                data.clone(),
-                frame,
-                sequence_cache,
-                sequence,
-                size,
-                rotation,
-                realization,
-                mask,
-                sink,
-            )
-        }) {
-            return Some(pixels);
-        }
-        // Computed animation, file-backed arm: same gate and same sequence
-        // machinery as the data arm, with the file's own resource context
-        // so relative references resolve as the static path does.
-        if animation.is_enabled()
-            && let Some(data) = encoded.as_ref()
-        {
-            match Self::decode_computed_sequence_data(
-                data.clone(),
-                frame,
-                sequence_cache,
-                sequence,
-                size,
-                rotation,
-                realization,
-                colors,
-                mask,
-                &crate::svg::SvgResourceContext::BaseUri(path.to_owned()),
-                animation,
-            ) {
-                ComputedSequenceDecode::Frame(pixels) => return Some(pixels),
-                ComputedSequenceDecode::Unavailable => return None,
-                ComputedSequenceDecode::NotAnimated => {}
-            }
-        }
-        if !frame.is_first() {
-            // GNU's static SVG loader ignores :index. Other still formats keep
-            // their existing index validation; only a valid SVG may fall back.
-            return Self::decode_svg_data(
-                encoded.as_ref()?,
-                size,
-                rotation,
-                realization,
-                colors,
-                mask,
-                crate::svg::SvgResourceContext::BaseUri(path.to_owned()),
-            );
-        }
-        // Fallbacks for the byte-oriented formats `image` cannot read. GNU
-        // paints an XPM pixel whose color key has no resolvable color with the
-        // frame's foreground pixel (src/image.c:6518-6538) — the frame
-        // foreground this decode carries — and XBM takes both face colors.
-        let fg = colors.foreground().rgba8();
-        let bg = colors.background_rgba8();
-        if let Some(result) =
-            crate::xpm::decode_xpm_file(Path::new(path), colors.frame_foreground().rgb8())
-        {
-            return NativePixels::from_raster_tuple(result).realize_bitmap(
-                size,
-                rotation,
-                realization,
-                mask,
-            );
-        }
-        if let Some(result) = crate::xbm::decode_xbm_file(Path::new(path), fg, bg) {
-            return NativePixels::from_raster_tuple(result).realize_bitmap(
-                size,
-                rotation,
-                realization,
-                mask,
-            );
-        }
-        // Fallback: try SVG via the shared vector backend.
-        let data = encoded?;
-        Self::decode_svg_data(
-            &data,
-            size,
-            rotation,
-            realization,
-            colors,
-            mask,
-            crate::svg::SvgResourceContext::BaseUri(path.to_owned()),
-        )
-    }
-
     /// Decode image data with size constraints
     #[allow(clippy::too_many_arguments)]
     pub fn decode_data(

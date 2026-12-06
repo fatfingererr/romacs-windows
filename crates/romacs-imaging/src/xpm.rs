@@ -12,7 +12,6 @@
 //! them — never a substitute like black.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 /// Decode XPM image from in-memory data, returning (width, height, rgba_pixels).
 ///
@@ -26,12 +25,6 @@ use std::path::Path;
 pub fn decode_xpm_data(data: &[u8], fallback: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
     let strings = extract_strings(data)?;
     decode_from_strings(&strings, fallback)
-}
-
-/// Decode XPM image from a file path. See [`decode_xpm_data`] for `fallback`.
-pub fn decode_xpm_file(path: &Path, fallback: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
-    let data = std::fs::read(path).ok()?;
-    decode_xpm_data(&data, fallback)
 }
 
 /// Query XPM dimensions without full decode (header only).

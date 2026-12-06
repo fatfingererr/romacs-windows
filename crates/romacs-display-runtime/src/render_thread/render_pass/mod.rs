@@ -39,7 +39,7 @@ use super::RenderApp;
 use super::frame_windows::{
     FrameLifecycle, GuiFrameNativeWindowState, GuiFrameRenderState, GuiFrameWindowState,
 };
-use super::state::{ChildFrameStyle, ToolbarResources};
+use super::state::ChildFrameStyle;
 use romacs_renderer_wgpu::{SnapshotSize, WgpuRenderer};
 
 /// A frame drawn and ready to present.
@@ -59,7 +59,6 @@ struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
     child_frame_style: &'a ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &'a ToolbarResources,
     /// What every native model's texture shows for this frame.
     models: &'a super::models::ModelPicture,
 }
@@ -92,7 +91,7 @@ fn render_frame_window_contents(
     );
     let still_active = render.compositor.renderer_effects.needs_redraw() || panes_animating;
 
-    chrome::render_frame_window_overlays_with_toolbar_resources(
+    chrome::render_frame_window_overlays(
         renderer,
         native,
         render,
@@ -101,7 +100,6 @@ fn render_frame_window_contents(
         cursor_visible,
         inputs.child_frame_style,
         inputs.scroll_indicators_enabled,
-        inputs.toolbar,
     )?;
     if still_active {
         render.mark_dirty();
@@ -133,9 +131,6 @@ fn render_frame_window_contents_to_surface(
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &ToolbarResources,
-    extra_line_spacing: f32,
-    extra_letter_spacing: f32,
     compositor_only_hint: bool,
     render_policy: &crate::render_thread::render_quality::RenderQualityPolicy,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
@@ -165,9 +160,6 @@ fn render_frame_window_contents_to_surface(
         window_state,
         child_frame_style,
         scroll_indicators_enabled,
-        toolbar,
-        extra_line_spacing,
-        extra_letter_spacing,
         compositor_only_hint,
         feature_plan,
         device_lost,
@@ -188,9 +180,6 @@ fn render_frame_window_contents_reserved(
     window_state: &mut GuiFrameWindowState,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
-    toolbar: &ToolbarResources,
-    extra_line_spacing: f32,
-    extra_letter_spacing: f32,
     compositor_only_hint: bool,
     feature_plan: crate::render_thread::render_quality::RenderFeaturePlan,
     device_lost: &mut crate::render_thread::device_loss::DeviceLossDetector,
@@ -246,7 +235,7 @@ fn render_frame_window_contents_reserved(
         })?
     };
 
-    let mut frame = render
+    let frame = render
         .take_current_frame_for_render(&acquired)
         .ok_or(FrameRenderFailure::AwaitingContent)?;
     romacs_display_protocol::present_trace::record(
@@ -255,17 +244,6 @@ fn render_frame_window_contents_reserved(
         frame.presentation_id,
     );
     render.begin_presentable_render();
-    if extra_line_spacing != 0.0 || extra_letter_spacing != 0.0 {
-        let frame = std::sync::Arc::make_mut(&mut frame);
-        // Moved glyphs are no longer the layout's (see `layout_identity`).
-        frame.layout_identity = 0;
-        RenderApp::apply_extra_spacing(
-            &mut frame.glyphs,
-            &mut frame.window_cursors,
-            extra_line_spacing,
-            extra_letter_spacing,
-        );
-    }
 
     let native_surface_view = output
         .texture
@@ -315,7 +293,6 @@ fn render_frame_window_contents_reserved(
         present_mapping,
         child_frame_style,
         scroll_indicators_enabled,
-        toolbar,
         models,
     };
 
@@ -364,7 +341,6 @@ fn render_frame_window_contents_reserved(
                 mouse_pos,
             );
         }
-        render.finish_pointer_paint_render();
         if let Some(placement) = native_placement {
             renderer.place_native_content_with_opacity(
                 placement,
@@ -414,7 +390,6 @@ fn render_frame_window_contents_reserved(
             mouse_pos,
         );
     }
-    render.finish_pointer_paint_render();
     if let Some(placement) = native_placement {
         renderer.place_native_content_with_opacity(
             placement,

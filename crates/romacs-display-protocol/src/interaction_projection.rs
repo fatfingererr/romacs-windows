@@ -1,13 +1,12 @@
 //! Where a surface point lands in the presentation the compositor is drawing.
 //!
-//! A [`PresentedHitQuery`](crate::presented_pointer::PresentedHitQuery) can
-//! only be built from a [`PresentationFramePoint`], and a
+//! A glyph hit test takes a [`PresentationFramePoint`], and a
 //! `PresentationFramePoint` can only be built by mapping a surface point through
 //! a witness — a [`PresentMapping`](crate::present_mapping::PresentMapping) or
 //! an [`InteractionProjection`]. There is no constructor that takes two `f32`s,
 //! so a hit test always names the presentation its point belongs to.
 
-use crate::frame_chrome::PresentationId;
+use crate::PresentationId;
 use crate::geometry::{FrameSpace, GeometryPoint, LogicalPixels, RootSurfaceSpace};
 
 /// The coordinate space of one presentation's frame.

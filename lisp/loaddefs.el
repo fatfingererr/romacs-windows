@@ -30004,6 +30004,44 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-blame.el
+
+(autoload 'vc-blame "vc-blame"
+"Show who last changed each line of this buffer's file, in the buffer
+(`vc-blame-mode'); turn it off when it shows.  Where the file's backend
+blames no files, annotate it (`vc-annotate')." t)
+(register-definition-prefixes "vc-blame" '("vc-blame-"))
+
+
+;;; Generated autoloads from vc/vc-change.el
+
+(autoload 'vc-change-show "vc-change"
+"Show the change from BASE to TARGET in the worktree ROOT and return its view.
+BASE and TARGET are each a revision, `:index' or `:worktree'; BASE nil
+is the empty tree.  TITLE names the view.  A view of the same change is
+shown as it is; `vc-change-refresh' lists its files again.
+
+(fn ROOT BASE TARGET &optional TITLE)")
+(autoload 'vc-change-show-revision "vc-change"
+"Show what REVISION changed from its first parent, the view called TITLE
+(by default REVISION and its short id).
+Interactively, the revision at point in a log, else one read.
+
+(fn REVISION &optional TITLE)" t)
+(autoload 'vc-change-show-range "vc-change"
+"Show the change from revision BASE to revision TARGET.
+
+(fn BASE TARGET)" t)
+(autoload 'vc-change-show-worktree "vc-change"
+"Show the working tree's change from the revision it was checked out from." t)
+(register-definition-prefixes "vc-change" '("vc-change-"))
+
+
+;;; Generated autoloads from vc/vc-change-marks.el
+
+(register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
+
+
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -30099,6 +30137,164 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 
 (fn REGEXP &optional FILES DIR)" t)
 (register-definition-prefixes "vc-git" '("vc-"))
+
+
+;;; Generated autoloads from vc/vc-git-bisect.el
+
+(register-definition-prefixes "vc-git-bisect" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-blame.el
+
+(register-definition-prefixes "vc-git-blame" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-change.el
+
+(register-definition-prefixes "vc-git-change" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-log.el
+
+(register-definition-prefixes "vc-git-log" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-ops.el
+
+(register-definition-prefixes "vc-git-ops" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-rebase.el
+
+(register-definition-prefixes "vc-git-rebase" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-reflog.el
+
+(register-definition-prefixes "vc-git-reflog" '("vc-git-reflog"))
+
+
+;;; Generated autoloads from vc/vc-git-review.el
+
+(register-definition-prefixes "vc-git-review" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-status.el
+
+(register-definition-prefixes "vc-git-status" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-log-graph.el
+
+(autoload 'vc-log-graph-show "vc-log-graph"
+"Show the log of SCOPE in the worktree ROOT, called TITLE; return its buffer.
+SCOPE is a plist: :revisions, the revisions whose history it lists (by
+default the head), :all non-nil for every ref's, :exclude, revisions
+whose history it leaves out, and :file, a file, relative to ROOT, whose
+history it follows through renames.  A log of the same scope is shown
+as it is; `vc-log-graph-refresh' lists it anew.
+
+(fn ROOT SCOPE &optional TITLE)")
+(autoload 'vc-log-graph-repository "vc-log-graph"
+"Show the log of the current repository's head; with ALL, of every ref.
+A backend without log graphs shows its root log (`vc-print-root-log').
+
+(fn &optional ALL)" t)
+(autoload 'vc-log-graph-file "vc-log-graph"
+"Show the log of the current buffer's file, followed through renames.
+With ASK, out of a file's buffer, or with a backend without log graphs,
+show the log of the current fileset (`vc-print-log'), with its prompts.
+
+(fn &optional ASK)" t)
+(autoload 'vc-log-graph-range "vc-log-graph"
+"Show the log of the commits TARGET has and BASE lacks.
+
+(fn BASE TARGET)" t)
+(register-definition-prefixes "vc-log-graph" '("vc-log-graph-"))
+
+
+;;; Generated autoloads from vc/vc-ops.el
+
+(autoload 'vc-ops-dispatch "vc-ops"
+"Show the popup of the current repository's operations: branches,
+merges, rebases, picks, resets, tags, bisects, stashes and remotes." t)
+
+
+;;; Generated autoloads from vc/vc-ops-bisect.el
+
+(register-definition-prefixes "vc-ops-bisect" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-branch.el
+
+(register-definition-prefixes "vc-ops-branch" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-core.el
+
+(register-definition-prefixes "vc-ops-core" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-history.el
+
+(register-definition-prefixes "vc-ops-history" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-remote.el
+
+(register-definition-prefixes "vc-ops-remote" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-stash.el
+
+(register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-rebase.el
+
+(autoload 'vc-rebase-interactive "vc-rebase"
+"Plan a rewrite of HEAD's commits after BASE in a buffer of its own:
+reorder, reword, edit, squash, fix up or drop each, then rewrite.  With
+TARGET, the newer end of a marked range, refused unless it is HEAD.
+Interactively, the marked range in a log, else the commit at point, else
+one read.
+
+(fn BASE &optional TARGET)" t)
+(register-definition-prefixes "vc-rebase" '("vc-rebase-"))
+
+
+;;; Generated autoloads from vc/vc-reflog.el
+
+(autoload 'vc-reflog "vc-reflog"
+"Show HEAD's reflog in the current worktree: where it has been." t)
+(autoload 'vc-reflog-branch "vc-reflog"
+"Show BRANCH's reflog: where it has pointed.
+
+(fn BRANCH)" t)
+(register-definition-prefixes "vc-reflog" '("vc-reflog-"))
+
+
+;;; Generated autoloads from vc/vc-review.el
+
+(put 'vc-review-trunk 'safe-local-variable #'stringp)
+(autoload 'vc-review "vc-review"
+"List the current repository's work in flight: its worktrees, and its
+branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
+(register-definition-prefixes "vc-review" '("vc-review-"))
+
+
+;;; Generated autoloads from vc/vc-status.el
+
+(autoload 'vc-status "vc-status"
+"Show the status of DIRECTORY's repository, by default `default-directory''s.
+One buffer per repository root; showing it again reads the status again.
+
+(fn &optional DIRECTORY)" t)
+(autoload 'vc-status-or-dir "vc-status"
+"Show the status of `default-directory''s repository where its backend
+reads one (`vc-status'; with a prefix argument, of a directory read),
+else run `vc-dir' as a command." t)
+(register-definition-prefixes "vc-status" '("vc-status-"))
 
 
 ;;; Generated autoloads from vcursor.el

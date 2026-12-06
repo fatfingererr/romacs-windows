@@ -1,19 +1,18 @@
 //! Unified memory budget management for all media caches.
 //!
-//! Provides a shared memory budget across images, video frames and shader
-//! surfaces. Each cache reports its usage; eviction is coordinated
+//! Provides a shared memory budget across images and shader surfaces. Each cache reports its usage; eviction is coordinated
 //! centrally.
 //!
 //! Wiring status: `WgpuRenderer` owns the instance
 //! (`ROMACS_MEDIA_BUDGET_MB` overrides the default limit at init, applied
 //! by the render thread via `set_media_budget_limit`). Every cache reports
-//! usage through `MediaAccounting` events drained per frame (images and
-//! videos at texture create/free, shader surfaces inline at create/free with physical bytes), and the
+//! usage through `MediaAccounting` events drained per frame (images at
+//! texture create/free, shader surfaces inline at create/free with physical bytes), and the
 //! inline-media draw phases `touch` what they composite so LRU order is
 //! real. The eviction driver runs on over-budget surface creates and frees
 //! *recreatable* (declarative-spec) surfaces only; other media types are
 //! accounted but never evicted by this driver (images have their own
-//! internal LRU; video is droppable only with playback state loss).
+//! internal LRU).
 
 use std::collections::BTreeMap;
 
@@ -22,7 +21,7 @@ use std::collections::BTreeMap;
 pub(crate) enum MediaType {
     /// Static images (lowest priority - can be reloaded)
     Image,
-    /// Video frames (medium priority - can be re-decoded)
+    /// A third type between the two, so the tests can pin priority order.
     #[cfg(test)]
     Video,
     /// Shader surfaces (evicted last: imperative ids handed to Lisp cannot

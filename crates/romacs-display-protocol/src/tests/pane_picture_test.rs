@@ -3,14 +3,14 @@
 //! receiver must not draw (design O1b.md rev 3, §2.3, §5).
 //!
 //! The interface these tests expect in `crate::pane_picture`:
-//! - `ImageIdSpace` is a copyable enum with `Renderer`, `Master` and `Owner(u8)`.
+//! - `ImageIdSpace` is a copyable enum with `Master` and `Owner(u8)`.
 //!   Its `id(index: u32) -> Option<ImageId>` uses the zero-based index in
 //!   the image ranges of O1b.md §4.4.1 (A2).
 //! - `PanePicture::encode(&self) -> Result<Vec<u8>, PictureError>` writes the
 //!   little-endian format word, then Postcard.
 //! - `PanePicture::decode(bytes: &[u8], slot: u8) -> Result<Self, PictureError>`
 //!   validates font and image IDs in their own ranges. It returns
-//!   `PictureError::UnsupportedGlyph` for Video, Xwidget, Surface or Terminal,
+//!   `PictureError::UnsupportedGlyph` for Surface or Terminal,
 //!   and `PictureError::MemoryFont` for a memory-backed outline in the font table.
 //! - `FrameGlyph::image_id(&self) -> Option<ImageId>` returns an image glyph's ID.
 use crate::face::Face;
@@ -22,6 +22,7 @@ use crate::font::{
     ResolvedFontId, ResolvedFontIdentity,
     ResolvedFontTable, ResolvedGlyph, ResolvedGlyphId, ShapedClusterTable,
 };
+use crate::frame_glyphs::CharCell;
 use crate::pane_picture::{
     ImageIdSpace, PaneFrame, PaneHead, PanePicture, PictureError, PANE_BOX_LIMIT, PANE_PICTURE_FORMAT,
 };
@@ -29,10 +30,8 @@ use crate::submission::SubmittedWindow;
 use crate::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
 use crate::{
     BoxVerticalEdges, Color, CursorStyle, DisplaySlotId, DisplayWindowId, FaceId, FrameGlyph,
-    FrameGlyphBuffer, FrameSpace, FringeBitmapData, FringeSide, GeometryPoint, GlyphRowRole,
-    ImageId, ImageSourceRect, LogicalPixels, Px, Rect, SurfaceId, VideoId, WebViewId,
-    WindowCursor, XwidgetContentExtent, XwidgetId, XwidgetLayoutAdvance,
-    XwidgetPresentationGeometry,
+    FrameGlyphBuffer, FringeBitmapData, FringeSide, GlyphRowRole, ImageId, ImageSourceRect,
+    Rect, SurfaceId, WindowCursor,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
@@ -86,7 +85,6 @@ fn font(id: u32, file: &str) -> ResolvedFont {
 fn cursor(window: DisplayWindowId) -> WindowCursor {
     WindowCursor {
         window_id: window,
-        slot_id: slot(window, 0, 0),
         x: 0.0,
         y: 0.0,
         width: 8.0,
@@ -94,8 +92,8 @@ fn cursor(window: DisplayWindowId) -> WindowCursor {
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
-        ascent: 12.0,
         active: true,
+        char_cell: Some(CharCell { x: 0.0, width: 8.0, byte: Some(0) }),
     }
 }
 
@@ -122,15 +120,15 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
     frame.glyphs = Glyphs::from(vec![
         FrameGlyph::Background { bounds: Rect::new(0.0, 0.0, 320.0, 200.0), color: colour },
         FrameGlyph::Char {
-            window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 0),
+            window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 0),
             bidi_level: 0, char: 'a', composed: None, x: 0.0, y: 0.0, baseline: 12.0,
-            width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges,
+            width: 8.0, height: 16.0, ascent: 12.0, face_id: PLAIN, box_vertical_edges: edges, byte: Some(0),
         },
         FrameGlyph::Char {
-            window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 1),
+            window_id: window, row_role: role, clip_rect: clip, ink_clip: None, slot_id: slot(window, 0, 1),
             bidi_level: 1, char: '\u{2764}', composed: Some(HEART.into()), x: 8.0, y: 0.0,
             baseline: 12.0, width: 16.0, height: 16.0, ascent: 12.0, face_id: EMOJI,
-            box_vertical_edges: BoxVerticalEdges::Both,
+            box_vertical_edges: BoxVerticalEdges::Both, byte: Some(1),
         },
         FrameGlyph::Stretch {
             window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 3),
@@ -279,6 +277,16 @@ fn an_unknown_format_word_is_refused() {
 }
 
 #[test]
+fn a_version_1_picture_with_a_cursor_is_refused() {
+    // Version 1's cursor carried a slot and an ascent, and no character cell.
+    let mut bytes = picture().encode().unwrap();
+    assert_eq!(PANE_PICTURE_FORMAT, 2);
+    bytes[..2].copy_from_slice(&1_u16.to_le_bytes());
+    let result = PanePicture::decode(&bytes, SLOT);
+    assert!(matches!(result, Err(PictureError::UnknownFormat(1))), "{result:?}");
+}
+
+#[test]
 fn a_glyph_face_missing_from_faces_is_refused() {
     assert!(through_wire(&picture()).is_ok());
     let mut picture = picture();
@@ -318,12 +326,7 @@ fn assert_image_space(space: ImageIdSpace, first: u32, last: u32) {
 }
 
 #[test]
-fn renderer_images_stay_below_master_images() {
-    assert_image_space(ImageIdSpace::Renderer, 1, MASTER_IMAGE_BASE - 1);
-}
-
-#[test]
-fn master_images_stay_between_renderer_and_owner_images() {
+fn master_images_stay_below_owner_images() {
     assert_image_space(ImageIdSpace::Master, MASTER_IMAGE_BASE, OWNER_IMAGE_BASE - 1);
 }
 
@@ -380,29 +383,7 @@ fn assert_unsupported_glyph(glyph: FrameGlyph) {
     assert!(matches!(result, Err(PictureError::UnsupportedGlyph)), "{result:?}");
 }
 
-#[test]
-fn a_video_glyph_is_refused() {
-    assert_unsupported_glyph(FrameGlyph::Video {
-        window_id: MASTER, row_role: GlyphRowRole::Text, clip_rect: None, slot_id: None,
-        video_id: VideoId::new(2), x: 32.0, y: 16.0, width: 32.0, height: 32.0, opacity: 0.5,
-        face_id: PLAIN, box_vertical_edges: BoxVerticalEdges::Unboxed,
-    });
-}
 
-#[test]
-fn an_xwidget_glyph_is_refused() {
-    assert_unsupported_glyph(FrameGlyph::Xwidget {
-        window_id: MASTER, row_role: GlyphRowRole::Text, slot_id: None,
-        xwidget_id: XwidgetId::new(3), webview_id: WebViewId::new(4),
-        presentation: XwidgetPresentationGeometry::new(
-            GeometryPoint::<FrameSpace, LogicalPixels>::from_px(64.0, 16.0).unwrap(),
-            XwidgetContentExtent::new(60.0, 40.0).unwrap(),
-            XwidgetLayoutAdvance::new(Px(64.0)).unwrap(),
-            None,
-        ),
-        face_id: PLAIN, box_vertical_edges: BoxVerticalEdges::Unboxed,
-    });
-}
 
 #[test]
 fn a_surface_glyph_is_refused() {

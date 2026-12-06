@@ -84,9 +84,16 @@ possible; say so where you do.
 - A build or fix request authorizes focused edits, checks, review, and a local
   commit. Questions, explanations, and reviews remain read-only unless changes
   are requested.
-- In Lisp the user sees, use faces, not bare strings: key hints through
-  `substitute-command-keys` or `help-key-binding`, mode-line and status text in
-  named faces that inherit theme faces. A command that only makes sense in a mode
+- In Lisp the user sees, use faces, not bare strings: mode-line and status text
+  in named faces that inherit theme faces.
+- Key hints: UI text names commands, never keys. A hint line, header, message,
+  empty state or popup label never spells a key; the key is resolved live in
+  the buffer that shows it, from its active keymaps, in `help-key-binding`.
+  Use `romacs-key-hints` (from `lisp/ui/romacs-key-hint.el`) for a line of
+  commands, its labels from the keymap-popup descriptions, and
+  `romacs-key-hint` or `substitute-command-keys` with a bare `\\[COMMAND]`
+  for a sentence. Name a map (`\\<MAP>`) only when that map, not the
+  buffer's, is the one active (a transient or text-property map). A command that only makes sense in a mode
   declares it (`(interactive nil some-mode)`), so `M-x` lists what applies.
 - Romacs's own Lisp passes `tools/romacs-lint` with no new finding: Romacs loads
   each touched file and holds what it names to what the machine defines (functions

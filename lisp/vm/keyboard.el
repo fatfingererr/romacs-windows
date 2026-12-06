@@ -201,7 +201,9 @@ automatic collection due, as `garbage-collect-maybe' with FACTOR does.")
 (defun romacs--unread-p ()
   "Whether read_char has a requeued event: in any of its unread queues, or
 a `switch-frame' a focus change queued (`unread_switch_frame')."
-  (or unread-post-input-method-events unread-command-events unread-input-method-events
+  (or (consp unread-post-input-method-events)
+      (consp unread-command-events)
+      (consp unread-input-method-events)
       (romacs--unread-switch-frame-p)))
 
 (defvar input-method-exit-on-first-char nil

@@ -1,9 +1,9 @@
 //! Guards the rule that a hit test cannot be built from raw coordinates.
 //!
-//! `PresentedHitQuery` takes a `PresentationFramePoint`, which only a
-//! projection or a `PresentMapping` produces, so a query always names its
-//! presentation. That guarantee only holds while this crate publishes no
-//! *other* way to ask about a point. It did: for a while
+//! A hit test takes a `PresentationFramePoint`, which only a projection or a
+//! `PresentMapping` produces, so a query always names its presentation. That
+//! guarantee only holds while this crate publishes no *other* way to ask
+//! about a point. It did: for a while
 //! `PresentedPointerMap::hit_test(x, y)` sat beside the query, answering the
 //! same question from two `f32`s with no witness at all.
 //!
@@ -115,15 +115,15 @@ fn raw_coordinate_queries() -> Vec<String> {
 fn no_published_method_resolves_a_point_from_coordinates_that_never_met_a_projection() {
     // If this fails, the crate offers a second way to ask where a pointer is —
     // one that takes the pointer's position at face value and names no
-    // presentation, which `PresentedHitQuery`'s missing raw constructor exists
-    // to make impossible.
+    // presentation, which `PresentationFramePoint`'s missing raw constructor
+    // exists to make impossible.
     let mut unexplained: Vec<String> = raw_coordinate_queries();
     unexplained.retain(|found| !allowlist().iter().any(|(allowed, _)| allowed == found));
 
     assert!(
         unexplained.is_empty(),
         "these take a raw coordinate pair instead of a witnessed point: {unexplained:?}. \
-         Take a `PresentationFramePoint` (or a `PresentedHitQuery`), or add an entry to \
+         Take a `PresentationFramePoint`, or add an entry to \
          this test's allowlist saying why the method cannot resolve a pointer.",
     );
 }

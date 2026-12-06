@@ -14,6 +14,7 @@
 ;;; Code:
 
 (require 'romacs-pass)
+(require 'romacs-key-hint)
 
 (defvar warm-restart-regenerable)
 
@@ -206,12 +207,12 @@ on its line."
               truncate-lines t
               warm-restart-regenerable "the password store's list")
   (setq header-line-format
-        (substitute-command-keys
-         (concat "\\<romacs-pass-menu-mode-map>"
-                 "\\[romacs-pass-menu-visit] copy  \\[romacs-pass-menu-otp] code  "
-                 "\\[romacs-pass-menu-autotype] type  \\[romacs-pass-menu-edit] edit  "
-                 "\\[romacs-pass-menu-generate] generate  \\[romacs-pass-menu-insert] insert  "
-                 "\\[romacs-pass-menu-open]/\\[romacs-pass-menu-close] fold  \\[revert-buffer] refresh"))))
+        (romacs-key-hints '((romacs-pass-menu-visit . "copy") (romacs-pass-menu-otp . "code")
+                            (romacs-pass-menu-autotype . "type") (romacs-pass-menu-edit . "edit")
+                            (romacs-pass-menu-generate . "generate") (romacs-pass-menu-insert . "insert")
+                            (romacs-pass-menu-open . "unfold") (romacs-pass-menu-close . "fold")
+                            (revert-buffer . "refresh"))
+                          nil nil "  ")))
 
 ;;;###autoload
 (defun romacs-pass ()

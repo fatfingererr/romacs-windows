@@ -5,7 +5,7 @@ use super::*;
 use crate::render_thread::RenderApp;
 use crate::render_thread::render_quality::RenderBackendProfile;
 use crate::render_thread::runtime_tests::make_test_app;
-use romacs_display_protocol::frame_glyphs::{CursorStyle, DisplaySlotId, WindowCursor};
+use romacs_display_protocol::frame_glyphs::{CursorStyle, WindowCursor};
 
 /// Window 1's cursor stands on row 0, window 2's on row 6 of 8-pixel rows:
 /// far enough apart for a jump cue, were one to fire across windows.
@@ -34,7 +34,6 @@ fn two_windows(presentation: u64, selected: i64) -> FrameGlyphBuffer {
         let window_id = DisplayWindowId::new(id);
         frame.window_cursors.push(WindowCursor {
             window_id,
-            slot_id: DisplaySlotId { window_id, row: 0, col: 0 },
             x,
             y,
             width: 6.0,
@@ -42,8 +41,8 @@ fn two_windows(presentation: u64, selected: i64) -> FrameGlyphBuffer {
             style: CursorStyle::Bar(2.0),
             color: Color::WHITE,
             cursor_fg: Color::BLACK,
-            ascent: 6.0,
             active: id == selected,
+            char_cell: None,
         });
     }
     frame

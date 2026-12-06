@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use bytemuck::Zeroable;
 
 use crate::shader_surface::{
-    SURFACE_UNIFORM_BYTES, SURFACE_USER_UNIFORM_SLOTS, SurfaceChannelSource, SurfaceContract,
+    SURFACE_UNIFORM_BYTES, SURFACE_USER_UNIFORM_SLOTS, SurfaceContract,
     SurfaceShaderLanguage, SurfaceUniformInit, SurfaceUniforms, compose_surface_glsl,
     compose_surface_wgsl, uniform_accessor_name,
 };
@@ -126,9 +126,9 @@ pub struct CachedShaderSurface {
     /// User render pipeline; `None` for pixel-upload surfaces.
     pipeline: Option<wgpu::RenderPipeline>,
     uniform_buffer: Option<wgpu::Buffer>,
-    /// Media sampled as `iChannel0` (resolved per pass so late creation,
-    /// decode completion, and per-frame video uploads are picked up).
-    channel0: Option<SurfaceChannelSource>,
+    /// The shader surface sampled as `iChannel0`, resolved per pass so a
+    /// source created later is picked up.
+    channel0: Option<u32>,
     /// name -> (slot, components) for `set_uniform` by Lisp name.
     uniform_slots: HashMap<String, (usize, u8)>,
     custom: [[f32; 4]; SURFACE_USER_UNIFORM_SLOTS],
@@ -418,7 +418,7 @@ impl ShaderSurfaceCache {
         scale: f32,
         animate: bool,
         fps: Option<u32>,
-        channel0: Option<SurfaceChannelSource>,
+        channel0: Option<u32>,
     ) -> Result<(u32, u32), String> {
         let (width_px, height_px) = Self::clamp_size(width, height, scale);
         let names: Vec<(String, u8)> = uniforms
@@ -454,7 +454,7 @@ impl ShaderSurfaceCache {
         // Sampling the texture a pass renders into is a wgpu validation error;
         // treat self-reference as unbound (transparent black).
         let channel0 = match channel0 {
-            Some(SurfaceChannelSource::Surface(channel)) if channel == id => {
+            Some(channel) if channel == id => {
                 tracing::warn!("shader surface {id}: :channel0 cannot reference itself; ignored");
                 None
             }
@@ -915,29 +915,11 @@ impl ShaderSurfaceCache {
         max_cap
     }
 
-    /// Cache ids of every image/video channel referenced by a shader surface
-    /// (surface-to-surface channels resolve internally). The caller resolves
-    /// these against the image/video caches and passes the views into
-    /// [`Self::render_pending`].
-    pub(crate) fn external_channel_sources(&self) -> Vec<SurfaceChannelSource> {
-        let mut sources: Vec<SurfaceChannelSource> = self
-            .surfaces
-            .values()
-            .filter_map(|surface| surface.channel0)
-            .filter(|source| !matches!(source, SurfaceChannelSource::Surface(_)))
-            .collect();
-        sources.sort_unstable();
-        sources.dedup();
-        sources
-    }
-
     /// Render every surface that needs a new frame (dirty, or animated and
     /// recently composited). One encoder for all passes, submitted before the
     /// main frame pass samples the textures. Returns how many passes ran.
     ///
-    /// `external` maps image/video channel sources (from
-    /// [`Self::external_channel_sources`]) to their current texture views;
-    /// missing entries sample the transparent-black fallback.
+    /// A missing `iChannel0` source samples the transparent-black fallback.
     ///
     /// Two phases: advance clocks + write uniform buffers while collecting the
     /// render list (with each target's `iChannel0` view resolved — possibly
@@ -948,7 +930,6 @@ impl ShaderSurfaceCache {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        external: &std::collections::HashMap<SurfaceChannelSource, wgpu::TextureView>,
         sample: FrameSample,
     ) -> usize {
         // Two clocks, two questions. `iTime`, `iTimeDelta` and the `:fps`
@@ -1027,14 +1008,8 @@ impl ShaderSurfaceCache {
                 .surfaces
                 .get(id)
                 .and_then(|surface| surface.channel0)
-                .and_then(|channel| match channel {
-                    SurfaceChannelSource::Surface(source_id) => self
-                        .surfaces
-                        .get(&source_id)
-                        .map(|source| source.view.clone()),
-                    external_source => external.get(&external_source).cloned(),
-                })
-                .unwrap_or_else(|| self.fallback_channel_view.clone());
+                .and_then(|channel| self.surfaces.get(&channel))
+                .map_or_else(|| self.fallback_channel_view.clone(), |source| source.view.clone());
             let Some(surface) = self.surfaces.get(id) else {
                 continue;
             };

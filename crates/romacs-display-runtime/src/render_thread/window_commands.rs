@@ -26,13 +26,7 @@ impl RenderApp {
     pub(super) fn remove_child_frame(&mut self, frame_id: u64) {
         let mut retirements = Vec::new();
         self.frame_windows.for_each_top_level_window_mut(|window| {
-            for presentation in window.render.child_subtree_presentations(frame_id) {
-                if let Some(presentation) =
-                    window.render.route_presentation_retirement(presentation)
-                {
-                    retirements.push(presentation);
-                }
-            }
+            retirements.extend(window.render.child_subtree_presentations(frame_id));
         });
         self.frame_windows
             .remove_child_frame_from_top_level_windows(frame_id);
@@ -205,22 +199,11 @@ impl RenderApp {
                 self.frame_windows.reject_ready(emacs_frame_id, "Native frame creation cancelled");
                 let mut retirements = Vec::new();
                 if let Some(window) = self.frame_windows.get_mut(emacs_frame_id) {
-                    // Destruction cancels capture first, flushing any older
-                    // pinned generation before retiring buffers still shown.
-                    retirements.extend(window.render.cancel_pointer_interaction().1);
-                    let mut presentations: Vec<_> = window
-                        .render
-                        .displayed_presentations()
-                        .into_iter()
-                        .collect();
-                    presentations.sort_unstable();
-                    for presentation in presentations {
-                        if let Some(presentation) =
-                            window.render.route_presentation_retirement(presentation)
-                        {
-                            retirements.push(presentation);
-                        }
-                    }
+                    // Destruction cancels pointer interaction before retiring
+                    // the buffers still shown.
+                    window.render.cancel_pointer_interaction();
+                    retirements.extend(window.render.displayed_presentations());
+                    retirements.sort_unstable();
                 }
                 for presentation in retirements {
                     self.comms

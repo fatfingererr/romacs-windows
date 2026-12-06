@@ -14,6 +14,13 @@ struct Value(u64);
 impl Value {
     const NIL: Value = Value(2);
     const TRUE: Value = Value(10);
+    const UNBOUND: Value = Value(18);
+    fn tag_is(self, tag: u64) -> bool {
+        self.0 & 7 == tag
+    }
+    fn payload(self) -> u64 {
+        self.0 >> 3
+    }
 }
 type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
 #[derive(Clone, Copy)]
@@ -32,6 +39,21 @@ struct Vm {
     stack: Vec<Value>,
     conses: Vec<(Value, Value)>,
 }
+// The VM's reads and writes `Hot` offers beyond conses.
+impl Vm {
+    fn slot_is_special(&self, slot: usize) -> bool {
+        slot < self.stack.len()
+    }
+    fn read_capture_cell(&self, i: usize) -> Value {
+        self.stack[i]
+    }
+    fn unpaired_cell(&self, i: usize) -> Option<Value> {
+        self.stack.get(i).copied()
+    }
+    fn write_capture_cell(&mut self, i: usize, value: Value) {
+        self.stack[i] = value;
+    }
+}
 struct Engine<'a> {
     vm: &'a mut Vm,
     budget: i64,
@@ -48,7 +70,7 @@ impl std::ops::DerefMut for Eng<'_, '_> {
         self.0
     }
 }
-// The engine's two raw entries the core calls, as `Handler`s; never run here.
+// The engine's three raw entries the core calls, as `Handler`s; never run here.
 fn stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst) -> Value {
     Value::NIL
 }
@@ -56,6 +78,8 @@ fn stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst) -> Value {
 const next: Handler = stub;
 #[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
 const poll_resume: Handler = stub;
+#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
+const cold: Handler = stub;
 fn fail(_: &mut Engine<'_>, _: &str) -> Value {
     Value::NIL
 }
@@ -76,9 +100,10 @@ where
 
 fn main() {
     use audited::*;
-    let _: [Handler; 22] = [
+    let _: [Handler; 29] = [
         t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
-        t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq, terminator,
+        t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
+        t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell, terminator,
     ];
     check(misuse::body);
     let _ = is_typed(stub);

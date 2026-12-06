@@ -693,6 +693,11 @@ Served: =send=, =answer=, =interrupt=, =start=, =select=,
 | =agents/reply= | =cid id message text= | =state= |
 | =agents/projects.list=, =agents/providers.list= | | ={"projects":[{"cwd","last_time"}]}=; ={"providers":[{"name","harness","models":[{"id","label","efforts"}]}]}= |
 
+- *=projects.list=.*  The projects sessions worked in, not each
+  directory: a directory in a git repository counts as the repository's
+  top, one in a linked worktree as its main checkout, and a directory no
+  longer there is left out.  =last_time= is the latest of
+  any session in the project.
 - *=send='s modes.*  =now= and =steer= go into the turn under way, when
   one runs; =next= once it ends; =interrupt= first of what waits, the
   turn under way then interrupted, once nothing else can fail: one

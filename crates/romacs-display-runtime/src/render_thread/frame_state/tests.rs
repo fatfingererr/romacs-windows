@@ -2,10 +2,10 @@ use super::*;
 use crate::thread_comm::ThreadComms;
 use romacs_display_protocol::face::Face;
 use romacs_display_protocol::frame_glyphs::{
-    CursorStyle, FrameGlyphBuffer, GlyphRowRole, PhysCursor,
+    FrameGlyphBuffer,
 };
 use romacs_display_protocol::types::FaceId;
-use romacs_display_protocol::types::{Color, DisplayWindowId};
+use romacs_display_protocol::types::Color;
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -211,54 +211,6 @@ fn face_id_conflicts_are_sorted_and_bounded() {
     assert_eq!(details.omitted, 1);
     assert_eq!(details.conflicts[0].first_frame_id, 10);
     assert_eq!(details.conflicts[0].conflicting_frame_id, 20);
-}
-
-#[test]
-fn apply_extra_spacing_remaps_cursor_by_slot_id() {
-    let mut frame = FrameGlyphBuffer::with_size(80.0, 32.0);
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_char('a', 0.0, 0.0, 8.0, 16.0, 12.0, false);
-    frame.add_char('b', 8.0, 0.0, 8.0, 16.0, 12.0, false);
-    let target_slot = frame.glyphs[1].slot_id().expect("slot id");
-
-    frame.add_cursor(
-        DisplayWindowId::new(1),
-        2.0,
-        0.0,
-        2.0,
-        16.0,
-        CursorStyle::Bar(2.0),
-        Color::WHITE,
-    );
-    frame.window_cursors[0].slot_id = target_slot;
-
-    frame.set_phys_cursor(PhysCursor {
-        window_id: romacs_display_protocol::types::DisplayWindowId::new(1),
-        charpos: 1,
-        row: 0,
-        col: 1,
-        slot_id: target_slot,
-        x: 2.0,
-        y: 0.0,
-        width: 2.0,
-        height: 16.0,
-        ascent: 12.0,
-        style: CursorStyle::Bar(2.0),
-        color: Color::WHITE,
-        cursor_fg: Color::BLACK,
-    });
-
-    RenderApp::apply_extra_spacing(&mut frame.glyphs, &mut frame.window_cursors, 0.0, 1.0);
-
-    match &frame.glyphs[1] {
-        FrameGlyph::Char { x, .. } => assert_eq!(*x, 9.0),
-        other => panic!("expected char glyph, got {:?}", other),
-    }
-    assert_eq!(frame.window_cursors[0].x, 9.0);
-    assert_eq!(frame.window_cursors[0].y, 0.0);
-    let cursor = frame.active_cursor().expect("active cursor");
-    assert_eq!(cursor.x, 9.0);
-    assert_eq!(cursor.y, 0.0);
 }
 
 #[test]

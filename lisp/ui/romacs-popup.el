@@ -224,11 +224,8 @@ walk over the registered ones."
 (defun romacs-popup-dismiss (&optional buffer)
   "Dismiss BUFFER's popup, ending key-taking when it owns the keys.
 When BUFFER is nil, dismiss the popup currently taking keys."
-  (let ((buf (if buffer (get-buffer buffer) romacs-popup--keys-buffer)))
-    (when buf
-      (if (eq buf romacs-popup--keys-buffer)
-          (romacs-popup--keys-done)
-        (romacs-popup-hide buf)))))
+  (when-let* ((buf (if buffer (get-buffer buffer) romacs-popup--keys-buffer)))
+    (if (eq buf romacs-popup--keys-buffer) (romacs-popup--keys-done) (romacs-popup-hide buf))))
 
 ;;;; Hints: the keys of an active transient map
 
@@ -1296,9 +1293,8 @@ less the one a fringe-less window keeps for its continuation glyph."
 ;; window of its own, and its buffer's own `post-command-hook' runs
 ;; after (`hl-line-mode' follows point).  `quit-window' hides the menu, and
 ;; a buffer one of its commands shows goes to the window the user was in,
-;; the menu hidden.  Any other key hides the menu and runs as if it had
-;; never shown.  One menu takes keys at a time.  `romacs-popup-display-buffer'
-;; shows any buffer so, as a `display-buffer' action.
+;; the menu hidden.  Any other key hides the menu and runs as if it had never shown.
+;; One menu takes keys at a time.  `romacs-popup-display-buffer' shows any buffer so.
 
 (defvar romacs-popup--keys-buffer nil "The buffer whose menu takes keys.")
 (defvar romacs-popup--keys-exit nil "What ends its transient map.")
@@ -1309,8 +1305,7 @@ less the one a fringe-less window keeps for its continuation glyph."
 
 (defun romacs-popup--keys-window ()
   "The window of the menu taking keys, while it shows."
-  (when-let* ((buffer romacs-popup--keys-buffer) ((buffer-live-p buffer))
-              (window (get-buffer-window buffer t))
+  (when-let* ((buffer romacs-popup--keys-buffer) ((buffer-live-p buffer)) (window (get-buffer-window buffer t))
               ((frame-visible-p (window-frame window))))
     window))
 
@@ -1346,17 +1341,18 @@ function key the binding of what it reads as; else nil."
 (defun romacs-popup-take-keys (buffer &optional on-exit)
   "Make the menu showing BUFFER take the keys its local map binds, until
 it hides or another key is typed, then call ON-EXIT, if given (the menu's
-own layers hide with it); a key read while one of its commands reads the
-minibuffer is the minibuffer's."
+own layers hide with it); a minibuffer is the menu's only while one of its
+commands reads it (its map set aside): one opened over the menu ends it."
   (unless (and (eq buffer romacs-popup--keys-buffer) (romacs-popup--keys-window))
     (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit))
     (setq romacs-popup--keys-buffer buffer)
     (let ((depth (minibuffer-depth)) (romacs-popup-hints-inhibit t))
       (setq romacs-popup--keys-exit
             (set-transient-map romacs-popup--keys-map
-                               (lambda () (or (> (minibuffer-depth) depth)
-                                              (and (eq this-command #'romacs-popup-menu-key)
-                                                   (romacs-popup--keys-window))))
+                               ;; On, its [t] takes any key no map above it binds.
+                               (lambda () (if (memq romacs-popup--keys-map overriding-terminal-local-map)
+                                              (and (<= (minibuffer-depth) depth) (romacs-popup--keys-window))
+                                            (> (minibuffer-depth) depth)))
                                (lambda ()
                                  (when (eq romacs-popup--keys-buffer buffer)
                                    (setq romacs-popup--keys-buffer nil romacs-popup--keys-exit nil)
@@ -1364,16 +1360,24 @@ minibuffer is the minibuffer's."
                                    (when on-exit (funcall on-exit)))))))))
 
 (defun romacs-popup-menu-key ()
-  "Run the key just typed in the menu taking keys, or hide the menu and run
-the key as if it had never shown."
+  "Run the key just typed in the menu taking keys, or hide it and replay it."
   (declare (completion ignore))
   (interactive)
   (romacs-popup--menu-key (this-command-keys-vector)))
 
 (defun romacs-popup--keys-done ()
-  "Hide the menu taking keys, ending its transient map."
-  (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit))
-  (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map))
+  "End the menu taking keys, keeping a successor's map, or pop a map left over."
+  (if romacs-popup--keys-exit (funcall romacs-popup--keys-exit)
+    (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map)))
+
+(defun romacs-popup--keys-restore (below)
+  "Put the menu's map back above BELOW, the map it lay on: a map its command
+pushed takes keys first and suspends it (`set-transient-map'); else on top."
+  (let ((cell overriding-terminal-local-map))
+    (while (and (consp (cdr cell)) (not (memq (cadr cell) (list below 'add-keymap-witness)))) (pop cell))
+    (cond ((memq romacs-popup--keys-map overriding-terminal-local-map))
+          ((consp (cdr cell)) (setcdr cell (cons romacs-popup--keys-map (cdr cell))))
+          (t (internal-push-keymap romacs-popup--keys-map 'overriding-terminal-local-map)))))
 
 (defun romacs-popup--outside (user menu leave)
   "A `display-buffer' action for the commands of MENU, the window of the
@@ -1386,29 +1390,27 @@ window the user was in, and LEAVE is called: the menu is to hide."
 
 (defun romacs-popup--outside-mouse-p (keys window)
   "Whether KEYS is a pointer or wheel event targeting a window other than WINDOW."
-  (when (= (length keys) 1)
-    (let ((ev (aref keys 0)))
-      (when (and (consp ev) (posnp (event-start ev)))
-        (let ((target (posn-window (event-start ev))))
-          (and (windowp target) (not (eq target window))))))))
+  (let* ((ev (and (= (length keys) 1) (aref keys 0)))
+         (target (and (consp ev) (posnp (event-start ev)) (posn-window (event-start ev)))))
+    (and (windowp target) (not (eq target window)))))
 
 (defun romacs-popup--menu-key (keys)
-  "Run KEYS in the menu taking keys, or hide it and run them as typed anew."
+  "Run KEYS in the menu taking keys, or hide it and requeue them unrecorded."
   (let* ((window (romacs-popup--keys-window))
          (outside (and window (romacs-popup--outside-mouse-p keys window)))
          (map (and window (not outside) (with-current-buffer (window-buffer window) (current-local-map))))
          (command (and map (romacs-popup--menu-command keys map)))
+         (below (cadr (memq romacs-popup--keys-map overriding-terminal-local-map)))
          (leave nil))
     (while (keymapp command)
       (setq keys (vconcat keys (vector (read-event (concat (key-description keys) "-"))))
             command (romacs-popup--menu-command keys map)))
     (cond ((not command)
            (romacs-popup--keys-done)
-           (setq unread-command-events (append (listify-key-sequence keys) unread-command-events)))
+           (setq unread-command-events (nconc (mapcar (lambda (ev) (cons 'no-record ev)) (listify-key-sequence keys)) unread-command-events)))
           ((eq command #'quit-window) (romacs-popup--keys-done))
           (t
-           ;; Pop instead of let-binding nil so dismissal or another transient
-           ;; map installed by COMMAND survives after it returns.
+           ;; Popped, not let-bound: a dismissal or a map COMMAND pushes outlives it.
            (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map)
            (unwind-protect
                (let ((display-buffer-overriding-action
@@ -1418,10 +1420,7 @@ window the user was in, and LEAVE is called: the menu is to hide."
                    (call-interactively command)
                    (when (and (eq (window-buffer) (current-buffer)) (local-variable-p 'post-command-hook))
                      (dolist (hook (remq t post-command-hook)) (funcall hook)))))
-             (cond (leave (romacs-popup--keys-done))
-                   ((and romacs-popup--keys-exit (romacs-popup--keys-window))
-                    (internal-push-keymap romacs-popup--keys-map 'overriding-terminal-local-map))
-                   (t (romacs-popup--keys-done))))))))
+             (if (or leave (not (romacs-popup--keys-window))) (romacs-popup--keys-done) (romacs-popup--keys-restore below)))))))
 
 ;;;###autoload
 (defun romacs-popup-display-buffer (buffer alist)

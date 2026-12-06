@@ -4,8 +4,6 @@ use winit::dpi::PhysicalPosition;
 fn target() -> ScrollTarget {
     ScrollTarget {
         frame: 1,
-        window: Some(DisplayWindowId::new(2)),
-        buffer: Some(3),
         height: 64.0,
         scale: 2.0,
         x11_factor: 1.0,
@@ -93,12 +91,6 @@ fn fractional_debt_cannot_leak_across_input_targets() {
     let mut changed = Vec::new();
     let mut t = original;
     t.frame += 1;
-    changed.push(t);
-    let mut t = original;
-    t.window = Some(DisplayWindowId::new(9));
-    changed.push(t);
-    let mut t = original;
-    t.buffer = Some(9);
     changed.push(t);
     let mut t = original;
     t.device = Some(DeviceId::from_raw(9));

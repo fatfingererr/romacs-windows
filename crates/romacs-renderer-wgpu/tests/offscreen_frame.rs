@@ -14,30 +14,26 @@ use romacs_display_protocol::face::BoxVerticalEdges;
 mod cursor_test;
 #[path = "offscreen_frame/gl33_test.rs"]
 mod gl33_test;
-#[path = "offscreen_frame/menu_test.rs"]
-mod menu_test;
+#[path = "offscreen_frame/ink_test.rs"]
+mod ink_test;
 #[path = "offscreen_frame/opacity_test.rs"]
 mod opacity_test;
 #[path = "offscreen_frame/root_picture_test.rs"]
 mod root_picture_test;
 #[path = "offscreen_frame/root_picture_moves_test.rs"]
 mod root_picture_moves_test;
-use romacs_display_protocol::frame_chrome::PresentationId;
 use romacs_display_protocol::frame_glyphs::{
-    CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, PhysCursor,
+    CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, WindowCursor,
 };
 use romacs_display_protocol::image::EncodedBytes;
 use romacs_display_protocol::types::{
     Color, DisplayWindowId, FaceId,
 };
 use romacs_display_protocol::{
-    BoxType, DeviceScale, Face, FaceAttributes, FrameRect, GeometrySize, ImageColorContext,
+    BoxType, DeviceScale, Face, FaceAttributes, GeometrySize, ImageColorContext,
     ImageFrameIndex, ImageId, ImageLoadAttempt, ImageLoadToken, ImageMaskPolicy, ImageRealization,
     ImageRotation, ImageSequenceId, ImageSizeSpec, ImageSourceRect, LogicalPixels,
-    PointerAppearanceId, PointerAppearancePhase, PointerAppearanceSelection, PointerDrawMode,
-    PointerImageRelief, PointerReliefCornerErase, PointerReliefEdges, PointerReliefMargins,
-    PresentMapping, PresentationExtent, PresentedPaintSpan, PresentedPointerAppearance,
-    PresentedPointerRegion, PresentedPrimitiveKind, SurfaceState,
+    PresentMapping, PresentationExtent, PresentationId, SurfaceState,
 };
 use romacs_renderer_wgpu::types::SubpixelRequest;
 use romacs_renderer_wgpu::{FilledRows, WgpuGlyphAtlas, WgpuRenderer};
@@ -170,7 +166,6 @@ fn gnu_box_line_width_is_one_device_pixel_at_two_x_scale() {
         mapping_for_scale(&frame, W, H, scale),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -203,7 +198,6 @@ fn child_frame_box_line_width_is_one_device_pixel_at_two_x_scale() {
         false,
         0.0,
         None,
-        None,
         1.0,
     );
     let buf = read_back(&h);
@@ -220,24 +214,17 @@ fn frame_with_cursor(cursor_color: Color) -> FrameGlyphBuffer {
     frame.background = Color::rgb(0.10, 0.12, 0.16);
     // A bar cursor near the left edge: a clean top-layer cursor (no inverse
     // video), so its pixels are localized and its color is the only variable.
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId {
-            window_id: DisplayWindowId::new(1),
-            row: 0,
-            col: 0,
-        },
         x: 8.0,
         y: 8.0,
         width: 4.0,
         height: 24.0,
-        ascent: 20.0,
         style: CursorStyle::Bar(4.0),
         color: cursor_color,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
     frame
 }
@@ -308,180 +295,6 @@ fn px(buf: &[u8], x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
-fn compact_toolbar_paints_its_own_face_background() {
-    use romacs_display_protocol::{
-        BandRect, ChromeAction, CompactBarContent, PositionedChromeItem, ToolBarItem,
-        ToolBarItemType,
-    };
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let item = ToolBarItem {
-        index: 0,
-        key: "open".into(),
-        image: None,
-        label: String::new(),
-        help: String::new(),
-        enabled: true,
-        selected: false,
-        item_type: ToolBarItemType::Button,
-        wrap: false,
-    };
-    let content = CompactBarContent::new(
-        vec![],
-        vec![PositionedChromeItem::new(
-            BandRect::new(32.0, 0.0, 24.0, 32.0).unwrap(),
-            item,
-            ChromeAction::InvokeToolBarItem { index: 0 },
-        )],
-        Color::WHITE,
-        Color::RED,
-        Color::WHITE,
-        Color::GREEN,
-        16,
-        4,
-    );
-    h.renderer.render_compact_bar(
-        &h.view,
-        &content,
-        FrameRect::new(0.0, 0.0, W as f32, 32.0).unwrap(),
-        &Default::default(),
-        None,
-        None,
-        None,
-        None,
-        &mut h.atlas,
-        W,
-        H,
-    );
-    let pixels = read_back(&h);
-    assert_eq!(px(&pixels, 8, 8), [255, 0, 0, 255]);
-    assert_eq!(px(&pixels, 80, 8), [0, 255, 0, 255]);
-}
-
-#[test]
-fn toolbar_icon_load_and_draw_share_face_alpha_and_fractional_scale() {
-    use romacs_display_protocol::{
-        BandRect, ChromeAction, PositionedChromeItem, ToolBarContent, ToolBarImageSource,
-        ToolBarItem, ToolBarItemType,
-    };
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let source = ToolBarImageSource::File {
-        path: concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/toolbar-symbolic.svg"
-        )
-        .into(),
-    };
-    let item = ToolBarItem {
-        index: 0,
-        key: "open".into(),
-        image: Some(source.clone()),
-        label: String::new(),
-        help: String::new(),
-        enabled: true,
-        selected: false,
-        item_type: ToolBarItemType::Button,
-        wrap: false,
-    };
-    let content = ToolBarContent::new(
-        vec![PositionedChromeItem::new(
-            BandRect::new(0.0, 0.0, 32.0, 32.0).unwrap(),
-            item,
-            ChromeAction::InvokeToolBarItem { index: 0 },
-        )],
-        Color::RED,
-        Color::GREEN,
-        24,
-        4,
-    );
-    let key = content
-        .icon_style()
-        .realize(source, DeviceScale::new(1.5).unwrap());
-    // Loading must not depend on whichever window the renderer drew last.
-    h.renderer.set_scale_factor(2.0);
-    let bytes_before = h.renderer.image_cache_usage().texture_bytes();
-    let image = h.renderer.load_toolbar_icon(&key);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !h.renderer.is_image_ready(image) && std::time::Instant::now() < deadline {
-        h.renderer.process_pending_images();
-        std::thread::yield_now();
-    }
-    assert!(h.renderer.is_image_ready(image));
-    assert_eq!(
-        h.renderer.get_image_size(image),
-        Some((24, 24)),
-        "logical layout stays fixed"
-    );
-    assert_eq!(
-        h.renderer.image_cache_usage().texture_bytes() - bytes_before,
-        36 * 36 * 4,
-        "the GPU texture uses the requested 1.5x scale, not the ambient 2x scale"
-    );
-    let textures = std::collections::HashMap::from([(key, image)]);
-    h.renderer.set_scale_factor(1.5);
-    h.renderer.render_toolbar(
-        &h.view,
-        &content,
-        FrameRect::new(0.0, 0.0, 64.0, 32.0).unwrap(),
-        &textures,
-        None,
-        None,
-        W,
-        H,
-    );
-    let pixels = read_back(&h);
-    assert_eq!(
-        px(&pixels, 12, 24),
-        [255, 0, 0, 255],
-        "symbolic face foreground"
-    );
-    assert_eq!(
-        px(&pixels, 24, 24),
-        [0, 0, 255, 255],
-        "intrinsic artwork color"
-    );
-    assert_eq!(
-        px(&pixels, 36, 24),
-        [0, 255, 0, 255],
-        "toolbar through transparent icon"
-    );
-
-    // Compact chrome must look up the tool face, not its distinct menu face.
-    let compact = romacs_display_protocol::CompactBarContent::new(
-        vec![],
-        content.items().to_vec(),
-        Color::WHITE,
-        Color::BLACK,
-        Color::RED,
-        Color::GREEN,
-        24,
-        4,
-    );
-    h.renderer.render_compact_bar(
-        &h.view,
-        &compact,
-        FrameRect::new(0.0, 0.0, 64.0, 32.0).unwrap(),
-        &textures,
-        None,
-        None,
-        None,
-        None,
-        &mut h.atlas,
-        W,
-        H,
-    );
-    let compact_pixels = read_back(&h);
-    for x in [12, 24, 36] {
-        assert_eq!(px(&compact_pixels, x, 24), px(&pixels, x, 24));
-    }
-}
-
-#[test]
 fn offscreen_frame_renders_background_and_cursor() {
     let Some(mut h) = try_harness() else {
         eprintln!("SKIP: no GPU adapter");
@@ -498,7 +311,6 @@ fn renders_background_and_cursor(h: &mut Harness) {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         true,
-        None,
         None,
     );
     let buf = read_back(h);
@@ -600,7 +412,6 @@ fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let rendered = read_back(h);
     let sampled = px(&rendered, 24, 24);
@@ -694,7 +505,6 @@ fn unboxed_image_face_background_fills_the_glyph_box_extent() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let rendered = read_back(&h);
     let content = px(&rendered, 24, 24);
@@ -759,7 +569,6 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -790,7 +599,6 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     let base = read_back(&h);
@@ -883,7 +691,6 @@ fn negative_box_line_width_paints_an_inset_border() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
     let top = px(&buf, 40, 20);
@@ -947,7 +754,6 @@ fn negative_box_border_does_not_cover_a_one_cell_glyph() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
     assert!(
@@ -972,7 +778,6 @@ fn child_frame_negative_box_border_does_not_cover_a_one_cell_glyph() {
         0.0,
         false,
         0.0,
-        None,
         None,
         1.0,
     );
@@ -1052,7 +857,6 @@ fn primary_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1074,7 +878,6 @@ fn child_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         false,
         0.0,
         None,
-        None,
         1.0,
     );
     assert_open_ended_box(&read_back(&h));
@@ -1092,7 +895,6 @@ fn primary_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     assert_open_ended_box(&read_back(&h));
@@ -1115,7 +917,6 @@ fn child_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         false,
         0.0,
         None,
-        None,
         1.0,
     );
     assert_open_ended_box(&read_back(&h));
@@ -1134,7 +935,6 @@ fn cursor_visible_false_suppresses_cursor() {
         mapping_for(&frame, W, H),
         false,
         None,
-        None,
     );
     let buf = read_back(&h);
     let mut red = 0;
@@ -1149,140 +949,6 @@ fn cursor_visible_false_suppresses_cursor() {
     eprintln!("cursor_visible=false red pixels: {}", red);
     assert_eq!(red, 0, "cursor_visible=false must draw no cursor");
 }
-
-fn presented_pointer_integration_relief(pressed: bool, background: Color) -> PointerImageRelief {
-    let light = Color::rgb(0.95, 0.95, 0.95);
-    let dark = Color::rgb(0.08, 0.08, 0.08);
-    let (top_left, bottom_right) = if pressed {
-        (dark, light)
-    } else {
-        (light, dark)
-    };
-    PointerImageRelief::new(
-        top_left,
-        bottom_right,
-        2.0,
-        PointerReliefMargins::new(0.0, 0.0, 0.0, 0.0),
-        PointerReliefEdges::new(true, true, true, true),
-        PointerReliefCornerErase::new(background, 4.0, 1.0),
-    )
-}
-
-fn presented_pointer_integration_image_frame() -> FrameGlyphBuffer {
-    let background = Color::rgb(0.05, 0.06, 0.07);
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.presentation_id = PresentationId::new(502);
-    frame.background = background;
-    frame.add_image(
-        romacs_display_protocol::ImageId::new(77),
-        24.0,
-        20.0,
-        24.0,
-        24.0,
-    );
-    frame
-        .install_presented_pointer(
-            vec![PresentedPointerRegion::new(
-                FrameRect::new(20.0, 16.0, 32.0, 32.0).unwrap(),
-                Some(romacs_display_protocol::InteractionId::new(3)),
-                Some(PointerAppearanceId::try_from(0usize).unwrap()),
-            )],
-            vec![PresentedPointerAppearance::new(
-                vec![PresentedPaintSpan::new(
-                    PresentedPrimitiveKind::Image,
-                    0,
-                    1,
-                    FrameRect::new(24.0, 20.0, 24.0, 24.0).unwrap(),
-                )],
-                PointerDrawMode::ImageRelief(presented_pointer_integration_relief(
-                    false, background,
-                )),
-                PointerDrawMode::ImageRelief(presented_pointer_integration_relief(
-                    true, background,
-                )),
-            )],
-        )
-        .unwrap();
-    frame
-}
-
-fn pixel_luma(pixel: [u8; 4]) -> u16 {
-    u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])
-}
-
-#[test]
-fn presented_pointer_integration_image_relief_flips_edge_polarity_without_moving_content() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let pixels = [255_u8, 40, 180, 80].repeat(16 * 16);
-    let image = ImageId::new(77);
-    h.renderer
-        .load_image_argb32_with_id(test_image_load(77), &pixels, 16, 16, 16 * 4);
-    let decode_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < decode_deadline {
-        h.renderer.process_pending_images();
-        if h.renderer.is_image_ready(image) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-    assert!(h.renderer.is_image_ready(image), "test image must decode");
-    let frame = presented_pointer_integration_image_frame();
-    let render = |h: &mut Harness, selection| {
-        h.renderer.render_frame_glyphs(
-            &h.view,
-            &frame,
-            &mut h.atlas,
-            mapping_for(&frame, W, H),
-            false,
-            None,
-            selection,
-        );
-        read_back(h)
-    };
-    let selection = |phase| {
-        Some(PointerAppearanceSelection::new(
-            PointerAppearanceId::try_from(0usize).unwrap(),
-            phase,
-        ))
-    };
-
-    let base = render(&mut h, None);
-    let raised = render(&mut h, selection(PointerAppearancePhase::Hover));
-    let sunken = render(&mut h, selection(PointerAppearancePhase::Pressed));
-    let restored = render(&mut h, None);
-
-    // GNU's thick-edge correction paints the outermost top/left pixel with
-    // the opposite shade, so sample the inner pixel of each 2px edge.
-    let raised_top = pixel_luma(px(&raised, 36, 21));
-    let raised_bottom = pixel_luma(px(&raised, 36, 42));
-    let sunken_top = pixel_luma(px(&sunken, 36, 21));
-    let sunken_bottom = pixel_luma(px(&sunken, 36, 42));
-    assert!(
-        raised_top > raised_bottom,
-        "raised top edge must be lighter than bottom: {raised_top} <= {raised_bottom}"
-    );
-    assert!(
-        sunken_top < sunken_bottom,
-        "sunken top edge must be darker than bottom: {sunken_top} >= {sunken_bottom}"
-    );
-    assert_eq!(
-        px(&raised, 36, 32),
-        px(&base, 36, 32),
-        "relief must not move or recolor interior image content"
-    );
-    assert_eq!(px(&sunken, 36, 32), px(&base, 36, 32));
-    assert_eq!(
-        restored, base,
-        "leaving restores byte-identical base pixels"
-    );
-}
-
-// Stage 4 core invariant: compositing (static-scene-without-cursor) + blit +
-// cursor-only produces the same pixels as a single full render. This proves
-// the retained-scene fast path is correct by construction for a clean cursor.
 fn make_tex(r: &WgpuRenderer, label: &str) -> (wgpu::Texture, wgpu::TextureView) {
     make_tex_sized(r, label, W, H)
 }
@@ -1385,7 +1051,6 @@ fn composite_matches_full_render() {
         mapping_for(&frame, W, H),
         true,
         None,
-        None,
     );
     let full = read_tex(&h.renderer, &ta);
 
@@ -1397,7 +1062,6 @@ fn composite_matches_full_render() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     let (tc, vc) = make_tex(&h.renderer, "composite");
@@ -1452,7 +1116,7 @@ fn composite_cursor_colors(h: &mut Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let frame_b = frame_with_cursor(Color::rgb(0.0, 0.4, 1.0)); // blue cursor
 
     let (_ts, vs) = make_tex(&h.renderer, "static");
-    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None, None);
+    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None);
     let bg = h.renderer.create_texture_bind_group(&vs);
 
     let composite = |h: &mut Harness, frame: Option<&FrameGlyphBuffer>, label: &str| {
@@ -1556,25 +1220,19 @@ fn filled_box_frame() -> FrameGlyphBuffer {
         0,
         None,
     );
+    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     frame.add_char('A', 20.0, 16.0, 10.0, 18.0, 14.0, false);
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId {
-            window_id: DisplayWindowId::new(1),
-            row: 0,
-            col: 0,
-        },
         x: 20.0,
         y: 16.0,
         width: 10.0,
         height: 18.0,
-        ascent: 14.0,
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
+        char_cell: Some(romacs_display_protocol::CharCell { x: 20.0, width: 10.0, byte: None }),
     });
     frame
 }
@@ -2075,7 +1733,6 @@ fn a_frame_drawn_mid_decode_shows_only_the_rows_that_have_arrived() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
     );
     let rendered = read_back(&h);

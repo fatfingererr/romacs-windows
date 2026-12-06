@@ -111,11 +111,6 @@ pub struct GuiArtifactSet {
     pub stderr: PathBuf,
     pub stdout: PathBuf,
     pub gui_state: PathBuf,
-    /// Full-fidelity display oracle: serde JSON of the real
-    /// `FrameDisplayState`s, written by `romacs--write-frame-snapshot`.
-    pub frame_snapshot_json: PathBuf,
-    /// Greppable text (text-faces) rendering of the same snapshot.
-    pub frame_snapshot_txt: PathBuf,
     /// Raw `prin1` result of the font-selection oracle form in GNU Emacs.
     pub gnu_font_result: PathBuf,
     /// Raw `prin1` result of the same font-selection oracle form in Romacs.
@@ -135,8 +130,6 @@ impl GuiArtifactSet {
             stderr: dir.join(format!("{scenario_name}.stderr.log")),
             stdout: dir.join(format!("{scenario_name}.stdout.log")),
             gui_state: dir.join(format!("{scenario_name}.gui-state.json")),
-            frame_snapshot_json: dir.join(format!("{scenario_name}.frame-snapshot.json")),
-            frame_snapshot_txt: dir.join(format!("{scenario_name}.frame-snapshot.txt")),
             gnu_font_result: dir.join(format!("{scenario_name}.gnu-result.el")),
             romacs_font_result: dir.join(format!("{scenario_name}.romacs-result.el")),
             font_oracle_diff: dir.join(format!("{scenario_name}.font-oracle.diff")),
@@ -241,14 +234,6 @@ impl GuiTestPlan {
                     path_to_string(&artifacts.gui_state),
                 ),
                 (
-                    "ROMACS_GUI_FRAME_SNAPSHOT_JSON".to_string(),
-                    path_to_string(&artifacts.frame_snapshot_json),
-                ),
-                (
-                    "ROMACS_GUI_FRAME_SNAPSHOT_TXT".to_string(),
-                    path_to_string(&artifacts.frame_snapshot_txt),
-                ),
-                (
                     "ROMACS_GUI_FONT_SELECTION_RESULT".to_string(),
                     path_to_string(&artifacts.romacs_font_result),
                 ),
@@ -309,14 +294,6 @@ impl GuiTestPlan {
             .ok()
             .map(|metadata| metadata.len())
             .filter(|len| *len > 0);
-        let frame_snapshot_json_bytes = fs::metadata(&artifacts.frame_snapshot_json)
-            .ok()
-            .map(|metadata| metadata.len())
-            .filter(|len| *len > 0);
-        let frame_snapshot_txt_bytes = fs::metadata(&artifacts.frame_snapshot_txt)
-            .ok()
-            .map(|metadata| metadata.len())
-            .filter(|len| *len > 0);
         let romacs_font_result_bytes = fs::metadata(&artifacts.romacs_font_result)
             .ok()
             .map(|metadata| metadata.len())
@@ -334,8 +311,6 @@ impl GuiTestPlan {
             timed_out: output.timed_out,
             png_bytes,
             gui_state_bytes,
-            frame_snapshot_json_bytes,
-            frame_snapshot_txt_bytes,
             romacs_font_result_bytes,
             romacs_log_bytes,
             stderr_bytes,
@@ -484,8 +459,6 @@ pub struct GuiRunResult {
     pub timed_out: bool,
     pub png_bytes: Option<u64>,
     pub gui_state_bytes: Option<u64>,
-    pub frame_snapshot_json_bytes: Option<u64>,
-    pub frame_snapshot_txt_bytes: Option<u64>,
     pub romacs_font_result_bytes: Option<u64>,
     pub romacs_log_bytes: Option<u64>,
     pub stderr_bytes: u64,
@@ -534,10 +507,6 @@ fn result_manifest(
             "png_bytes": result.png_bytes,
             "gui_state_exists": result.gui_state_bytes.is_some(),
             "gui_state_bytes": result.gui_state_bytes,
-            "frame_snapshot_json_exists": result.frame_snapshot_json_bytes.is_some(),
-            "frame_snapshot_json_bytes": result.frame_snapshot_json_bytes,
-            "frame_snapshot_txt_exists": result.frame_snapshot_txt_bytes.is_some(),
-            "frame_snapshot_txt_bytes": result.frame_snapshot_txt_bytes,
             "romacs_font_result_exists": result.romacs_font_result_bytes.is_some(),
             "romacs_font_result_bytes": result.romacs_font_result_bytes,
             "romacs_log_exists": result.romacs_log_bytes.is_some(),
@@ -571,8 +540,6 @@ fn artifacts_json(artifacts: &GuiArtifactSet) -> serde_json::Value {
         "stderr": path_to_string(&artifacts.stderr),
         "stdout": path_to_string(&artifacts.stdout),
         "gui_state": path_to_string(&artifacts.gui_state),
-        "frame_snapshot_json": path_to_string(&artifacts.frame_snapshot_json),
-        "frame_snapshot_txt": path_to_string(&artifacts.frame_snapshot_txt),
         "gnu_font_result": path_to_string(&artifacts.gnu_font_result),
         "romacs_font_result": path_to_string(&artifacts.romacs_font_result),
         "font_oracle_diff": path_to_string(&artifacts.font_oracle_diff),

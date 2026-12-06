@@ -19,15 +19,13 @@ use super::cursor::{CursorState, CursorTarget};
 pub(crate) use super::frame_compositor::{FrameCompositor, RetainedStatic};
 use super::{PixelPolicy, geometry_hints::apply_window_geometry_hints};
 use super::state::{
-    FpsCounter, GuiChromeInteractionState, ImeCursorArea, PendingPointerDamage,
-    PointerAppearanceState, PresentedInteractionKey, PresentedPointerHit, PresentedPressCapture,
-    WindowChrome,
+    FpsCounter, ImeCursorArea, WindowChrome,
 };
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
 use romacs_display_protocol::{
-    DeviceScale, FrameRect, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
-    PresentationFramePoint, PresentationId, PresentedHit, PresentedHitError, PresentedHitQuery,
+    DeviceScale, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
+    PresentationFramePoint, PresentationId,
     RetainedImageSet, SurfaceState,
 };
 use romacs_renderer_wgpu::WgpuGlyphAtlas;
@@ -250,17 +248,6 @@ pub(crate) struct GuiFrameRenderState {
     /// The one resolved relationship between the live root surface and the
     /// immutable root presentation. Updated only at surface/presentation edges.
     present_state: GuiFramePresentState,
-    /// GUI chrome (menu bar, tool bar, compact bar) for this frame window.
-    pub chrome: ChromeState,
-    /// Snapshot-qualified visual state selected from displayed pointer maps.
-    pub(super) pointer_appearance: PointerAppearanceState,
-    presented_press: Option<PresentedPressCapture>,
-    /// Surface-space paint clips invalidated by transient pointer transitions.
-    pending_pointer_damage: [Option<PendingPointerDamage>; 2],
-    #[cfg(test)]
-    pointer_damage_appearance_lookups: usize,
-    /// Retirements pinned while a presented interaction still references them.
-    deferred_pointer_retirements: Vec<u64>,
     /// Transient renderer-owned overlays (popup, tooltip, bell, fps, typing, idle).
     pub overlays: OverlayState,
     /// Intermediate composition target while a full-frame post shader is
@@ -297,12 +284,6 @@ enum GuiFramePresentState {
         surface: romacs_display_protocol::DrawableSurface,
         mapping: Option<PresentMapping>,
     },
-}
-
-/// GUI chrome state for a frame window.
-#[derive(Default)]
-pub(crate) struct ChromeState {
-    pub interaction: GuiChromeInteractionState,
 }
 
 /// Transient overlay state for a frame window.
@@ -349,23 +330,6 @@ impl InputMethodState {
     pub(super) fn has_preedit(&self) -> bool {
         self.preedit.is_some()
     }
-}
-
-impl ChromeState {
-    /// Apply a mouse press on a chrome hit during a popup interaction.
-    /// Dismisses popup-related state and records the interaction.
-    pub(crate) fn press_with_popup(&mut self, press: &ChromePress) {
-        self.interaction.menu_bar_active = None;
-        self.interaction.compact_bar_menu_active = None;
-        let ChromePress::ToolBar(idx) = press;
-        self.interaction.toolbar_pressed = Some(*idx);
-    }
-}
-
-/// Result of a chrome interaction press.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ChromePress {
-    ToolBar(u32),
 }
 
 /// Per-window state for a top-level GUI frame.
@@ -459,13 +423,6 @@ impl GuiFrameRenderState {
             reported_presentation: 0,
             compositor: FrameCompositor::new(glyph_atlas),
             present_state: GuiFramePresentState::Suspended,
-            chrome: ChromeState::default(),
-            pointer_appearance: PointerAppearanceState::default(),
-            presented_press: None,
-            pending_pointer_damage: [None; 2],
-            #[cfg(test)]
-            pointer_damage_appearance_lookups: 0,
-            deferred_pointer_retirements: Vec::new(),
             overlays: OverlayState {
                 visual_bell_start: None,
                 fps: FpsCounter {
@@ -604,13 +561,6 @@ impl GuiFrameRenderState {
         changed || child_changed
     }
 
-    // Retained for focused render-state tests; production callers inspect the
-    // retained frame through narrower accessors.
-    #[cfg(test)]
-    pub(super) fn current_frame_clone(&self) -> Option<FrameGlyphBuffer> {
-        self.compositor.current_frame.as_deref().cloned()
-    }
-
     /// Whether a presentation has been installed to draw from.
     pub(super) fn has_current_frame(&self) -> bool {
         self.compositor.current_frame.is_some()
@@ -714,245 +664,9 @@ impl GuiFrameRenderState {
         Some((&frame.glyphs, point))
     }
 
-    /// Hit-tests pointer semantics from the immutable buffer currently shown
-    /// for `target_frame_id`. Coordinates are local to that target frame.
-    pub(super) fn presented_pointer_hit(
-        &self,
-        target_frame_id: u64,
-        x: f32,
-        y: f32,
-    ) -> Result<Option<PresentedPointerHit>, PresentedHitError> {
-        let Some(frame) = self.frame_for_target(target_frame_id) else {
-            return Ok(None);
-        };
-        let Some(point) = self.inverse_map(frame, x, y) else {
-            return Ok(None);
-        };
-        let Some(hit) = frame.resolve_presented_hit(PresentedHitQuery::new(point))? else {
-            return Ok(None);
-        };
-        Ok(Some(PresentedPointerHit::new(
-            target_frame_id,
-            frame.presentation_id,
-            hit.interaction(),
-            hit.appearance(),
-        )))
-    }
-
-    /// Resolve semantic geometry from the exact immutable frame presentation.
-    pub(super) fn presented_region_hit(
-        &self,
-        target_frame_id: u64,
-        presentation: PresentationId,
-        x: f32,
-        y: f32,
-    ) -> Result<Option<PresentedHit>, PresentedHitError> {
-        let Some(frame) = self.frame_for_target(target_frame_id) else {
-            return Ok(None);
-        };
-        let Some(point) = self.inverse_map(frame, x, y) else {
-            return Ok(None);
-        };
-        if point.presentation() != presentation {
-            return Err(PresentedHitError::StalePresentation {
-                expected: point.presentation(),
-                requested: presentation,
-            });
-        }
-        frame
-            .resolve_presented_hit(PresentedHitQuery::new(point))
-            .map(|hit| hit.and_then(|hit| hit.semantic()))
-    }
-
-    pub(super) fn presented_region_observation(
-        &self,
-        target_frame_id: u64,
-        x: f32,
-        y: f32,
-    ) -> Result<Option<(PresentationId, Option<PresentedHit>)>, PresentedHitError> {
-        let Some(presentation) = self
-            .frame_for_target(target_frame_id)
-            .map(|frame| frame.presentation_id)
-        else {
-            return Ok(None);
-        };
-        let hit = self.presented_region_hit(target_frame_id, presentation, x, y)?;
-        Ok(Some((presentation, hit)))
-    }
-
-    fn presented_pointer_appearance_at(
-        &self,
-        target: Option<(u64, f32, f32)>,
-    ) -> Option<super::state::PresentedAppearanceKey> {
-        let (target_frame_id, x, y) = target?;
-        match self.presented_pointer_hit(target_frame_id, x, y) {
-            Ok(hit) => hit.and_then(|hit| hit.appearance_key()),
-            Err(error) => {
-                tracing::error!(?error, "rejecting incoherent presented pointer hit");
-                None
-            }
-        }
-    }
-
-    /// Pointer damage snapshot taken before a child-frame edit, so the
-    /// compositor submodule can pair it with `record_pointer_paint_transition`.
-    pub(in crate::render_thread) fn active_pointer_damage(
-        &mut self,
-    ) -> Option<PendingPointerDamage> {
-        let active = self.pointer_appearance.active()?;
-        let key = active.key();
-        let frame_and_offset = if key.frame_id() == 0 || key.frame_id() == self.emacs_frame_id {
-            self.compositor
-                .current_frame
-                .as_deref()
-                .map(|frame| (frame, 0.0, 0.0))
-        } else {
-            self.compositor
-                .child_frames
-                .frames
-                .get(&key.frame_id())
-                .map(|entry| (&entry.frame, entry.abs_x, entry.abs_y))
-        };
-        let (frame, offset_x, offset_y) = frame_and_offset?;
-        if frame.presentation_id != active.presentation() {
-            return None;
-        }
-        #[cfg(test)]
-        {
-            self.pointer_damage_appearance_lookups += 1;
-        }
-        let bounds = frame
-            .presented_pointer()
-            .appearance(active.appearance())?
-            .damage_bounds();
-        let rect = FrameRect::new(
-            bounds.x() + offset_x,
-            bounds.y() + offset_y,
-            bounds.width(),
-            bounds.height(),
-        )
-        .ok()?;
-        Some(PendingPointerDamage::new(key, rect))
-    }
-
-    /// Records pointer repaint needs after a child-frame edit changed what the
-    /// pointer overlaps. Paired with `active_pointer_damage`.
-    pub(in crate::render_thread) fn record_pointer_paint_transition(
-        &mut self,
-        before: Option<PendingPointerDamage>,
-    ) {
-        let after = self.active_pointer_damage();
-
-        if self.pending_pointer_damage.iter().all(Option::is_none) {
-            self.pending_pointer_damage[0] = before.or(after);
-        }
-        let initial = self.pending_pointer_damage[0];
-        self.pending_pointer_damage[1] = after.filter(|damage| Some(*damage) != initial);
-    }
-
-    #[cfg(test)]
-    pub(super) fn pointer_paint_damage(&self) -> [Option<FrameRect>; 2] {
-        self.pending_pointer_damage
-            .map(|damage| damage.map(PendingPointerDamage::rect))
-    }
-
-    #[cfg(test)]
-    pub(super) const fn pointer_damage_appearance_lookups(&self) -> usize {
-        self.pointer_damage_appearance_lookups
-    }
-
-    pub(super) fn finish_pointer_paint_render(&mut self) {
-        self.pending_pointer_damage = [None; 2];
-    }
-
-    pub(super) fn has_pointer_paint_damage(&self) -> bool {
-        self.pending_pointer_damage.iter().any(Option::is_some)
-    }
-
-    #[cfg(test)]
-    pub(super) fn capture_presented(&mut self, target: Option<PresentedInteractionKey>) {
-        self.presented_press = Some(PresentedPressCapture::new(target));
-    }
-
-    pub(super) fn capture_presented_at(
-        &mut self,
-        target: PresentedInteractionKey,
-        surface_origin: (f32, f32),
-    ) {
-        self.presented_press = Some(PresentedPressCapture::with_surface_origin(
-            target,
-            surface_origin,
-        ));
-    }
-
-    pub(super) const fn presented_capture(&self) -> Option<PresentedPressCapture> {
-        self.presented_press
-    }
-
-    pub(super) fn take_presented_capture(&mut self) -> Option<PresentedPressCapture> {
-        self.presented_press.take()
-    }
-
-    pub(super) fn clear_presented_capture(&mut self) {
-        self.presented_press = None;
-    }
-
-    /// Apply pointer motion to the immutable root or child presentation that
-    /// currently owns the hit. Returns whether the selected paint changed.
-    pub(super) fn update_presented_pointer_motion(
-        &mut self,
-        target: Option<(u64, f32, f32)>,
-    ) -> bool {
-        let appearance = self.presented_pointer_appearance_at(target);
-        if !self.pointer_appearance.hover_would_change(appearance) {
-            return false;
-        }
-        let before = self.active_pointer_damage();
-        let changed = self.pointer_appearance.hover(appearance);
-        if changed {
-            self.record_pointer_paint_transition(before);
-            self.mark_dirty();
-        }
-        changed
-    }
-
-    /// Apply a primary-button phase after resolving hover from the same
-    /// displayed snapshot. Input capture remains owned by the interaction
-    /// pipeline; this operation changes only renderer-facing appearance.
-    pub(super) fn update_presented_pointer_button(
-        &mut self,
-        target: Option<(u64, f32, f32)>,
-        pressed: bool,
-    ) -> bool {
-        let appearance = self.presented_pointer_appearance_at(target);
-        if !self
-            .pointer_appearance
-            .button_would_change(appearance, pressed)
-        {
-            return false;
-        }
-        let before = self.active_pointer_damage();
-        let mut changed = self.pointer_appearance.hover(appearance);
-        changed |= if pressed {
-            self.pointer_appearance.press()
-        } else {
-            self.pointer_appearance.release()
-        };
-        if changed {
-            self.record_pointer_paint_transition(before);
-            self.mark_dirty();
-        }
-        changed
-    }
-
-    /// Resolve the active runtime appearance only when it belongs to this
-    /// exact immutable frame snapshot. Renderer entry points use this seam so
-    /// stale state can never become an unqualified appearance ID.
-    pub(super) fn pointer_selection_for(
-        &self,
-        frame: &FrameGlyphBuffer,
-    ) -> Option<romacs_display_protocol::PointerAppearanceSelection> {
-        self.pointer_appearance.selection_for(frame)
+    /// The presentation shown for `target_frame_id`, if that frame exists.
+    pub(super) fn presentation_for_target(&self, target_frame_id: u64) -> Option<PresentationId> {
+        self.frame_for_target(target_frame_id).map(|frame| frame.presentation_id)
     }
 
     pub(super) fn set_ime_preedit(&mut self, text: String, cursor_range: Option<(usize, usize)>) {
@@ -987,14 +701,6 @@ impl GuiFrameRenderState {
         self.compositor.dirty = dirty;
     }
 
-    pub(super) fn clear_all_chrome_pressed(&mut self) {
-        self.clear_presented_capture();
-        self.chrome.interaction.compact_bar_tool_pressed = None;
-        self.chrome.interaction.toolbar_pressed = None;
-        self.chrome.interaction.toolbar_press_captured = false;
-        self.mark_dirty();
-    }
-
     pub(super) fn set_emacs_frame_id(&mut self, frame_id: u64) {
         self.emacs_frame_id = frame_id;
     }
@@ -1004,61 +710,18 @@ impl GuiFrameRenderState {
         self.pointer_inside = true;
     }
 
-    pub(super) fn clear_pointer_hover(&mut self) -> bool {
+    pub(super) fn clear_pointer_hover(&mut self) {
         self.pointer_inside = false;
-        let before = self.active_pointer_damage();
-        let changed = self.pointer_appearance.hover(None);
-        if changed {
-            self.record_pointer_paint_transition(before);
-            self.mark_dirty();
-        }
-        changed
     }
 
-    pub(super) fn route_presentation_retirement(&mut self, presentation: u64) -> Option<u64> {
-        let pinned = self
-            .presented_capture()
-            .and_then(|capture| capture.target())
-            .is_some_and(|target| target.presentation().get() == presentation);
-        if pinned {
-            if !self.deferred_pointer_retirements.contains(&presentation) {
-                self.deferred_pointer_retirements.push(presentation);
-            }
-            None
-        } else {
-            Some(presentation)
-        }
-    }
-
-    pub(super) fn take_deferred_pointer_retirements(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.deferred_pointer_retirements)
-    }
-
-    pub(super) fn cancel_pointer_interaction(&mut self) -> (bool, Vec<u64>) {
-        let previous_chrome = self.chrome.interaction;
-        let before = self.active_pointer_damage();
-        let visual_changed = self.pointer_appearance.cancel();
+    pub(super) fn cancel_pointer_interaction(&mut self) {
         self.pointer_inside = false;
-        self.chrome.interaction.clear_menu_bar();
-        self.clear_presented_capture();
-        self.chrome.interaction.clear_toolbar();
-        self.chrome.interaction.toolbar_press_captured = false;
-        self.chrome.interaction.clear_compact_bar();
-        let changed = visual_changed || self.chrome.interaction != previous_chrome;
-        if changed {
-            if visual_changed {
-                self.record_pointer_paint_transition(before);
-            }
-            self.mark_dirty();
-        }
-        (changed, self.take_deferred_pointer_retirements())
     }
 
     pub(super) fn set_current_frame(
         &mut self,
         frame: Option<romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
     ) -> Option<ActivePresentationTransition> {
-        let before = self.active_pointer_damage();
         let previous_presentation = self
             .compositor
             .current_frame
@@ -1086,18 +749,7 @@ impl GuiFrameRenderState {
         }
         self.compositor.current_frame = frame.map(Arc::new);
         self.refresh_present_mapping();
-        let appearance_changed = if let Some(previous) = previous_presentation
-            && Some(previous) != next_presentation
-        {
-            self.pointer_appearance.retire(previous)
-        } else {
-            false
-        };
         self.compositor.current_scene_generation = super::frame_state::next_scene_generation();
-        if appearance_changed {
-            self.record_pointer_paint_transition(before);
-            self.compositor.dirty = true;
-        }
         transition
     }
 
@@ -1649,18 +1301,9 @@ impl GuiFrameWindowManager {
         emacs_frame_id: u64,
         frame: &FrameGlyphBuffer,
     ) -> Option<CursorTarget> {
-        frame.active_cursor().map(|cursor| {
-            // The exact rect the static cursor is drawn at -- the shared
-            // cursor_draw_rect -- not the grid-approximate cursor geometry,
-            // which under scaled fonts differs.
-            let (x, y, width, height) = frame.cursor_draw_rect(
-                cursor.slot_id,
-                cursor.style,
-                cursor.ascent,
-                (cursor.x, cursor.y, cursor.width, cursor.height),
-            );
-            CursorTarget::new(cursor.window_id.get(), (x, y, width, height), emacs_frame_id)
-        })
+        frame
+            .active_cursor()
+            .map(|cursor| CursorTarget::new(cursor.window_id.get(), cursor.rect(), emacs_frame_id))
     }
 
     pub(crate) fn adopt_primary_frame_id(&mut self, emacs_frame_id: u64) {
@@ -2205,7 +1848,7 @@ impl GuiFrameWindowManager {
     /// `prune_stale` is intentionally NOT called here: it would
     /// incorrectly remove visible-but-idle child frames (e.g. a
     /// static posframe tooltip) that haven't received a
-    /// `FrameDisplayState` update in a while. The root-cause fix
+    /// frame update in a while. The root-cause fix
     /// ensures explicit removal on every visibility change.
     pub(super) fn tick_top_level_child_frames(&mut self) {
         self.for_each_top_level_window_mut(|window_state| {

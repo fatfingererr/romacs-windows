@@ -5,7 +5,7 @@ use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_display_protocol::types::Color;
-use romacs_display_protocol::{PointerAppearanceSelection, RootSurfaceRect};
+use romacs_display_protocol::RootSurfaceRect;
 
 /// A child picture whose opacity and required composition resources were checked.
 /// Consumed by rendering; the borrowed leases stay live until that draw finishes.
@@ -218,7 +218,6 @@ impl WgpuRenderer {
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
-        pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
     ) -> Result<(), super::BudgetExceeded> {
         let size = super::SnapshotSize::new(surface_width, surface_height)
@@ -250,7 +249,6 @@ impl WgpuRenderer {
             shadow_layers,
             shadow_offset,
             shadow_opacity,
-            pointer_selection,
         );
         Ok(())
     }
@@ -272,7 +270,6 @@ impl WgpuRenderer {
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
-        pointer_selection: Option<PointerAppearanceSelection>,
     ) {
         let PreparedChildFrame {
             child,
@@ -302,7 +299,6 @@ impl WgpuRenderer {
                 shadow_layers,
                 shadow_offset,
                 shadow_opacity,
-                pointer_selection,
                 1.0,
             );
             self.draw_child_crossfade_quad(
@@ -334,7 +330,6 @@ impl WgpuRenderer {
             shadow_layers,
             shadow_offset,
             shadow_opacity,
-            pointer_selection,
             alpha,
         );
     }
@@ -383,7 +378,6 @@ impl WgpuRenderer {
         shadow_layers: u32,
         shadow_offset: f32,
         shadow_opacity: f32,
-        pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
     ) {
         let logical_w = surface_width as f32 / self.scale_factor;
@@ -592,9 +586,7 @@ impl WgpuRenderer {
                 }
             }
 
-            // A glowing layer is lit, not outlined, unless it asks for a
-            // hairline (an error toast's).
-            if bw > 0.0 || child.layer.outline.is_some() || (corner_radius > 0.0 && child.layer.glow.is_none()) {
+            if let Some(effective_bw) = rim_width(child, corner_radius) {
                 let mut border_verts: Vec<RoundedRectVertex> = Vec::new();
                 let bc = if let Some(outline) = child.layer.outline {
                     Color::new(outline.r, outline.g, outline.b, alpha)
@@ -603,7 +595,6 @@ impl WgpuRenderer {
                 } else {
                     Color::new(0.5, 0.5, 0.5, 0.3).srgb_to_linear()
                 };
-                let effective_bw = if bw > 0.0 && child.layer.outline.is_none() { bw } else { 1.0 };
                 self.add_rounded_rect(
                     &mut border_verts,
                     offset_x,
@@ -648,65 +639,11 @@ impl WgpuRenderer {
             self.submit_commands(std::iter::once(encoder.finish()));
         }
 
-        // Stencil-write pass: write rounded rect shape into stencil buffer
-        // so content rendering clips to the rounded corners.
+        // Content draws inside the rim, clear of its corners.
         if corner_radius > 0.0 {
-            let mut stencil_verts: Vec<RoundedRectVertex> = Vec::new();
-            self.add_rounded_rect(
-                &mut stencil_verts,
-                offset_x,
-                offset_y,
-                frame_w,
-                frame_h,
-                0.0, // filled (no border)
-                corner_radius,
-                &Color::new(1.0, 1.0, 1.0, 1.0), // color irrelevant, writes disabled
-            );
-            if !stencil_verts.is_empty() {
-                let mut encoder =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Stencil Write Encoder"),
-                        });
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Stencil Write Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: self.stencil.texture.view(),
-                            depth_ops: None,
-                            stencil_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(0),
-                                store: wgpu::StoreOp::Store,
-                            }),
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-                    if let Some(upload) =
-                        self.arenas
-                            .rounded
-                            .upload(&self.device, &self.queue, &stencil_verts)
-                    {
-                        pass.set_pipeline(&self.pipelines.stencil_write);
-                        pass.set_bind_group(0, draw.binding(), &[]);
-                        pass.set_vertex_buffer(0, upload.buffer_slice());
-                        pass.set_stencil_reference(1);
-                        pass.draw(0..stencil_verts.len() as u32, 0..1);
-                    }
-                }
-                self.submit_commands(std::iter::once(encoder.finish()));
-            }
+            let rim = rim_width(child, corner_radius).unwrap_or(0.0);
+            let inside = (offset_x + rim, offset_y + rim, frame_w - 2.0 * rim, frame_h - 2.0 * rim);
+            self.write_rounded_stencil(view, &draw, scissor, inside, (corner_radius - rim).max(0.0));
         }
 
         self.render_frame_content(
@@ -719,7 +656,6 @@ impl WgpuRenderer {
             offset_y,
             cursor_visible,
             corner_radius,
-            pointer_selection,
             Some(scissor),
             alpha,
         );
@@ -798,6 +734,55 @@ impl WgpuRenderer {
             }
             self.submit_commands(std::iter::once(encoder.finish()));
         }
+    }
+}
+
+/// How wide the rim CHILD, its corners RADIUS round, draws at its edge:
+/// its border, a hairline outline, or a rounded layer's hairline unless it
+/// glows (a glowing layer is lit, not outlined); none else.
+fn rim_width(child: &FrameGlyphBuffer, radius: f32) -> Option<f32> {
+    let (bw, outline) = (child.border_width, child.layer.outline.is_some());
+    let drawn = bw > 0.0 || outline || (radius > 0.0 && child.layer.glow.is_none());
+    drawn.then_some(if bw > 0.0 && !outline { bw } else { 1.0 })
+}
+
+impl WgpuRenderer {
+    /// Clip what draws next on VIEW within SCISSOR to the box (x, y, width,
+    /// height) with corners RADIUS round: the stencil holds 1 where a pixel
+    /// lies wholly inside it, 0 elsewhere.
+    fn write_rounded_stencil(&mut self, view: &wgpu::TextureView, draw: &super::draw::DrawParameters,
+                             scissor: (u32, u32, u32, u32), (x, y, width, height): (f32, f32, f32, f32), radius: f32) {
+        let mut verts: Vec<RoundedRectVertex> = Vec::new();
+        self.add_rounded_rect(&mut verts, x, y, width, height, 0.0, radius, &Color::new(1.0, 1.0, 1.0, 1.0));
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Stencil Write Encoder") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Stencil Write Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: self.stencil.texture.view(),
+                    depth_ops: None,
+                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Store }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
+            if !verts.is_empty() && let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &verts) {
+                pass.set_pipeline(&self.pipelines.stencil_write);
+                pass.set_bind_group(0, draw.binding(), &[]);
+                pass.set_vertex_buffer(0, upload.buffer_slice());
+                pass.set_stencil_reference(1);
+                pass.draw(0..verts.len() as u32, 0..1);
+            }
+        }
+        self.submit_commands(std::iter::once(encoder.finish()));
     }
 }
 

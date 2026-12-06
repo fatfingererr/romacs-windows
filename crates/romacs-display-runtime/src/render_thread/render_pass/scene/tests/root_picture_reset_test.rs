@@ -2,7 +2,7 @@
 //! frame's root pass is drawn whole, as a fresh renderer draws it.
 use super::*;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameWindowManager, GuiFrameWindowState};
-use romacs_display_protocol::frame_glyphs::{CursorStyle, DisplaySlotId, GlyphRowRole, PhysCursor};
+use romacs_display_protocol::frame_glyphs::{CursorStyle, GlyphRowRole, WindowCursor};
 
 /// Rows of coloured cells with a box cursor, the second row's cells in
 /// SECOND's order of colours (no font: this crate's tests have none).
@@ -22,21 +22,17 @@ fn text(second: &str) -> FrameGlyphBuffer {
             frame.add_stretch(x, y, 7.0, 12.0, Color::rgb(shade, 0.4, 1.0 - shade), FaceId::new(0), false);
         }
     }
-    let slot = DisplaySlotId { window_id: DisplayWindowId::new(1), row: 0, col: 1 };
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
-        charpos: 0,
-        row: 0,
-        col: 1,
-        slot_id: slot,
         x: 9.0,
         y: 1.0,
         width: 7.0,
         height: 12.0,
-        ascent: 9.0,
         style: CursorStyle::FilledBox,
         color: Color::rgb(1.0, 0.5, 0.0),
         cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
+        char_cell: None,
     });
     frame
 }
@@ -87,6 +83,6 @@ fn a_reset_drops_the_root_picture_and_the_next_frame_is_drawn_whole() {
     let mut fresh = GuiFrameRenderState::new(43, c.device(), 1.0, false);
     let target = target(&c);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    c.render_frame_glyphs(&view, &frame, fresh.compositor.glyph_atlas.as_mut().unwrap(), mapping(&frame, W, H), true, None, None);
+    c.render_frame_glyphs(&view, &frame, fresh.compositor.glyph_atlas.as_mut().unwrap(), mapping(&frame, W, H), true, None);
     assert_eq!(after_reset, pixels(&c, &target), "the first frame after a reset is the whole pass's pixels");
 }

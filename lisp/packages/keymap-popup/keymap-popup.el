@@ -158,6 +158,10 @@ even if the selected command subsequently signals an error.
 The opening buffer and window are made current for the hook if
 they are still live.")
 
+(defvar keymap-popup-open-hook nil
+  "Normal hook run in the opening buffer as a popup opens, before it
+shows: what is at point then is what its rows were drawn for.")
+
 (defconst keymap-popup--buffer-name "*keymap-popup*"
   "Preferred name for a newly allocated popup buffer.")
 
@@ -1052,6 +1056,16 @@ keymap.  The popup calls that function each time it enters the submenu."
          "attachment" ":switch requires `keymap-popup-define'"))
       (apply #'keymap-popup--attach-meta keymap
              rows options))))
+
+;;;###autoload
+(defun keymap-popup-command-description (keymap command)
+  "Return KEYMAP's popup description of COMMAND as a string, or nil.
+The description is the one the popup shows, without its properties."
+  (when-let* ((rows (keymap-popup--collect-descriptions keymap))
+              (entry (seq-find (lambda (entry) (eq (plist-get entry :command) command))
+                               (keymap-popup--flatten-with-groups rows)))
+              (text (keymap-popup--resolve-description (plist-get entry :description))))
+    (substring-no-properties text)))
 
 (defun keymap-popup--map-groups (rows fn)
   "Apply FN to each group in ROWS, returning the transformed rows.
@@ -2762,6 +2776,7 @@ Use ACTIVE instead of deriving the initial navigation state when non-nil."
 
 (defun keymap-popup--open (keymap active)
   "Open KEYMAP with ACTIVE as its initial navigation state."
+  (run-hooks 'keymap-popup-open-hook)
   (let ((session (keymap-popup--make-session keymap active))
         (buf (keymap-popup--prepare-buffer))
         (complete nil))

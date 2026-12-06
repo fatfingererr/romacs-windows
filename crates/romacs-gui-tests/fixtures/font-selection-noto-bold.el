@@ -211,15 +211,6 @@
 (romacs-font-selection-write-oracle-result)
 (romacs-font-selection-write-state)
 
-(let ((snap-json (getenv "ROMACS_GUI_FRAME_SNAPSHOT_JSON"))
-      (snap-txt (getenv "ROMACS_GUI_FRAME_SNAPSHOT_TXT")))
-  (when (and snap-json (fboundp 'romacs--write-frame-snapshot))
-    (make-directory (file-name-directory snap-json) t)
-    (romacs--write-frame-snapshot snap-json t 'json))
-  (when (and snap-txt (fboundp 'romacs--write-frame-snapshot))
-    (make-directory (file-name-directory snap-txt) t)
-    (romacs--write-frame-snapshot snap-txt t 'text-faces)))
-
 (run-at-time 2 nil (lambda () (kill-emacs 0)))
 
 ;;; font-selection-noto-bold.el ends here

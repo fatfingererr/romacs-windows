@@ -1,5 +1,6 @@
 //! RFC 5322 + MIME parsing via `mail-parser`, plus lightweight HTML-to-text conversion.
 
+pub mod hit;
 pub mod html;
 pub mod msgid;
 pub mod snippet;
@@ -272,6 +273,13 @@ pub fn parse_snippet(head: &[u8]) -> String {
         .parse(head)
         .map(|msg| snippet::snippet(&extract_body_text(&msg)))
         .unwrap_or_default()
+}
+
+/// The text of a message whose start is `head`: its plain parts, else
+/// its HTML as text.
+#[must_use]
+pub fn parse_body(head: &[u8]) -> String {
+    MessageParser::default().parse(head).map(|msg| extract_body_text(&msg)).unwrap_or_default()
 }
 
 /// `In-Reply-To` and `References` ids of `msg`, read from the raw text of
