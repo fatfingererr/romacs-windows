@@ -157,21 +157,31 @@ MORE), MORE when the journal goes on above them; nil for no journal."
     (romacs-agent-events-read session (lambda (record) (push record records)) start end)
     (nreverse records)))
 
+(defun romacs-agent-task-read--past (records end)
+  "Journal RECORDS from the first whose seq is END or later on: those
+SQLite does not hold, its records ending before seq END."
+  (seq-drop-while (lambda (record)
+                    (not (and (hash-table-p record) (integerp (gethash "seq" record))
+                              (>= (gethash "seq" record) end))))
+                  records))
+
 (defun romacs-agent-task-read--kept-events (session)
   "SESSION's events from its journal's last page and, an old chat's, the
-SQLite records before it once that page reaches their seam
-(`romacs-agent-events-journal-page'), no more than
-`romacs-agent-task-read--records' of them: (EVENTS . CUT), CUT whether
-earlier records, or the transcript it was imported from, were left
-unread; nil when those show nothing.  Bounded: neither is scanned."
+SQLite records before it when that page reaches back to them: (EVENTS .
+CUT), CUT whether earlier records, or the transcript it was imported
+from, were left unread; nil when those show nothing.  Bounded: the page
+is split from SQLite by seq (`romacs-agent-events-end', one indexed
+look), not by looking for their seam in the journal, and no more than
+`romacs-agent-task-read--records' SQLite records are read."
   (pcase-let* ((`(,items . ,more) (romacs-agent-task-read--journal-page session))
-               (seam (romacs-agent-events-journal-page session items more))
-               (upto (car seam))
-               (start (and upto (max 1 (- upto romacs-agent-task-read--records))))
+               (records (romacs-agent-events-journal-records items))
+               (end (and (romacs-agent-events-p session) (romacs-agent-events-end session)))
+               (past (if end (romacs-agent-task-read--past records end) records))
+               (reach (and end (> end 1) (or (not more) (not (eq past records)))))
+               (start (and reach (max 1 (- end romacs-agent-task-read--records))))
                (events (romacs-agent-task-read--replayed
-                        session (append (and upto (romacs-agent-task-read--sqlite-records session start upto))
-                                        (romacs-agent-events-journal-records (if seam (cdr seam) items))))))
-    (and events (cons events (and (or (if upto (> start 1) more) (romacs-agent-imported session)) t)))))
+                        session (append (and reach (romacs-agent-task-read--sqlite-records session start end)) past))))
+    (and events (cons events (and (or (if reach (> start 1) more) (romacs-agent-imported session)) t)))))
 
 (defun romacs-agent-task-read-events (session)
   "SESSION's latest history as the events its chat draws, read bounded by

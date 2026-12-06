@@ -598,12 +598,36 @@ and N messages after it, still going on."
         (romacs-agent-test-import session keep)
         (romacs-agent-task-read-tests--long-turn dir 6 2000)
         (cl-letf (((symbol-function 'romacs-agent-tail-start) (lambda (&rest _) (error "Scanned for turns")))
+                  ((symbol-function 'romacs-agent-events-seam) (lambda (&rest _) (error "Looked for the seam")))
                   ((symbol-function 'romacs-agent--read-journal-file) (lambda (&rest _) (error "Read whole"))))
           (let* ((page (romacs-agent-task-read-tests--read session "limit" 100))
                  (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
             (should (eq (gethash "historyCut" page) t))
             (should (equal (car (last texts)) "Step 2000"))
             (should-not (member "Review it" texts))))))))
+
+(ert-deftest romacs-agent-task-read-a-cold-seam-past-a-huge-record ()
+  ;; A record far past a page's bytes where SQLite and the journal meet:
+  ;; the seam is never looked for in the journal, the page alone read.
+  (dolist (keep '(t nil))
+    (romacs-agent-task-read-tests--with
+      (let* ((session (romacs-agent-task-read-tests--session
+                       "01dc0000-0000-4000-8000-0000000000ee" :harness 'claude :provider "claude"))
+             (dir (romacs-agent-dir session))
+             (romacs-agent-history-view-bytes 65536))
+        (romacs-agent-task-read-tests--journal dir)
+        (romacs-agent-test-import session keep)
+        (romacs-agent-task-read-tests--more dir 6 "Big" (make-string 300000 ?x))
+        (romacs-agent-task-read-tests--more dir 9 "Next" "Done again.")
+        (cl-letf (((symbol-function 'romacs-agent-events-seam) (lambda (&rest _) (error "Looked for the seam")))
+                  ((symbol-function 'romacs-agent-events--line-at) (lambda (&rest _) (error "Probed the journal")))
+                  ((symbol-function 'romacs-agent--read-journal-file) (lambda (&rest _) (error "Read whole"))))
+          (let* ((page (romacs-agent-task-read-tests--read session))
+                 (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
+            ;; The page past a line over its bytes is short: its end.
+            (should (equal (car (last texts)) "Done again."))
+            (should-not (member "Review it" texts))
+            (should (eq (gethash "historyCut" page) t))))))))
 
 (ert-deftest romacs-agent-task-read-defaults-to-the-caller ()
   (romacs-agent-task-read-tests--with
