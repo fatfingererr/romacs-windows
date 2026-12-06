@@ -1,6 +1,6 @@
 [package]
 name = "romacs-mcp"
-version = "0.0.22"
+version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Stdio to Unix socket relay for MCP, and the agent session supervisor"
