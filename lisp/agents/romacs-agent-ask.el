@@ -29,8 +29,8 @@
 (require 'romacs-agent-glyphs)
 
 (declare-function romacs-agent-respond "romacs-agent" (session request-id allow &optional message by))
-(declare-function romacs-agent-title "romacs-agent" (session))
-(declare-function romacs-agent-id "romacs-agent" (session))
+(declare-function romacs-agent-title "romacs-agent-core" (session))
+(declare-function romacs-agent-id "romacs-agent-core" (session))
 
 (defface romacs-agent-ask-option '((t :inherit romacs-popup-description))
   "An option of a question an agent asks.")

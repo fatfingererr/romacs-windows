@@ -15,7 +15,7 @@
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-core)
 
-(declare-function romacs-agent--harness-get "romacs-agent" (session key))
+(declare-function romacs-agent--harness-get "romacs-agent-drivers" (session key))
 (declare-function romacs-agent-rows-glimpse "romacs-agent-rows" (text limit &optional width blanks))
 (declare-function romacs-agent-rows-size "romacs-agent-rows" (text))
 (declare-function romacs-agent-rows-readable-p "romacs-agent-rows" (text))

@@ -18,7 +18,7 @@
 
 (defvar romacs-agent-agy-program)
 (declare-function romacs-agent--value "romacs-agent-record" (value))
-(declare-function romacs-agent--driver-of "romacs-agent" (harness))
+(declare-function romacs-agent--driver-of "romacs-agent-drivers" (harness))
 (declare-function romacs-agent--file-stamp "romacs-agent-pools" (file))
 
 (defconst romacs-agent--agy-limit-regexp

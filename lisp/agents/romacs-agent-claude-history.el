@@ -10,7 +10,7 @@
 (require 'cl-lib)
 (require 'romacs-agent-transcript)
 (require 'romacs-agent-record)
-(declare-function romacs-agent--text-of "romacs-agent" (content))
+(declare-function romacs-agent--text-of "romacs-agent-transport" (content))
 (declare-function romacs-agent--claude-incoming "romacs-agent-claude" (text))
 (declare-function romacs-agent--claude-user-events "romacs-agent-claude" (line parent compacting))
 (declare-function romacs-agent--claude-message-events "romacs-agent-claude" (message parent streamed))

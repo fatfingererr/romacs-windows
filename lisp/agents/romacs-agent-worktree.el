@@ -143,9 +143,9 @@ is not in the commit), or (:error MESSAGE)."
 
 ;;; Who works in a worktree
 
-(declare-function romacs-agent-cwd "romacs-agent" (session))
-(declare-function romacs-agent-connection "romacs-agent" (session))
-(declare-function romacs-agent-title "romacs-agent" (session))
+(declare-function romacs-agent-cwd "romacs-agent-core" (session))
+(declare-function romacs-agent-connection "romacs-agent-core" (session))
+(declare-function romacs-agent-title "romacs-agent-core" (session))
 (defvar romacs-agent--sessions)
 
 (defun romacs-agent-worktree-owner (root)

@@ -18,10 +18,10 @@
 (require 'romacs-agent-log-render)
 (require 'romacs-agent-log-source)
 
-(declare-function romacs-agent-state "romacs-agent" (session))
-(declare-function romacs-agent--uuid "romacs-agent" ())
-(declare-function romacs-agent--per-turn-p "romacs-agent" (session))
-(declare-function romacs-agent--steer-deferred-p "romacs-agent" (session))
+(declare-function romacs-agent-state "romacs-agent-core" (session))
+(declare-function romacs-agent--uuid "romacs-agent-core" ())
+(declare-function romacs-agent--per-turn-p "romacs-agent-drivers" (session))
+(declare-function romacs-agent--steer-deferred-p "romacs-agent-drivers" (session))
 
 (defvar-local romacs-agent-log-queue--editing nil
   "The queued message the composer holds to edit, or nil

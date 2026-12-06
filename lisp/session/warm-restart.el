@@ -55,7 +55,7 @@
 (declare-function romacs-agent-tools--deliver "romacs-agent-wake" (session text delivered &optional valid messages kind))
 (declare-function romacs-agent-tools--restart-wake-file "romacs-agent-tools" (session))
 (declare-function romacs-agent-mark "romacs-agent" (id kind on))
-(declare-function romacs-agent-id "romacs-agent" (session))
+(declare-function romacs-agent-id "romacs-agent-core" (session))
 (declare-function romacs-startup-progress "animate.rs" (stage &optional label state))
 (declare-function gnosis--ensure-db "gnosis-db" ())
 (declare-function gnosis-sqlite-close "gnosis-sqlite" (db))

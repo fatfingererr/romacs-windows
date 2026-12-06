@@ -8,7 +8,7 @@
 ;;; Code:
 
 (require 'subr-x)
-(declare-function romacs-agent--task-line "romacs-agent" (text))
+(declare-function romacs-agent--task-line "romacs-agent-core" (text))
 
 (defun romacs-agent-transcript-parse (text)
   "TEXT, a transcript line's JSON, as a hash table, JSON's null and false
