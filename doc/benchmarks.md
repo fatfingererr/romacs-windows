@@ -153,3 +153,73 @@ engines (`elb-bytecomp` skipped for missing `read-positioning-symbols`;
 | `dhrystone` | 3.61 s | **2.20 s** | 1.51 s | 1.64× (`1.25×`) | 2.40× |
 | `pidigits` | 7.52 s | **3.11 s** | 3.05 s | 2.42× (`3.40×`) | 2.46× |
 | `pack-unpack-old` | 1.21 s | **367 ms** | 370 ms | 3.31× (`2.28×`) | 3.28× |
+
+---
+
+## ThinkPad X220 (Intel Core i5-2520M, 2011)
+
+Same release build `f97cd95b4503` and pinned GNU Emacs `32.0.50` (`45b0f769`,
+native-comp) on a 15-year-old 2-core / 4-thread laptop (15 GiB RAM, encrypted
+btrfs).  Even on 2011 mobile hardware, `keep-lines` UI freeze drops from
+**11.6 s to 10.3 ms (1,120×)** — still under one 60 Hz frame.
+
+### Interactive Responsiveness & Session Operations (GUI)
+
+| Workload | Romacs | GNU Emacs | Speedup (wall) | Instr (R/G) |
+| --- | ---: | ---: | ---: | ---: |
+| Type during `keep-lines` on 6.5 MB — UI freeze | **10.3 ms** | 11.6 s | **1,120×** | — |
+| Type during `keep-lines` on 6.5 MB — total wall | **817 ms** | 11.4 s | **14×** | `0.05×` |
+| Open 15 MB C header (`c-ts-mode`) — total wall | **40.0 ms** | 5.47 s | **137×** | `0.14×` |
+| Open 15 MB C header (`c-ts-mode`) — UI freeze | **39.5 ms** | 5.35 s | **136×** | — |
+| Open `xdisp.c` (40K lines, `c-ts-mode`) — UI freeze | **34.1 ms** | 1.02 s | **30×** | — |
+| Fuzzy file-find 5,000 files (`romacs-complete` vs GNU `fido`) | **7.57 ms** | 210 ms | **28×** | `0.01×` |
+| Type a key in `xdisp.c` (`c-ts-mode`, GUI) | **2.43 ms** | 46.4 ms | **19×** | `0.27×` |
+| Open `xdisp.c` (40K lines, `c-ts-mode`) — total wall | **60.7 ms** | 1.07 s | **18×** | `0.31×` |
+| Jump `goto-line` back / forward in `xdisp.c` (`c-ts-mode`) | **4.28 / 4.95 ms** | 39.6 / 16.2 ms | **9.2× / 3.3×** | `0.03× / 0.09×` |
+| Jump `M->` and `M-<` in `xdisp.c` (`c-ts-mode`) | **2.38 ms** | 14.3 ms | **6.0×** | — |
+| Key `self-insert` in plain text | **1.95 ms** | 7.09 ms | **3.6×** | `0.06×` |
+| `vc-print-root-log` (entire GNU Emacs history) — wall / UI freeze | **8.62 s / 36.1 ms** | 30.3 s / 121 ms | **3.5× / 3.4×** | `0.20×` |
+| Scroll `C-v` in `subr.el` / `xdisp.c` | **3.79 / 4.47 ms** | 11.2 / 12.6 ms | **3.0× / 2.8×** | `0.39× / 0.56×` |
+| `M-x` (`fido-vertical` in both, per key) | **15.6 ms** | 40.0 ms | **2.6×** | `0.35×` |
+| `C-x C-f` 5,000 files (`fido-vertical` in both, per key) | **102 ms** | 210 ms | **2.1×** | `0.34×` |
+| Launch GUI to idle (`launch to first paint`: **532 ms**) | **597 ms** | 869 ms | **1.5×** | `0.75×` |
+| Switch theme, first visit (wall / UI freeze) | **40.2 / 39.7 ms** | 54.4 / 51.0 ms | **1.4× / 1.3×** | `10.5×` |
+| Key `C-n` in plain text | 1.43 ms | **1.17 ms** | 0.82× | `0.01×` |
+| Switch theme, cycled (wall / UI freeze) | 10.5 / 10.2 ms | **7.54 / 5.76 ms** | 0.72× / 0.57× | — |
+| Key `self-insert` in `subr.el` (`emacs-lisp-mode`) | 3.18 ms | **1.76 ms** | 0.55× | `0.01×` |
+| Key `C-f` in plain text | 1.26 ms | **287 µs** | 0.23× | — |
+
+### Large-File I/O, Bulk & Batch Operations
+
+| Workload | Romacs | GNU Emacs | Speedup (wall) | Instr (R/G) |
+| --- | ---: | ---: | ---: | ---: |
+| `syntax-ppss` `xdisp.c` (`c-ts-mode`, 10 edits) | **1.48 ms** | 257 ms | **173×** | `0.004×` |
+| `undo keep-lines` 23.4 MB (20K Occur markers) | **946 ms** | timeout (>45 s) | **>48×** | — |
+| `syntax-ppss` `fileio.c` (`c-ts-mode`, 10 edits) | **1.00 ms** | 46.3 ms | **46×** | `0.01×` |
+| `undo flush-lines` 23.4 MB (20K Occur markers) | **753 ms** | 12.6 s | **17×** | `0.31×` |
+| `keep-lines` 23.4 MB plain | **1.14 s** | 13.4 s | **12×** | `0.07×` |
+| `syntax-ppss` `subr.el` (`emacs-lisp-mode`, 10 edits) | **30.1 ms** | 227 ms | **7.5×** | `0.09×` |
+| First `M->` / first key at end of 8.13 MB Elisp | **152 / 153 ms** | 542 / 562 ms | **3.6× / 3.7×** | `0.23×` |
+| `font-lock-ensure` `xdisp.c` (`c-ts-mode`) | **755 ms** | 2.01 s | **2.7×** | `0.33×` |
+| `keep-lines` / `flush-lines` 23.4 MB (20K Occur markers) | **19.3 / 13.1 s** | 42.0 / 27.0 s | **2.2× / 2.1×** | `0.65× / 1.84×` |
+| Visit, edit, save 100 MB (peak RSS: 235 vs 154 MiB) | **483 ms** | 686 ms | **1.4×** | `0.24×` |
+| Visit, edit, save 1 GB³ (peak RSS: 1.30 vs 0.99 GiB, 0 swap-out) | **4.65 s** | 6.44 s | **1.4×** | `0.18×` |
+| `dired` 5,000 files | **144 ms** | 199 ms | **1.4×** | `0.46×` |
+| `occur` `xdisp.c` / `project-find-regexp` repo | **39.3 / 741 ms** | 46.7 / 804 ms | **1.2× / 1.1×** | `0.59× / 0.79×` |
+| `startup -Q --batch` (process to exit) | 171 ms | **114 ms** | 0.67× | `0.95×` |
+| `font-lock-ensure` `ORG-NEWS` | 445 ms | **256 ms** | 0.58× | `1.02×` |
+| `flush-lines` 23.4 MB plain | 862 ms | **320 ms** | 0.37× | `1.96×` |
+| `undo keep-lines` / `flush-lines` 23.4 MB plain (no markers) | 896 / 727 ms | **92.6 / 71.9 ms** | 0.10× / 0.10× | `8.20× / 7.97×` |
+
+³ Raw 3-run median (its own 6 × 1 GB encrypted-btrfs writeback pushed 1-min loadavg to 4.1 over the harness's 4.0 quiet-host threshold).
+
+### Mail & `elisp-benchmarks 1.16` (X220)
+
+| Workload | Romacs | Reference | Speedup (wall) | Instr (R/Ref) |
+| --- | ---: | ---: | ---: | ---: |
+| Mail SMTP send UI block (vs blocking `smtpmail`) | **2.12 ms** | 185 ms | **87×** | `0.01×` |
+| Mail cold index 5,000 msgs (DB: **4.24** vs 12.27 MiB) | **295 ms** | 2.96 s | **10×** | `0.10×` |
+| Mail `count` / `tag` / `search` / `show` (vs `notmuch 0.40`) | **17.4–22.7 ms** | 26.3–82.3 ms | **1.5–4.2×** | `0.003–0.15×` |
+| Mail incremental index (+100 messages) | **66.1 ms** | 110 ms | **1.7×** | `0.39×` |
+| `elisp-benchmarks` (20 members, median vs GNU `.elc` / native) | — | — | **1.01×** / 0.32× | **`0.80×`** (`.elc`) |
+| `elisp-benchmarks` (20 members, geomean vs GNU `.elc`) | 4.21 s | **3.76 s** | 0.89× | **`0.92×`** |
