@@ -110,7 +110,7 @@
   const footnote = (el, text) => /^(\\[[^\\]]{1,6}\\]|\\^|\\u2191|[a-z])$/i.test(text) && (el.getAttribute('href') || '').startsWith('#');
   const ids = new WeakMap(), elements = new Map(), keys = new Map();
   let nextId = 0;
-  const keyOf = (item) => `${item.name}|${item.href}`;
+  const keyOf = (item) => JSON.stringify([item.name, item.href]);
   const page = (url) => String(url).split('#')[0];
   const refOf = (el) => {
     if (!ids.has(el)) { ids.set(el, nextId); elements.set(nextId, new WeakRef(el)); nextId++; }
@@ -143,7 +143,7 @@
       if (!shown(el)) continue;
       const r = role(el), n = clip(name(el), 80);
       if (!n && !field(el) && !el.isContentEditable) continue;
-      let href = null;
+      let href = null, here = false;
       const url = r === 'link' ? hrefOf(el) : '';
       if (url && !/^javascript:/i.test(url)) {
         const key = `${url} ${el.getAttribute('target') || ''}`;
@@ -154,12 +154,13 @@
           hrefs.add(key);
         }
         href = url;
+        here = raw === '' || raw === '#' || page(url) === page(location.href);
       }
-      out.push({el, role: r, name: n, href, disabled: disabled(el)});
+      out.push({el, role: r, name: n, href, here, disabled: disabled(el)});
     }
     const counts = new Map();
     for (const item of out) if (item.href) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
-    for (const item of out) item.unique = !!item.href && counts.get(keyOf(item)) === 1;
+    for (const item of out) item.unique = !!item.href && !item.here && counts.get(keyOf(item)) === 1;
     const root = main();
     return root === document.body ? out : [...out.filter((item) => root.contains(item.el)),
                                            ...out.filter((item) => !root.contains(item.el))];

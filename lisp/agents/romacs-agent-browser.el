@@ -482,6 +482,7 @@ did is in."
               (while left
                 (push (romacs-agent-browser--fill-one page (caar left) (cdar left)) fields)
                 (pop left))
+              (setq since (float-time))
               (when action
                 (setq acted t did (romacs-agent-browser--perform page action ref text presses))))
           (error (unless (romacs-browser-asking-error-p err) (signal (car err) (cdr err)))

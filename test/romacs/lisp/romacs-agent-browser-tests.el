@@ -414,6 +414,7 @@ again, the only one of its name and URL, on the page it was read on."
                                 "<div id=r1>one <button onclick=\"document.title = 'deleted 1'\">Delete</button></div>"
                                 "<div id=r2>two <button onclick=\"document.title = 'deleted 2'\">Delete</button></div>"
                                 "<p id=save><button onclick=\"document.title = 'saved'\">Save</button></p>"
+                                "<p id=act><a href=\"#\" onclick=\"document.title = 'removed'\">Remove</a></p>"
                                 "<p id=docs><a href=\"docs.html\">Docs</a></p></main>")))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "rows.html"))))
            (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs)))
@@ -423,6 +424,7 @@ again, the only one of its name and URL, on the page it was read on."
                                                                            (split-string text "\n")))))
            (first-delete (car (funcall deletes (funcall lines))))
            (save (romacs-agent-browser-tests--ref (funcall lines) "button Save"))
+           (remove (romacs-agent-browser-tests--ref (funcall lines) "link Remove"))
            (docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs")))
       (ert-info ("Of two buttons alike, the one gone is gone: its twin is not clicked")
         (romacs-agent-browser-tests--value page "document.getElementById('r1').remove()")
@@ -432,6 +434,11 @@ again, the only one of its name and URL, on the page it was read on."
         (romacs-agent-browser-tests--value page "(() => { const p = document.getElementById('save'); \
 p.innerHTML = p.innerHTML; return true; })()")
         (should-error (funcall act "action" "click" "ref" save) :type 'user-error)
+        (should (equal (romacs-agent-browser-tests--value page "document.title") "Rows")))
+      (ert-info ("A link that acts on its own page, drawn again, is gone too")
+        (romacs-agent-browser-tests--value page "(() => { const p = document.getElementById('act'); \
+p.innerHTML = p.innerHTML; return true; })()")
+        (should-error (funcall act "action" "click" "ref" remove) :type 'user-error)
         (should (equal (romacs-agent-browser-tests--value page "document.title") "Rows")))
       (ert-info ("A unique link drawn again is found again")
         (romacs-agent-browser-tests--value page "(() => { const p = document.getElementById('docs'); \
