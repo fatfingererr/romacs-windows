@@ -177,9 +177,8 @@ The default takes the selected window, never another or a new one."
   "Show agent BUFFER: as `pop-to-buffer' does with ACTION when given, else
 by `romacs-agent-display-function'."
   (when (and (not action) (frame-parent (selected-frame)))
-    (let ((win (and (boundp 'romacs-agent-composer--window)
-                    (window-live-p romacs-agent-composer--window)
-                    romacs-agent-composer--window)))
+    (let ((win (and (fboundp 'romacs-agent-composer--anchor-window)
+                    (romacs-agent-composer--anchor-window))))
       (select-frame-set-input-focus (romacs-layer--root-frame))
       (when win (select-window win))))
   (if action (pop-to-buffer buffer action) (funcall romacs-agent-display-function buffer)))

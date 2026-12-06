@@ -23,9 +23,6 @@
 (declare-function romacs-agent--per-turn-p "romacs-agent-drivers" (session))
 (declare-function romacs-agent--steer-deferred-p "romacs-agent-drivers" (session))
 
-(defvar-local romacs-agent-log-queue--editing nil
-  "The queued message the composer holds to edit, or nil
-\(romacs-agent-log-queue.el).")
 (defvar-local romacs-agent-log--recalled nil
   "The cells of `romacs-agent-log--prompts' M-p went through, the one the
 composer shows first; nil when it shows the draft.")
