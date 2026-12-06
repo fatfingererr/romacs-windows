@@ -66,7 +66,8 @@ impl Vm {
         self.names.insert_key(key, i);
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::with_home(slots::Home::Initial));
-        if self.unmade_specials.remove(name) { self.slots.set_special(i, true); }
+        let was_unmade = self.unmade_specials.remove(name);
+        if was_unmade { self.slots.set_special(i, true); }
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
@@ -75,6 +76,13 @@ impl Vm {
         self.initialize_c_special(name, i);
         if name == "charset-list" { self.ensure_charsets(); }
         prim::initialize_coding_slot(self, name);
+        if was_unmade && name == "features" {
+            // fns.c:6827: `features' starts as `(emacs)', materialized on
+            // first intern so `Vm::new' leaves the heap empty.
+            let emacs = self.intern("emacs");
+            let list = self.alloc_cons(emacs, Value::NIL);
+            self.declare_special_raw("features", list);
+        }
         // The first `obarray' is the variable, its slot kept as GNU's
         // `Vobarray' is its symbol's; one interned after it was uninterned
         // is a plain symbol, as in GNU.
