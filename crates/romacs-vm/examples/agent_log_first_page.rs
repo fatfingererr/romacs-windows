@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use romacs_agent_log::{Budget, Direction, Item, Log, Transcript};
+use romacs_vm::agent_log::{Budget, Direction, Item, Log, Transcript};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);

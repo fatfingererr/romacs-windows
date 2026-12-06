@@ -1,12 +1,12 @@
-//! The harness logs a VM pages (`prims/agent_log.rs`): each transcript the
-//! `romacs_agent_log` crate opened, under a fixnum handle that is also its
-//! hole's token. The crate reads the files itself, a page at a time, never
+//! The harness logs a VM pages (`prims/agent_log.rs`): each transcript
+//! `crate::agent_log` opened, under a fixnum handle that is also its
+//! hole's token. The module reads the files itself, a page at a time, never
 //! past a fill's cap; a page's lines become Lisp strings only as it gives
 //! them.
 use super::*;
-use romacs_agent_log::rows::{self, SessionRow, SincePlace};
-use romacs_agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
-use romacs_agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
+use crate::agent_log::rows::{self, SessionRow, SincePlace};
+use crate::agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
+use crate::agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -112,7 +112,7 @@ impl Leaf<'_> {
     pub(crate) fn agent_journal_turns(&mut self, path: Value) -> Out {
         gated()?;
         let path = PathBuf::from(OsString::from_vec(self.file_name_bytes(path)?));
-        let count = romacs_agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
+        let count = crate::agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
         number(count)
     }
 

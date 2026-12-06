@@ -1,10 +1,8 @@
 #![doc = include_str!("../README.md")]
 
-pub mod args;
 pub mod rc;
 pub mod string;
 pub mod window_info;
-pub mod wrapper;
 
 #[rustfmt::skip]
 mod bindings;

@@ -1,5 +1,5 @@
-//! Agent harnesses' own logs read a page at a time (the `romacs-agent-log`
-//! crate, over `prim/leaf/agent_log.rs`): a transcript open in this VM is a
+//! Agent harnesses' own logs read a page at a time (`crate::agent_log`,
+//! over `prim/leaf/agent_log.rs`): a transcript open in this VM is a
 //! fixnum handle, which also names its one unread part, its hole.
 use super::*;
 

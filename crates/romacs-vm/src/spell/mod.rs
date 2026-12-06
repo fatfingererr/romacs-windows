@@ -1,12 +1,18 @@
-//! A text's spell checking (`romacs_spell`): the dictionaries it is checked
+//! A text's spell checking (`crate::spell`): the dictionaries it is checked
 //! against, its marks, and the check out on the spell thread. It lives on
 //! the text beside its other derived indexes, edited with it; the frame
 //! step (`spell_frames`) lands answers and sends what a window shows
 //! unchecked, and paint reads the marks. No Lisp value is held.
 
-use romacs_spell::dict::Language;
-use romacs_spell::marks::Marks;
-use romacs_spell::service::{self, Answer};
+pub(crate) mod check;
+pub(crate) mod dict;
+pub(crate) mod marks;
+pub(crate) mod service;
+pub(crate) mod words;
+
+use self::dict::Language;
+use self::marks::Marks;
+use self::service::SpellAnswer;
 use std::ops::Range;
 
 /// One text's spelling state. Off while it has no language. A copy (a
@@ -17,7 +23,8 @@ pub(crate) struct SpellText {
     languages: Vec<Language>,
     marks: Marks,
     /// The check out: its id in `marks`, and where its answer arrives.
-    out: Option<(u64, Answer)>,
+    // CELL(Plain): check handle holding a SpellAnswer slot, no Lisp value
+    out: Option<(u64, SpellAnswer)>,
     /// `service::accepted` when the marks were last right.
     accepted: u64,
     /// Why the last answer's dictionaries failed to load, if they did.
@@ -118,7 +125,7 @@ impl SpellText {
     /// by the read (checked once a window shows all of it) and the chunk
     /// holding POINT, a word still being typed.
     pub(crate) fn plan(&self, shown: Range<usize>, from: usize, chars: &[char], clipped: (bool, bool), point: Option<usize>) -> Vec<Range<usize>> {
-        use romacs_spell::words::chunk_bounds;
+        use self::words::chunk_bounds;
         let typed = point.filter(|p| (from..=from + chars.len()).contains(p)).map(|p| chunk_bounds(chars, p - from..p - from));
         let len = chars.len();
         let first = if clipped.0 { chunk_bounds(chars, 0..0).end } else { 0 };

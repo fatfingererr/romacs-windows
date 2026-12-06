@@ -260,8 +260,8 @@ pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Whether harness logs may be read (`prim/leaf/agent_log.rs`): the
-/// `romacs-agent-log` crate opens and reads them itself, a page at a time,
+/// Whether harness logs may be read (`prim/leaf/agent_log.rs`):
+/// `crate::agent_log` opens and reads them itself, a page at a time,
 /// an effect a build does not perform.
 ///
 /// # Errors

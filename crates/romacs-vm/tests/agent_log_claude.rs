@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
+use romacs_vm::agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
 use serde_json::{Value, json};
 
 const WIDE: Budget = Budget { lines: usize::MAX / 4, bytes: u64::MAX / 8, scan: u64::MAX / 8 };
@@ -1303,7 +1303,7 @@ fn codex_rollout_pages_turns_with_paired_tool_calls() {
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"u2\"}}\n",
     );
     std::fs::write(&path, body).unwrap();
-    let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_agent_log::Format::Codex).unwrap();
+    let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_vm::agent_log::Format::Codex).unwrap();
     let tok = tok.unwrap();
     let p1 = tx.fill(tok, Direction::Up, Budget { lines: 3, bytes: 1 << 20, scan: 1 << 20 }).unwrap();
     assert_eq!(p1.unpaired, 0);
@@ -1322,7 +1322,7 @@ fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
     let dir = tempfile::tempdir().unwrap();
     let subdir = dir.path().join("is-a-dir");
     std::fs::create_dir(&subdir).unwrap();
-    assert!(Transcript::open_with(&[Log { path: subdir, end: None }], 1, romacs_agent_log::Format::Journal).is_err());
+    assert!(Transcript::open_with(&[Log { path: subdir, end: None }], 1, romacs_vm::agent_log::Format::Journal).is_err());
 
     let path = dir.path().join("journal.jsonl");
     let mut body = String::from("{\"out\":{\"id\":\"session/new:1\",\"result\":{\"sessionId\":\"s1\"}},\"seq\":1,\"t\":1.0}\n");
@@ -1344,7 +1344,7 @@ fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
         ));
     }
     std::fs::write(&path, &body).unwrap();
-    let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_agent_log::Format::Journal).unwrap();
+    let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_vm::agent_log::Format::Journal).unwrap();
     let tok = tok.unwrap();
     let p1 = tx.fill(tok, Direction::Up, Budget { lines: 4, bytes: 512 << 10, scan: 4 << 20 }).unwrap();
     let p1_texts: Vec<&str> = p1.items.iter().filter_map(|i| match i { Item::Line(l) => Some(l.text.as_str()), _ => None }).collect();
@@ -1392,7 +1392,7 @@ fn journal_small_scan_budget_fills_multiple_lines_up_and_down() {
             let (mut tx, tok) = Transcript::open_with(
                 &[Log { path: path.clone(), end: None }],
                 1,
-                romacs_agent_log::Format::Journal,
+                romacs_vm::agent_log::Format::Journal,
             )
             .unwrap();
             let tok = tok.unwrap();
